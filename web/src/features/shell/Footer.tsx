@@ -26,7 +26,6 @@ import {
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useState } from "react";
-import { STRIP_CELL } from "@/components/page/strip";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -43,10 +42,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { composerDrafts } from "@/features/chat/drafts";
+import { postFailure } from "@/features/notify/notify";
 import { UpgradeDialog } from "@/features/upgrade/UpgradeDialog";
 import { setSingleKeys, useSingleKeys } from "@/lib/keys";
-import { postFailure } from "@/lib/notify";
 import { RestartDialog } from "./RestartDialog";
+import { STRIP_CELL } from "./strip";
 
 const THEMES = [
   { icon: SunIcon, label: "Light", value: "light" },

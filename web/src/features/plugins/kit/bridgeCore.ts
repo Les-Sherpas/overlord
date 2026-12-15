@@ -8,7 +8,9 @@
  */
 import type {
   PluginBridgeAction,
+  PluginBridgeError,
   PluginBridgeErrorReason,
+  PluginBridgeToFrame,
   PluginSessionEvent,
   PluginThemeTokens,
   PluginTopic,
@@ -46,65 +48,6 @@ function readHost(event: MessageEvent, parent: Window): Record<string, unknown> 
     : null;
 }
 
-/** The host's theme: a colour per token, the scheme, the two font stacks. */
-function isTheme(value: unknown): value is PluginThemeTokens {
-  if (typeof value !== "object" || value === null) {
-    return false;
-  }
-  if (!("colours" in value && "fonts" in value && "scheme" in value)) {
-    return false;
-  }
-  const { colours, fonts, scheme } = value;
-  return (
-    typeof colours === "object" &&
-    colours !== null &&
-    Object.values(colours).every((colour) => typeof colour === "string") &&
-    (scheme === "light" || scheme === "dark") &&
-    typeof fonts === "object" &&
-    fonts !== null &&
-    "sans" in fonts &&
-    typeof fonts.sans === "string" &&
-    "mono" in fonts &&
-    typeof fonts.mono === "string"
-  );
-}
-
-/** The host's `init` (its theme checked apart, by `isTheme`): its own and the plugin's context, and the grants. */
-function isInit(frame: Record<string, unknown>): frame is KitInit {
-  const { grants, host, plugin } = frame;
-  return (
-    frame["kind"] === "init" &&
-    typeof host === "object" &&
-    host !== null &&
-    typeof plugin === "object" &&
-    plugin !== null &&
-    Array.isArray(grants) &&
-    grants.every((grant) => typeof grant === "string") &&
-    (frame["permissions"] === undefined || Array.isArray(frame["permissions"]))
-  );
-}
-
-/** A list of topic names; a topic of a later contract minor is a name too, so the names are not checked further. */
-function isTopics(value: unknown): value is PluginTopic[] {
-  return Array.isArray(value) && value.every((topic) => typeof topic === "string");
-}
-
-/** The reason beside a refusal's code (contract 1.3); null when the host gave none it could read. */
-function reasonOf(value: unknown): PluginBridgeErrorReason | null {
-  if (
-    typeof value === "object" &&
-    value !== null &&
-    "kind" in value &&
-    value.kind === "missing_scope" &&
-    "granted" in value &&
-    Array.isArray(value.granted) &&
-    value.granted.every((scope) => typeof scope === "string")
-  ) {
-    return { granted: value.granted, kind: "missing_scope" };
-  }
-  return null;
-}
-
 function applyTheme(doc: Document, theme: PluginThemeTokens): void {
   const root = doc.documentElement;
   for (const [name, value] of Object.entries(theme.colours)) {
@@ -117,19 +60,18 @@ function applyTheme(doc: Document, theme: PluginThemeTokens): void {
 
 /** Settles the request a `result` frame answers: with its value, or with its typed error. */
 function settle(request: Pending | undefined, frame: Record<string, unknown>): void {
+  const error = frame["error"] as PluginBridgeError | null | undefined;
   if (frame["ok"] === true) {
     request?.resolve(frame["value"]);
-    return;
+  } else {
+    request?.reject(
+      new PluginRequestError(
+        error?.code ?? "unavailable",
+        error?.message ?? "The host refused.",
+        error?.reason ?? null,
+      ),
+    );
   }
-  const raw = frame["error"];
-  const error = typeof raw === "object" && raw !== null ? raw : {};
-  request?.reject(
-    new PluginRequestError(
-      "code" in error && typeof error.code === "string" ? error.code : "unavailable",
-      "message" in error && typeof error.message === "string" ? error.message : "The host refused.",
-      "reason" in error ? reasonOf(error.reason) : null,
-    ),
-  );
 }
 
 /** Hands Escape and the dock's fold shortcut, pressed in the frame, to the host. */
@@ -199,7 +141,7 @@ export function install(win: Window, parent: Window = win.parent): () => void {
     setBadge: (count, label) => done(act({ a: "setBadge", count, label })),
     setSubtitle: (text) => done(act({ a: "setSubtitle", text })),
   };
-  Object.assign(win, { overlordPlugin: api });
+  (win as unknown as { overlordPlugin: OverlordPlugin }).overlordPlugin = api;
   win.addEventListener(
     "message",
     (event) => {
@@ -207,36 +149,28 @@ export function install(win: Window, parent: Window = win.parent): () => void {
       if (frame === null) {
         return;
       }
-      const topics = frame["topics"];
-      const theme = frame["theme"];
-      if (isTheme(theme) && isInit(frame)) {
-        applyTheme(doc, theme);
-        init(frame);
-        themed = true;
-      } else if (frame["kind"] === "theme" && isTheme(theme)) {
-        applyTheme(doc, theme);
-        if (themed) {
+      if (frame["kind"] === "init" || frame["kind"] === "theme") {
+        const message = frame as unknown as PluginBridgeToFrame & { theme: PluginThemeTokens };
+        applyTheme(doc, message.theme);
+        if (message.kind === "init") {
+          init(message as KitInit);
+        } else if (themed) {
           for (const listener of listeners) {
-            listener(theme);
+            listener(message.theme);
           }
         }
         themed = true;
-      } else if (frame["kind"] === "changed" && isTopics(topics)) {
+      } else if (frame["kind"] === "changed" && Array.isArray(frame["topics"])) {
         for (const listener of changedListeners) {
-          listener(topics);
+          listener(frame["topics"] as PluginTopic[]);
         }
       } else if (frame["kind"] === "result" && typeof frame["id"] === "number") {
         settle(pending.get(frame["id"]), frame);
         pending.delete(frame["id"]);
-      } else if (
-        frame["kind"] === "session-event" &&
-        typeof frame["session"] === "string" &&
-        typeof frame["event"] === "object" &&
-        frame["event"] !== null
-      ) {
+      } else if (frame["kind"] === "session-event") {
+        const message = frame as unknown as Extract<PluginBridgeToFrame, { kind: "session-event" }>;
         for (const listener of sessionListeners) {
-          // The event's fields are the followed session's own, relayed as the host read them.
-          listener(frame["session"], frame["event"] as PluginSessionEvent);
+          listener(message.session, message.event);
         }
       }
     },

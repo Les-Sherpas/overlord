@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PartList } from "./PartList";
+import { PartList } from "./SectionPane";
 
 const schedule = (name: string, value: string, queues: string): SettingRow => ({
   applies: "live",

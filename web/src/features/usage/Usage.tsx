@@ -20,8 +20,14 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import { type KeyboardEvent, type PointerEvent, useLayoutEffect, useRef, useState } from "react";
-import { SHEET_ROW, STRIP_CELL } from "@/components/page/strip";
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -44,6 +50,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
+import { SHEET_ROW, STRIP_CELL } from "@/features/shell/strip";
 import { openLoginTab } from "@/lib/loginTab";
 import { UsageForecast } from "./UsageForecast";
 import { gaugeTone, UsageLine } from "./UsageLine";
@@ -230,10 +237,24 @@ function AccountRow({
 }
 
 /**
- * The accounts in the order they show (`read`, Mimic's, arranged by the owner's order), and how a row moves: dragged by
- * its handle, or stepped with the arrow keys, its handle keeping the focus and the move said in `moved`.
+ * What the cell opens: the whole status line (the cell cuts it to one line, a phone to its key parts), the week's
+ * forecast, each account with its windows and controls (the list scrolls past a few rows; the rest stays put), and
+ * where the figures come from.
  */
-function useAccountMoves(read: readonly MimicAccountRow[], accounts: MimicAccounts) {
+function Details({
+  answer,
+  now,
+  stale,
+  accounts,
+  onRemove,
+}: {
+  readonly answer: UsageStatus;
+  readonly now: number;
+  readonly stale: boolean;
+  readonly accounts: MimicAccounts;
+  readonly onRemove: (row: MimicAccountRow) => void;
+}) {
+  const read = useMemo(() => accountRows(answer.status), [answer.status]);
   // A row being dragged: the order it would drop into, over Mimic's, so a refresh meanwhile cannot snap it back.
   const [drag, setDrag] = useState<{
     readonly id: string;
@@ -312,42 +333,25 @@ function useAccountMoves(read: readonly MimicAccountRow[], accounts: MimicAccoun
       },
     };
   };
-  return { drag, ids, list, moved, moveOf, rows };
-}
-
-/** The whole status line (the cell cuts it to one line, a phone to its key parts), and whether it is stale. */
-function StatusLine({
-  answer,
-  now,
-  stale,
-}: {
-  readonly answer: UsageStatus;
-  readonly now: number;
-  readonly stale: boolean;
-}) {
-  return (
-    <div className="flex flex-col gap-1 text-[0.8125rem] leading-6">
-      <UsageLine now={now} status={answer.status} whole />
-      {stale ? (
-        <p className="flex items-center gap-1 text-xs text-warn">
-          <CloudOffIcon aria-hidden="true" className="size-3.5" />
-          Not updating: overlordd isn't answering, so these are the last figures read.
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
-/** The Accounts heading, with Add account where Mimic names its accounts, and the last control's failure. */
-function AccountsHeading({
-  accounts,
-  managed,
-}: {
-  readonly accounts: MimicAccounts;
-  readonly managed: boolean;
-}) {
+  const forecast = useMemo(() => forecastOfStatus(answer.status, now), [answer.status, now]);
+  // The account the list hovers lights its refills in the chart; the refills under the chart's cursor light theirs here.
+  const [rowHot, setRowHot] = useState<number | null>(null);
+  const [chartHot, setChartHot] = useState<readonly number[]>([]);
+  // Accounts Mimic names can be added to; a Mimic that names none offers no controls.
+  const managed = answer.status?.accounts !== undefined;
   return (
     <>
+      <PopoverTitle className="text-sm font-medium">Subscription usage</PopoverTitle>
+      <div className="flex flex-col gap-1 text-[0.8125rem] leading-6">
+        <UsageLine now={now} status={answer.status} whole />
+        {stale ? (
+          <p className="flex items-center gap-1 text-xs text-warn">
+            <CloudOffIcon aria-hidden="true" className="size-3.5" />
+            Not updating: overlordd isn't answering, so these are the last figures read.
+          </p>
+        ) : null}
+      </div>
+      <UsageForecast forecast={forecast} hot={rowHot} onHot={setChartHot} />
       <div className="flex items-center justify-between gap-2 border-t pt-2">
         <h3 className="text-xs font-medium text-muted-foreground" id="usage-accounts">
           Accounts
@@ -364,43 +368,6 @@ function AccountsHeading({
           {accounts.failure}
         </p>
       )}
-    </>
-  );
-}
-
-/**
- * What the cell opens: the whole status line, the week's forecast, each account with its windows and controls (the
- * list scrolls past a few rows; the rest stays put), and where the figures come from.
- */
-function Details({
-  answer,
-  now,
-  stale,
-  accounts,
-  onRemove,
-}: {
-  readonly answer: UsageStatus;
-  readonly now: number;
-  readonly stale: boolean;
-  readonly accounts: MimicAccounts;
-  readonly onRemove: (row: MimicAccountRow) => void;
-}) {
-  const { drag, ids, list, moved, moveOf, rows } = useAccountMoves(
-    accountRows(answer.status),
-    accounts,
-  );
-  const forecast = forecastOfStatus(answer.status, now);
-  // The account the list hovers lights its refills in the chart; the refills under the chart's cursor light theirs here.
-  const [rowHot, setRowHot] = useState<number | null>(null);
-  const [chartHot, setChartHot] = useState<readonly number[]>([]);
-  // Accounts Mimic names can be added to; a Mimic that names none offers no controls.
-  const managed = answer.status?.accounts !== undefined;
-  return (
-    <>
-      <PopoverTitle className="text-sm font-medium">Subscription usage</PopoverTitle>
-      <StatusLine answer={answer} now={now} stale={stale} />
-      <UsageForecast forecast={forecast} hot={rowHot} onHot={setChartHot} />
-      <AccountsHeading accounts={accounts} managed={managed} />
       {rows.length === 0 ? (
         <p className="text-xs text-muted-foreground">No account reported yet.</p>
       ) : (

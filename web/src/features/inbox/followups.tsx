@@ -74,7 +74,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { postNotice } from "@/lib/notify";
+import { postNotice } from "@/features/notify/notify";
 import { Tip } from "./actionGroups";
 /**
  * The side panel's "Follow up": each follow-up the scout proposed, with its buttons, or what it did. Nothing shows
@@ -89,7 +89,7 @@ export function FollowupList({ todo }: { readonly todo: TodoListed }) {
   if (shown.length === 0) {
     return null;
   }
-  const asideOffered = shown.some((followup) => offersAside(followup, now));
+  const asideOffered = shown.some((f) => offersAside(f, now));
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2">
       <h3 className="text-xs font-medium text-muted-foreground" id={headingId}>
@@ -101,9 +101,9 @@ export function FollowupList({ todo }: { readonly todo: TodoListed }) {
         </p>
       ) : null}
       <ul className="flex flex-col divide-y divide-border-faint rounded-lg border border-border">
-        {shown.map((followup) => (
-          <li className="flex flex-col gap-2 px-3 py-2.5" key={followup.id}>
-            <FollowupItem followup={followup} now={now} onOpen={setOpening} todo={todo} />
+        {shown.map((f) => (
+          <li className="flex flex-col gap-2 px-3 py-2.5" key={f.id}>
+            <FollowupItem f={f} now={now} onOpen={setOpening} todo={todo} />
           </li>
         ))}
       </ul>
@@ -115,42 +115,40 @@ export function FollowupList({ todo }: { readonly todo: TodoListed }) {
 }
 
 /** Whether a follow-up shows its ✕: neither settled nor still at work. */
-function offersAside(followup: Followup, now: number): boolean {
-  const busy =
-    (followup.state === "looking" || followup.state === "sending") && !stalled(followup, now);
-  return followup.state !== "done" && !busy;
+function offersAside(f: Followup, now: number): boolean {
+  const busy = (f.state === "looking" || f.state === "sending") && !stalled(f, now);
+  return f.state !== "done" && !busy;
 }
 
 /** One follow-up in the panel: what it asks, and its buttons or its outcome. */
 function FollowupItem({
-  followup,
+  f,
   now,
   onOpen,
   todo,
 }: {
-  readonly followup: Followup;
+  readonly f: Followup;
   readonly now: number;
   readonly onOpen: (o: Opening) => void;
   readonly todo: TodoListed;
 }) {
   const { act, project } = usePanel();
-  const busy =
-    (followup.state === "looking" || followup.state === "sending") && !stalled(followup, now);
-  const aside = offersAside(followup, now);
-  const reply = followup.kind === "commitment" ? doneReply(todo) : undefined;
+  const busy = (f.state === "looking" || f.state === "sending") && !stalled(f, now);
+  const aside = offersAside(f, now);
+  const reply = f.kind === "commitment" ? doneReply(todo) : undefined;
   return (
     <>
       <div className="flex items-start gap-2">
-        <FollowupIcon followup={followup} />
+        <FollowupIcon f={f} />
         <div className="min-w-0 flex-1">
-          <FollowupSummary followup={followup} todoTitle={todo.title} />
+          <FollowupSummary f={f} todoTitle={todo.title} />
         </div>
         {aside ? (
           <Tip side="top" text="Set this follow-up aside: nothing is sent or changed.">
             <Button
               aria-label="Set aside"
               className="-my-1 text-muted-foreground pointer-coarse:size-11"
-              onClick={() => act(dismissFollowup(followup, project))}
+              onClick={() => act(dismissFollowup(f, project))}
               size="icon-xs"
               variant="ghost"
             >
@@ -159,29 +157,29 @@ function FollowupItem({
           </Tip>
         ) : null}
       </div>
-      {followup.state === "failed" && followup.error !== null ? (
-        <p className="text-xs text-destructive [overflow-wrap:anywhere]">{followup.error}</p>
+      {f.state === "failed" && f.error !== null ? (
+        <p className="text-xs text-destructive [overflow-wrap:anywhere]">{f.error}</p>
       ) : null}
-      {followup.state === "done" && !madeByUser(followup) ? <Outcome followup={followup} /> : null}
-      {busy ? <Waiting followup={followup} /> : null}
+      {f.state === "done" && !madeByUser(f) ? <Outcome f={f} /> : null}
+      {busy ? <Waiting f={f} /> : null}
       {aside ? (
         <div className="flex flex-wrap gap-2">
-          <FollowupButtons followup={followup} now={now} onOpen={onOpen} />
+          <FollowupButtons f={f} now={now} onOpen={onOpen} />
         </div>
       ) : null}
-      {reply?.state === "done" ? <Outcome followup={reply} /> : null}
-      {reply?.state === "sending" ? <Waiting followup={reply} /> : null}
+      {reply?.state === "done" ? <Outcome f={reply} /> : null}
+      {reply?.state === "sending" ? <Waiting f={reply} /> : null}
       {reply?.state === "failed" && reply.error !== null ? (
         <p className="text-xs text-destructive [overflow-wrap:anywhere]">{reply.error}</p>
       ) : null}
-      {offersDone(todo, followup) && reply?.state !== "sending" ? (
+      {offersDone(todo, f) && reply?.state !== "sending" ? (
         <div className="flex flex-wrap gap-2">
           <Tip
             side="top"
-            text={`Draft a message telling ${destination(followup)} it's done, in your voice, to check before it goes.`}
+            text={`Draft a message telling ${destination(f)} it's done, in your voice, to check before it goes.`}
           >
             <Button
-              onClick={() => onOpen({ answer: "done", id: followup.id })}
+              onClick={() => onOpen({ answer: "done", id: f.id })}
               size="sm"
               variant="outline"
             >
@@ -195,33 +193,27 @@ function FollowupItem({
   );
 }
 
-function FollowupIcon({ followup }: { readonly followup: Followup }) {
+function FollowupIcon({ f }: { readonly f: Followup }) {
   const className = "mt-0.5 size-4 shrink-0 text-subtle-foreground";
-  if (followup.kind === "calendar") {
+  if (f.kind === "calendar") {
     return <CalendarIcon aria-hidden="true" className={className} />;
   }
-  if (followup.kind === "commitment") {
+  if (f.kind === "commitment") {
     return <HandshakeIcon aria-hidden="true" className={className} />;
   }
   return <MessageSquareReplyIcon aria-hidden="true" className={className} />;
 }
 
 /** What the follow-up is about: the question, the ask and its deadline, or the event and its calendar. */
-function FollowupSummary({
-  followup,
-  todoTitle,
-}: {
-  readonly followup: Followup;
-  readonly todoTitle: string;
-}) {
-  if (followup.kind === "decision" && followup.decision !== null) {
-    return <p className="text-pretty">{followup.decision.question}</p>;
+function FollowupSummary({ f, todoTitle }: { readonly f: Followup; readonly todoTitle: string }) {
+  if (f.kind === "decision" && f.decision !== null) {
+    return <p className="text-pretty">{f.decision.question}</p>;
   }
-  if (followup.kind === "commitment" && followup.commitment !== null) {
-    const to = followup.commitment.to;
-    const due = dueDay(followup.commitment.due);
+  if (f.kind === "commitment" && f.commitment !== null) {
+    const to = f.commitment.to;
+    const due = dueDay(f.commitment.due);
     // The panel's title already says what was asked: the follow-up adds only when it is due.
-    const repeated = due !== null && repeatsTitle(followup.commitment.ask, todoTitle);
+    const repeated = due !== null && repeatsTitle(f.commitment.ask, todoTitle);
     return (
       <>
         <p className="text-pretty">
@@ -229,22 +221,22 @@ function FollowupSummary({
             <span className="text-muted-foreground">by {due}</span>
           ) : (
             <>
-              {followup.commitment.ask}
+              {f.commitment.ask}
               {due === null ? null : <span className="text-muted-foreground"> · by {due}</span>}
             </>
           )}
         </p>
-        {madeByUser(followup) ? (
+        {madeByUser(f) ? (
           <p className="text-xs text-muted-foreground">
             You committed to this
-            {followup.target.msg_ts === null ? "" : ` on ${dayOf(followup.target.msg_ts)}`}
-            {to === null ? "" : ` to ${to}`}, on {sourceLabel(followup.target.channel)}
+            {f.target.msg_ts === null ? "" : ` on ${dayOf(f.target.msg_ts)}`}
+            {to === null ? "" : ` to ${to}`}, on {sourceLabel(f.target.channel)}
           </p>
         ) : null}
       </>
     );
   }
-  const spec = followup.calendar;
+  const spec = f.calendar;
   if (spec === null) {
     return null;
   }
@@ -254,14 +246,14 @@ function FollowupSummary({
     <p className="text-pretty">
       {title}
       <span className="text-muted-foreground">
-        {at === null ? "" : ` · ${at}`} · {calendarName(followup)}
+        {at === null ? "" : ` · ${at}`} · {calendarName(f)}
       </span>
     </p>
   );
 }
 
-function Outcome({ followup }: { readonly followup: Followup }) {
-  const { text, link } = outcome(followup);
+function Outcome({ f }: { readonly f: Followup }) {
+  const { text, link } = outcome(f);
   return (
     <p className="flex flex-wrap items-center gap-x-2 text-xs text-ok">
       <CheckIcon aria-hidden="true" className="size-3.5" />
@@ -283,15 +275,15 @@ function Outcome({ followup }: { readonly followup: Followup }) {
 }
 
 /** Overlord carrying an order out, or an answer on its way. */
-function Waiting({ followup }: { readonly followup: Followup }) {
+function Waiting({ f }: { readonly f: Followup }) {
   const { vocab } = usePanel();
-  const who = word(vocab, followup.scout ?? "overlord", { sentence: true });
+  const who = word(vocab, f.scout ?? "overlord", { sentence: true });
   const text =
-    followup.kind !== "calendar"
+    f.kind !== "calendar"
       ? "Sending…"
-      : followup.state === "looking"
-        ? `${who} is finding the event on your ${calendarName(followup)}…`
-        : `${who} is making the change on your ${calendarName(followup)}…`;
+      : f.state === "looking"
+        ? `${who} is finding the event on your ${calendarName(f)}…`
+        : `${who} is making the change on your ${calendarName(f)}…`;
   return (
     <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
       <Spinner aria-hidden="true" className="size-3.5" />
@@ -302,35 +294,27 @@ function Waiting({ followup }: { readonly followup: Followup }) {
 
 /** The follow-up's buttons: Yes and No, Accept and Refuse, or the one calendar change. */
 function FollowupButtons({
-  followup,
+  f,
   now,
   onOpen,
 }: {
-  readonly followup: Followup;
+  readonly f: Followup;
   readonly now: number;
   readonly onOpen: (o: Opening) => void;
 }) {
   const { act, project } = usePanel();
-  const again = followup.state === "failed" || stalled(followup, now);
-  if (followup.kind === "decision" && followup.decision !== null) {
+  const again = f.state === "failed" || stalled(f, now);
+  if (f.kind === "decision" && f.decision !== null) {
     return (
       <>
-        <Tip side="top" text={`Draft a Yes to check before it goes: “${followup.decision.yes}”`}>
-          <Button
-            onClick={() => onOpen({ answer: "yes", id: followup.id })}
-            size="sm"
-            variant="outline"
-          >
+        <Tip side="top" text={`Draft a Yes to check before it goes: “${f.decision.yes}”`}>
+          <Button onClick={() => onOpen({ answer: "yes", id: f.id })} size="sm" variant="outline">
             <CheckIcon aria-hidden="true" data-icon="inline-start" />
             Yes
           </Button>
         </Tip>
-        <Tip side="top" text={`Draft a No to check before it goes: “${followup.decision.no}”`}>
-          <Button
-            onClick={() => onOpen({ answer: "no", id: followup.id })}
-            size="sm"
-            variant="outline"
-          >
+        <Tip side="top" text={`Draft a No to check before it goes: “${f.decision.no}”`}>
+          <Button onClick={() => onOpen({ answer: "no", id: f.id })} size="sm" variant="outline">
             <XIcon aria-hidden="true" data-icon="inline-start" />
             No
           </Button>
@@ -338,28 +322,20 @@ function FollowupButtons({
       </>
     );
   }
-  if (followup.kind === "commitment") {
+  if (f.kind === "commitment") {
     return (
       <>
         <Tip
           side="top"
-          text={`Send ${destination(followup)} a short acknowledgement in your voice now, and keep this in progress as yours.`}
+          text={`Send ${destination(f)} a short acknowledgement in your voice now, and keep this in progress as yours.`}
         >
-          <Button
-            onClick={() => act(acceptFollowup(followup, project))}
-            size="sm"
-            variant="outline"
-          >
+          <Button onClick={() => act(acceptFollowup(f, project))} size="sm" variant="outline">
             <CheckIcon aria-hidden="true" data-icon="inline-start" />
             Accept
           </Button>
         </Tip>
         <Tip side="top" text="Draft your refusal, with your reason, to check before it goes.">
-          <Button
-            onClick={() => onOpen({ answer: "no", id: followup.id })}
-            size="sm"
-            variant="outline"
-          >
+          <Button onClick={() => onOpen({ answer: "no", id: f.id })} size="sm" variant="outline">
             <XIcon aria-hidden="true" data-icon="inline-start" />
             Refuse…
           </Button>
@@ -367,13 +343,10 @@ function FollowupButtons({
       </>
     );
   }
-  const op = followup.calendar?.op ?? "create";
+  const op = f.calendar?.op ?? "create";
   return (
-    <Tip
-      side="top"
-      text={`See the exact change to your ${calendarName(followup)} before it is made.`}
-    >
-      <Button onClick={() => onOpen({ id: followup.id })} size="sm" variant="outline">
+    <Tip side="top" text={`See the exact change to your ${calendarName(f)} before it is made.`}>
+      <Button onClick={() => onOpen({ id: f.id })} size="sm" variant="outline">
         {again ? (
           <RotateCcwIcon aria-hidden="true" data-icon="inline-start" />
         ) : (
@@ -413,53 +386,53 @@ function answerItem({
 
 /** The row menu's items for one follow-up the user can act on: its answers, or the calendar change. */
 function followupItems(
-  followup: Followup,
+  f: Followup,
   act: (a: Act) => void,
   project: string,
   onOpen: (o: Opening) => void,
 ): ReactNode[] {
-  if (followup.kind === "decision" && followup.decision !== null) {
-    const question = followup.decision.question;
+  if (f.kind === "decision" && f.decision !== null) {
+    const question = f.decision.question;
     return [
       answerItem({
-        key: `${followup.id}-yes`,
+        key: `${f.id}-yes`,
         label: "Yes",
         question,
-        run: () => onOpen({ answer: "yes", id: followup.id }),
+        run: () => onOpen({ answer: "yes", id: f.id }),
         yes: true,
       }),
       answerItem({
-        key: `${followup.id}-no`,
+        key: `${f.id}-no`,
         label: "No",
         question,
-        run: () => onOpen({ answer: "no", id: followup.id }),
+        run: () => onOpen({ answer: "no", id: f.id }),
         yes: false,
       }),
     ];
   }
-  if (followup.kind === "commitment" && followup.commitment !== null) {
-    const question = followup.commitment.ask;
+  if (f.kind === "commitment" && f.commitment !== null) {
+    const question = f.commitment.ask;
     return [
       answerItem({
-        key: `${followup.id}-yes`,
+        key: `${f.id}-yes`,
         label: "Accept",
         question,
-        run: () => act(acceptFollowup(followup, project)),
+        run: () => act(acceptFollowup(f, project)),
         yes: true,
       }),
       answerItem({
-        key: `${followup.id}-no`,
+        key: `${f.id}-no`,
         label: "Refuse",
         question,
-        run: () => onOpen({ answer: "no", id: followup.id }),
+        run: () => onOpen({ answer: "no", id: f.id }),
         yes: false,
       }),
     ];
   }
   return [
-    <DropdownMenuItem key={followup.id} onClick={() => onOpen({ id: followup.id })}>
+    <DropdownMenuItem key={f.id} onClick={() => onOpen({ id: f.id })}>
       <CalendarIcon aria-hidden="true" />
-      {CALENDAR_VERB[followup.calendar?.op ?? "create"]}…
+      {CALENDAR_VERB[f.calendar?.op ?? "create"]}…
     </DropdownMenuItem>,
   ];
 }
@@ -478,7 +451,7 @@ export function FollowupMenuItems({
   const { act, project } = usePanel();
   const now = useNowEvery(STALL_STEP_MS);
   const items = actionable(todo, now);
-  const done = shownFollowups(todo).filter((followup) => offersDone(todo, followup));
+  const done = shownFollowups(todo).filter((f) => offersDone(todo, f));
   if (items.length === 0 && done.length === 0) {
     return null;
   }
@@ -486,11 +459,11 @@ export function FollowupMenuItems({
     <>
       <DropdownMenuGroup>
         <DropdownMenuLabel>Follow up</DropdownMenuLabel>
-        {items.flatMap((followup) => followupItems(followup, act, project, onOpen))}
-        {done.map((followup) => (
+        {items.flatMap((f) => followupItems(f, act, project, onOpen))}
+        {done.map((f) => (
           <DropdownMenuItem
-            key={`${followup.id}-done`}
-            onClick={() => onOpen({ answer: "done", id: followup.id })}
+            key={`${f.id}-done`}
+            onClick={() => onOpen({ answer: "done", id: f.id })}
           >
             <SendIcon aria-hidden="true" />
             Tell them it's done…
@@ -515,7 +488,7 @@ export function FollowupDialog({
   readonly opening: Opening;
   readonly onClose: () => void;
 }) {
-  const followup = shownFollowups(todo).find((shown) => shown.id === opening.id);
+  const followup = shownFollowups(todo).find((f) => f.id === opening.id);
   if (followup === undefined) {
     return null;
   }
@@ -524,11 +497,11 @@ export function FollowupDialog({
     <Dialog onOpenChange={(open) => (open ? null : onClose())} open>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto max-sm:top-0 max-sm:left-0 max-sm:max-h-dvh max-sm:max-w-none max-sm:translate-x-0 max-sm:translate-y-0 max-sm:content-start max-sm:rounded-none sm:max-w-lg">
         {followup.kind === "calendar" ? (
-          <CalendarBody followup={followup} onClose={onClose} />
+          <CalendarBody f={followup} onClose={onClose} />
         ) : (
           <AnswerBody
             answer={answer ?? "yes"}
-            followup={followup}
+            f={followup}
             onClose={onClose}
             reply={answer === "done" ? doneReply(todo) : undefined}
           />
@@ -561,12 +534,12 @@ function tellSent(sent: AnswerSent): void {
  * commitment and sends the done reply it made (`reply`, an unsent one picked up where it was left).
  */
 function AnswerBody({
-  followup,
+  f,
   answer,
   onClose,
   reply,
 }: {
-  readonly followup: Followup;
+  readonly f: Followup;
   readonly answer: Answer;
   readonly onClose: () => void;
   readonly reply?: Followup | undefined;
@@ -574,7 +547,7 @@ function AnswerBody({
   const { body, draft, error, phase, reason, recipient, redraft, send, setBody, setReason, title } =
     useFollowupAnswer({
       answer,
-      f: followup,
+      f,
       onSent: (sent) => {
         tellSent(sent);
         onClose();
@@ -582,8 +555,7 @@ function AnswerBody({
       reply,
     });
   const bodyId = useId();
-  const question =
-    followup.kind === "commitment" ? followup.commitment?.ask : followup.decision?.question;
+  const question = f.kind === "commitment" ? f.commitment?.ask : f.decision?.question;
   return (
     <>
       <DialogHeader>
@@ -612,8 +584,7 @@ function AnswerBody({
       ) : (
         <div className="flex flex-col gap-1.5">
           <label className="text-xs text-muted-foreground" htmlFor={bodyId}>
-            To{" "}
-            <span className="font-medium text-foreground">{destination(followup, recipient)}</span>
+            To <span className="font-medium text-foreground">{destination(f, recipient)}</span>
           </label>
           <Textarea
             autoFocus
@@ -686,15 +657,9 @@ function Lines({ lines, diff }: { readonly lines: readonly Line[]; readonly diff
 }
 
 /** A calendar change, from the event to Confirm (`useCalendarChange`), in the dialog. */
-function CalendarBody({
-  followup,
-  onClose,
-}: {
-  readonly followup: Followup;
-  readonly onClose: () => void;
-}) {
+function CalendarBody({ f, onClose }: { readonly f: Followup; readonly onClose: () => void }) {
   const { vocab } = usePanel();
-  const change = useCalendarChange(followup, (message) => {
+  const change = useCalendarChange(f, (message) => {
     postNotice({ area: "Calendar", kind: "success", title: message });
     onClose();
   });
@@ -707,24 +672,24 @@ function CalendarBody({
         <DialogTitle>{CALENDAR_VERB[op]}</DialogTitle>
         <DialogDescription>
           {op === "create"
-            ? `This event goes on your ${calendarName(followup)}.`
+            ? `This event goes on your ${calendarName(f)}.`
             : op === "update"
-              ? `This changes the event on your ${calendarName(followup)}.`
-              : `This deletes the event from your ${calendarName(followup)}.`}
+              ? `This changes the event on your ${calendarName(f)}.`
+              : `This deletes the event from your ${calendarName(f)}.`}
         </DialogDescription>
       </DialogHeader>
       {looking ? (
         <p className="flex items-center gap-2 text-muted-foreground" role="status">
           <Spinner aria-hidden="true" className="size-4" />
-          {word(vocab, followup.scout ?? "overlord", { sentence: true })} is finding the event on
-          your {calendarName(followup)}. You can close this: the panel shows when it is found.
+          {word(vocab, f.scout ?? "overlord", { sentence: true })} is finding the event on your{" "}
+          {calendarName(f)}. You can close this: the panel shows when it is found.
         </p>
       ) : ready && shown.lines.length > 0 ? (
         <Lines diff={shown.diff} lines={shown.lines} />
       ) : null}
-      {followup.state === "failed" && followup.error !== null ? (
+      {f.state === "failed" && f.error !== null ? (
         <Alert variant="destructive">
-          <AlertDescription className="[overflow-wrap:anywhere]">{followup.error}</AlertDescription>
+          <AlertDescription className="[overflow-wrap:anywhere]">{f.error}</AlertDescription>
         </Alert>
       ) : null}
       {error === null ? null : (
@@ -742,7 +707,7 @@ function CalendarBody({
         <Button onClick={onClose} variant="outline">
           {looking ? "Close" : "Cancel"}
         </Button>
-        {op !== "create" && followup.state === "failed" ? (
+        {op !== "create" && f.state === "failed" ? (
           <Button disabled={busy} onClick={lookUp} variant="ghost">
             <RotateCcwIcon aria-hidden="true" data-icon="inline-start" />
             Look again

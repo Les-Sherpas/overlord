@@ -5,7 +5,7 @@ import { boardSlots, type RoleRow, roleRows } from "@overlord/core/roles/rows";
 import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { BriefcaseBusinessIcon } from "lucide-react";
-import { PageHeader } from "@/components/page/PageHeader";
+import { PageHeader } from "@/features/shell/PageHeader";
 import { type AttentionTone, useDataTable } from "@/features/table/DataTable";
 import { WorkspacePage } from "@/features/workspace/Page";
 import { roleColumns } from "./columns";
@@ -77,10 +77,13 @@ export function RolesPage({
       },
       vocab,
     }),
-    defaults: {
-      // The page's own order is no change of the reader's: the View button stays unlit on it.
-      sort: ROLES_VIEW.sort,
-    },
+    // The page's own order is no change of the reader's: the View button stays unlit on it.
+    defaultSort: ROLES_VIEW.sort,
+    // On a phone the Filter button folds into View, so the title fits beside the toolbar.
+    filterInView: true,
+    // A session that stopped or stalled, a scout or job whose last run failed, or a failing or stale watcher asks for
+    // the owner.
+    rowAttention: roleAttention,
     empty: {
       description: on
         ? `Each ${word(vocab, "scout")} watches a source for new work, and each job runs on a timer.`
@@ -93,26 +96,17 @@ export function RolesPage({
     name: "roles",
     noun: (n) => word(vocab, "special-roles", { count: n }),
     onView,
+    rowHint: (r) => (r.session === null ? null : "Open its chat"),
     rowId: (r) => r.id,
-    rowOptions: {
-      // A session that stopped or stalled, a scout or job whose last run failed, or a failing or stale watcher asks for
-      // the owner.
-      attention: roleAttention,
-      hint: (r) => (r.session === null ? null : "Open its chat"),
-      link: (r) => {
-        if (r.session === null) {
-          return null;
-        }
-        const link = sessionLink(r.name, project);
-        return { follow: () => open(link), href: hrefOf(link) };
-      },
+    rowLink: (r) => {
+      if (r.session === null) {
+        return null;
+      }
+      const link = sessionLink(r.name, project);
+      return { follow: () => open(link), href: hrefOf(link) };
     },
     rows,
-    toolbarOptions: {
-      // On a phone the Filter button folds into View, so the title fits beside the toolbar.
-      filterInView: true,
-      searchLabel: `/ search ${word(vocab, "special-roles", { many: true })}`,
-    },
+    searchLabel: `/ search ${word(vocab, "special-roles", { many: true })}`,
     view,
   });
   return (

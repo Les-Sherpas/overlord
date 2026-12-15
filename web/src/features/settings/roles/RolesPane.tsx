@@ -24,20 +24,19 @@ import { cn } from "cn";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { type ReadRequest, RoleFinalPrompt } from "@/features/prompts/RoleFinalPrompt";
+import { RoleFinalPrompt } from "@/features/prompts/RoleFinalPrompt";
 import { Callout } from "../Callout";
-import { PartList } from "../PartList";
 import { PART_HEADING } from "../Row";
+import { PartList } from "../SectionPane";
 import { NewSharedPart } from "./PartForms";
 import { RoleAccess } from "./RoleAccess";
 import { RoleModel } from "./RoleModel";
 import { RoleStack } from "./RoleStack";
 import { SharedPartPage } from "./SharedPartPage";
-import { sessionsWord } from "./sessionsWord";
 import { UsedByMatrix } from "./UsedByMatrix";
 
 /** A row a search opens: its id, and a count that tells two openings of the same row apart. */
-export type Reveal = { readonly row: string; readonly seq: number };
+export type Reveal = { readonly row: string; readonly n: number };
 
 type View = "prompt" | "final" | RoleView;
 
@@ -46,6 +45,10 @@ type Picked =
   | { readonly kind: "role"; readonly role: Profile }
   | { readonly kind: "part"; readonly part: string }
   | { readonly kind: "usedBy" };
+
+function sessionsWord(n: number): string {
+  return n === 1 ? "1 session" : `${n} sessions`;
+}
 
 const NAV_ITEM =
   "flex w-full flex-col items-start rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11";
@@ -97,7 +100,9 @@ export function RolesPane({
   const [view, setView] = useState<View>("prompt");
   // The generated text "Read it" asked for, and a count that tells two asks for the same one apart. One ask scrolls
   // once: leaving the Final prompt or its role drops it, so the tab opened again by hand scrolls nowhere.
-  const [reading, setReading] = useState<ReadRequest | null>(null);
+  const [reading, setReading] = useState<{ readonly what: GeneratedV1; readonly n: number } | null>(
+    null,
+  );
   const show = (next: View) => {
     setView(next);
     if (next !== "final") {
@@ -236,7 +241,7 @@ export function RolesPane({
             group={group}
             onFinal={(what) => {
               setView("final");
-              setReading((was) => ({ seq: (was?.seq ?? 0) + 1, what }));
+              setReading((was) => ({ n: (was?.n ?? 0) + 1, what }));
             }}
             onSection={onSection}
             onSharedPage={(id) => setPicked({ kind: "part", part: id })}
@@ -275,7 +280,7 @@ function RolePage({
   readonly parts: readonly PartSummaryV1[];
   readonly view: View;
   readonly setView: (view: View) => void;
-  readonly reading: ReadRequest | null;
+  readonly reading: { readonly what: GeneratedV1; readonly n: number } | null;
   readonly onFinal: (what: GeneratedV1) => void;
   readonly onSection: (id: string) => void;
   readonly onSharedPage: (part: string) => void;

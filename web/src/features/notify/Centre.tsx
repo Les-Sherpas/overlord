@@ -10,9 +10,9 @@ import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { AskRow } from "@/features/home/NeedsYou";
 import { WorkspacePage } from "@/features/workspace/Page";
-import { notifications, useNotifications } from "@/lib/notify";
 import { Details } from "./Details";
 import { NoticeMark } from "./NoticeMark";
+import { notifications, useNotifications } from "./notify";
 
 const FILTERS: readonly { readonly value: CentreFilter; readonly label: string }[] = [
   { label: "All", value: "all" },

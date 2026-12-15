@@ -11,11 +11,11 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DockProvider, useDock } from "@/features/dock/DockProvider";
-import { notifications, postFailure, postNotice } from "@/lib/notify";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { NotifyBell } from "./Bell";
 import { NotifyLayer } from "./NotifyLayer";
 import { NotifyShell } from "./NotifyShell";
+import { notifications, postFailure, postNotice } from "./notify";
 
 const PROJECT = "/test/workspace";
 let snapshot: unknown = { ...fixture, asks: [] };

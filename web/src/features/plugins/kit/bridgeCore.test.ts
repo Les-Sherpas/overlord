@@ -290,37 +290,6 @@ describe("the plugin kit following a session", () => {
     fromHost({ event: live, kind: "session-event", session: "Lead", v: 1 }, {});
     expect(seen).toEqual([["Lead", live]]);
   });
-
-  it("ignores a host frame whose fields are not the contract's", async () => {
-    const themed = vi.fn();
-    const changed = vi.fn();
-    const events = vi.fn();
-    plugin().onTheme(themed);
-    plugin().onChanged(changed);
-    plugin().onSessionEvent(events);
-    fromHost({ ...INIT, theme: { colours: {}, scheme: "dark" } });
-    expect(document.documentElement.getAttribute("data-overlord-scheme")).toBeNull();
-    fromHost(INIT);
-    fromHost({ kind: "theme", theme: { ...THEME, fonts: null }, v: 1 });
-    fromHost({ kind: "changed", topics: ["plugin", 7], v: 1 });
-    fromHost({ event: null, kind: "session-event", session: "Lead", v: 1 });
-    fromHost({ event: {}, kind: "session-event", session: 3, v: 1 });
-    expect(themed).not.toHaveBeenCalled();
-    expect(changed).not.toHaveBeenCalled();
-    expect(events).not.toHaveBeenCalled();
-    await expect(plugin().ready).resolves.toMatchObject({ kind: "init" });
-  });
-
-  it("rejects with the defaults when the host's error is not one it can read", async () => {
-    const refused = plugin().follow("Ann", "c2");
-    const [sent] = parent.postMessage.mock.calls.at(-1) as [{ id: number }];
-    fromHost({ error: { code: 4, reason: "scope" }, id: sent.id, kind: "result", ok: false, v: 1 });
-    await expect(refused).rejects.toMatchObject({
-      code: "unavailable",
-      message: "The host refused.",
-      reason: null,
-    });
-  });
 });
 
 it("the plugin SDK describes the contract version the host serves", () => {

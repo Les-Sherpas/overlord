@@ -75,14 +75,25 @@ const SUMMARY =
   "relative w-fit cursor-pointer py-1 marker:text-subtle-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:top-1/2 pointer-coarse:after:h-11 pointer-coarse:after:min-w-11 pointer-coarse:after:-translate-y-1/2";
 
 /**
- * The row's state, with keyboard focus kept on its control through a write, a reset and a refused write: a control the
- * request disabled or removed while the row (`item`) held focus gets it back, found in the control box (`box`).
- * `refocusAfterWrite` marks a write started from outside the row (its confirm dialog) as one that gives focus back.
+ * `label`, when given, is what the row shows inside a group that already names the rest (`Merge method` under its
+ * repo); the row's own label stays its controls' accessible name. `quietAsk`: the section already says every change
+ * asks to be confirmed, so the row does not.
  */
-function useFocusKeptRow(project: string, row: SettingRow) {
+export const Row = memo(function Row({
+  row,
+  project,
+  label,
+  quietAsk = false,
+}: {
+  readonly row: SettingRow;
+  readonly project: string;
+  readonly label?: string;
+  readonly quietAsk?: boolean;
+}) {
   const item = useRef<HTMLLIElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const hadFocus = useRef(false);
+  const id = useId();
   const focusControl = useCallback(
     () => box.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus(),
     [],
@@ -113,30 +124,6 @@ function useFocusKeptRow(project: string, row: SettingRow) {
       }
     }
   }, [failed, focusControl]);
-  const refocusAfterWrite = () => {
-    hadFocus.current = true;
-  };
-  return { box, focusControl, item, refocusAfterWrite, state };
-}
-
-/**
- * `label`, when given, is what the row shows inside a group that already names the rest (`Merge method` under its
- * repo); the row's own label stays its controls' accessible name. `quietAsk`: the section already says every change
- * asks to be confirmed, so the row does not.
- */
-export const Row = memo(function Row({
-  row,
-  project,
-  label,
-  quietAsk = false,
-}: {
-  readonly row: SettingRow;
-  readonly project: string;
-  readonly label?: string;
-  readonly quietAsk?: boolean;
-}) {
-  const id = useId();
-  const { box, focusControl, item, refocusAfterWrite, state } = useFocusKeptRow(project, row);
   const phone = useIsMobile();
   const text = description(row);
   // On a phone a long note shows its first sentence; the rest is one tap away.
@@ -347,7 +334,7 @@ export const Row = memo(function Row({
             <Button
               onClick={() => {
                 // The control is disabled while the write runs: focus goes back to it once the re-read is in.
-                refocusAfterWrite();
+                hadFocus.current = true;
                 state.confirmAsking();
               }}
               variant={warning === "" ? "default" : "destructive"}

@@ -39,20 +39,20 @@ function Page({
   const [shown, show] = useState<string | null>(open);
   return (
     <InboxPage
+      counts={counts}
+      error={error}
       hrefOf={() => "#"}
+      hrefOfTodo={(id) => `/inbox?todo=${id}`}
+      paging={{ loading: false, onPage: fn(), onSize: fn(), page, size: TODOS_PAGE }}
+      show={show}
+      shown={shown}
       now={NOW}
       onView={setView}
       open={fn()}
-      panel={{ hrefOf: (id) => `/inbox?todo=${id}`, show, shown }}
       project="/test/workspace"
+      rows={items}
       snapshot={SNAPSHOT}
-      todos={{
-        counts,
-        error,
-        paging: { loading: false, onPage: fn(), onSize: fn(), page, size: TODOS_PAGE },
-        rows: items,
-        total,
-      }}
+      total={total}
       view={view}
     />
   );

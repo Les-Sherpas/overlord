@@ -5,7 +5,7 @@ import { useContextReading } from "@overlord/core/usage/useContextReading";
 import { GaugeIcon, LoaderCircleIcon, ShrinkIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CompactDialog } from "@/features/chat/CompactDialog";
-import { postFailure, postNotice } from "@/lib/notify";
+import { postFailure, postNotice } from "@/features/notify/notify";
 
 const CONTEXT_CLASS: Record<ContextTone, string> = {
   destructive: "text-destructive",

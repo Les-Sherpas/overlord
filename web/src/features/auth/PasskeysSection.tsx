@@ -7,13 +7,6 @@ import { Link, useLocation } from "@tanstack/react-router";
 import { buttonVariants } from "@/components/ui/button";
 import { Callout } from "@/features/settings/Callout";
 
-/** The day a passkey was added (`Dec 15, 2026`). */
-const ADDED_DAY = new Intl.DateTimeFormat(LOCALE, {
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-});
-
 /**
  * The passkeys that sign in to this workspace, and the way to add one (for the owner's phone, or another computer). The
  * add page comes back here after.
@@ -40,7 +33,11 @@ export function PasskeysSection() {
               <span>
                 Added{" "}
                 <time dateTime={new Date(msOf(passkey.createdTs)).toISOString()}>
-                  {ADDED_DAY.format(msOf(passkey.createdTs))}
+                  {new Date(msOf(passkey.createdTs)).toLocaleDateString(LOCALE, {
+                    day: "numeric",
+                    month: "short",
+                    year: "numeric",
+                  })}
                 </time>
               </span>
               <span className="truncate font-mono text-muted-foreground text-xs" title={passkey.id}>

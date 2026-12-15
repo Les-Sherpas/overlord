@@ -1,4 +1,5 @@
 import { messageOf } from "@overlord/api/errors";
+import { useBriefAsks } from "@overlord/core/brief/useBriefPanel";
 import {
   isPromptTab,
   isScreenTab,
@@ -11,6 +12,7 @@ import {
 import { reasonParts } from "@overlord/core/notify/words";
 import { cn } from "cn";
 import {
+  BellIcon,
   ListTodoIcon,
   PanelRightCloseIcon,
   PlusIcon,
@@ -18,8 +20,7 @@ import {
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react";
-import { type KeyboardEvent, type RefObject, useEffect, useRef } from "react";
-import { HEADER_BAR, HEADER_INSET } from "@/components/page/PageHeader";
+import { type KeyboardEvent, useEffect, useRef } from "react";
 import { SourceMark } from "@/components/SourceMark";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
@@ -30,37 +31,18 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SheetClose } from "@/components/ui/sheet";
+import { postNotice } from "@/features/notify/notify";
 import { SCREEN_ICONS } from "@/features/plugins/screenIcons";
-import { postNotice } from "@/lib/notify";
+import { HEADER_BAR, HEADER_INSET } from "@/features/shell/PageHeader";
 import { useDock, useFocusRequest } from "./DockProvider";
 import { DOCK_SHORTCUT } from "./shortcut";
-import { BUILTIN_TABS, isBuiltinTab } from "./tabs/builtin";
 
-/**
- * A strip too narrow for its tabs scrolls: a tab that becomes the shown one (opened, picked, a row's link) comes into
- * view, and the strip stays at its start whenever the shown tab fits from there, so the first tab is never cut.
- */
-function useRevealActiveTab(
-  buttons: RefObject<Map<Tab, HTMLButtonElement>>,
-  active: Tab,
-  count: number,
-) {
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a tab opened or closed changes what fits; the strip is read from the DOM.
-  useEffect(() => {
-    const tab = buttons.current.get(active)?.parentElement;
-    const list = tab?.parentElement;
-    if (tab != null && list != null) {
-      const right = tab.offsetLeft + tab.offsetWidth;
-      if (right <= list.clientWidth) {
-        list.scrollLeft = 0;
-      } else if (right > list.scrollLeft + list.clientWidth) {
-        list.scrollLeft = right - list.clientWidth;
-      } else if (tab.offsetLeft < list.scrollLeft) {
-        list.scrollLeft = tab.offsetLeft;
-      }
-    }
-  }, [active, count]);
-}
+const LABEL = {
+  artifacts: "Artifacts",
+  brief: "Brief",
+  files: "Files",
+  notifications: "Notifications",
+} as const;
 
 export const tabId = (tab: Tab) => `dock-tab-${tab}`;
 export const panelId = (tab: Tab) => `dock-panel-${tab}`;
@@ -72,20 +54,41 @@ export const panelId = (tab: Tab) => `dock-panel-${tab}`;
  */
 export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
   const dock = useDock();
+  const asks = useBriefAsks(dock.main, dock.project);
   const buttons = useRef(new Map<Tab, HTMLButtonElement>());
   // Brief and the resident plugin screens stay; every other tab closes from the strip.
   const isClosable = (tab: Tab) =>
-    !(isBuiltinTab(tab) && BUILTIN_TABS[tab].close === null) &&
+    tab !== "brief" &&
     !(isScreenTab(tab) && dock.registry.byKey.get(tab)?.placement === "resident");
   const launchable = dock.registry.launcher.filter(
     (entry) => !dock.state.screens.open.includes(entry.key),
   );
-  useRevealActiveTab(buttons, dock.active, dock.tabs.length);
+  // A strip too narrow for its tabs scrolls: a tab that becomes the shown one (opened, picked, a row's link) comes into
+  // view, and the strip stays at its start whenever the shown tab fits from there, so the first tab is never cut.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a tab opened or closed changes what fits; the strip is read from the DOM.
+  useEffect(() => {
+    const tab = buttons.current.get(dock.active)?.parentElement;
+    const list = tab?.parentElement;
+    if (tab != null && list != null) {
+      const right = tab.offsetLeft + tab.offsetWidth;
+      if (right <= list.clientWidth) {
+        list.scrollLeft = 0;
+      } else if (right > list.scrollLeft + list.clientWidth) {
+        list.scrollLeft = right - list.clientWidth;
+      } else if (tab.offsetLeft < list.scrollLeft) {
+        list.scrollLeft = tab.offsetLeft;
+      }
+    }
+  }, [dock.active, dock.tabs.length]);
   useFocusRequest("tab", () => buttons.current.get(dock.active)?.focus());
   // Closing the shown tab shows the Brief, and the focus follows it there; closing another leaves both where they are.
   const closeTab = (tab: Tab) => {
-    if (isBuiltinTab(tab)) {
-      BUILTIN_TABS[tab].close?.(dock);
+    if (tab === "files") {
+      dock.closeFiles();
+    } else if (tab === "artifacts") {
+      dock.closeArtifacts();
+    } else if (tab === "notifications") {
+      dock.closeNotifications();
     } else if (isTerminalTab(tab)) {
       dock.terminals.close(tab).catch((error: unknown) =>
         postNotice({
@@ -99,7 +102,7 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
       dock.prompts.close(tab);
     } else if (isScreenTab(tab)) {
       dock.screens.close(tab);
-    } else {
+    } else if (tab !== "brief") {
       dock.items.close(tab);
     }
     if (tab === dock.active) {
@@ -149,13 +152,12 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
           const screen = isScreenTab(tab) ? dock.registry.byKey.get(tab) : undefined;
           const status = isScreenTab(tab) ? dock.state.screenStatus[tab] : undefined;
           const ScreenIcon = screen === undefined ? null : SCREEN_ICONS[screen.icon];
-          const builtin = isBuiltinTab(tab) ? BUILTIN_TABS[tab] : null;
           const label =
             item?.title ??
             terminal?.title ??
             (prompt === null ? null : `Prompt · ${prompt}`) ??
             screen?.title ??
-            builtin?.label;
+            LABEL[tab as keyof typeof LABEL];
           return (
             <span
               className="group/tab relative flex shrink-0 items-stretch text-muted-foreground"
@@ -191,9 +193,9 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
                 {ScreenIcon === null ? null : (
                   <ScreenIcon aria-hidden="true" className="size-4 shrink-0" />
                 )}
-                {builtin?.Icon == null ? null : (
-                  <builtin.Icon aria-hidden="true" className="size-4 shrink-0" />
-                )}
+                {tab === "notifications" ? (
+                  <BellIcon aria-hidden="true" className="size-4 shrink-0" />
+                ) : null}
                 {terminal === null ? null : (
                   <SquareTerminalIcon aria-hidden="true" className="size-4 shrink-0" />
                 )}
@@ -223,7 +225,18 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
                     </span>
                   </span>
                 )}
-                {builtin?.Badge == null ? null : <builtin.Badge />}
+                {tab === "brief" && asks.count > 0 ? (
+                  <span className="rounded-sm bg-warn-soft px-1.5 text-2xs font-semibold text-warn tabular-nums">
+                    {/* The rolling digits are drawn for the eye; the words below say the number. */}
+                    <span aria-hidden="true">
+                      <Count value={asks.count} />
+                    </span>
+                    <span className="sr-only">
+                      {" "}
+                      {asks.count} {asks.label} waiting on you
+                    </span>
+                  </span>
+                ) : null}
               </button>
               {isClosable(tab) ? (
                 <button

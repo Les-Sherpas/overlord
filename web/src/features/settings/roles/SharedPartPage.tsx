@@ -30,7 +30,10 @@ import { PART_HEADING, ROW_LIST } from "../Row";
 import { type StartChange, useChangeFlow } from "./ChangeFlow";
 import { PartEditor } from "./PartEditor";
 import { readersOf } from "./RoleStack";
-import { sessionsWord } from "./sessionsWord";
+
+function sessionsWord(n: number): string {
+  return n === 1 ? "1 session" : `${n} sessions`;
+}
 
 /** One role on a shared part's page: where it reads the part, and what it can do about it. */
 function ReaderRow({

@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { stubMatchMedia } from "@/test/matchMedia";
-import { TICKETS_VIEW, TicketsPage } from "./TicketsPage";
+import { SESSIONS_VIEW, SessionsPage } from "./SessionsPage";
 
 const NOW = Date.parse("2026-12-08T17:00:00Z");
 
@@ -42,7 +42,7 @@ function openPanel(pages: readonly Entry[][], head?: number): HTMLElement {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <SidebarProvider>
-        <TicketsPage
+        <SessionsPage
           hrefOf={() => "#"}
           hrefOfTicket={() => "#"}
           now={NOW}
@@ -52,7 +52,7 @@ function openPanel(pages: readonly Entry[][], head?: number): HTMLElement {
           show={vi.fn()}
           shown="fix-login"
           snapshot={snapshot}
-          view={TICKETS_VIEW}
+          view={SESSIONS_VIEW}
         />
       </SidebarProvider>
     </QueryClientProvider>,
@@ -241,7 +241,7 @@ describe("the ticket's history", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <SidebarProvider>
-          <TicketsPage
+          <SessionsPage
             hrefOf={() => "#"}
             hrefOfTicket={() => "#"}
             now={NOW}
@@ -251,7 +251,7 @@ describe("the ticket's history", () => {
             show={vi.fn()}
             shown="fix-login"
             snapshot={snapshot}
-            view={TICKETS_VIEW}
+            view={SESSIONS_VIEW}
           />
         </SidebarProvider>
       </QueryClientProvider>,
@@ -287,7 +287,7 @@ describe("the ticket's history", () => {
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <SidebarProvider>
-          <TicketsPage
+          <SessionsPage
             hrefOf={() => "#"}
             hrefOfTicket={() => "#"}
             now={NOW}
@@ -297,7 +297,7 @@ describe("the ticket's history", () => {
             show={vi.fn()}
             shown="fix-login"
             snapshot={snapshot}
-            view={TICKETS_VIEW}
+            view={SESSIONS_VIEW}
           />
         </SidebarProvider>
       </QueryClientProvider>,
@@ -336,7 +336,7 @@ describe("the ticket's history", () => {
     const view = (h: number) => (
       <QueryClientProvider client={client}>
         <SidebarProvider>
-          <TicketsPage
+          <SessionsPage
             hrefOf={() => "#"}
             hrefOfTicket={() => "#"}
             now={NOW}
@@ -346,7 +346,7 @@ describe("the ticket's history", () => {
             show={vi.fn()}
             shown="fix-login"
             snapshot={snapshot(h)}
-            view={TICKETS_VIEW}
+            view={SESSIONS_VIEW}
           />
         </SidebarProvider>
       </QueryClientProvider>

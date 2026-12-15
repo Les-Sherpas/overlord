@@ -11,12 +11,24 @@ import {
   storedReadingAfter,
 } from "@overlord/core/reading/reading";
 import { useSyncExternalStore } from "react";
-import { createListeners } from "@/lib/listeners";
 import { readStored, writeStored } from "@/lib/storage";
 import { loadReadingFont } from "./fonts";
 import { osTextScale } from "./osText";
 
-const { notify, subscribe } = createListeners();
+const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
 
 /** The last stored string and what it parsed to: one snapshot per value, as `useSyncExternalStore` needs. */
 let cached: { raw: string | null; reading: Reading } = { raw: null, reading: DEFAULT_READING };

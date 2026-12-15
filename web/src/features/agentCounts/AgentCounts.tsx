@@ -4,8 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { BotIcon } from "lucide-react";
 import { Fragment } from "react";
-import { SHEET_ROW, STRIP_CELL } from "@/components/page/strip";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { SHEET_ROW, STRIP_CELL } from "@/features/shell/strip";
 
 /**
  * Every workspace's sessions, their running agents and those agents' running subagents: the host's counts, as the usage

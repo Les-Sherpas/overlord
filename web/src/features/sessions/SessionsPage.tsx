@@ -9,9 +9,9 @@ import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { ListTodoIcon } from "lucide-react";
 import { useRef } from "react";
-import { PageHeader } from "@/components/page/PageHeader";
 import { Button } from "@/components/ui/button";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
+import { PageHeader } from "@/features/shell/PageHeader";
 import { useDataTable } from "@/features/table/DataTable";
 import { usePanelFocus } from "@/features/table/panelParts";
 import { Alerts } from "@/features/workspace/Alerts";
@@ -24,7 +24,7 @@ import { Pulse } from "./Pulse";
 import { TicketPanel } from "./TicketPanel";
 
 /** The table's view with nothing in its URL: the open tickets, then the closed ones (folded), in order. */
-export const TICKETS_VIEW: View = {
+export const SESSIONS_VIEW: View = {
   filters: {},
   group: "band",
   q: "",
@@ -39,7 +39,7 @@ export const TICKETS_VIEW: View = {
  * session's oldest ask; when the last one is answered, "No asks left" is said aloud.
  */
 
-export function TicketsPage({
+export function SessionsPage({
   snapshot,
   project,
   open,
@@ -83,12 +83,11 @@ export function TicketsPage({
   const progress = flagOn(snapshot, "progress", false);
   const list = useDataTable<PanelRow>({
     columns: panelColumns({ asks, now, progress, ticketLink, vocab }),
-    defaults: {
-      folded: ["band:closed"],
-      sort: TICKETS_VIEW.sort,
-      // The ID is the ticket panel's fact and a copy control: a column the reader turns on, not one every row carries.
-      hidden: ["id"],
-    },
+    current: shown,
+    defaultFolded: ["band:closed"],
+    defaultSort: SESSIONS_VIEW.sort,
+    // On a phone the Filter button folds into View, so the title fits beside the toolbar, the bell and the dock's button.
+    filterInView: true,
     empty: {
       action:
         main === null ? undefined : (
@@ -113,20 +112,15 @@ export function TicketsPage({
     name: "tasks",
     noun: (n) => word(vocab, "ticket", { count: n }),
     onView,
+    // The ID is the ticket panel's fact and a copy control: a column the reader turns on, not one every row carries.
+    defaultHidden: ["id"],
+    rowAttention: attentionOf,
+    rowFlash: (r) => (r.from === undefined ? undefined : shapeTone(stateShape(r))),
+    rowHint: () => "Show its panel",
     rowId: (r) => r.subject.slug,
-    rowOptions: {
-      current: shown,
-      attention: attentionOf,
-      flash: (r) => (r.from === undefined ? undefined : shapeTone(stateShape(r))),
-      hint: () => "Show its panel",
-      link: (r) => ticketLink(r.subject.slug),
-    },
+    rowLink: (r) => ticketLink(r.subject.slug),
     rows,
-    toolbarOptions: {
-      // On a phone the Filter button folds into View, so the title fits beside the toolbar, the bell and the dock's button.
-      filterInView: true,
-      searchLabel: `/ search ${tickets}`,
-    },
+    searchLabel: `/ search ${tickets}`,
     view,
   });
   return (
@@ -156,7 +150,7 @@ export function TicketsPage({
               panelRef={peek}
               from={changes.get(openRow.subject.slug)}
               progress={progress}
-              row={openRow}
+              r={openRow}
               ticketLink={ticketLink}
             />
           )}

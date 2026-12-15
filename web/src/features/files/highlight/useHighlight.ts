@@ -31,16 +31,12 @@ function theWorker(): Worker {
 
 /**
  * Tokens for `text` in `lang`, block by block as the worker posts them. Null when `lang` is null, the browser has no
- * Worker, or the worker failed: the text stays plain. Blocks are kept with the text and language they colour, so a new
- * text never shows the previous one's tokens.
+ * Worker, or the worker failed: the text stays plain.
  */
 export function useHighlight(text: string, lang: Lang | null): TokenBlocks | null {
-  const [held, setHeld] = useState<{
-    readonly text: string;
-    readonly lang: Lang | null;
-    readonly blocks: TokenBlocks | null;
-  }>({ blocks: null, lang, text });
+  const [blocks, setBlocks] = useState<TokenBlocks | null>(null);
   useEffect(() => {
+    setBlocks(null);
     if (lang === null || typeof Worker === "undefined") {
       return;
     }
@@ -48,18 +44,17 @@ export function useHighlight(text: string, lang: Lang | null): TokenBlocks | nul
     listeners.set(id, (reply) => {
       if ("failed" in reply) {
         listeners.delete(id);
-        setHeld({ blocks: null, lang, text });
+        setBlocks(null);
         return;
       }
       if (reply.last) {
         listeners.delete(id);
       }
       startTransition(() => {
-        setHeld((prev) => {
-          const mine = prev.text === text && prev.lang === lang ? prev.blocks : null;
-          const next: (readonly TokenLine[] | undefined)[] = mine === null ? [] : [...mine];
+        setBlocks((prev) => {
+          const next: (readonly TokenLine[] | undefined)[] = prev === null ? [] : [...prev];
           next[reply.index] = reply.lines;
-          return { blocks: next, lang, text };
+          return next;
         });
       });
     });
@@ -69,5 +64,5 @@ export function useHighlight(text: string, lang: Lang | null): TokenBlocks | nul
       worker?.postMessage({ cancel: true, id } satisfies HighlightCancel);
     };
   }, [text, lang]);
-  return held.text === text && held.lang === lang ? held.blocks : null;
+  return blocks;
 }

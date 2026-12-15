@@ -54,10 +54,15 @@ import {
   useRef,
   useState,
 } from "react";
-import { Markdown, NoImage } from "@/components/Markdown";
+import { Markdown } from "@/components/Markdown";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { SplitHandle, SummaryPane, useSummarySplit } from "./SummarySplit";
 import { useClamped } from "./useClamped";
+
+/** Notes carry no pictures: the panel draws none. */
+function NoImage() {
+  return null;
+}
 
 /** A line of entry text whose block wrappers take no margin, so they sit on the line they are drawn in. */
 const INLINE =

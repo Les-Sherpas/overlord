@@ -64,6 +64,9 @@ function Inbox() {
   return (
     <InboxPage
       {...table}
+      counts={answer.data?.counts}
+      error={answer.isError ? messageOf(answer.error) : null}
+      hrefOfTodo={panel.hrefOf}
       now={now}
       onView={(view: View) =>
         void navigate({
@@ -72,36 +75,33 @@ function Inbox() {
           to: ".",
         })
       }
-      panel={panel}
-      project={project}
-      snapshot={snapshot.data}
-      todos={{
-        counts: answer.data?.counts,
-        error: answer.isError ? messageOf(answer.error) : null,
-        paging: {
-          loading: answer.isPlaceholderData,
-          onPage: (to) =>
-            void navigate({
-              search: (prev) => ({ ...prev, page: to === 1 ? undefined : to, todo: undefined }),
-              to: ".",
+      paging={{
+        loading: answer.isPlaceholderData,
+        onPage: (to) =>
+          void navigate({
+            search: (prev) => ({ ...prev, page: to === 1 ? undefined : to, todo: undefined }),
+            to: ".",
+          }),
+        onSize: (to) =>
+          void navigate({
+            replace: true,
+            search: (prev) => ({
+              ...prev,
+              page: undefined,
+              size: to === TODOS_PAGE ? undefined : to,
+              todo: undefined,
             }),
-          onSize: (to) =>
-            void navigate({
-              replace: true,
-              search: (prev) => ({
-                ...prev,
-                page: undefined,
-                size: to === TODOS_PAGE ? undefined : to,
-                todo: undefined,
-              }),
-              to: ".",
-            }),
-          page,
-          size,
-        },
-        rows: answer.data?.items ?? [],
-        total: answer.data?.total ?? 0,
+            to: ".",
+          }),
+        page,
+        size,
       }}
+      project={project}
+      rows={answer.data?.items ?? []}
+      show={panel.show}
+      shown={panel.shown}
+      snapshot={snapshot.data}
+      total={answer.data?.total ?? 0}
     />
   );
 }

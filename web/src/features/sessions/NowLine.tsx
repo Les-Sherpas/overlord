@@ -7,8 +7,13 @@
 import { cn } from "cn";
 import { ChevronDownIcon } from "lucide-react";
 import { useRef, useState } from "react";
-import { Markdown, NoImage } from "@/components/Markdown";
+import { Markdown } from "@/components/Markdown";
 import { useClamped } from "./useClamped";
+
+/** Notes carry no pictures: the panel draws none. */
+function NoImage() {
+  return null;
+}
 
 export function NowLine({
   summary,

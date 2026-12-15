@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { agoPast, fullDateTime, LOCALE, spanShort } from "./time";
+import { agoPast, spanShort } from "./time";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -11,12 +11,6 @@ test("loads in a browser without Intl.DurationFormat, so the page can say to cha
   // A fresh load under the stubbed Intl: what this test exercises is the module's load itself.
   const time = await import("./time");
   expect(time.ago(0, 12 * 60_000)).toBe("12m ago");
-});
-
-test("writes an instant in full exactly as toLocaleString does", () => {
-  for (const ms of [0, 1_800_000_000_000, 1_765_791_903_000]) {
-    expect(fullDateTime(ms)).toBe(new Date(ms).toLocaleString(LOCALE));
-  }
 });
 
 test("writes a span in its largest unit, in English", () => {

@@ -8,7 +8,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider } from "@/components/ui/sidebar";
-import { TICKETS_VIEW, TicketsPage } from "./TicketsPage";
+import { SESSIONS_VIEW, SessionsPage } from "./SessionsPage";
 
 const NOW = 1_800_000_020_000;
 
@@ -53,7 +53,7 @@ function openPanel({ alerts, state, watcher, waiting, progress, node }: Patch = 
   render(
     <QueryClientProvider client={new QueryClient()}>
       <SidebarProvider>
-        <TicketsPage
+        <SessionsPage
           hrefOf={() => "#"}
           hrefOfTicket={() => "#"}
           now={NOW}
@@ -63,7 +63,7 @@ function openPanel({ alerts, state, watcher, waiting, progress, node }: Patch = 
           show={vi.fn()}
           shown="fix-login"
           snapshot={snapshot}
-          view={TICKETS_VIEW}
+          view={SESSIONS_VIEW}
         />
       </SidebarProvider>
     </QueryClientProvider>,

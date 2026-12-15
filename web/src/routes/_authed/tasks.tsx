@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { QueryWait } from "@/components/RouteError";
-import { TICKETS_VIEW, TicketsPage } from "@/features/sessions/TicketsPage";
+import { SESSIONS_VIEW, SessionsPage } from "@/features/sessions/SessionsPage";
 import { usePanelSearch } from "@/features/table/panelRoute";
 import { useTableRoute } from "@/features/table/route";
 
@@ -23,7 +23,7 @@ export const Route = createFileRoute("/_authed/tasks")({
 /** The tasks' table over the snapshot the shell polls, under the key the actions invalidate. */
 function Tasks() {
   const { project, ...search } = Route.useSearch();
-  const table = useTableRoute(search, TICKETS_VIEW);
+  const table = useTableRoute(search, SESSIONS_VIEW);
   const panel = usePanelSearch("task");
   const now = useNowEvery(AGE_STEP_MS);
   const snapshot = useQuery(snapshotQuery(project));
@@ -31,7 +31,7 @@ function Tasks() {
     return <QueryWait query={snapshot} />;
   }
   return (
-    <TicketsPage
+    <SessionsPage
       {...table}
       hrefOfTicket={panel.hrefOf}
       now={now}

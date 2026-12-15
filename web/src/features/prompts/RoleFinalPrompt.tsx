@@ -10,15 +10,11 @@ import {
   CopyButton,
   META,
   PromptPieceList,
-  piecesWithTools,
   SizeLine,
   SourceFilter,
   ToolsLayer,
   useFilteredPieces,
 } from "./PromptPieces";
-
-/** One ask to scroll to a generated text: `seq` tells two asks for the same text apart. */
-export type ReadRequest = { readonly what: GeneratedV1; readonly seq: number };
 
 /**
  * A role's Final prompt, as a preview: what a session of role `profile` reads of Overlord's texts, rendered for a
@@ -26,7 +22,7 @@ export type ReadRequest = { readonly what: GeneratedV1; readonly seq: number };
  * section, the peers text, its MCP instructions and tools) marked as generated. omp's own blocks (base prompt, skills,
  * the repo's AGENTS.md, other servers) depend on the session and its directory: a live session's prompt tab shows them.
  * Self-contained, so Settings → Roles mounts it as the role's Final prompt tab. `reveal` scrolls to one of Overlord's
- * texts once the prompt is read (the Tools layer opened): once for each new `seq`, never again when the prompt is read
+ * texts once the prompt is read (the Tools layer opened): once for each new `n`, never again when the prompt is read
  * anew, so a refetch leaves the reader where they are.
  */
 export function RoleFinalPrompt({
@@ -36,7 +32,7 @@ export function RoleFinalPrompt({
 }: {
   readonly project: string;
   readonly profile: Profile;
-  readonly reveal?: ReadRequest | null;
+  readonly reveal?: { readonly what: GeneratedV1; readonly n: number } | null;
 }) {
   const read = useQuery(roleAssemblyQuery(project, profile));
   const view = useMemo(
@@ -46,15 +42,10 @@ export function RoleFinalPrompt({
   const root = useRef<HTMLElement>(null);
   const revealed = useRef<number | null>(null);
   useEffect(() => {
-    if (
-      reveal === undefined ||
-      reveal === null ||
-      view === null ||
-      revealed.current === reveal.seq
-    ) {
+    if (reveal === undefined || reveal === null || view === null || revealed.current === reveal.n) {
       return;
     }
-    revealed.current = reveal.seq;
+    revealed.current = reveal.n;
     const key = view.generated[reveal.what];
     let target: Element | null = null;
     if (reveal.what === "tools") {
@@ -67,7 +58,7 @@ export function RoleFinalPrompt({
     }
     target?.scrollIntoView({ block: "start" });
   }, [reveal, view]);
-  const all = piecesWithTools(view);
+  const all = useMemo(() => [...(view?.pieces ?? []), ...(view?.tools ?? [])], [view]);
   const { filter, shown } = useFilteredPieces(all);
   if (view === null) {
     return read.isError ? (

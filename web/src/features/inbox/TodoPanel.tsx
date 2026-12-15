@@ -46,10 +46,12 @@ import { LevelPicker, StatePicker } from "./pickers";
 import { TodoActions } from "./TodoActions";
 
 /** An instant as the reader's locale writes a date and a time. */
-const DATE_TIME = new Intl.DateTimeFormat(LOCALE, { dateStyle: "medium", timeStyle: "short" });
+function dateTime(ms: number): string {
+  return new Date(ms).toLocaleString(LOCALE, { dateStyle: "medium", timeStyle: "short" });
+}
 
 export function TodoPanel({
-  row,
+  r,
   taskLink,
   panelRef,
   now,
@@ -57,14 +59,14 @@ export function TodoPanel({
   onLeave,
   onStay,
 }: RowHooks & {
-  readonly row: TodoRow;
+  readonly r: TodoRow;
   /** The carrying ticket's session chat; null when it has no session, or the todo no ticket. */
   readonly taskLink: InAppLink | null;
   readonly panelRef: Ref<HTMLElement>;
   readonly now: number;
   readonly onClose: () => void;
 }) {
-  const { todo, channels, task, taskStatus } = row;
+  const { todo, channels, task, taskStatus } = r;
   const { vocab } = usePanel();
   const titleId = useId();
   // The panel is portaled into the dock once its tab's body exists: it takes the focus as it mounts (a row swapped in is
@@ -138,9 +140,7 @@ export function TodoPanel({
           )}
           {todo.state === "postponed" ? (
             <Fact label="Postponed until">
-              {todo.postponed_until === null
-                ? "forever"
-                : DATE_TIME.format(msOf(todo.postponed_until))}
+              {todo.postponed_until === null ? "forever" : dateTime(msOf(todo.postponed_until))}
             </Fact>
           ) : null}
         </dl>
@@ -167,9 +167,7 @@ function SourceFacts({ sources }: { readonly sources: TodoListed["sources"] }) {
                 .join(" · ")}
             </span>
             {s.msg_ts === null ? null : (
-              <span className="text-xs text-muted-foreground">
-                {DATE_TIME.format(msOf(s.msg_ts))}
-              </span>
+              <span className="text-xs text-muted-foreground">{dateTime(msOf(s.msg_ts))}</span>
             )}
             {s.permalink === null ? null : (
               <a

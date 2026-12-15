@@ -1,6 +1,6 @@
 import { popOf } from "@overlord/core/notify/notify";
 import { useEffect } from "react";
-import { notifications, useNotifications } from "@/lib/notify";
+import { notifications, useNotifications } from "./notify";
 import { PopUp } from "./PopUp";
 import { FloatingWork } from "./WorkSlot";
 

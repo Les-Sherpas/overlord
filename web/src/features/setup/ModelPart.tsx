@@ -180,11 +180,11 @@ function ModelField({
 
 /** The session host not answering: what it means, and Check again. */
 function HostDown({
-  check,
+  c,
   rechecking,
   recheck,
 }: {
-  readonly check: Check;
+  readonly c: Check;
   readonly rechecking: boolean;
   readonly recheck: () => void;
 }) {
@@ -202,7 +202,7 @@ function HostDown({
         <Button disabled={rechecking} focusableWhenDisabled onClick={recheck}>
           {rechecking ? "Checking…" : "Check again"}
         </Button>
-        <TechnicalDetail text={check.detail} />
+        <TechnicalDetail text={c.detail} />
       </div>
     </Card>
   );
@@ -268,7 +268,7 @@ export function ModelPart({
         />
       ) : null}
       {host !== undefined && !host.ok ? (
-        <HostDown check={host} recheck={recheck} rechecking={rechecking} />
+        <HostDown c={host} recheck={recheck} rechecking={rechecking} />
       ) : null}
       {data.mimic === "connected" && modelsOk ? (
         <p className="flex items-center gap-2" role="status">

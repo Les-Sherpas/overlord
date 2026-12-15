@@ -18,11 +18,10 @@ import {
 import { type MemoryPageModel, useMemoryPage } from "@overlord/core/memory/useMemoryPage";
 import { useNow } from "@overlord/core/now";
 import { type PanelLink, ticketLink } from "@overlord/core/panel/context";
-import { agoOrDay, fullDateTime, msOf } from "@overlord/core/time";
+import { agoOrDay, LOCALE, msOf } from "@overlord/core/time";
 import { cn } from "cn";
 import { BrainIcon, SearchIcon, Trash2Icon, TriangleAlertIcon, XIcon } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
-import { PageHeader } from "@/components/page/PageHeader";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -37,6 +36,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { PageHeader } from "@/features/shell/PageHeader";
 import { TableEmpty } from "@/features/table/TableEmpty";
 import { WorkspacePage } from "@/features/workspace/Page";
 import { followInApp } from "@/lib/links";
@@ -92,7 +92,7 @@ function MemoryRowView({
             {row.subject}
           </a>
         )}
-        <time dateTime={new Date(at).toISOString()} title={fullDateTime(at)}>
+        <time dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString(LOCALE)}>
           {agoOrDay(Math.min(at, now), now)}
         </time>
         <span className="ml-auto">
@@ -213,87 +213,6 @@ function FailureText({
 }
 
 /**
- * The Source and Time range filters. On a phone both groups share one row that scrolls sideways under the edge padding,
- * its right edge fading (Inbox's filter bar), so the first row stays within the first screen; a filter the page opens
- * with (Back, a link) is brought into view. `ref` is the row, where Clear filters puts focus back.
- */
-function FilterChips({
-  model,
-  vocab,
-  ref,
-}: {
-  readonly model: MemoryPageModel;
-  readonly vocab: Vocab;
-  readonly ref: RefObject<HTMLDivElement | null>;
-}) {
-  // "Any time" is pressed when nothing narrows, so it is not a filter to bring into view.
-  useEffect(() => {
-    const row = ref.current;
-    const pressed = row?.querySelectorAll('[aria-pressed="true"]:not([data-default])');
-    const last = pressed?.[pressed.length - 1];
-    if (row === null || row === undefined || last === undefined) {
-      return;
-    }
-    // 48px: past the row's 2rem fading edge.
-    const over = last.getBoundingClientRect().right - (row.getBoundingClientRect().right - 48);
-    if (over > 0) {
-      row.scrollLeft += over;
-    }
-  }, [ref]);
-  return (
-    <div
-      className="relative flex flex-wrap items-center gap-x-4 gap-y-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:gap-x-2 max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%_-_2rem),transparent)] max-sm:[scrollbar-width:none]"
-      ref={ref}
-    >
-      <ToggleGroup
-        aria-label="Source"
-        className="shrink-0"
-        multiple
-        onValueChange={(next) => model.setSources(SOURCE_ORDER.filter((s) => next.includes(s)))}
-        size="sm"
-        spacing={1}
-        value={[...model.sources]}
-        variant="button"
-      >
-        {SOURCE_ORDER.map((source) => (
-          <ToggleGroupItem
-            className="pointer-coarse:h-11 pointer-coarse:min-w-11"
-            key={source}
-            value={source}
-          >
-            {sourceLabel(source, vocab)}
-          </ToggleGroupItem>
-        ))}
-      </ToggleGroup>
-      <span aria-hidden="true" className="h-5 w-px shrink-0 bg-border sm:hidden" />
-      <ToggleGroup
-        aria-label="Time range"
-        className="shrink-0"
-        onValueChange={(next) => model.setRange((next[0] as RangeId | undefined) ?? "any")}
-        size="sm"
-        spacing={1}
-        value={[model.range]}
-        variant="button"
-      >
-        {RANGES.map((range) => (
-          <ToggleGroupItem
-            className="pointer-coarse:h-11 pointer-coarse:min-w-11"
-            data-default={range.id === "any" ? "" : undefined}
-            key={range.id}
-            value={range.id}
-          >
-            <span className="max-sm:sr-only">{range.label}</span>
-            <span aria-hidden="true" className="sm:hidden">
-              {range.short}
-            </span>
-          </ToggleGroupItem>
-        ))}
-      </ToggleGroup>
-    </div>
-  );
-}
-
-/**
  * The Memory page: what the workspace's local memory holds. A search box ranks rows as `overlord memory search` does
  * (each hit says in words how it ranked); without a search they list newest first, a page at a time. Sources and a
  * time range narrow either; the count line names those that hold. The search, sources and range are the route's
@@ -316,15 +235,30 @@ export function MemoryPage({
   readonly onFilter: (next: MemoryFilter) => void;
 }) {
   const nowMs = useNow();
-  const model = useMemoryPage(project, () => Date.now(), filter, onFilter);
+  const m = useMemoryPage(project, () => Date.now(), filter, onFilter);
   const searchBox = useRef<HTMLInputElement>(null);
   const chips = useRef<HTMLDivElement>(null);
-  const { page } = model;
+  const { page } = m;
   const unavailable = page !== undefined && page.backend !== "local";
   const settings: PanelLink = { search: { project, section: "sessions" }, to: "/settings" };
-  const showClear = model.draft !== "" || model.searched !== "";
+  const showClear = m.draft !== "" || m.searched !== "";
+  // On a phone the chips scroll sideways: a filter the page opens with (Back, a link) is brought into view. "Any time"
+  // is pressed when nothing narrows, so it is not one.
+  useEffect(() => {
+    const row = chips.current;
+    const pressed = row?.querySelectorAll('[aria-pressed="true"]:not([data-default])');
+    const last = pressed?.[pressed.length - 1];
+    if (row === null || row === undefined || last === undefined) {
+      return;
+    }
+    // 48px: past the row's 2rem fading edge.
+    const over = last.getBoundingClientRect().right - (row.getBoundingClientRect().right - 48);
+    if (over > 0) {
+      row.scrollLeft += over;
+    }
+  }, []);
   const clearFilters = () => {
-    model.clearFilters();
+    m.clearFilters();
     chips.current?.querySelector<HTMLElement>("button")?.focus();
   };
   return (
@@ -357,7 +291,7 @@ export function MemoryPage({
               className="flex items-center gap-2"
               onSubmit={(event) => {
                 event.preventDefault();
-                model.submit();
+                m.submit();
               }}
             >
               <div className="relative min-w-0 flex-1">
@@ -369,18 +303,18 @@ export function MemoryPage({
                     showClear && "pr-9",
                   )}
                   enterKeyHint="search"
-                  onChange={(event) => model.setDraft(event.target.value)}
+                  onChange={(event) => m.setDraft(event.target.value)}
                   placeholder="Search memory"
                   ref={searchBox}
                   type="search"
-                  value={model.draft}
+                  value={m.draft}
                 />
                 {showClear ? (
                   <Button
                     aria-label="Clear search"
                     className="absolute top-1/2 right-0.5 -translate-y-1/2"
                     onClick={() => {
-                      model.clear();
+                      m.clear();
                       searchBox.current?.focus();
                     }}
                     size="icon-xs"
@@ -395,16 +329,66 @@ export function MemoryPage({
                 Search
               </Button>
             </form>
-            <FilterChips model={model} ref={chips} vocab={vocab} />
+            {/* On a phone both groups share one row that scrolls sideways under the edge padding, its right edge
+                fading (Inbox's filter bar): the first row stays within the first screen. */}
+            <div
+              className="relative flex flex-wrap items-center gap-x-4 gap-y-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:gap-x-2 max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%_-_2rem),transparent)] max-sm:[scrollbar-width:none]"
+              ref={chips}
+            >
+              <ToggleGroup
+                aria-label="Source"
+                className="shrink-0"
+                multiple
+                onValueChange={(next) => m.setSources(SOURCE_ORDER.filter((s) => next.includes(s)))}
+                size="sm"
+                spacing={1}
+                value={[...m.sources]}
+                variant="button"
+              >
+                {SOURCE_ORDER.map((source) => (
+                  <ToggleGroupItem
+                    className="pointer-coarse:h-11 pointer-coarse:min-w-11"
+                    key={source}
+                    value={source}
+                  >
+                    {sourceLabel(source, vocab)}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+              <span aria-hidden="true" className="h-5 w-px shrink-0 bg-border sm:hidden" />
+              <ToggleGroup
+                aria-label="Time range"
+                className="shrink-0"
+                onValueChange={(next) => m.setRange((next[0] as RangeId | undefined) ?? "any")}
+                size="sm"
+                spacing={1}
+                value={[m.range]}
+                variant="button"
+              >
+                {RANGES.map((range) => (
+                  <ToggleGroupItem
+                    className="pointer-coarse:h-11 pointer-coarse:min-w-11"
+                    data-default={range.id === "any" ? "" : undefined}
+                    key={range.id}
+                    value={range.id}
+                  >
+                    <span className="max-sm:sr-only">{range.label}</span>
+                    <span aria-hidden="true" className="sm:hidden">
+                      {range.short}
+                    </span>
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            </div>
             {page === undefined ? (
-              model.failure === null ? (
+              m.failure === null ? (
                 <p className="text-sm text-muted-foreground" role="status">
                   Loading memory…
                 </p>
               ) : (
                 <TableEmpty
-                  action={<RetryButton onRetry={model.retry} retrying={model.retrying} />}
-                  description={<FailureText failure={model.failure} retrying={model.retrying} />}
+                  action={<RetryButton onRetry={m.retry} retrying={m.retrying} />}
+                  description={<FailureText failure={m.failure} retrying={m.retrying} />}
                   icon={<TriangleAlertIcon />}
                   title="Couldn't read memory"
                 />
@@ -413,7 +397,7 @@ export function MemoryPage({
               <MemoryList
                 clearFilters={clearFilters}
                 hrefOf={hrefOf}
-                model={model}
+                m={m}
                 open={open}
                 page={page}
                 project={project}
@@ -425,11 +409,11 @@ export function MemoryPage({
         )}
       </div>
       <p aria-live="polite" className="sr-only" role="status">
-        {model.notice}
+        {m.notice}
       </p>
       <AlertDialog
-        onOpenChange={(next) => (next || model.deleting ? undefined : model.ask(null))}
-        open={model.asking !== null}
+        onOpenChange={(next) => (next || m.deleting ? undefined : m.ask(null))}
+        open={m.asking !== null}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -438,31 +422,31 @@ export function MemoryPage({
               It leaves memory for good: no recall or search returns it again.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {model.asking === null ? null : (
+          {m.asking === null ? null : (
             <p className="line-clamp-4 rounded-md bg-muted px-3 py-2 text-sm break-words">
-              {excerpt(model.asking.text, 200).shown}
+              {excerpt(m.asking.text, 200).shown}
             </p>
           )}
-          {model.deleteFailure === null ? null : (
+          {m.deleteFailure === null ? null : (
             <p className="text-sm text-destructive" role="alert">
-              {model.deleteFailure}
+              {m.deleteFailure}
             </p>
           )}
           {/* While the delete runs both stay focusable, so focus never leaves the open dialog; the dialog refuses to
               close and the hook refuses a second delete. */}
           <AlertDialogFooter>
-            <AlertDialogCancel aria-disabled={model.deleting} className={BUSY}>
+            <AlertDialogCancel aria-disabled={m.deleting} className={BUSY}>
               Keep it
             </AlertDialogCancel>
             <Button
-              aria-busy={model.deleting}
+              aria-busy={m.deleting}
               className={BUSY}
-              disabled={model.deleting}
+              disabled={m.deleting}
               focusableWhenDisabled
-              onClick={() => void model.confirmDelete()}
+              onClick={() => void m.confirmDelete()}
               variant="destructive"
             >
-              {model.deleting ? <Spinner aria-hidden="true" /> : null}
+              {m.deleting ? <Spinner aria-hidden="true" /> : null}
               Delete row
             </Button>
           </AlertDialogFooter>
@@ -477,7 +461,7 @@ export function MemoryPage({
  * to retry, the rows and Show more; "No rows" with Clear filters when nothing matches.
  */
 function MemoryList({
-  model,
+  m,
   page,
   project,
   vocab,
@@ -486,7 +470,7 @@ function MemoryList({
   hrefOf,
   clearFilters,
 }: {
-  readonly model: MemoryPageModel;
+  readonly m: MemoryPageModel;
   readonly page: Page;
   readonly project: string;
   readonly vocab: Vocab;
@@ -495,9 +479,9 @@ function MemoryList({
   readonly hrefOf: (link: PanelLink) => string;
   readonly clearFilters: () => void;
 }) {
-  const { rows } = model;
-  const none = rows.length === 0 && !model.loading;
-  const filters = filterWords(model.sources, model.range, vocab);
+  const { rows } = m;
+  const none = rows.length === 0 && !m.loading;
+  const filters = filterWords(m.sources, m.range, vocab);
   return (
     <>
       {/* Under "No rows" the count adds nothing to read, so it is only heard. */}
@@ -507,7 +491,7 @@ function MemoryList({
           className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums"
           role="status"
         >
-          {model.loading ? (
+          {m.loading ? (
             <>
               <Spinner aria-hidden="true" className="size-3" />
               Searching…
@@ -518,24 +502,24 @@ function MemoryList({
             countLine(page, rows.length, filters)
           )}
         </p>
-        {model.filtered && !none ? (
+        {m.filtered && !none ? (
           <button className={TAP} onClick={clearFilters} type="button">
             Clear filters
           </button>
         ) : null}
       </div>
-      {model.failure === null ? null : (
+      {m.failure === null ? null : (
         <div className="flex items-center gap-3 text-sm text-destructive">
           <p>
-            <FailureText failure={model.failure} retrying={model.retrying} />
+            <FailureText failure={m.failure} retrying={m.retrying} />
           </p>
-          <RetryButton onRetry={model.retry} retrying={model.retrying} size="sm" />
+          <RetryButton onRetry={m.retry} retrying={m.retrying} size="sm" />
         </div>
       )}
       {rows.length === 0 ? (
         <TableEmpty
           action={
-            model.filtered ? (
+            m.filtered ? (
               <Button onClick={clearFilters} variant="outline">
                 Clear filters
               </Button>
@@ -555,17 +539,13 @@ function MemoryList({
         />
       ) : (
         <>
-          <ul
-            aria-busy={model.loading}
-            aria-label="Memory rows"
-            className="rounded-lg border bg-card"
-          >
+          <ul aria-busy={m.loading} aria-label="Memory rows" className="rounded-lg border bg-card">
             {rows.map((row) => (
               <MemoryRowView
                 hrefOf={hrefOf}
                 key={row.id}
                 now={nowMs}
-                onDelete={model.ask}
+                onDelete={m.ask}
                 open={open}
                 project={project}
                 row={row}
@@ -573,15 +553,15 @@ function MemoryList({
               />
             ))}
           </ul>
-          {model.hasMore ? (
+          {m.hasMore ? (
             <Button
-              aria-busy={model.loadingMore}
+              aria-busy={m.loadingMore}
               className="w-full"
-              disabled={model.loadingMore}
-              onClick={model.loadMore}
+              disabled={m.loadingMore}
+              onClick={m.loadMore}
               variant="outline"
             >
-              {model.loadingMore ? <Spinner aria-hidden="true" /> : null}
+              {m.loadingMore ? <Spinner aria-hidden="true" /> : null}
               Show {Math.min(MEMORY_PAGE, page.total - rows.length)} more
             </Button>
           ) : null}

@@ -19,12 +19,24 @@ import {
 } from "@overlord/core/theme/themeStore";
 import { THEME_TOKENS, type Theme } from "@overlord/core/theme/themeTokens";
 import { useSyncExternalStore } from "react";
-import { createListeners } from "@/lib/listeners";
 import { readStored, writeStored } from "@/lib/storage";
 
 export type ColourThemes = { readonly active: Theme; readonly customs: readonly Theme[] };
 
-const { notify, subscribe } = createListeners();
+const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
 
 /** The last stored strings and what they read as: one snapshot per value, as `useSyncExternalStore` needs. */
 let cached: { activeRaw: string | null; customsRaw: string | null; themes: ColourThemes } | null =

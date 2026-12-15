@@ -12,9 +12,9 @@ import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { CpuIcon } from "lucide-react";
-import { PageHeader } from "@/components/page/PageHeader";
 import { buttonVariants } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
+import { PageHeader } from "@/features/shell/PageHeader";
 import { useDataTable } from "@/features/table/DataTable";
 import { TableEmpty } from "@/features/table/TableEmpty";
 import { WorkspacePage } from "@/features/workspace/Page";
@@ -186,10 +186,10 @@ export function ProcessesPage({
   };
   const list = useDataTable({
     columns: processColumns(now, project, { cancel, chatOf, fallbacks, force, taskOf, untrack }),
-    defaults: {
-      // The page's own order is no change of the reader's: the View button stays unlit on it.
-      sort: PROCESSES_VIEW.sort,
-    },
+    // The page's own order is no change of the reader's: the View button stays unlit on it.
+    defaultSort: PROCESSES_VIEW.sort,
+    // On a phone the Filter button folds into View, so the title fits beside the toolbar.
+    filterInView: true,
     empty: {
       description:
         "Builds, tests and linters agents start show here while they run, and wait here when the Mac has no room for them.",
@@ -205,17 +205,11 @@ export function ProcessesPage({
     noun: (n) => (n === 1 ? "process" : "processes"),
     onView,
     rowId: (r) => r.id,
-    rowOptions: {
-      // The session that asked, when it is this workspace's: its chat is the one place a process leads to.
-      hint: (r) => (chatOf(r) === null ? null : "Open its chat"),
-      link: chatOf,
-    },
+    // The session that asked, when it is this workspace's: its chat is the one place a process leads to.
+    rowHint: (r) => (chatOf(r) === null ? null : "Open its chat"),
+    rowLink: chatOf,
     rows: data.entries,
-    toolbarOptions: {
-      // On a phone the Filter button folds into View, so the title fits beside the toolbar.
-      filterInView: true,
-      searchLabel: "/ search processes",
-    },
+    searchLabel: "/ search processes",
     view,
   });
   if (!data.enabled) {

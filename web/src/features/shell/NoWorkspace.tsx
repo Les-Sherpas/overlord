@@ -3,8 +3,8 @@ import { NO_VOCAB } from "@overlord/api/vocab";
 import { word } from "@overlord/core/vocab";
 import { Link } from "@tanstack/react-router";
 import { useId } from "react";
-import { PageHeader } from "@/components/page/PageHeader";
 import { buttonVariants } from "@/components/ui/button";
+import { PageHeader } from "@/features/shell/PageHeader";
 
 /**
  * What every page shows for a project overlordd records no workspace for: that it has none, the workspaces it does record (each

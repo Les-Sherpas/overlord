@@ -84,7 +84,10 @@ export function useSummarySplit(): SummarySplit {
     return () => observer.disconnect();
   }, [measure]);
   const current = chosen === null ? drawn : total > 0 ? clampSummary(chosen, total) : chosen;
-  const choose = (px: number, persist = true) => setStored({ summary: px }, persist);
+  const choose = useCallback(
+    (px: number, persist = true) => setStored({ summary: px }, persist),
+    [setStored],
+  );
   return {
     band,
     bandHeight,

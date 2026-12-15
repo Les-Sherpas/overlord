@@ -33,7 +33,7 @@ import {
 import type { ReactNode } from "react";
 
 /** What a list page's column says about itself beyond TanStack's own definition. */
-type ListColumnMeta = {
+export type ListColumnMeta = {
   /** Its name in the Group, Filter and Columns menus. */
   readonly label: string;
   /**

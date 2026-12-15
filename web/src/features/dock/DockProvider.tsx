@@ -38,8 +38,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { FileOpener } from "@/components/fileLinks";
 import { useIsMobile } from "@/components/ui/use-mobile";
+import { FileOpener } from "@/features/files/links";
 import { browserStore } from "@/lib/storage";
 import { useWidth } from "@/lib/useWidth";
 
@@ -137,8 +137,8 @@ export type DockApi = {
     readonly citation: Citation;
     readonly queueKey: string | undefined;
   }[];
-  /** The latest focus request; consumers match `target` and act when `request` changes. */
-  readonly focus: { readonly target: FocusTarget; readonly request: number } | null;
+  /** The latest focus request; consumers match `target` and act when `n` changes. */
+  readonly focus: { readonly target: FocusTarget; readonly n: number } | null;
   /** The last request a consumer answered (`useFocusRequest`). */
   readonly focusAnswered: RefObject<number | null>;
 };
@@ -181,12 +181,12 @@ export function useFocusRequest(target: FocusTarget, onFocus: () => void): void 
       onFocus();
     }
   });
-  const request = focus?.target === target ? focus.request : null;
+  const n = focus?.target === target ? focus.n : null;
   useEffect(() => {
-    if (request !== null) {
-      run(request);
+    if (n !== null) {
+      run(n);
     }
-  }, [request]);
+  }, [n]);
 }
 
 /** The cite function of `session`'s chat while it is on screen, null otherwise: Artifacts cites into that chat's composer. */

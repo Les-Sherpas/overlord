@@ -6,11 +6,11 @@ import { vocabQuery, word } from "@overlord/core/vocab";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { z } from "zod";
-import { PageHeader } from "@/components/page/PageHeader";
 import { QueryWait } from "@/components/RouteError";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { SessionChat } from "@/features/chat/SessionChat";
 import { NeedsYou } from "@/features/home/NeedsYou";
+import { PageHeader } from "@/features/shell/PageHeader";
 
 /** What a Tickets link carried while it was `/`: a saved view, or Show done. */
 const tasksSearch = viewSearch.extend({ done: z.literal(1).optional().catch(undefined) });

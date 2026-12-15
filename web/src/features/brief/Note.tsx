@@ -36,8 +36,8 @@ import { AnimatedItem } from "@/components/ui/animated-list";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useDock } from "@/features/dock/DockProvider";
+import { postNotice } from "@/features/notify/notify";
 import { useCopy } from "@/lib/copy";
-import { postNotice } from "@/lib/notify";
 import { MarkDone } from "./MarkDone";
 
 const UNTIL_ICONS: Readonly<Record<NonNullable<PinView["until"]>["kind"], LucideIcon>> = {

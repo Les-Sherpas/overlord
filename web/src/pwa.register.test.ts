@@ -1,4 +1,3 @@
-import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerServiceWorker, resetServiceWorker } from "./pwa";
 import { BUILD_META, CACHE_PREFIX } from "./sw/render";
@@ -45,7 +44,7 @@ afterEach(() => {
 describe("registerServiceWorker", () => {
   it("registers the worker for the whole origin and listens for its messages", () => {
     const workers = stubWorkers(Promise.resolve(registration()));
-    registerServiceWorker(new QueryClient());
+    registerServiceWorker();
     expect(workers.register).toHaveBeenCalledWith("/sw.js", { scope: "/" });
     expect(workers.addEventListener).toHaveBeenCalledWith("message", expect.any(Function));
     expect(workers.startMessages).toHaveBeenCalledOnce();
@@ -54,7 +53,7 @@ describe("registerServiceWorker", () => {
   it("asks overlordd for a new build when the page comes back to view and every half hour", async () => {
     const one = registration();
     stubWorkers(Promise.resolve(one));
-    registerServiceWorker(new QueryClient());
+    registerServiceWorker();
     await vi.advanceTimersByTimeAsync(0);
     expect(one.update).not.toHaveBeenCalled();
 
@@ -73,7 +72,7 @@ describe("registerServiceWorker", () => {
     const one = registration();
     one.update.mockRejectedValue(new Error("offline"));
     stubWorkers(Promise.resolve(one));
-    registerServiceWorker(new QueryClient());
+    registerServiceWorker();
     await vi.advanceTimersByTimeAsync(HALF_HOUR_MS);
     expect(one.update).toHaveBeenCalledOnce();
   });
@@ -81,7 +80,7 @@ describe("registerServiceWorker", () => {
   it("warns, and carries on without a worker, when the registration fails", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     stubWorkers(Promise.reject(new Error("blocked")));
-    registerServiceWorker(new QueryClient());
+    registerServiceWorker();
     await vi.advanceTimersByTimeAsync(0);
     expect(warn).toHaveBeenCalledWith("service worker registration failed", expect.any(Error));
   });
@@ -89,16 +88,16 @@ describe("registerServiceWorker", () => {
   it("registers nothing on the dev server, for a page that names no build, on /sw-reset, or without workers", () => {
     const workers = stubWorkers(Promise.resolve(registration()));
     vi.stubEnv("DEV", true);
-    registerServiceWorker(new QueryClient());
+    registerServiceWorker();
     vi.stubEnv("DEV", false);
     pageOfBuild(null);
-    registerServiceWorker(new QueryClient());
+    registerServiceWorker();
     pageOfBuild("b1");
     window.history.pushState({}, "", "/sw-reset");
-    registerServiceWorker(new QueryClient());
+    registerServiceWorker();
     window.history.pushState({}, "", "/");
     Reflect.deleteProperty(navigator, "serviceWorker");
-    registerServiceWorker(new QueryClient());
+    registerServiceWorker();
     expect(workers.register).not.toHaveBeenCalled();
   });
 });

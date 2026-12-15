@@ -1,17 +1,29 @@
 import { DEFAULT_CATS, type RosterCat, storedRosterSchema } from "@spare-cycles/cats";
 import { useSyncExternalStore } from "react";
-import { createListeners } from "@/lib/listeners";
 import { readStored, writeStored } from "@/lib/storage";
 
 const KEY = "overlord-cats";
 const ROSTER_KEY = "overlord-cats-roster";
-const { notify, subscribe } = createListeners();
+const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
 
 /** A store that refuses the write (private mode, full) leaves the setting as it was. */
 function write(key: string, value: string | null): void {
   if (writeStored(key, value)) {
     notify();
   }
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 /** Whether the cats walk the bottom of the page; off unless turned on in this browser. */

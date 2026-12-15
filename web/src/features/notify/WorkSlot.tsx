@@ -1,7 +1,6 @@
 import { RECEIPT_MS, workOf } from "@overlord/core/notify/notify";
 import { useEffect, useSyncExternalStore } from "react";
-import { createListeners } from "@/lib/listeners";
-import { useNotifications } from "@/lib/notify";
+import { useNotifications } from "./notify";
 import { ProgressLine, Receipt, UndoBar } from "./WorkLines";
 
 /**
@@ -10,7 +9,16 @@ import { ProgressLine, Receipt, UndoBar } from "./WorkLines";
  * (`FloatingWork`, from the notification layer). The slots mounted are counted here, so only one place draws them.
  */
 let slots = 0;
-const { notify: slotsChanged, subscribe: subscribeSlots } = createListeners();
+const listeners = new Set<() => void>();
+const slotsChanged = () => {
+  for (const listener of listeners) {
+    listener();
+  }
+};
+function subscribeSlots(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
 
 function Lines() {
   const state = useNotifications();

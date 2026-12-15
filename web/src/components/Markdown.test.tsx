@@ -7,7 +7,7 @@ import { Markdown, type MarkdownImage } from "./Markdown";
 /** What the highlight worker has answered: none, as in jsdom, until a test says. */
 const answered = vi.hoisted(() => ({ blocks: null as TokenBlocks | null }));
 
-vi.mock("@/components/highlight/useHighlight", () => ({
+vi.mock("@/features/files/highlight/useHighlight", () => ({
   useHighlight: () => answered.blocks,
 }));
 

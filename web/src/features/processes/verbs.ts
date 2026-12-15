@@ -1,6 +1,6 @@
 import type { ProcessEntry } from "@overlord/api/client/types.gen";
 import { useCancelEntry, useForceEntry, useUntrackEntry } from "@overlord/api/processes/query";
-import { postFailure, postNotice } from "@/lib/notify";
+import { postFailure, postNotice } from "@/features/notify/notify";
 
 /**
  * What the queue says of a verb: a receipt on success, naming the verb over the entry's command (the whole command is

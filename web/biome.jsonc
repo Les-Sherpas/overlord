@@ -27,6 +27,10 @@
   },
   "overrides": [
     {
+      "includes": ["src/lib/fuzzy.ts"],
+      "linter": { "rules": { "style": { "noNonNullAssertion": "off" } } }
+    },
+    {
       "includes": ["src/components/ui/**"],
       "linter": {
         "rules": {

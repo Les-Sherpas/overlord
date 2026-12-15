@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { postNotice } from "@/lib/notify";
+import { postNotice } from "@/features/notify/notify";
 
 /** How long a copy control says it copied. */
-const COPIED_MS = 1500;
+export const COPIED_MS = 1500;
 
 /**
  * The page's one copy to the clipboard: `copy(text)` writes it, `copied` holds true for `COPIED_MS` after, and a failed

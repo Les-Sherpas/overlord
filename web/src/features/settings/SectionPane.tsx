@@ -12,19 +12,60 @@ import {
   type Part,
   PLUGINS,
   ROLES_SECTION,
+  type Shown,
   SKILLS,
 } from "@overlord/core/settings/rows";
+import { isScheduleRow, isScheduleSwitch, scheduleIdOf } from "@overlord/core/settings/schedules";
 import { ChevronRightIcon } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { MarketplacesPane } from "./MarketplacesPane";
 import { McpServers } from "./McpServers";
 import { MimicCard } from "./MimicCard";
-import { PartList } from "./PartList";
 import { PluginsPane } from "./PluginsPane";
-import { PART_HEADING } from "./Row";
+import { PART_HEADING, ROW_LIST, Row } from "./Row";
 import { type Reveal, RolesPane } from "./roles/RolesPane";
+import { ScheduleRow } from "./ScheduleRow";
 import { Skills } from "./Skills";
+
+/**
+ * Rows in one list: a bordered card unless `nested`, inside a row that already draws one. A schedule is one line with
+ * its switch folded in, so its switch row is drawn on its own only when its schedule is not in the list.
+ */
+export function PartList({
+  shown,
+  project,
+  quietAsk,
+  nested = false,
+}: {
+  readonly shown: readonly Shown[];
+  readonly project: string;
+  readonly quietAsk: boolean;
+  readonly nested?: boolean;
+}) {
+  const ids = new Set(shown.map(({ row }) => row.id));
+  return (
+    <ul className={nested ? "flex flex-col divide-y" : ROW_LIST}>
+      {shown.map(({ row, label }) => {
+        if (isScheduleRow(row)) {
+          return <ScheduleRow key={row.id} project={project} row={row} />;
+        }
+        if (isScheduleSwitch(row) && ids.has(scheduleIdOf(row))) {
+          return null;
+        }
+        return (
+          <Row
+            key={row.id}
+            project={project}
+            quietAsk={quietAsk}
+            row={row}
+            {...(label === undefined ? {} : { label })}
+          />
+        );
+      })}
+    </ul>
+  );
+}
 
 function Count({ n }: { readonly n: number }) {
   return (

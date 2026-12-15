@@ -103,14 +103,14 @@ function Question({
 /** The hint at one end of the list while rows are hidden past it: their count, and a page's scroll on a tap. */
 function Nudge({
   dir,
-  hidden,
+  n,
   onClick,
 }: {
   readonly dir: -1 | 1;
-  readonly hidden: number;
+  readonly n: number;
   readonly onClick: () => void;
 }) {
-  if (hidden === 0) {
+  if (n === 0) {
     return null;
   }
   const Icon = dir < 0 ? ChevronUpIcon : ChevronDownIcon;
@@ -126,7 +126,7 @@ function Nudge({
       type="button"
     >
       <Icon aria-hidden="true" className="size-3" />
-      {hidden} {dir < 0 ? "before" : "more"}
+      {n} {dir < 0 ? "before" : "more"}
     </button>
   );
 }
@@ -237,7 +237,7 @@ export function QuestionBand({
         )}
       </div>
       <div className="relative">
-        <Nudge dir={-1} hidden={hidden.before} onClick={() => hidden.scrollBy(-1)} />
+        <Nudge dir={-1} n={hidden.before} onClick={() => hidden.scrollBy(-1)} />
         <AnimatedList
           as="ul"
           className="relative flex max-h-88 flex-col divide-y divide-border-faint overflow-y-auto overscroll-contain"
@@ -253,7 +253,7 @@ export function QuestionBand({
             />
           ))}
         </AnimatedList>
-        <Nudge dir={1} hidden={hidden.after} onClick={() => hidden.scrollBy(1)} />
+        <Nudge dir={1} n={hidden.after} onClick={() => hidden.scrollBy(1)} />
       </div>
       {asks.length < 2 ? null : (
         <DismissAll
