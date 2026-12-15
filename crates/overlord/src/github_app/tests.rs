@@ -538,7 +538,7 @@ fn ask(repo: &str, workflows: bool, main_session: bool) -> crate::github_broker:
     crate::github_broker::TokenRequest {
         session: "s".to_owned(),
         repo: repo.to_owned(),
-        account: "loup-peluso".to_owned(),
+        account: "octocat".to_owned(),
         workflows,
         main_session,
     }
