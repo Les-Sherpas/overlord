@@ -255,6 +255,18 @@ fn local_path(redirect: Option<String>) -> String {
 /// offers the paste.
 fn redirect_uri(call: &Call, client: ClientType) -> String {
     let host = call.header("host").unwrap_or_default();
+    if client == ClientType::Web {
+        let origins = call.deps.origins();
+        let origin = origins
+            .iter()
+            .find(|o| {
+                o.split_once("://")
+                    .is_some_and(|(_, h)| h.trim_end_matches('/') == host)
+            })
+            .or_else(|| origins.first())
+            .map_or("", |o| o.trim_end_matches('/'));
+        return format!("{origin}{CALLBACK}");
+    }
     let (name, port) = host.rsplit_once(':').unwrap_or((host, ""));
     let loopback =
         matches!(name, "localhost" | "127.0.0.1") && port.bytes().all(|b| b.is_ascii_digit());

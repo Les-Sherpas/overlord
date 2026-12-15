@@ -253,6 +253,69 @@ async fn off_loopback_google_returns_to_this_listener_on_127_0_0_1() {
     );
 }
 
+/// The server, its client of type `kind` (`OVERLORD_GOOGLE_CLIENT_TYPE`).
+fn client_of(kind: &str) -> Server {
+    let kind = kind.to_owned();
+    Server::with(None, move |_, deps| {
+        deps.env = deps.env.clone().with("OVERLORD_GOOGLE_CLIENT_TYPE", &kind);
+    })
+}
+
+#[tokio::test]
+async fn a_web_client_returns_to_the_web_origin_of_the_host_and_signs_in_there_with_no_paste() {
+    let s = client_of("web");
+    let host = ORIGIN.split_once("://").unwrap().1;
+    let started = s.start(host, Some("/tickets")).await;
+    let to_google = location(&started).to_owned();
+    assert_eq!(
+        query_of(&to_google)["redirect_uri"],
+        format!("{ORIGIN}/api/auth/google/callback")
+    );
+    let (code, state) = s.google.consent(&to_google, EMAIL, true);
+    let back = s.callback(host, &code, &state).await;
+    assert_eq!(location(&back), "/tickets");
+    assert_eq!(
+        s.google.exchanges()[0]["redirect_uri"],
+        format!("{ORIGIN}/api/auth/google/callback")
+    );
+    let port = api_port(&s.env);
+    // A Host that is another listed origin's returns there; one no origin lists, to the web origin, never to loopback.
+    let local = format!("localhost:{port}");
+    for (host, origin) in [
+        (local.as_str(), format!("http://{local}")),
+        (TAILNET, ORIGIN.to_owned()),
+    ] {
+        let started = s.start(host, None).await;
+        assert_eq!(
+            query_of(location(&started))["redirect_uri"],
+            format!("{origin}/api/auth/google/callback"),
+            "{host}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_client_type_neither_desktop_nor_web_starts_no_sign_in() {
+    let s = client_of("Web app");
+    let started = s.start(LOCAL, None).await;
+    assert_ne!(started.status, StatusCode::FOUND, "{}", started.text);
+    assert!(
+        started.text.contains("OVERLORD_GOOGLE_CLIENT_TYPE"),
+        "{}",
+        started.text
+    );
+    assert_eq!(challenge_rows(&s), 0);
+    let s = client_of("desktop");
+    let started = s.start(TAILNET, None).await;
+    assert_eq!(
+        query_of(location(&started))["redirect_uri"],
+        format!(
+            "http://127.0.0.1:{}/api/auth/google/callback",
+            api_port(&s.env)
+        )
+    );
+}
+
 // --- the paste ---
 
 /// The callback's address a browser on another machine ended on, with Google's `code` and `state`.

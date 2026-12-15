@@ -35,6 +35,29 @@ pub const CLIENT_SECRET_SETTING: &str = "OVERLORD_GOOGLE_CLIENT_SECRET";
 /// `desktop` (unset) or `web`.
 pub const CLIENT_TYPE_SETTING: &str = "OVERLORD_GOOGLE_CLIENT_TYPE";
 
+/// The type of this install's client, which decides the redirect URI a sign-in names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientType {
+    /// Google returns to a loopback address only: this listener's, or the paste from another machine.
+    Desktop,
+    /// Google returns to a web origin's callback, registered in the console.
+    Web,
+}
+
+/// [`CLIENT_TYPE_SETTING`]: unset or empty is `desktop`; anything but `desktop` or `web` is refused, never guessed.
+pub fn client_type(env: &Env) -> Result<ClientType, Error> {
+    match daemon_setting(env, CLIENT_TYPE_SETTING)?
+        .as_deref()
+        .map(str::trim)
+    {
+        None | Some("" | "desktop") => Ok(ClientType::Desktop),
+        Some("web") => Ok(ClientType::Web),
+        Some(other) => Err(Error::refused(format!(
+            "{CLIENT_TYPE_SETTING} is `desktop` or `web`, not `{other}`"
+        ))),
+    }
+}
+
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
