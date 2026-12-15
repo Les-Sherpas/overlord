@@ -306,8 +306,9 @@ Accepted risk: a value already in a file on the default branch is silently re-pu
 value an earlier unscanned commit planted there (before cleaning was active, or pushed outside the guard) is no longer
 flagged in that file (a public login a grant once handed out as a username field, repeated across
 `machine-credentials.yaml`, was refused on every new entry). `origin`'s URL is the checkout's own config: a session that
-repoints it to a repository it controls chooses the base, as it already chooses the push target. A hit refuses the
-command under rule
+repoints it to a repository it controls chooses the base, as it already chooses the push target; this exemption is
+therefore only as strong as the guard's refusal to plant a value in such a repository first (this scan on every push,
+and the rules on writes outside `git`, such as `gh api .../contents`). A hit refuses the command under rule
 `secret-scan`, naming `file:line`, never the value; it writes a `vault.scan` audit row.
 
 ## 8. Agent environment
