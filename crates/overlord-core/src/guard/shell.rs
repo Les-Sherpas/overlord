@@ -3,7 +3,8 @@
 //! parameters, command substitutions, heredocs, pipes, function definitions — and drops what does not (reserved
 //! words, comments, the redirections that neither read nor write a file).
 //!
-//! Text brush-parser cannot read is refused (`ParseError::Syntax`), never read as literal words. A compound command's
+//! Text brush-parser cannot read is refused (`ParseError::Syntax`), never read as literal words, except the word of a
+//! parameter default (`${X:-word}`) that is no command line, which bash reads as one word. A compound command's
 //! header is kept as a command of its own (`for x in a b`, `case $x in pat`, `[[ … ]]`, `(( … ))`), so the
 //! substitutions bash runs in it are checked. Not evaluated: globbing, brace and arithmetic expansion.
 //!
