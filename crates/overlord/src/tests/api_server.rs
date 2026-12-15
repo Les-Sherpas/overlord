@@ -1520,7 +1520,7 @@ async fn the_users_click_on_the_main_sessions_card_reaches_it_as_a_message() {
     .id
     .unwrap();
     let mut deps = f.deps_at(now);
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let api = app(deps);
     let snap = get(&api, &format!("/api/snapshot?{}", project()))
         .await

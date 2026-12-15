@@ -194,7 +194,7 @@ async fn a_personal_plugin_with_permissions_opens_only_once_the_web_user_allows_
     let root = personal_root(&f.env).unwrap();
     plugin(&root, "asks", &json!([{ "kind": "pins.read" }]));
     let mut deps = f.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     deps.seams.plugins.exec = Some(Arc::new(FakeExec::new().on(
         "plugin list --json",
         Ran::ok(json!({ "npm": [], "marketplace": [] }).to_string()),
