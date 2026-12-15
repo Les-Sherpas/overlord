@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+# The server image's setup (docker/server/setup): what a fresh `vigie init` leaves for the host to give, taken from the Overlord
+# beside it. Run as the user both daemons run as, after `vigie init` and only on a Vigie that has no config/mcp.json.
+#   - config/mcp.json: the five servers Vigie reads (google-workspace, google-perso, whatsapp, imessage, slack) from
+#     Overlord's agent mcp.json, by the rules of `vigie import` (Les-Sherpas/vigie, crates/vigie-import/src/files.rs,
+#     `mcp_json`): a header that runs Overlord's `mcp-auth token` is dropped, `oauth.clientId` is dropped but for Slack
+#     (Vigie registers its own client for the others), `oauth.callbackPort` is dropped. `!cmd` headers (`sops -d …`) are
+#     kept: they run as the same user, with the same ~/.config/sops/age/keys.txt.
+#   - the age identity Vigie seals its secrets to: when vigie.json's `age.recipient` is no identity of keys.txt (keys.txt
+#     made when absent), the recipient becomes keys.txt's first identity.
+# Prints one line per file it wrote, nothing else; never a value.
+#
+# Usage: vigie-seed.py <vigie config dir> <overlord agent mcp.json> <age keys.txt>
+import json
+import os
+import subprocess
+import sys
+
+SERVERS = ["google-workspace", "google-perso", "whatsapp", "imessage", "slack"]
+FIXED_CLIENT_SERVERS = ["slack"]
+
+
+def write_private(path, text):
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.replace(tmp, path)
+
+
+def vigie_mcp(host):
+    servers = next((s for s in (host.get("mcpServers"), host.get("servers")) if isinstance(s, dict) and s), {})
+    out = {}
+    for name in SERVERS:
+        entry = servers.get(name)
+        if not isinstance(entry, dict):
+            continue
+        entry = json.loads(json.dumps(entry))
+        headers = entry.get("headers")
+        if isinstance(headers, dict):
+            for header in [h for h, v in headers.items() if isinstance(v, str) and v.startswith("!") and " mcp-auth token " in v]:
+                del headers[header]
+            if not headers:
+                del entry["headers"]
+        oauth = entry.get("oauth")
+        if isinstance(oauth, dict):
+            if name not in FIXED_CLIENT_SERVERS:
+                oauth.pop("clientId", None)
+            oauth.pop("callbackPort", None)
+        out[name] = entry
+    return {"mcpServers": out}
+
+
+if len(sys.argv) != 4:
+    sys.exit("usage: vigie-seed.py <vigie config dir> <overlord agent mcp.json> <age keys.txt>")
+config, host_mcp, keys = sys.argv[1:]
+
+mcp = os.path.join(config, "mcp.json")
+if not os.path.exists(mcp) and os.path.exists(host_mcp):
+    with open(host_mcp, encoding="utf-8") as handle:
+        seeded = vigie_mcp(json.load(handle))
+    write_private(mcp, json.dumps(seeded, indent=2, ensure_ascii=False) + "\n")
+    print(f"mcp.json: {', '.join(seeded['mcpServers']) or 'no server'}")
+
+if not os.path.exists(keys):
+    os.makedirs(os.path.dirname(keys), mode=0o700, exist_ok=True)
+    subprocess.run(["age-keygen", "-o", keys], check=True, capture_output=True)
+    print("keys.txt")
+recipients = subprocess.run(["age-keygen", "-y", keys], check=True, capture_output=True, text=True).stdout.split()
+vigie_json = os.path.join(config, "vigie.json")
+with open(vigie_json, encoding="utf-8") as handle:
+    settings = json.load(handle)
+if settings.get("age", {}).get("recipient") not in recipients:
+    settings.setdefault("age", {})["recipient"] = recipients[0]
+    write_private(vigie_json, json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+    print("vigie.json: age.recipient")

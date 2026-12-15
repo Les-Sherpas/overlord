@@ -1,0 +1,31 @@
+# TLS for the server's name via Route53 DNS-01; reverse proxy to overlordd's loopback (overlord-ansible's roles/edge
+# Caddyfile, with the name from the environment).
+https://{$OVERLORD_FQDN} {
+	tls {
+		dns route53 {
+			wait_for_route53_sync true
+			route53_max_wait 180s
+		}
+	}
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	# The API's schema is for tooling on the host (`overlord api`, loopback); the vhost does not serve it.
+	respond /api/openapi.json 404
+
+	# The two node routes overlordd serves: a node's enrollment (POST) and its uplink (GET, upgraded to a WebSocket,
+	# which reverse_proxy carries). Any other method or path under /node/ stops here.
+	@node_other {
+		path /node/*
+		not {
+			method POST
+			path /node/v1/enroll
+		}
+		not {
+			method GET
+			path /node/v1/uplink
+		}
+	}
+	respond @node_other 404
+
+	reverse_proxy 127.0.0.1:7380
+}

@@ -1,0 +1,70 @@
+# The server images of a release (docs/specs/2026-12-15-server-compose-stack.md): overlord-server and overlord-chrome in
+# private ECR (eu-west-3), each pushed under the vX.Y.Z tag and `latest`, signed with the KMS key
+# alias/overlord-release-signing (no transparency log) and attested with its SLSA provenance. Servers pull and verify them
+# with `overlord-stack upgrade` against docker/server/cosign.pub. See .woodpecker/scripts/linux-server-image.sh.
+#
+# Trigger: the vX.Y.Z tag release-please cuts, alone: the build waits for .github/workflows/release.yml to attach
+# overlord_X.Y.Z_amd64.deb (the image's overlordd is that deb's), so overlordd's bytes are the apt release's. A release
+# that missed its images: restart its tag pipeline (the push and the signatures are per digest, so a rerun is harmless).
+# Kaniko, not buildx (buildx's plugin runs privileged): it builds each image to a tarball and pushes nothing; the publish
+# step alone holds the registry password and the signing role, in its own container.
+# Secret, event tag: `sesame_client_publish` (client overlord:publish): 1 h GitHub App tokens that read this repository's
+# release and the private releases the image carries (Les-Sherpas/mimic, Les-Sherpas/vigie, Les-Sherpas/homebrew-tap),
+# the 12 h ECR password of the AWS role image-push-overlord (overlord-server and overlord-chrome only), and ≤ 15 min
+# credentials of the AWS role overlord-signer (kms:Sign on alias/overlord-release-signing only).
+when:
+  - event: tag
+    ref: refs/tags/v*.*.*
+
+labels:
+  platform: linux/amd64
+
+variables:
+  - &secrets
+    SESAME_URL: http://172.17.0.1:1055
+    SESAME_HANDLE:
+      from_secret: sesame_client_publish
+
+steps:
+  - name: sesame
+    image: public.ecr.aws/q8n4g4f2/sesame@sha256:8198a9c9c8f80b6a8626c1238c414483cc072fd2b6e72cb44bd2782513973c48
+    commands:
+      - mkdir -p .sesame && cp /usr/local/bin/sesame .sesame/sesame
+
+  # The build context's two inputs not in git: dist/ (the release deb's /opt/overlord) and vendor/ (the private releases).
+  - name: context
+    image: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+    environment: *secrets
+    commands:
+      - |
+        set -eu
+        env -u SESAME_HANDLE apt-get update -qq
+        env -u SESAME_HANDLE apt-get install -y -qq --no-install-recommends ca-certificates curl >/dev/null
+      - bash .woodpecker/scripts/linux-server-image.sh context
+
+  # Never write a dollar-brace in a comment here: Woodpecker substitutes the whole file, comments included.
+  - name: server image
+    image: woodpeckerci/plugin-kaniko:2.3.5@sha256:a481d1dbf661af90b6781735438a35c7b03a9d20510a8b4e5aa16166ea609e0b
+    settings:
+      dry_run: true
+      context: docker/server
+      dockerfile: docker/server/Dockerfile
+      target: server
+      build_args: "REQUIRE_VENDOR=1"
+      extra_opts: "--destination=overlord-server:${CI_COMMIT_TAG} --tar-path=/woodpecker/src/github.com/Les-Sherpas/overlord/dist-images/overlord-server.tar --label=org.opencontainers.image.source=https://github.com/Les-Sherpas/overlord --label=org.opencontainers.image.version=${CI_COMMIT_TAG} --label=org.opencontainers.image.revision=${CI_COMMIT_SHA}"
+
+  - name: chrome image
+    image: woodpeckerci/plugin-kaniko:2.3.5@sha256:a481d1dbf661af90b6781735438a35c7b03a9d20510a8b4e5aa16166ea609e0b
+    settings:
+      dry_run: true
+      context: docker/server
+      dockerfile: docker/server/Dockerfile
+      target: chrome
+      build_args: "REQUIRE_VENDOR=1"
+      extra_opts: "--destination=overlord-chrome:${CI_COMMIT_TAG} --tar-path=/woodpecker/src/github.com/Les-Sherpas/overlord/dist-images/overlord-chrome.tar --label=org.opencontainers.image.source=https://github.com/Les-Sherpas/overlord --label=org.opencontainers.image.version=${CI_COMMIT_TAG} --label=org.opencontainers.image.revision=${CI_COMMIT_SHA}"
+
+  - name: publish
+    image: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+    environment: *secrets
+    commands:
+      - bash .woodpecker/scripts/linux-server-image.sh publish

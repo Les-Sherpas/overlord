@@ -1,0 +1,80 @@
+#!/bin/bash
+# The server images' entrypoint: `entrypoint <role>`, one per compose service (docker/server/compose.yml). Each role
+# starts as root with only the capabilities its service adds, and drops to its own user with setpriv, keeping in the
+# ambient set only what the systemd unit it replaces gave (spec §2: Docker gives a non-root container user no ambient
+# capability, which overlordd's spawner needs). Nothing here caps CPU, memory, processes or files.
+set -euo pipefail
+
+role=${1:?role: setup, overlord, mimic, vigie, chrome, caddy}
+shift || true
+lib=/usr/local/lib/overlord-server
+
+# drop <user> <caps, comma-separated, or -> <command...>: exec as <user> with its groups, those capabilities ambient,
+# no new privileges. The bounding set is already the service's cap_add list (Docker sets it so); reducing it again
+# would need CAP_SETPCAP, which no service is given.
+drop() {
+  local user=$1 caps=$2
+  shift 2
+  if [ "$caps" = - ]; then
+    exec setpriv --reuid "$user" --regid "$user" --init-groups --inh-caps -all --no-new-privs -- "$@"
+  fi
+  local plus=+${caps//,/,+}
+  exec setpriv --reuid "$user" --regid "$user" --init-groups --inh-caps "-all,$plus" --ambient-caps "$plus" \
+    --no-new-privs -- "$@"
+}
+
+case $role in
+  setup)
+    exec "$lib/setup" "$@"
+    ;;
+  overlord)
+    # The unit's UMask=0007 (50-session-isolation.conf): a file overlordd makes without a mode stays out of sessions'
+    # reach under the 0711 state dir. Its three capabilities: switch to a session user, signal its processes.
+    umask 0007
+    cd /var/lib/overlord
+    export HOME=/var/lib/overlord USER=overlord LOGNAME=overlord SHELL=/usr/bin/zsh
+    # The pool non-main sessions lease a user from; naming it turns isolation on. 0 leaves it off (every session as
+    # overlord, the spawner unused), the lever a host flips back if isolation breaks something.
+    pool=${OVERLORD_SESSION_POOL_SIZE:-16}
+    [[ $pool =~ ^[0-9]+$ ]] && [ "$pool" -le 32 ] \
+      || { echo "OVERLORD_SESSION_POOL_SIZE=$pool: the image has 32 pool users (0 turns isolation off)" >&2; exit 1; }
+    unset OVERLORD_SESSION_USERS
+    if [ "$pool" -gt 0 ]; then
+      OVERLORD_SESSION_USERS=$(seq -f 'overlord-s%02g' -s, 1 "$pool")
+      export OVERLORD_SESSION_USERS
+    fi
+    [ -n "${OVERLORD_BROWSER_SOCKET:-}" ] || unset OVERLORD_BROWSER_SOCKET
+    drop overlord setuid,setgid,kill /opt/overlord/bin/overlord daemon "$@"
+    ;;
+  mimic)
+    umask 0077
+    export HOME=/var/lib/mimic MIMIC_HOME=/var/lib/mimic/state
+    cd /var/lib/mimic
+    drop mimic - /usr/bin/proxyd hub serve "$@"
+    ;;
+  vigie)
+    umask 0077
+    export HOME=/var/lib/overlord
+    cd /var/lib/overlord
+    drop overlord - /usr/local/bin/vigied "$@"
+    ;;
+  chrome)
+    # The browser host's contract is server-chrome-live-view's (docs/specs/2026-12-15-server-chrome.md): Chrome on a
+    # pipe, served on a Unix socket only overlord-cdp reaches.
+    umask 0077
+    export HOME=/var/lib/overlord-chrome
+    cd /var/lib/overlord-chrome
+    drop overlord-chrome - /opt/overlord/bin/overlord __browser-host --chrome /opt/google/chrome/chrome \
+      --profile /var/lib/overlord-chrome/profile --socket /run/overlord-chrome/cdp.sock --xvfb /usr/bin/Xvfb "$@"
+    ;;
+  caddy)
+    umask 0077
+    # Caddy's default data and config dirs under HOME (~/.local/share/caddy: the certificates), as its unit had them.
+    export HOME=/var/lib/caddy
+    cd /var/lib/caddy
+    drop caddy net_bind_service /usr/local/bin/caddy run --config /usr/local/share/overlord-server/Caddyfile "$@"
+    ;;
+  *)
+    exec "$role" "$@"
+    ;;
+esac

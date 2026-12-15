@@ -1,0 +1,171 @@
+# An Overlord server as a compose stack (docs/specs/2026-12-15-server-compose-stack.md). Installed by `overlord-stack`
+# at /opt/overlord-stack/compose.yml with its .env (image digests and host settings, written by the host play and by
+# `overlord-stack upgrade`); run from there, never from a checkout:
+#
+#   overlord-stack upgrade <vX.Y.Z|latest>     verify, pull, `docker compose up -d`
+#   overlord-stack rollback                    the digests before the last upgrade
+#
+# No service has a CPU, memory, swap, process or IO limit: the host's memory, swap and scheduler are the only policy.
+# Every service shares the host's network (loopback between them, the tailnet as the host has it, no NAT), and every
+# path they write is a bind mount of the host disk at the same path, so builds never write a container's overlay.
+# Profiles: `vigie`, `chrome` and `edge` (Caddy) are turned on by COMPOSE_PROFILES in .env.
+name: overlord
+
+x-common: &common
+  network_mode: host
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  ulimits:
+    nofile: { soft: 1048576, hard: 1048576 }
+  logging:
+    driver: journald
+  environment:
+    TZ: ${TZ:-UTC}
+
+services:
+  # Shapes the host's data before anything starts (docker/server/setup): owners, modes, the session accounts' places,
+  # overlordd's settings, Vigie's pairing. Exits; the others wait for it to have succeeded.
+  setup:
+    <<: *common
+    image: ${OVERLORD_SERVER_IMAGE:?run through overlord-stack, which sets the image digests}
+    restart: "no"
+    command: [setup]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    env_file: [/etc/overlord/overlord.env]
+    environment:
+      TZ: ${TZ:-UTC}
+      OVERLORD_BACKUP_TARGET: ${OVERLORD_BACKUP_TARGET:-}
+      OVERLORD_BACKUP_WORKSPACE: ${OVERLORD_BACKUP_WORKSPACE:-}
+      OVERLORD_BACKUP_RECIPIENT: ${OVERLORD_BACKUP_RECIPIENT:-}
+      SOPS_AGE_KEY_FILE: ${OVERLORD_BACKUP_IDENTITY:-}
+      VIGIE_ENABLED: ${VIGIE_ENABLED:-0}
+      VIGIE_INIT: ${VIGIE_INIT:-0}
+      VIGIE_HOME: ${VIGIE_HOME:-}
+    volumes:
+      - /var/lib/overlord:/var/lib/overlord
+      - /var/lib/overlord-sessions:/var/lib/overlord-sessions
+      - /var/lib/overlord-slots:/var/lib/overlord-slots
+      - /var/lib/overlord-code:/var/lib/overlord-code
+      - /var/lib/overlord-tmp:/var/lib/overlord-tmp
+      - /var/lib/mimic:/var/lib/mimic
+      - /var/lib/overlord-chrome:/var/lib/overlord-chrome
+      - /run/overlord-chrome:/run/overlord-chrome
+      - /var/lib/caddy:/var/lib/caddy
+
+  # Mimic's hub (proxyd hub serve) on 127.0.0.1:8080, its state in /var/lib/mimic/state.
+  mimic:
+    <<: *common
+    image: ${OVERLORD_SERVER_IMAGE}
+    command: [mimic, --listen, "127.0.0.1:8080"]
+    cap_add: [SETUID, SETGID]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    volumes:
+      - /var/lib/mimic:/var/lib/mimic
+      - /var/lib/overlord-tmp:/tmp
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:8080/healthz]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+
+  # overlordd on 127.0.0.1:7380, and every session it starts: sessions run as the pool users through its spawner,
+  # which alone keeps SETUID, SETGID and KILL (docker/server/entrypoint). seccomp and AppArmor unconfined: the agents'
+  # builds and their sandboxes make user namespaces, which the default profiles refuse (the systemd unit had no
+  # SystemCallFilter either).
+  overlord:
+    <<: *common
+    image: ${OVERLORD_SERVER_IMAGE}
+    command: [overlord]
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt: [no-new-privileges:true, seccomp=unconfined, apparmor=unconfined]
+    env_file: [/etc/overlord/overlord.env]
+    environment:
+      TZ: ${TZ:-UTC}
+      OVERLORD_SESSION_POOL_SIZE: ${OVERLORD_SESSION_POOL_SIZE:-16}
+      OVERLORD_SESSION_MAIN_USER: overlord-main
+      OVERLORD_CODE_USER: overlord-code
+      OVERLORD_SESSIONS_ROOT: /var/lib/overlord-sessions
+      OVERLORD_CODE_GIT: /opt/overlord/bin/overlord
+      # The server Chrome's CDP socket (the `chrome` profile); empty: overlordd has no server browser.
+      OVERLORD_BROWSER_SOCKET: ${OVERLORD_BROWSER_SOCKET:-}
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      mimic: { condition: service_started }
+    volumes:
+      - /var/lib/overlord:/var/lib/overlord
+      - /var/lib/overlord-sessions:/var/lib/overlord-sessions
+      - /var/lib/overlord-slots:/var/lib/overlord-slots
+      - /var/lib/overlord-code:/var/lib/overlord-code
+      - /var/lib/overlord-tmp:/tmp
+      - /var/lib/overlord-tmp:/var/tmp
+      - /run/overlord-chrome:/run/overlord-chrome
+      # The ops and bws shell functions (overlord-ansible's roles/shell/files/session-tools.zsh), which name the team's
+      # vault servers: the host's copy, read-only, where the zshrc's Oh My Zsh looks for its custom files.
+      - /usr/local/share/oh-my-zsh-custom:/usr/local/share/oh-my-zsh-custom:ro
+    # The host's /dev/shm, uncapped (a container's own is a 64 MB tmpfs): test runners and browsers the agents start use it.
+    ipc: host
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:7380/healthz]
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+    # A restart ends every session: give them time to save on `docker compose down` or an upgrade.
+    stop_grace_period: 60s
+
+  # Vigie (vigied) on 127.0.0.1:8790, as overlordd's user, its state under overlordd's home.
+  vigie:
+    <<: *common
+    profiles: [vigie]
+    image: ${OVERLORD_SERVER_IMAGE}
+    command: [vigie]
+    cap_add: [SETUID, SETGID]
+    environment:
+      TZ: ${TZ:-UTC}
+      VIGIE_LISTEN: ${VIGIE_LISTEN:-127.0.0.1:8790}
+      VIGIE_WEBHOOK_URL: http://127.0.0.1:7380/api/vigie/events
+      VIGIE_MIMIC_URL: http://127.0.0.1:8080
+    depends_on:
+      overlord: { condition: service_started }
+    volumes:
+      - /var/lib/overlord/.local/state/vigie:/var/lib/overlord/.local/state/vigie
+      - /var/lib/overlord/.config/vigie:/var/lib/overlord/.config/vigie
+      # sops (Vigie's `!sops -d` MCP headers) reads overlordd's age identity.
+      - /var/lib/overlord/.config/sops/age:/var/lib/overlord/.config/sops/age:ro
+      - /var/lib/overlord-tmp:/tmp
+
+  # Chrome for the sessions, behind overlordd (server-chrome-live-view): `overlord __browser-host` runs it on a pipe and
+  # serves CDP on /run/overlord-chrome/cdp.sock, which only overlord-cdp (overlordd's user) reaches; no TCP port.
+  chrome:
+    <<: *common
+    profiles: [chrome]
+    image: ${OVERLORD_CHROME_IMAGE:-unset-chrome-image}
+    command: [chrome]
+    cap_add: [SETUID, SETGID]
+    security_opt: [no-new-privileges:true, seccomp=unconfined, apparmor=unconfined]
+    shm_size: 2g
+    volumes:
+      - /var/lib/overlord-chrome:/var/lib/overlord-chrome
+      - /run/overlord-chrome:/run/overlord-chrome
+      - /var/lib/overlord-tmp:/tmp
+
+  # Caddy: TLS for the server's name (Route53 DNS-01) on :443, proxying to overlordd's loopback.
+  caddy:
+    <<: *common
+    profiles: [edge]
+    image: ${OVERLORD_SERVER_IMAGE}
+    command: [caddy]
+    cap_add: [SETUID, SETGID, NET_BIND_SERVICE]
+    environment:
+      TZ: ${TZ:-UTC}
+      OVERLORD_FQDN: ${OVERLORD_FQDN:?set OVERLORD_FQDN (the host play does)}
+      AWS_SHARED_CREDENTIALS_FILE: /etc/caddy/aws-credentials
+      AWS_REGION: ${AWS_REGION:-eu-west-3}
+    depends_on:
+      overlord: { condition: service_started }
+    volumes:
+      - /var/lib/caddy:/var/lib/caddy
+      - /etc/caddy/aws-credentials:/etc/caddy/aws-credentials:ro
+      - /var/lib/overlord-tmp:/tmp
