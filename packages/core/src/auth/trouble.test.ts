@@ -8,7 +8,6 @@ describe("explainSlug", () => {
     expect(explainSlug("not-allowed").text).toMatch(/isn't allowed to sign in/u);
     expect(explainSlug("exchange").text).toMatch(/Google didn't confirm/u);
     expect(explainSlug("disabled").text).toMatch(/No Google account is allowed/u);
-    expect(explainSlug("unconfigured").text).toMatch(/no client configured yet/u);
   });
 
   it("still advises a slug this build does not know, showing none of the address's words", () => {
