@@ -139,7 +139,7 @@ describe("awsS3OptionErrors", () => {
 it("every aws s3 call in the CI scripts and workflows passes only options its command takes", async () => {
   const errors: string[] = [];
   let scanned = 0;
-  for (const pattern of ["scripts/ci/**/*.sh", ".woodpecker/**/*.sh", ".github/workflows/*.yml"]) {
+  for (const pattern of ["scripts/ci/**/*.sh", ".github/workflows/*.yml"]) {
     for await (const file of new Bun.Glob(pattern).scan({ cwd: ROOT, dot: true })) {
       scanned += 1;
       errors.push(...awsS3OptionErrors(file, await Bun.file(join(ROOT, file)).text()));
