@@ -346,7 +346,9 @@ impl Isolation {
         self.ready.clone().map_err(refused)?;
         let user = self.take_user(session, main)?;
         let area = self.area_of(session);
-        self.shared_dir(&area, user.gid, 0o2770)?;
+        // Sticky: the session cannot rename away what overlordd keeps there (its read-only `omp/`).
+        self.shared_dir(&area, user.gid, AREA_MODE)?;
+        self.publish_launch_files(argv, &area.join("omp"), user.gid)?;
         let home = area.join("home");
         let tmp = area.join("tmp");
         for dir in [&home, &tmp] {
@@ -402,9 +404,11 @@ impl Isolation {
     /// every repository trusted and shared with the group), `~/.local/bin/gh` (`overlord gh-shim`, first on the
     /// session's `PATH`), and links to overlordd's toolchains and omp's shared parts.
     fn seed_home(&self, home: &Path, gid: u32) -> Result<(), Error> {
+        // A copy, not an include: overlordd's home is closed to sessions. Its credential helpers come first and are
+        // reset by the empty `helper =` below.
+        let own = std::fs::read_to_string(self.home.join(".gitconfig")).unwrap_or_default();
         let gitconfig = format!(
-            "[include]\n\tpath = {own}\n[credential \"https://github.com\"]\n\thelper =\n\thelper = !{exe} git-credential\n\tuseHttpPath = true\n[safe]\n\tdirectory = *\n[core]\n\tsharedRepository = group\n",
-            own = self.home.join(".gitconfig").display(),
+            "{own}\n[credential \"https://github.com\"]\n\thelper =\n\thelper = !{exe} git-credential\n\tuseHttpPath = true\n[safe]\n\tdirectory = *\n[core]\n\tsharedRepository = group\n",
             exe = self.overlord_exe,
         );
         shared_file(&home.join(".gitconfig"), gitconfig.as_bytes(), gid)?;
@@ -550,6 +554,9 @@ impl super::SessionUsers for Isolation {
 /// The session's own commands, under its home, first on its `PATH`: `gh` (`overlord gh-shim`).
 const SHIM_DIR: &str = ".local/bin";
 
+/// A session's area: overlordd's, the session's group, setgid (what is made inside is the group's) and sticky.
+const AREA_MODE: u32 = 0o3770;
+
 /// What a session's home links to in overlordd's: the toolchains (their caches group-writable, set by the host) and
 /// omp's shared, read-only parts (its plugins, native addons, marketplaces; `~/.agents/skills`).
 const HOME_LINKS: [&str; 7] = [
@@ -627,7 +634,7 @@ mod tests {
         let area = iso.config.sessions_root.join("A%20b");
         assert_eq!(prepared.area, area);
         let mode = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o7777;
-        assert_eq!(mode(&area), 0o2770);
+        assert_eq!(mode(&area), AREA_MODE);
         assert_eq!(mode(&cwd), 0o2770);
         assert_eq!(env["HOME"], area.join("home").to_string_lossy());
         assert_eq!(env["TMPDIR"], area.join("tmp").to_string_lossy());

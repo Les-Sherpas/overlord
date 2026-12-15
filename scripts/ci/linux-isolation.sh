@@ -97,6 +97,10 @@ for f in "$S/state.db" "$S/api-token" "$S/mimic-key" "$S/github-app.pem" "$S/cen
   err="$(as_user overlord-s01 "$R/A/home" cat "$f" 2>&1 >/dev/null || true)"
   case $err in *"Permission denied"*) ok "s01 cannot read $f (EACCES)" ;; *) bad "s01 reads $f: ${err:-no error}" ;; esac
 done
+# A file overlordd makes in its state dir with no explicit mode, under the unit's UMask=0007, is out of reach too.
+as_me bash -c "umask 0007; echo fresh >'$S/fresh-file'"
+err="$(as_user overlord-s01 "$R/A/home" cat "$S/fresh-file" 2>&1 >/dev/null || true)"
+case $err in *"Permission denied"*) ok "s01 cannot read a file overlordd just made under UMask=0007" ;; *) bad "s01 reads a fresh state file: ${err:-no error}" ;; esac
 err="$(as_user overlord-s01 "$R/A/home" ls "$S" 2>&1 >/dev/null || true)"
 case $err in *"Permission denied"*) ok "s01 cannot list the state dir" ;; *) bad "s01 lists the state dir: ${err:-no error}" ;; esac
 for f in "$S/state.db" "$S/api-token" "$S/mimic-key" "$H/.config/gh/hosts.yml" "$R/A/agent/sessions/A.jsonl"; do

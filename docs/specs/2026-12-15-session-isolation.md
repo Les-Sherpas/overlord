@@ -27,26 +27,29 @@ code tree and the toolchains by path and list nothing; every other entry of it i
 ## Switching users: the spawner
 
 `overlord.service.d/50-session-isolation.conf` gives the unit `AmbientCapabilities` and `CapabilityBoundingSet` of
-exactly `CAP_SETUID CAP_SETGID CAP_KILL`, names the pool (`OVERLORD_SESSION_USERS`), and keeps `NoNewPrivileges=true`.
-At `overlord daemon`'s first instruction, before any thread, overlordd starts `overlord __spawner` on a socketpair and
-then drops every capability of its own (ambient, inheritable, permitted, effective). The spawner is single-threaded,
-clears its ambient and inheritable sets (so nothing it execs inherits a capability), and serves four requests:
-spawn (user, argv, env, cwd, the three stdio fds by `SCM_RIGHTS`), signal, and reports each exit. It accepts only a
-user of the configured pool, `overlord-main` or `overlord-code` (never uid 0 nor overlordd's), and signals only pids it
-spawned. In the child: `setgroups([overlord-agents])`, `setresgid`, `setresuid`, capabilities cleared, `umask 0007`,
-`exec`. When overlordd's end closes, the spawner terminates its children and exits. No sudo, no setuid or file-capability
-binary, no systemd-run. Without the drop-in nothing changes; with the pool named but the spawner unable to switch, no
-session starts (fail closed) and overlordd says why.
+exactly `CAP_SETUID CAP_SETGID CAP_KILL`, `UMask=0007` (the state dir is `0711`: a file overlordd makes there without an
+explicit mode stays out of every session's reach), names the pool (`OVERLORD_SESSION_USERS`), and keeps
+`NoNewPrivileges=true`. At `overlord daemon`'s first instruction, before any thread (capability sets are per thread),
+overlordd starts `overlord __spawner` and then drops every capability of its own. The spawner listens on
+`<state>/spawner.sock` (`0600`; a peer whose uid is not its own is dropped) and serves one request per connection:
+spawn (user, argv, env, cwd, the three stdio fds by `SCM_RIGHTS`; it answers the pid, then the exit), signal, and reap
+(SIGKILL every process of a pool user). It accepts only a user of the pool, `overlord-main` or `overlord-code` (never
+uid 0 nor overlordd's), signals only pids it spawned, and executes nothing but util-linux `setpriv --reuid --regid
+--groups --inh-caps=-all --ambient-caps=-all --no-new-privs -- <argv>` (`unsafe_code` is forbidden, so no `pre_exec`):
+the capabilities reach `setpriv` through the ambient set and never the session. When overlordd's end of its stdin
+closes, the spawner terminates its children and exits. No sudo, no setuid or file-capability binary. Without the
+drop-in nothing changes; with the pool named but no spawner, no session starts (fail closed) and overlordd says why.
 
 ## A session's area
 
-`/var/lib/overlord-sessions/<session>/` is made by overlordd, owner `overlord`, group the session user's, mode `2770`:
-`home/` is `HOME` (`.gitconfig` with the credential helper, `.config/gh/` for `GH_CONFIG_DIR`), `agent/` is
-`PI_CODING_AGENT_DIR` (its transcripts, `agent.db`, `models.yml`, `mcp.json`; a main session keeps the shared agent
-dir), `tmp/` is `TMPDIR`. Per-slot caches (`CARGO_HOME`, bun's, `XDG_CACHE_HOME`) live in
-`/var/lib/overlord-slots/<user>/`. When the session ends, overlordd sets the area to `0700 overlord:overlord`: the
-slot's next tenant cannot reach the previous one's transcripts. The omp overlay and extensions stay overlord-owned and
-read-only to sessions. No `GIT_CONFIG_*` variable is set (the guard refuses a push under one).
+`/var/lib/overlord-sessions/<session>/` is made by overlordd, owner `overlord`, group the session user's, mode `3770`
+(setgid, sticky): `home/` is `HOME` (`.gitconfig`: a copy of overlordd's plus the credential helper; `.local/bin/gh`,
+the shim, first on `PATH`; links to the shared toolchains and omp's plugins), `agent/` is `PI_CODING_AGENT_DIR` (its
+transcripts, `agent.db`, `models.yml`, `mcp.json`; a main session keeps the shared agent dir), `tmp/` is `TMPDIR`,
+and `omp/` (`2750`, read-only to the session) holds copies of what omp is handed: the `--config` overlays, the `-e`
+extensions with their `lib/`, the `--append-system-prompt` files. When the session ends, overlordd sets the area to
+`0700 overlord:overlord` and kills every process of the pool user: the slot's next tenant cannot reach the previous
+one's transcripts. No `GIT_CONFIG_*` variable is set (the guard refuses a push under one).
 
 ## Credentials reach a session only through overlordd
 
