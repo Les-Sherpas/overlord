@@ -2729,10 +2729,23 @@ fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
         ),
         Some("gh-pr-merge")
     );
+    // An unquoted default word that is no command line is still split into fields when it runs.
     assert_eq!(
-        check("echo \"${s:-<", &World::default(), &ann()),
-        Some("parse-limit")
+        check("${c:-gh pr merge 5 <}", &World::default(), &ann()),
+        Some("gh-pr-merge")
     );
+    // A default word that reads neither as a command line nor as one word stays refused.
+    for command in [
+        "echo \"${s:-<",
+        "echo \"${s:-$(echo <)}\"",
+        "echo ${s:-\"abc}",
+    ] {
+        assert_eq!(
+            check(command, &World::default(), &ann()),
+            Some("parse-limit"),
+            "{command}"
+        );
+    }
 }
 
 #[test]
