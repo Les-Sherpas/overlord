@@ -297,11 +297,17 @@ overlordd reads the change in that `cwd` (commit: `git diff --cached`; push: `gi
 commits no remote-tracking ref holds, so lines the remote's default branch or the branch's own remote head already has,
 such as those a rebase onto main carries, are never scanned again) and checks every added line against the cleaner.
 Every value a grant resolved counts, whatever its vault field type. An added line whose every matching form already
-occurs in the base version of the same file is no hit: the base is `HEAD` for a commit and, for a push, the remote's
-default branch (`origin/HEAD`, else `origin/main`, else `origin/master`; `git show <base>:<file>`). A value absent from
-that file, or present only in another file of the base, still hits. Accepted risk: re-copying a value already leaked
-into a file, inside that same file, is no longer flagged (a public login a grant once handed out as a username field,
-repeated across `machine-credentials.yaml`, was refused on every new entry). A hit refuses the command under rule
+occurs in the base version of the same file is no hit (`git show <base>:<file>`). The base, for a commit and a push
+alike, is the tip of `origin`'s default branch as the remote reports it (`git ls-remote --symref origin HEAD`), used
+only when the checkout already holds that commit; never a local ref (`origin/HEAD`, `origin/main`, `HEAD`), which the
+session can move. No `origin`, an unreachable remote or an unfetched tip: no base, every hit stands. A value absent
+from that file, present only in another file of the base, or only on a branch the session pushed, still hits.
+Accepted risk: a value already in a file on the default branch is silently re-pushable inside that same file, and a
+value an earlier unscanned commit planted there (before cleaning was active, or pushed outside the guard) is no longer
+flagged in that file (a public login a grant once handed out as a username field, repeated across
+`machine-credentials.yaml`, was refused on every new entry). `origin`'s URL is the checkout's own config: a session that
+repoints it to a repository it controls chooses the base, as it already chooses the push target. A hit refuses the
+command under rule
 `secret-scan`, naming `file:line`, never the value; it writes a `vault.scan` audit row.
 
 ## 8. Agent environment

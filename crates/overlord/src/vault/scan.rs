@@ -117,20 +117,31 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<Option<String>, Error> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned()))
 }
 
-/// The commit a hit's file is compared with: `HEAD` for a commit; for a push the remote's default branch
-/// (`origin/HEAD`, else `origin/main`, else `origin/master`). `None` when there is none: every hit stands.
-async fn base_rev(cwd: &Path, kind: ScanKind) -> Result<Option<String>, Error> {
-    let candidates: &[&str] = match kind {
-        ScanKind::Commit => &["HEAD"],
-        ScanKind::Push => &["origin/HEAD", "origin/main", "origin/master"],
+/// The sha `HEAD` points at in a `git ls-remote --symref <remote> HEAD` listing.
+fn remote_head_sha(listing: &str) -> Option<&str> {
+    listing
+        .lines()
+        .filter(|line| !line.starts_with("ref:"))
+        .find_map(|line| line.strip_suffix("\tHEAD"))
+        .map(str::trim)
+        .filter(|sha| !sha.is_empty())
+}
+
+/// The commit a hit's file is compared with: the tip of `origin`'s default branch as the remote itself reports it
+/// (`git ls-remote --symref origin HEAD`), for a commit and a push alike, and only when the checkout holds that
+/// commit. Never a local ref: `origin/HEAD`, `origin/main` and `HEAD` are the session's to move. `None` (no `origin`,
+/// the remote unreachable, its tip not fetched yet): every hit stands.
+async fn base_rev(cwd: &Path) -> Result<Option<String>, Error> {
+    let Some(listing) = git(cwd, &["ls-remote", "--symref", "origin", "HEAD"]).await? else {
+        return Ok(None);
     };
-    for candidate in candidates {
-        let verify = format!("{candidate}^{{commit}}");
-        if let Some(sha) = git(cwd, &["rev-parse", "--verify", "--quiet", &verify]).await? {
-            return Ok(Some(sha.trim().to_owned()));
-        }
-    }
-    Ok(None)
+    let Some(sha) = remote_head_sha(&listing) else {
+        return Ok(None);
+    };
+    let verify = format!("{sha}^{{commit}}");
+    Ok(git(cwd, &["rev-parse", "--verify", "--quiet", &verify])
+        .await?
+        .map(|sha| sha.trim().to_owned()))
 }
 
 /// The hits of the change `kind` names in the checkout at `cwd`. An inactive cleaner scans nothing. A hit whose every
@@ -171,7 +182,7 @@ pub async fn scan(cwd: &Path, kind: ScanKind, cleaner: &Cleaner) -> Result<Vec<H
     if lines.is_empty() {
         return Ok(Vec::new());
     }
-    let base = base_rev(cwd, kind).await?;
+    let base = base_rev(cwd).await?;
     let mut base_files: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     let mut hits = Vec::new();
