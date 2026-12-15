@@ -1,0 +1,134 @@
+import type { BrowserTab } from "@overlord/api/browser/browser";
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useEffect } from "react";
+import { expect, screen, userEvent } from "storybook/test";
+import { useDock } from "@/features/dock/DockProvider";
+import { withDock, withDockFrame } from "../../../.storybook/dock";
+
+const PAGE = { height: 540, width: 960 };
+
+/** A page's picture, drawn on a canvas so the story ships no image. */
+function picture(): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = PAGE.width;
+  canvas.height = PAGE.height;
+  const ctx = canvas.getContext("2d");
+  if (ctx !== null) {
+    const color = (token: string) =>
+      getComputedStyle(document.documentElement).getPropertyValue(token).trim() || "#888";
+    ctx.fillStyle = color("--muted");
+    ctx.fillRect(0, 0, PAGE.width, PAGE.height);
+    ctx.fillStyle = color("--foreground");
+    ctx.font = "32px sans-serif";
+    ctx.fillText("Overlord docs", 48, 90);
+    ctx.fillStyle = color("--border");
+    for (let y = 130; y < 480; y += 44) {
+      ctx.fillRect(48, y, PAGE.width - 96, 20);
+    }
+  }
+  return canvas.toDataURL("image/jpeg").split(",")[1] ?? "";
+}
+
+type Script = { readonly held: boolean; readonly gone: string | null };
+
+const TAB: BrowserTab = {
+  held: false,
+  id: "T1",
+  owner: "Quill-7c1e",
+  title: "Overlord docs",
+  url: "https://example.test/docs/overview",
+};
+
+/** A socket that plays the server: its state and a frame, `take` and `release` answered, a `gone` when the script says. */
+function scripted(script: Script) {
+  return class {
+    static readonly OPEN = 1;
+    readyState = 1;
+    onopen: (() => void) | null = null;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    private held = script.held;
+    constructor() {
+      setTimeout(() => {
+        this.onopen?.();
+        if (script.gone !== null) {
+          this.tell({ reason: script.gone, type: "gone" });
+          this.onclose?.();
+          return;
+        }
+        this.state();
+        this.tell({ data: picture(), type: "frame", ...PAGE });
+      });
+    }
+    private tell(message: unknown) {
+      this.onmessage?.({ data: JSON.stringify(message) });
+    }
+    private state() {
+      this.tell({ tab: { ...TAB, held: this.held }, type: "state" });
+    }
+    send(text: string) {
+      const message = JSON.parse(text) as { type: string };
+      if (message.type === "take" || message.type === "release") {
+        this.held = message.type === "take";
+        this.state();
+      }
+    }
+    close() {}
+  };
+}
+
+/** A page with the dock beside it, the tab opened as the Browser page opens it. */
+function LiveDock() {
+  const open = useDock().browsers.open;
+  useEffect(() => open(TAB.id, TAB.title), [open]);
+  return <p className="text-sm text-muted-foreground">The Browser page.</p>;
+}
+
+const meta = {
+  component: LiveDock,
+  decorators: [
+    (Story, { parameters }) => {
+      window.WebSocket = scripted(parameters.script as Script) as unknown as typeof WebSocket;
+      return <Story />;
+    },
+    withDockFrame,
+    withDock,
+  ],
+  parameters: { layout: "fullscreen", script: { gone: null, held: false } satisfies Script },
+  title: "Features/Browser/BrowserLiveView",
+} satisfies Meta<typeof LiveDock>;
+
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+/** Streaming, not held: the owner, the title and address, and Take over. */
+export const Streaming: Story = {
+  play: async () => {
+    await expect(await screen.findByRole("img", { name: "Overlord docs" })).toBeVisible();
+    await expect(screen.getByText("Driven by Quill-7c1e")).toBeVisible();
+  },
+};
+
+export const StreamingDark: Story = { ...Streaming, globals: { theme: "dark" } };
+
+/** Take over holds the tab, and Hand back lets its session go on. */
+export const TakeOverAndHandBack: Story = {
+  play: async () => {
+    await userEvent.click(await screen.findByRole("button", { name: "Take over" }));
+    await expect(await screen.findByRole("button", { name: "Hand back" })).toBeVisible();
+    await expect(screen.getByText("Held by you")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Hand back" }));
+    await expect(await screen.findByRole("button", { name: "Take over" })).toBeVisible();
+  },
+};
+
+/** Already held when the tab opens. */
+export const Held: Story = { parameters: { script: { gone: null, held: true } } };
+
+/** The tab closed: the server's reason, and Reconnect. */
+export const Gone: Story = {
+  parameters: { script: { gone: "the tab was closed", held: false } },
+  play: async () => {
+    await expect(await screen.findByText("This tab is gone: the tab was closed")).toBeVisible();
+  },
+};

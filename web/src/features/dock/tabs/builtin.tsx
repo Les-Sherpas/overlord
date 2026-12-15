@@ -1,12 +1,19 @@
 import { useBriefAsks } from "@overlord/core/brief/useBriefPanel";
-import type { ItemTab, PromptTab, ScreenTab, Tab, TerminalTab } from "@overlord/core/dock/state";
+import type {
+  BrowserTab,
+  ItemTab,
+  PromptTab,
+  ScreenTab,
+  Tab,
+  TerminalTab,
+} from "@overlord/core/dock/state";
 import { BellIcon, type LucideIcon } from "lucide-react";
 import type { ComponentType } from "react";
 import { Count } from "@/components/ui/count";
 import { type DockApi, useDock } from "../DockProvider";
 
-/** The tabs the dock always knows by name; every other tab kind is a prefixed key (item, terminal, prompt, screen). */
-export type BuiltinTab = Exclude<Tab, ItemTab | TerminalTab | PromptTab | ScreenTab>;
+/** The tabs the dock always knows by name; every other tab kind is a prefixed key (item, terminal, browser, prompt, screen). */
+export type BuiltinTab = Exclude<Tab, ItemTab | TerminalTab | BrowserTab | PromptTab | ScreenTab>;
 
 /** What the strip draws and does for one built-in tab. */
 export type BuiltinTabStrip = {

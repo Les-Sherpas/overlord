@@ -1,0 +1,453 @@
+//! The server browser end to end without Chrome: a fake browser host on a Unix socket answers the handful of CDP
+//! methods the gateway and a session use, and the gateway (`browser::gateway`, `browser::http`) is driven through its
+//! handle and its loopback endpoint. The confinement rules themselves are `browser::mux`'s tests.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::UnixListener;
+use tower::ServiceExt as _;
+
+use crate::browser::gateway::{Browser, Unreachable};
+use crate::browser::{proof, setting_id};
+use crate::profile::Profile;
+use crate::store::sessions::{NewSession, add_session, retire_worker};
+use crate::store::stored::store_value;
+use crate::store::workspaces::{WorkspaceFields, init_workspace};
+use overlord_db::testdb;
+
+const KEY: &str = "/w";
+const T0: f64 = 1_800_000_000.0;
+
+/// A browser host that answers like Chrome: sessions `S1`, `S2`… in attach order, tabs `T1`, `T2`… in creation order,
+/// each creation announced to every session that turned discovery on, and `Target.getTargets` listing every tab.
+async fn fake_host(listener: UnixListener) {
+    let Ok((stream, _)) = listener.accept().await else {
+        return;
+    };
+    let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read);
+    let (mut sessions, mut tabs, mut discovering) = (0, 0, Vec::<String>::new());
+    let mut all: Vec<Value> = Vec::new();
+    loop {
+        let mut buf = Vec::new();
+        if reader.read_until(0, &mut buf).await.unwrap_or(0) == 0 {
+            return;
+        }
+        buf.pop();
+        let msg: Value = serde_json::from_slice(&buf).unwrap();
+        let id = msg["id"].clone();
+        let sid = msg.get("sessionId").cloned();
+        let mut out = Vec::new();
+        let result = match msg["method"].as_str().unwrap() {
+            "Browser.getVersion" => json!({ "product": "FakeChrome/1", "protocolVersion": "1.3" }),
+            "Target.attachToBrowserTarget" => {
+                sessions += 1;
+                json!({ "sessionId": format!("S{sessions}") })
+            }
+            "Target.setDiscoverTargets" => {
+                discovering.push(sid.clone().unwrap().as_str().unwrap().to_owned());
+                json!({})
+            }
+            "Target.createTarget" => {
+                tabs += 1;
+                let info = json!({ "targetId": format!("T{tabs}"), "type": "page", "title": "", "url": msg["params"]["url"] });
+                all.push(info.clone());
+                for s in &discovering {
+                    out.push(json!({ "method": "Target.targetCreated", "sessionId": s, "params": { "targetInfo": info } }));
+                }
+                json!({ "targetId": format!("T{tabs}") })
+            }
+            "Target.getTargets" => json!({ "targetInfos": all }),
+            _ => json!({}),
+        };
+        let mut reply = json!({ "id": id, "result": result });
+        if let Some(sid) = sid {
+            reply["sessionId"] = sid;
+        }
+        out.push(reply);
+        for m in out {
+            let mut bytes = m.to_string().into_bytes();
+            bytes.push(0);
+            if write.write_all(&bytes).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    browser: Arc<Browser>,
+}
+
+async fn rig() -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let socket: PathBuf = dir.path().join("cdp.sock");
+    tokio::spawn(fake_host(UnixListener::bind(&socket).unwrap()));
+    let browser = Arc::new(Browser::new(Some(socket)));
+    browser.spawn();
+    // The actor connects on its own: wait until it is up and Chrome told its version.
+    for _ in 0..200 {
+        if browser
+            .snapshot()
+            .await
+            .is_ok_and(|s| s.up && s.version.is_some())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Rig { _dir: dir, browser }
+}
+
+async fn next(conn: &mut crate::browser::gateway::Connection) -> Value {
+    tokio::time::timeout(Duration::from_secs(5), conn.from_chrome.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_sessions_tab_is_its_own_through_the_real_actor() {
+    let rig = rig().await;
+    let mut a = rig.browser.connect("Ann").await.unwrap();
+    let mut b = rig.browser.connect("Bob").await.unwrap();
+    rig.browser
+        .send(a.id, json!({ "id": 1, "method": "Target.createTarget", "params": { "url": "https://a.example/" } }))
+        .await;
+    let created = next(&mut a).await;
+    assert_eq!(created, json!({ "id": 1, "result": { "targetId": "T1" } }));
+    let snapshot = rig.browser.snapshot().await.unwrap();
+    assert!(snapshot.up);
+    assert_eq!(snapshot.tabs.len(), 1);
+    assert_eq!(snapshot.tabs[0].owner.as_deref(), Some("Ann"));
+    assert_eq!(snapshot.version.unwrap()["product"], "FakeChrome/1");
+
+    rig.browser
+        .send(
+            b.id,
+            json!({ "id": 5, "method": "Target.getTargets", "params": {} }),
+        )
+        .await;
+    assert_eq!(
+        next(&mut b).await,
+        json!({ "id": 5, "result": { "targetInfos": [] } })
+    );
+    rig.browser
+        .send(b.id, json!({ "id": 6, "method": "Target.attachToTarget", "params": { "targetId": "T1", "flatten": true } }))
+        .await;
+    let refused = next(&mut b).await;
+    assert_eq!(refused["id"], 6);
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no tab T1 of session Bob")
+    );
+}
+
+#[tokio::test]
+async fn without_a_socket_the_browser_is_off_and_without_a_host_it_is_down() {
+    let off = Browser::new(None);
+    assert_eq!(off.snapshot().await.unwrap_err(), Unreachable::Off);
+    assert_eq!(off.connect("Ann").await.unwrap_err(), Unreachable::Off);
+    let dir = tempfile::tempdir().unwrap();
+    let down = Browser::new(Some(dir.path().join("none.sock")));
+    down.spawn();
+    let snapshot = down.snapshot().await.unwrap();
+    assert!(!snapshot.up && snapshot.tabs.is_empty());
+    assert_eq!(down.connect("Ann").await.unwrap_err(), Unreachable::Down);
+}
+
+/// The endpoint's router over a db holding workspace `/w` with sessions Ann (a worker) and Rex (a reviewer).
+async fn endpoint() -> (Rig, axum::Router, Arc<Mutex<overlord_db::Db>>) {
+    let rig = rig().await;
+    let db = testdb();
+    init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
+    for (name, profile) in [("Ann", Profile::Worker), ("Rex", Profile::Reviewer)] {
+        add_session(
+            &db,
+            KEY,
+            NewSession {
+                name,
+                profile: Some(profile),
+                ..NewSession::default()
+            },
+            T0,
+        )
+        .unwrap();
+    }
+    let db = Arc::new(Mutex::new(db));
+    let router = crate::browser::http::router_for(
+        Arc::clone(&rig.browser),
+        Arc::clone(&db),
+        "k".into(),
+        7385,
+    );
+    (rig, router, db)
+}
+
+async fn get(router: &axum::Router, path: &str) -> (StatusCode, Value) {
+    let res = router
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn the_endpoint_answers_a_live_allowed_session_with_its_own_proof_only() {
+    let (_rig, router, db) = endpoint().await;
+    let ann = proof("k", KEY, "Ann");
+    let (status, version) = get(&router, &format!("/s/Ann/{ann}/json/version")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(version["Browser"], "FakeChrome/1");
+    assert_eq!(
+        version["webSocketDebuggerUrl"],
+        format!("ws://127.0.0.1:7385/s/Ann/{ann}/ws")
+    );
+    let (status, list) = get(&router, &format!("/s/Ann/{ann}/json")).await;
+    assert_eq!((status, list), (StatusCode::OK, json!([])));
+
+    // Another session's proof, a made-up one, and a session that does not exist.
+    assert_eq!(
+        get(&router, &format!("/s/Bob/{ann}/json/version")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&router, "/s/Ann/00ff/json/version").await.0,
+        StatusCode::NOT_FOUND
+    );
+    let wrong_key = proof("other", KEY, "Ann");
+    assert_eq!(
+        get(&router, &format!("/s/Ann/{wrong_key}/json/version"))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // A reviewer's role is off by default; turned on, it passes.
+    let rex = proof("k", KEY, "Rex");
+    assert_eq!(
+        get(&router, &format!("/s/Rex/{rex}/json/version")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    store_value(
+        &db.lock().unwrap(),
+        KEY,
+        setting_id(Profile::Reviewer),
+        "on",
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        get(&router, &format!("/s/Rex/{rex}/json/version")).await.0,
+        StatusCode::OK
+    );
+
+    // A worker whose role was turned off, then a retired session, are refused.
+    store_value(
+        &db.lock().unwrap(),
+        KEY,
+        setting_id(Profile::Worker),
+        "off",
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        get(&router, &format!("/s/Ann/{ann}/json/version")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    store_value(
+        &db.lock().unwrap(),
+        KEY,
+        setting_id(Profile::Worker),
+        "on",
+        T0,
+    )
+    .unwrap();
+    retire_worker(&db.lock().unwrap(), KEY, "Ann", T0, false).unwrap();
+    assert_eq!(
+        get(&router, &format!("/s/Ann/{ann}/json/version")).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+/// Against a real Chrome (`OVERLORD_TEST_CHROME=<path>`; run with `--ignored`): the host starts it headless, the actor
+/// connects, a session opens a page, another session does not see it, and the live view streams a frame and types into it.
+#[tokio::test]
+#[ignore = "needs a Chrome binary: OVERLORD_TEST_CHROME"]
+async fn a_real_chrome_streams_a_sessions_tab_and_takes_the_users_typing() {
+    use crate::browser::host::{Options, run};
+    use crate::browser::mux::{Input, ViewerOut};
+    let chrome = std::env::var("OVERLORD_TEST_CHROME").expect("OVERLORD_TEST_CHROME");
+    let dir = tempfile::tempdir().unwrap();
+    let options = Options {
+        chrome: chrome.into(),
+        profile: dir.path().join("profile"),
+        socket: dir.path().join("cdp.sock"),
+        xvfb: None,
+    };
+    let host = tokio::spawn({
+        let options = options.clone();
+        async move { run(&options).await }
+    });
+    let browser = Arc::new(Browser::new(Some(options.socket.clone())));
+    browser.spawn();
+    for _ in 0..600 {
+        if browser
+            .snapshot()
+            .await
+            .is_ok_and(|s| s.up && s.version.is_some())
+        {
+            break;
+        }
+        assert!(!host.is_finished(), "the host ended: {:?}", host.await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut ann = browser.connect("Ann").await.unwrap();
+    let mut bob = browser.connect("Bob").await.unwrap();
+    let page = r#"data:text/html,<input id=i autofocus style='width:300px;height:80px' onkeydown="window.k=(window.k||'')+event.key">"#;
+    browser
+        .send(
+            ann.id,
+            json!({ "id": 1, "method": "Target.createTarget", "params": { "url": page } }),
+        )
+        .await;
+    let created = next(&mut ann).await;
+    let tab = created["result"]["targetId"].as_str().unwrap().to_owned();
+    browser
+        .send(
+            bob.id,
+            json!({ "id": 2, "method": "Target.getTargets", "params": {} }),
+        )
+        .await;
+    let seen = next(&mut bob).await;
+    assert_eq!(
+        seen["result"]["targetInfos"],
+        json!([]),
+        "Bob must not see Ann's tab"
+    );
+    browser
+        .send(bob.id, json!({ "id": 3, "method": "Target.attachToTarget", "params": { "targetId": tab, "flatten": true } }))
+        .await;
+    assert!(next(&mut bob).await["error"].is_object());
+    browser
+        .send(
+            bob.id,
+            json!({ "id": 4, "method": "Storage.getCookies", "params": {} }),
+        )
+        .await;
+    assert!(next(&mut bob).await["error"].is_object());
+    // Ann drives her own tab.
+    browser
+        .send(ann.id, json!({ "id": 5, "method": "Target.attachToTarget", "params": { "targetId": tab, "flatten": true } }))
+        .await;
+    let attached = loop {
+        let m = next(&mut ann).await;
+        if m["id"] == 5 {
+            break m;
+        }
+    };
+    let page_session = attached["result"]["sessionId"].as_str().unwrap().to_owned();
+
+    let mut viewing = browser.watch(&tab).await.unwrap().unwrap();
+    let frame = tokio::time::timeout(Duration::from_secs(20), viewing.out.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let ViewerOut::Frame { data, width, .. } = frame else {
+        panic!("not a frame")
+    };
+    assert!(data.len() > 100 && width > 0.0);
+    browser.ack(viewing.id, 1).await;
+
+    browser.take(viewing.id).await;
+    browser
+        .input(
+            viewing.id,
+            Input::Mouse {
+                event: "mousePressed".into(),
+                x: 20.0,
+                y: 20.0,
+                button: "left".into(),
+                click_count: 1,
+                modifiers: 0,
+            },
+        )
+        .await;
+    browser
+        .input(
+            viewing.id,
+            Input::Mouse {
+                event: "mouseReleased".into(),
+                x: 20.0,
+                y: 20.0,
+                button: "left".into(),
+                click_count: 1,
+                modifiers: 0,
+            },
+        )
+        .await;
+    for c in "secret-2fa".chars() {
+        let key = c.to_string();
+        browser
+            .input(
+                viewing.id,
+                Input::Key {
+                    event: "keyDown".into(),
+                    key: key.clone(),
+                    code: String::new(),
+                    text: Some(key.clone()),
+                    key_code: None,
+                    modifiers: 0,
+                },
+            )
+            .await;
+        browser
+            .input(
+                viewing.id,
+                Input::Key {
+                    event: "keyUp".into(),
+                    key,
+                    code: String::new(),
+                    text: None,
+                    key_code: None,
+                    modifiers: 0,
+                },
+            )
+            .await;
+    }
+    // Ann's read of the keys the page saw waits while the user holds the tab, then answers what the user typed.
+    browser
+        .send(ann.id, json!({ "id": 6, "method": "Runtime.evaluate", "sessionId": page_session, "params": { "expression": "window.k" } }))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        ann.from_chrome.try_recv().is_err(),
+        "Ann's command waits while the tab is held"
+    );
+    browser.release(viewing.id).await;
+    let answer = loop {
+        let m = next(&mut ann).await;
+        if m["id"] == 6 {
+            break m;
+        }
+    };
+    assert_eq!(answer["result"]["result"]["value"], "secret-2fa");
+    host.abort();
+}

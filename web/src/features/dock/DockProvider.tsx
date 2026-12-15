@@ -4,13 +4,14 @@
  * three things a page hands the dock: the items its list opens as tabs (`ItemSlot`), a chat's cite function and the
  * opener for a path in a message. Everything the dock draws and everything that drives it reads `useDock()`; a consumer
  * of one concern reads its narrow hook instead (`useDockLayoutOrNull`, `useDockItemsOrNull`, `useDockTerminalsOrNull`,
- * `useDockPromptsOrNull`, `useDockCites`), which changes only when that concern does.
+ * `useDockBrowsersOrNull`, `useDockPromptsOrNull`, `useDockCites`), which changes only when that concern does.
  */
 
 import type { ResolvedFile } from "@overlord/api/files/resolve";
 import { pluginsQuery } from "@overlord/api/plugins/query";
 import type { Citation, CiteChannel, CiteSink } from "@overlord/core/chat/cite";
 import {
+  type BrowserTab,
   type DockItem,
   type DockMode,
   type DockState,
@@ -124,6 +125,12 @@ export type DockApi = {
     readonly open: (id: string, title: string) => void;
     readonly close: (key: TerminalTab) => Promise<void>;
   };
+  /** The server browser's tabs, one dock tab each, owned by no page: `open` shows one, or focuses it when open. */
+  readonly browsers: {
+    readonly open: (id: string, title: string) => void;
+    readonly sync: (id: string, title: string) => void;
+    readonly close: (key: BrowserTab) => void;
+  };
   /** The live sessions' system prompts, one tab each, owned by no page. */
   readonly prompts: {
     readonly open: (session: string) => void;
@@ -171,6 +178,7 @@ export type DockLayout = Pick<
 >;
 export type DockItems = DockApi["items"];
 export type DockTerminals = DockApi["terminals"];
+export type DockBrowsers = DockApi["browsers"];
 export type DockPrompts = DockApi["prompts"];
 /** The chats' cite channels and the citations kept for a chat not on screen. */
 export type DockCites = Pick<
@@ -183,6 +191,7 @@ const DockContext = createContext<DockApi | null>(null);
 const DockLayoutContext = createContext<DockLayout | null>(null);
 const DockItemsContext = createContext<DockItems | null>(null);
 const DockTerminalsContext = createContext<DockTerminals | null>(null);
+const DockBrowsersContext = createContext<DockBrowsers | null>(null);
 const DockPromptsContext = createContext<DockPrompts | null>(null);
 const DockCitesContext = createContext<DockCites | null>(null);
 const DockFocusContext = createContext<DockFocus | null>(null);
@@ -219,6 +228,11 @@ export function useDockItemsOrNull(): DockItems | null {
 /** The dock's terminal tabs, or null outside the shell. */
 export function useDockTerminalsOrNull(): DockTerminals | null {
   return use(DockTerminalsContext);
+}
+
+/** The dock's server-browser tabs, or null outside the shell. */
+export function useDockBrowsersOrNull(): DockBrowsers | null {
+  return use(DockBrowsersContext);
 }
 
 /** The dock's system-prompt tabs, or null outside the shell. */
@@ -431,13 +445,15 @@ export function DockProvider({
       <DockLayoutContext value={layout}>
         <DockItemsContext value={api.items}>
           <DockTerminalsContext value={dock.terminals}>
-            <DockPromptsContext value={dock.prompts}>
-              <DockCitesContext value={cites}>
-                <DockFocusContext value={focusRequest}>
-                  <FileOpener value={opener}>{children}</FileOpener>
-                </DockFocusContext>
-              </DockCitesContext>
-            </DockPromptsContext>
+            <DockBrowsersContext value={dock.browsers}>
+              <DockPromptsContext value={dock.prompts}>
+                <DockCitesContext value={cites}>
+                  <DockFocusContext value={focusRequest}>
+                    <FileOpener value={opener}>{children}</FileOpener>
+                  </DockFocusContext>
+                </DockCitesContext>
+              </DockPromptsContext>
+            </DockBrowsersContext>
           </DockTerminalsContext>
         </DockItemsContext>
       </DockLayoutContext>

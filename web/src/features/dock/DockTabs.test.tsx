@@ -68,6 +68,15 @@ function Setters() {
       <button onClick={() => dock.prompts.open("Ann")} type="button">
         prompt
       </button>
+      <button onClick={() => dock.browsers.open("T1", "Docs")} type="button">
+        page
+      </button>
+      <button onClick={() => dock.browsers.open("T2", "")} type="button">
+        untitled page
+      </button>
+      <button onClick={() => dock.browsers.sync("T1", "Docs · Intro")} type="button">
+        retitle page
+      </button>
       <output data-testid="tabs">{dock.tabs.join(",")}</output>
     </>
   );
@@ -184,6 +193,30 @@ describe("the strip's own tabs", () => {
     await userEvent.keyboard("{Delete}");
     await waitFor(() => expect(screen.queryByRole("tab", { name: "Prompt · Ann" })).toBeNull());
     expect(document.activeElement?.textContent).toBe("Brief");
+  });
+
+  it("names a server-browser tab after its page, keeps one tab per page, follows a new title and closes on Delete", async () => {
+    serve({ ...pluginRoutes(VIEW), "GET /api/snapshot": () => fixture });
+    await renderStrip();
+    await screen.findByRole("tab", { name: /Board/u });
+    await userEvent.click(screen.getByRole("button", { name: "page" }));
+    await userEvent.click(screen.getByRole("button", { name: "untitled page" }));
+    await userEvent.click(screen.getByRole("button", { name: "page" }));
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Brief",
+      "Board",
+      "Docs",
+      "Browser tab",
+    ]);
+    expect(screen.getByRole("tab", { name: "Docs" }).getAttribute("aria-selected")).toBe("true");
+
+    await userEvent.click(screen.getByRole("button", { name: "retitle page" }));
+    expect(screen.getByRole("tab", { name: "Docs · Intro" })).toBeTruthy();
+
+    screen.getByRole("tab", { name: "Docs · Intro" }).focus();
+    await userEvent.keyboard("{Delete}");
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "Docs · Intro" })).toBeNull());
+    expect(screen.getByTestId("tabs").textContent).toBe("brief,screen:p@m/main,browser:T2");
   });
 
   it("says why when overlordd refuses to end a closed terminal's shell", async () => {

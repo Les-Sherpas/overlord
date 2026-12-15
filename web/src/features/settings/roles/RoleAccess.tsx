@@ -1,5 +1,5 @@
 /**
- * A role's Access tab: for its MCP servers and its skills, the setting (a mode and the names as chips, typed with
+ * A role's Access tab: its server-browser switch and, for its MCP servers and its skills, the setting (a mode and the names as chips, typed with
  * autocomplete) and under it, name by name, what the role is allowed and what it is not; then its overlord verbs, which
  * the role fixes, and omp's own tools, which no setting filters.
  */
@@ -9,6 +9,7 @@ import {
   type Allowance,
   accessRowOf,
   accessWords,
+  browserRowOf,
 } from "@overlord/core/settings/access";
 import { useRoleAllowance } from "@overlord/core/settings/accessCatalog";
 import type { Shown } from "@overlord/core/settings/rows";
@@ -179,6 +180,13 @@ export function RoleAccess({
         </p>
       )}
       {rows.map(({ row, label }) => {
+        if (browserRowOf(row) !== null) {
+          return (
+            <ul aria-label="Server browser" className={ROW_LIST} key={row.id}>
+              <Row label={label ?? "Server browser"} project={project} row={row} />
+            </ul>
+          );
+        }
         const kind = accessRowOf(row)?.kind ?? "mcp";
         const words = accessWords(kind);
         return (

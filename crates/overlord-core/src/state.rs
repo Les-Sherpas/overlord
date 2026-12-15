@@ -97,6 +97,8 @@ pub const GITHUB_DAEMON_APP_FILE: &str = "github-app-overlordd.json";
 /// overlordd's own GitHub App's RSA private key, in the state dir, 0600: what mints the token overlordd reads, lands
 /// and reruns CI with.
 pub const GITHUB_DAEMON_APP_KEY_FILE: &str = "github-app-overlordd.pem";
+/// The HMAC key behind each session's proof to the server browser's gateway, in the state dir, 0600.
+pub(crate) const BROWSER_KEY_FILE: &str = "browser-key";
 /// A node's identity, its Ed25519 private key with it, in the state dir, 0600.
 pub(crate) const NODE_IDENTITY_FILE: &str = "node-identity.json";
 /// The central's long-term Ed25519 key, which its nodes pin and its uplink handshakes sign with, in the state dir, 0600.
@@ -105,8 +107,8 @@ pub(crate) const CENTRAL_KEY_FILE: &str = "central-key";
 /// The state dir's secrets: what reaches overlordd or another session as someone else (the previous release's
 /// session-host socket, the API token, the enroll token, Mimic's key, Vigie's token and webhook key, the GitHub Apps'
 /// keys), the central as this machine (a node's identity), or a node as its central (the central's key). The guard bars
-/// a session from them; the file API never serves them.
-pub const SECRET_FILES: [&str; 12] = [
+/// a session from them; the file API never serves them. The browser key signs each session's proof to the server browser.
+pub const SECRET_FILES: [&str; 13] = [
     SESSION_HOST_SOCKET,
     API_TOKEN_FILE,
     WEB_ENROLL_TOKEN_FILE,
@@ -119,6 +121,7 @@ pub const SECRET_FILES: [&str; 12] = [
     CENTRAL_KEY_FILE,
     GITHUB_DAEMON_APP_FILE,
     GITHUB_DAEMON_APP_KEY_FILE,
+    BROWSER_KEY_FILE,
 ];
 
 /// The `state` volume (db, bind files, filled briefs and Slack pacing files).
@@ -174,6 +177,11 @@ impl StateDir {
     /// The HMAC key of Vigie's webhooks and events: 32 random bytes in hex, 0600.
     pub fn vigie_webhook_key_file(&self) -> PathBuf {
         self.0.join(VIGIE_WEBHOOK_KEY_FILE)
+    }
+
+    /// The key sessions' browser proofs are signed with, 0600.
+    pub fn browser_key_file(&self) -> PathBuf {
+        self.0.join(BROWSER_KEY_FILE)
     }
 
     /// The one-time token that enrolls the first passkey, 0600; consumed by the enrollment.
@@ -442,7 +450,7 @@ mod tests {
     #[test]
     fn every_token_key_and_socket_of_the_state_dir_is_a_secret() {
         let dir = StateDir::at("/s");
-        for path in [
+        let paths = [
             dir.path().join(SESSION_HOST_SOCKET),
             dir.api_token_file(),
             dir.web_enroll_token_file(),
@@ -455,10 +463,16 @@ mod tests {
             dir.central_key_file(),
             dir.path().join(GITHUB_DAEMON_APP_FILE),
             dir.path().join(GITHUB_DAEMON_APP_KEY_FILE),
-        ] {
-            let name = path.file_name().unwrap().to_str().unwrap();
-            assert!(SECRET_FILES.contains(&name), "{name}");
-        }
+            dir.browser_key_file(),
+        ];
+        let names: Vec<&str> = paths
+            .iter()
+            .map(|path| path.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(
+            names, SECRET_FILES,
+            "every secret listed here, and nothing else"
+        );
     }
 
     #[test]
