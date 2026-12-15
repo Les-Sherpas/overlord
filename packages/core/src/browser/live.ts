@@ -78,7 +78,12 @@ export const RELEASE = JSON.stringify({ type: "release" });
 
 /** Where a pointer is on the page, in the page's CSS pixels: the shown image's offset scaled up to the frame's size. */
 export function pagePoint(
-  shown: { readonly left: number; readonly top: number; readonly width: number; readonly height: number },
+  shown: {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  },
   page: { readonly width: number; readonly height: number },
   client: { readonly x: number; readonly y: number },
 ): { readonly x: number; readonly y: number } {
@@ -110,13 +115,15 @@ export function heldButtonOf(buttons: number): "none" | "left" | "middle" | "rig
 
 type Point = { readonly x: number; readonly y: number };
 
-export function mouseFrame(
-  event: "mousePressed" | "mouseReleased" | "mouseMoved",
-  at: Point,
-  button: "none" | "left" | "middle" | "right",
-  clickCount: number,
-  modifiers: number,
-): string {
+export type MouseFrame = {
+  readonly event: "mousePressed" | "mouseReleased" | "mouseMoved";
+  readonly at: Point;
+  readonly button: "none" | "left" | "middle" | "right";
+  readonly clickCount: number;
+  readonly modifiers: number;
+};
+
+export function mouseFrame({ event, at, button, clickCount, modifiers }: MouseFrame): string {
   return JSON.stringify({ button, clickCount, event, modifiers, type: "mouse", x: at.x, y: at.y });
 }
 

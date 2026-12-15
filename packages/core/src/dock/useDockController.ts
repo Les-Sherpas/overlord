@@ -15,8 +15,8 @@ import { screenRegistry } from "../plugins/registry";
 import type { StringStore } from "../stringStore";
 import {
   activeOf,
-  browserTabOf,
   type BrowserTab,
+  browserTabOf,
   canFill,
   type DockItem,
   dockReducer,

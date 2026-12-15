@@ -317,7 +317,11 @@ describe("the Roles section's settings rows", () => {
   });
 
   it("gives a role its server-browser switch after its lists, and never counts it as an override to fix", () => {
-    const rows = [row("sessions.browser.lead"), row("sessions.mcp.lead"), row("sessions.browser.worker")];
+    const rows = [
+      row("sessions.browser.lead"),
+      row("sessions.mcp.lead"),
+      row("sessions.browser.worker"),
+    ];
     expect(roleSettings(rows, "lead").map((s) => [s.row.id, s.label])).toEqual([
       ["sessions.mcp.lead", "MCP servers"],
       ["sessions.browser.lead", "Server browser"],

@@ -59,7 +59,14 @@ function joined(parts: readonly (string | null)[]): string | null {
   return said.length === 0 ? null : said.join(" · ");
 }
 
-export type RailPage = "/tasks" | "/inbox" | "/processes" | "/browser" | "/roles" | "/schedules" | "/memory";
+export type RailPage =
+  | "/tasks"
+  | "/inbox"
+  | "/processes"
+  | "/browser"
+  | "/roles"
+  | "/schedules"
+  | "/memory";
 
 /**
  * A rail link: its page and word; its count (neutral) and its danger count (the sessions that need attention, 0 for

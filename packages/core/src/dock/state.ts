@@ -422,7 +422,9 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
         ? state
         : {
             ...state,
-            browsers: state.browsers.map((b) => (b.key === action.browser.key ? action.browser : b)),
+            browsers: state.browsers.map((b) =>
+              b.key === action.browser.key ? action.browser : b,
+            ),
           };
     }
     case "close-browser":

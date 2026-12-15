@@ -35,7 +35,10 @@ describe("what the live socket sends", () => {
       type: "frame",
       width: 800,
     });
-    expect(parseLive('{"type":"gone","reason":"closed"}')).toEqual({ reason: "closed", type: "gone" });
+    expect(parseLive('{"type":"gone","reason":"closed"}')).toEqual({
+      reason: "closed",
+      type: "gone",
+    });
     const tab = { held: false, id: "T", owner: null, title: "t", url: "u" };
     expect(parseLive(JSON.stringify({ tab, type: "state" }))).toEqual({ tab, type: "state" });
     expect(parseLive('{"type":"frame","data":"AAA","width":0,"height":600}')).toBeNull();
@@ -80,7 +83,17 @@ describe("what the page is sent", () => {
   });
 
   it("sends exactly the shapes the socket takes", () => {
-    expect(JSON.parse(mouseFrame("mousePressed", { x: 3, y: 4 }, "left", 2, 8))).toEqual({
+    expect(
+      JSON.parse(
+        mouseFrame({
+          event: "mousePressed",
+          at: { x: 3, y: 4 },
+          button: "left",
+          clickCount: 2,
+          modifiers: 8,
+        }),
+      ),
+    ).toEqual({
       button: "left",
       clickCount: 2,
       event: "mousePressed",
@@ -112,7 +125,11 @@ describe("what the page is sent", () => {
   });
 
   it("sends a typing key down with its text, a shortcut or a key with no character raw, and a release bare", () => {
-    expect(JSON.parse(keyFrame("down", KEY))).toMatchObject({ event: "keyDown", key: "a", text: "a" });
+    expect(JSON.parse(keyFrame("down", KEY))).toMatchObject({
+      event: "keyDown",
+      key: "a",
+      text: "a",
+    });
     expect(JSON.parse(keyFrame("down", { ...KEY, key: "Enter", code: "Enter" }))).toMatchObject({
       event: "keyDown",
       text: "\r",

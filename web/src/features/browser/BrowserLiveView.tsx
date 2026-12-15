@@ -231,16 +231,40 @@ function BrowserScreen({
       surface.current?.focus();
       const button = buttonOf(event.button);
       pressed.current = { button, ...at };
-      send(mouseFrame(kind, at, button, Math.max(1, event.detail), modifiersOf(event)));
+      send(
+        mouseFrame({
+          event: kind,
+          at,
+          button,
+          clickCount: Math.max(1, event.detail),
+          modifiers: modifiersOf(event),
+        }),
+      );
     } else if (kind === "mouseReleased") {
       const button = buttonOf(event.button);
       pressed.current = null;
-      send(mouseFrame(kind, at, button, Math.max(1, event.detail), modifiersOf(event)));
+      send(
+        mouseFrame({
+          event: kind,
+          at,
+          button,
+          clickCount: Math.max(1, event.detail),
+          modifiers: modifiersOf(event),
+        }),
+      );
     } else {
       if (pressed.current !== null) {
         pressed.current = { ...pressed.current, ...at };
       }
-      send(mouseFrame(kind, at, heldButtonOf(event.buttons), 0, modifiersOf(event)));
+      send(
+        mouseFrame({
+          event: kind,
+          at,
+          button: heldButtonOf(event.buttons),
+          clickCount: 0,
+          modifiers: modifiersOf(event),
+        }),
+      );
     }
   };
   // A press dragged off the picture ends there: the page never sees a button stuck down.
@@ -248,7 +272,15 @@ function BrowserScreen({
     const down = pressed.current;
     if (down !== null) {
       pressed.current = null;
-      send(mouseFrame("mouseReleased", down, down.button, 1, modifiersOf(event)));
+      send(
+        mouseFrame({
+          event: "mouseReleased",
+          at: down,
+          button: down.button,
+          clickCount: 1,
+          modifiers: modifiersOf(event),
+        }),
+      );
     }
   };
   const onKey = (down: boolean, event: KeyboardEvent<HTMLElement>) => {

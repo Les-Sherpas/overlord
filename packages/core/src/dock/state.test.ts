@@ -316,7 +316,11 @@ describe("server-browser tabs", () => {
     expect(
       tabsOf(
         run([
-          { mode: "column", terminal: { id: "a", key: terminalTabOf("a"), title: "sh" }, type: "open-terminal" },
+          {
+            mode: "column",
+            terminal: { id: "a", key: terminalTabOf("a"), title: "sh" },
+            type: "open-terminal",
+          },
           openPage(),
         ]),
         NONE,
