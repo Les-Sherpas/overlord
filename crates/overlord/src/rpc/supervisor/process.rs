@@ -174,9 +174,15 @@ impl Processes for SpawnerProcesses {
         let pid = started.pid;
         Ok(Spawned {
             pid,
-            stdin: Box::new(tokio::net::unix::pipe::Sender::from_owned_fd(stdin_w.into())?),
-            stdout: Box::new(tokio::net::unix::pipe::Receiver::from_owned_fd(stdout_r.into())?),
-            stderr: Box::new(tokio::net::unix::pipe::Receiver::from_owned_fd(stderr_r.into())?),
+            stdin: Box::new(tokio::net::unix::pipe::Sender::from_owned_fd(
+                stdin_w.into(),
+            )?),
+            stdout: Box::new(tokio::net::unix::pipe::Receiver::from_owned_fd(
+                stdout_r.into(),
+            )?),
+            stderr: Box::new(tokio::net::unix::pipe::Receiver::from_owned_fd(
+                stderr_r.into(),
+            )?),
             exit: Box::pin(started.exited()),
         })
     }

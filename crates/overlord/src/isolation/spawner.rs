@@ -70,7 +70,12 @@ struct Live {
 }
 
 /// The argv that runs `argv` as `user` in `groups` with no capability: `setpriv`'s own.
-pub fn setpriv_argv(setpriv: &Path, user: &UnixUser, groups: &[u32], argv: &[String]) -> Vec<String> {
+pub fn setpriv_argv(
+    setpriv: &Path,
+    user: &UnixUser,
+    groups: &[u32],
+    argv: &[String],
+) -> Vec<String> {
     let groups = groups
         .iter()
         .map(u32::to_string)
@@ -127,7 +132,11 @@ pub fn serve(socket: &Path, setpriv: PathBuf, allowed: Allowed) -> io::Result<()
             Ok(cred) if cred.uid.as_raw() == own_uid => {}
             _ => continue,
         }
-        let (live, allowed, setpriv) = (Arc::clone(&live), Arc::clone(&allowed), Arc::clone(&setpriv));
+        let (live, allowed, setpriv) = (
+            Arc::clone(&live),
+            Arc::clone(&allowed),
+            Arc::clone(&setpriv),
+        );
         std::thread::spawn(move || handle(conn, &live, &allowed, &setpriv));
     }
     Ok(())
@@ -138,15 +147,32 @@ fn handle(mut conn: UnixStream, live: &Live, allowed: &Allowed, setpriv: &Path) 
         Err(e) => Reply::Refused {
             error: format!("spawner: {e}"),
         },
-        Ok((Request::Spawn { user, argv, env, cwd, group }, fds)) => {
-            return spawn(conn, live, allowed, setpriv, &user, &argv, env, &cwd, group, fds);
+        Ok((
+            Request::Spawn {
+                user,
+                argv,
+                env,
+                cwd,
+                group,
+            },
+            fds,
+        )) => {
+            return spawn(
+                conn, live, allowed, setpriv, &user, &argv, env, &cwd, group, fds,
+            );
         }
         Ok((Request::Signal { pid, signal, group }, _)) => Reply::Done {
             ok: signal_child(live, pid, signal, group),
         },
         Ok((Request::Reap { user }, _)) => {
-            match allowed.users.get(&user).filter(|_| allowed.reapable.contains(&user)) {
-                Some((u, _)) => Reply::Done { ok: reap_uid(u.uid) },
+            match allowed
+                .users
+                .get(&user)
+                .filter(|_| allowed.reapable.contains(&user))
+            {
+                Some((u, _)) => Reply::Done {
+                    ok: reap_uid(u.uid),
+                },
                 None => Reply::Refused {
                     error: format!("spawner: {user} is no pool user"),
                 },
@@ -179,7 +205,10 @@ fn spawn(
         return refuse(&mut conn, "spawner: an empty argv".to_owned());
     }
     let Ok::<[OwnedFd; SPAWN_FDS], _>([stdin, stdout, stderr]) = fds.try_into() else {
-        return refuse(&mut conn, "spawner: a spawn carries three descriptors".to_owned());
+        return refuse(
+            &mut conn,
+            "spawner: a spawn carries three descriptors".to_owned(),
+        );
     };
     let full = setpriv_argv(setpriv, unix, groups, argv);
     let Some((program, rest)) = full.split_first() else {
@@ -206,7 +235,9 @@ fn spawn(
     // The command's copies of the descriptors close with it: the child holds the only ones now.
     drop(command);
     let _ = write_reply(&mut conn, &Reply::Started { pid });
-    let status = child.wait().map_or(-1, std::os::unix::process::ExitStatusExt::into_raw);
+    let status = child
+        .wait()
+        .map_or(-1, std::os::unix::process::ExitStatusExt::into_raw);
     lock(&live.children).remove(&pid);
     let _ = write_reply(&mut conn, &Reply::Exited { status });
 }
@@ -256,13 +287,16 @@ fn reap_uid(uid: u32) -> bool {
 /// The real uid on `/proc/<pid>/status`' `Uid:` line.
 pub fn real_uid(proc_dir: &Path) -> Option<u32> {
     let file = std::fs::File::open(proc_dir.join("status")).ok()?;
-    BufReader::new(file).lines().map_while(Result::ok).find_map(|line| {
-        line.strip_prefix("Uid:")?
-            .split_whitespace()
-            .next()?
-            .parse()
-            .ok()
-    })
+    BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|line| {
+            line.strip_prefix("Uid:")?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        })
 }
 
 /// SIGTERM every child's group and the child, then SIGKILL whatever still runs past [`STOP_GRACE`].

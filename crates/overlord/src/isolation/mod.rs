@@ -217,9 +217,10 @@ mod tests {
         if !cfg!(target_os = "linux") {
             return;
         }
-        let config =
-            IsolationConfig::from_env(&Env::empty().with(SESSION_USERS_VAR, "overlord-s01, overlord-s02"))
-                .unwrap();
+        let config = IsolationConfig::from_env(
+            &Env::empty().with(SESSION_USERS_VAR, "overlord-s01, overlord-s02"),
+        )
+        .unwrap();
         assert_eq!(config.pool, ["overlord-s01", "overlord-s02"]);
         assert_eq!(config.main_user, "overlord-main");
         assert_eq!(config.code_user, "overlord-code");
@@ -229,7 +230,12 @@ mod tests {
         );
         assert_eq!(
             config.spawnable(),
-            ["overlord-s01", "overlord-s02", "overlord-main", "overlord-code"]
+            [
+                "overlord-s01",
+                "overlord-s02",
+                "overlord-main",
+                "overlord-code"
+            ]
         );
     }
 }

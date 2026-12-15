@@ -193,9 +193,12 @@ fn start_as(
     run_as: &RunAs,
 ) -> Result<Started, Error> {
     let client = crate::isolation::daemon_spawner().ok_or_else(|| {
-        Error::refused("session isolation: no spawner runs: with_credentials cannot run as the session's user")
+        Error::refused(
+            "session isolation: no spawner runs: with_credentials cannot run as the session's user",
+        )
     })?;
-    let internal = |e: std::io::Error| Error::internal(format!("with_credentials as {}: {e}", run_as.user));
+    let internal =
+        |e: std::io::Error| Error::internal(format!("with_credentials as {}: {e}", run_as.user));
     let (stdin_r, stdin_w) = std::io::pipe().map_err(internal)?;
     let (stdout_r, stdout_w) = std::io::pipe().map_err(internal)?;
     let (stderr_r, stderr_w) = std::io::pipe().map_err(internal)?;
@@ -225,8 +228,12 @@ fn start_as(
     let signaller = client.clone();
     Ok(Started {
         stdin,
-        stdout: Box::new(tokio::net::unix::pipe::Receiver::from_owned_fd(stdout_r.into()).map_err(internal)?),
-        stderr: Box::new(tokio::net::unix::pipe::Receiver::from_owned_fd(stderr_r.into()).map_err(internal)?),
+        stdout: Box::new(
+            tokio::net::unix::pipe::Receiver::from_owned_fd(stdout_r.into()).map_err(internal)?,
+        ),
+        stderr: Box::new(
+            tokio::net::unix::pipe::Receiver::from_owned_fd(stderr_r.into()).map_err(internal)?,
+        ),
         exit: Box::pin(started.exited()),
         signal_group: Box::new(move |signal| {
             signaller.signal(pid, signal, true);
@@ -297,7 +304,11 @@ fn write_files(
     tmp: &std::path::Path,
     shared: bool,
 ) -> Result<(tempfile::TempDir, Vec<(String, String)>), Error> {
-    let (dir_mode, file_mode) = if shared { (0o750, 0o640) } else { (0o700, 0o600) };
+    let (dir_mode, file_mode) = if shared {
+        (0o750, 0o640)
+    } else {
+        (0o700, 0o600)
+    };
     let dir = tempfile::Builder::new()
         .prefix("overlord-credentials-")
         .tempdir_in(tmp)
@@ -339,7 +350,10 @@ pub async fn run(
         )));
     }
     let env = env_of(run, values)?;
-    let tmp = run.run_as.as_ref().map_or_else(|| base.tmpdir(), |r| r.tmp.clone());
+    let tmp = run
+        .run_as
+        .as_ref()
+        .map_or_else(|| base.tmpdir(), |r| r.tmp.clone());
     let (dir, paths) = write_files(run, values, &tmp, run.run_as.is_some())?;
     let stripped = overlord_core::env::vault_names(base);
     let mut vars: BTreeMap<String, String> = base
@@ -369,7 +383,13 @@ pub async fn run(
     vars.extend(env);
     vars.extend(paths);
     let argv = ["/bin/bash".to_owned(), "-c".to_owned(), run.command.clone()];
-    let mut child = start(&argv, &vars, &run.cwd, run.stdin.is_some(), run.run_as.as_ref())?;
+    let mut child = start(
+        &argv,
+        &vars,
+        &run.cwd,
+        run.stdin.is_some(),
+        run.run_as.as_ref(),
+    )?;
     if let (Some(template), Some(mut stdin)) = (&run.stdin, child.stdin.take()) {
         let bytes = template.fill(values);
         // Its own task: a command that does not read its stdin must not hold the run.

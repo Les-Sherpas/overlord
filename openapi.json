@@ -7651,6 +7651,85 @@
         }
       }
     },
+    "/api/github/token": {
+      "post": {
+        "tags": [
+          "github"
+        ],
+        "responses": {
+          "200": {
+            "description": "A token to the repository, as the account its owner maps to in the session's workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubTokenView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit, or `repo` is not owner/name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not a session's token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace's github.accounts names no account for the repository's owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The token source refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/settings": {
       "get": {
         "tags": [
@@ -19570,6 +19649,34 @@
         ],
         "description": "The GitHub owners whose account `github.read` may use: each named one, or every one."
       },
+      "GithubTokenView": {
+        "type": "object",
+        "required": [
+          "token",
+          "account",
+          "source"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string",
+            "description": "The `gh` account the token acts as."
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the token stops working (ISO 8601); null for one that lasts until revoked."
+          },
+          "source": {
+            "type": "string",
+            "description": "Where it came from: `account` (the account's own token) or `app`."
+          }
+        }
+      },
       "GrantState": {
         "type": "string",
         "description": "Whether a plugin's screens may load.",
@@ -31191,6 +31298,22 @@
           "total": {
             "type": "integer",
             "description": "How many todos the filters match, beyond `limit`."
+          }
+        }
+      },
+      "TokenBody": {
+        "type": "object",
+        "required": [
+          "repo"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "`owner/name`."
+          },
+          "workflows": {
+            "type": "boolean",
+            "description": "Whether the token must be able to change `.github/workflows`."
           }
         }
       },

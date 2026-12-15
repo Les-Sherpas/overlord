@@ -41,19 +41,23 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
-    Started { pid: u32 },
+    Started {
+        pid: u32,
+    },
     /// The child's raw wait status (`ExitStatusExt::from_raw`).
-    Exited { status: i32 },
-    Done { ok: bool },
-    Refused { error: String },
+    Exited {
+        status: i32,
+    },
+    Done {
+        ok: bool,
+    },
+    Refused {
+        error: String,
+    },
 }
 
 /// Send `request` as one frame on `socket`, `fds` riding with its first byte.
-pub fn send_request(
-    socket: &impl AsFd,
-    request: &Request,
-    fds: &[OwnedFd],
-) -> io::Result<()> {
+pub fn send_request(socket: &impl AsFd, request: &Request, fds: &[OwnedFd]) -> io::Result<()> {
     let json = serde_json::to_vec(request).map_err(io::Error::other)?;
     let len = u32::try_from(json.len())
         .ok()
@@ -66,9 +70,16 @@ pub fn send_request(
     let mut space = [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(SPAWN_FDS))];
     let mut control = SendAncillaryBuffer::new(&mut space);
     if !borrowed.is_empty() && !control.push(SendAncillaryMessage::ScmRights(&borrowed)) {
-        return Err(io::Error::other("too many descriptors for one spawner frame"));
+        return Err(io::Error::other(
+            "too many descriptors for one spawner frame",
+        ));
     }
-    let sent = sendmsg(socket, &[IoSlice::new(&frame)], &mut control, SendFlags::empty())?;
+    let sent = sendmsg(
+        socket,
+        &[IoSlice::new(&frame)],
+        &mut control,
+        SendFlags::empty(),
+    )?;
     let rest = frame.get(sent..).unwrap_or_default();
     if !rest.is_empty() {
         let mut stream = SocketWriter(socket);

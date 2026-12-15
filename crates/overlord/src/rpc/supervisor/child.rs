@@ -299,7 +299,11 @@ impl Supervisor {
         let mut isolated_env = None;
         if let Some(users) = &self.0.opts.users {
             let mut env = Launch::compose(&argv, &self.0.opts.env, &entry.spec.env, omp, &cwd).env;
-            let main = entry.spec.env.get("OVERLORD_MAIN").is_some_and(|m| m == "1");
+            let main = entry
+                .spec
+                .env
+                .get("OVERLORD_MAIN")
+                .is_some_and(|m| m == "1");
             match users.prepare(session, main, &mut env, &mut argv, &cwd) {
                 Ok(user) => {
                     run_as = Some(user);

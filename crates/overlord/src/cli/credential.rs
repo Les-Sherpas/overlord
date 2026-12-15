@@ -457,7 +457,8 @@ async fn run_verb(mut ctx: Ctx) -> Result<Output, Error> {
         Err(e) => Err(e),
     };
     let prepared = cwd.and_then(|cwd| run_of(&ctx, cwd)).and_then(|mut run| {
-        run.run_as = crate::isolation::credential_run_as(&env, asker(&k).ok().flatten().as_deref())?;
+        run.run_as =
+            crate::isolation::credential_run_as(&env, asker(&k).ok().flatten().as_deref())?;
         Ok(run)
     });
     let grant = ctx.args.str("grant").map(str::to_owned);

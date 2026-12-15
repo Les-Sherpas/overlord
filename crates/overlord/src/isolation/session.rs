@@ -192,11 +192,7 @@ impl Isolation {
         let resolved = StateDir::resolve(env).map(|s| s.path().to_path_buf());
         let ready = spawner_ready().and(db_error.map_or(Ok(()), Err));
         let (socket, own_mimic_key, state) = match &resolved {
-            Ok(dir) => (
-                dir.join(SOCKET_NAME),
-                dir.join("mimic-key"),
-                dir.clone(),
-            ),
+            Ok(dir) => (dir.join(SOCKET_NAME), dir.join("mimic-key"), dir.clone()),
             Err(_) => (PathBuf::new(), PathBuf::new(), PathBuf::new()),
         };
         Some(Arc::new(Isolation {
@@ -237,7 +233,6 @@ impl Isolation {
     pub fn client(&self) -> &SpawnerClient {
         &self.client
     }
-
 
     fn user(&self, name: &str) -> Result<&UnixUser, Error> {
         self.db
@@ -482,7 +477,11 @@ impl Isolation {
                 self.shared_dir(&dir, gid, 0o2770)?;
             }
             let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, &e))?;
-            crate::omp::write_if_changed(&copy, &bytes, Some(std::fs::Permissions::from_mode(0o660)))?;
+            crate::omp::write_if_changed(
+                &copy,
+                &bytes,
+                Some(std::fs::Permissions::from_mode(0o660)),
+            )?;
             rustix::fs::chown(&copy, None, Some(rustix::fs::Gid::from_raw(gid)))
                 .map_err(|e| Error::io(&copy, &e.into()))?;
         }
@@ -614,7 +613,10 @@ mod tests {
         let mut argv = vec![
             "omp".to_owned(),
             "--resume".to_owned(),
-            shared.join("sessions/-w/s.jsonl").to_string_lossy().into_owned(),
+            shared
+                .join("sessions/-w/s.jsonl")
+                .to_string_lossy()
+                .into_owned(),
         ];
         let cwd = dir.path().join("state/sessions/a");
         std::fs::create_dir_all(&cwd).unwrap();
@@ -629,7 +631,10 @@ mod tests {
         assert_eq!(mode(&cwd), 0o2770);
         assert_eq!(env["HOME"], area.join("home").to_string_lossy());
         assert_eq!(env["TMPDIR"], area.join("tmp").to_string_lossy());
-        assert_eq!(env["PI_CODING_AGENT_DIR"], area.join("agent").to_string_lossy());
+        assert_eq!(
+            env["PI_CODING_AGENT_DIR"],
+            area.join("agent").to_string_lossy()
+        );
         assert_eq!(env["OVERLORD_SESSION"], "A");
         assert!(!env.contains_key("XDG_CONFIG_HOME"));
         assert_eq!(
@@ -642,7 +647,10 @@ mod tests {
             "{}\n"
         );
         let gitconfig = std::fs::read_to_string(area.join("home/.gitconfig")).unwrap();
-        assert!(gitconfig.contains("helper = !/opt/overlord/bin/overlord git-credential"), "{gitconfig}");
+        assert!(
+            gitconfig.contains("helper = !/opt/overlord/bin/overlord git-credential"),
+            "{gitconfig}"
+        );
         let shim = area.join("home/.local/bin/gh");
         assert_eq!(
             std::fs::read_to_string(&shim).unwrap(),
@@ -650,7 +658,11 @@ mod tests {
         );
         assert_eq!(mode(&shim), 0o750);
         let shims = area.join("home/.local/bin").to_string_lossy().into_owned();
-        assert!(env["PATH"].starts_with(&format!("{shims}:")), "{}", env["PATH"]);
+        assert!(
+            env["PATH"].starts_with(&format!("{shims}:")),
+            "{}",
+            env["PATH"]
+        );
         assert!(
             std::fs::symlink_metadata(area.join("home/.cargo"))
                 .unwrap()
@@ -673,7 +685,10 @@ mod tests {
         let full = iso
             .prepare("two", false, &mut BTreeMap::new(), &mut argv, "/")
             .unwrap_err();
-        assert!(full.message().contains("every session user is leased"), "{full:?}");
+        assert!(
+            full.message().contains("every session user is leased"),
+            "{full:?}"
+        );
         iso.release("one");
         let area = iso.config.sessions_root.join("one");
         assert_eq!(std::fs::metadata(&area).unwrap().mode() & 0o7777, 0o700);
@@ -685,7 +700,8 @@ mod tests {
     }
 
     #[test]
-    fn a_main_session_keeps_the_shared_agent_dir_and_a_models_file_reading_overlordds_key_is_refused() {
+    fn a_main_session_keeps_the_shared_agent_dir_and_a_models_file_reading_overlordds_key_is_refused()
+     {
         let (dir, iso, _user) = setup();
         // One test user's group stands in for every slot's here, so the worker is refused before the main area exists.
         let shared = dir.path().join("home/.local/share/overlord/agent");
@@ -696,7 +712,13 @@ mod tests {
         )
         .unwrap();
         let refused = iso
-            .prepare("W", false, &mut BTreeMap::new(), &mut ["omp".to_owned()], "/")
+            .prepare(
+                "W",
+                false,
+                &mut BTreeMap::new(),
+                &mut ["omp".to_owned()],
+                "/",
+            )
             .unwrap_err();
         assert!(refused.message().contains("gateway key"), "{refused:?}");
         let mut env = BTreeMap::new();

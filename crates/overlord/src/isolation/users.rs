@@ -130,7 +130,10 @@ mod tests {
         let db = UserDb::parse(PASSWD, GROUP);
         let slot = db.user("overlord-s01").unwrap();
         assert_eq!((slot.uid, slot.gid), (1101, 1101));
-        assert_eq!(slot.home, PathBuf::from("/var/lib/overlord-slots/overlord-s01"));
+        assert_eq!(
+            slot.home,
+            PathBuf::from("/var/lib/overlord-slots/overlord-s01")
+        );
         assert_eq!(db.groups_of(slot), vec![1101, 1100]);
         let overlord = db.user("overlord").unwrap();
         assert_eq!(db.groups_of(overlord), vec![1000, 1101, 1100]);

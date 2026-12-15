@@ -20,7 +20,14 @@ use super::users::UserDb;
 const NETWORK: [&str; 5] = ["fetch", "pull", "push", "ls-remote", "clone"];
 
 /// Global options that take the next word as their value.
-const VALUED: [&str; 6] = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"];
+const VALUED: [&str; 6] = [
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--exec-path",
+];
 
 /// The subcommand and the words after it.
 pub fn subcommand(args: &[String]) -> Option<(&str, &[String])> {
@@ -39,7 +46,10 @@ pub fn subcommand(args: &[String]) -> Option<(&str, &[String])> {
 
 /// The remote a network subcommand names: a URL, or a remote's name (`origin` when it names none).
 pub fn remote_of<'a>(sub: &str, rest: &'a [String]) -> Option<&'a str> {
-    let first = rest.iter().find(|w| !w.starts_with('-')).map(String::as_str);
+    let first = rest
+        .iter()
+        .find(|w| !w.starts_with('-'))
+        .map(String::as_str);
     match sub {
         "clone" => first,
         _ => Some(first.unwrap_or("origin")),
@@ -113,7 +123,12 @@ struct Ctx {
 
 impl Ctx {
     /// `git <args>` as the code user on `stdio`: its exit code.
-    fn run(&self, args: &[String], credential: Option<(String, String)>, stdio: [std::os::fd::OwnedFd; 3]) -> Result<i32, String> {
+    fn run(
+        &self,
+        args: &[String],
+        credential: Option<(String, String)>,
+        stdio: [std::os::fd::OwnedFd; 3],
+    ) -> Result<i32, String> {
         let mut command_line = vec!["git".to_owned()];
         command_line.extend(args.iter().cloned());
         let env = child_env(&self.own, &self.home, &self.user, credential);
@@ -131,14 +146,21 @@ impl Ctx {
     fn remote_url(&self, name: &str) -> Option<String> {
         let (r, w) = std::io::pipe().ok()?;
         let null = std::fs::File::open("/dev/null").ok()?;
-        let err = std::fs::OpenOptions::new().write(true).open("/dev/null").ok()?;
+        let err = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/null")
+            .ok()?;
         let key = format!("remote.{name}.url");
         let args = ["config".to_owned(), "--get".to_owned(), key];
         let code = self
             .run(&args, None, [null.into(), w.into(), err.into()])
             .ok()?;
         let mut out = String::new();
-        std::io::Read::read_to_string(&mut std::fs::File::from(std::os::fd::OwnedFd::from(r)), &mut out).ok()?;
+        std::io::Read::read_to_string(
+            &mut std::fs::File::from(std::os::fd::OwnedFd::from(r)),
+            &mut out,
+        )
+        .ok()?;
         (code == 0).then(|| out.trim().to_owned())
     }
 }
@@ -192,7 +214,10 @@ fn run(args: &[String]) -> Result<i32, String> {
         client: SpawnerClient::at(socket),
         user: user.name.clone(),
         home: user.home.to_string_lossy().into_owned(),
-        own: env.vars().map(|(k, v)| (k.to_owned(), v.to_owned())).collect(),
+        own: env
+            .vars()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect(),
         cwd,
     };
     let credential = subcommand(args)
