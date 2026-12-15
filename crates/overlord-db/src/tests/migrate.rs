@@ -4821,11 +4821,11 @@ fn step_105_admits_superseded_and_supersedes_the_open_tool_asks_a_newer_one_foll
     );
 }
 
-/// Step 108: `asks.kind` admits `card`, and an ask kept before it reads back unchanged.
+/// Step 109: `asks.kind` admits `card`, and an ask kept before it reads back unchanged.
 #[test]
-fn step_108_admits_card_asks() {
+fn step_109_admits_card_asks() {
     let c = enforcing();
-    migrate(&c, &MIGRATIONS[..107]).unwrap();
+    migrate(&c, &MIGRATIONS[..108]).unwrap();
     c.execute_batch(
         "INSERT INTO asks (id, session, pid, request, html, created_ts, state, kind) VALUES
            (1, 'Lead', 0, 'a', '<form></form>', 1, 'pending', 'tool');",
