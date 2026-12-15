@@ -1,7 +1,7 @@
 # The server images of a release (docs/specs/2026-12-15-server-compose-stack.md): overlord-server and overlord-chrome in
 # private ECR (eu-west-3), each pushed under the vX.Y.Z tag and `latest`, signed with the KMS key
 # alias/overlord-release-signing (no transparency log) and attested with its SLSA provenance. Servers pull and verify them
-# with `overlord-stack upgrade` against docker/server/cosign.pub. See .woodpecker/scripts/linux-server-image.sh.
+# with `overlord-stack upgrade` against the key overlord-ansible installs (roles/stack/files/cosign.pub). See .woodpecker/scripts/linux-server-image.sh.
 #
 # Trigger: the vX.Y.Z tag release-please cuts, alone: the build waits for .github/workflows/release.yml to attach
 # overlord_X.Y.Z_amd64.deb (the image's overlordd is that deb's), so overlordd's bytes are the apt release's. A release

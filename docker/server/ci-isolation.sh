@@ -59,7 +59,7 @@ ok "setup ran ($(grep -c 'setup:' "$project/setup.log") changes)"
 out=$(compose run --rm --no-deps setup 2>&1 | grep 'setup:' || true)
 [ -z "$out" ] && ok "setup a second time changes nothing" || bad "setup a second time changed: $out"
 compose up -d --no-deps overlord
-for _ in $(seq 60); do curl -fsS -o /dev/null http://127.0.0.1:7380/healthz && break; sleep 1; done
+for _ in $(seq 60); do curl -fs -o /dev/null http://127.0.0.1:7380/healthz && break; sleep 1; done
 curl -fsS -o /dev/null http://127.0.0.1:7380/healthz && ok "overlordd answers on the host's loopback (host network)" \
   || { compose logs overlord | tail -50; bad "overlordd never answered"; exit 1; }
 c=$(compose ps -q overlord)
@@ -69,11 +69,17 @@ inspect() { docker inspect --format "$1" "$c"; }
 [ "$(inspect '{{.HostConfig.Privileged}}')" = false ] && ok "not privileged" || bad "privileged"
 [ "$(inspect '{{.HostConfig.ReadonlyRootfs}}')" = true ] && ok "read-only root filesystem" || bad "writable root filesystem"
 [ "$(inspect '{{.HostConfig.NetworkMode}}')" = host ] && ok "host network" || bad "network $(inspect '{{.HostConfig.NetworkMode}}')"
-caps=$(inspect '{{range .HostConfig.CapAdd}}{{println .}}{{end}}' | sed 's/^CAP_//' | sort | tr '\n' ' ')
+caps=$(inspect '{{range .HostConfig.CapAdd}}{{println .}}{{end}}' | sed -n 's/^\(CAP_\)\{0,1\}\([A-Z_]\{1,\}\)$/\2/p' | sort | tr '\n' ' ')
 [ "$caps" = "KILL SETGID SETUID " ] && ok "cap_add is SETUID SETGID KILL" || bad "cap_add: $caps"
 [ "$(inspect '{{.HostConfig.CapDrop}}')" = "[ALL]" ] && ok "cap_drop ALL" || bad "cap_drop: $(inspect '{{.HostConfig.CapDrop}}')"
-limits=$(inspect '{{.HostConfig.NanoCpus}} {{.HostConfig.CpuQuota}} {{.HostConfig.CpuShares}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.PidsLimit}} {{len .HostConfig.BlkioWeightDevice}} {{len .HostConfig.BlkioDeviceReadBps}} {{len .HostConfig.BlkioDeviceWriteBps}}')
-case $limits in "0 0 0 0 0 <nil> 0 0 0" | "0 0 0 0 0 0 0 0 0") ok "no CPU, memory, swap, pids or IO limit" ;; *) bad "limits: $limits" ;; esac
+limits=$(docker inspect "$c" | python3 -c '
+import json, sys
+h = json.load(sys.stdin)[0]["HostConfig"]
+set_ = {k: h.get(k) for k in ("NanoCpus", "CpuQuota", "CpuShares", "CpuPeriod", "Memory", "MemorySwap", "MemoryReservation",
+    "PidsLimit", "BlkioWeight", "BlkioWeightDevice", "BlkioDeviceReadBps", "BlkioDeviceWriteBps", "BlkioDeviceReadIOps",
+    "BlkioDeviceWriteIOps") if h.get(k)}
+print(" ".join(f"{k}={v}" for k, v in sorted(set_.items())))')
+[ -z "$limits" ] && ok "no CPU, memory, swap, pids or IO limit" || bad "limits: $limits"
 [ "$(inspect '{{range .HostConfig.Ulimits}}{{if eq .Name "nofile"}}{{.Soft}}{{end}}{{end}}')" = 1048576 ] && ok "nofile 1048576" || bad "nofile"
 inspect '{{range .HostConfig.SecurityOpt}}{{println .}}{{end}}' | grep -qx 'no-new-privileges:true' && ok "no-new-privileges" || bad "no no-new-privileges"
 [ "$(inspect '{{.HostConfig.IpcMode}}')" = host ] && ok "the host's /dev/shm (ipc host)" || bad "ipc $(inspect '{{.HostConfig.IpcMode}}')"
