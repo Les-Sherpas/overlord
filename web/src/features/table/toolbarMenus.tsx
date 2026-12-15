@@ -47,7 +47,7 @@ export type ToolbarFilters<T extends RowData> = {
 };
 
 /** The filter menu's items, in the Filter button's menu or View's Filter submenu: each column's values, then Clear filters. */
-export function FilterMenuItems<T extends RowData>({
+function FilterMenuItems<T extends RowData>({
   filters,
   view,
   onView,

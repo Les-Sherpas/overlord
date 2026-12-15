@@ -14,10 +14,11 @@ import {
   vaultQuery,
 } from "@overlord/api/vault";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
-import { agoPast, clockTime, msOf } from "@overlord/core/time";
+import { agoPast, clockTime, MINUTE_MS, msOf } from "@overlord/core/time";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useState } from "react";
+import { Callout } from "@/components/panel/Callout";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -29,7 +30,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Callout } from "./Callout";
 import { PART_HEADING, ROW_LIST } from "./Row";
 
 /** Each password manager's name as its maker writes it; a capability this page does not know reads as sent. */
@@ -42,7 +42,6 @@ function providerName(provider: string): string {
   return PROVIDER_NAMES[provider] ?? provider;
 }
 
-const MINUTE_MS = 60_000;
 const HOUR_MINUTES = 60;
 
 /** What is left of a grant, in hours and minutes (`1h 5m left`); one past its deadline is closing on its node. */

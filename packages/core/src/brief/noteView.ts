@@ -1,5 +1,5 @@
 import type { PinView } from "@overlord/api/client/types.gen";
-import { ago, instant } from "../time";
+import { ago, DAY_MS, HOUR_MS, instant } from "../time";
 
 /** How many notes of a long Keep in mind show before "Show N more". */
 export const NOTES_SHOWN = 5;
@@ -9,9 +9,6 @@ export const FRESH_MS = 90_000;
 
 /** How long a just-added note keeps its highlight. */
 export const FRESH_HIGHLIGHT_MS = 5_000;
-
-const HOUR_MS = 3_600_000;
-const DAY_MS = 24 * HOUR_MS;
 
 /** A note's level as the stack draws it: bars of four filled (a shape, so colour is never the only signal), its word and its tone. */
 export type LevelView = {

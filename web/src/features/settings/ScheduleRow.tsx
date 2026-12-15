@@ -18,9 +18,9 @@ import { description, switchOn } from "@overlord/core/settings/rows";
 import { switchIdOf } from "@overlord/core/settings/schedules";
 import { PencilIcon } from "lucide-react";
 import { memo, useState } from "react";
+import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { Callout } from "./Callout";
 import { ScheduleEditor } from "./ScheduleEditor";
 
 /** How many fire times the line names. */

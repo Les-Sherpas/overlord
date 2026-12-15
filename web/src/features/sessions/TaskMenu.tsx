@@ -23,7 +23,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useDockOrNull } from "@/features/dock/DockProvider";
+import { useDockPromptsOrNull } from "@/features/dock/DockProvider";
 import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
 
 /**
@@ -52,21 +52,21 @@ function asideAct(args: {
  * Every step that cannot be taken back, and every request to the main session, asks first.
  */
 export function TaskMenu({
-  subject,
+  ticket,
   asks,
 }: {
-  readonly subject: TableTicket;
+  readonly ticket: TableTicket;
   readonly asks: readonly AskJson[];
 }) {
   const { vocab, prompt, project, answer } = usePanel();
-  const { slug, session, title: task } = subject;
+  const { slug, session, title } = ticket;
   const pending = asks.filter((a) => a.session === session);
   const oldest = pending[0];
   const nobody = `no ${word(vocab, "session")} holds this ${word(vocab, "ticket")}`;
   const main = word(vocab, "main-session");
-  const ticket = word(vocab, "ticket");
+  const ticketWord = word(vocab, "ticket");
   const openTerminal = useOpenTerminal(project);
-  const dock = useDockOrNull();
+  const prompts = useDockPromptsOrNull();
   const confirmAside = (action: "close" | "delete" | "pause") =>
     prompt({
       act: () =>
@@ -108,8 +108,8 @@ export function TaskMenu({
           <SquareTerminalIcon aria-hidden="true" />
           Open a terminal here
         </DropdownMenuItem>
-        {session === null || dock === null ? null : (
-          <DropdownMenuItem onClick={() => dock.prompts.open(session)}>
+        {session === null || prompts === null ? null : (
+          <DropdownMenuItem onClick={() => prompts.open(session)}>
             <ScrollTextIcon aria-hidden="true" />
             {session}'s system prompt
           </DropdownMenuItem>
@@ -133,7 +133,7 @@ export function TaskMenu({
                         confirm: "Steer",
                         description: `Straight into ${session}'s turn, past the ${main}.`,
                         fields: [{ label: "Message", multiline: true, name: "text" }],
-                        title: `Steer ${session} (${task})`,
+                        title: `Steer ${session} (${title})`,
                       })
                     }
                   >
@@ -150,7 +150,7 @@ export function TaskMenu({
                         confirm: "Abort turn",
                         description: `${session} stops what it is doing right now, mid-step.`,
                         fields: [],
-                        title: `Abort the turn of ${session} (${task})?`,
+                        title: `Abort the turn of ${session} (${title})?`,
                       })
                     }
                   >
@@ -158,7 +158,7 @@ export function TaskMenu({
                   </DropdownMenuItem>
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
-              {subject.closed !== null ? null : (
+              {ticket.closed !== null ? null : (
                 <DropdownMenuItem
                   onClick={() =>
                     prompt({
@@ -168,7 +168,7 @@ export function TaskMenu({
                         run: () => deallocateTicket(project, slug),
                       }),
                       confirm: `Take it off ${session}`,
-                      description: `${session} lets go of it and the ${ticket} stays open with no ${word(vocab, "session")}.`,
+                      description: `${session} lets go of it and the ${ticketWord} stays open with no ${word(vocab, "session")}.`,
                       fields: [],
                       title: `Take ${slug} off ${session}?`,
                     })
@@ -248,7 +248,7 @@ export function TaskMenu({
                   ? "Its row and history go; this cannot be undone."
                   : `${session} is working on it: it will be stopped and released.`,
               fields: [],
-              title: `Delete ${ticket} ${slug}?`,
+              title: `Delete ${ticketWord} ${slug}?`,
             })
           }
           variant="destructive"

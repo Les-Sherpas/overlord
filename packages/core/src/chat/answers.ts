@@ -34,7 +34,7 @@ function answerOf(text: string): Answer {
 }
 
 /** What the conversation says of its asks. */
-type AskOutcomes = {
+export type AskOutcomes = {
   /** The answer to each answered ask, by call id; the first message answering it wins. */
   readonly answers: ReadonlyMap<string, Answer>;
   /** The asks some later message of the user's follows: one still unanswered with no row waiting is closed, not opening. */

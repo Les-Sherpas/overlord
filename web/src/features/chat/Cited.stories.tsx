@@ -2,8 +2,8 @@ import type { Citation } from "@overlord/core/chat/cite";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { expect, fn } from "storybook/test";
+import { CommentField } from "@/components/cite/CommentField";
 import { Cited } from "./Cited";
-import { CommentField } from "./CommentField";
 
 const AT = Date.parse("2026-11-27T06:12:00.000Z");
 const plan: Citation = {

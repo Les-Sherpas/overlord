@@ -38,7 +38,7 @@ function meaning(status: SessionState["status"], vocab: Vocab): string {
 /**
  * The chat header's state of the session: the status badge (the word under 375px only for a screen reader), or "Waits on
  * you" while a question of its own waits for the owner's answer, and a dot while the stream is down. A tap opens why, where a
- * hover would say nothing on a phone: the state in words and its profile, what the snapshot holds of the reason (a
+ * hover would say nothing on a phone: the state in words and its role, what the snapshot holds of the reason (a
  * wait's cause, a stop, a stall), that the owner's answer is awaited, that the chat is not live, the node it runs on
  * (the header's node badge has no room on a phone), and its task as a link.
  */
@@ -46,7 +46,7 @@ export function StateChip({
   handle,
   state,
   vocab,
-  profile,
+  roleTitle,
   waitsOnYou,
   notLive,
   project,
@@ -56,8 +56,8 @@ export function StateChip({
   readonly handle: PopoverHandle;
   readonly state: SessionState;
   readonly vocab: Vocab;
-  /** The session's profile in the workspace's words; null when it has none. */
-  readonly profile: string | null;
+  /** The session's role, its title in the workspace's words; null when it has none. */
+  readonly roleTitle: string | null;
   /** A question of the session waits for the owner on this page. */
   readonly waitsOnYou: boolean;
   /** The chat's event stream is down. */
@@ -96,8 +96,8 @@ export function StateChip({
       <PopoverContent align="start" className="w-72 gap-2 text-xs text-pretty">
         <p className="font-medium text-foreground">
           {statusWord(state.status, vocab)}
-          {profile === null ? null : (
-            <span className="font-normal text-muted-foreground"> · {profile}</span>
+          {roleTitle === null ? null : (
+            <span className="font-normal text-muted-foreground"> · {roleTitle}</span>
           )}
         </p>
         <p>{meaning(state.status, vocab)}</p>
