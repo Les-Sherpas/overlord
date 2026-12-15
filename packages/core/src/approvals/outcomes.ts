@@ -4,7 +4,7 @@ import type { NoticeKind } from "../notify/notify";
 import { userApprovalCardView } from "./approvals";
 
 /**
- * What came of an approval once it leaves its chat: an approval shows over the composer only while it waits, and its
+ * What came of an approval once it leaves the Brief: an approval shows there only while it waits, and its
  * outcome ("It ran, once.", "Denied.") goes to the notifications' centre instead, kept there as the record of it.
  */
 

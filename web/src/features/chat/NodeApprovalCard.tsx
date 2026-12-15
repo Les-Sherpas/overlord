@@ -109,9 +109,9 @@ export function NodeApprovalCardView({
   );
 }
 
-/** Session `session`'s machine-change requests, over its composer: nothing while it has none. */
-export function NodeApprovals({ session }: { readonly session: string }) {
-  const { approve, cards, deciding, deny, failure } = useNodeApprovalCards(session);
+/** The machine-change requests of the sessions named, in the Brief: nothing while they have none. */
+export function NodeApprovals({ sessions }: { readonly sessions: readonly string[] }) {
+  const { approve, cards, deciding, deny, failure } = useNodeApprovalCards(sessions);
   if (cards.length === 0) {
     return null;
   }

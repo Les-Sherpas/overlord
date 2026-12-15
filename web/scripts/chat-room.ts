@@ -117,8 +117,8 @@ type Room = {
   readonly boxInside: boolean;
   readonly boxCovered: string | null;
   readonly boxFocused: boolean;
-  /** Whether a pending list (the bar's items) is drawn over the message box, overflowing its region onto it. */
-  readonly listOverBox: boolean;
+  /** What is drawn between the thread and the message box other than the queue, named; null when nothing is. */
+  readonly between: string | null;
 };
 
 async function measure(page: Page): Promise<Room> {
@@ -138,26 +138,34 @@ async function measure(page: Page): Promise<Room> {
     const bottom = Math.min(r.bottom, vh);
     const left = Math.max(r.left, 0);
     const right = Math.min(r.right, vw);
+    const named = (hit: Element) => `${hit.tagName.toLowerCase()}.${hit.className}`.slice(0, 120);
     /** What is drawn at (x, y), when it is not inside `owner`: its tag and classes, to name the culprit. */
     const coveredAt = (owner: HTMLElement, x: number, y: number): string | null => {
       const hit = document.elementFromPoint(x, y);
       if (hit !== null && owner.contains(hit)) {
         return null;
       }
-      return hit === null
-        ? "nothing"
-        : `${hit.tagName.toLowerCase()}.${hit.className}`.slice(0, 120);
+      return hit === null ? "nothing" : named(hit);
     };
     const b = box.getBoundingClientRect();
     const c = composer.getBoundingClientRect();
-    const listOverBox = [
-      ...document.querySelectorAll<HTMLElement>('[data-slot="pending-list"]'),
-    ].some((list) => {
-      const l = list.getBoundingClientRect();
-      return list.checkVisibility() && l.height > 0 && l.bottom > c.top && l.top < c.bottom;
-    });
+    // Down the gap from the thread's foot to the composer's head, every 4px across the box's column: each point is the
+    // queue's or a frame holding the composer (the column, the page), never anything else.
+    let between: string | null = null;
+    for (let y = Math.ceil(r.bottom) + 1; y < Math.floor(c.top) && between === null; y += 4) {
+      for (let x = Math.ceil(c.left) + 1; x < Math.floor(c.right) && between === null; x += 4) {
+        const hit = document.elementFromPoint(x, y);
+        if (
+          hit !== null &&
+          hit.closest('[data-slot="chat-queue"]') === null &&
+          !hit.contains(composer)
+        ) {
+          between = named(hit);
+        }
+      }
+    }
     const room = {
-      listOverBox,
+      between,
       boxCovered: coveredAt(composer, b.left + b.width / 2, b.top + b.height / 2),
       boxInside: b.top >= 0 && b.bottom <= vh && b.left >= 0 && b.right <= vw && b.height > 0,
       logCovered:
@@ -190,8 +198,10 @@ function failuresOf(room: Room, size: Size): string[] {
   if (room.boxCovered !== null) {
     out.push(`the message box is covered by ${room.boxCovered}`);
   }
-  if (room.listOverBox) {
-    out.push("the pending bar's items are drawn over the message box");
+  if (room.between !== null) {
+    out.push(
+      `${room.between} sits between the thread and the message box, where only the queue may`,
+    );
   }
   if (!room.boxFocused) {
     out.push("the message box does not take the focus");
@@ -200,44 +210,37 @@ function failuresOf(room: Room, size: Size): string[] {
 }
 
 /**
- * With the message box focused, as while typing: opens the pending bar, then closes what it opened in one tap (the bar
- * again at the desk, the sheet's Close on a phone). At the desk the thread is held to rule one with the items open too.
- * Then opens the long ask's form from the items and closes it: that one tap leaves nothing open over the chat.
+ * What waits on the owner is in the Brief: with the dock folded or a sheet, its button opens it; the stalled sessions'
+ * band and an approval show there, and where the dock is a sheet its Close is one tap back to the whole chat.
  */
-async function openAndClose(page: Page, touch: boolean, size: Size): Promise<string | null> {
-  const bar = page.locator('[data-slot="pending-bar"]');
-  if ((await bar.count()) === 0) {
-    return "no pending bar, though items wait";
-  }
+async function briefHoldsWhatWaits(page: Page, touch: boolean): Promise<string | null> {
   // A finger taps (a mouse click would blur the box mid-press on a phone, as no finger does: `steadyTaps`).
-  const press = (target: ReturnType<Page["locator"]>) => (touch ? target.tap() : target.click());
-  await press(bar);
-  const list = page.locator('[data-slot="pending-list"]');
-  await list.first().waitFor({ state: "visible", timeout: 5_000 });
-  // At the desk what the bar opens sits in the flow, under it: the thread keeps its room even then.
-  if (!touch) {
-    const opened = await measure(page);
-    console.log(
-      `     with its items open: thread ${Math.round(opened.logHeight)}×${Math.round(opened.logWidth)}px`,
-    );
-    const open = failuresOf(opened, size).map((p) => `with its items open: ${p}`);
-    if (open.length > 0) {
-      return open.join("; ");
-    }
+  const toggle = page.getByRole("button", { name: /^Show panel/u });
+  if (await toggle.isVisible()) {
+    await (touch ? toggle.tap() : toggle.click());
   }
-  await press(touch ? page.getByRole("dialog").getByRole("button", { name: "Close" }) : bar);
-  await list.first().waitFor({ state: "hidden", timeout: 5_000 });
-  // The long ask's form, opened from the bar's items: closing it is one tap back to the whole chat, never to the bar's.
-  await press(bar);
-  await list.first().waitFor({ state: "visible", timeout: 5_000 });
-  await press(list.getByRole("button", { name: "Answer Lead" }).first());
-  const form = page.getByRole("dialog", { name: /How should the release go out/u });
-  await form.waitFor({ state: "visible", timeout: 5_000 });
-  await press(form.getByRole("button", { name: "Close" }).first());
-  await form.waitFor({ state: "detached", timeout: 5_000 });
-  await list.first().waitFor({ state: "hidden", timeout: 5_000 });
+  const needs = page.getByRole("region", { name: "Needs you" });
+  await needs.waitFor({ state: "visible", timeout: 5_000 });
+  if (
+    !(await needs
+      .getByText(/stalled/iu)
+      .first()
+      .isVisible())
+  ) {
+    return "the Brief's Needs you band names no stalled session";
+  }
+  const approval = page.getByRole("region", { name: /^Approval #/u }).first();
+  if (!(await approval.isVisible())) {
+    return "the Brief shows no approval";
+  }
+  const sheet = page.getByRole("dialog", { name: "Side panel" });
+  if (await sheet.isVisible()) {
+    const close = sheet.getByRole("button", { name: "Close" });
+    await (touch ? close.tap() : close.click());
+    await sheet.waitFor({ state: "detached", timeout: 5_000 });
+  }
   if ((await page.getByRole("dialog").count()) > 0) {
-    return "a dialog is still open after the ask's form closed";
+    return "a dialog is still open after the Brief's sheet closed";
   }
   return null;
 }
@@ -283,22 +286,22 @@ async function main(dir: string): Promise<number> {
         }
         await page.goto(`${server.url}iframe.html?id=${story}&viewMode=story`);
         await page.locator('[role="log"]').waitFor({ timeout: 20_000 });
-        await page.locator('[data-slot="pending-bar"]').waitFor({ timeout: 20_000 });
+        await page.locator("[data-composer] textarea").waitFor({ timeout: 20_000 });
         const name = `${story} at ${size.name}`;
         const before = await measure(page);
         const problems = failuresOf(before, size);
-        const toggle = await openAndClose(page, touch, size).catch((thrown: unknown) =>
+        const brief = await briefHoldsWhatWaits(page, touch).catch((thrown: unknown) =>
           String(thrown),
         );
-        if (toggle !== null) {
-          problems.push(toggle);
+        if (brief !== null) {
+          problems.push(brief);
           const shot = process.env["CHAT_ROOM_SHOTS"];
           if (shot !== undefined) {
             await page.screenshot({ path: join(shot, `${story}-${size.name}.png`) });
           }
         }
         const after = await measure(page);
-        problems.push(...failuresOf(after, size).map((p) => `after one tap closed it: ${p}`));
+        problems.push(...failuresOf(after, size).map((p) => `after the Brief was read: ${p}`));
         if (touch) {
           problems.push(...(await keyboardUp(page)));
         }

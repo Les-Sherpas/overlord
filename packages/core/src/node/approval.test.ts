@@ -70,7 +70,7 @@ describe("an approval card", () => {
     expect(cardView(approval()).deniable).toBe(true);
   });
 
-  it("lists one session's undecided requests; a decided one has left its chat", () => {
+  it("lists the named sessions' undecided requests; a decided one has left the Brief", () => {
     const all = [
       approval({ request: "ap_1" }),
       approval({ request: "ap_2", session: "Other" }),
@@ -78,7 +78,12 @@ describe("an approval card", () => {
       approval({ decided: "2026-12-13T08:59:30Z", request: "ap_4", state: "approved" }),
       approval({ decided: "2026-12-13T08:59:50Z", request: "ap_5", state: "approving" }),
     ];
-    expect(approvalCards(all, "Wren").map((c) => c.request)).toEqual(["ap_1", "ap_5"]);
+    expect(approvalCards(all, ["Wren"]).map((c) => c.request)).toEqual(["ap_1", "ap_5"]);
+    expect(approvalCards(all, ["Wren", "Other"]).map((c) => c.request)).toEqual([
+      "ap_1",
+      "ap_2",
+      "ap_5",
+    ]);
   });
 });
 
@@ -119,7 +124,7 @@ describe("useNodeApprovalCards", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const wrapper = ({ children }: { readonly children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children);
-    return renderHook(() => useNodeApprovalCards("Wren"), { wrapper });
+    return renderHook(() => useNodeApprovalCards(["Wren"]), { wrapper });
   }
 
   it("approves with the digest of the command the card shows, then reads the requests again", async () => {
