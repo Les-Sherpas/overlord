@@ -91,4 +91,13 @@ fi
 if [ -z "${allow//[[:space:],]/}" ]; then
   osascript -e "display alert \"Nobody may sign in to Overlord yet\" message \"Add your Google address to $config as \\\"OVERLORD_AUTH_ALLOW\\\": \\\"you@example.com\\\" (several: comma-separated), then sign in with Google.\"" >/dev/null 2>&1 || true
 fi
+# Google sign-in needs this install's own OAuth client (crates/overlord/src/api/auth/google.rs): its id in the file. The
+# secret may sit in the sealed store instead, which this shell cannot read, so only a missing id is said.
+client=
+if [ -s "$config" ]; then
+  client=$(plutil -extract OVERLORD_GOOGLE_CLIENT_ID raw -o - "$config" 2>/dev/null || true)
+fi
+if [ -z "${client//[[:space:]]/}" ]; then
+  osascript -e "display alert \"Google sign-in is off\" message \"Create a Google OAuth client of type Desktop app, then add its id and secret to $config as \\\"OVERLORD_GOOGLE_CLIENT_ID\\\" and \\\"OVERLORD_GOOGLE_CLIENT_SECRET\\\", then sign in with Google.\"" >/dev/null 2>&1 || true
+fi
 open "$web/login"

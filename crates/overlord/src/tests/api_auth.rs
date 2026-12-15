@@ -12,6 +12,7 @@ use crate::api::auth::sessions::{
 };
 use crate::api::web::web_deps;
 use crate::config::daemon::DaemonFile;
+use crate::secrets::{PutKind, Scope, SecretStore};
 use api_support::{KEY, ORIGIN, SUBJECT, TOKEN, audit_rows};
 use auth_support::{EMAIL, GOOGLE, Server, login_of, query_of, sid_of};
 use axum::http::{Method, StatusCode};
@@ -272,20 +273,81 @@ async fn a_non_ascii_redirect_returns_to_the_root() {
     assert_eq!(location(&s.callback(LOCAL, &code, &state).await), "/");
 }
 
-// Without an override, the shipped constants' client goes to Google: a default install signs in.
 #[tokio::test]
-async fn the_shipped_client_goes_to_google_without_an_override() {
-    let s = Server::with(None, |_, deps| {
+async fn an_install_without_its_own_client_id_or_secret_never_goes_to_google() {
+    for missing in ["OVERLORD_GOOGLE_CLIENT_ID", "OVERLORD_GOOGLE_CLIENT_SECRET"] {
+        let s = Server::with(None, |_, deps| {
+            deps.env = deps.env.clone().without(missing);
+        });
+        let started = s.start(LOCAL, None).await;
+        assert_eq!(location(&started), "/login?error=unconfigured", "{missing}");
+        assert_eq!(challenge_rows(&s), 0, "{missing}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_set_in_overlordd_json_and_the_secrets_store_signs_in() {
+    #[expect(
+        deprecated,
+        reason = "the code under test opens X25519 identities only, so test keys are X25519"
+    )]
+    let identity = age::x25519::Identity::generate();
+    let s = Server::with(None, |fixture, deps| {
+        let keys = fixture.world.root().join("keys.txt");
+        std::fs::write(
+            &keys,
+            format!(
+                "{}\n",
+                age::secrecy::ExposeSecret::expose_secret(&identity.to_string())
+            ),
+        )
+        .unwrap();
         deps.env = deps
             .env
             .clone()
             .without("OVERLORD_GOOGLE_CLIENT_ID")
-            .without("OVERLORD_GOOGLE_CLIENT_SECRET");
+            .without("OVERLORD_GOOGLE_CLIENT_SECRET")
+            .with("SOPS_AGE_KEY_FILE", keys.to_string_lossy())
+            .with(
+                "OVERLORD_BACKUP_RECIPIENT",
+                identity.to_public().to_string(),
+            );
+        DaemonFile::of(&deps.env)
+            .write("OVERLORD_GOOGLE_CLIENT_ID", auth_support::CLIENT_ID)
+            .unwrap();
+        SecretStore::new(&fixture.open_db(), &deps.env)
+            .put(
+                Scope::Perso,
+                "GOOGLE_CLIENT_SECRET",
+                auth_support::CLIENT_SECRET,
+                api_support::T0,
+                PutKind::Set,
+                false,
+            )
+            .unwrap();
     });
-    let started = s.start(LOCAL, None).await;
-    let asked = query_of(location(&started));
-    assert_ne!(asked["client_id"], auth_support::CLIENT_ID);
-    assert!(asked["client_id"].ends_with(".apps.googleusercontent.com"));
+    login_of(&s.sign_in_as(EMAIL, true).await);
+    let read = SecretStore::new(&s.db, &s.env)
+        .stored_one(Scope::Perso, "GOOGLE_CLIENT_SECRET")
+        .unwrap()
+        .unwrap();
+    assert!(read.last_read_ts.is_some());
+}
+
+#[test]
+fn the_client_id_row_refuses_a_pasted_secret_and_anything_but_a_google_client_id() {
+    use crate::api::auth::google::check_client_id;
+    let pasted = format!("{}-{}", "GOCSPX", "x".repeat(28));
+    let refused = check_client_id(&pasted).unwrap_err();
+    assert!(
+        refused.message().contains("GOOGLE_CLIENT_SECRET"),
+        "{}",
+        refused.message()
+    );
+    assert!(!refused.message().contains(&pasted));
+    assert!(check_client_id("my client").is_err());
+    assert!(check_client_id("123-abc.example.com").is_err());
+    check_client_id("123-abc.apps.googleusercontent.com").unwrap();
 }
 
 #[tokio::test]

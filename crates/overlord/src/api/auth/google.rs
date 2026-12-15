@@ -1,34 +1,41 @@
-//! Google's side of the web app's sign-in: the OAuth client Overlord ships, the authorization URL with its PKCE
+//! Google's side of the web app's sign-in: this install's OAuth client, the authorization URL with its PKCE
 //! challenge (S256), the code exchanged at the token endpoint, and the profile read from `userinfo`. The profile is
 //! trusted because it comes from Google's own endpoints over TLS, answering a code only this server's verifier
 //! redeems: no ID token is verified, so no key set is fetched.
 //!
-//! The client is a loopback one: Google accepts `http://localhost` and `http://127.0.0.1` redirect URIs on any port,
-//! so one shipped client serves every install. `OVERLORD_GOOGLE_CLIENT_ID` and `OVERLORD_GOOGLE_CLIENT_SECRET` replace
-//! it (a fork, a test); `OVERLORD_GOOGLE_AUTH_URL`, `OVERLORD_GOOGLE_TOKEN_URL` and `OVERLORD_GOOGLE_USERINFO_URL`
-//! replace Google's endpoints (a test's fake Google).
+//! Overlord ships no client: each install registers its own in Google Cloud Console, of type "Desktop app" (a public
+//! client: Google accepts its `http://localhost` and `http://127.0.0.1` redirect URIs on any port without registering
+//! them, and PKCE binds a code to the server that asked for it). Its id is the host-wide setting
+//! [`CLIENT_ID_ROW`] (`overlordd.json`'s [`CLIENT_ID_SETTING`], else that environment variable); its secret is the perso
+//! secret [`OVERLORD_SECRETS`]`.google_client_secret`, else `overlordd.json`'s [`CLIENT_SECRET_SETTING`], else that
+//! environment variable. The file is the first sign-in's way in: before one, no panel can approve a `secret set`.
+//! Either unset: Google sign-in is off, and only it. `OVERLORD_GOOGLE_AUTH_URL`, `OVERLORD_GOOGLE_TOKEN_URL` and `OVERLORD_GOOGLE_USERINFO_URL` replace
+//! Google's endpoints (a test's fake Google).
 
 use overlord_core::http::{HttpClient, urlencode};
 use overlord_core::{Env, Error};
+use overlord_db::Db;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::config::daemon_setting;
 use crate::digest::{base64url, random_bytes, sha256};
+use crate::secrets::{OVERLORD_SECRETS, SecretStore};
 
-/// The shipped client's id: the `app-overlord` loopback client of the `Les-Sherpas` project, registered for the
-/// redirect URIs `http://localhost` and `http://127.0.0.1` whose port Google ignores. `OVERLORD_GOOGLE_CLIENT_ID`
-/// overrides it.
-const CLIENT_ID: &str = "707520511435-21e7hr93ck4mfco4a0ml65gpa65mdc16.apps.googleusercontent.com";
-/// The shipped client's secret as [`CLIENT_ID`]. A loopback client's secret is no secret: it ships in every binary,
-/// and the PKCE verifier is what binds a code to the server that asked for it.
-const CLIENT_SECRET: &str = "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";
+/// The settings row of this install's client id.
+pub const CLIENT_ID_ROW: &str = "auth.google-client-id";
+/// [`CLIENT_ID_ROW`]'s key in `overlordd.json`, and the environment variable it falls back to.
+pub const CLIENT_ID_SETTING: &str = "OVERLORD_GOOGLE_CLIENT_ID";
+/// The `overlordd.json` key, and the environment variable, the client secret falls back to when the secrets store
+/// holds none.
+pub const CLIENT_SECRET_SETTING: &str = "OVERLORD_GOOGLE_CLIENT_SECRET";
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 
-/// The client and the endpoints one sign-in uses, read from the environment at each sign-in.
-#[derive(Debug, Clone)]
+/// The client and the endpoints one sign-in uses, read at each sign-in.
+#[derive(Clone)]
 pub struct Google {
     client_id: String,
     client_secret: String,
@@ -37,16 +44,100 @@ pub struct Google {
     userinfo_url: String,
 }
 
+/// Never the secret: a `{:?}` of the client must not put it in a log.
+impl std::fmt::Debug for Google {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Google")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"[secret]")
+            .field("auth_url", &self.auth_url)
+            .field("token_url", &self.token_url)
+            .field("userinfo_url", &self.userinfo_url)
+            .finish()
+    }
+}
+
+/// This install's client id, none while unset.
+pub fn client_id(env: &Env) -> Result<Option<String>, Error> {
+    Ok(daemon_setting(env, CLIENT_ID_SETTING)?.filter(|id| !id.trim().is_empty()))
+}
+
+/// What [`CLIENT_ID_ROW`] refuses: anything but a Google OAuth client id, and above all its secret pasted there,
+/// which the settings file would keep in clear.
+pub fn check_client_id(value: &str) -> Result<(), Error> {
+    if value.starts_with("GOCSPX-") {
+        return Err(Error::refused(format!(
+            "{CLIENT_ID_ROW} takes the client id; that is the client secret: set it as the perso secret {} instead",
+            OVERLORD_SECRETS.google_client_secret.name
+        )));
+    }
+    if value.chars().any(char::is_whitespace) || !value.ends_with(".apps.googleusercontent.com") {
+        return Err(Error::refused(format!(
+            "{CLIENT_ID_ROW} takes a Google OAuth client id, ending in .apps.googleusercontent.com"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether a client secret is set, without opening it: the settings page asks at every read.
+fn client_secret_set(env: &Env, db: &Db) -> Result<bool, Error> {
+    let secret = &OVERLORD_SECRETS.google_client_secret;
+    Ok(SecretStore::new(db, env)
+        .stored_one(secret.scope, secret.name)?
+        .is_some()
+        || daemon_setting(env, CLIENT_SECRET_SETTING)?.is_some())
+}
+
+/// What is missing for Google sign-in to be on, in words; none once the client id and the secret are both set.
+pub fn sign_in_off(env: &Env, db: &Db) -> Result<Option<&'static str>, Error> {
+    let id = client_id(env)?.is_some();
+    let secret = client_secret_set(env, db)?;
+    Ok(match (id, secret) {
+        (true, true) => None,
+        (false, true) => {
+            Some("Google sign-in is off: this install's Google OAuth client id is not set.")
+        }
+        (true, false) => Some("Google sign-in is off: the GOOGLE_CLIENT_SECRET secret is not set."),
+        (false, false) => Some(
+            "Google sign-in is off: set this install's Google OAuth client id here and its secret as the \
+             GOOGLE_CLIENT_SECRET secret.",
+        ),
+    })
+}
+
 impl Google {
-    pub fn of(env: &Env) -> Google {
-        let or = |name: &str, shipped: &str| env.get(name).unwrap_or(shipped).to_owned();
-        Google {
-            client_id: or("OVERLORD_GOOGLE_CLIENT_ID", CLIENT_ID),
-            client_secret: or("OVERLORD_GOOGLE_CLIENT_SECRET", CLIENT_SECRET),
+    /// This install's client, the secret read from the store (stamped read) or else the environment; none while the
+    /// id or the secret is unset. A stored secret that cannot be opened is refused, naming it, never taken as unset.
+    pub fn of(env: &Env, db: &Db, now: f64) -> Result<Option<Google>, Error> {
+        let Some(client_id) = client_id(env)? else {
+            return Ok(None);
+        };
+        let secret = &OVERLORD_SECRETS.google_client_secret;
+        let store = SecretStore::new(db, env);
+        let client_secret = match store.stored_one(secret.scope, secret.name)? {
+            Some(row) => {
+                let value = store.open(&row).map_err(|e| {
+                    Error::refused(format!(
+                        "{}/{} cannot be opened: {}",
+                        secret.scope, secret.name, e.0
+                    ))
+                })?;
+                store.mark_read(secret.scope, secret.name, now);
+                value
+            }
+            None => daemon_setting(env, CLIENT_SECRET_SETTING)?.unwrap_or_default(),
+        };
+        if client_secret.trim().is_empty() {
+            return Ok(None);
+        }
+        let or = |name: &str, google: &str| env.get(name).unwrap_or(google).to_owned();
+        Ok(Some(Google {
+            client_id: client_id.trim().to_owned(),
+            client_secret: client_secret.trim().to_owned(),
             auth_url: or("OVERLORD_GOOGLE_AUTH_URL", AUTH_URL),
             token_url: or("OVERLORD_GOOGLE_TOKEN_URL", TOKEN_URL),
             userinfo_url: or("OVERLORD_GOOGLE_USERINFO_URL", USERINFO_URL),
-        }
+        }))
     }
 
     /// Where the browser goes to sign in: `state` comes back with the code, `challenge` is the verifier's S256.
