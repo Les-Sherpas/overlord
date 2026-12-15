@@ -55,7 +55,7 @@ export function MessagesPage({
   const rows: MessageRow[] = messageRows([...waiting, ...handled]);
   const list = useDataTable<MessageRow>({
     columns: messageColumns({ now }),
-    defaults: { folded: ["state:answered", "state:ignored"] },
+    defaults: { folded: ["state:answered", "state:ignored"], sort: MESSAGES_VIEW.sort },
     empty: {
       description:
         "Messages found in Slack, Gmail, WhatsApp and iMessage that wait on your reply show here.",

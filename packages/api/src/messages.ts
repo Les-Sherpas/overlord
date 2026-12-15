@@ -1,16 +1,17 @@
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import { getApiTodos } from "./client/sdk.gen";
+import type { SourceIcon } from "./client/types.gen";
 import { LOADER_FRESH_MS, snapshotQuery } from "./snapshot";
 import { todosKey, todosOn } from "./todos";
 
-/** The scout sources whose todos are inbound messages (`crates/overlord/src/api/routes/sources.rs`). */
+/** The scout sources whose todos are inbound messages, checked against the server's own list (`SourceIcon["source"]`). */
 export const MESSAGE_SOURCES = [
   "slack",
   "gmail-work",
   "gmail-perso",
   "whatsapp",
   "imessage",
-] as const;
+] as const satisfies readonly SourceIcon["source"][];
 
 /** The open backlog read: the messages that still wait on the user or are in hand, oldest first, at most this many. */
 const OPEN_LIMIT = 200;

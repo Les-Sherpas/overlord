@@ -135,5 +135,10 @@ export const Dark: Story = { globals: { theme: "dark" } };
 /** Nothing waits: the empty state. */
 export const Empty: Story = { args: { handled: [], waiting: [] } };
 
+/** The first read failed: the reason alone, never also "No message to answer". */
+export const FirstReadFailed: Story = {
+  args: { error: "Vigie answered 503", handled: [], waiting: [] },
+};
+
 /** The read failed: the reason shows above whatever the page still holds. */
 export const ReadFailed: Story = { args: { error: "Vigie answered 503" } };
