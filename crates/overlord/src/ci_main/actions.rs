@@ -38,9 +38,7 @@ struct StepJson {
 fn failed(conclusion: Option<&str>) -> bool {
     matches!(
         conclusion.map(str::to_ascii_uppercase).as_deref(),
-        Some(
-            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "STALE"
-        )
+        Some("FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE")
     )
 }
 
