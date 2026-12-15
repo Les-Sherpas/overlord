@@ -88,13 +88,17 @@ pub(crate) const MIMIC_KEY_FILE: &str = "mimic-key";
 pub(crate) const VIGIE_TOKEN_FILE: &str = "vigie-token";
 /// The HMAC key signing the webhooks and events between overlordd and Vigie, in the state dir, 0600.
 pub(crate) const VIGIE_WEBHOOK_KEY_FILE: &str = "vigie-webhook-key";
+/// The GitHub App's id and slug (`{"app_id", "slug"}`), in the state dir, 0600.
+pub const GITHUB_APP_FILE: &str = "github-app.json";
+/// The GitHub App's RSA private key, in the state dir, 0600: what mints every session's GitHub token.
+pub const GITHUB_APP_KEY_FILE: &str = "github-app.pem";
 /// A node's identity, its Ed25519 private key with it, in the state dir, 0600.
 pub(crate) const NODE_IDENTITY_FILE: &str = "node-identity.json";
 
 /// The state dir's secrets: what reaches overlordd or another session as someone else (the previous release's
-/// session-host socket, the API token, the enroll token, Mimic's key, Vigie's token and webhook key), or the central
+/// session-host socket, the API token, the enroll token, Mimic's key, Vigie's token and webhook key, the GitHub App's key), or the central
 /// as this machine (a node's identity). The guard bars a session from them; the file API never serves them.
-pub const SECRET_FILES: [&str; 7] = [
+pub const SECRET_FILES: [&str; 9] = [
     SESSION_HOST_SOCKET,
     API_TOKEN_FILE,
     WEB_ENROLL_TOKEN_FILE,
@@ -102,6 +106,8 @@ pub const SECRET_FILES: [&str; 7] = [
     VIGIE_TOKEN_FILE,
     VIGIE_WEBHOOK_KEY_FILE,
     NODE_IDENTITY_FILE,
+    GITHUB_APP_FILE,
+    GITHUB_APP_KEY_FILE,
 ];
 
 /// The `state` volume (db, bind files, filled briefs and Slack pacing files).
@@ -426,6 +432,8 @@ mod tests {
             dir.vigie_token_file(),
             dir.vigie_webhook_key_file(),
             dir.node_identity_file(),
+            dir.path().join(GITHUB_APP_FILE),
+            dir.path().join(GITHUB_APP_KEY_FILE),
         ] {
             let name = path.file_name().unwrap().to_str().unwrap();
             assert!(SECRET_FILES.contains(&name), "{name}");
