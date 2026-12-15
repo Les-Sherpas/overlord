@@ -175,4 +175,52 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(wanted.load(Ordering::SeqCst), 0);
     }
+
+    #[test]
+    fn a_root_found_after_a_failed_lookup_is_seen_once_the_retry_time_passes_and_then_kept() {
+        let now = Arc::new(Mutex::new(T0));
+        let clock = Arc::clone(&now);
+        let answers = Arc::new(Mutex::new(vec![None, Some("/repo".to_owned()), None]));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let door = FootprintDoor::new(DoorOptions {
+            want: None,
+            running: Arc::new(|_: &str| false),
+            now: Arc::new(move || *clock.lock().unwrap()),
+            root_of: Arc::new(move |_: &str| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                answers.lock().unwrap().remove(0)
+            }),
+        });
+        assert_eq!(door.root("/repo/sub"), None);
+        *now.lock().unwrap() = T0 + NO_ROOT_RETRY_SECONDS - 1.0;
+        assert_eq!(door.root("/repo/sub"), None);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        *now.lock().unwrap() = T0 + NO_ROOT_RETRY_SECONDS;
+        assert_eq!(door.root("/repo/sub").as_deref(), Some("/repo"));
+        *now.lock().unwrap() = T0 + 10.0 * NO_ROOT_RETRY_SECONDS;
+        assert_eq!(door.root("/repo/sub").as_deref(), Some("/repo"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_git_lookup_runs_without_holding_the_roots_lock() {
+        let slot: Arc<OnceLock<Weak<FootprintDoor>>> = Arc::new(OnceLock::new());
+        let seen = Arc::clone(&slot);
+        let door = Arc::new(FootprintDoor::new(DoorOptions {
+            want: None,
+            running: Arc::new(|_: &str| false),
+            now: Arc::new(|| T0),
+            root_of: Arc::new(move |_: &str| {
+                let door = seen.get().and_then(Weak::upgrade).unwrap();
+                assert!(
+                    door.roots.try_lock().is_ok(),
+                    "roots locked during git lookup"
+                );
+                Some("/repo".to_owned())
+            }),
+        }));
+        slot.set(Arc::downgrade(&door)).unwrap();
+        assert_eq!(door.root("/repo").as_deref(), Some("/repo"));
+    }
 }
