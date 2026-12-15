@@ -195,9 +195,6 @@ enum Slug {
     Exchange,
     /// `OVERLORD_AUTH_ALLOW` lists nobody.
     Disabled,
-    /// The Google client is still the shipped placeholder: the registration in Google Cloud Console has not been
-    /// done, or the binary predates it.
-    Unconfigured,
 }
 
 impl Slug {
@@ -207,7 +204,6 @@ impl Slug {
             Slug::NotAllowed => "not-allowed",
             Slug::Exchange => "exchange",
             Slug::Disabled => "disabled",
-            Slug::Unconfigured => "unconfigured",
         }
     }
 
@@ -307,11 +303,6 @@ fn start(call: &Call, query: schema::GoogleStart) -> Answer {
     // Nobody may sign in: no trip to Google whose end is refused anyway. Not audited: nobody is named yet.
     if allowed_emails(&call.deps.env)?.is_empty() {
         return moved(&Slug::Disabled.page(), &[]);
-    }
-    // Nor with the shipped placeholder client: Google would answer it with its opaque `invalid_client` page. Not
-    // audited: nobody is named yet.
-    if !Google::of(&call.deps.env).configured() {
-        return moved(&Slug::Unconfigured.page(), &[]);
     }
     let redirect_uri = redirect_uri(call);
     let state = base64url(&random_bytes(32)?);

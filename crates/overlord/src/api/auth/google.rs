@@ -49,15 +49,6 @@ impl Google {
         }
     }
 
-    /// Whether this is the real client and not a shipped placeholder (or an empty override): a trip to Google with
-    /// a placeholder ends on its opaque `invalid_client` page, so `start` refuses in words instead.
-    pub fn configured(&self) -> bool {
-        self.client_id != CLIENT_ID
-            && !self.client_id.is_empty()
-            && self.client_secret != CLIENT_SECRET
-            && !self.client_secret.is_empty()
-    }
-
     /// Where the browser goes to sign in: `state` comes back with the code, `challenge` is the verifier's S256.
     pub fn authorization_url(&self, redirect_uri: &str, state: &str, challenge: &str) -> String {
         let query = urlencode(&[
