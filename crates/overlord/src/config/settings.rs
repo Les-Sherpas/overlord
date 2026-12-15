@@ -329,6 +329,14 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     rows.push(crate::vigie::config::token_row(env, key));
     rows.push(crate::vigie::config::webhook_key_row(env, key));
     by_id(&mut rows, CAPACITY_TO_BACKUP_ROWS)?;
+    // The Google sign-in client id leads the Secrets section, its warning saying what keeps sign-in off.
+    let mut google = daemon(env, key, crate::api::auth::google::CLIENT_ID_ROW)?;
+    // An unreadable overlordd.json already shows on the row itself, which every other row must survive.
+    google.warning = crate::api::auth::google::sign_in_off(env, db)
+        .ok()
+        .flatten()
+        .map(str::to_owned);
+    rows.push(google);
     rows.extend(secret_rows(db, env)?);
     by_id(&mut rows, SECRET_AND_OTEL_ROWS)?;
     rows.extend(vocab_rows(db, key)?);

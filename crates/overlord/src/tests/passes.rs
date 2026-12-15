@@ -36,7 +36,7 @@ use crate::swarm::tickets::TicketHooks;
 use crate::swarm::waits::{Released, WAIT_TTL_SECONDS, release_all};
 use crate::vigie::config as vigie_config;
 use crate::vigie::reconcile::LinksPass;
-use overlord_core::exec::{Call, Exec, Ran};
+use overlord_core::exec::{Call, CallEnv, Exec, Ran};
 use overlord_core::state::{StateDir, iso};
 use overlord_core::{Clock, Error, FakeClock};
 use overlord_db::{Db, testdb};
@@ -176,6 +176,8 @@ impl SessionHost for Host {
 struct Script {
     rules: Mutex<Vec<(String, Ran)>>,
     calls: Mutex<Vec<String>>,
+    /// Each call's line and the `GH_TOKEN` it carried (none: the active `gh` account).
+    tokens: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl Script {
@@ -192,6 +194,17 @@ impl Script {
             .iter()
             .filter(|c| c.contains(contains))
             .cloned()
+            .collect()
+    }
+
+    /// The `GH_TOKEN` of each call whose line contains `contains`, in order.
+    fn tokens(&self, contains: &str) -> Vec<Option<String>> {
+        self.tokens
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(line, _)| line.contains(contains))
+            .map(|(_, token)| token.clone())
             .collect()
     }
 
@@ -308,6 +321,11 @@ impl Exec for Script {
     fn run(&self, call: &Call) -> Ran {
         let line = call.argv.join(" ");
         self.calls.lock().unwrap().push(line.clone());
+        let CallEnv::Add(vars) = &call.env;
+        self.tokens
+            .lock()
+            .unwrap()
+            .push((line.clone(), vars.get("GH_TOKEN").cloned()));
         // A file is served only by a rule naming `contents/`; any other is absent, as GitHub answers it (a broad rule
         // such as `gh api repos/<repo>` never answers for a file).
         if line.contains("/contents/") {

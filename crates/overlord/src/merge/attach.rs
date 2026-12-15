@@ -14,11 +14,13 @@ use overlord_db::Db;
 
 use super::facts::{HeadOf, ensure_head_facts};
 use super::gh::{PrView, RepoFacts, read_pr, read_repo, repo_name_of_id};
-use super::policy::{MergeMethod, conventional_owners, gh_account, merge_account};
+use super::policy::{
+    GITHUB_USER, MergeMethod, conventional_owners, gh_account, github_user, merge_account,
+};
 use super::slots::{
     Slot, ask_review, event, event_logged, live_slots, slot_line, tell_orchestrator, tell_worker,
 };
-use crate::github_app::daemon::{DaemonGithub, GhAuth};
+use crate::github_app::daemon::{DaemonGithub, GhAuth, account_auth};
 use crate::notice::{Notify, OVERLORD};
 use crate::sha::short;
 use crate::store::task_links;
@@ -60,6 +62,27 @@ pub async fn merge_auth(
         merge_account(&lock(db), key, repo)?;
     }
     Ok(auth)
+}
+
+/// Who the land merges a pull request as when its base branch policy blocks it and `merge.admin` lets the land past it:
+/// the person who runs this Overlord (`github.user`), and no one else. Never the owner's `github.accounts` account,
+/// which may be another person's, and never overlordd's App, which no ruleset lists as a bypass actor. Refused when
+/// `github.user` is unset or not signed in to `gh` here; GitHub itself refuses that login when it cannot bypass.
+pub async fn policy_bypass_auth(
+    db: &Arc<Mutex<Db>>,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+) -> Result<GhAuth, Error> {
+    let Some(account) = github_user(&lock(db), key)? else {
+        return Err(Error::refused(format!(
+            "overlord merges past a base branch policy only as the person who runs it, and `{GITHUB_USER}` names no \
+             one: the user sets it to their own GitHub login (Settings → Merge)"
+        )));
+    };
+    let exec = Arc::clone(exec);
+    tokio::task::spawn_blocking(move || account_auth(exec.as_ref(), &account))
+        .await
+        .map_err(Error::internal)?
 }
 
 /// `repo` as GitHub reads it now, as [`repo_auth`]: its canonical name, default branch and merge method. Never kept:

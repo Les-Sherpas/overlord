@@ -13,8 +13,17 @@ use crate::caller::Principal;
 use crate::cli::Inputs;
 use crate::store::tokens::{mint_session_token, mint_user_token};
 
-/// The API over a workspace where session Ann's `merge admin ask` waits for approval #1, and the user's web session.
+/// The API over a workspace at `merge.admin` `ask-every-time` where session Ann's `merge admin ask` waits for approval
+/// #1, and the user's web session.
 fn with_waiting(f: &Fixture) -> (Router, As) {
+    crate::store::stored::store_value(
+        &f.open_db(),
+        KEY,
+        crate::config::stored::ADMIN_MERGE,
+        "ask-every-time",
+        T0,
+    )
+    .unwrap();
     let typed: Vec<String> = [
         "merge",
         "admin",

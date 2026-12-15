@@ -23,11 +23,11 @@ pub use settings::{
 
 /// The setting prefixes whose rows only the user's own hand changes: what decides the guard and the merge ladder
 /// (`guard.`, `merge.`), what every session runs with (`sessions.` MCP servers and skills, `prompt.` texts, `models.`,
-/// `plugins.`), where data or code comes from or goes (`backup.`, `upgrade.`, `otel.`, `vigie.`, `vault.`, `github.`) and the
-/// secrets (`secret.`). The bearer and every client token sit in files a session can read, so a write to one of these
+/// `plugins.`), where data or code comes from or goes (`backup.`, `upgrade.`, `otel.`, `vigie.`, `vault.`, `github.`), who
+/// may sign in (`auth.`) and the secrets (`secret.`). The bearer and every client token sit in files a session can read, so a write to one of these
 /// through the API is the web session's (`Call::user_only`), and through a verb waits for the user's approval in
 /// the panel (`crate::approvals`).
-pub const USER_DECIDES_PREFIXES: [&str; 14] = [
+pub const USER_DECIDES_PREFIXES: [&str; 15] = [
     "guard.",
     "merge.",
     "sessions.",
@@ -41,6 +41,7 @@ pub const USER_DECIDES_PREFIXES: [&str; 14] = [
     "vault.",
     "secret.",
     "github.",
+    "auth.",
     // What a node runs without asking its user: the node still asks them before it lets more run.
     "nodes.exec.",
 ];
@@ -66,6 +67,7 @@ mod tests {
             "secret.host.k",
             "otel.endpoint",
             "github.token-source",
+            "auth.google-client-id",
         ] {
             assert!(user_decides(id), "{id}");
         }

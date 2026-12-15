@@ -20,7 +20,7 @@ use crate::secrets::age;
 use crate::telemetry::config as otel;
 
 /// The environment variables the file may set.
-pub const DAEMON_SETTINGS: [&str; 50] = [
+pub const DAEMON_SETTINGS: [&str; 52] = [
     "OVERLORD_JOB_CONSUMERS",
     "OVERLORD_BACKUP_TARGET",
     BACKUP_WORKSPACE,
@@ -35,6 +35,8 @@ pub const DAEMON_SETTINGS: [&str; 50] = [
     "OVERLORD_API_HOST",
     "OVERLORD_WEB_ORIGINS",
     "OVERLORD_AUTH_ALLOW",
+    crate::api::auth::google::CLIENT_ID_SETTING,
+    crate::api::auth::google::CLIENT_SECRET_SETTING,
     "OVERLORD_WEB_DIST",
     "OVERLORD_PROCESSES",
     "OVERLORD_PROCESSES_CAPACITY",
@@ -1120,6 +1122,21 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         warning: None,
         control: || Control::Number { min: 1 },
         fallback: Some(|| UPGRADE_NO_RESULT_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: crate::api::auth::google::CLIENT_ID_ROW,
+        name: crate::api::auth::google::CLIENT_ID_SETTING,
+        section: Section::Secrets,
+        label: "Google sign-in client id",
+        note: || {
+            "For every workspace on this Mac: the client id of this install's own Google OAuth client, which the web app's \"Sign in with Google\" uses. Create it in Google Cloud Console → APIs & Services → Clients, of type Desktop app (no redirect URI to register: Google accepts http://localhost and http://127.0.0.1 on any port for it), and set its client secret as the perso secret GOOGLE_CLIENT_SECRET. Unset: Google sign-in is off, and everything else works.".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| Ok(crate::api::auth::google::client_id(env)?.unwrap_or_default()),
+        check: |_, v| crate::api::auth::google::check_client_id(v),
+        warning: None,
+        control: text_mono,
+        fallback: Some(String::new),
     },
     DaemonRow {
         id: "secrets.cooldown-seconds",
