@@ -263,6 +263,28 @@ fn pasted(s: &Server, code: &str, state: &str) -> String {
     )
 }
 
+// Non-ASCII cannot stand in a `Location`; the session still opens, at the root.
+#[tokio::test]
+async fn a_non_ascii_redirect_returns_to_the_root() {
+    let s = Server::new(None);
+    let started = s.start(LOCAL, Some("/café")).await;
+    let (code, state) = s.google.consent(location(&started), EMAIL, true);
+    assert_eq!(location(&s.callback(LOCAL, &code, &state).await), "/");
+}
+
+#[tokio::test]
+async fn the_shipped_placeholder_client_refuses_the_trip_to_google() {
+    // No real client yet: the constants in api/auth/google.rs name it, or an environment does.
+    let s = Server::with(None, |_, deps| {
+        deps.env = deps
+            .env
+            .clone()
+            .with("OVERLORD_GOOGLE_CLIENT_ID", "OVERLORD_SHIPPED_CLIENT_ID");
+    });
+    let started = s.start(LOCAL, None).await;
+    assert_eq!(location(&started), "/login?error=unconfigured");
+}
+
 #[tokio::test]
 async fn a_pasted_callback_signs_in_on_the_origin_that_sent_it_once() {
     let s = Server::new(None);

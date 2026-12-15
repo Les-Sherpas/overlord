@@ -195,6 +195,9 @@ enum Slug {
     Exchange,
     /// `OVERLORD_AUTH_ALLOW` lists nobody.
     Disabled,
+    /// The Google client is still the shipped placeholder: the registration in Google Cloud Console has not been
+    /// done, or the binary predates it.
+    Unconfigured,
 }
 
 impl Slug {
@@ -204,6 +207,7 @@ impl Slug {
             Slug::NotAllowed => "not-allowed",
             Slug::Exchange => "exchange",
             Slug::Disabled => "disabled",
+            Slug::Unconfigured => "unconfigured",
         }
     }
 
@@ -222,13 +226,15 @@ enum Outcome {
 }
 
 /// The page a sign-in returns to: a path of this origin, else `/`. A URL, a `//host` or a `/\host` would send the
-/// signed-in browser to another site, and a control character cannot stand in a `Location`.
+/// signed-in browser to another site, and anything outside ASCII's visible range cannot stand in a `Location`
+/// (`HeaderValue::from_str` refuses it), so a non-ASCII path — `%2Fcaf%C3%A9` decoded — falls back too.
 fn local_path(redirect: Option<String>) -> String {
     match redirect {
         Some(path)
             if path.starts_with('/')
                 && !path.starts_with("//")
                 && !path.starts_with("/\\")
+                && path.is_ascii()
                 && !path.chars().any(char::is_control) =>
         {
             path
@@ -301,6 +307,11 @@ fn start(call: &Call, query: schema::GoogleStart) -> Answer {
     // Nobody may sign in: no trip to Google whose end is refused anyway. Not audited: nobody is named yet.
     if allowed_emails(&call.deps.env)?.is_empty() {
         return moved(&Slug::Disabled.page(), &[]);
+    }
+    // Nor with the shipped placeholder client: Google would answer it with its opaque `invalid_client` page. Not
+    // audited: nobody is named yet.
+    if !Google::of(&call.deps.env).configured() {
+        return moved(&Slug::Unconfigured.page(), &[]);
     }
     let redirect_uri = redirect_uri(call);
     let state = base64url(&random_bytes(32)?);

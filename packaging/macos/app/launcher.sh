@@ -79,14 +79,15 @@ for _ in $(seq 60); do
 done
 [ "$up" = 1 ] || alert "Overlord did not start" "overlord daemon did not answer at ${health%/healthz} within 60 s; logs: $state/logs"
 
-# Who may sign in (crates/overlord/src/api/web.rs's allowed_emails): overlordd.json's OVERLORD_AUTH_ALLOW, else the
-# environment's. While neither names an address, nobody can sign in: say where to add one, then open the sign-in.
-config=${OVERLORD_DAEMON_CONFIG:-$HOME/.config/overlord/overlordd.json}
+# Who may sign in (crates/overlord/src/api/web.rs's allowed_emails): overlordd.json's OVERLORD_AUTH_ALLOW. This
+# shell's environment is not the daemon's (the LaunchAgent passes neither this nor OVERLORD_DAEMON_CONFIG), so the
+# file is all the launcher can judge by. While it names no address, nobody can sign in: say where to add one, then
+# open the sign-in.
+config=$HOME/.config/overlord/overlordd.json
 allow=
 if [ -s "$config" ]; then
   allow=$(plutil -extract OVERLORD_AUTH_ALLOW raw -o - "$config" 2>/dev/null || true)
 fi
-allow=${allow:-${OVERLORD_AUTH_ALLOW:-}}
 if [ -z "${allow//[[:space:],]/}" ]; then
   osascript -e "display alert \"Nobody may sign in to Overlord yet\" message \"Add your Google address to $config as \\\"OVERLORD_AUTH_ALLOW\\\": \\\"you@example.com\\\" (several: comma-separated), then sign in with Google.\"" >/dev/null 2>&1 || true
 fi

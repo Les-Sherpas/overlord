@@ -18,10 +18,10 @@ beforeEach(() => {
 });
 
 describe("googleStartUrl", () => {
-  it("carries the in-app redirect encoded, and none without one", () => {
-    expect(googleStartUrl()).toBe("/api/auth/google/start");
+  it("starts at the platform's overlordd, carrying the in-app redirect encoded", () => {
+    expect(googleStartUrl()).toBe("http://workspace.test/api/auth/google/start");
     expect(googleStartUrl("/s/a b?x=1&y=2")).toBe(
-      "/api/auth/google/start?redirect=%2Fs%2Fa%20b%3Fx%3D1%26y%3D2",
+      "http://workspace.test/api/auth/google/start?redirect=%2Fs%2Fa%20b%3Fx%3D1%26y%3D2",
     );
   });
 });

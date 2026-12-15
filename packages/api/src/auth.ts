@@ -2,6 +2,7 @@ import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import { getApiAuthMeQueryKey } from "./client/@tanstack/react-query.gen";
 import { getApiAuthMe, postApiAuthGooglePaste } from "./client/sdk.gen";
 import { dropCsrf, rememberCsrf } from "./csrf";
+import { platform } from "./platform";
 import { messageOf } from "./errors";
 
 /** overlordd answered 401: no session, or it expired or was revoked. Anything else is an error, not a login. */
@@ -50,7 +51,7 @@ export const meQuery = queryOptions({
  * returns, to `redirect` (an in-app path; overlordd falls back to `/` without one). A navigation, never a fetch.
  */
 export function googleStartUrl(redirect?: string): string {
-  const start = "/api/auth/google/start";
+  const start = `${platform().baseUrl}/api/auth/google/start`;
   return redirect === undefined ? start : `${start}?redirect=${encodeURIComponent(redirect)}`;
 }
 

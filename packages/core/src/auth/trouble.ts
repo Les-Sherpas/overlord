@@ -27,7 +27,8 @@ function slugAdvice(): Readonly<Record<string, string>> {
     exchange:
       "Google didn't confirm the sign-in. Try again; if it repeats, check that this Mac can reach Google.",
     expired: "That sign-in took too long or was already used. Sign in with Google again.",
-    "not-allowed": `That Google account isn't allowed to sign in to this ${workspace}. Sign in with an allowed account, or add this one to the allowlist in the Mac app.`,
+    "not-allowed": `That Google account isn't allowed to sign in to this ${workspace}. Sign in with an allowed account, or add this one to the allowlist ("OVERLORD_AUTH_ALLOW") in overlordd.json.`,
+    unconfigured: `This ${workspace}'s Google sign-in has no client configured yet. Update Overlord, or set OVERLORD_GOOGLE_CLIENT_ID and OVERLORD_GOOGLE_CLIENT_SECRET in its environment.`,
   };
 }
 

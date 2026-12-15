@@ -1,7 +1,7 @@
 import { googleStartUrl, pasteCallback, SessionGone } from "@overlord/api/auth";
 import { NO_VOCAB } from "@overlord/api/vocab";
 import { useSession } from "@overlord/core/auth/hooks";
-import { explainAuth, explainSlug } from "@overlord/core/auth/trouble";
+import { type AuthTrouble, explainAuth, explainSlug } from "@overlord/core/auth/trouble";
 import { sameOrigin } from "@overlord/core/redirect";
 import { word } from "@overlord/core/vocab";
 import { useMutation } from "@tanstack/react-query";
@@ -25,6 +25,20 @@ const route = getRouteApi("/login");
 
 /** overlordd's refusal when its allowlist names no one: no Google account can sign in, whoever tries. */
 const DISABLED = "disabled";
+
+/**
+ * The words this card shows: overlordd's own refusal slug first, else the session check that failed for another
+ * reason than no session.
+ */
+function troubleFor(slug: string | undefined, sessionError: unknown): AuthTrouble | null {
+  if (slug !== undefined) {
+    return explainSlug(slug);
+  }
+  if (sessionError === null || sessionError instanceof SessionGone) {
+    return null;
+  }
+  return explainAuth(sessionError);
+}
 
 export function LoginPage() {
   const search = route.useSearch();
@@ -69,12 +83,7 @@ export function LoginPage() {
     return <NoOneAllowed key="disabled" start={start} />;
   }
   // The refusal overlordd sent this page back with comes first; without one, an overlordd that is down shows.
-  const shown =
-    search.error === undefined
-      ? me.error === null || me.error instanceof SessionGone
-        ? null
-        : explainAuth(me.error)
-      : explainSlug(search.error);
+  const shown = troubleFor(search.error, me.error);
   return (
     <Gate
       key="sign-in"
@@ -125,25 +134,17 @@ function NoOneAllowed({ start }: { readonly start: string }) {
  */
 function Paste({ leave }: { readonly leave: () => void }) {
   const [open, setOpen] = useState(false);
-  const formId = useId();
   if (!open) {
     return (
-      <Button
-        aria-controls={formId}
-        aria-expanded={false}
-        className={ACTION}
-        onClick={() => setOpen(true)}
-        size="lg"
-        variant="outline"
-      >
+      <Button className={ACTION} onClick={() => setOpen(true)} size="lg" variant="outline">
         Signing in from a phone or another computer?
       </Button>
     );
   }
-  return <PasteForm id={formId} leave={leave} />;
+  return <PasteForm leave={leave} />;
 }
 
-function PasteForm({ id, leave }: { readonly id: string; readonly leave: () => void }) {
+function PasteForm({ leave }: { readonly leave: () => void }) {
   const { queryClient } = route.useRouteContext();
   const fieldId = useId();
   const hintId = useId();
@@ -159,7 +160,6 @@ function PasteForm({ id, leave }: { readonly id: string; readonly leave: () => v
   return (
     <form
       className="flex flex-col gap-3"
-      id={id}
       onSubmit={(event) => {
         event.preventDefault();
         if (!paste.isPending) {
