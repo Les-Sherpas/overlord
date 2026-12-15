@@ -256,10 +256,7 @@ fn rc_stamp(home: &Path) -> String {
                 .ok()
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or_else(
-                    || "-".to_owned(),
-                    |d| format!("{}", d.as_secs_f64() * 1000.0),
-                )
+                .map_or_else(|| "-".to_owned(), |d| format!("{}", to_ms(d.as_secs_f64())))
         })
         .collect::<Vec<_>>()
         .join(":")

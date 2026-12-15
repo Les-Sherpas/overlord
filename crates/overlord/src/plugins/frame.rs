@@ -21,6 +21,7 @@ use overlord_core::Error;
 
 use crate::api::Shared;
 use crate::capability::frame::{apply, encode_path};
+use crate::digest::{base64url, random_bytes};
 
 /// What a plugin capability opens: one plugin's `web/` folder, as it was when the frame was minted.
 #[derive(Debug, Clone, PartialEq, Eq)]

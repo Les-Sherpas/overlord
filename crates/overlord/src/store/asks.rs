@@ -229,6 +229,8 @@ pub fn pending_asks(db: &Db, sessions: &[String]) -> Result<Vec<AskRow>, Error> 
     let mut stmt = db.conn().prepare(&format!(
         "SELECT {COLUMNS} FROM asks WHERE state=? AND session IN ({marks}) ORDER BY created_ts, id"
     ))?;
+    let params =
+        std::iter::once(AskState::Pending.as_str()).chain(sessions.iter().map(String::as_str));
     let rows = stmt
         .query_map(rusqlite::params_from_iter(params), row_of)?
         .collect::<rusqlite::Result<Vec<_>>>()?;

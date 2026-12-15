@@ -463,6 +463,7 @@ fn previous_state(ticket: &Ticket, t: f64) -> String {
 pub fn fixture_lines(session_file: &str, started: f64) -> Option<Vec<(f64, Vec<String>)>> {
     use crate::session_files::cursor::read_session;
     use crate::session_files::entry::entry_ts;
+    use crate::session_files::transcript::blob_dir;
     let path = std::path::Path::new(session_file);
     let read = read_session(path, None)?;
     let blobs = blob_dir(path);

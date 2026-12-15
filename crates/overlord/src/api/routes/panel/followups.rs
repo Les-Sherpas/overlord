@@ -4,6 +4,7 @@ use overlord_core::http::encode_uri_component;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::IdPath;
 use crate::api::extract::{Json, Path, Query};
 use crate::api::http::{ApiError, Call, Reply};
 use crate::api::schema::{self, Project, wire_name};

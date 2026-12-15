@@ -36,6 +36,7 @@ pub use env::Env;
 pub use errors::Error;
 #[cfg(any(test, feature = "fakes"))]
 pub use exec::FakeExec;
+pub use exec::{Exec, RealExec};
 pub use state::StateDir;
 
 #[cfg(test)]

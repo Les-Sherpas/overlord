@@ -358,7 +358,10 @@ async fn an_omp_that_is_missing_slow_or_unreadable_is_an_error_saying_which() {
         let env = env.clone();
         async move {
             let exec = FakeExec::new().on("models --json", ran);
-            match load_with(&env, &exec).await.unwrap_err() {
+            match load_with(&env, &exec, &CatalogCache::new())
+                .await
+                .unwrap_err()
+            {
                 CatalogError::Unreadable(why) => why,
                 other => panic!("{other:?}"),
             }

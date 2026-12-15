@@ -766,7 +766,8 @@ impl Exec for FakeExec {
             .map(|(_, ran)| ran.clone())
             .or_else(|| self.otherwise.clone())
             .unwrap_or_else(|| {
-                Ran::code(127).with_err(format!("fake exec: nothing scripted for {line}"))
+                Ran::code(COMMAND_NOT_FOUND)
+                    .with_err(format!("fake exec: nothing scripted for {line}"))
             })
     }
 

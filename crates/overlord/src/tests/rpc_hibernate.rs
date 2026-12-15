@@ -15,6 +15,7 @@ use crate::rpc::supervisor::store::read_store;
 use crate::rpc::supervisor::tmpdir::ROOT_NAME as TMP_ROOT_NAME;
 use crate::rpc::{Supervisor, SupervisorOptions};
 use crate::tests::fake_agent::script::{Assistant, Block, BlockKind, On, Script, Tool, Turn};
+use crate::trim::{CACHEDIR_SIGNATURE, CACHEDIR_TAG};
 use overlord_core::FakeClock;
 use serde_json::{Value, json};
 use support::{

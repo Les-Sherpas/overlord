@@ -13,8 +13,9 @@ use crate::guard::target::in_scratch_area;
 use crate::guard::{RepoForm, Rule, Run, ScanKind};
 
 use super::context::{
-    Check, Ctx, HEADS_PREFIX, OPAQUE, SHORT_FLAGS, Stop, copy_defs, current_branch, deeper,
-    documentalist, hit, holds_git_config, is_protected, orchestrator, record, scratch, shell_line,
+    Check, Ctx, DefKey, HEADS_PREFIX, OPAQUE, SHORT_FLAGS, Stop, copy_defs, current_branch, deeper,
+    documentalist, hit, holds_git_config, is_protected, orchestrator, prefixed, record, scratch,
+    shell_line,
 };
 use super::expand::split_words;
 use super::writes::outside_main;
@@ -446,7 +447,13 @@ fn git_words(args: &[String]) -> Vec<String> {
 
 /// What `git <sub> <rest>` does to the line's state, and a push's verdict. `args` are git's own words, the global
 /// options included; `injected` whether they hand git config ([`GitGlobals::injected`]).
-fn subcommand(sub: &str, args: &[String], rest: &[String], c: &Ctx<'_>, injected: bool) -> Check {
+fn subcommand(
+    sub: &str,
+    args: &[String],
+    rest: &[String],
+    git_ctx: &Ctx<'_>,
+    injected: bool,
+) -> Check {
     match sub {
         "checkout" | "switch" => {
             checkout(rest, git_ctx);

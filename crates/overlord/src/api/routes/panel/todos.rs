@@ -2,8 +2,11 @@
 //! with its audit.
 
 use overlord_core::Error;
+use overlord_core::http::encode_uri_component;
 use serde_json::{Value, json};
 
+use super::IdPath;
+use super::cells::{fit_cells, string_width};
 use crate::api::auth::audit::{AuditEntry, audit};
 use crate::api::extract::{Json, Path, Query};
 use crate::api::http::{ApiError, Call, Reply, ok};

@@ -7,8 +7,8 @@ use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use overlord_core::Error;
 use super::lines::LineReader;
+use overlord_core::Error;
 use rustix::process::Signal;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -338,10 +338,20 @@ impl Supervisor {
         {
             return Ok(None);
         }
-        // A start of any kind ends a hibernation, or the end of one still trimming (which then marks nothing); a wake
-        // marks its own end once the start returns.
-        if matches!(entry.nap, Nap::Asleep | Nap::Stopping) {
-            entry.nap = Nap::Awake;
+        Ok(Some(entry))
+    }
+
+    /// A start on the stored spec (a resume, a restart after an exit) gets the access the settings give now; a
+    /// `start` brought its own, built for it a moment ago. True when the spec's access changed, so the store is
+    /// rewritten.
+    fn refresh_access(
+        &self,
+        entry: &mut Entry,
+        session: &str,
+        mode: Mode<'_>,
+    ) -> Result<bool, Error> {
+        if matches!(mode, Mode::Start(_)) {
+            return Ok(false);
         }
         let Some(access) = &self.0.opts.access else {
             return Ok(false);
@@ -377,7 +387,17 @@ impl Supervisor {
             ));
             entry.session = None;
         }
-        let Some(mut cwd) = entry.spec.cwd.clone() else {
+        resume
+    }
+
+    /// The directory the child starts in: the spec's, or its `home` when the spec's is gone (the spec then follows).
+    fn launch_cwd(
+        &self,
+        entry: &mut Entry,
+        session: &str,
+        home: Option<String>,
+    ) -> Result<String, Error> {
+        let Some(cwd) = entry.spec.cwd.clone() else {
             return Err(Error::refused(format!(
                 "rpc {session}: no home: openHome first"
             )));
@@ -447,6 +467,37 @@ impl Supervisor {
                 }
             }
         }
+        Ok(launch)
+    }
+
+    /// Spawn `launch`; a failure backs the entry off.
+    fn spawn_launch(
+        &self,
+        entry: &mut Entry,
+        session: &str,
+        launch: &Launch<'_>,
+    ) -> Result<Spawned, Error> {
+        self.0.opts.processes.spawn(launch).map_err(|e| {
+            let why = format!(
+                "omp could not start ({}): {e}",
+                launch.argv.first().map_or("", String::as_str)
+            );
+            self.fail(entry, session, &why);
+            Error::refused(format!("rpc {session}: {why}"))
+        })
+    }
+
+    /// Point the entry at its new child (run with `argv`): not ready, on v1 and offering nothing until its own `ready`
+    /// frame says otherwise, the calls and watchers of the child it replaces dropped. Returns the child's ends for
+    /// [`Supervisor::wire`] and the receiver its `ready` frame answers.
+    fn register_child(
+        &self,
+        entry: &mut Entry,
+        session: &str,
+        ids: ChildIds,
+        argv: Vec<String>,
+        spawned: Spawned,
+    ) -> (ChildIo, oneshot::Receiver<Result<(), Error>>) {
         let Spawned {
             pid,
             stdin,

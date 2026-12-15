@@ -17,8 +17,8 @@ use crate::guard::path::resolve;
 use crate::guard::{Rule, Run};
 
 use super::context::{
-    Check, Ctx, OPAQUE, Stop, compile, deeper, documentalist, hit, record, scratch, shell_line,
-    shell_words,
+    Check, Ctx, DefKey, OPAQUE, Reading, Stop, compile, deeper, documentalist, hit, prefixed, record,
+    scratch, shell_line, shell_words,
 };
 use super::expand::split_words;
 use super::git::git;

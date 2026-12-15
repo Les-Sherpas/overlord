@@ -231,6 +231,41 @@ async fn tracked_call_tool(
     role: Option<Role>,
     catalogue: &[Tool],
 ) -> Result<ToolAnswer, ApiError> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let tracked = call.deps.mcp_analytics.as_deref().map(|analytics| {
+        mcp_analytics::start_call(analytics, name, session.as_ref().map(|(s, _)| s.as_str()))
+    });
+    let answered = call_tool(call, params, session, role, catalogue).await;
+    if let Some(tracked) = tracked {
+        let failure = match &answered {
+            Ok(answer) => answer.failed.then(|| answer.said.join("\n")),
+            Err(e) => Some(e.message().to_owned()),
+        };
+        mcp_analytics::finish_call(tracked, failure);
+    }
+    answered
+}
+
+/// A `tools/call`'s answer: the text blocks the model reads, whether the verb refused or failed, the audit row's detail.
+struct ToolAnswer {
+    said: Vec<String>,
+    failed: bool,
+    detail: String,
+}
+
+/// The tool a `tools/call` names and the verb it builds from its arguments, for `session` of `role`; else why the
+/// call is refused, in the words the model reads. `on_node` is asked only of a node-only tool.
+fn pick_tool<'c>(
+    params: &Value,
+    session: &str,
+    role: Role,
+    catalogue: &'c [Tool],
+    vigie: bool,
+    on_node: impl FnOnce() -> bool,
+) -> Result<(&'c Tool, Built), String> {
     let name = params["name"].as_str().unwrap_or_default();
     let Some(tool) = catalogue
         .iter()

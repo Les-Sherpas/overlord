@@ -23,6 +23,7 @@ use super::store::{self, ReadTo, Success, WatcherRow};
 use crate::prompts;
 use crate::session_files::cursor::{Cursor, ReadEntry, read_session};
 use crate::session_files::entry::entry_ts;
+use crate::session_files::transcript::{Role, blob_dir, entries_of};
 use crate::store::{sessions, tickets};
 use crate::swarm::waiting_on::{WaitingKind, WaitingOn, waiting_on_one};
 

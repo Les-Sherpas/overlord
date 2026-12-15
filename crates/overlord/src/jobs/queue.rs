@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use super::poll::{POLL_INTERVAL, poll_until};
 use overlord_core::Error;
 use overlord_core::errors::{ERROR_TEXT_MAX, one_of};
 use overlord_core::json::{js_number_of, repr, slice_utf16, stringify};

@@ -144,11 +144,8 @@ fn require_id_resolves_an_old_id_and_refuses_naming_a_case_near_miss() {
     let db = testdb();
     add_workspace(&db, KEY);
     add_pin(&db, "Bc", Some("ab12"));
-    assert_eq!(
-        require_id(&db, IdTable::Pins, KEY, "ab12", "pin").unwrap(),
-        "Bc"
-    );
-    let err = require_id(&db, IdTable::Pins, KEY, "bc", "pin").unwrap_err();
+    assert_eq!(require_pin_id(&db, KEY, "ab12").unwrap(), "Bc");
+    let err = require_pin_id(&db, KEY, "bc").unwrap_err();
     assert!(matches!(err, Error::Refused { .. }), "{err:?}");
     assert_eq!(
         err.message(),

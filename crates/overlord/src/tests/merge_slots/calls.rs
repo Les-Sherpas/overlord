@@ -693,11 +693,7 @@ fn a_settlement_writes_its_state_note_and_event_only_on_the_row_it_read() {
         )
         .unwrap();
     assert_eq!(
-        (
-            after.state,
-            after.note.clone(),
-            after.updated_ts
-        ),
+        (after.state, after.note.clone(), phase_ts, after.updated_ts),
         (
             SlotState::Preparing,
             Some(format!(

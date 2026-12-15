@@ -15,6 +15,7 @@ use rusqlite::OptionalExtension as _;
 use serde::Serialize;
 
 use super::state::{Confidence, INITIAL_STATUS, TicketState};
+use crate::config::stored::stored_value;
 use crate::config::stored::{
     WATCHER_HISTORY_DAYS, WATCHER_HISTORY_SETTING, WATCHERS_ENABLED, WATCHERS_INTERVAL,
     WATCHERS_INTERVAL_DEFAULT, WATCHERS_INTERVAL_MIN, WATCHERS_MODEL, WATCHERS_MODEL_DEFAULT,
@@ -1079,8 +1080,11 @@ mod tests {
         queued(&db, "behind", "Agent A");
         ensure_open(&db, T0).unwrap();
         assert_eq!(
-            due(&db, T0 + 3_600.0, 5).unwrap(),
-            vec![(KEY.to_owned(), "current".to_owned())],
+            claim_due(&db, T0 + 3_600.0, 5).unwrap(),
+            vec![Claimed {
+                workspace: KEY.to_owned(),
+                slug: "current".to_owned()
+            }],
             "the session's conversation is the current ticket's: no run reads it for the one behind"
         );
         assert_eq!(row(&db, KEY, "behind").unwrap().unwrap().next_run_ts, None);
@@ -1091,8 +1095,11 @@ mod tests {
             Some(T0 + 10.0 + FIRST_DELAY)
         );
         assert_eq!(
-            due(&db, T0 + 3_600.0, 5).unwrap(),
-            vec![(KEY.to_owned(), "behind".to_owned())]
+            claim_due(&db, T0 + 3_600.0, 5).unwrap(),
+            vec![Claimed {
+                workspace: KEY.to_owned(),
+                slug: "behind".to_owned()
+            }]
         );
     }
 
@@ -1108,8 +1115,11 @@ mod tests {
         release(&db, "t");
         ensure_open(&db, T0 + 10.0).unwrap();
         assert_eq!(
-            due(&db, T0 + 3_600.0, 5).unwrap(),
-            vec![(KEY.to_owned(), "t".to_owned())]
+            claim_due(&db, T0 + 3_600.0, 5).unwrap(),
+            vec![Claimed {
+                workspace: KEY.to_owned(),
+                slug: "t".to_owned()
+            }]
         );
     }
 
@@ -1137,8 +1147,11 @@ mod tests {
             .unwrap();
         ensure_open(&db, T0 + 10.0).unwrap();
         assert_eq!(
-            due(&db, T0 + 3_600.0, 5).unwrap(),
-            vec![(KEY.to_owned(), "t".to_owned())]
+            claim_due(&db, T0 + 3_600.0, 5).unwrap(),
+            vec![Claimed {
+                workspace: KEY.to_owned(),
+                slug: "t".to_owned()
+            }]
         );
     }
 
@@ -1438,8 +1451,11 @@ mod tests {
         watcher(first, "late", T0 + 50.0);
         watcher(last, "early", T0 + 10.0);
         assert_eq!(
-            due(&db, T0 + 60.0, 1).unwrap(),
-            vec![(last.to_owned(), "early".to_owned())]
+            claim_due(&db, T0 + 60.0, 1).unwrap(),
+            vec![Claimed {
+                workspace: last.to_owned(),
+                slug: "early".to_owned()
+            }]
         );
     }
 

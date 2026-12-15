@@ -208,7 +208,11 @@ fn rewrite_special_brief(
 /// Rewrite the main session's Lead file (its Lead System, then its Lead Personality) and its prompt file around it. A
 /// main session with no prompt file yet never started on one: its Lead file is written, its prompt file is the last
 /// step's, and it owes nothing, since it starts on the newest.
-fn rewrite_main_prompt(s: &Swarm, key: &str, m: &Session) -> Result<Option<RebriefTarget>, Error> {
+fn rewrite_main_prompt(
+    s: &Swarm,
+    key: &str,
+    main_session: &Session,
+) -> Result<Option<RebriefTarget>, Error> {
     let state = s.state_dir()?;
     let now = s.now();
     let db = s.db();
@@ -390,7 +394,14 @@ fn drifted(db: &Db, dir: &Path, key: &str, session: &Session, brief: &str) -> Re
     let prompt = path_string(&session_prompt_path(dir, &session.name));
     let (read, next) = match content_of(Some(&prompt))? {
         Some(read) => {
-            let next = render_session_prompt(db, key, &w.name, w.main, w.profile, Some(brief))?;
+            let next = render_session_prompt(
+                db,
+                key,
+                &session.name,
+                session.main,
+                session.profile,
+                Some(brief),
+            )?;
             (map_of(Some(&read))?, map_of(Some(&next))?)
         }
         None => (

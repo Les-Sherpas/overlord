@@ -111,8 +111,8 @@ impl State {
             }
         }
         let text = serde_json::to_string_pretty(&self).map_err(Error::internal)?;
-        std::fs::write(&tmp, format!("{text}\n")).map_err(Error::internal)?;
-        std::fs::rename(&tmp, path).map_err(Error::internal)
+        crate::atomic_file::write(path, format!("{text}\n").as_bytes(), None)
+            .map_err(Error::internal)
     }
 
     pub fn note(&self, sha: &str) -> Option<&RunNote> {

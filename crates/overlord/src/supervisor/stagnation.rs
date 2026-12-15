@@ -721,6 +721,47 @@ fn pushed_at(db: &Db, key: &str, kind: &str, mark: &str) -> Result<Option<f64>, 
     )?)
 }
 
+/// The stalled episode a push is about: what stalled (a ticket's slug, or a held review), the session it stalled in,
+/// and the episode's `mark` (`<what>@<since>`), which a push is recorded under so it is told once.
+struct Episode<'a> {
+    slug: &'a str,
+    session: &'a str,
+    mark: &'a str,
+}
+
+/// What a push tells the main session: its kind (`stalled`, `stalled-again`), the notice's subject and body, and the
+/// one line `supervisor_pushes` keeps of it.
+struct Tell<'a> {
+    kind: &'static str,
+    subject: &'a str,
+    body: &'a str,
+    line: &'a str,
+}
+
+/// The push an episode is due, from when it was first pushed (`first`) and pushed again (`again`): `stalled` until
+/// told, `stalled-again` once past `escalate` seconds after that, then none.
+fn due_push(
+    first: Option<f64>,
+    again: Option<f64>,
+    now: f64,
+    escalate: f64,
+) -> Option<&'static str> {
+    match (first, again) {
+        (None, _) => Some("stalled"),
+        (Some(at), None) if now - at >= escalate => Some("stalled-again"),
+        _ => None,
+    }
+}
+
+/// When `mark` was pushed `stalled` and `stalled-again`, if it was.
+fn pushes_of(deps: &StagnationDeps<'_>, mark: &str) -> Result<(Option<f64>, Option<f64>), Error> {
+    let db = lock(deps.db);
+    Ok((
+        pushed_at(&db, deps.key, "stalled", mark)?,
+        pushed_at(&db, deps.key, "stalled-again", mark)?,
+    ))
+}
+
 /// Tell the main session, and record it so it is never told twice; a send that fails records nothing (next pass).
 async fn notify_main(
     deps: &StagnationDeps<'_>,

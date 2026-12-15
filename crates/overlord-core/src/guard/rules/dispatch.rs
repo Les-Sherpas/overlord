@@ -15,8 +15,9 @@ use crate::json::js_integer;
 use super::channels::{host_barred, host_files, host_reach, names_host_file};
 use super::code::code_verdict;
 use super::context::{
-    COMMAND_ENV, Check, Ctx, FOUND, IDENTITY, OPAQUE, Stop, assignment, deeper, guard_path, hit,
-    injects_git_config, isolated, record, relocates_git, shell_line, within_depth,
+    COMMAND_ENV, Check, ChildPositional, Ctx, DefKey, FOUND, IDENTITY, OPAQUE, Reading, Stop,
+    assignment, deeper, guard_path, hit, injects_git_config, isolated, prefixed, record,
+    relocates_git, shell_line, within_depth,
 };
 use super::expand::{fed_found, fields, output_found, process_texts, stdin_text, stdout_text};
 use super::gh::{gh, hub};
@@ -25,9 +26,9 @@ use super::http::http;
 use super::launchers::launches_unseen;
 use super::overlord::overlord;
 use super::programs::{
-    AS_TEXT, HTTP, JS, PYTHON, SHELLS, as_text, env_strips, forges_identity, is_text_only,
-    is_wrapper, kills_by_pattern, runs_code, sets_git_config, starts_harness, unwrap,
-    written_operands, xargs_placeholder,
+    AS_TEXT, HTTP, JS, PYTHON, SHELLS, Wrapped, as_text, env_strips, find_exec_bodies,
+    forges_identity, is_text_only, is_wrapper, kills_by_pattern, runs_code, sets_git_config,
+    starts_harness, unwrap, written_operands, xargs_placeholder,
 };
 use super::tools::{TOOL_COMMANDS, tool_input, tool_verdict};
 use super::vault::{assigns_vault_session, expands_vault_session, sets_vault_session, vault_habit};
@@ -119,7 +120,8 @@ fn run_command(cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
         let mut subs = Vec::new();
         substitutions(word, false, &mut subs);
         for (script, quoted) in subs {
-            let Some(verdict) = run_script(script, &mut isolated(ctx, None))? else {
+            let Some(verdict) = run_script(script, &mut isolated(ctx, ChildPositional::Inherit))?
+            else {
                 continue;
             };
             if !(quoted && text.is_some_and(|at| is_text_value(&cmd.words, at))) {
@@ -1070,7 +1072,8 @@ fn shell(args: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Check {
     if noexec && !noexec_untrusted {
         return Ok(None);
     }
-    let after = |skip: usize| Some(Some(args.get(i + skip..).unwrap_or_default().to_vec()));
+    let after =
+        |skip: usize| ChildPositional::Set(args.get(i + skip..).unwrap_or_default().to_vec());
     // `$0` is the name `-c TEXT NAME` gives, or the script's own path.
     let named = |name: &str| Ctx {
         zero: Rc::from(name),
@@ -1094,7 +1097,11 @@ fn shell_stdin(cmd: &Command, ctx: &Ctx<'_>) -> Check {
         return run_text(&text, &isolated(ctx, ChildPositional::Set(Vec::new())));
     }
     if let Some(path) = fields(&cmd.reads, ctx)?.first() {
-        return run_operand(Some(path), cmd, &isolated(ctx, Some(Some(Vec::new()))));
+        return run_operand(
+            Some(path),
+            cmd,
+            &isolated(ctx, ChildPositional::Set(Vec::new())),
+        );
     }
     if cmd.piped_from.is_some() {
         return Ok(opaque_script("stdin", ctx));
@@ -1293,7 +1300,9 @@ fn interpreter(name: &str, args: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Che
         return overlord(after, ctx);
     }
     match load_script(file, ctx)? {
-        Loaded::Text(text) => code_verdict(&text, &isolated(ctx, Some(Some(after.to_vec())))),
+        Loaded::Text(text) => {
+            code_verdict(&text, &isolated(ctx, ChildPositional::Set(after.to_vec())))
+        }
         Loaded::Unread => Ok(opaque_script(file, ctx)),
         Loaded::Missing | Loaded::Binary => Ok(None),
     }

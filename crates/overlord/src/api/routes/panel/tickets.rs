@@ -3,6 +3,7 @@
 use overlord_core::Error;
 use serde::Deserialize;
 
+use super::not_found;
 use crate::api::ApiDeps;
 use crate::api::extract::{Json, Path, Query};
 use crate::api::http::{ApiError, Call, Reply, ok};

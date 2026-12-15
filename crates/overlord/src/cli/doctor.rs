@@ -8,8 +8,8 @@ use overlord_core::Error;
 use super::{Ctx, Handler, Output, Registry};
 use crate::doctor::fix;
 use crate::doctor::host::{
-    SystemHost, doctor_host, missing_runtime_libraries, missing_runtime_programs, render_host,
-    render_runtime_programs,
+    HostReport, SystemHost, doctor_host, missing_runtime_libraries, missing_runtime_programs,
+    render_host, render_runtime_programs,
 };
 use crate::doctor::{DoctorArgs, doctor};
 use crate::tool_pins;

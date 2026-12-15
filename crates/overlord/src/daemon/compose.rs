@@ -354,16 +354,25 @@ fn boot_passes(rt: &Runtime) -> BootPasses {
             Box::new(crate::telemetry::pass::TelemetryPass::default()),
         );
     }
-    parts
-        .tables
-        .push(crate::supervisor::handlers::supervisor_handlers(
-            Arc::clone(&rt.rpc),
-        ));
-    parts
-        .seeds
-        .0
-        .push(crate::supervisor::handlers::supervisor_seed());
-    parts.seeds.0.push(crate::sweeper::pass::sweeper_seed());
+    passes
+}
+
+/// The cron rows a workspace created since the start gets.
+fn new_workspace_seeds() -> NewWorkspaceSeeds {
+    let mut seeds = NewWorkspaceSeeds::default();
+    seeds.0.push(crate::supervisor::handlers::supervisor_seed());
+    seeds.0.push(crate::sweeper::pass::sweeper_seed());
+    seeds
+}
+
+/// The daemon's own loops, and which footprint analyses run now (the process loop's runner, as the panel reads it).
+fn loops(
+    rt: &Runtime,
+) -> (
+    Vec<LoopFactory>,
+    crate::api::routes::panel::FootprintRunning,
+) {
+    let mut loops: Vec<LoopFactory> = Vec::new();
     // Footprint analyses in flight: the process pass starts them, the panel reads which are running.
     let footprint = crate::footprint::runner::Runner::overlordd(
         &rt.env,

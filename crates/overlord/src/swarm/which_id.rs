@@ -46,11 +46,7 @@ const TABLES: [(IdKind, NearTable, &str); 2] = [
         NearTable::Subjects,
         "id, slug AS key, old_id, title",
     ),
-    (
-        IdKind::Pin,
-        NearTable::Id(IdTable::Pins),
-        "id, id AS key, old_id, title",
-    ),
+    (IdKind::Pin, NearTable::Pins, "id, id AS key, old_id, title"),
 ];
 
 fn db_hits(db: &Db, key: &str, column: &str, given: &str) -> Result<Vec<IdHit>, Error> {

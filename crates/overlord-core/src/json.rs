@@ -373,8 +373,8 @@ fn array_index(key: &str) -> Option<u32> {
 )]
 mod tests {
     use super::{
-        dumps, js_integer, js_number, js_number_of, js_string, js_trim, repr, slice_utf16,
-        stringify,
+        SPACE, dumps, is_js_space, js_integer, js_number, js_number_of, js_string, js_trim, repr,
+        slice_utf16, stringify,
     };
     use serde_json::{Value, json};
 
@@ -457,6 +457,20 @@ mod tests {
         assert_eq!(repr("say \"hi\""), "'say \"hi\"'");
         assert_eq!(repr("both ' \""), "'both \\' \"'");
         assert_eq!(repr("a\nb\u{1}\u{7f}\t\\"), "'a\\nb\\x01\\x7f\\t\\\\'");
+    }
+
+    #[test]
+    fn the_space_class_and_is_js_space_name_one_set() {
+        let class = regex::Regex::new(&format!("^[{SPACE}]$")).unwrap();
+        for code in 0..=0x10_FFFF_u32 {
+            if let Some(ch) = char::from_u32(code) {
+                assert_eq!(
+                    class.is_match(&ch.to_string()),
+                    is_js_space(ch),
+                    "U+{code:04X}"
+                );
+            }
+        }
     }
 
     #[test]

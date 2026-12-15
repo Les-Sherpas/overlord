@@ -24,6 +24,7 @@ use crate::locks::lock;
 use crate::profile::Profile;
 use crate::store::sessions::{read_session, session_load};
 use crate::store::tickets::Closed;
+use crate::trim::{self, Descend};
 
 /// The close hook that retires the closed ticket's worker session, then removes its clean worktree. `exec` runs git:
 /// none means the real one.

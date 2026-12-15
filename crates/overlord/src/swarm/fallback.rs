@@ -31,8 +31,8 @@ use regex::Regex;
 use serde_json::{Map, Value};
 
 use super::Swarm;
-use super::set_model::{LiveCatalog, SetModelOptions, set_model};
 use super::hung::{PaneReader, agent_pane, session_file_now};
+use super::set_model::{LiveCatalog, SetModelOptions, set_model};
 use crate::config::stored::{FALLBACK_DEFAULT, FALLBACK_OFF, FALLBACK_SETTING};
 use crate::daemon::boot::Pass;
 use crate::locks::lock;
@@ -45,9 +45,7 @@ use crate::session_host::{SessionPane, pane_session};
 use crate::store::overrides::{ModelOverride, drop_override, override_of, put_override};
 use crate::store::sessions;
 use crate::store::sessions::main_name;
-use crate::store::sessions::{
-    ListOptions, list_sessions, recorded_model, session_file_of, standing_sessions,
-};
+use crate::store::sessions::{ListOptions, list_sessions, recorded_model, standing_sessions};
 use crate::store::stored::stored_text;
 use crate::store::tickets::open_of_session;
 use crate::store::workspaces::workspace_keys;

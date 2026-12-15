@@ -142,13 +142,11 @@ pub fn image_roots(db: &Db, env: &Env) -> Result<Vec<PathBuf>, Error> {
     let mut candidates = vec![StateDir::resolve(env)?.path().to_path_buf()];
     // A malformed overlordd.json costs the built-in's root, never the rest.
     candidates.extend(worktrees_root(env).ok());
-    let mut open = db.conn().prepare(
-        "SELECT worktree FROM subjects WHERE closed_ts IS NULL AND worktree IS NOT NULL",
-    )?;
-    let worktrees = open
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<Result<Vec<String>, _>>()?;
-    candidates.extend(worktrees.into_iter().map(PathBuf::from));
+    candidates.extend(
+        open_worktrees_everywhere(db)?
+            .into_iter()
+            .map(PathBuf::from),
+    );
     for listing in list_workspaces(db)? {
         if let Some(cwd) = read_workspace(db, &listing.key)?.cwd {
             candidates.push(PathBuf::from(cwd));
@@ -466,10 +464,7 @@ impl Readable {
         let file = File::from(fd);
         let meta = file.metadata()?;
         if !meta.is_file() {
-            return Err(FileError::refused(
-                StatusCode::FORBIDDEN,
-                "not a regular file",
-            ));
+            return Err(FileError::refused(Refusal::Forbidden, "not a regular file"));
         }
         Ok(Checked {
             file,

@@ -356,8 +356,10 @@ fn home_label(db: &Db, key: &str, agent: &Session) -> Result<String, Error> {
     let label = workspace_label(&workspace.key, workspace.name.as_deref());
     Ok(match agent.role {
         Profile::Lead => main_label(Some(&label)),
-        Profile::Worker | Profile::Documentalist => session_label(a.role, &workspace, &a.name),
-        role => profile_mark(role, &label, a.instance.as_deref()),
+        Profile::Worker | Profile::Documentalist => {
+            session_label(agent.role, &workspace, &agent.name)
+        }
+        role => profile_mark(role, &label, agent.instance.as_deref()),
     })
 }
 
@@ -405,7 +407,9 @@ async fn home_for(s: &Swarm, key: &str, agent: &Session, cwd: &str) -> Result<Se
 /// here, so `launch` never records it.
 fn keep_recorded(s: &Swarm, key: &str, agent: &Session, p: &SessionPane) -> Result<(), Error> {
     let home = p.home_id.clone().unwrap_or_else(|| p.pane_id.clone());
-    if a.pane.as_deref() != Some(p.pane_id.as_str()) || a.home.as_deref() != Some(home.as_str()) {
+    if agent.pane.as_deref() != Some(p.pane_id.as_str())
+        || agent.home.as_deref() != Some(home.as_str())
+    {
         adopt_pane(
             s,
             key,

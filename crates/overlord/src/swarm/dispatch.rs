@@ -315,16 +315,24 @@ pub async fn dispatch(
     dispatch_assigned(job, &repo).await
 }
 
-/// A dispatch from its worktree on.
-async fn dispatch_assigned(
-    s: &Swarm,
-    exec: &dyn Exec,
-    key: &str,
-    d: &Dispatch<'_>,
-    repo: &str,
-    todos: &[String],
-    handoff: &str,
-) -> Result<Value, Error> {
+/// One dispatch under way: the swarm, the runner and the workspace, what is sent, and what rides with it.
+#[derive(Clone, Copy)]
+struct Job<'j> {
+    s: &'j Swarm,
+    exec: &'j dyn Exec,
+    key: &'j str,
+    d: &'j Dispatch<'j>,
+    /// The Vigie todos the ticket links ([`resolved_todos`]).
+    todos: &'j [String],
+    /// The handoff of the ticket it follows, at the end of the start prompt.
+    handoff: &'j str,
+}
+
+/// A dispatch from its worktree on; `repo` is the clone it works in.
+async fn dispatch_assigned(job: Job<'_>, repo: &str) -> Result<Value, Error> {
+    let Job {
+        s, exec, key, d, ..
+    } = job;
     // A worker's worktree first, then the prompt: a body naming a directory that does not exist yet would send a
     // session nowhere. A documentalist has none: it works in its own scratch directory, and reads the repository in
     // place.
@@ -365,6 +373,40 @@ async fn dispatch_assigned(
     out
 }
 
+/// The session the ticket goes to: `--to`'s, else one spawned for it (`true`), with the node it runs on and its
+/// `replica` there. A spawn that fails takes the worker's fresh `worktree` with it.
+async fn session_for(
+    job: Job<'_>,
+    worktree: Option<&Worktree>,
+    replica: &str,
+) -> Result<(String, bool, Option<NodePlace>), Error> {
+    let Job {
+        s, exec, key, d, ..
+    } = job;
+    if let Some(to) = d.to {
+        return Ok((to.to_owned(), false, None));
+    }
+    let placing = TicketPlacing {
+        inputs: d.placement,
+        replica,
+    };
+    match spawn_ticket_session(s, key, d.model, d.profile, Some(placing)).await {
+        Ok(spawned) => {
+            let on_node = spawned.node.map(|node| NodePlace {
+                node,
+                replica: replica.to_owned(),
+            });
+            Ok((spawned.name, true, on_node))
+        }
+        Err(e) => {
+            if let Some(worktree) = worktree {
+                discard_worktree(exec, worktree);
+            }
+            Err(e)
+        }
+    }
+}
+
 /// Where a dispatch's ticket goes, once its worktree and session are known.
 #[derive(Clone, Copy)]
 struct Placed<'p> {
@@ -384,21 +426,12 @@ struct Prepared<'p> {
     head: String,
 }
 
-/// The dispatch of `d` onto `to`, from its worktree on.
-async fn dispatch_to(
-    s: &Swarm,
-    exec: &dyn Exec,
-    key: &str,
-    d: &Dispatch<'_>,
-    to: &str,
-    placed: Placed<'_>,
-) -> Result<Value, Error> {
-    let Placed {
-        worktree,
-        on_node,
-        todos,
-        handoff,
-    } = placed;
+/// The dispatch onto `to`, from its worktree on.
+async fn dispatch_to(job: Job<'_>, to: &str, placed: Placed<'_>) -> Result<Value, Error> {
+    let Job {
+        s, exec, key, d, ..
+    } = job;
+    let Placed { worktree, on_node } = placed;
     let prepared = || -> Result<_, Error> {
         let session = session_load(&s.db(), key, to, s.now())?.session;
         let notice = brief_notice(&s.db(), key, to)?;

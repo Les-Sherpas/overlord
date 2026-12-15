@@ -3,6 +3,7 @@
 use overlord_core::Error;
 use overlord_db::ids::require_pin_id;
 
+use super::{IdPath, not_found};
 use crate::api::ApiDeps;
 use crate::api::extract::{Path, Query};
 use crate::api::http::{ApiError, Call, Reply, ok};

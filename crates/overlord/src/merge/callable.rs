@@ -28,8 +28,8 @@ use rusqlite::{OptionalExtension as _, params};
 
 use super::policy::{AutoMerge, auto_merge};
 use super::slots::{
-    ReviewState, Slot, approved, deploy_effect, event, event_logged, low_risk_head, minutes,
-    orchestrator_name, plan, review_gate, review_state, slot_of_no, tell_orchestrator,
+    ReviewState, Slot, SlotState, approved, deploy_effect, event, event_logged, low_risk_head,
+    minutes, orchestrator_name, plan, review_gate, review_state, slot_of_no, tell_orchestrator,
 };
 use crate::config::stored::{
     CALLABLE_NUDGE_SECONDS, CALLABLE_NUDGE_SETTING, CALLABLE_PIN_SECONDS, CALLABLE_PIN_SETTING,

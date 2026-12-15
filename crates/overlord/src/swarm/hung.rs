@@ -51,8 +51,13 @@ impl HungClocks {
     /// The workspace's two, each falling back to its code default.
     pub fn read(db: &Db, key: &str) -> Result<HungClocks, Error> {
         Ok(HungClocks {
-            tool_call_grace: seconds(db, key, TOOL_CALL_GRACE_SETTING, TOOL_CALL_GRACE_SECONDS)?,
-            stall: seconds(
+            tool_call_grace: stored_seconds(
+                db,
+                key,
+                TOOL_CALL_GRACE_SETTING,
+                TOOL_CALL_GRACE_SECONDS,
+            )?,
+            stall: stored_seconds(
                 db,
                 key,
                 STALL_HUNG_SESSION_SETTING,

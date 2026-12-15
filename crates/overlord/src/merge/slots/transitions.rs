@@ -491,7 +491,14 @@ pub fn cancel(
     db.atomically(|| {
         let s = live_or_refused(db, key, slot_no)?;
         let out = set_state(db, &s, SlotState::Cancelled, note, now)?;
-        event(db, key, slot_no, now, "cancelled", s.head_sha.as_str())?;
+        event(
+            db,
+            key,
+            slot_no,
+            now,
+            event_kind::CANCELLED,
+            s.head_sha.as_str(),
+        )?;
         crate::store::task_links::drop_pending(db, key, slot_no)?;
         crate::merge::train::leave_train_in(db, key, slot_no, now)?;
         crate::merge::train::dissolve_in(db, key, &out, "its slot was cancelled", now)?;
@@ -580,7 +587,14 @@ fn extend_in(db: &Db, key: &str, slot_no: i64, ttl_minutes: i64, now: f64) -> Re
         "UPDATE merge_slot SET expires_ts=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
         params![expires, now, key, slot_no],
     )?;
-    event(db, key, slot_no, now, "extended", &expires.to_string())?;
+    event(
+        db,
+        key,
+        slot_no,
+        now,
+        event_kind::EXTENDED,
+        &expires.to_string(),
+    )?;
     Ok(Slot {
         expires_ts: Some(expires),
         updated_ts: now,

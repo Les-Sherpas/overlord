@@ -659,8 +659,10 @@ async fn reconcile_ticket(
     let turn_here = ticket
         .session
         .as_deref()
-        .is_some_and(|a| turns.get(a) == Some(&s.slug));
-    let held = !s.closed && s.session.is_some() && ((s.head && s.started) || turn_here);
+        .is_some_and(|a| turns.get(a) == Some(&ticket.slug));
+    let held = !ticket.closed
+        && ticket.session.is_some()
+        && ((ticket.head && ticket.started) || turn_here);
     let mut stall = None;
     let mut by = if ticket.closed {
         "closed".to_owned()
