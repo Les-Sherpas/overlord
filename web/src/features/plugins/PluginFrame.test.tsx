@@ -22,10 +22,10 @@ import {
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { READY_MS } from "@/components/SandboxFrame";
 import { DockProvider, useDock } from "@/features/dock/DockProvider";
 import { webPlatform } from "@/platform";
 import { PluginFrame } from "./PluginFrame";
-import { READY_MS } from "./SandboxFrame";
 
 vi.mock("@overlord/core/plugins/sessionRelay", () => ({ followSession: vi.fn() }));
 

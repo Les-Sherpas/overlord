@@ -1,7 +1,7 @@
-import { createSingleKeysSwitch, singleKeyApplies } from "@overlord/core/keys";
+import { singleKeyApplies } from "@overlord/core/keys";
 import { useSyncExternalStore } from "react";
 import { type Keys, useHotkeys } from "react-hotkeys-hook";
-import { browserStore } from "./storage";
+import { storedSetting } from "./storedSetting";
 
 /**
  * Whether `navigator.platform` names an Apple device: what the send and dock hints spell their keys by. The composer's
@@ -31,24 +31,43 @@ export function isSendChord(event: {
 
 const OVERLAY = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
-const singleKeys = createSingleKeysSwitch(browserStore);
+/** Where the switch for the one-character shortcuts is kept. */
+const SINGLE_KEYS = "keys.single";
+
+/**
+ * The owner's switch for the page's one-character shortcuts (`/`, A), on until turned off: someone dictating or with a
+ * tremor can set one off by accident, so WCAG 2.1.4 asks that they can be. A store that refuses keeps the choice for
+ * this visit (`held`), whatever another tab stores meanwhile.
+ */
+const singleKeysSetting = storedSetting([SINGLE_KEYS], ([raw]) => raw !== "0");
+let held: boolean | null = null;
+let followingOtherTabs = false;
+
+function singleKeysOn(): boolean {
+  return held ?? singleKeysSetting.now();
+}
 
 /** Turn the page's one-character shortcuts on or off; every `useSingleKeys` reader follows. */
-export const setSingleKeys = singleKeys.set;
+export function setSingleKeys(on: boolean): void {
+  held = null;
+  if (!singleKeysSetting.write(SINGLE_KEYS, on ? "1" : "0")) {
+    held = on;
+    singleKeysSetting.notify();
+  }
+}
 
+/** Follows this tab's switch and, from the first reader on, another tab's. */
 function subscribeSingleKeys(onFlip: () => void): () => void {
-  const unsubscribe = singleKeys.subscribe(onFlip);
-  // Another tab's switch.
-  window.addEventListener("storage", onFlip);
-  return () => {
-    unsubscribe();
-    window.removeEventListener("storage", onFlip);
-  };
+  if (!followingOtherTabs) {
+    followingOtherTabs = true;
+    singleKeysSetting.followOtherTabs();
+  }
+  return singleKeysSetting.subscribe(onFlip);
 }
 
 /** Whether the one-character shortcuts are on, for a control that names one or switches them. */
 export function useSingleKeys(): boolean {
-  return useSyncExternalStore(subscribeSingleKeys, singleKeys.isOn, () => true);
+  return useSyncExternalStore(subscribeSingleKeys, singleKeysOn, () => true);
 }
 
 /**
@@ -56,7 +75,7 @@ export function useSingleKeys(): boolean {
  * in a field.
  */
 export function singleKey(event: KeyboardEvent): boolean {
-  return singleKeyApplies(singleKeys.isOn(), event);
+  return singleKeyApplies(singleKeysOn(), event);
 }
 
 /** Whether a key the page reads applies to `event`: nothing handled it already, and no dialog or menu holds the page. */

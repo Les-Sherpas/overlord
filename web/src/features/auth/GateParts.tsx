@@ -1,16 +1,14 @@
 /**
- * The frame and parts the two pre-session pages (`/login`, `/enroll`) share: the gate card, a failed step's note,
+ * The parts the two pre-session pages (`/login`, `/enroll`) share inside their `Gate` card: a failed step's note,
  * the screen-reader status of a passkey prompt, and the primary button that waits on it.
  */
 
 import type { AuthTrouble } from "@overlord/core/auth/trouble";
 import { cn } from "cn";
-import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
+import type { ReactNode } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
-import { BrandMark, PRODUCT_NAME } from "@/features/shell/BrandZone";
 
 /** A full-width action whose label wraps rather than clips under large text on a narrow phone. */
 const ACTION =
@@ -28,86 +26,6 @@ export const SECONDARY_LINK = cn(buttonVariants({ size: "lg", variant: "outline"
  */
 export const INLINE_LINK =
   "whitespace-nowrap py-1 font-medium text-foreground underline underline-offset-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:py-3";
-
-/**
- * Set by a gate that unmounts holding focus, for the gate that replaces it in the same commit: a card swap (checking
- * → form, form → saved) must not drop keyboard focus to the document.
- */
-let handoff = false;
-
-/**
- * A page shown before any session: the brand, the page's `h1`, its instructions at body size, then `children`, then
- * `footer` under them. The card hangs from a fixed offset rather than centring, so a message appearing below the
- * action never moves it. `focusHeading`: this card replaces another in place, so its heading takes focus and is
- * read out.
- */
-export function Gate({
-  children,
-  description,
-  focusHeading = false,
-  footer,
-  title,
-}: {
-  readonly children?: ReactNode;
-  readonly description: ReactNode;
-  readonly focusHeading?: boolean;
-  readonly footer?: ReactNode;
-  readonly title: string;
-}) {
-  const main = useRef<HTMLElement>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
-  const focusOnMount = useRef(focusHeading);
-  const descriptionId = useId();
-  useLayoutEffect(() => {
-    if (focusOnMount.current || handoff) {
-      handoff = false;
-      heading.current?.focus({ preventScroll: true });
-    }
-    const node = main.current;
-    return () => {
-      if (node?.contains(document.activeElement)) {
-        handoff = true;
-        // Only the card mounted in this same commit may take it.
-        queueMicrotask(() => {
-          handoff = false;
-        });
-      }
-    };
-  }, []);
-  return (
-    <main className="flex min-h-svh justify-center px-4 pt-[12svh] pb-6 sm:pt-[18svh]" ref={main}>
-      <Card className="h-fit w-full max-w-sm">
-        <CardHeader>
-          <div className="mb-3 flex items-center gap-2 font-heading text-sm font-semibold text-muted-foreground">
-            <BrandMark />
-            {PRODUCT_NAME}
-          </div>
-          <CardTitle>
-            <h1
-              aria-describedby={descriptionId}
-              className="text-xl font-semibold text-balance outline-none"
-              ref={heading}
-              tabIndex={-1}
-            >
-              {title}
-            </h1>
-          </CardTitle>
-          <CardDescription className="text-sm text-pretty" id={descriptionId}>
-            {description}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          {children}
-          {footer === undefined ? null : (
-            <div className="flex flex-col gap-1 text-xs text-pretty text-muted-foreground">
-              {footer}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-    </main>
-  );
-}
 
 /**
  * A failed passkey step: what happened and what to do, with overlordd's own words folded away. The way forward (sign

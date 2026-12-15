@@ -9,12 +9,12 @@ import {
 import { useFieldIds } from "@overlord/core/fieldIds";
 import { cn } from "cn";
 import { CheckIcon, XIcon } from "lucide-react";
+import { ImageThumb } from "@/components/ImageThumb";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NATIVE_SELECT } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
-import { ChatImage } from "@/features/chat/ChatImage";
 
 /** One choice row: at least 28px tall at the desk, 44px under a finger, its text wrapping beside the box. */
 const CHOICE_ROW =
@@ -214,7 +214,7 @@ function CardView({ control, disabled, onChange }: Omit<ControlProps<CardControl
       <legend className={cn("float-left w-full font-medium", WRAP)}>{control.label}</legend>
       {control.detail === "" ? null : (
         <div className={cn("text-muted-foreground", WRAP)}>
-          <Markdown image={ChatImage} text={control.detail} />
+          <Markdown image={ImageThumb} text={control.detail} />
         </div>
       )}
       <div className="flex flex-wrap gap-2">
@@ -385,7 +385,7 @@ export function AskPartView({
           <div
             className={cn("min-w-0 text-sm", lead ? "text-foreground" : "text-muted-foreground")}
           >
-            <Markdown image={ChatImage} text={part.markdown} />
+            <Markdown image={ImageThumb} text={part.markdown} />
           </div>
         );
       }

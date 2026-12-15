@@ -11,12 +11,12 @@ import { ListTodoIcon } from "lucide-react";
 import { useRef } from "react";
 import { PageHeader } from "@/components/page/PageHeader";
 import { Button } from "@/components/ui/button";
+import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
 import { usePanelFocus } from "@/features/table/panelParts";
 import { useDataTable } from "@/features/table/useDataTable";
 import { Alerts } from "@/features/workspace/Alerts";
 import { Asks } from "@/features/workspace/Asks";
-import { WorkspacePage } from "@/features/workspace/Page";
 import { followInApp } from "@/lib/links";
 import { useMediaQuery } from "@/lib/media";
 import { panelColumns } from "./columns";
@@ -153,7 +153,7 @@ export function TicketsPage({
               key={openRow.subject.slug}
               now={now}
               onClose={() => show(null)}
-              panelRef={peek}
+              ref={peek}
               from={changes.get(openRow.subject.slug)}
               progress={progress}
               row={openRow}

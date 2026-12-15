@@ -45,28 +45,94 @@ function asideAct(args: {
   };
 }
 
-/**
- * The task menu, the user's own terminal in the ticket's worktree, then at most three direct verbs while a session holds the task: steer the session (a message,
- * or abort its turn, one level down), take the task off it, and Delete last, apart. What the table only asks the
- * main session to do sits in one labelled submenu, "Ask the main session to…", so no two rows of the top read alike.
- * Every step that cannot be taken back, and every request to the main session, asks first.
- */
-export function TaskMenu({
+/** What acts on the session holding the task at once, past the main session: steer, abort its turn, take the task off. */
+function DirectActions({
+  session,
   ticket,
-  asks,
 }: {
+  readonly session: string;
   readonly ticket: TableTicket;
-  readonly asks: readonly AskJson[];
 }) {
-  const { vocab, prompt, project, answer } = usePanel();
-  const { slug, session, title } = ticket;
-  const pending = asks.filter((a) => a.session === session);
-  const oldest = pending[0];
-  const nobody = `no ${word(vocab, "session")} holds this ${word(vocab, "ticket")}`;
+  const { vocab, prompt, project } = usePanel();
+  const { slug, title } = ticket;
   const main = word(vocab, "main-session");
   const ticketWord = word(vocab, "ticket");
-  const openTerminal = useOpenTerminal(project);
-  const prompts = useDockPromptsOrNull();
+  return (
+    <DropdownMenuGroup>
+      <DropdownMenuLabel>Act now</DropdownMenuLabel>
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger>Steer {session} directly</DropdownMenuSubTrigger>
+        <DropdownMenuSubContent className="min-w-48">
+          <DropdownMenuItem
+            onClick={() =>
+              prompt({
+                act: (v) => ({
+                  failed: `steer ${session}`,
+                  label: `steered ${session}`,
+                  run: () => steerSession(project, session, v.text ?? ""),
+                }),
+                confirm: "Steer",
+                description: `Straight into ${session}'s turn, past the ${main}.`,
+                fields: [{ label: "Message", multiline: true, name: "text" }],
+                title: `Steer ${session} (${title})`,
+              })
+            }
+          >
+            Send a message…
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onClick={() =>
+              prompt({
+                act: () => ({
+                  failed: `abort ${session}'s turn`,
+                  label: `aborted ${session}'s turn`,
+                  run: () => abortSession(project, session),
+                }),
+                confirm: "Abort turn",
+                description: `${session} stops what it is doing right now, mid-step.`,
+                fields: [],
+                title: `Abort the turn of ${session} (${title})?`,
+              })
+            }
+          >
+            Abort its turn…
+          </DropdownMenuItem>
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+      {ticket.closed !== null ? null : (
+        <DropdownMenuItem
+          onClick={() =>
+            prompt({
+              act: () => ({
+                failed: `take ${slug} off ${session}`,
+                label: `took ${slug} off ${session}`,
+                run: () => deallocateTicket(project, slug),
+              }),
+              confirm: `Take it off ${session}`,
+              description: `${session} lets go of it and the ${ticketWord} stays open with no ${word(vocab, "session")}.`,
+              fields: [],
+              title: `Take ${slug} off ${session}?`,
+            })
+          }
+        >
+          Take off {session}…
+        </DropdownMenuItem>
+      )}
+    </DropdownMenuGroup>
+  );
+}
+
+/** The submenu of what the table only asks the main session to do; every step asks first. */
+function AskMainSubmenu({
+  session,
+  slug,
+}: {
+  readonly session: string | null;
+  readonly slug: string;
+}) {
+  const { vocab, prompt, project } = usePanel();
+  const main = word(vocab, "main-session");
+  const nobody = `no ${word(vocab, "session")} holds this ${word(vocab, "ticket")}`;
   const confirmAside = (action: "close" | "delete" | "pause") =>
     prompt({
       act: () =>
@@ -81,6 +147,82 @@ export function TaskMenu({
       fields: [],
       title: `Ask the ${main} to ${action} ${slug}?`,
     });
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger>Ask the {main} to…</DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="min-w-40">
+        <DropdownMenuGroup>
+          <DropdownMenuItem
+            disabled={session === null}
+            onClick={() =>
+              prompt({
+                act: (v) =>
+                  asideAct({
+                    action: "steer",
+                    project,
+                    request: `the ${main} to steer ${slug}`,
+                    slug,
+                    text: v.text,
+                  }),
+                confirm: "Send",
+                description: `The ${main} gets your words and steers ${session ?? nobody}.`,
+                fields: [{ label: "What to tell", multiline: true, name: "text" }],
+                title: `Ask the ${main} to steer ${slug}`,
+              })
+            }
+          >
+            Steer…
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={session === null}
+            onClick={() =>
+              prompt({
+                act: (v) =>
+                  asideAct({
+                    action: "rename",
+                    project,
+                    request: `for a new title for ${slug}`,
+                    slug,
+                    text: v.title,
+                  }),
+                confirm: "Ask",
+                description: `${session ?? nobody} is asked to retitle it; the panel writes no title.`,
+                fields: [{ label: "New title", name: "title" }],
+                title: `Ask for a new title for ${slug}`,
+              })
+            }
+          >
+            Rename…
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => confirmAside("pause")}>Pause…</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => confirmAside("close")}>Close…</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => confirmAside("delete")}>Delete…</DropdownMenuItem>
+        </DropdownMenuGroup>
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
+}
+
+/**
+ * The task menu, the user's own terminal in the ticket's worktree, then at most three direct verbs while a session holds the task: steer the session (a message,
+ * or abort its turn, one level down), take the task off it, and Delete last, apart. What the table only asks the
+ * main session to do sits in one labelled submenu, "Ask the main session to…", so no two rows of the top read alike.
+ * Every step that cannot be taken back, and every request to the main session, asks first.
+ */
+export function TaskMenu({
+  ticket,
+  asks,
+}: {
+  readonly ticket: TableTicket;
+  readonly asks: readonly AskJson[];
+}) {
+  const { vocab, prompt, project, answer } = usePanel();
+  const { slug, session } = ticket;
+  const pending = asks.filter((a) => a.session === session);
+  const oldest = pending[0];
+  const ticketWord = word(vocab, "ticket");
+  const openTerminal = useOpenTerminal(project);
+  const prompts = useDockPromptsOrNull();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -117,122 +259,11 @@ export function TaskMenu({
         <DropdownMenuSeparator />
         {session === null ? null : (
           <>
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>Act now</DropdownMenuLabel>
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>Steer {session} directly</DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="min-w-48">
-                  <DropdownMenuItem
-                    onClick={() =>
-                      prompt({
-                        act: (v) => ({
-                          failed: `steer ${session}`,
-                          label: `steered ${session}`,
-                          run: () => steerSession(project, session, v.text ?? ""),
-                        }),
-                        confirm: "Steer",
-                        description: `Straight into ${session}'s turn, past the ${main}.`,
-                        fields: [{ label: "Message", multiline: true, name: "text" }],
-                        title: `Steer ${session} (${title})`,
-                      })
-                    }
-                  >
-                    Send a message…
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() =>
-                      prompt({
-                        act: () => ({
-                          failed: `abort ${session}'s turn`,
-                          label: `aborted ${session}'s turn`,
-                          run: () => abortSession(project, session),
-                        }),
-                        confirm: "Abort turn",
-                        description: `${session} stops what it is doing right now, mid-step.`,
-                        fields: [],
-                        title: `Abort the turn of ${session} (${title})?`,
-                      })
-                    }
-                  >
-                    Abort its turn…
-                  </DropdownMenuItem>
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-              {ticket.closed !== null ? null : (
-                <DropdownMenuItem
-                  onClick={() =>
-                    prompt({
-                      act: () => ({
-                        failed: `take ${slug} off ${session}`,
-                        label: `took ${slug} off ${session}`,
-                        run: () => deallocateTicket(project, slug),
-                      }),
-                      confirm: `Take it off ${session}`,
-                      description: `${session} lets go of it and the ${ticketWord} stays open with no ${word(vocab, "session")}.`,
-                      fields: [],
-                      title: `Take ${slug} off ${session}?`,
-                    })
-                  }
-                >
-                  Take off {session}…
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuGroup>
+            <DirectActions session={session} ticket={ticket} />
             <DropdownMenuSeparator />
           </>
         )}
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger>Ask the {main} to…</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="min-w-40">
-            <DropdownMenuGroup>
-              <DropdownMenuItem
-                disabled={session === null}
-                onClick={() =>
-                  prompt({
-                    act: (v) =>
-                      asideAct({
-                        action: "steer",
-                        project,
-                        request: `the ${main} to steer ${slug}`,
-                        slug,
-                        text: v.text,
-                      }),
-                    confirm: "Send",
-                    description: `The ${main} gets your words and steers ${session ?? nobody}.`,
-                    fields: [{ label: "What to tell", multiline: true, name: "text" }],
-                    title: `Ask the ${main} to steer ${slug}`,
-                  })
-                }
-              >
-                Steer…
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={session === null}
-                onClick={() =>
-                  prompt({
-                    act: (v) =>
-                      asideAct({
-                        action: "rename",
-                        project,
-                        request: `for a new title for ${slug}`,
-                        slug,
-                        text: v.title,
-                      }),
-                    confirm: "Ask",
-                    description: `${session ?? nobody} is asked to retitle it; the panel writes no title.`,
-                    fields: [{ label: "New title", name: "title" }],
-                    title: `Ask for a new title for ${slug}`,
-                  })
-                }
-              >
-                Rename…
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => confirmAside("pause")}>Pause…</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => confirmAside("close")}>Close…</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => confirmAside("delete")}>Delete…</DropdownMenuItem>
-            </DropdownMenuGroup>
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
+        <AskMainSubmenu session={session} slug={slug} />
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onClick={() =>

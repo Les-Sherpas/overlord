@@ -1,6 +1,7 @@
 import { messageOf } from "@overlord/api/errors";
 import { type PluginView, useAllowPlugin } from "@overlord/api/plugins/query";
 import { consentLines } from "@overlord/core/plugins/consent";
+import { ErrorLine } from "@/components/ErrorLine";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -85,11 +86,7 @@ export function ConsentDialog({
               <p className="text-muted-foreground text-sm">{content.componentsNote}</p>
             </Section>
           )}
-          {allow.isError ? (
-            <p className="text-muted-foreground text-sm" role="alert">
-              {messageOf(allow.error)}
-            </p>
-          ) : null}
+          {allow.isError ? <ErrorLine muted>{messageOf(allow.error)}</ErrorLine> : null}
         </div>
         <DialogFooter>
           <Button onClick={() => onOpenChange(false)} type="button" variant="outline">

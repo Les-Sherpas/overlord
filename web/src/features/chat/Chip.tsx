@@ -20,7 +20,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { TaskChip } from "./TaskText";
+import { TaskChip } from "./TaskChip";
 
 /**
  * A chip's look: its icon, the icon's colour, its fill, its edge, and its frame in the composer, where it can take no

@@ -10,6 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
 import { Check } from "lucide-react";
 import { useEffect, useId, useState } from "react";
+import { Gate } from "@/components/page/Gate";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -18,12 +19,11 @@ import {
   ACTION_LINK,
   Busy,
   CancelButton,
-  Gate,
   INLINE_LINK,
   PasskeyButton,
   SECONDARY_LINK,
   Trouble,
-} from "@/features/auth/Gate";
+} from "@/features/auth/GateParts";
 import { postNotice } from "@/lib/notify";
 
 const route = getRouteApi("/enroll");

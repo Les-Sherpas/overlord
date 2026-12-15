@@ -20,7 +20,7 @@ import {
 } from "@overlord/core/artifacts/lavishProtocol";
 import { consumeReveal, type Reveal } from "@overlord/core/artifacts/reveal";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
-import { type FrameKey, SandboxFrame } from "@/features/plugins/SandboxFrame";
+import { type FrameKey, SandboxFrame } from "@/components/SandboxFrame";
 
 /** The frame's sandbox (spec D5): scripts, forms, popups and downloads; never `allow-same-origin`. */
 const SANDBOX =

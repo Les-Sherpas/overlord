@@ -1,6 +1,5 @@
 import {
   type ApprovalCardView,
-  type ApprovalTone,
   type Digest,
   useNodeApprovalCards,
 } from "@overlord/core/node/approval";
@@ -13,16 +12,7 @@ import {
   type LucideIcon,
   SquareTerminalIcon,
 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { CHAT_TEXT } from "./text";
-
-const BADGE: Readonly<Record<ApprovalTone, "info" | "ok" | "outline" | "warn">> = {
-  info: "info",
-  neutral: "outline",
-  ok: "ok",
-  warn: "warn",
-};
+import { ApprovalShell } from "./ApprovalShell";
 
 const OUTCOME_ICON: Readonly<Record<ApprovalCardView["state"], LucideIcon>> = {
   approved: CircleCheckIcon,
@@ -68,39 +58,29 @@ export function NodeApprovalCardView({
 }) {
   const Outcome = OUTCOME_ICON[card.state];
   return (
-    <section
-      aria-label={`Approval: ${card.title}`}
-      className="flex min-w-0 max-w-(--measure) flex-col gap-3 rounded-lg border bg-card px-4 py-3 text-(length:--chat-label)"
+    <ApprovalShell
+      approveLabel="Approve and run"
+      asker={card.session}
+      command={card.command}
+      commandLabel="Command"
+      deciding={deciding}
+      deniable={card.deniable}
+      failure={
+        failure === null ? null : (
+          <>
+            Your answer didn't reach {card.nodeName}: {failure}
+          </>
+        )
+      }
+      icon={SquareTerminalIcon}
+      label={`Approval: ${card.title}`}
+      onApprove={onApprove}
+      onDeny={onDeny}
+      open={card.open}
+      status={card.status}
+      title={card.title}
+      why={card.why}
     >
-      <header className="flex items-start gap-2">
-        <SquareTerminalIcon
-          aria-hidden="true"
-          className="mt-[0.3em] size-4 shrink-0 text-accent-foreground"
-        />
-        <h3
-          className={`min-w-0 flex-1 font-medium text-pretty [overflow-wrap:anywhere] ${CHAT_TEXT}`}
-        >
-          {card.title}
-        </h3>
-        <Badge className="shrink-0" variant={BADGE[card.status.tone]}>
-          {card.status.word}
-        </Badge>
-      </header>
-      <p className={`text-pretty [overflow-wrap:anywhere] ${CHAT_TEXT}`}>
-        <span className="text-muted-foreground">{card.session} asks: </span>
-        {card.why}
-      </p>
-      {/* A region the keyboard reaches: a long command scrolls inside it. */}
-      <section
-        aria-label="Command"
-        className="max-h-48 overflow-auto rounded-md border bg-muted px-3 py-2 focus-visible:outline-2 focus-visible:outline-ring"
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region is focusable so a keyboard can scroll it.
-        tabIndex={0}
-      >
-        <pre className="font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
-          {card.command}
-        </pre>
-      </section>
       <dl className="flex flex-col gap-1 text-(length:--chat-meta) text-muted-foreground">
         <DigestLine digest={card.commandDigest} label="Command SHA-256" />
         {card.scriptDigest === null ? null : (
@@ -124,28 +104,7 @@ export function NodeApprovalCardView({
           <span className="min-w-0">{card.outcome}</span>
         </p>
       )}
-      {failure === null ? null : (
-        <p className="flex items-start gap-2 text-destructive" role="alert">
-          <CircleAlertIcon aria-hidden="true" className="mt-[0.2em] size-4 shrink-0" />
-          <span className="min-w-0 [overflow-wrap:anywhere]">
-            Your answer didn't reach {card.nodeName}: {failure}
-          </span>
-        </p>
-      )}
-      {card.open ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button disabled={deciding} onClick={onApprove}>
-            {deciding ? <LoaderCircleIcon aria-hidden="true" className="animate-spin" /> : null}
-            Approve and run
-          </Button>
-          {card.deniable ? (
-            <Button disabled={deciding} onClick={onDeny} variant="outline">
-              Deny
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-    </section>
+    </ApprovalShell>
   );
 }
 

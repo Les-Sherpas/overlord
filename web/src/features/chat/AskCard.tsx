@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { AskPartView } from "@/features/asks/AskControl";
 import { controlIn } from "@/features/asks/AskDialog";
 import { isSendChord, SEND_SHORTCUT } from "@/lib/keys";
-import { CHAT_TEXT } from "./text";
+import { CHAT_CARD, CHAT_TEXT } from "./text";
 
 /** The form's title when it opens with a heading, and the parts after it. */
 function titled(parts: readonly AskPart[]): { title: string | null; rest: readonly AskPart[] } {
@@ -32,10 +32,7 @@ function Frame({
   readonly children: ReactNode;
 }) {
   return (
-    <section
-      aria-label={`Ask: ${title}`}
-      className="flex min-w-0 max-w-(--measure) flex-col gap-3 rounded-lg border bg-card px-4 py-3 text-(length:--chat-label)"
-    >
+    <section aria-label={`Ask: ${title}`} className={CHAT_CARD}>
       <header className="flex items-start gap-2">
         <CircleHelpIcon
           aria-hidden="true"

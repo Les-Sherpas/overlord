@@ -10,11 +10,13 @@ import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { CheckCheckIcon, InboxIcon, PlusIcon } from "lucide-react";
 import { useRef } from "react";
+import { ErrorLine } from "@/components/ErrorLine";
 import { PageHeader } from "@/components/page/PageHeader";
 import { usePanelActions } from "@/components/panel/actions";
 import { useListMotion } from "@/components/ui/animated-list";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { useDockLayoutOrNull } from "@/features/dock/DockProvider";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
 import { COMPACT_ICON } from "@/features/table/compact";
@@ -23,7 +25,6 @@ import { usePanelFocus, usePanelSteps } from "@/features/table/panelParts";
 import type { AttentionTone } from "@/features/table/rows";
 import { Code } from "@/features/table/TableEmpty";
 import { useDataTable } from "@/features/table/useDataTable";
-import { WorkspacePage } from "@/features/workspace/Page";
 import type { InAppLink } from "@/lib/links";
 import { BulkTodoActions } from "./BulkTodoActions";
 import { todoColumns } from "./columns";
@@ -254,7 +255,7 @@ export function InboxPage({
               onClose={() => show(null)}
               onLeave={leave}
               onStay={stay}
-              panelRef={peek}
+              ref={peek}
               row={openRow}
               sessionChatLink={openRow.task === null ? null : sessionChatLinkOf(openRow.task)}
             />
@@ -302,9 +303,9 @@ export function InboxPage({
           </div>
         ) : null}
         {error === null ? null : (
-          <p className="text-sm text-destructive" role="alert">
+          <ErrorLine>
             Couldn't read the {many}: {error}
-          </p>
+          </ErrorLine>
         )}
         {list.selectionHeight === 0 ? null : (
           <div aria-hidden="true" className="shrink-0" style={{ height: list.selectionHeight }} />

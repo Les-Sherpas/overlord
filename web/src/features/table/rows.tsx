@@ -141,6 +141,75 @@ export type RowOptions<T extends RowData> = {
 };
 
 /**
+ * A column the table is grouped by says its value on the group row: its cell draws nothing under it, unless it says
+ * more than that value (`keepWhenGrouped`) or carries the row's control.
+ */
+function isQuiet<T extends RowData>(cell: Cell<Features, T, unknown>, primary: string | undefined) {
+  return (
+    cell.column.getIsGrouped() &&
+    cell.column.id !== primary &&
+    cell.column.columnDef.meta?.keepWhenGrouped !== true
+  );
+}
+
+/**
+ * The cells a phone draws on a line under the primary cell's text. A cell its column draws as nothing (a status its
+ * group already says) is left out of the line, as a blank one is.
+ */
+function secondLineCells<T extends RowData>(
+  row: ListRow<T>,
+  aside: readonly string[],
+  primary: string | undefined,
+) {
+  return row
+    .getAllCells()
+    .filter(
+      (cell) =>
+        aside.includes(cell.column.id) && !isQuiet(cell, primary) && !blank(cell.getValue()),
+    )
+    .map((cell) => ({ cell, drawn: drawCell(cell) }))
+    .filter(({ drawn }) => drawn !== null && drawn !== undefined && drawn !== false);
+}
+
+/** A row's look from its state: the hover and focus rule of its control, then the tints, selection and flash. */
+function rowClassName({
+  hasLink,
+  attention,
+  selected,
+  current,
+  flash,
+}: {
+  readonly hasLink: boolean;
+  readonly attention: AttentionTone | undefined;
+  readonly selected: boolean;
+  readonly current: boolean;
+  readonly flash: FlashTone | undefined;
+}): string {
+  return cn(
+    "border-b border-border-faint last:border-0",
+    hasLink && "cursor-pointer hover:bg-muted/70 has-[[data-primary]:focus-visible]:bg-muted/70",
+    !hasLink && "outline-none focus:bg-muted/70",
+    attention !== undefined && ATTENTION[attention],
+    attention !== undefined && "[&_.text-subtle-foreground]:text-muted-foreground",
+    // After the attention tint, so a selected loud row still shows it is selected.
+    selected && "bg-accent/60 [&_.text-subtle-foreground]:text-muted-foreground",
+    current &&
+      "bg-accent hover:bg-accent [&_.text-subtle-foreground]:text-muted-foreground [&>td:first-child]:shadow-[inset_2px_0_0_var(--primary)]",
+    "transition-colors duration-(--motion-slow) ease-move",
+    flash !== undefined && FLASH[flash],
+  );
+}
+
+/** A click on a row works its primary control, unless it landed on a control of its own. */
+function openPrimaryControl(event: MouseEvent<HTMLElement>) {
+  // A click in a portalled menu bubbles here through React, though the menu is outside the row.
+  const inside = event.target instanceof Node && event.currentTarget.contains(event.target);
+  if (inside && !onControl(event)) {
+    event.currentTarget.querySelector<HTMLElement>("[data-primary]")?.click();
+  }
+}
+
+/**
  * A data row: its cells, a checkbox when selectable, its action on a control in its primary cell (a click elsewhere on
  * the row works it too), and on a phone its `aside` cells on a line under the primary cell's text.
  */
@@ -173,45 +242,16 @@ export function BodyRow<T extends RowData>({
   const link = options.link?.(row.original) ?? null;
   const flash = options.flash?.(row.original);
   const attention = options.attention?.(row.original);
-  // A column the table is grouped by says its value on the group row: its cell draws nothing under it, unless it says
-  // more than that value (`keepWhenGrouped`) or carries the row's control.
-  const quiet = (cell: Cell<Features, T, unknown>) =>
-    cell.column.getIsGrouped() &&
-    cell.column.id !== primary &&
-    cell.column.columnDef.meta?.keepWhenGrouped !== true;
-  // A cell its column draws as nothing (a status its group already says) is left out of the line, as a blank one is.
-  const second = row
-    .getAllCells()
-    .filter((cell) => aside.includes(cell.column.id) && !quiet(cell) && !blank(cell.getValue()))
-    .map((cell) => ({ cell, drawn: drawCell(cell) }))
-    .filter(({ drawn }) => drawn !== null && drawn !== undefined && drawn !== false);
+  const quiet = (cell: Cell<Features, T, unknown>) => isQuiet(cell, primary);
+  const second = secondLineCells(row, aside, primary);
   return (
     <AnimatedItem
       as="tr"
-      className={cn(
-        "border-b border-border-faint last:border-0",
-        link !== null &&
-          "cursor-pointer hover:bg-muted/70 has-[[data-primary]:focus-visible]:bg-muted/70",
-        link === null && "outline-none focus:bg-muted/70",
-        attention !== undefined && ATTENTION[attention],
-        attention !== undefined && "[&_.text-subtle-foreground]:text-muted-foreground",
-        // After the attention tint, so a selected loud row still shows it is selected.
-        selected && "bg-accent/60 [&_.text-subtle-foreground]:text-muted-foreground",
-        current &&
-          "bg-accent hover:bg-accent [&_.text-subtle-foreground]:text-muted-foreground [&>td:first-child]:shadow-[inset_2px_0_0_var(--primary)]",
-        "transition-colors duration-(--motion-slow) ease-move",
-        flash !== undefined && FLASH[flash],
-      )}
+      className={rowClassName({ attention, current, flash, hasLink: link !== null, selected })}
       data-changed={flash}
       data-row={row.id}
       itemKey={row.id}
-      onClick={(event) => {
-        // A click in a portalled menu bubbles here through React, though the menu is outside the row.
-        const inside = event.target instanceof Node && event.currentTarget.contains(event.target);
-        if (link !== null && inside && !onControl(event)) {
-          event.currentTarget.querySelector<HTMLElement>("[data-primary]")?.click();
-        }
-      }}
+      onClick={link === null ? undefined : openPrimaryControl}
       // A row with no control still takes focus, so a click on it marks it (`focus:bg-muted/70`).
       tabIndex={link === null ? -1 : undefined}
     >

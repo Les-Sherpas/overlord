@@ -1,5 +1,6 @@
 import { messageOf } from "@overlord/api/errors";
 import { type ErrorComponentProps, useRouter } from "@tanstack/react-router";
+import { ErrorLine } from "@/components/ErrorLine";
 import { Button } from "@/components/ui/button";
 
 /** A page that could not be drawn: the message (overlordd's own words for a refused read) and a retry. */
@@ -15,9 +16,7 @@ function Failed({
   return (
     <div className="flex flex-col items-start gap-3 py-6">
       <h1 className="font-medium text-lg">This page failed to load</h1>
-      <p className="text-muted-foreground text-sm" role="alert">
-        {messageOf(error)}
-      </p>
+      <ErrorLine muted>{messageOf(error)}</ErrorLine>
       <Button disabled={retrying} onClick={onRetry} size="sm" variant="outline">
         Try again
       </Button>

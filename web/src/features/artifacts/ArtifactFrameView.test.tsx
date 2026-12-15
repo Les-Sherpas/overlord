@@ -2,7 +2,7 @@ import type { FrameMessage } from "@overlord/core/artifacts/lavishProtocol";
 import type { Reveal } from "@overlord/core/artifacts/reveal";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { READY_MS } from "@/features/plugins/SandboxFrame";
+import { READY_MS } from "@/components/SandboxFrame";
 import { ArtifactFrameView } from "./ArtifactFrameView";
 
 const src = (n: number) =>

@@ -228,6 +228,28 @@ fn item_verdict(c: &RollupItem) -> &str {
     verdict.unwrap_or("PENDING")
 }
 
+/// A cancelled check run: a newer push superseded its run (the workflows' `concurrency` cancels it), or someone stopped
+/// it. No verdict on the head, red or green.
+fn is_cancelled(item: &RollupItem) -> bool {
+    item_verdict(item) == "CANCELLED"
+}
+
+/// The checks of `rollup` that speak for the commit: a cancelled check run is dropped when another check of the same
+/// name (its replacement run on the same commit) is not cancelled. A check whose every run was cancelled stays and reads
+/// pending, running since its start, as a stale one does: the commit waits for a run that answers, and a called slot
+/// only until its call expires (`merge_slot.expires_ts`).
+pub fn live_items(rollup: &[RollupItem]) -> Vec<&RollupItem> {
+    rollup
+        .iter()
+        .filter(|item| {
+            !is_cancelled(item)
+                || !rollup
+                    .iter()
+                    .any(|other| other.label() == item.label() && !is_cancelled(other))
+        })
+        .collect()
+}
+
 /// What one check says: failed, passed (or neutral, or skipped), or not finished.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckState {
@@ -284,10 +306,10 @@ fn is_queued(item: &RollupItem) -> bool {
     }
 }
 
-/// Every check of a `statusCheckRollup`, by name, with what it says.
+/// Every check of a `statusCheckRollup` that speaks for the head ([`live_items`]), by name, with what it says.
 pub fn check_reads(rollup: &[RollupItem]) -> Vec<CheckRead> {
-    rollup
-        .iter()
+    live_items(rollup)
+        .into_iter()
         .map(|item| {
             let verdict = item_verdict(item);
             let state = if FAILED.contains(&verdict) {
@@ -328,11 +350,12 @@ pub fn check_reads(rollup: &[RollupItem]) -> Vec<CheckRead> {
 
 /// The checks of a `statusCheckRollup`, by name.
 pub fn ci_of(rollup: &[RollupItem]) -> Ci {
+    let reads = check_reads(rollup);
     let mut ci = Ci {
-        total: rollup.len(),
+        total: reads.len(),
         ..Ci::default()
     };
-    for read in check_reads(rollup) {
+    for read in reads {
         match read.state {
             CheckState::Fail => ci.red.push(read.check),
             CheckState::Pending => ci.pending.push(read.check),
@@ -360,21 +383,21 @@ struct PrJson {
 
 const PR_FIELDS: &str = "number,url,state,mergeCommit,statusCheckRollup,headRefOid";
 
-const FAILED: [&str; 6] = [
+const FAILED: [&str; 5] = [
     "ACTION_REQUIRED",
-    "CANCELLED",
     "ERROR",
     "FAILURE",
     "STARTUP_FAILURE",
     "TIMED_OUT",
 ];
 
-/// The checks' verdict: any failure fails, else anything unfinished is pending, else they pass; none when empty.
+/// The checks' verdict ([`live_items`]): any failure fails, else anything unfinished (a check whose only run was
+/// cancelled too) is pending, else they pass; none when empty.
 pub fn checks_of(rollup: &[RollupItem]) -> PrChecks {
     if rollup.is_empty() {
         return PrChecks::None;
     }
-    let verdicts: Vec<&str> = rollup.iter().map(item_verdict).collect();
+    let verdicts: Vec<&str> = live_items(rollup).into_iter().map(item_verdict).collect();
     if verdicts.iter().any(|v| FAILED.contains(v)) {
         PrChecks::Fail
     } else if verdicts
