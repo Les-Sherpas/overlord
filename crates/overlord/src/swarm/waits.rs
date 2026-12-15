@@ -7,6 +7,7 @@ use overlord_core::github::GithubRepo;
 use overlord_core::jobs::USER_SENDER;
 use overlord_core::version::RELEASE_REPO;
 
+use crate::github_app::daemon::{DaemonGithub, GhAuth};
 use crate::notice::{Notice, OVERLORD, tell};
 use crate::upgrade::release;
 
@@ -166,10 +167,15 @@ pub fn parse_fact(text: &str, own: Option<&GithubRepo>) -> Result<Fact, Error> {
     )))
 }
 
-/// Whether Les-Sherpas/overlord has `sha` as a commit (GitHub's commits API): the only shas a `live:<sha>` wait can
-/// ever see.
-pub fn sha_in_overlord(exec: &dyn Exec, env: &overlord_core::Env, sha: &str) -> bool {
-    release::commit_exists(exec, env, sha)
+/// Whether Les-Sherpas/overlord has `sha` as a commit (GitHub's commits API), read as `app` first when given: the only
+/// shas a `live:<sha>` wait can ever see.
+pub fn sha_in_overlord(
+    exec: &dyn Exec,
+    env: &overlord_core::Env,
+    app: Option<&GhAuth>,
+    sha: &str,
+) -> bool {
+    release::commit_exists(exec, env, app, sha)
 }
 
 /// Refused unless `agent` holds the open ticket `slug` (TS's `startSubject` claim, under the light model).
@@ -533,19 +539,29 @@ fn folded(repo: Option<&GithubRepo>) -> Option<String> {
 }
 
 /// Where a commit runs: the commit the installed release was built from (`ShipDeps`), read once per pass; GitHub
-/// answers what a commit changes and whether that commit is in it, read with the tokens `env` gives.
+/// answers what a commit changes and whether that commit is in it, read as overlordd's GitHub App when it is installed
+/// on overlord's repository, else with the tokens `env` gives.
 #[derive(Debug, Clone)]
 struct Ship {
     pin: Option<String>,
     env: overlord_core::Env,
+    app: Option<GhAuth>,
 }
 
 impl Ship {
-    fn of(env: &overlord_core::Env) -> Ship {
+    async fn of(env: &overlord_core::Env, github: &DaemonGithub) -> Ship {
+        let app = match github.app_auth(RELEASE_REPO).await {
+            Ok(app) => app,
+            Err(e) => {
+                tracing::info!("waits: GitHub App: {}", e.message());
+                None
+            }
+        };
         Ship {
             pin: overlord_core::version::read_pin(&overlord_core::version::version_file(env))
                 .commit,
             env: env.clone(),
+            app,
         }
     }
 
@@ -558,13 +574,13 @@ impl Ship {
         let Some(pin) = &self.pin else {
             return false;
         };
-        release::contains(exec, &self.env, pin, sha) == Some(true)
+        release::contains(exec, &self.env, self.app.as_ref(), pin, sha) == Some(true)
     }
 
     /// Whether an overlord commit runs where it ships; none when GitHub cannot say what it changes. Blocking: GitHub
     /// is asked through `exec`.
     fn sha_live(&self, exec: &dyn Exec, sha: &str) -> Option<bool> {
-        let files = release::files_of(exec, &self.env, sha)?;
+        let files = release::files_of(exec, &self.env, self.app.as_ref(), sha)?;
         Some(self.runs_at(exec, ships_in_image(&files), sha))
     }
 
@@ -727,19 +743,12 @@ async fn probe_targets(
     pr_targets: Vec<String>,
     sha_targets: Vec<String>,
     exec: &std::sync::Arc<dyn Exec>,
+    github: &crate::github_app::daemon::DaemonGithub,
     ship: &Ship,
 ) -> Probes {
     let mut probes = Probes::default();
     for target in pr_targets {
-        let reader = std::sync::Arc::clone(exec);
-        let url = target.clone();
-        let read = tokio::task::spawn_blocking(move || {
-            overlord_core::github::url_pr(reader.as_ref(), &url)
-        })
-        .await
-        .map_err(Error::internal)
-        .and_then(|r| r);
-        match read {
+        match github.url_pr(exec, &target).await {
             Ok(pr) => {
                 probes
                     .attempted
@@ -895,7 +904,7 @@ pub async fn release_waits(
     exec: &std::sync::Arc<dyn Exec>,
 ) -> Result<Released, Error> {
     let now = s.now();
-    let ship = Ship::of(&s.env);
+    let ship = Ship::of(&s.env, &s.github).await;
     let rows: Vec<ReleaseRow> = {
         let db = s.db();
         db.conn().execute(
@@ -928,7 +937,7 @@ pub async fn release_waits(
         .collect::<rusqlite::Result<Vec<_>>>()?
     };
     let (pr_targets, sha_targets) = due_targets(&rows, now);
-    let mut probes = probe_targets(key, pr_targets, sha_targets, exec, &ship).await;
+    let mut probes = probe_targets(key, pr_targets, sha_targets, exec, &s.github, &ship).await;
     // A pull request merged in a train is closed on GitHub with a comment: it is merged all the same.
     let in_trains = crate::merge::train::merged_in_train_commits(&s.db(), key)?;
     for (target, read) in &mut probes.attempted {

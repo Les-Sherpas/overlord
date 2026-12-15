@@ -3,9 +3,10 @@
 //!
 //! - **Read only.** The document is parsed (`graphql-parser`); a mutation, a subscription or a second operation is
 //!   refused with `invalid_params` before anything is sent.
-//! - **Which token.** The call names a GitHub `owner`; the plugin's `github.read` must cover it, and the workspace's
-//!   `github.accounts` names its `gh` account (an owner it does not list reads as the active one). The token is
-//!   `gh auth token` of that account and never leaves overlordd.
+//! - **Which token.** The call names a GitHub `owner`; the plugin's `github.read` must cover it. The token is the
+//!   overlordd's own GitHub App's read-only installation token on that owner when the App is installed there, else
+//!   `gh auth token` of the account the workspace's `github.accounts` names for it (an owner it does not list reads as
+//!   the active one); it never leaves overlordd.
 //! - **Limits.** [`CALLS_PER_MINUTE`] calls a minute per plugin, a [`TIMEOUT`] and a [`REPLY_CAP_BYTES`] cap.
 //! - **Typed failures.** GitHub's error `type`s become the bridge's codes; `INSUFFICIENT_SCOPES` is `upstream` with the
 //!   reason [`PluginBridgeErrorReason::MissingScope`], so a screen can show its scope note without reading prose.
@@ -128,24 +129,16 @@ pub fn covers_owner(permissions: &[Permission], owner: &str) -> bool {
     })
 }
 
-/// `gh auth token` of `account`, or of the active account for none.
-fn token(exec: &dyn Exec, account: Option<&str>) -> Result<String, V1Failure> {
-    let mut argv = vec!["gh", "auth", "token"];
-    if let Some(account) = account {
-        argv.extend(["-u", account]);
-    }
-    let ran = exec.run(&Run::new(argv));
+/// `gh auth token` of the active account: an owner neither the App nor `github.accounts` covers.
+fn active_token(exec: &dyn Exec) -> Result<String, V1Failure> {
+    let ran = exec.run(&Run::new(["gh", "auth", "token"]));
     let text = js_trim(&ran.out);
     if ran.code != 0 || text.is_empty() {
-        let who = account.map_or_else(
-            || "the active gh account".to_owned(),
-            |a| format!("gh account {a}"),
-        );
         return Err(V1Failure::new(
             StatusCode::SERVICE_UNAVAILABLE,
             PluginBridgeErrorCode::Unavailable,
             format!(
-                "no GitHub token for {who}: sign it in with `gh auth login` ({})",
+                "no GitHub token for the active gh account: sign it in with `gh auth login` ({})",
                 js_trim(&ran.err)
             ),
         ));
@@ -308,9 +301,25 @@ pub async fn read(
         })?;
     let account = account_for_owner(&call.deps.db(), workspace, owner)?;
     let exec = call.deps.seams.plugins.exec(&call.deps.env);
-    let token = tokio::task::spawn_blocking(move || token(exec.as_ref(), account.as_deref()))
+    let auth = call
+        .deps
+        .swarm
+        .github
+        .owner_read_auth(&exec, owner, account)
         .await
-        .map_err(Error::internal)??;
+        .map_err(|e| {
+            V1Failure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                PluginBridgeErrorCode::Unavailable,
+                format!("no GitHub token for owner {owner}: {}", e.message()),
+            )
+        })?;
+    let token = match auth.token() {
+        Some(token) => token.to_owned(),
+        None => tokio::task::spawn_blocking(move || active_token(exec.as_ref()))
+            .await
+            .map_err(Error::internal)??,
+    };
     let body =
         json!({ "query": query, "variables": variables.cloned().unwrap_or_else(|| json!({})) });
     let authorization = format!("bearer {token}");

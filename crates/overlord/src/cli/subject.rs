@@ -213,6 +213,19 @@ async fn wait(ctx: Ctx) -> Result<Output, Error> {
     } else {
         std::collections::BTreeMap::new()
     };
+    let asks_sha = ctx
+        .args
+        .strs("on")
+        .unwrap_or_default()
+        .iter()
+        .any(|on| on.trim().starts_with("live:"));
+    let app = if asks_sha {
+        crate::github_app::daemon::DaemonGithub::shared(&ctx.env)
+            .app_auth(overlord_core::version::RELEASE_REPO)
+            .await?
+    } else {
+        None
+    };
     let (db, key, slug) = (ctx.db()?, ctx.key()?, ctx.required("slug")?);
     let session = wait_session(db, key, ctx.args.str("session"), &ctx.caller())?;
     if ctx.args.flag("clear") {
@@ -220,7 +233,7 @@ async fn wait(ctx: Ctx) -> Result<Output, Error> {
             serde_json::json!({ "cleared": clear_wait(db, key, slug, &session, ctx.now)? }),
         ));
     }
-    declare(&ctx, db, key, slug, &session, &live)
+    declare(&ctx, db, key, slug, &session, &live, app.as_ref())
 }
 
 /// The session → session-file map the live panes hold, empty where the host cannot say
@@ -245,6 +258,7 @@ fn declare(
     slug: &str,
     session: &str,
     live: &std::collections::BTreeMap<String, String>,
+    app: Option<&crate::github_app::daemon::GhAuth>,
 ) -> Result<Output, Error> {
     let worktree = record_of(db, key, slug)?.worktree;
     let own = worktree
@@ -266,7 +280,7 @@ fn declare(
             f.target.clone_from(&question.target);
         }
     }
-    let sha = |commit: &str| sha_in_overlord(ctx.exec.as_ref(), &ctx.env, commit);
+    let sha = |commit: &str| sha_in_overlord(ctx.exec.as_ref(), &ctx.env, app, commit);
     let waits = declare_wait(db, key, slug, session, &facts, ctx.now, &sha)?;
     Ok(Output::Json(
         serde_json::json!({ "waits": serde_json::to_value(waits).map_err(Error::internal)? }),

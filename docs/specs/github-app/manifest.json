@@ -1,5 +1,5 @@
 {
-  "name": "overlord-agents",
+  "name": "les-sherpas-overlord-agents",
   "url": "https://github.com/Les-Sherpas/overlord",
   "description": "Short-lived, per-repository tokens for Overlord's agent sessions. Minted by overlordd; no admin permission.",
   "hook_attributes": {

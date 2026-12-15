@@ -3,8 +3,10 @@
 //! `.github/workflows/release.yml`, copied to the tap by its `release / tap` job). The repository's newest is read off
 //! its release list; the tap's off its cask's version.
 //!
-//! GitHub is read with `gh`, as each github.com account `gh` is logged in to (the active one first: it may be an
-//! account without access to the repository), then with the token in the Keychain item [`KEYCHAIN_SERVICE`], read
+//! GitHub is read with `gh`: first as overlordd's own GitHub App when the caller holds its token
+//! ([`crate::github_app::daemon::DaemonGithub::app_auth`]), then as each github.com account `gh` is logged in to (the
+//! active one first: it may be an account without access to the repository), then with the token in the Keychain item
+//! [`KEYCHAIN_SERVICE`], read
 //! through the Security framework (never in a test process). Each call carries its token in its own `GH_TOKEN`; `gh`'s
 //! own state is never changed. The newest release found is kept in `<state>/upgrade/latest.json` with its channel,
 //! which every reader of that channel shares: the advise pass asks GitHub at its first run after a start, then every
@@ -20,6 +22,7 @@ use overlord_core::{Env, Error, Exec};
 use serde::{Deserialize, Serialize};
 
 use super::channel::{Channel, TAP_CASK, cask_version};
+use crate::github_app::daemon::GhAuth;
 
 /// How old the cached newest release may grow before the advise pass asks GitHub again.
 /// `upgrade.release-poll-seconds` at its code default, in seconds: a release noticed an hour late costs nothing.
@@ -190,10 +193,16 @@ fn login_tokens(exec: &dyn Exec) -> Vec<(String, String)> {
 }
 
 /// Run `gh <args>` with each token until one answers; the answer, or every failure in one refusal.
-pub fn gh(exec: &dyn Exec, env: &Env, args: &[&str]) -> Result<String, Error> {
+pub fn gh(
+    exec: &dyn Exec,
+    env: &Env,
+    app: Option<&GhAuth>,
+    args: &[&str],
+) -> Result<String, Error> {
     gh_within(
         exec,
         env,
+        app,
         RELEASE_REPO,
         args,
         overlord_core::exec::RUN_TIMEOUT,
@@ -201,8 +210,14 @@ pub fn gh(exec: &dyn Exec, env: &Env, args: &[&str]) -> Result<String, Error> {
 }
 
 /// `gh <args>` for a download of `repo` (an asset of tens of megabytes), with each token until one answers.
-pub fn gh_download(exec: &dyn Exec, env: &Env, repo: &str, args: &[&str]) -> Result<String, Error> {
-    gh_within(exec, env, repo, args, download_timeout(env))
+pub fn gh_download(
+    exec: &dyn Exec,
+    env: &Env,
+    app: Option<&GhAuth>,
+    repo: &str,
+    args: &[&str],
+) -> Result<String, Error> {
+    gh_within(exec, env, app, repo, args, download_timeout(env))
 }
 
 /// A download of tens of megabytes (`upgrade.download-timeout-seconds`, `overlordd.json`): minutes, not the default
@@ -226,6 +241,7 @@ pub(crate) fn download_timeout(env: &Env) -> std::time::Duration {
 fn gh_within(
     exec: &dyn Exec,
     env: &Env,
+    app: Option<&GhAuth>,
     repo: &str,
     args: &[&str],
     timeout: std::time::Duration,
@@ -233,19 +249,22 @@ fn gh_within(
     gh_as(
         exec,
         repo,
-        login_tokens(exec),
+        app,
+        || login_tokens(exec),
         || keychain_token(env),
         args,
         timeout,
     )
 }
 
-/// `gh <args>` with each of `logins` until one answers, then with `keychain`'s token. The Keychain is read only once
-/// every login failed: a read may prompt, and overlordd, which checks for releases on its own, has no window.
+/// `gh <args>` with `app`'s token (overlordd's GitHub App), then each of `logins` (asked only once the App failed or
+/// there is none) until one answers, then with `keychain`'s token. The Keychain is read only once every login failed: a
+/// read may prompt, and overlordd, which checks for releases on its own, has no window.
 fn gh_as(
     exec: &dyn Exec,
     repo: &str,
-    logins: Vec<(String, String)>,
+    app: Option<&GhAuth>,
+    logins: impl FnOnce() -> Vec<(String, String)>,
     keychain: impl FnOnce() -> Option<String>,
     args: &[&str],
     timeout: std::time::Duration,
@@ -265,7 +284,13 @@ fn gh_as(
         })
     };
     let mut failures = Vec::new();
-    for (who, token) in logins {
+    if let Some((app, token)) = app.and_then(|a| Some((a, a.token()?))) {
+        match run(token.to_owned()) {
+            Ok(out) => return Ok(out),
+            Err(said) => failures.push(format!("{}: {said}", app.who())),
+        }
+    }
+    for (who, token) in logins() {
         match run(token) {
             Ok(out) => return Ok(out),
             Err(said) => failures.push(format!("{who}: {said}")),
@@ -290,10 +315,17 @@ fn gh_as(
 }
 
 /// `gh <args>` against `channel`'s repository, with each token until one answers.
-fn gh_on(exec: &dyn Exec, env: &Env, channel: Channel, args: &[&str]) -> Result<String, Error> {
+fn gh_on(
+    exec: &dyn Exec,
+    env: &Env,
+    app: Option<&GhAuth>,
+    channel: Channel,
+    args: &[&str],
+) -> Result<String, Error> {
     gh_within(
         exec,
         env,
+        app,
         channel.repo(),
         args,
         overlord_core::exec::RUN_TIMEOUT,
@@ -306,6 +338,7 @@ fn gh_on(exec: &dyn Exec, env: &Env, channel: Channel, args: &[&str]) -> Result<
 pub fn fetch_latest(
     exec: &dyn Exec,
     env: &Env,
+    app: Option<&GhAuth>,
     channel: Channel,
 ) -> Result<Option<Release>, Error> {
     let repo = channel.repo();
@@ -313,6 +346,7 @@ pub fn fetch_latest(
         Channel::Repository => latest_of(&gh_on(
             exec,
             env,
+            app,
             channel,
             &["api", &format!("repos/{repo}/releases?per_page=30")],
         )?),
@@ -320,6 +354,7 @@ pub fn fetch_latest(
             let cask = gh_on(
                 exec,
                 env,
+                app,
                 channel,
                 &[
                     "api",
@@ -331,7 +366,7 @@ pub fn fetch_latest(
             let version = cask_version(&cask).ok_or_else(|| {
                 Error::refused(format!("{repo}'s {TAP_CASK} names no version X.Y.Z"))
             })?;
-            fetch_release(exec, env, channel, version).map(Some)
+            fetch_release(exec, env, app, channel, version).map(Some)
         }
     }
 }
@@ -340,6 +375,7 @@ pub fn fetch_latest(
 pub fn fetch_release(
     exec: &dyn Exec,
     env: &Env,
+    app: Option<&GhAuth>,
     channel: Channel,
     version: SemVer,
 ) -> Result<Release, Error> {
@@ -348,6 +384,7 @@ pub fn fetch_release(
         &gh_on(
             exec,
             env,
+            app,
             channel,
             &["api", &format!("repos/{repo}/releases/tags/{tag}")],
         )?,
@@ -360,6 +397,7 @@ pub fn fetch_release(
 pub fn download(
     exec: &dyn Exec,
     env: &Env,
+    app: Option<&GhAuth>,
     channel: Channel,
     version: SemVer,
     dir: &Path,
@@ -370,6 +408,7 @@ pub fn download(
     gh_within(
         exec,
         env,
+        app,
         repo,
         &[
             "release",
@@ -423,8 +462,15 @@ pub fn cached(state: &Path, channel: Channel) -> Option<Latest> {
 
 /// Ask `channel` now and keep the answer for every reader. A failed check is kept too, with the release the previous
 /// check of that channel found, so a passing outage never hides a known release.
-pub fn check(exec: &dyn Exec, env: &Env, channel: Channel, state: &Path, now: f64) -> Latest {
-    let latest = match fetch_latest(exec, env, channel) {
+pub fn check(
+    exec: &dyn Exec,
+    env: &Env,
+    app: Option<&GhAuth>,
+    channel: Channel,
+    state: &Path,
+    now: f64,
+) -> Latest {
+    let latest = match fetch_latest(exec, env, app, channel) {
         Ok(release) => Latest {
             checked_ts: now,
             channel,
@@ -470,10 +516,11 @@ pub fn is_newer(newer: &str, installed: Option<&str>) -> bool {
 // ── Commits, for the `live:` waits ──
 
 /// Whether the repository has `sha` as a commit.
-pub fn commit_exists(exec: &dyn Exec, env: &Env, sha: &str) -> bool {
+pub fn commit_exists(exec: &dyn Exec, env: &Env, app: Option<&GhAuth>, sha: &str) -> bool {
     gh(
         exec,
         env,
+        app,
         &[
             "api",
             &format!("repos/{RELEASE_REPO}/commits/{sha}"),
@@ -485,10 +532,16 @@ pub fn commit_exists(exec: &dyn Exec, env: &Env, sha: &str) -> bool {
 }
 
 /// The files `sha` changes; `None` when GitHub cannot say.
-pub fn files_of(exec: &dyn Exec, env: &Env, sha: &str) -> Option<Vec<String>> {
+pub fn files_of(
+    exec: &dyn Exec,
+    env: &Env,
+    app: Option<&GhAuth>,
+    sha: &str,
+) -> Option<Vec<String>> {
     let out = gh(
         exec,
         env,
+        app,
         &[
             "api",
             &format!("repos/{RELEASE_REPO}/commits/{sha}"),
@@ -502,13 +555,20 @@ pub fn files_of(exec: &dyn Exec, env: &Env, sha: &str) -> Option<Vec<String>> {
 
 /// Whether `installed` (a commit) contains `sha`: `GET /compare/{sha}...{installed}` reports `installed` ahead of or
 /// identical to it. `None` when GitHub cannot say.
-pub fn contains(exec: &dyn Exec, env: &Env, installed: &str, sha: &str) -> Option<bool> {
+pub fn contains(
+    exec: &dyn Exec,
+    env: &Env,
+    app: Option<&GhAuth>,
+    installed: &str,
+    sha: &str,
+) -> Option<bool> {
     if installed == sha {
         return Some(true);
     }
     let out = gh(
         exec,
         env,
+        app,
         &[
             "api",
             &format!("repos/{RELEASE_REPO}/compare/{sha}...{installed}"),
@@ -613,7 +673,8 @@ mod tests {
         let err = gh_as(
             &exec,
             RELEASE_REPO,
-            login_tokens(&exec),
+            None,
+            || login_tokens(&exec),
             || Some("tok-k".to_owned()),
             &["api", "repos/x"],
             overlord_core::exec::RUN_TIMEOUT,
@@ -654,7 +715,8 @@ mod tests {
         let out = gh_as(
             &exec,
             RELEASE_REPO,
-            login_tokens(&exec),
+            None,
+            || login_tokens(&exec),
             || {
                 read.set(true);
                 Some("tok-k".to_owned())
@@ -673,7 +735,8 @@ mod tests {
         let err = gh_as(
             &exec,
             RELEASE_REPO,
-            login_tokens(&exec),
+            None,
+            || login_tokens(&exec),
             || None,
             &["api", "repos/x"],
             overlord_core::exec::RUN_TIMEOUT,
@@ -702,10 +765,10 @@ mod tests {
                 Ran::ok(serde_json::json!([full("v0.4.0")]).to_string()),
             )
             .otherwise(Ran::code(1));
-        let first = check(&ok, &under_test(), SC, state.path(), 10.0);
+        let first = check(&ok, &under_test(), None, SC, state.path(), 10.0);
         assert_eq!(first.release.as_ref().unwrap().version, "0.4.0");
         let down = FakeExec::new().otherwise(Ran::code(1));
-        let second = check(&down, &under_test(), SC, state.path(), 20.0);
+        let second = check(&down, &under_test(), None, SC, state.path(), 20.0);
         assert_eq!(second.release, first.release);
         assert!(second.error.is_some());
         assert_eq!(cached(state.path(), SC), Some(second));
@@ -749,7 +812,7 @@ mod tests {
         std::fs::write(dir.path().join(&tarball), "t").unwrap();
         std::fs::write(dir.path().join(SUMS), "s").unwrap();
         let exec = logged_in(Ran::ok(""));
-        let got = download(&exec, &under_test(), SC, version, dir.path()).unwrap();
+        let got = download(&exec, &under_test(), None, SC, version, dir.path()).unwrap();
         assert_eq!(got, (dir.path().join(&tarball), dir.path().join(SUMS)));
         let calls = exec.calls();
         let call = calls
@@ -786,6 +849,7 @@ mod tests {
         let e = download(
             &logged_in(Ran::ok("")),
             &under_test(),
+            None,
             SC,
             version,
             empty.path(),
@@ -797,6 +861,7 @@ mod tests {
         let e = download(
             &logged_in(Ran::ok("")),
             &under_test(),
+            None,
             SC,
             version,
             half.path(),
@@ -810,7 +875,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let version = version_arg("0.4.0").unwrap();
         let exec = logged_in(Ran::code(1).with_err("release not found"));
-        let e = download(&exec, &under_test(), SC, version, dir.path()).unwrap_err();
+        let e = download(&exec, &under_test(), None, SC, version, dir.path()).unwrap_err();
         assert!(
             e.message().contains("a: release not found"),
             "{}",
@@ -881,7 +946,8 @@ mod tests {
             gh_as(
                 &exec,
                 RELEASE_REPO,
-                tokens(),
+                None,
+                tokens,
                 || None,
                 &["api", what],
                 overlord_core::exec::RUN_TIMEOUT,
@@ -904,7 +970,8 @@ mod tests {
         let out = gh_as(
             &exec,
             RELEASE_REPO,
-            Vec::new(),
+            None,
+            Vec::new,
             || Some("tok-k".to_owned()),
             &["api", "repos/x"],
             overlord_core::exec::RUN_TIMEOUT,
@@ -930,6 +997,7 @@ mod tests {
         let out = gh_download(
             &exec,
             &under_test(),
+            None,
             "Les-Sherpas/mimic",
             &["release", "download", "v1.0.0"],
         )
@@ -957,7 +1025,7 @@ mod tests {
                 "releases?per_page=30",
                 Ran::ok(serde_json::json!([full("v0.4.0")]).to_string()),
             );
-        let latest = check(&exec, &under_test(), SC, dir.path(), 5.0);
+        let latest = check(&exec, &under_test(), None, SC, dir.path(), 5.0);
         assert_eq!(latest.release.unwrap().version, "0.4.0");
         assert!(cached(dir.path(), SC).is_none());
         assert!(
@@ -1009,7 +1077,7 @@ mod tests {
                 ],
             ),
         );
-        let latest = check(&exec, &under_test(), TAP, state.path(), 1.0);
+        let latest = check(&exec, &under_test(), None, TAP, state.path(), 1.0);
         assert_eq!(latest.error, None);
         let release = latest.release.unwrap();
         assert_eq!(
@@ -1046,7 +1114,7 @@ mod tests {
             "0.5.0",
             &release("overlord-v0.5.0", false, &["Overlord-0.5.0.zip", SUMS]),
         );
-        let latest = check(&exec, &under_test(), TAP, state.path(), 1.0);
+        let latest = check(&exec, &under_test(), None, TAP, state.path(), 1.0);
         assert_eq!(latest.release, None);
         assert_eq!(
             latest.error.as_deref(),
@@ -1055,7 +1123,7 @@ mod tests {
             )
         );
         let unpinned = tap_answering("next", &Value::Null);
-        let latest = check(&unpinned, &under_test(), TAP, state.path(), 2.0);
+        let latest = check(&unpinned, &under_test(), None, TAP, state.path(), 2.0);
         assert_eq!(
             latest.error.as_deref(),
             Some("Les-Sherpas/homebrew-tap's Casks/overlord.rb names no version X.Y.Z")
@@ -1069,7 +1137,7 @@ mod tests {
         std::fs::write(dir.path().join(tarball_name(version)), "t").unwrap();
         std::fs::write(dir.path().join(SUMS), "s").unwrap();
         let exec = logged_in(Ran::ok(""));
-        download(&exec, &under_test(), TAP, version, dir.path()).unwrap();
+        download(&exec, &under_test(), None, TAP, version, dir.path()).unwrap();
         let call = exec.calls().pop().unwrap();
         assert_eq!(
             call.argv.get(..6).unwrap(),
@@ -1102,7 +1170,7 @@ mod tests {
         assert_eq!(cached(state.path(), TAP), None);
         // The tap is down: its failed check keeps no release of the repository's.
         let down = FakeExec::new().otherwise(Ran::code(1));
-        let failed = check(&down, &under_test(), TAP, state.path(), 2.0);
+        let failed = check(&down, &under_test(), None, TAP, state.path(), 2.0);
         assert_eq!((failed.channel, failed.release), (TAP, None));
         assert!(cached(state.path(), SC).is_none());
     }
@@ -1127,11 +1195,14 @@ mod tests {
             )
             .on("auth token -h github.com -u a", Ran::ok("tok-a\n"))
             .on(&format!("commits/{sha}"), Ran::ok(format!("{sha}\n")));
-        assert!(commit_exists(&found, &under_test(), &sha));
+        assert!(commit_exists(&found, &under_test(), None, &sha));
         let missing = FakeExec::new().otherwise(Ran::code(1));
-        assert!(!commit_exists(&missing, &under_test(), &sha));
+        assert!(!commit_exists(&missing, &under_test(), None, &sha));
         let untouched = FakeExec::new().otherwise(Ran::code(1));
-        assert_eq!(contains(&untouched, &under_test(), &sha, &sha), Some(true));
+        assert_eq!(
+            contains(&untouched, &under_test(), None, &sha, &sha),
+            Some(true)
+        );
         assert!(
             untouched.calls().is_empty(),
             "the same commit asks GitHub nothing"

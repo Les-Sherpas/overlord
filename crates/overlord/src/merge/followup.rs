@@ -12,12 +12,13 @@ use overlord_db::Db;
 use rusqlite::params;
 use serde_json::Value;
 
-use super::gh::{call_with, gh_env};
+use super::gh::call_with;
 use super::policy::gh_account;
 use super::slots::{
     Review, Slot, Verdict, ask_review, async_pending_slots, counted_verdict, event,
     mark_async_settled, review_gate, tell_worker,
 };
+use crate::github_app::daemon::GhAuth;
 use crate::notice::{Notice, OVERLORD, tell_main};
 use crate::sha::short;
 use crate::store::sessions::read_session;
@@ -183,30 +184,25 @@ async fn revert_pr(
         }
         gh_account(&db, key, &slot.repo)?
     };
+    let auth = s.github.auth(exec, &slot.repo, account).await?;
     let reader = Arc::clone(exec);
     let (repo, pr) = (slot.repo.clone(), slot.pr.unwrap_or(0));
-    let url = tokio::task::spawn_blocking(move || {
-        open_revert_pr(reader.as_ref(), account.as_deref(), &repo, pr)
-    })
-    .await
-    .map_err(Error::internal)??;
+    let url =
+        tokio::task::spawn_blocking(move || open_revert_pr(reader.as_ref(), &auth, &repo, pr))
+            .await
+            .map_err(Error::internal)??;
     event(&s.db(), key, slot.slot_no, now, "revert-opened", &url)?;
     Ok(url)
 }
 
-fn open_revert_pr(
-    exec: &dyn Exec,
-    account: Option<&str>,
-    repo: &str,
-    pr: i64,
-) -> Result<String, Error> {
-    let env = gh_env(exec, account)?;
+fn open_revert_pr(exec: &dyn Exec, auth: &GhAuth, repo: &str, pr: i64) -> Result<String, Error> {
+    let env = auth.env();
     let number = pr.to_string();
     let id = exec.run(&call_with(
         &[
             "gh", "pr", "view", &number, "--repo", repo, "--json", "id", "--jq", ".id",
         ],
-        &env,
+        env,
     ));
     let id = js_trim(&id.out).to_owned();
     if id.is_empty() {
@@ -230,7 +226,7 @@ fn open_revert_pr(
             "-f",
             &title_field,
         ],
-        &env,
+        env,
     ));
     if reply.code != 0 {
         return Err(Error::internal(format!(

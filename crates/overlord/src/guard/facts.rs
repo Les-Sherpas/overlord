@@ -60,23 +60,11 @@ type HeldBranches = (f64, Vec<String>);
 /// a session cannot shape the answer. A read GitHub refuses is the `Err`: the guard then refuses the write it was for.
 pub fn protected_of(
     exec: &dyn overlord_core::exec::Exec,
+    auth: &crate::github_app::daemon::GhAuth,
     repo: &str,
     now: f64,
 ) -> Result<Vec<String>, Error> {
-    let named = repo.split_once('/').is_some_and(|(owner, name)| {
-        [owner, name].iter().all(|part| {
-            !part.is_empty()
-                && *part != ".."
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        })
-    });
-    if !named {
-        return Err(Error::refused(format!(
-            "{repo}: no GitHub repository name (owner/name)"
-        )));
-    }
+    repo_named(repo)?;
     let key = repo.to_ascii_lowercase();
     let held = PROTECTED
         .lock()
@@ -87,9 +75,52 @@ pub fn protected_of(
     if let Some(branches) = held {
         return Ok(branches);
     }
+    protected_read(exec, auth, repo, now, &key)
+}
+
+/// `repo` is `owner/name` with GitHub's characters only: the refusal `guard facts --protected` gives otherwise, before
+/// any token is minted for it.
+pub fn repo_named(repo: &str) -> Result<(), Error> {
+    let named = repo.split_once('/').is_some_and(|(owner, name)| {
+        [owner, name].iter().all(|part| {
+            !part.is_empty()
+                && *part != ".."
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+    });
+    if named {
+        Ok(())
+    } else {
+        Err(Error::refused(format!(
+            "{repo}: no GitHub repository name (owner/name)"
+        )))
+    }
+}
+
+/// Whether the cache holds `repo`'s protected branches, as of `now`.
+pub fn protected_cached(repo: &str, now: f64) -> bool {
+    PROTECTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&repo.to_ascii_lowercase())
+        .is_some_and(|(at, _)| now - at < PROTECTED_TTL_S)
+}
+
+fn protected_read(
+    exec: &dyn overlord_core::exec::Exec,
+    auth: &crate::github_app::daemon::GhAuth,
+    repo: &str,
+    now: f64,
+    key: &str,
+) -> Result<Vec<String>, Error> {
     let read = |argv: &[&str]| -> Result<String, Error> {
-        let ran =
-            exec.run(&overlord_core::exec::Call::new(argv.iter().copied()).timeout(PROBE_TIMEOUT));
+        let mut call = overlord_core::exec::Call::new(argv.iter().copied()).timeout(PROBE_TIMEOUT);
+        for (name, value) in auth.env() {
+            call = call.env_add(name, value.clone());
+        }
+        let ran = exec.run(&call);
         if ran.code == 0 {
             Ok(ran.out)
         } else {
@@ -126,7 +157,7 @@ pub fn protected_of(
     PROTECTED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key, (now, branches.clone()));
+        .insert(key.to_owned(), (now, branches.clone()));
     Ok(branches)
 }
 
@@ -423,19 +454,23 @@ mod tests {
         let exec = FakeExec::new()
             .on("branches?protected=true", Ran::ok("dev\nrelease\n"))
             .on("--jq .default_branch", Ran::ok("main\n"));
-        let got = protected_of(&exec, "Acme/Shop", T0).unwrap();
+        let auth = crate::github_app::daemon::GhAuth::active();
+        let got = protected_of(&exec, &auth, "Acme/Shop", T0).unwrap();
         assert_eq!(got, ["dev", "main", "release"]);
         let calls = exec.calls().len();
-        assert_eq!(protected_of(&exec, "acme/shop", T0 + 10.0).unwrap(), got);
+        assert_eq!(
+            protected_of(&exec, &auth, "acme/shop", T0 + 10.0).unwrap(),
+            got
+        );
         assert_eq!(
             exec.calls().len(),
             calls,
             "a second read within the TTL asks GitHub nothing"
         );
         let down = FakeExec::new().otherwise(Ran::code(1).with_err("HTTP 502"));
-        assert!(protected_of(&down, "acme/other", T0).is_err());
-        assert!(protected_of(&exec, "acme/../x", T0).is_err());
-        assert!(protected_of(&exec, "no-slash", T0).is_err());
+        assert!(protected_of(&down, &auth, "acme/other", T0).is_err());
+        assert!(protected_of(&exec, &auth, "acme/../x", T0).is_err());
+        assert!(protected_of(&exec, &auth, "no-slash", T0).is_err());
     }
 
     #[test]

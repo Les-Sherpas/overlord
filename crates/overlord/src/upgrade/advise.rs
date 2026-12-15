@@ -35,6 +35,7 @@ use super::store::{
     record_installed, retarget,
 };
 use crate::config::stored::{AUTO_CHOICES, AUTO_DEFAULT, UPGRADE_AUTO};
+use crate::github_app::daemon::DaemonGithub;
 use crate::notice::{Notice, OVERLORD};
 use crate::pins::Store;
 use crate::rpc::backend::Backend;
@@ -127,6 +128,8 @@ pub struct AdviseDeps {
     pub job: Option<UpgradeJob>,
     /// The environment the release check runs under.
     pub env: Env,
+    /// Who the release check reads GitHub as: overlordd's App where it is installed on the channel's repository.
+    pub github: Arc<DaemonGithub>,
 }
 
 impl fmt::Debug for AdviseDeps {
@@ -178,6 +181,7 @@ impl AdviseDeps {
             last_result: Arc::new(move || last_job.as_ref().and_then(last_result)),
             job,
             env: env.clone(),
+            github: DaemonGithub::shared(env),
         })
     }
 }
@@ -195,6 +199,13 @@ async fn latest_release(deps: &AdviseDeps, channel: Channel) -> Option<Latest> {
         return kept;
     }
     deps.checked.store(true, Ordering::SeqCst);
+    let app = match deps.github.app_auth(channel.repo()).await {
+        Ok(app) => app,
+        Err(e) => {
+            tracing::info!("overlordd: upgrade: GitHub App: {}", e.message());
+            None
+        }
+    };
     let (exec, env, dir, now) = (
         Arc::clone(&deps.exec),
         deps.env.clone(),
@@ -202,7 +213,7 @@ async fn latest_release(deps: &AdviseDeps, channel: Channel) -> Option<Latest> {
         deps.now,
     );
     let latest = tokio::task::spawn_blocking(move || {
-        release::check(exec.as_ref(), &env, channel, &dir, now)
+        release::check(exec.as_ref(), &env, app.as_ref(), channel, &dir, now)
     })
     .await
     .ok();
