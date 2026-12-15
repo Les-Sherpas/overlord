@@ -1,12 +1,8 @@
 import type { UsageStatus } from "@overlord/api/client/types.gen";
 import {
-  accountIds,
   accountRows,
-  arrangedRows,
-  dropIndex,
   type MimicAccountRow,
   type MimicAccounts,
-  movedTo,
   useMimicAccounts,
 } from "@overlord/core/usage/accounts";
 import { forecastOfStatus } from "@overlord/core/usage/forecast";
@@ -20,7 +16,8 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import { type KeyboardEvent, type PointerEvent, useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { ErrorLine } from "@/components/ErrorLine";
 import { SHEET_ROW, STRIP_CELL } from "@/components/page/strip";
 import {
   AlertDialog,
@@ -32,21 +29,14 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { openLoginTab } from "@/lib/loginTab";
+import { AddAccountDialog } from "./AddAccountDialog";
 import { UsageForecast } from "./UsageForecast";
 import { gaugeTone, UsageLine } from "./UsageLine";
+import { type RowMove, useAccountMoves } from "./useAccountMoves";
 
 /**
  * An account's name, renamed in place: a click turns it into a field, Enter or leaving it saves, Escape puts the name
@@ -115,15 +105,6 @@ function AccountName({
       {row.label}
     </button>
   );
-}
-
-/** How a row is moved: dragged by its handle, or the handle focused and moved with the arrow keys. */
-interface RowMove {
-  readonly onPointerDown: (e: PointerEvent<HTMLButtonElement>) => void;
-  readonly onPointerMove: (e: PointerEvent<HTMLButtonElement>) => void;
-  readonly onPointerUp: () => void;
-  readonly onPointerCancel: () => void;
-  readonly onKeyDown: (e: KeyboardEvent<HTMLButtonElement>) => void;
 }
 
 /**
@@ -229,92 +210,6 @@ function AccountRow({
   );
 }
 
-/**
- * The accounts in the order they show (`read`, Mimic's, arranged by the owner's order), and how a row moves: dragged by
- * its handle, or stepped with the arrow keys, its handle keeping the focus and the move said in `moved`.
- */
-function useAccountMoves(read: readonly MimicAccountRow[], accounts: MimicAccounts) {
-  // A row being dragged: the order it would drop into, over Mimic's, so a refresh meanwhile cannot snap it back.
-  const [drag, setDrag] = useState<{
-    readonly id: string;
-    readonly order: readonly string[];
-  } | null>(null);
-  const rows = arrangedRows(read, drag?.order ?? accounts.order, accounts.labels);
-  const ids = accountIds(rows);
-  const list = useRef<HTMLUListElement>(null);
-  // The handle a key moved: its row is moved in the page, which drops the focus; it gets it back once the row is drawn.
-  const keyMoved = useRef<string | null>(null);
-  const [moved, setMoved] = useState("");
-  // Every draw: the one after a key's move (the move and its announcement are one update) finds the ref set.
-  useLayoutEffect(() => {
-    const id = keyMoved.current;
-    if (id === null) {
-      return;
-    }
-    keyMoved.current = null;
-    const handle = [
-      ...(list.current?.querySelectorAll<HTMLElement>("[data-move-handle]") ?? []),
-    ].find((el) => el.dataset.moveHandle === id);
-    if (handle !== undefined && handle !== document.activeElement) {
-      handle.focus();
-    }
-  });
-  const moveOf = (row: MimicAccountRow): RowMove | null => {
-    const { id } = row;
-    if (id === null || ids.length < 2) {
-      return null;
-    }
-    return {
-      onKeyDown: (e) => {
-        const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-        if (step === undefined) {
-          return;
-        }
-        e.preventDefault();
-        const next = movedTo(ids, id, ids.indexOf(id) + step);
-        if (next !== ids) {
-          keyMoved.current = id;
-          setMoved(`${row.label} moved to ${next.indexOf(id) + 1} of ${next.length}.`);
-          accounts.reorder(next);
-        }
-      },
-      onPointerCancel: () => setDrag(null),
-      onPointerDown: (e) => {
-        if (e.button !== 0) {
-          return;
-        }
-        e.currentTarget.setPointerCapture(e.pointerId);
-        setDrag({ id, order: ids });
-      },
-      onPointerMove: (e) => {
-        if (drag?.id !== id) {
-          return;
-        }
-        const others = [
-          ...(list.current?.querySelectorAll<HTMLElement>("li[data-account-id]") ?? []),
-        ]
-          .filter((li) => li.dataset.accountId !== id)
-          .map((li) => li.getBoundingClientRect());
-        const next = movedTo(drag.order, id, dropIndex(e.clientY, others));
-        if (next !== drag.order) {
-          setDrag({ id, order: next });
-        }
-      },
-      onPointerUp: () => {
-        if (drag?.id !== id) {
-          return;
-        }
-        setDrag(null);
-        const before = accountIds(arrangedRows(read, accounts.order, accounts.labels));
-        if (drag.order.join("\n") !== before.join("\n")) {
-          accounts.reorder(drag.order);
-        }
-      },
-    };
-  };
-  return { drag, ids, list, moved, moveOf, rows };
-}
-
 /** The whole status line (the cell cuts it to one line, a phone to its key parts), and whether it is stale. */
 function StatusLine({
   answer,
@@ -359,11 +254,7 @@ function AccountsHeading({
           </Button>
         ) : null}
       </div>
-      {accounts.failure === null ? null : (
-        <p className="text-xs text-destructive" role="alert">
-          {accounts.failure}
-        </p>
-      )}
+      {accounts.failure === null ? null : <ErrorLine size="xs">{accounts.failure}</ErrorLine>}
     </>
   );
 }
@@ -443,102 +334,6 @@ function Details({
         {ids.length < 2 ? null : " Mimic's round-robin takes the accounts in this order."}
       </p>
     </>
-  );
-}
-
-/**
- * Adding a Mimic account: the sign-in page opens in a new tab; it ends on a code, pasted here with an optional name, and
- * Mimic adds the account to its pool.
- */
-function AddAccountDialog({ accounts }: { readonly accounts: MimicAccounts }) {
-  const { signIn } = accounts;
-  const [code, setCode] = useState("");
-  const [label, setLabel] = useState("");
-  return (
-    <Dialog
-      onOpenChange={(open) => {
-        if (!open) {
-          setCode("");
-          setLabel("");
-          accounts.closeSignIn();
-        }
-      }}
-      open={signIn.step !== "closed"}
-    >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Add a Mimic account</DialogTitle>
-          <DialogDescription>
-            Sign in to the Anthropic account in a new tab. The page ends on a code: paste it here
-            and Mimic adds the account to its pool.
-          </DialogDescription>
-        </DialogHeader>
-        {signIn.step === "code" ? (
-          <form
-            className="flex flex-col gap-3"
-            id="mimic-sign-in"
-            onSubmit={(e) => {
-              e.preventDefault();
-              accounts.finishSignIn(code, label);
-            }}
-          >
-            <p className="text-muted-foreground text-sm">
-              The sign-in page opened in a new tab.{" "}
-              <a
-                className="text-primary underline-offset-4 hover:underline"
-                href={signIn.url}
-                rel="noopener noreferrer"
-                target="_blank"
-              >
-                Open it again
-              </a>
-            </p>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="mimic-sign-in-code">Code</Label>
-              <Input
-                autoComplete="off"
-                className="font-mono"
-                id="mimic-sign-in-code"
-                onChange={(e) => setCode(e.target.value)}
-                spellCheck={false}
-                value={code}
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="mimic-sign-in-label">Name</Label>
-              <Input
-                autoComplete="off"
-                id="mimic-sign-in-label"
-                maxLength={200}
-                onChange={(e) => setLabel(e.target.value)}
-                placeholder="Anthropic"
-                value={label}
-              />
-              <span className="text-muted-foreground text-xs">
-                How the account shows in this list. Optional.
-              </span>
-            </div>
-          </form>
-        ) : null}
-        {accounts.signInFailure === null ? null : (
-          <p className="text-destructive text-sm" role="alert">
-            {accounts.signInFailure}
-          </p>
-        )}
-        <DialogFooter>
-          {/* Keyed apart: one element reused would become the submit button before the start click's default action. */}
-          {signIn.step === "code" ? (
-            <Button disabled={accounts.finishing} form="mimic-sign-in" key="finish" type="submit">
-              {accounts.finishing ? "Adding…" : "Add account"}
-            </Button>
-          ) : (
-            <Button disabled={accounts.starting} key="start" onClick={accounts.startSignIn}>
-              {accounts.starting ? "Opening…" : "Open the sign-in page"}
-            </Button>
-          )}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }
 

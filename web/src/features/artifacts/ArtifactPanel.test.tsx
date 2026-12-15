@@ -15,8 +15,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useState } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { READY_MS } from "@/components/SandboxFrame";
 import { DockProvider, useDock } from "@/features/dock/DockProvider";
-import { READY_MS } from "@/features/plugins/SandboxFrame";
 import { webPlatform } from "@/platform";
 import { ArtifactPanel } from "./ArtifactPanel";
 

@@ -9,9 +9,9 @@ import { useRouter } from "@tanstack/react-router";
 import { SessionLink } from "@/components/panel/SessionLink";
 import { AskRow } from "@/features/asks/AskRow";
 import { BAND_ROW, NeedsBand } from "@/features/asks/NeedsBand";
+import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { StatusBadge } from "@/features/sessions/StatusBadge";
 import { AskMain, sessionNames } from "@/features/workspace/Alerts";
-import { WorkspacePage } from "@/features/workspace/Page";
 
 /** One row of the strip: 32px at the desk, wrapping under a finger so its buttons keep their 44px. */
 

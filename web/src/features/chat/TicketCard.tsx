@@ -30,7 +30,7 @@ import { memo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UpgradeDialog } from "@/features/upgrade/UpgradeDialog";
-import { TaskChip } from "./TaskText";
+import { TaskChip } from "./TaskChip";
 
 type Tone = "purple" | "ok" | "warn" | "info" | "outline";
 

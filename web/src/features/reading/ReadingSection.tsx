@@ -129,7 +129,12 @@ function Segments<V extends string>({
         aria-describedby={`${id}-hint`}
         aria-labelledby={`${id}-label`}
         className="flex shrink-0 rounded-lg border border-input bg-card p-0.5"
-        onValueChange={(next) => onChange(next as V)}
+        onValueChange={(next) => {
+          const picked = options.find((o) => o.value === next);
+          if (picked !== undefined) {
+            onChange(picked.value);
+          }
+        }}
         value={value}
       >
         {options.map((o) => (

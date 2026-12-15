@@ -7,9 +7,20 @@
 export const FIELD_WIDTH = 320;
 export const FIELD_ROOM = 120;
 
+/** Room under a selection for the Cite button, in px: less, and it stands over the selection. */
+export const BUTTON_ROOM = 44;
+
+/** The least space kept between a popover and either side edge of the frame, in px. */
+export const FRAME_MARGIN = 8;
+
+/** The comment field's width in a frame `width` wide: its own, narrowed to keep `FRAME_MARGIN` on both sides. */
+export function fieldWidth(width: number): number {
+  return Math.min(FIELD_WIDTH, width - 2 * FRAME_MARGIN);
+}
+
 /** `centre` kept far enough from the frame's edges that a box `size` wide, centred on it, stays inside. */
 export function clamp(centre: number, size: number, width: number): number {
-  const half = Math.min(size, width - 16) / 2 + 8;
+  const half = Math.min(size, width - 2 * FRAME_MARGIN) / 2 + FRAME_MARGIN;
   return Math.min(Math.max(centre, half), width - half);
 }
 

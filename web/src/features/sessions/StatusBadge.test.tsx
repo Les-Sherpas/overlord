@@ -10,7 +10,7 @@ afterEach(cleanup);
 
 describe("a status badge", () => {
   it("says the owner's word, the runtime's only on hover", () => {
-    render(<StatusBadge status="between" vocab={VOCAB} wordy />);
+    render(<StatusBadge status="between" vocab={VOCAB} />);
     expect(screen.getByText("Waiting").closest("[title]")?.getAttribute("title")).toBe(
       "Waiting · between turns: still assigned, no turn running now",
     );

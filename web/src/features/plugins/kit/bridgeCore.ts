@@ -13,9 +13,9 @@ import type {
   PluginThemeTokens,
   PluginTopic,
 } from "@overlord/api/client/types.gen";
-import { isAppShortcut, SCHEME_ATTRIBUTE } from "@overlord/core/artifacts/kit/messages";
 // The kit's object is built as the SDK's own type, so the SDK plugin authors use cannot drift from what the kit offers.
 import type { KitInit, OverlordPlugin } from "@overlord/plugin-sdk";
+import { forwardAppShortcuts, fromParent, setSchemeAttribute } from "../../../components/frameKit";
 
 /** A request the host refused or could not do: its code, and its reason when the host knows more (contract 1.3). */
 export class PluginRequestError extends Error {
@@ -37,13 +37,8 @@ type Pending = {
 
 /** The host's frame, as `{v, kind, ...}`; null for anything else or from anyone else. */
 function readHost(event: MessageEvent, parent: Window): Record<string, unknown> | null {
-  const data: unknown = event.data;
-  return event.source === parent &&
-    typeof data === "object" &&
-    data !== null &&
-    (data as { v?: unknown }).v === 1
-    ? (data as Record<string, unknown>)
-    : null;
+  const frame = fromParent(event, parent);
+  return frame?.["v"] === 1 ? frame : null;
 }
 
 /** The host's theme: a colour per token, the scheme, the two font stacks. */
@@ -112,7 +107,7 @@ function applyTheme(doc: Document, theme: PluginThemeTokens): void {
   }
   root.style.setProperty("--font-sans", theme.fonts.sans);
   root.style.setProperty("--font-mono", theme.fonts.mono);
-  root.setAttribute(SCHEME_ATTRIBUTE, theme.scheme);
+  setSchemeAttribute(doc, theme.scheme);
 }
 
 /** Settles the request a `result` frame answers: with its value, or with its typed error. */
@@ -129,23 +124,6 @@ function settle(request: Pending | undefined, frame: Record<string, unknown>): v
       "message" in error && typeof error.message === "string" ? error.message : "The host refused.",
       "reason" in error ? reasonOf(error.reason) : null,
     ),
-  );
-}
-
-/** Hands Escape and the dock's fold shortcut, pressed in the frame, to the host. */
-function forwardKeys(doc: Document, parent: Window, token: string, signal: AbortSignal): void {
-  doc.addEventListener(
-    "keydown",
-    (event) => {
-      if (isAppShortcut(event)) {
-        const { altKey, code, ctrlKey, key, metaKey, shiftKey } = event;
-        parent.postMessage(
-          { key: { altKey, code, ctrlKey, key, metaKey, shiftKey }, kind: "key", token, v: 1 },
-          "*",
-        );
-      }
-    },
-    { capture: true, signal },
   );
 }
 
@@ -200,49 +178,81 @@ export function install(win: Window, parent: Window = win.parent): () => void {
     setSubtitle: (text) => done(act({ a: "setSubtitle", text })),
   };
   Object.assign(win, { overlordPlugin: api });
+  /** What each of the host's frames does, by its `kind`: a frame whose fields do not check out does nothing. */
+  const onFrame = new Map<unknown, (frame: Record<string, unknown>) => void>([
+    [
+      "init",
+      (frame) => {
+        const theme = frame["theme"];
+        if (isTheme(theme) && isInit(frame)) {
+          applyTheme(doc, theme);
+          init(frame);
+          themed = true;
+        }
+      },
+    ],
+    [
+      "theme",
+      (frame) => {
+        const theme = frame["theme"];
+        if (isTheme(theme)) {
+          applyTheme(doc, theme);
+          if (themed) {
+            for (const listener of listeners) {
+              listener(theme);
+            }
+          }
+          themed = true;
+        }
+      },
+    ],
+    [
+      "changed",
+      (frame) => {
+        const topics = frame["topics"];
+        if (isTopics(topics)) {
+          for (const listener of changedListeners) {
+            listener(topics);
+          }
+        }
+      },
+    ],
+    [
+      "result",
+      (frame) => {
+        const id = frame["id"];
+        if (typeof id === "number") {
+          settle(pending.get(id), frame);
+          pending.delete(id);
+        }
+      },
+    ],
+    [
+      "session-event",
+      (frame) => {
+        const { event, session } = frame;
+        if (typeof session === "string" && typeof event === "object" && event !== null) {
+          for (const listener of sessionListeners) {
+            // The event's fields are the followed session's own, relayed as the host read them.
+            listener(session, event as PluginSessionEvent);
+          }
+        }
+      },
+    ],
+  ]);
   win.addEventListener(
     "message",
     (event) => {
       const frame = readHost(event, parent);
-      if (frame === null) {
-        return;
-      }
-      const topics = frame["topics"];
-      const theme = frame["theme"];
-      if (isTheme(theme) && isInit(frame)) {
-        applyTheme(doc, theme);
-        init(frame);
-        themed = true;
-      } else if (frame["kind"] === "theme" && isTheme(theme)) {
-        applyTheme(doc, theme);
-        if (themed) {
-          for (const listener of listeners) {
-            listener(theme);
-          }
-        }
-        themed = true;
-      } else if (frame["kind"] === "changed" && isTopics(topics)) {
-        for (const listener of changedListeners) {
-          listener(topics);
-        }
-      } else if (frame["kind"] === "result" && typeof frame["id"] === "number") {
-        settle(pending.get(frame["id"]), frame);
-        pending.delete(frame["id"]);
-      } else if (
-        frame["kind"] === "session-event" &&
-        typeof frame["session"] === "string" &&
-        typeof frame["event"] === "object" &&
-        frame["event"] !== null
-      ) {
-        for (const listener of sessionListeners) {
-          // The event's fields are the followed session's own, relayed as the host read them.
-          listener(frame["session"], frame["event"] as PluginSessionEvent);
-        }
+      if (frame !== null) {
+        onFrame.get(frame["kind"])?.(frame);
       }
     },
     { signal: stop.signal },
   );
-  forwardKeys(doc, parent, token, stop.signal);
+  forwardAppShortcuts(doc, stop.signal, (key) =>
+    parent.postMessage({ key, kind: "key", token, v: 1 }, "*"),
+  );
   parent.postMessage({ kind: "ready", token, v: 1 }, "*");
   return () => stop.abort();
 }

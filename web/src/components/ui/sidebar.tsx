@@ -315,23 +315,11 @@ const RAIL_EDGE =
   "absolute inset-y-0 z-chrome hidden w-4 transition-all ease-linear group-data-[side=left]:-right-4 group-data-[side=right]:left-0 after:absolute after:inset-y-0 after:start-1/2 after:w-[2px] hover:after:bg-sidebar-border sm:flex ltr:-translate-x-1/2 rtl:-translate-x-1/2";
 
 /**
- * The rail's edge. Folded, a click unfolds it. Unfolded on a desktop it is a `separator`: dragged, or arrowed while
- * focused, it sets the rail's width (kept across reloads once the pointer lets go); a click without a drag folds it.
+ * The rail's edge. Folded, a click unfolds it. Unfolded on a desktop it is a `separator` (`SidebarRailHandle`).
  */
 function SidebarRail({ className }: { className?: string }) {
   const { toggleSidebar, state, isMobile } = useSidebar();
   const rail = React.useContext(RailWidthContext);
-  /** The press in progress: where it started, the width then, the width drawn last, and whether it became a drag. */
-  const press = React.useRef<{
-    x: number;
-    from: number;
-    to: number;
-    sign: number;
-    dragged: boolean;
-  } | null>(null);
-  /** Set when a drag ends, so the click that follows it does not fold the rail. */
-  const swallowClick = React.useRef(false);
-
   if (state === "collapsed" || isMobile || rail === null) {
     return (
       <button
@@ -355,6 +343,32 @@ function SidebarRail({ className }: { className?: string }) {
     );
   }
 
+  return <SidebarRailHandle className={className} rail={rail} toggleSidebar={toggleSidebar} />;
+}
+
+/**
+ * The unfolded rail's edge: dragged, or arrowed while focused, it sets the rail's width (kept across reloads once the
+ * pointer lets go); a click without a drag folds it.
+ */
+function SidebarRailHandle({
+  className,
+  rail,
+  toggleSidebar,
+}: {
+  className?: string | undefined;
+  rail: RailWidth;
+  toggleSidebar: () => void;
+}) {
+  /** The press in progress: where it started, the width then, the width drawn last, and whether it became a drag. */
+  const press = React.useRef<{
+    x: number;
+    from: number;
+    to: number;
+    sign: number;
+    dragged: boolean;
+  } | null>(null);
+  /** Set when a drag ends, so the click that follows it does not fold the rail. */
+  const swallowClick = React.useRef(false);
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const wanted: Record<string, number> = {
       ArrowLeft: rail.width - RAIL_STEP_PX,

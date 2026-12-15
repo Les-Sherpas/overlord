@@ -32,6 +32,7 @@ import { cn } from "cn";
 import { LockIcon, RefreshCwIcon, RotateCcw, Trash2 } from "lucide-react";
 import { memo, useCallback, useEffect, useId, useRef } from "react";
 import { Callout } from "@/components/panel/Callout";
+import { TAP_BAND_MIN_W } from "@/components/tapTarget";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -59,6 +60,9 @@ import { Ticks } from "./Ticks";
 /** The list every row sits in: one bordered card, the rows divided. */
 export const ROW_LIST = "flex flex-col divide-y rounded-md border bg-card";
 
+/** One item of a pane's own list in a `ROW_LIST` card (a marketplace, an MCP server, a node, a grant): one wrapping line. */
+export const LIST_ITEM = "flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5 text-sm";
+
 /** A titled part's small heading above its list. */
 export const PART_HEADING =
   "px-1 font-semibold text-muted-foreground text-2xs uppercase tracking-[0.08em]";
@@ -71,8 +75,7 @@ export const FOCUSABLE =
   "input:not([disabled]), button:not([disabled]), [role=switch], [role=combobox]";
 
 /** A row's fold (More, Details): a line of small text, its touch target 44 px tall around it. */
-const SUMMARY =
-  "relative w-fit cursor-pointer py-1 marker:text-subtle-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:top-1/2 pointer-coarse:after:h-11 pointer-coarse:after:min-w-11 pointer-coarse:after:-translate-y-1/2";
+const SUMMARY = `relative w-fit cursor-pointer py-1 marker:text-subtle-foreground ${TAP_BAND_MIN_W}`;
 
 /**
  * The row's state, with keyboard focus kept on its control through a write, a reset and a refused write: a control the

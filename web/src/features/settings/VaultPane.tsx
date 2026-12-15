@@ -30,7 +30,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { PART_HEADING, ROW_LIST } from "./Row";
+import { LIST_ITEM, PART_HEADING, ROW_LIST } from "./Row";
 
 /** Each password manager's name as its maker writes it; a capability this page does not know reads as sent. */
 const PROVIDER_NAMES: Readonly<Record<string, string>> = {
@@ -71,7 +71,7 @@ function GrantRow({
 }) {
   const until = msOf(grant.until_ts);
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5 text-sm">
+    <li className={LIST_ITEM}>
       <div className="flex min-w-0 flex-[1_1_16rem] flex-col gap-0.5">
         <span className="flex flex-wrap items-baseline gap-x-2">
           <span className="font-medium">{providerName(grant.provider)}</span>
@@ -160,7 +160,7 @@ function ReleaseLine({ node }: { readonly node: VaultNodeView }) {
 function NodeRow({ node }: { readonly node: VaultNodeView }) {
   const vaults = vaultCapabilities(node);
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5 text-sm">
+    <li className={LIST_ITEM}>
       <span className="flex min-w-0 flex-[1_1_12rem] flex-wrap items-center gap-x-2 gap-y-0.5">
         <span className="min-w-0 font-medium wrap-anywhere">{node.name}</span>
         <OnlineMark online={node.online} />

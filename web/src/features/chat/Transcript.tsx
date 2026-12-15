@@ -24,10 +24,11 @@ import { useReading } from "@/features/reading/reading";
 import { TableEmpty } from "@/features/table/TableEmpty";
 import { scrollBehavior } from "@/lib/motion";
 import { AskCard } from "./AskCard";
-import { FLASH } from "./Cited";
 import { CiteSelection } from "./CiteSelection";
+import { FLASH } from "./flash";
 import { Group } from "./Group";
 import { Message } from "./Message";
+import { NAV_KEY_ATTR } from "./navigator/measureLog";
 import { Navigator } from "./navigator/Navigator";
 import { TicketCard } from "./TicketCard";
 import { Unsent } from "./Unsent";
@@ -202,7 +203,7 @@ function Anchored({
   readonly navKey: string;
 }) {
   return (
-    <div className={cn(FLASH, className)} data-nav-key={navKey}>
+    <div className={cn(FLASH, className)} {...{ [NAV_KEY_ATTR]: navKey }}>
       {children}
     </div>
   );
@@ -335,9 +336,9 @@ export function Transcript({
   const kept = useRef<{ readonly key: string; readonly top: number } | null>(null);
   const keepTopRow = useCallback(() => {
     const log = view.current;
-    const row = content.current?.querySelector<HTMLElement>("[data-nav-key]");
-    const key = row?.dataset["navKey"];
-    if (log !== null && row != null && key !== undefined) {
+    const row = content.current?.querySelector<HTMLElement>(`[${NAV_KEY_ATTR}]`);
+    const key = row?.getAttribute(NAV_KEY_ATTR);
+    if (log !== null && row != null && key != null) {
       kept.current = {
         key,
         top: row.getBoundingClientRect().top - log.getBoundingClientRect().top,
@@ -365,8 +366,8 @@ export function Transcript({
       return;
     }
     kept.current = null;
-    const row = [...log.querySelectorAll<HTMLElement>("[data-nav-key]")].find(
-      (one) => one.dataset["navKey"] === was.key,
+    const row = [...log.querySelectorAll<HTMLElement>(`[${NAV_KEY_ATTR}]`)].find(
+      (one) => one.getAttribute(NAV_KEY_ATTR) === was.key,
     );
     if (row !== undefined) {
       // A row kept for the reader above the end: not the view following it.

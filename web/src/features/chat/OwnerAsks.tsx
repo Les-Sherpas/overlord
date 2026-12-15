@@ -6,7 +6,7 @@ import { useRouter } from "@tanstack/react-router";
 import { focusComposer } from "@/components/cite/composerFocus";
 import { AskRow } from "@/features/asks/AskRow";
 import { NeedsBand } from "@/features/asks/NeedsBand";
-import { WorkspacePage } from "@/features/workspace/Page";
+import { WorkspacePage } from "@/features/asks/WorkspacePage";
 
 /**
  * The questions of this chat's own session that its conversation holds no card for (a worker's blocking form), in the warn

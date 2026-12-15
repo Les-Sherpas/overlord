@@ -3,7 +3,14 @@ import { cn } from "cn";
 import { TextQuoteIcon } from "lucide-react";
 import { type RefObject, useEffect, useState } from "react";
 import { CommentField } from "@/components/cite/CommentField";
-import { CLIP, clamp, FIELD_ROOM, FIELD_WIDTH } from "@/components/cite/geometry";
+import {
+  BUTTON_ROOM,
+  CLIP,
+  clamp,
+  FIELD_ROOM,
+  FIELD_WIDTH,
+  fieldWidth,
+} from "@/components/cite/geometry";
 import { Button } from "@/components/ui/button";
 
 type Picked = {
@@ -127,7 +134,7 @@ export function CiteSelection({
           inert={away}
           style={{
             left: clamp(writing.centre, FIELD_WIDTH, writing.width),
-            width: Math.min(FIELD_WIDTH, writing.width - 16),
+            width: fieldWidth(writing.width),
             ...(below
               ? { top: writing.bottom + shift + 6 }
               : { bottom: writing.height - writing.top - shift + 6 }),
@@ -152,7 +159,7 @@ export function CiteSelection({
   if (picked === null) {
     return null;
   }
-  const below = picked.room >= 44;
+  const below = picked.room >= BUTTON_ROOM;
   return (
     <div className={CLIP}>
       <Button

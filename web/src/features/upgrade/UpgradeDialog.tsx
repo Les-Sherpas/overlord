@@ -10,6 +10,7 @@
 import type { UpgradeStatus } from "@overlord/api/client/types.gen";
 import { useUpgradeDialog } from "@overlord/core/upgrade/dialog";
 import { canUpgrade, checkedLine, summary } from "@overlord/core/upgrade/upgrade";
+import { ErrorLine } from "@/components/ErrorLine";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -93,11 +94,7 @@ export function UpgradeDialog({
             {status.log_tail}
           </pre>
         )}
-        {error === null ? null : (
-          <p className="text-destructive text-sm" role="alert">
-            {error}
-          </p>
-        )}
+        {error === null ? null : <ErrorLine>{error}</ErrorLine>}
         {target === null || !canUpgrade(status) ? null : (
           <DialogFooter>
             {status.state === "armed" ? (

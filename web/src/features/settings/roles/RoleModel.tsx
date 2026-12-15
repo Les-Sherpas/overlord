@@ -8,6 +8,7 @@ import { EFFORTS, SAME, useRoleModel } from "@overlord/core/prompts/roleModel";
 import { MainModel } from "@overlord/core/settings/control";
 import { word } from "@overlord/core/vocab";
 import { type ReactNode, useContext, useId } from "react";
+import { ErrorLine } from "@/components/ErrorLine";
 import {
   Select,
   SelectContent,
@@ -115,11 +116,7 @@ export function RoleModel({ project, role }: { readonly project: string; readonl
       {form.modelsError === null ? null : (
         <p className="text-muted-foreground text-sm">Models not read: {form.modelsError}</p>
       )}
-      {form.error === null ? null : (
-        <p className="text-muted-foreground text-sm" role="alert">
-          Not saved: {form.error}
-        </p>
-      )}
+      {form.error === null ? null : <ErrorLine muted>Not saved: {form.error}</ErrorLine>}
     </div>
   );
 }

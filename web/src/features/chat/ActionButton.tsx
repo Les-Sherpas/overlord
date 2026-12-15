@@ -8,7 +8,7 @@ import {
   SquareIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "./ComposerHint";
+import { HintKey } from "./ComposerHint";
 
 const ICONS = {
   queue: ClockIcon,
@@ -77,9 +77,9 @@ export function ActionButton({
       <span className={cn("@max-[400px]:hidden", route !== null && "pointer-coarse:hidden")}>
         {word}
       </span>
-      <Kbd className={cn("@max-[520px]:hidden", route === null && "bg-primary-foreground/16")}>
+      <HintKey className={cn("@max-[520px]:hidden", route === null && "bg-primary-foreground/16")}>
         <CornerDownLeftIcon aria-hidden="true" className="size-3" />
-      </Kbd>
+      </HintKey>
     </Button>
   );
 }

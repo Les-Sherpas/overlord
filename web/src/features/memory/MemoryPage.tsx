@@ -21,7 +21,9 @@ import { agoOrDay, fullDateTime, msOf } from "@overlord/core/time";
 import { cn } from "cn";
 import { BrainIcon, SearchIcon, Trash2Icon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
+import { ErrorLine } from "@/components/ErrorLine";
 import { PageHeader } from "@/components/page/PageHeader";
+import { TAP_BAND_MIN_W } from "@/components/tapTarget";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -36,17 +38,16 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { TableEmpty } from "@/features/table/TableEmpty";
-import { WorkspacePage } from "@/features/workspace/Page";
 import { followInApp } from "@/lib/links";
 import { isOneOf } from "@/lib/oneOf";
 
 /** A text control drawn at its text, hit at 44px on touch by an invisible `after` (the row above and below are never reached). */
-const TAP =
-  "relative w-fit text-xs text-muted-foreground underline-offset-4 hover:underline pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:top-1/2 pointer-coarse:after:h-11 pointer-coarse:after:min-w-11 pointer-coarse:after:-translate-y-1/2";
+const TAP = `relative w-fit text-xs text-muted-foreground underline-offset-4 hover:underline ${TAP_BAND_MIN_W}`;
 
 /** A busy control stays focusable (`aria-disabled`, not `disabled`) and at full contrast, its spinner saying it works. */
-const BUSY = "aria-busy:cursor-progress aria-disabled:not-aria-busy:opacity-50";
+const BUSY_FOCUSABLE = "aria-busy:cursor-progress aria-disabled:not-aria-busy:opacity-50";
 
 /**
  * One memory row: its source, its task or reference, when it was written, its text cut with an expander and, for a
@@ -183,7 +184,7 @@ function RetryButton({
   return (
     <Button
       aria-busy={retrying}
-      className={cn("shrink-0", BUSY)}
+      className={cn("shrink-0", BUSY_FOCUSABLE)}
       disabled={retrying}
       focusableWhenDisabled
       onClick={onRetry}
@@ -302,6 +303,97 @@ function FilterChips({
   );
 }
 
+/** What the page says while `memory.backend` is off or hindsight: why, and the way to Settings to change it. */
+function MemoryUnavailable({
+  page,
+  settings,
+  hrefOf,
+  open,
+}: {
+  readonly page: Page;
+  readonly settings: PanelLink;
+  readonly hrefOf: (link: PanelLink) => string;
+  readonly open: (link: PanelLink) => void;
+}) {
+  return (
+    <TableEmpty
+      action={
+        <a
+          className={buttonVariants({ variant: "outline" })}
+          href={hrefOf(settings)}
+          onClick={(event) => followInApp(event, () => open(settings))}
+        >
+          Change in Settings
+        </a>
+      }
+      description={
+        <>
+          {unavailableSentence(page.backend)}
+          {page.reason === null ? null : <ReasonDetails reason={page.reason} />}
+        </>
+      }
+      icon={<BrainIcon />}
+      title={page.backend === "off" ? "Memory is off" : "Memory lives in Hindsight"}
+    />
+  );
+}
+
+/** The search box with its clear button, and Search. */
+function MemorySearchForm({
+  model,
+  searchBox,
+  showClear,
+}: {
+  readonly model: MemoryPageModel;
+  readonly searchBox: RefObject<HTMLInputElement | null>;
+  readonly showClear: boolean;
+}) {
+  return (
+    <form
+      className="flex items-center gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        model.submit();
+      }}
+    >
+      <div className="relative min-w-0 flex-1">
+        <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          aria-label="Search memory"
+          className={cn(
+            "pl-8 [&::-webkit-search-cancel-button]:appearance-none",
+            showClear && "pr-9",
+          )}
+          enterKeyHint="search"
+          onChange={(event) => model.setDraft(event.target.value)}
+          placeholder="Search memory"
+          ref={searchBox}
+          type="search"
+          value={model.draft}
+        />
+        {showClear ? (
+          <Button
+            aria-label="Clear search"
+            className="absolute top-1/2 right-0.5 -translate-y-1/2"
+            onClick={() => {
+              model.clear();
+              searchBox.current?.focus();
+            }}
+            size="icon-xs"
+            type="button"
+            variant="ghost"
+          >
+            <XIcon />
+          </Button>
+        ) : null}
+      </div>
+      <Button className="shrink-0" type="submit">
+        Search
+      </Button>
+    </form>
+  );
+}
+
 /**
  * The Memory page: what the workspace's local memory holds. A search box ranks rows as `overlord memory search` does
  * (each hit says in words how it ranked); without a search they list newest first, a page at a time. Sources and a
@@ -341,69 +433,10 @@ export function MemoryPage({
       <div className="flex min-h-full flex-col gap-4">
         <PageHeader title="Memory" />
         {unavailable ? (
-          <TableEmpty
-            action={
-              <a
-                className={buttonVariants({ variant: "outline" })}
-                href={hrefOf(settings)}
-                onClick={(event) => followInApp(event, () => open(settings))}
-              >
-                Change in Settings
-              </a>
-            }
-            description={
-              <>
-                {unavailableSentence(page.backend)}
-                {page.reason === null ? null : <ReasonDetails reason={page.reason} />}
-              </>
-            }
-            icon={<BrainIcon />}
-            title={page.backend === "off" ? "Memory is off" : "Memory lives in Hindsight"}
-          />
+          <MemoryUnavailable hrefOf={hrefOf} open={open} page={page} settings={settings} />
         ) : (
           <>
-            <form
-              className="flex items-center gap-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                model.submit();
-              }}
-            >
-              <div className="relative min-w-0 flex-1">
-                <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  aria-label="Search memory"
-                  className={cn(
-                    "pl-8 [&::-webkit-search-cancel-button]:appearance-none",
-                    showClear && "pr-9",
-                  )}
-                  enterKeyHint="search"
-                  onChange={(event) => model.setDraft(event.target.value)}
-                  placeholder="Search memory"
-                  ref={searchBox}
-                  type="search"
-                  value={model.draft}
-                />
-                {showClear ? (
-                  <Button
-                    aria-label="Clear search"
-                    className="absolute top-1/2 right-0.5 -translate-y-1/2"
-                    onClick={() => {
-                      model.clear();
-                      searchBox.current?.focus();
-                    }}
-                    size="icon-xs"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <XIcon />
-                  </Button>
-                ) : null}
-              </div>
-              <Button className="shrink-0" type="submit">
-                Search
-              </Button>
-            </form>
+            <MemorySearchForm model={model} searchBox={searchBox} showClear={showClear} />
             <FilterChips model={model} ref={chips} vocab={vocab} />
             {page === undefined ? (
               model.failure === null ? (
@@ -452,20 +485,16 @@ export function MemoryPage({
               {excerpt(model.asking.text, 200).shown}
             </p>
           )}
-          {model.deleteFailure === null ? null : (
-            <p className="text-sm text-destructive" role="alert">
-              {model.deleteFailure}
-            </p>
-          )}
+          {model.deleteFailure === null ? null : <ErrorLine>{model.deleteFailure}</ErrorLine>}
           {/* While the delete runs both stay focusable, so focus never leaves the open dialog; the dialog refuses to
               close and the hook refuses a second delete. */}
           <AlertDialogFooter>
-            <AlertDialogCancel aria-disabled={model.deleting} className={BUSY}>
+            <AlertDialogCancel aria-disabled={model.deleting} className={BUSY_FOCUSABLE}>
               Keep it
             </AlertDialogCancel>
             <Button
               aria-busy={model.deleting}
-              className={BUSY}
+              className={BUSY_FOCUSABLE}
               disabled={model.deleting}
               focusableWhenDisabled
               onClick={() => void model.confirmDelete()}

@@ -13,11 +13,12 @@ import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { CpuIcon } from "lucide-react";
 import { PageHeader } from "@/components/page/PageHeader";
+import { TAP_BAND } from "@/components/tapTarget";
 import { buttonVariants } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
+import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { TableEmpty } from "@/features/table/TableEmpty";
 import { useDataTable } from "@/features/table/useDataTable";
-import { WorkspacePage } from "@/features/workspace/Page";
 import { followInApp, type InAppLink } from "@/lib/links";
 import { processColumns } from "./columns";
 
@@ -75,7 +76,7 @@ function Meter({
           openOnHover={true}
           render={
             <button
-              className="relative flex cursor-default items-baseline justify-between gap-2 rounded-sm text-left text-xs focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-sm:flex-col max-sm:items-start max-sm:gap-0 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:top-1/2 pointer-coarse:after:h-11 pointer-coarse:after:-translate-y-1/2"
+              className={`relative flex cursor-default items-baseline justify-between gap-2 rounded-sm text-left text-xs focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-sm:flex-col max-sm:items-start max-sm:gap-0 ${TAP_BAND}`}
               type="button"
             />
           }

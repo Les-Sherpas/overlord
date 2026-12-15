@@ -26,6 +26,7 @@ import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { EllipsisIcon, Trash2Icon } from "lucide-react";
 import { useId, useState } from "react";
+import { ErrorLine } from "@/components/ErrorLine";
 import { Callout } from "@/components/panel/Callout";
 import {
   AlertDialog,
@@ -500,11 +501,7 @@ function PluginSettings({
           ))}
         </ul>
       )}
-      {write.isError ? (
-        <p className="text-muted-foreground text-sm" role="alert">
-          Not saved: {messageOf(write.error)}
-        </p>
-      ) : null}
+      {write.isError ? <ErrorLine muted>Not saved: {messageOf(write.error)}</ErrorLine> : null}
     </section>
   );
 }

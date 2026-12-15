@@ -13,7 +13,11 @@ import {
 } from "@overlord/core/chat/navigator/layout";
 import { type RefObject, useEffect, useLayoutEffect, useState } from "react";
 import { scrollBehavior } from "@/lib/motion";
+import { flashRow } from "../flash";
 import { userScrolls } from "../useStickToBottom";
+
+/** The attribute that marks an anchored row with its entry key: the rows the navigator measures and jumps to. */
+export const NAV_KEY_ATTR = "data-nav-key";
 
 const EMPTY: LogLayout = { boxes: new Map(), gutter: 0, height: 0, view: 0 };
 
@@ -21,9 +25,9 @@ const EMPTY: LogLayout = { boxes: new Map(), gutter: 0, height: 0, view: 0 };
 function measure(log: HTMLElement, fluid: boolean): LogLayout {
   const frame = log.getBoundingClientRect();
   const boxes = new Map<string, Box>();
-  for (const row of log.querySelectorAll<HTMLElement>("[data-nav-key]")) {
-    const key = row.dataset["navKey"];
-    if (key !== undefined) {
+  for (const row of log.querySelectorAll<HTMLElement>(`[${NAV_KEY_ATTR}]`)) {
+    const key = row.getAttribute(NAV_KEY_ATTR);
+    if (key !== null) {
       const box = row.getBoundingClientRect();
       boxes.set(key, { height: box.height, top: box.top - frame.top + log.scrollTop });
     }
@@ -99,18 +103,14 @@ export function useScrollTop(log: RefObject<HTMLElement | null>): number {
   return top;
 }
 
-/** How long a row the navigator jumped to stays tinted. */
-const FLASH_HOLD_MS = 1600;
-
 /** Scroll `log` to the row `key` names and tint it a moment: instant for one who asked for less motion. */
 export function jumpTo(log: HTMLElement, key: string): void {
-  const row = log.querySelector<HTMLElement>(`[data-nav-key="${CSS.escape(key)}"]`);
+  const row = log.querySelector<HTMLElement>(`[${NAV_KEY_ATTR}="${CSS.escape(key)}"]`);
   if (row === null) {
     return;
   }
   const top = row.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop;
   userScrolls(log);
   log.scrollTo({ behavior: scrollBehavior(), top: Math.max(0, top - ABOVE) });
-  row.dataset["flash"] = "";
-  window.setTimeout(() => delete row.dataset["flash"], FLASH_HOLD_MS);
+  flashRow(row);
 }
