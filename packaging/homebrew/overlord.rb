@@ -26,7 +26,8 @@ cask "overlord" do
 
   app "Overlord.app"
 
-  # Ad-hoc signed: with the quarantine attribute Homebrew puts on every cask download, Gatekeeper refuses to open it.
+  # The app is Developer ID signed (release.yml fails otherwise) but not yet notarised: with the quarantine attribute
+  # Homebrew puts on every cask download, Gatekeeper refuses to open it. Drop this once releases are notarised.
   # Then the runtime follows the app: the LaunchAgents run ~/.local/share/overlord/current, which no app replaces, so
   # the app's `upgrade` queues this version for the upgrade job (it downloads it, restarts overlord on it, rolls back
   # unless overlordd answers as it). It queues nothing before the first open, which installs the runtime, nor for a

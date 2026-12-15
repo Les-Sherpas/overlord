@@ -1,0 +1,15 @@
+# `cargo deny check advisories sources` (the rust gates, pr.yml and main.yml): every crate in Cargo.lock is checked
+# against the RustSec advisory database, and comes from crates.io only. An ignored advisory names why it cannot reach
+# overlord; remove the line once the crate moves past it.
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
