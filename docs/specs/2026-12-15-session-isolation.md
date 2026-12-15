@@ -51,6 +51,12 @@ extensions with their `lib/`, the `--append-system-prompt` files. When the sessi
 `0700 overlord:overlord` and kills every process of the pool user: the slot's next tenant cannot reach the previous
 one's transcripts. No `GIT_CONFIG_*` variable is set (the guard refuses a push under one).
 
+omp's own hardening would reset an agent dir to owner-only `0700` and `agent.db` to `0600` on every open. That reaches
+the shared agent dir (owner `overlord`, group `overlord-main`): an omp overlordd runs there — the MCP login child of
+Settings, as the owner — would lock every main session out until the host setup re-ran. Under isolation every contained
+omp therefore gets `OMP_AGENT_DIR_SHARED_GROUP=1` (`crate::omp::contained`), keeping the dir setgid `2770` and the
+databases `0660`.
+
 ## Credentials reach a session only through overlordd
 
 - **Models (MIMIC-1).** A session's `models.yml` reads the hub *gateway* key (models only) from

@@ -8,6 +8,7 @@
 #   overlord-stack up                        `up -d` on the pinned digests, wait for overlordd
 #   overlord-stack rollback                  the digests before the last upgrade, `up -d`
 #   overlord-stack keys                      mint the Mimic hub keys that are missing (overlordd's, the sessions', Vigie's)
+#   overlord-stack mimic-login [code#state]  connect a Claude account to the hub: prints the sign-in link, takes the code
 #   overlord-stack status                    the services, their state and health
 #   overlord-stack compose <args...>         `docker compose` on the stack, with its env files
 #
@@ -19,6 +20,9 @@ set -euo pipefail
 dir=${OVERLORD_STACK_DIR:-/opt/overlord-stack}
 key=${OVERLORD_STACK_COSIGN_KEY:-/etc/overlord/cosign.pub}
 self=/usr/local/sbin/overlord-stack
+# overlordd's state (its hub key: mimic-key) and Mimic's hub on the host network.
+state=${OVERLORD_STACK_STATE:-/var/lib/overlord/.local/state/overlord}
+hub_url=${OVERLORD_STACK_HUB_URL:-http://127.0.0.1:8080}
 
 die() { echo "overlord-stack: $*" >&2; exit 1; }
 say() { echo "overlord-stack: $*"; }
@@ -112,6 +116,7 @@ up() {
   [ -f "$dir/images.env" ] || die "no $dir/images.env: \`overlord-stack pull <tag>\` first"
   compose up -d --remove-orphans
   wait_healthy
+  hub_says
 }
 
 upgrade() {
@@ -144,6 +149,97 @@ write_key() {
   install -o "${2%%:*}" -g "${2#*:}" -m "$3" /dev/null "$1.new"
   printf '%s' "$k" >"$1.new"
   mv -f "$1.new" "$1"
+}
+
+# hub_api <method> <path> [<body file>]: the hub's network router with overlordd's instance key, which curl reads from
+# its stdin config (never an argument); the body lands in $reply, the HTTP status is printed.
+hub_api() {
+  # The key file's newline, if any, would break the config line: stripped before it lands inside the quotes.
+  { printf 'header = "Authorization: Bearer '; tr -d '\n\r' <"$state/mimic-key"; printf '"\n'; } \
+    | curl -sS -K - -X "$1" -H 'content-type: application/json' ${3:+--data-binary "@$3"} -o "$reply" \
+      -w '%{http_code}' "$hub_url$2" \
+    || die "the hub did not answer at $hub_url"
+}
+
+# What the hub said in $reply: proxyd's `{"error": "<message>"}` or `{"error": {"message": …}}`, else the body.
+hub_refusal() {
+  python3 -c 'import json, sys
+body = sys.stdin.read()
+try:
+    e = json.loads(body).get("error")
+    print(e.get("message") if isinstance(e, dict) else e or body)
+except Exception:
+    print(body.strip()[:300])' <"$reply"
+}
+
+# hub_models: the HTTP status of the hub's /v1/models with overlordd's key; the count of the models it lists, when 200.
+hub_models() {
+  local status
+  status=$(hub_api GET /v1/models) || exit 1
+  if [ "$status" = 200 ]; then
+    echo "200 $(python3 -c 'import json, sys; print(len(json.load(sys.stdin).get("data", [])))' <"$reply")"
+  else
+    echo "$status"
+  fi
+}
+
+# The end of `up`: whether the hub serves models, and what to run when it has no Claude account yet.
+hub_says() {
+  if [ ! -s "$state/mimic-key" ]; then
+    say "overlordd has no hub key yet: \`overlord-stack keys\`, then \`overlord-stack mimic-login\` to connect a Claude account"
+    return 0
+  fi
+  reply=$(mktemp)
+  local said
+  said=$(hub_models) || { rm -f "$reply"; return 0; }
+  case $said in
+    "200 "*) say "the hub serves ${said#200 } models" ;;
+    503) say "the hub has no Claude account connected: \`overlord-stack mimic-login\`, or Settings › Models in the web app" ;;
+    *) say "the hub answers /v1/models $said: $(hub_refusal)" ;;
+  esac
+  rm -f "$reply"
+}
+
+# mimic-login [<code#state>]: a Claude account connected to the hub, with no SSH into its container. Without a code it
+# starts the sign-in, prints the link and reads the code from stdin (typed at the prompt, or piped); with no code there
+# it ends, and `mimic-login <code#state>` finishes that same sign-in later (a new start replaces it). Then it waits for
+# the hub's /v1/models to answer 200: overlordd's next round (a minute at most) writes its models.yml from it.
+mimic_login() {
+  local code=${1:-} status said
+  [ -s "$state/mimic-key" ] || die "no hub key for overlordd at $state/mimic-key: \`overlord-stack keys\` mints it"
+  # Globals: the EXIT trap runs after this function's locals are gone.
+  reply=$(mktemp)
+  body=$(mktemp)
+  trap 'rm -f "$reply" "$body"' EXIT
+  if [ -z "$code" ]; then
+    status=$(hub_api POST /control/oauth/start) || exit 1
+    [ "$status" = 200 ] || die "the hub did not start a sign-in ($status): $(hub_refusal)"
+    say "open this link, sign in to the Claude account, and copy the code the page ends on (<code>#<state>):"
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["url"])' <"$reply"
+    if [ -t 0 ]; then
+      read -r -p "code: " code || true
+    else
+      read -r code || true
+    fi
+    if [ -z "$code" ]; then
+      say "no code read: finish with \`overlord-stack mimic-login '<code>#<state>'\`"
+      return 0
+    fi
+  fi
+  [[ $code == *#* ]] || die "the code is <code>#<state>, as the sign-in page shows it: what was given has no #"
+  printf '%s' "$code" | python3 -c 'import json, sys; print(json.dumps({"code": sys.stdin.read().strip()}))' >"$body"
+  status=$(hub_api POST /control/oauth/finish "$body") || exit 1
+  [ "$status" = 200 ] || die "the hub refused the code ($status): $(hub_refusal)"
+  say "the hub took the account"
+  for _ in $(seq 30); do
+    said=$(hub_models)
+    if [ "${said%% *}" = 200 ]; then
+      say "the hub serves ${said#200 } models: overlordd writes its models.yml within a minute"
+      return 0
+    fi
+    sleep 1
+  done
+  die "the hub still answers /v1/models $said: $(hub_refusal)"
 }
 
 # The Mimic keys overlord-ansible's roles mimic_hub, session_isolation (mimic.yml) and vigie minted. Each is minted again
@@ -206,7 +302,8 @@ case $cmd in
   up) up ;;
   rollback) rollback ;;
   keys) keys ;;
+  mimic-login) mimic_login "$@" ;;
   status) compose ps ;;
   compose) compose "$@" ;;
-  *) sed -n '2,12p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
 esac

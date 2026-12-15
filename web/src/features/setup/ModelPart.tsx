@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { ConnectClaudeAccount } from "../usage/ConnectClaudeAccount";
 import { TechnicalDetail } from "./Detail";
 import { Field } from "./Field";
 import { ModelPicker } from "./ModelPicker";
@@ -222,15 +223,18 @@ function ReadFailed({ said, error }: { readonly said: string; readonly error: un
 
 /**
  * The AI model part's content: Mimic's address and key as one form, or, once Mimic answers with its key, that it is
- * connected; whenever the catalog lists models, they are one picker away. A session host that is down shows what to
- * run and Check again. The part reads again by itself on focus and while it waits on a model.
+ * connected, or the Claude sign-in while it has no account; whenever the catalog lists models, they are one picker
+ * away. A session host that is down shows what to run and Check again. The part reads again by itself on focus and
+ * while it waits on a model.
  */
 export function ModelPart({
+  project,
   query,
   models,
   model,
   onModel,
 }: {
+  readonly project: string;
   readonly query: UseQueryResult<Preflight>;
   readonly models: UseQueryResult<Models>;
   readonly model: string | null;
@@ -275,6 +279,8 @@ export function ModelPart({
           <CircleCheck aria-hidden className="size-5 text-ok-core" />
           Connected through Mimic{data.mimicUrl === undefined ? "" : ` at ${data.mimicUrl}`}
         </p>
+      ) : data.mimic === "no-account" ? (
+        <ConnectClaudeAccount project={project} />
       ) : (
         <MimicForm data={data} />
       )}

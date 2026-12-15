@@ -38,7 +38,7 @@ The owner talks to one main session, which plans, delegates to sessions, routes 
   - `/`: the main session's chat, with its Brief.
   - `/tasks`: a flat table of the tasks, no session in it; `/tasks?task=<slug>` opens a task beside it.
   - `/sessions/<name>`: a chat with any session.
-  - `/inbox`, `/merge` (the merge queue), `/processes`, `/roles`, `/schedules` and `/settings`.
+  - `/inbox`, `/messages` (inbound Slack, Gmail, WhatsApp and iMessage messages waiting on a reply, read-only), `/merge` (the merge queue), `/processes`, `/roles`, `/schedules` and `/settings`.
   - `/setup`: the setup, one form: choose an AI model, name the workspace.
 - **No workspace:** a project with no workspace shows "No workspace exists for <project> yet.", a link to `/setup`, and the workspaces recorded on the host.
 

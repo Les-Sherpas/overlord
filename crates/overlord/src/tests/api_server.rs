@@ -475,6 +475,25 @@ async fn mimic_says_where_it_is_whether_it_answers_and_what_it_serves() {
             .contains("refused its key"),
         "{refused}"
     );
+    // A hub that takes the key but has no Claude account is its own state: the card offers the sign-in.
+    fake.require_key(overlord_testkit::fake_anthropic::API_KEY);
+    fake.serve_no_account();
+    let mut deps = deps_on(&f, &clock);
+    deps.env = fake.mimic_env(dir.path());
+    let empty = get(&app(deps), &path).await.json();
+    assert_eq!(
+        (&empty["status"], &empty["models"]),
+        (&json!("no-account"), &json!([])),
+        "{empty}"
+    );
+    assert!(
+        empty["detail"]
+            .as_str()
+            .unwrap()
+            .contains("has no Claude account connected: connect one in Settings › Models"),
+        "{empty}"
+    );
+    fake.fail_models(None);
     // A key file that is no key is a fault to show, not "not configured".
     let mut deps = deps_on(&f, &clock);
     deps.env = fake.mimic_env(dir.path());

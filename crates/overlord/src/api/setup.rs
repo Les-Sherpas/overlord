@@ -113,7 +113,10 @@ pub async fn preflight(deps: &ApiDeps, catalog: Option<&CatalogFn>) -> Preflight
         let mimic = crate::mimic::state::probe(&deps.env).await;
         let counted = async {
             if let (
-                Standing::Unconfigured | Standing::Unreachable | Standing::Refused,
+                Standing::Unconfigured
+                | Standing::Unreachable
+                | Standing::Refused
+                | Standing::NoAccount,
                 Some(detail),
             ) = (mimic.standing, &mimic.detail)
             {

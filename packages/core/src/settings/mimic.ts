@@ -29,6 +29,12 @@ const STATES: Record<
     says: "Mimic does not answer at its address, or refuses its key: sessions' turns and overlord's own model calls fail until it does.",
     fix: "Start Mimic, or fix its address or key above; sessions go on by themselves once it answers.",
   },
+  "no-account": {
+    badge: "No Claude account",
+    tone: "destructive",
+    says: "Mimic answers with its key, but has no Claude account connected: no model call can be made until one is.",
+    fix: "Connect a Claude account below.",
+  },
   "not-configured": {
     badge: "Not set up",
     tone: "destructive",

@@ -182,6 +182,7 @@ describe("the signed-in shell", () => {
       "/",
       "/tasks",
       "/inbox",
+      "/messages",
       "/processes",
       "/browser",
       "/roles",

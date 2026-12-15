@@ -102,6 +102,10 @@ async fn sign_in_finish(
     accounts(&call)?
         .finish_sign_in(body.code.trim(), body.label.as_deref().map(str::trim))
         .await?;
+    // A first account makes the hub serve models: write models.yml now, not at the boot loop's next round.
+    if let crate::mimic::sync::Outcome::Kept(why) = crate::mimic::sync::sync(&call.deps.env).await {
+        tracing::info!("overlordd: models.yml kept after a sign-in: {why}");
+    }
     ok(fresh_usage(&call).await?)
 }
 

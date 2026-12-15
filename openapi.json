@@ -21512,6 +21512,7 @@
         "enum": [
           "not-configured",
           "unreachable",
+          "no-account",
           "running"
         ]
       },
@@ -24761,6 +24762,7 @@
               "unconfigured",
               "unreachable",
               "refused",
+              "no-account",
               "connected"
             ]
           },
