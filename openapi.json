@@ -7193,7 +7193,7 @@
             }
           },
           "403": {
-            "description": "A session's token, or a passkey session's mutation without a listed Origin or its x-overlord-csrf",
+            "description": "A session's token, or a web session's mutation without a listed Origin or its x-overlord-csrf",
             "content": {
               "application/json": {
                 "schema": {
@@ -7213,7 +7213,7 @@
             }
           },
           "409": {
-            "description": "Not the user's passkey session (the bearer, a client token), the request is decided already, the digest is not its command's, or its session is no longer on the node",
+            "description": "Not the user's web session (the bearer, a client token), the request is decided already, the digest is not its command's, or its session is no longer on the node",
             "content": {
               "application/json": {
                 "schema": {
@@ -7333,7 +7333,7 @@
             }
           },
           "403": {
-            "description": "A session's token, or a passkey session's mutation without a listed Origin or its x-overlord-csrf",
+            "description": "A session's token, or a web session's mutation without a listed Origin or its x-overlord-csrf",
             "content": {
               "application/json": {
                 "schema": {
@@ -7353,7 +7353,7 @@
             }
           },
           "409": {
-            "description": "Not the user's passkey session (the bearer, a client token), or the approval is no longer waiting",
+            "description": "Not the user's web session (the bearer, a client token), or the approval is no longer waiting",
             "content": {
               "application/json": {
                 "schema": {
@@ -7442,7 +7442,7 @@
             }
           },
           "403": {
-            "description": "A session's token, or a passkey session's mutation without a listed Origin or its x-overlord-csrf",
+            "description": "A session's token, or a web session's mutation without a listed Origin or its x-overlord-csrf",
             "content": {
               "application/json": {
                 "schema": {
@@ -7462,7 +7462,7 @@
             }
           },
           "409": {
-            "description": "Not the user's passkey session, or the node refused the revoke",
+            "description": "Not the user's web session, or the node refused the revoke",
             "content": {
               "application/json": {
                 "schema": {
@@ -10217,141 +10217,32 @@
         }
       }
     },
-    "/api/auth/register/options": {
-      "post": {
+    "/api/auth/google/start": {
+      "get": {
         "tags": [
           "auth"
         ],
-        "summary": "Start a passkey registration: the first passkey needs the enrollment token, any later one a fresh session",
+        "summary": "Start a Google sign-in: a browser navigation, sent on to Google's consent screen",
         "security": [
           {}
         ],
-        "responses": {
-          "200": {
-            "description": "The `PublicKeyCredentialCreationOptionsJSON` `PublicKeyCredential.parseCreationOptionsFromJSON` takes",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RegisterOptions"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Overlord is enrolled and the request carries no session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Origin mismatch, a wrong enrollment token or CSRF, or a login older than five minutes",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "The web app is off: this overlordd serves the JSON API alone",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "The body is larger than this route's cap",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many actions from this address or session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The session or passkey store is unreadable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
+        "parameters": [
+          {
+            "name": "redirect",
+            "in": "query",
+            "description": "A path of this origin (`/tickets?x=1`); anything else, or none, returns to `/`.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
-        }
-      }
-    },
-    "/api/auth/register": {
-      "post": {
-        "tags": [
-          "auth"
         ],
-        "summary": "Finish a passkey registration",
-        "security": [
-          {}
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RegisterBody"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
-          "200": {
-            "description": "The passkey is registered",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Registered"
-                }
-              }
-            }
+          "302": {
+            "description": "To Google's authorization endpoint (PKCE S256, scope `openid email`), whose redirect URI is this Host's callback on loopback, else 127.0.0.1's at this listener's port; to `/login?error=disabled` when `OVERLORD_AUTH_ALLOW` lists nobody"
           },
           "400": {
-            "description": "The body is not a registration response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Overlord is enrolled and the request carries no session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A guard refused, the challenge is spent or expired, or the credential did not verify",
+            "description": "The query does not fit",
             "content": {
               "application/json": {
                 "schema": {
@@ -10362,89 +10253,6 @@
           },
           "404": {
             "description": "The web app is off: this overlordd serves the JSON API alone",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "The body is larger than this route's cap",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many actions from this address or session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The session or passkey store is unreadable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/auth/login/options": {
-      "post": {
-        "tags": [
-          "auth"
-        ],
-        "summary": "Start a passkey login",
-        "security": [
-          {}
-        ],
-        "responses": {
-          "200": {
-            "description": "The `PublicKeyCredentialRequestOptionsJSON` `PublicKeyCredential.parseRequestOptionsFromJSON` takes",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LoginOptions"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "The web app is off: this overlordd serves the JSON API alone",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "No passkey is enrolled yet: the enrollment is open",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "The body is larger than this route's cap",
             "content": {
               "application/json": {
                 "schema": {
@@ -10464,7 +10272,7 @@
             }
           },
           "503": {
-            "description": "The session or passkey store is unreadable",
+            "description": "The session store is unreadable",
             "content": {
               "application/json": {
                 "schema": {
@@ -10476,12 +10284,95 @@
         }
       }
     },
-    "/api/auth/login": {
+    "/api/auth/google/callback": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Finish a Google sign-in: Google's redirect, sent on to the page the sign-in returns to",
+        "security": [
+          {}
+        ],
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "Why Google sent no code (`access_denied` when the user declined).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Signed in: the session cookie and the CSRF cookie are set, and the browser goes to the start's `redirect` (`/` by default). Refused: to `/login?error=<slug>`, the slug `expired` (the state is spent, old or unknown), `not-allowed` (Google's address is unverified or not in `OVERLORD_AUTH_ALLOW`), `exchange` (Google refused the code or the profile) or `disabled` (`OVERLORD_AUTH_ALLOW` lists nobody)"
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The web app is off: this overlordd serves the JSON API alone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many attempts from this address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The session store is unreadable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/google/paste": {
       "post": {
         "tags": [
           "auth"
         ],
-        "summary": "Finish a passkey login",
+        "summary": "Finish a Google sign-in from the callback's address, pasted by a browser that could not load it",
         "security": [
           {}
         ],
@@ -10489,7 +10380,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/LoginBody"
+                "$ref": "#/components/schemas/GooglePasteBody"
               }
             }
           },
@@ -10497,17 +10388,17 @@
         },
         "responses": {
           "200": {
-            "description": "Logged in: the session cookie and the CSRF cookie are set",
+            "description": "Signed in: the session cookie and the CSRF cookie are set",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WebSession"
+                  "$ref": "#/components/schemas/SignedIn"
                 }
               }
             }
           },
           "400": {
-            "description": "The body is not an assertion response",
+            "description": "The body is no callback URL: not `{url}`, or its query has no `state`",
             "content": {
               "application/json": {
                 "schema": {
@@ -10517,7 +10408,7 @@
             }
           },
           "403": {
-            "description": "The challenge, the credential or its signature did not verify",
+            "description": "Origin mismatch, or the sign-in is refused: `error` is the slug `expired`, `not-allowed`, `exchange` or `disabled`",
             "content": {
               "application/json": {
                 "schema": {
@@ -10557,7 +10448,7 @@
             }
           },
           "503": {
-            "description": "The session or passkey store is unreadable",
+            "description": "The session store is unreadable",
             "content": {
               "application/json": {
                 "schema": {
@@ -10642,170 +10533,6 @@
         }
       }
     },
-    "/api/auth/passkeys": {
-      "get": {
-        "tags": [
-          "auth"
-        ],
-        "summary": "List the passkeys a session may see",
-        "security": [
-          {}
-        ],
-        "responses": {
-          "200": {
-            "description": "The subject's passkeys",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Passkeys"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "The web app is off: this overlordd serves the JSON API alone",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The session or passkey store is unreadable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "auth"
-        ],
-        "summary": "Revoke a passkey, never the last one",
-        "security": [
-          {}
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RevokeBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "The passkey is revoked",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Done"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body names no credential",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Origin mismatch, a missing or wrong x-overlord-csrf, or a login older than five minutes",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such credential",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The last passkey: add another before revoking this one",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "The body is larger than this route's cap",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many actions from this address or session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The session or passkey store is unreadable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/auth/me": {
       "get": {
         "tags": [
@@ -10847,50 +10574,7 @@
             }
           },
           "503": {
-            "description": "The session or passkey store is unreadable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/auth/enrollment": {
-      "get": {
-        "tags": [
-          "auth"
-        ],
-        "summary": "Whether this Overlord waits for its first passkey",
-        "security": [
-          {}
-        ],
-        "responses": {
-          "200": {
-            "description": "`open`: no passkey was ever enrolled here, or an upgrade cleared them; the first is made with the enrollment token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Enrollment"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "The web app is off: this overlordd serves the JSON API alone",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The session or passkey store is unreadable",
+            "description": "The session store is unreadable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17818,60 +17502,6 @@
           }
         }
       },
-      "AuthenticationResponse": {
-        "type": "object",
-        "description": "`AuthenticationResponseJSON`, as far as the server reads it; `clientExtensionResults` may be missing, as in\n[`RegistrationResponse`].",
-        "required": [
-          "id",
-          "rawId",
-          "type",
-          "response"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "rawId": {
-            "type": "string"
-          },
-          "type": {
-            "type": "string"
-          },
-          "response": {
-            "type": "object",
-            "description": "`AuthenticatorAssertionResponseJSON`.",
-            "required": [
-              "authenticatorData",
-              "clientDataJSON",
-              "signature"
-            ],
-            "properties": {
-              "authenticatorData": {
-                "type": "string"
-              },
-              "clientDataJSON": {
-                "type": "string"
-              },
-              "signature": {
-                "type": "string"
-              },
-              "userHandle": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            }
-          },
-          "clientExtensionResults": {},
-          "authenticatorAttachment": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      },
       "AutoMerge": {
         "type": "string",
         "description": "`merge.auto-merge`: who decides that a ready merge slot is called.",
@@ -18681,42 +18311,6 @@
           }
         }
       },
-      "CredentialDescriptor": {
-        "type": "object",
-        "description": "`PublicKeyCredentialDescriptorJSON`: a credential the browser may use, or must not register again.",
-        "required": [
-          "id",
-          "type"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "type": {
-            "type": "string",
-            "description": "The one credential type WebAuthn has.",
-            "enum": [
-              "public-key"
-            ]
-          },
-          "transports": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "description": "`AuthenticatorTransport`.",
-              "enum": [
-                "usb",
-                "nfc",
-                "ble",
-                "internal",
-                "hybrid",
-                "test",
-                "unknown"
-              ]
-            }
-          }
-        }
-      },
       "Delivered": {
         "type": "object",
         "required": [
@@ -18954,18 +18548,6 @@
           }
         ],
         "description": "A pin that ended, and why ([`ended_why`])."
-      },
-      "Enrollment": {
-        "type": "object",
-        "description": "Whether the first passkey is still to be made.",
-        "required": [
-          "open"
-        ],
-        "properties": {
-          "open": {
-            "type": "boolean"
-          }
-        }
       },
       "EnvMode": {
         "type": "string",
@@ -19842,6 +19424,19 @@
           "source": {
             "type": "string",
             "description": "Where it came from: `account` (the account's own token) or `app`."
+          }
+        }
+      },
+      "GooglePasteBody": {
+        "type": "object",
+        "description": "The address a browser on another machine ended on: the loopback callback, its `code` and `state` in the query.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1
           }
         }
       },
@@ -20795,69 +20390,6 @@
                 "type": "null"
               }
             ]
-          }
-        }
-      },
-      "LoginBody": {
-        "type": "object",
-        "description": "A finished login: the challenge its options carried, and the credential `PublicKeyCredential#toJSON` wrote.",
-        "required": [
-          "challenge",
-          "credential"
-        ],
-        "properties": {
-          "challenge": {
-            "type": "string",
-            "minLength": 1
-          },
-          "credential": {
-            "$ref": "#/components/schemas/AuthenticationResponse"
-          }
-        }
-      },
-      "LoginOptions": {
-        "type": "object",
-        "description": "`PublicKeyCredentialRequestOptionsJSON`, as webauthn-rs writes it.",
-        "required": [
-          "challenge",
-          "rpId",
-          "allowCredentials",
-          "userVerification"
-        ],
-        "properties": {
-          "challenge": {
-            "type": "string"
-          },
-          "timeout": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "rpId": {
-            "type": "string"
-          },
-          "allowCredentials": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CredentialDescriptor"
-            }
-          },
-          "userVerification": {
-            "type": "string",
-            "description": "`UserVerificationRequirement`; overlordd requires it in both ceremonies.",
-            "enum": [
-              "required",
-              "preferred",
-              "discouraged"
-            ]
-          },
-          "extensions": {
-            "type": "object",
-            "description": "The login's extension inputs: uvm.",
-            "properties": {
-              "uvm": {
-                "type": "boolean"
-              }
-            }
           }
         }
       },
@@ -23095,27 +22627,6 @@
             "description": "The notes resolved, by id."
           },
           "detail": {
-            "type": "string"
-          }
-        }
-      },
-      "Passkeys": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/PasskeysItem"
-        }
-      },
-      "PasskeysItem": {
-        "type": "object",
-        "required": [
-          "createdTs",
-          "id"
-        ],
-        "properties": {
-          "createdTs": {
-            "type": "number"
-          },
-          "id": {
             "type": "string"
           }
         }
@@ -25875,232 +25386,6 @@
           }
         }
       },
-      "RegisterBody": {
-        "type": "object",
-        "description": "A finished registration: the challenge its options carried, and the credential `PublicKeyCredential#toJSON` wrote.",
-        "required": [
-          "challenge",
-          "credential"
-        ],
-        "properties": {
-          "challenge": {
-            "type": "string",
-            "minLength": 1
-          },
-          "credential": {
-            "$ref": "#/components/schemas/RegistrationResponse"
-          }
-        }
-      },
-      "RegisterOptions": {
-        "type": "object",
-        "description": "`PublicKeyCredentialCreationOptionsJSON`, as webauthn-rs writes it.",
-        "required": [
-          "rp",
-          "user",
-          "challenge",
-          "pubKeyCredParams"
-        ],
-        "properties": {
-          "rp": {
-            "type": "object",
-            "required": [
-              "id",
-              "name"
-            ],
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              }
-            }
-          },
-          "user": {
-            "type": "object",
-            "description": "`PublicKeyCredentialUserEntityJSON`: `id` is the user handle, base64url.",
-            "required": [
-              "displayName",
-              "id",
-              "name"
-            ],
-            "properties": {
-              "displayName": {
-                "type": "string"
-              },
-              "id": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              }
-            }
-          },
-          "challenge": {
-            "type": "string"
-          },
-          "pubKeyCredParams": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": [
-                "alg",
-                "type"
-              ],
-              "properties": {
-                "alg": {
-                  "type": "integer"
-                },
-                "type": {
-                  "type": "string",
-                  "description": "The one credential type WebAuthn has.",
-                  "enum": [
-                    "public-key"
-                  ]
-                }
-              }
-            }
-          },
-          "timeout": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "excludeCredentials": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CredentialDescriptor"
-            }
-          },
-          "authenticatorSelection": {
-            "type": "object",
-            "required": [
-              "requireResidentKey",
-              "userVerification"
-            ],
-            "properties": {
-              "residentKey": {
-                "type": "string",
-                "description": "`ResidentKeyRequirement`.",
-                "enum": [
-                  "required",
-                  "preferred",
-                  "discouraged"
-                ]
-              },
-              "requireResidentKey": {
-                "type": "boolean"
-              },
-              "userVerification": {
-                "type": "string",
-                "description": "`UserVerificationRequirement`; overlordd requires it in both ceremonies.",
-                "enum": [
-                  "required",
-                  "preferred",
-                  "discouraged"
-                ]
-              }
-            }
-          },
-          "attestation": {
-            "type": "string",
-            "description": "`AttestationConveyancePreference`.",
-            "enum": [
-              "none",
-              "indirect",
-              "direct"
-            ]
-          },
-          "extensions": {
-            "type": "object",
-            "description": "The registration's extension inputs: credProtect (user verification required), uvm and credProps.",
-            "properties": {
-              "credentialProtectionPolicy": {
-                "type": "string",
-                "description": "`credProtect`'s policies.",
-                "enum": [
-                  "userVerificationOptional",
-                  "userVerificationOptionalWithCredentialIDList",
-                  "userVerificationRequired"
-                ]
-              },
-              "enforceCredentialProtectionPolicy": {
-                "type": "boolean"
-              },
-              "uvm": {
-                "type": "boolean"
-              },
-              "credProps": {
-                "type": "boolean"
-              }
-            }
-          }
-        }
-      },
-      "Registered": {
-        "type": "object",
-        "required": [
-          "id"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          }
-        }
-      },
-      "RegistrationResponse": {
-        "type": "object",
-        "description": "`RegistrationResponseJSON`, as far as the server reads it. A member the spec omits when null may come as null from\na browser that writes it anyway; `clientExtensionResults` may be missing (some passkey providers leave it out), as\nwebauthn-rs reads its absence as no extension output.",
-        "required": [
-          "id",
-          "rawId",
-          "type",
-          "response"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "rawId": {
-            "type": "string"
-          },
-          "type": {
-            "type": "string"
-          },
-          "response": {
-            "type": "object",
-            "description": "`AuthenticatorAttestationResponseJSON`, as far as the server reads it.",
-            "required": [
-              "attestationObject",
-              "clientDataJSON"
-            ],
-            "properties": {
-              "attestationObject": {
-                "type": "string"
-              },
-              "clientDataJSON": {
-                "type": "string"
-              },
-              "transports": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "clientExtensionResults": {},
-          "authenticatorAttachment": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      },
       "Removed": {
         "type": "object",
         "required": [
@@ -26414,18 +25699,6 @@
             "items": {
               "$ref": "#/components/schemas/RevisionV1"
             }
-          }
-        }
-      },
-      "RevokeBody": {
-        "type": "object",
-        "required": [
-          "id"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1
           }
         }
       },
@@ -28978,6 +28251,11 @@
             "additionalProperties": {}
           }
         }
+      },
+      "SignedIn": {
+        "type": "object",
+        "description": "An empty JSON object: the session is in the cookies, its CSRF token in `GET /auth/me`.",
+        "additionalProperties": false
       },
       "Size": {
         "type": "string",
@@ -33239,7 +32517,7 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "overlord_sid",
-        "description": "A passkey session from /api/auth/login; `__Host-overlord_sid` when the web origin is https. Mutations also need the listed Origin and `x-overlord-csrf`."
+        "description": "A web session from a Google sign-in (/api/auth/google/start); `__Host-overlord_sid` when the web origin is https. Mutations also need the listed Origin and `x-overlord-csrf`."
       }
     }
   },

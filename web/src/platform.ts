@@ -1,6 +1,5 @@
 import type { ApiPlatform, EventStream, EventStreamHandlers } from "@overlord/api/platform";
 import { env } from "./env";
-import { createCredential, getCredential } from "./lib/webauthn";
 
 const COOKIE = "overlord_csrf";
 
@@ -39,7 +38,6 @@ export const webPlatform: ApiPlatform = {
   baseUrl: env.VITE_OVERLORD_API ?? "",
   credentials: "include",
   openEventStream: openEventSource,
-  passkeys: { create: createCredential, get: getCredential },
   readCsrfCookie: csrfCookie,
   visibility: {
     isHidden: () => document.visibilityState === "hidden",

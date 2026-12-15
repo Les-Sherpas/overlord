@@ -20,7 +20,7 @@ fn api(accounts: &[(&str, &str)]) -> (Api, FakePool) {
     let f = Fixture::new();
     let pool = wired_pool(&f.env, "/control", accounts);
     let mut deps = f.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let session = As::Session(sign_in(&f.open_db(), T0));
     (
         Api {
@@ -342,7 +342,7 @@ async fn without_mimic_every_change_is_a_conflict_to_set_it_up() {
     // The world's home holds no control file and no `mimic.url`: nothing for a change to reach.
     let f = Fixture::new();
     let mut deps = f.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let answer = send(
         &app(deps),
         Method::POST,

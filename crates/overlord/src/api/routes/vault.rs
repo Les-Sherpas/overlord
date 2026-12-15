@@ -1,5 +1,5 @@
 //! Vault grants held by the nodes (docs/specs/2026-12-06-privileged-access.md sections 6, 7 and 10): the panel's vault
-//! pane (`GET /vault`), the user's revoke of a grant (`POST /vault/grants/{grant}/revoke`, the user's passkey session
+//! pane (`GET /vault`), the user's revoke of a grant (`POST /vault/grants/{grant}/revoke`, the user's web session
 //! only), and the cleaning and scan every session's extensions call (`/vault/clean`, `/vault/scan`, open to a
 //! session's token: [`child_may`]).
 
@@ -114,9 +114,9 @@ struct GrantPath {
     responses(
         (status = 200, description = "The pane after the revoke: the node signed the grant out", body = schema::VaultView),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
-        (status = 403, description = "A session's token, or a passkey session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 403, description = "A session's token, or a web session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "No such grant open", body = schema::Error),
-        (status = 409, description = "Not the user's passkey session, or the node refused the revoke", body = schema::Error),
+        (status = 409, description = "Not the user's web session, or the node refused the revoke", body = schema::Error),
         (status = 503, description = "The grant's node is not connected", body = schema::Error),
         (status = 504, description = "The node took the revoke and did not answer in time", body = schema::Error)
     )

@@ -1,45 +1,42 @@
-//! The web app's doors under `/api/auth`: passkey registration and login, sessions, CSRF
-//! and Origin checks on every mutation, rate limits keyed on the address the server saw, an audit row per ceremony,
-//! and a fail-closed 503 when the store cannot be read. These routes bypass the `/api` gate and keep their own
-//! guards, so the action buckets are spent once and an Origin mismatch is refused before anything else.
+//! The web app's doors under `/api/auth`: the Google sign-in (its start, Google's callback, and the callback's address
+//! pasted from another machine), sessions, CSRF and Origin checks on every mutation, rate limits keyed on the address
+//! the server saw, an audit row per sign-in, and a fail-closed 503 when the store cannot be read. These routes bypass
+//! the `/api` gate and keep their own guards, so the action buckets are spent once and an Origin mismatch is refused
+//! before anything else.
 //!
 //! The request bodies are parsed by the handlers themselves, after their guards: a validator would run first and
 //! answer a stranger's malformed body before the Origin check (the dispatch skips body validation under
 //! `/api/auth/`).
+//!
+//! The start and the callback are browser navigations, answered with a 302: the start to Google, the callback to the
+//! page the sign-in returns to, or to `/login?error=<slug>` when it is refused ([`Slug`]). The paste answers JSON.
 
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use overlord_core::Error;
 use overlord_core::json::stringify;
-use serde_json::{Map, Value};
-use webauthn_rs::prelude::{AuthenticationResult, Passkey};
-
-use crate::api::auth::challenges::{ChallengeKind, consume_challenge, store_challenge};
-use crate::api::auth::enrolled::{enrolled_before, mark_enrolled};
-use crate::api::auth::passkey::{PasskeyError, RelyingParty, credential_key};
-use crate::api::auth::passkeys::{
-    add_passkey, credential_of, credential_taken, passkey_count, passkeys_of, remove_passkey,
-    update_passkey, user_handle_of,
-};
-use crate::api::auth::sessions::{
-    SESSION_SECONDS, Session, create_session, csrf_ok, revoke_all, same_token, session_count,
-    sweep_sessions,
-};
-use crate::audit::{AuditEntry, audit};
-use crate::digest::base64url;
+use overlord_core::state::api_port;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::extract::RawBody;
+use crate::api::auth::challenges::{ChallengeKind, consume_challenge, store_challenge};
+use crate::api::auth::google::{Google, Pending, Pkce};
+use crate::api::auth::sessions::{
+    SESSION_SECONDS, Session, create_session, csrf_ok, revoke_all, session_count, sweep_sessions,
+};
+use crate::api::extract::{Query, RawBody};
 use crate::api::gate::read;
 use crate::api::http::{ApiError, Call, Reply, Shared};
 use crate::api::schema;
 use crate::api::session_auth::{cookie, cookie_rules, ip_of, session_of};
-use crate::api::web::WebDeps;
+use crate::api::web::{WebDeps, allowed_emails};
+use crate::audit::{AuditEntry, audit};
+use crate::digest::base64url;
+use crate::digest::random_bytes;
 
-/// A passkey may be added or revoked only from a login this recent; a stolen cookie is not a spare key.
-const FRESH_SECONDS: f64 = 5.0 * 60.0;
+/// Where Google sends the browser back, under this listener.
+const CALLBACK: &str = "/api/auth/google/callback";
 
 /// An auth answer's text, as the status and cookies carry it: compact JSON and a newline, `no-store`.
 fn rendered(status: StatusCode, text: &str, cookies: &[String]) -> Reply {
@@ -51,12 +48,16 @@ fn rendered(status: StatusCode, text: &str, cookies: &[String]) -> Reply {
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
+    set_cookies(headers, cookies);
+    Reply::raw(response)
+}
+
+fn set_cookies(headers: &mut axum::http::HeaderMap, cookies: &[String]) {
     for one in cookies {
         if let Ok(value) = HeaderValue::from_str(one) {
             headers.append(header::SET_COOKIE, value);
         }
     }
-    Reply::raw(response)
 }
 
 /// An auth answer: `value` as compact JSON and a newline, `no-store`, and the cookies it sets.
@@ -77,6 +78,19 @@ fn error(status: StatusCode, message: &str, cookies: &[String]) -> Reply {
     rendered(status, &text, cookies)
 }
 
+/// A navigation's answer: a 302 to `location`, `no-store`, and the cookies it sets.
+fn moved(location: &str, cookies: &[String]) -> Answer {
+    let location = HeaderValue::from_str(location)
+        .map_err(|e| Error::internal(format!("redirect {location:?}: {e}")))?;
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::FOUND;
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::LOCATION, location);
+    set_cookies(headers, cookies);
+    Ok(Reply::raw(response))
+}
+
 type Answer = Result<Reply, ApiError>;
 
 /// A guard's verdict: what passed it, or the refusal to send instead of the route.
@@ -93,15 +107,14 @@ fn web_of(call: &Call) -> Result<WebDeps, ApiError> {
     })
 }
 
-/// A 503 when the session or passkey store cannot be read.
+/// A 503 when the session store cannot be read.
 fn fail_closed(call: &Call) -> Option<Reply> {
-    let db = call.deps.db();
-    if passkey_count(&db).is_ok() && session_count(&db).is_ok() {
+    if session_count(&call.deps.db()).is_ok() {
         None
     } else {
         Some(error(
             StatusCode::SERVICE_UNAVAILABLE,
-            "the session or passkey store is unreadable",
+            "the session store is unreadable",
             &[],
         ))
     }
@@ -115,26 +128,6 @@ fn listed_origin(call: &Call) -> bool {
 
 fn ip(call: &Call, web: &WebDeps) -> Option<String> {
     ip_of(call, &call.deps.guards, web)
-}
-
-/// A ceremony's refusal: its audit row, then the 403 naming why.
-fn refused(
-    call: &Call,
-    web: &WebDeps,
-    (ip, target, verb): (Option<String>, &str, &str),
-    message: &str,
-    cookies: &[String],
-) -> Reply {
-    let entry = AuditEntry {
-        subject: Some(web.subject.clone()),
-        verb: verb.to_owned(),
-        target: Some(target.to_owned()),
-        ip,
-        outcome: "refused",
-        detail: Some(message.to_owned()),
-    };
-    audit(&call.deps.db(), &entry, call.now());
-    error(StatusCode::FORBIDDEN, message, cookies)
 }
 
 /// A mutation from a browser: a listed Origin, a bucket for the peer, the session's CSRF token, one for the session.
@@ -176,235 +169,122 @@ fn mutating(call: &Call, web: &WebDeps) -> Gate<(Session, Vec<String>)> {
     Gate::Pass((session, cookies))
 }
 
-/// Who may add a passkey: the enrollment password while none exists, else a *fresh* session through the same Origin
-/// and CSRF gate every mutation uses.
-fn may_register(call: &Call, web: &WebDeps) -> Result<Gate<(bool, Vec<String>)>, ApiError> {
-    if !enrolled_before(&call.deps.db())? {
-        if !listed_origin(call) {
-            // An Origin mismatch is noise, not an act: no audit row for it, or a stranger could grow the table.
-            return Ok(Gate::Stop(error(
-                StatusCode::FORBIDDEN,
-                "origin mismatch",
-                &[],
-            )));
-        }
-        let given = call.header("x-overlord-enroll");
-        let fits = matches!((web.enroll.token(), given), (Some(want), Some(given)) if same_token(given, &want));
-        if !fits {
-            return Ok(Gate::Stop(error(
-                StatusCode::FORBIDDEN,
-                "the enrollment token is missing or wrong",
-                &[],
-            )));
-        }
-        return Ok(Gate::Pass((true, Vec::new())));
+/// The per-address bucket a sign-in's end spends (the callback, the paste): a client that keeps guessing codes and
+/// states runs dry before it costs Google a call.
+fn attempts_left(call: &Call, ip: Option<&str>) -> Option<Reply> {
+    let key = format!("ip:{}", ip.unwrap_or("local"));
+    if call.deps.guards.ip.take(&key, call.now()) {
+        None
+    } else {
+        Some(error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many attempts from this address",
+            &[],
+        ))
     }
-    let (session, cookies) = match mutating(call, web) {
-        Gate::Pass(found) => found,
-        Gate::Stop(refusal) => return Ok(Gate::Stop(refusal)),
-    };
-    if call.now() - session.created_ts > FRESH_SECONDS {
-        return Ok(Gate::Stop(error(
-            StatusCode::FORBIDDEN,
-            "log in again before adding a passkey",
-            &cookies,
-        )));
-    }
-    Ok(Gate::Pass((false, cookies)))
 }
 
-/// The body's string fields `keys`, each non-empty (zod's `z.string().min(1)`), or `None` when the body is not JSON,
-/// not an object, or misses one.
-fn fields<const N: usize>(body: &[u8], keys: [&str; N]) -> Option<[String; N]> {
-    let body: Map<String, Value> = serde_json::from_slice(body).ok()?;
-    let mut out: [String; N] = std::array::from_fn(|_| String::new());
-    for (slot, key) in out.iter_mut().zip(keys) {
-        match body.get(key) {
-            Some(Value::String(text)) if !text.is_empty() => text.clone_into(slot),
-            _ => return None,
+/// Why a sign-in is refused, as `/login?error=<slug>` and the paste's `error` name it; the web app explains each.
+#[derive(Debug, Clone, Copy)]
+enum Slug {
+    /// The state is spent, older than five minutes, or never minted here.
+    Expired,
+    /// Google's address is not verified, or not one `OVERLORD_AUTH_ALLOW` lists.
+    NotAllowed,
+    /// Google refused the code, or the profile could not be read.
+    Exchange,
+    /// `OVERLORD_AUTH_ALLOW` lists nobody.
+    Disabled,
+    /// The Google client is still the shipped placeholder: the registration in Google Cloud Console has not been
+    /// done, or the binary predates it.
+    Unconfigured,
+}
+
+impl Slug {
+    fn as_str(self) -> &'static str {
+        match self {
+            Slug::Expired => "expired",
+            Slug::NotAllowed => "not-allowed",
+            Slug::Exchange => "exchange",
+            Slug::Disabled => "disabled",
+            Slug::Unconfigured => "unconfigured",
         }
     }
-    Some(out)
-}
 
-/// What a login's options answer when no passkey can sign in: the enrollment is open.
-const NO_PASSKEY: &str = "no passkey is enrolled yet";
-
-/// The passkeys `subject` may log in with or must not register twice.
-fn passkeys(call: &Call, subject: &str) -> Result<Vec<Passkey>, Error> {
-    Ok(passkeys_of(&call.deps.db(), subject)?
-        .into_iter()
-        .map(|one| one.passkey)
-        .collect())
-}
-
-fn register_options(call: &Call) -> Answer {
-    let web = web_of(call)?;
-    if let Some(closed) = fail_closed(call) {
-        return Ok(closed);
-    }
-    let (_, cookies) = match may_register(call, &web)? {
-        Gate::Pass(allowed) => allowed,
-        // No audit row on a refusal here: this route is unauthenticated, and a stranger could grow the table.
-        Gate::Stop(refusal) => return Ok(refusal),
-    };
-    let user_handle = user_handle_of(&call.deps.db(), &web.subject)?;
-    let started = RelyingParty::of(&web)?.start_registration(
-        &web.subject,
-        user_handle,
-        &passkeys(call, &web.subject)?,
-    )?;
-    store_challenge(
-        &call.deps.db(),
-        ChallengeKind::Register,
-        &started.challenge,
-        &started.state,
-        call.now(),
-    )?;
-    answer(StatusCode::OK, started.options, &cookies)
-}
-
-/// The transaction's refusal, or its failure.
-enum TxFail {
-    Refused(String),
-    Core(Error),
-}
-
-impl From<rusqlite::Error> for TxFail {
-    fn from(e: rusqlite::Error) -> TxFail {
-        TxFail::Core(e.into())
+    fn page(self) -> String {
+        format!("/login?error={}", self.as_str())
     }
 }
 
-impl From<Error> for TxFail {
-    fn from(e: Error) -> TxFail {
-        TxFail::Core(e)
+/// Where a sign-in's end leads: a session (its cookies, and the page to return to), or a refusal.
+enum Outcome {
+    Signed {
+        cookies: Vec<String>,
+        redirect: String,
+    },
+    Refused(Slug),
+}
+
+/// The page a sign-in returns to: a path of this origin, else `/`. A URL, a `//host` or a `/\host` would send the
+/// signed-in browser to another site, and anything outside ASCII's visible range cannot stand in a `Location`
+/// (`HeaderValue::from_str` refuses it), so a non-ASCII path — `%2Fcaf%C3%A9` decoded — falls back too.
+fn local_path(redirect: Option<String>) -> String {
+    match redirect {
+        Some(path)
+            if path.starts_with('/')
+                && !path.starts_with("//")
+                && !path.starts_with("/\\")
+                && path.is_ascii()
+                && !path.chars().any(char::is_control) =>
+        {
+            path
+        }
+        _ => "/".to_owned(),
     }
 }
 
-/// The challenge's ceremony state, or the refusal of a challenge this server never minted, already spent, or expired.
-fn take_state(
+/// The redirect URI Google returns to. On a loopback Host (`localhost` or `127.0.0.1`, any port) it is that Host's own
+/// callback, so the session cookie lands on the host the browser already uses; overlordd's listener speaks plain http
+/// there. Any other Host (a tailnet name) is not one Google returns to for this loopback client: the callback is this
+/// listener's on 127.0.0.1, which only a browser on this machine reaches, and the web app offers the paste.
+fn redirect_uri(call: &Call) -> String {
+    let host = call.header("host").unwrap_or_default();
+    let (name, port) = host.rsplit_once(':').unwrap_or((host, ""));
+    let loopback =
+        matches!(name, "localhost" | "127.0.0.1") && port.bytes().all(|b| b.is_ascii_digit());
+    if loopback {
+        format!("http://{host}{CALLBACK}")
+    } else {
+        format!("http://127.0.0.1:{}{CALLBACK}", api_port(&call.deps.env))
+    }
+}
+
+/// A sign-in's audit row: its outcome on `target` (Google's address, once one was read) and why, when refused.
+fn audit_sign_in(
     call: &Call,
-    kind: ChallengeKind,
-    challenge: &str,
-    cookies: &[String],
-) -> Result<Result<String, Reply>, ApiError> {
-    Ok(
-        consume_challenge(&call.deps.db(), kind, challenge, call.now())?.ok_or_else(|| {
-            error(
-                StatusCode::FORBIDDEN,
-                "the challenge is not one this server minted, or it expired",
-                cookies,
-            )
-        }),
-    )
-}
-
-fn register_passkey(call: &Call, body: &[u8]) -> Answer {
-    let web = web_of(call)?;
-    if let Some(closed) = fail_closed(call) {
-        return Ok(closed);
-    }
-    let (enrol, cookies) = match may_register(call, &web)? {
-        Gate::Pass(allowed) => allowed,
-        Gate::Stop(refusal) => return Ok(refusal),
-    };
-    let Ok(body) = serde_json::from_slice::<schema::RegisterBody>(body) else {
-        return Ok(error(
-            StatusCode::BAD_REQUEST,
-            "the body is not a registration response",
-            &cookies,
-        ));
-    };
-    let state = match take_state(call, ChallengeKind::Register, &body.challenge, &cookies)? {
-        Ok(state) => state,
-        Err(refusal) => return Ok(refusal),
-    };
-    let ip = ip(call, &web);
-    let passkey = match RelyingParty::of(&web)?.finish_registration(&body.credential, &state) {
-        Ok(passkey) => passkey,
-        Err(PasskeyError::Refused(message)) => {
-            return Ok(refused(
-                call,
-                &web,
-                (ip, "register", "auth.register"),
-                &message,
-                &cookies,
-            ));
-        }
-        Err(PasskeyError::Crash(e)) => return Err(e.into()),
-    };
-    let id = credential_key(&passkey);
-    match store_passkey(call, &web.subject, enrol, &id, &passkey) {
-        Ok(()) => {}
-        Err(TxFail::Refused(message)) => {
-            return Ok(refused(
-                call,
-                &web,
-                (ip, &id, "auth.register"),
-                &message,
-                &cookies,
-            ));
-        }
-        Err(TxFail::Core(e)) => return Err(e.into()),
-    }
-    if enrol {
-        web.enroll.retire()?;
-    }
+    subject: Option<&str>,
+    (target, ip): (Option<&str>, Option<&str>),
+    refusal: Option<String>,
+) {
     let entry = AuditEntry {
-        subject: Some(web.subject.clone()),
-        verb: "auth.register".into(),
-        target: Some(id.clone()),
-        ip,
-        outcome: "ok",
-        detail: None,
+        subject: subject.map(str::to_owned),
+        verb: "auth.login".into(),
+        target: target.map(str::to_owned),
+        ip: ip.map(str::to_owned),
+        outcome: if refusal.is_some() { "refused" } else { "ok" },
+        detail: refusal,
     };
     audit(&call.deps.db(), &entry, call.now());
-    answer(StatusCode::OK, schema::Registered { id }, &cookies)
 }
 
-/// `passkey` stored as `subject`'s under `id`, and the enrollment marked done when `enrol`. One transaction: the count
-/// the enrollment password was accepted for, and the INSERT it authorises. Two concurrent first enrollments cannot
-/// both see zero.
-fn store_passkey(
-    call: &Call,
-    subject: &str,
-    enrol: bool,
-    id: &str,
-    passkey: &Passkey,
-) -> Result<(), TxFail> {
-    let db = call.deps.db();
-    db.tx(|_| {
-        if enrol && passkey_count(&db)? > 0 {
-            return Err(TxFail::Refused("a passkey already exists".into()));
-        }
-        if credential_taken(&db, id)? {
-            return Err(TxFail::Refused(
-                "that credential id is already registered".into(),
-            ));
-        }
-        if enrol {
-            mark_enrolled(&db)?;
-        }
-        add_passkey(
-            &db,
-            subject,
-            user_handle_of(&db, subject)?,
-            passkey,
-            call.now(),
-        )?;
-        Ok(())
-    })
-}
-
-fn login_options(call: &Call) -> Answer {
+fn start(call: &Call, query: schema::GoogleStart) -> Answer {
     let web = web_of(call)?;
     if let Some(closed) = fail_closed(call) {
         return Ok(closed);
     }
-    // Two buckets: one per address, and one for the service, because an address is the server's own count but a
-    // botnet still has many. The address's own first: a client that spends its five attempts must not also drain
-    // the bucket that stands in front of everyone else's.
+    // Two buckets, as every unauthenticated route that writes a row: one per address, and one for the service, because
+    // an address is the server's own count but a botnet still has many. The address's own first: a client that spends
+    // its five attempts must not also drain the bucket that stands in front of everyone else's.
     let guards = &call.deps.guards;
     let key = format!(
         "login:{}",
@@ -424,128 +304,100 @@ fn login_options(call: &Call) -> Answer {
             &[],
         ));
     }
-    let passkeys = passkeys(call, &web.subject)?;
-    if passkeys.is_empty() {
-        return Ok(error(StatusCode::CONFLICT, NO_PASSKEY, &[]));
+    // Nobody may sign in: no trip to Google whose end is refused anyway. Not audited: nobody is named yet.
+    if allowed_emails(&call.deps.env)?.is_empty() {
+        return moved(&Slug::Disabled.page(), &[]);
     }
-    let started = RelyingParty::of(&web)?.start_authentication(&passkeys)?;
+    // Nor with the shipped placeholder client: Google would answer it with its opaque `invalid_client` page. Not
+    // audited: nobody is named yet.
+    if !Google::of(&call.deps.env).configured() {
+        return moved(&Slug::Unconfigured.page(), &[]);
+    }
+    let redirect_uri = redirect_uri(call);
+    let state = base64url(&random_bytes(32)?);
+    let pkce = Pkce::new()?;
+    let pending = Pending {
+        verifier: pkce.verifier,
+        redirect: local_path(query.redirect),
+        redirect_uri,
+    };
     store_challenge(
         &call.deps.db(),
-        ChallengeKind::Login,
-        &started.challenge,
-        &started.state,
+        ChallengeKind::Google,
+        &state,
+        &stringify(&serde_json::to_value(&pending)?),
         call.now(),
     )?;
-    answer(StatusCode::OK, started.options, &[])
+    let to = Google::of(&call.deps.env).authorization_url(
+        &pending.redirect_uri,
+        &state,
+        &pkce.challenge,
+    );
+    moved(&to, &[])
 }
 
-/// A verified assertion's counter against the row's, then the row updated: in one transaction, so two logins at once
-/// cannot both pass with the same count. A count that does not advance (both zero excepted: a synced passkey keeps
-/// none) is a clone's. The state's own check reads the counter as it stood when the options were minted; this one
-/// reads it as it stands.
-fn record_login(
+/// A sign-in's end, from the `state` Google sent back and its `code` (or why it sent none): the state taken once, the
+/// code exchanged with the verifier the start kept, Google's address checked against the allowlist, then a session.
+async fn finish(
     call: &Call,
-    id: &str,
-    subject: &str,
-    result: &AuthenticationResult,
-) -> Result<(), TxFail> {
-    let db = call.deps.db();
-    db.tx(|_| {
-        let Some(mut row) = credential_of(&db, id, subject)? else {
-            return Err(TxFail::Refused("unknown credential".into()));
-        };
-        let count = result.counter();
-        if (count > 0 || row.sign_count > 0) && count <= row.sign_count {
-            return Err(TxFail::Refused(format!(
-                "sign count went from {} to {count}: the credential may be cloned",
-                row.sign_count
-            )));
-        }
-        row.passkey.update_credential(result);
-        update_passkey(&db, id, &row.passkey, count)?;
-        Ok(())
-    })
-}
-
-fn login(call: &Call, body: &[u8]) -> Answer {
-    let web = web_of(call)?;
-    if let Some(closed) = fail_closed(call) {
-        return Ok(closed);
-    }
-    let ip = ip(call, &web);
-    let key = format!("ip:{}", ip.as_deref().unwrap_or("local"));
-    if !call.deps.guards.ip.take(&key, call.now()) {
-        return Ok(error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too many attempts from this address",
-            &[],
-        ));
-    }
-    let Ok(body) = serde_json::from_slice::<schema::LoginBody>(body) else {
-        return Ok(error(
-            StatusCode::BAD_REQUEST,
-            "the body is not an assertion response",
-            &[],
-        ));
+    web: &WebDeps,
+    state: &str,
+    code: Result<String, String>,
+    ip: Option<String>,
+) -> Result<Outcome, ApiError> {
+    let ip = ip.as_deref();
+    // The state first: only a caller holding one this server minted (rate-limited at the start) may add an audit row,
+    // so a stranger cannot grow the table with made-up states. It is also the sign-in's whole anti-CSRF proof: a
+    // browser lands here only with the state its own start stored, spent by the first callback that brings it.
+    let taken = consume_challenge(&call.deps.db(), ChallengeKind::Google, state, call.now())?;
+    let Some(taken) = taken else {
+        return Ok(Outcome::Refused(Slug::Expired));
     };
-    // The challenge first: only a caller holding one this server minted (rate-limited at login/options) may add an
-    // audit row, so a stranger cannot grow the table with made-up credential ids.
-    let state = match take_state(call, ChallengeKind::Login, &body.challenge, &[])? {
-        Ok(state) => state,
-        Err(refusal) => return Ok(refusal),
-    };
-    // The credential is the raw id the signature is checked for, never the `id` text beside it.
-    let id = base64url(&body.credential.raw_id);
-    if credential_of(&call.deps.db(), &id, &web.subject)?.is_none() {
-        let entry = AuditEntry {
-            subject: None,
-            verb: "auth.login".into(),
-            target: Some(id),
-            ip,
-            outcome: "refused",
-            detail: None,
-        };
-        audit(&call.deps.db(), &entry, call.now());
-        return Ok(error(StatusCode::FORBIDDEN, "unknown credential", &[]));
+    let pending: Pending = serde_json::from_str(&taken)
+        .map_err(|e| Error::internal(format!("a google challenge's state: {e}")))?;
+    let env = &call.deps.env;
+    let allowed = allowed_emails(env)?;
+    if allowed.is_empty() {
+        let why = "OVERLORD_AUTH_ALLOW lists nobody".to_owned();
+        audit_sign_in(call, None, (None, ip), Some(why));
+        return Ok(Outcome::Refused(Slug::Disabled));
     }
-    let result = match RelyingParty::of(&web)?.finish_authentication(&body.credential, &state) {
-        Ok(result) => result,
-        Err(PasskeyError::Refused(message)) => {
-            return Ok(refused(call, &web, (ip, &id, "auth.login"), &message, &[]));
+    let profile = match code {
+        Ok(code) => {
+            Google::of(env)
+                .profile(env, &code, &pending.verifier, &pending.redirect_uri)
+                .await
         }
-        Err(PasskeyError::Crash(e)) => return Err(e.into()),
+        Err(why) => Err(why),
     };
-    match record_login(call, &id, &web.subject, &result) {
-        Ok(()) => {}
-        Err(TxFail::Refused(message)) => {
-            return Ok(refused(call, &web, (ip, &id, "auth.login"), &message, &[]));
+    let profile = match profile {
+        Ok(profile) => profile,
+        Err(why) => {
+            audit_sign_in(call, None, (None, ip), Some(why));
+            return Ok(Outcome::Refused(Slug::Exchange));
         }
-        Err(TxFail::Core(e)) => return Err(e.into()),
+    };
+    let email = profile.email.as_str();
+    let refusal = if !profile.email_verified {
+        Some("Google has not verified this address")
+    } else if !allowed.contains(&email.to_lowercase()) {
+        Some("OVERLORD_AUTH_ALLOW does not list this address")
+    } else {
+        None
+    };
+    if let Some(why) = refusal {
+        audit_sign_in(call, None, (Some(email), ip), Some(why.to_owned()));
+        return Ok(Outcome::Refused(Slug::NotAllowed));
     }
-    open_session(call, &web, id, ip)
-}
-
-/// A web session opened for `web`'s subject once its credential `id` logged in from `ip`, audited, answered with its
-/// cookies: the session id and its CSRF token.
-fn open_session(call: &Call, web: &WebDeps, id: String, ip: Option<String>) -> Answer {
     let now = call.now();
     let (sid_value, session) = {
         let db = call.deps.db();
         sweep_sessions(&db, now)?;
-        let made = create_session(&db, &web.subject, now)?;
-        let entry = AuditEntry {
-            subject: Some(web.subject.clone()),
-            verb: "auth.login".into(),
-            target: Some(id),
-            ip,
-            outcome: "ok",
-            detail: None,
-        };
-        audit(&db, &entry, now);
-        made
+        create_session(&db, &web.subject, now)?
     };
+    audit_sign_in(call, Some(&web.subject), (Some(email), ip), None);
     let (secure, sid) = cookie_rules(web);
-    let cookies = [
+    let cookies = vec![
         cookie(sid, &sid_value, SESSION_SECONDS, true, secure),
         cookie(
             "overlord_csrf",
@@ -555,14 +407,86 @@ fn open_session(call: &Call, web: &WebDeps, id: String, ip: Option<String>) -> A
             secure,
         ),
     ];
-    answer(
-        StatusCode::OK,
-        schema::WebSession {
-            csrf: session.csrf,
-            subject: session.subject,
-        },
-        &cookies,
+    Ok(Outcome::Signed {
+        cookies,
+        redirect: pending.redirect,
+    })
+}
+
+/// Why Google sent no code, for the audit row.
+fn no_code(error: Option<&str>) -> String {
+    format!(
+        "Google sent no code: {}",
+        error.filter(|e| !e.is_empty()).unwrap_or("no reason given")
     )
+}
+
+/// Google's redirect after the consent screen. No Origin check: a navigation from Google carries none, or Google's.
+/// The state is what proves this browser started the sign-in here ([`finish`]).
+async fn callback(call: &Call, query: schema::GoogleCallback) -> Answer {
+    let web = web_of(call)?;
+    if let Some(closed) = fail_closed(call) {
+        return Ok(closed);
+    }
+    let ip = ip(call, &web);
+    if let Some(spent) = attempts_left(call, ip.as_deref()) {
+        return Ok(spent);
+    }
+    let Some(state) = query.state.filter(|s| !s.is_empty()) else {
+        return moved(&Slug::Expired.page(), &[]);
+    };
+    let code = query
+        .code
+        .filter(|c| !c.is_empty())
+        .ok_or_else(|| no_code(query.error.as_deref()));
+    match finish(call, &web, &state, code, ip).await? {
+        Outcome::Signed { cookies, redirect } => moved(&redirect, &cookies),
+        Outcome::Refused(slug) => moved(&slug.page(), &[]),
+    }
+}
+
+/// The callback's address, pasted by a browser on another machine, which could not load it: the same end, answered as
+/// JSON with the cookies on the origin that sent it. A session-less mutation: a listed Origin and the per-address
+/// bucket guard it, as the state guards the callback.
+async fn paste(call: &Call, body: &[u8]) -> Answer {
+    let web = web_of(call)?;
+    if let Some(closed) = fail_closed(call) {
+        return Ok(closed);
+    }
+    if !listed_origin(call) {
+        // An Origin mismatch is noise, not an act: no audit row for it, or a stranger could grow the table.
+        return Ok(error(StatusCode::FORBIDDEN, "origin mismatch", &[]));
+    }
+    let ip = ip(call, &web);
+    if let Some(spent) = attempts_left(call, ip.as_deref()) {
+        return Ok(spent);
+    }
+    let pairs = serde_json::from_slice::<schema::GooglePasteBody>(body)
+        .ok()
+        .and_then(|body| url::Url::parse(&body.url).ok())
+        .map(|url| {
+            url.query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect::<Vec<_>>()
+        });
+    let value = |pairs: &[(String, String)], key: &str| {
+        pairs
+            .iter()
+            .find(|(k, v)| k == key && !v.is_empty())
+            .map(|(_, v)| v.clone())
+    };
+    let Some((pairs, state)) = pairs.and_then(|p| value(&p, "state").map(|s| (p, s))) else {
+        return Ok(error(
+            StatusCode::BAD_REQUEST,
+            "the body is no callback URL",
+            &[],
+        ));
+    };
+    let code = value(&pairs, "code").ok_or_else(|| no_code(value(&pairs, "error").as_deref()));
+    match finish(call, &web, &state, code, ip).await? {
+        Outcome::Signed { cookies, .. } => answer(StatusCode::OK, schema::SignedIn {}, &cookies),
+        Outcome::Refused(slug) => Ok(error(StatusCode::FORBIDDEN, slug.as_str(), &[])),
+    }
 }
 
 fn logout(call: &Call) -> Answer {
@@ -591,81 +515,6 @@ fn logout(call: &Call) -> Answer {
     answer(StatusCode::OK, schema::Done { ok: true }, &cookies)
 }
 
-fn list_passkeys(call: &Call) -> Answer {
-    let web = web_of(call)?;
-    if let Some(closed) = fail_closed(call) {
-        return Ok(closed);
-    }
-    let Some((_, cookies)) = session_of(call, &web) else {
-        return Ok(error(StatusCode::UNAUTHORIZED, "no session", &[]));
-    };
-    let list = passkeys_of(&call.deps.db(), &web.subject)?
-        .into_iter()
-        .map(|one| schema::PasskeysItem {
-            created_ts: one.created_ts,
-            id: one.id,
-        })
-        .collect();
-    answer(StatusCode::OK, schema::Passkeys(list), &cookies)
-}
-
-fn revoke(call: &Call, body: &[u8]) -> Answer {
-    let web = web_of(call)?;
-    if let Some(closed) = fail_closed(call) {
-        return Ok(closed);
-    }
-    let (session, cookies) = match mutating(call, &web) {
-        Gate::Pass(found) => found,
-        Gate::Stop(refusal) => return Ok(refusal),
-    };
-    // Revoking is as dangerous as adding: a stolen cookie must not be able to lock the user out.
-    if call.now() - session.created_ts > FRESH_SECONDS {
-        return Ok(error(
-            StatusCode::FORBIDDEN,
-            "log in again before revoking a passkey",
-            &cookies,
-        ));
-    }
-    let Some([id]) = fields(body, ["id"]) else {
-        return Ok(error(
-            StatusCode::BAD_REQUEST,
-            "the body names no credential",
-            &cookies,
-        ));
-    };
-    // The count and the delete in one transaction: two revokes at once must not each take one of the last two keys.
-    let removed = {
-        let db = call.deps.db();
-        db.tx(|_| -> Result<Option<usize>, Error> {
-            if passkey_count(&db)? <= 1 {
-                Ok(None)
-            } else {
-                Ok(Some(remove_passkey(&db, &id, &session.subject)?))
-            }
-        })?
-    };
-    let Some(removed) = removed else {
-        return Ok(error(
-            StatusCode::CONFLICT,
-            "the last passkey is the door: add another before revoking this one",
-            &cookies,
-        ));
-    };
-    let entry = AuditEntry {
-        subject: Some(session.subject.clone()),
-        verb: "auth.passkey.revoke".into(),
-        target: Some(id),
-        ip: ip(call, &web),
-        outcome: if removed > 0 { "ok" } else { "refused" },
-        detail: None,
-    };
-    audit(&call.deps.db(), &entry, call.now());
-    if removed == 0 {
-        return Ok(error(StatusCode::NOT_FOUND, "no such credential", &cookies));
-    }
-    answer(StatusCode::OK, schema::Done { ok: true }, &cookies)
-}
-
 fn me(call: &Call) -> Answer {
     let web = web_of(call)?;
     if let Some(closed) = fail_closed(call) {
@@ -684,110 +533,72 @@ fn me(call: &Call) -> Answer {
     )
 }
 
-/// Whether this Overlord waits for its first passkey: never enrolled, or its passkeys cleared by an upgrade. The
-/// sign-in page offers the enrollment then.
-fn enrollment(call: &Call) -> Answer {
-    web_of(call)?;
-    if let Some(closed) = fail_closed(call) {
-        return Ok(closed);
-    }
-    let open = !enrolled_before(&call.deps.db())?;
-    answer(StatusCode::OK, schema::Enrollment { open }, &[])
-}
-
 pub fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
-        .routes(read().on(routes!(post_register_options)))
-        .routes(read().on(routes!(post_register)))
-        .routes(read().on(routes!(post_login_options)))
-        .routes(read().on(routes!(post_login)))
+        .routes(read().on(routes!(get_google_start)))
+        .routes(read().on(routes!(get_google_callback)))
+        .routes(read().on(routes!(post_google_paste)))
         .routes(read().on(routes!(post_logout)))
-        .routes(read().on(routes!(get_passkeys)))
-        .routes(read().on(routes!(post_passkeys)))
         .routes(read().on(routes!(get_me)))
-        .routes(read().on(routes!(get_enrollment)))
 }
 
-/// Start a passkey registration: the first passkey needs the enrollment token, any later one a fresh session
+/// Start a Google sign-in: a browser navigation, sent on to Google's consent screen
 #[utoipa::path(
-    post,
-    path = "/auth/register/options",
+    get,
+    path = "/auth/google/start",
     tag = "auth",
+    params(schema::GoogleStart),
     responses(
-        (status = 200, description = "The `PublicKeyCredentialCreationOptionsJSON` `PublicKeyCredential.parseCreationOptionsFromJSON` takes", body = schema::RegisterOptions),
-        (status = 401, description = "Overlord is enrolled and the request carries no session", body = schema::Error),
-        (status = 403, description = "Origin mismatch, a wrong enrollment token or CSRF, or a login older than five minutes", body = schema::Error),
+        (status = 302, description = "To Google's authorization endpoint (PKCE S256, scope `openid email`), whose redirect URI is this Host's callback on loopback, else 127.0.0.1's at this listener's port; to `/login?error=disabled` when `OVERLORD_AUTH_ALLOW` lists nobody"),
+        (status = 400, description = "The query does not fit", body = schema::Error),
         (status = 404, description = "The web app is off: this overlordd serves the JSON API alone", body = schema::Error),
-        (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
-        (status = 429, description = "Too many actions from this address or session", body = schema::Error),
-        (status = 503, description = "The session or passkey store is unreadable", body = schema::Error)
-    ),
-    security(())
-)]
-async fn post_register_options(call: Call) -> Answer {
-    register_options(&call)
-}
-
-/// Finish a passkey registration
-#[utoipa::path(
-    post,
-    path = "/auth/register",
-    tag = "auth",
-    request_body(content = schema::RegisterBody),
-    responses(
-        (status = 200, description = "The passkey is registered", body = schema::Registered),
-        (status = 400, description = "The body is not a registration response", body = schema::Error),
-        (status = 401, description = "Overlord is enrolled and the request carries no session", body = schema::Error),
-        (status = 403, description = "A guard refused, the challenge is spent or expired, or the credential did not verify", body = schema::Error),
-        (status = 404, description = "The web app is off: this overlordd serves the JSON API alone", body = schema::Error),
-        (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
-        (status = 429, description = "Too many actions from this address or session", body = schema::Error),
-        (status = 503, description = "The session or passkey store is unreadable", body = schema::Error)
-    ),
-    security(())
-)]
-async fn post_register(call: Call, RawBody(body): RawBody) -> Answer {
-    register_passkey(&call, &body)
-}
-
-/// Start a passkey login
-#[utoipa::path(
-    post,
-    path = "/auth/login/options",
-    tag = "auth",
-    responses(
-        (status = 200, description = "The `PublicKeyCredentialRequestOptionsJSON` `PublicKeyCredential.parseRequestOptionsFromJSON` takes", body = schema::LoginOptions),
-        (status = 404, description = "The web app is off: this overlordd serves the JSON API alone", body = schema::Error),
-        (status = 409, description = "No passkey is enrolled yet: the enrollment is open", body = schema::Error),
-        (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "Too many logins from this address, or in flight", body = schema::Error),
-        (status = 503, description = "The session or passkey store is unreadable", body = schema::Error)
+        (status = 503, description = "The session store is unreadable", body = schema::Error)
     ),
     security(())
 )]
-async fn post_login_options(call: Call) -> Answer {
-    login_options(&call)
+async fn get_google_start(call: Call, Query(query): Query<schema::GoogleStart>) -> Answer {
+    start(&call, query)
 }
 
-/// Finish a passkey login
+/// Finish a Google sign-in: Google's redirect, sent on to the page the sign-in returns to
+#[utoipa::path(
+    get,
+    path = "/auth/google/callback",
+    tag = "auth",
+    params(schema::GoogleCallback),
+    responses(
+        (status = 302, description = "Signed in: the session cookie and the CSRF cookie are set, and the browser goes to the start's `redirect` (`/` by default). Refused: to `/login?error=<slug>`, the slug `expired` (the state is spent, old or unknown), `not-allowed` (Google's address is unverified or not in `OVERLORD_AUTH_ALLOW`), `exchange` (Google refused the code or the profile) or `disabled` (`OVERLORD_AUTH_ALLOW` lists nobody)"),
+        (status = 400, description = "The query does not fit", body = schema::Error),
+        (status = 404, description = "The web app is off: this overlordd serves the JSON API alone", body = schema::Error),
+        (status = 429, description = "Too many attempts from this address", body = schema::Error),
+        (status = 503, description = "The session store is unreadable", body = schema::Error)
+    ),
+    security(())
+)]
+async fn get_google_callback(call: Call, Query(query): Query<schema::GoogleCallback>) -> Answer {
+    callback(&call, query).await
+}
+
+/// Finish a Google sign-in from the callback's address, pasted by a browser that could not load it
 #[utoipa::path(
     post,
-    path = "/auth/login",
+    path = "/auth/google/paste",
     tag = "auth",
-    request_body(content = schema::LoginBody),
+    request_body(content = schema::GooglePasteBody),
     responses(
-        (status = 200, description = "Logged in: the session cookie and the CSRF cookie are set", body = schema::WebSession),
-        (status = 400, description = "The body is not an assertion response", body = schema::Error),
-        (status = 403, description = "The challenge, the credential or its signature did not verify", body = schema::Error),
+        (status = 200, description = "Signed in: the session cookie and the CSRF cookie are set", body = schema::SignedIn),
+        (status = 400, description = "The body is no callback URL: not `{url}`, or its query has no `state`", body = schema::Error),
+        (status = 403, description = "Origin mismatch, or the sign-in is refused: `error` is the slug `expired`, `not-allowed`, `exchange` or `disabled`", body = schema::Error),
         (status = 404, description = "The web app is off: this overlordd serves the JSON API alone", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "Too many attempts from this address", body = schema::Error),
-        (status = 503, description = "The session or passkey store is unreadable", body = schema::Error)
+        (status = 503, description = "The session store is unreadable", body = schema::Error)
     ),
     security(())
 )]
-async fn post_login(call: Call, RawBody(body): RawBody) -> Answer {
-    login(&call, &body)
+async fn post_google_paste(call: Call, RawBody(body): RawBody) -> Answer {
+    paste(&call, &body).await
 }
 
 /// Log out every session of the subject
@@ -809,46 +620,6 @@ async fn post_logout(call: Call) -> Answer {
     logout(&call)
 }
 
-/// List the passkeys a session may see
-#[utoipa::path(
-    get,
-    path = "/auth/passkeys",
-    tag = "auth",
-    responses(
-        (status = 200, description = "The subject's passkeys", body = schema::Passkeys),
-        (status = 401, description = "No session", body = schema::Error),
-        (status = 404, description = "The web app is off: this overlordd serves the JSON API alone", body = schema::Error),
-        (status = 503, description = "The session or passkey store is unreadable", body = schema::Error)
-    ),
-    security(())
-)]
-async fn get_passkeys(call: Call) -> Answer {
-    list_passkeys(&call)
-}
-
-/// Revoke a passkey, never the last one
-#[utoipa::path(
-    post,
-    path = "/auth/passkeys",
-    tag = "auth",
-    request_body(content = schema::RevokeBody),
-    responses(
-        (status = 200, description = "The passkey is revoked", body = schema::Done),
-        (status = 400, description = "The body names no credential", body = schema::Error),
-        (status = 401, description = "No session", body = schema::Error),
-        (status = 403, description = "Origin mismatch, a missing or wrong x-overlord-csrf, or a login older than five minutes", body = schema::Error),
-        (status = 404, description = "No such credential", body = schema::Error),
-        (status = 409, description = "The last passkey: add another before revoking this one", body = schema::Error),
-        (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
-        (status = 429, description = "Too many actions from this address or session", body = schema::Error),
-        (status = 503, description = "The session or passkey store is unreadable", body = schema::Error)
-    ),
-    security(())
-)]
-async fn post_passkeys(call: Call, RawBody(body): RawBody) -> Answer {
-    revoke(&call, &body)
-}
-
 /// Who the session cookie names
 #[utoipa::path(
     get,
@@ -858,26 +629,10 @@ async fn post_passkeys(call: Call, RawBody(body): RawBody) -> Answer {
         (status = 200, description = "The session's subject and CSRF token", body = schema::WebSession),
         (status = 401, description = "No session", body = schema::Error),
         (status = 404, description = "The web app is off: this overlordd serves the JSON API alone", body = schema::Error),
-        (status = 503, description = "The session or passkey store is unreadable", body = schema::Error)
+        (status = 503, description = "The session store is unreadable", body = schema::Error)
     ),
     security(())
 )]
 async fn get_me(call: Call) -> Answer {
     me(&call)
-}
-
-/// Whether this Overlord waits for its first passkey
-#[utoipa::path(
-    get,
-    path = "/auth/enrollment",
-    tag = "auth",
-    responses(
-        (status = 200, description = "`open`: no passkey was ever enrolled here, or an upgrade cleared them; the first is made with the enrollment token", body = schema::Enrollment),
-        (status = 404, description = "The web app is off: this overlordd serves the JSON API alone", body = schema::Error),
-        (status = 503, description = "The session or passkey store is unreadable", body = schema::Error)
-    ),
-    security(())
-)]
-async fn get_enrollment(call: Call) -> Answer {
-    enrollment(&call)
 }

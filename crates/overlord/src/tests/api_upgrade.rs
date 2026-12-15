@@ -74,7 +74,7 @@ fn upgrade_on(exec: FakeExec, source: UpgradeSource) -> Upgrade {
     };
     let recorded = Arc::clone(&handed);
     let mut deps = f.deps_at(now);
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     deps.seams.upgrade.panel = Some(PanelDeps {
         env: f.env.clone().with("OVERLORD_UPGRADE_WORKSPACE", KEY),
         state: dir.path().to_path_buf(),

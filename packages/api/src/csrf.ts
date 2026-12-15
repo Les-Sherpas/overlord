@@ -1,6 +1,6 @@
 /**
  * The session's CSRF token, which every mutation sends as `x-overlord-csrf`. overlordd sets it as the readable
- * `overlord_csrf` cookie and also returns it from `/api/auth/login` and `/api/auth/me`: the cookie is the truth when
+ * `overlord_csrf` cookie and also returns it from `/api/auth/me`: the cookie is the truth when
  * the platform can read overlordd's cookies (the web app on overlordd's origin, through the dev proxy), the remembered
  * value when it cannot (`baseUrl` points elsewhere, a native app).
  */

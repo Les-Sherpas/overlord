@@ -50,7 +50,7 @@ fn rig() -> Rig {
         mint_session_token(&db, KEY, "Bob", T0).unwrap(),
     );
     let mut deps = fixture.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     deps.lavish = Arc::new(Lavish::with(
         &env,
         Arc::new(FixedClock::new(T0)),

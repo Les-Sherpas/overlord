@@ -11,9 +11,6 @@ import { SidebarProvider } from "@/components/ui/sidebar";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { SettingsPage } from "./SettingsPage";
 
-// The passkeys block reads the router's location; its own tests cover it.
-vi.mock("@/features/auth/PasskeysSection", () => ({ PasskeysSection: () => null }));
-
 const row = (o: Partial<SettingRow> & Pick<SettingRow, "id" | "label">): SettingRow => ({
   applies: "live",
   changed: false,

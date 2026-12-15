@@ -270,7 +270,7 @@ async fn the_main_session_runs_a_main_verb_and_a_workspace_name_is_its_own_works
 async fn a_session_runs_verbs_as_the_user_with_its_csrf_token_only() {
     let f = Fixture::new();
     let mut deps = f.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let a = Api { app: app(deps), f };
     let session = sign_in(&a.f.open_db(), T0);
     let (code, out) = a

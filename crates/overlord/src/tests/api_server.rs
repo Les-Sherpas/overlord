@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::{Arc, Mutex};
 
 use crate::api::ApiDeps;
-use crate::api::token::{ensure_api_token, ensure_enroll_token};
+use crate::api::token::ensure_api_token;
 use crate::rpc::agent_commands::AgentCommand;
 use crate::rpc::backend::{Backend, BoxFuture, WatchStream};
 use crate::rpc::protocol::{Foreground, StatusReply};
@@ -142,7 +142,7 @@ async fn as_nobody(api: &Router, path: &str) -> api_support::Answer {
 /// The API over `deps` with the user's web panel signed in, and that panel: the one caller that speaks to a session as
 /// the user (prompt, steer, deliver a queued message, answer an ask).
 fn with_panel(f: &Fixture, mut deps: ApiDeps) -> (Router, As) {
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     (app(deps), As::Session(sign_in(&f.open_db(), T0)))
 }
 
@@ -293,7 +293,7 @@ async fn snapshot_is_the_panel_read_plus_dismissals() {
 async fn the_todos_section_shows_only_while_vigie_is_on_and_the_user_has_not_switched_it_off() {
     let f = Fixture::new();
     let mut deps = f.deps_at(T0 + 1.0);
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let user = As::Session(sign_in(&f.open_db(), T0));
     let api = app(deps);
     let todos = |api: &Router| {
@@ -1377,7 +1377,7 @@ async fn lets_the_users_web_session_prompt_steer_and_abort_the_main_session() {
     let f = Fixture::new();
     let now = T0 + 10.0;
     let mut deps = f.deps_at(now);
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let api = app(deps);
     let browser = As::Session(sign_in(&f.open_db(), now));
     for (path, body) in [
@@ -1423,7 +1423,7 @@ async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a
     gone_asks(&f.open_db(), T0, Some(("Lead", 0))).unwrap();
     gone_asks(&f.open_db(), T0, None).unwrap();
     let mut deps = f.deps_at(now);
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let api = app(deps);
     let snap = get(&api, &format!("/api/snapshot?{}", project()))
         .await
@@ -1519,7 +1519,7 @@ async fn a_newer_ask_supersedes_the_open_one_which_refuses_an_answer() {
     )
     .unwrap();
     let mut deps = f.deps_at(now);
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let api = app(deps);
     let browser = As::Session(sign_in(&f.open_db(), now));
     let dismiss = |id: i64| {
@@ -1632,7 +1632,7 @@ async fn a_brief_typed_to_the_main_session_goes_as_typed() {
         crate::store::stored::store_value(&f.open_db(), KEY, id, "on", T0).unwrap();
     }
     let mut deps = f.deps_at(now);
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let api = app(deps);
     let browser = As::Session(sign_in(&f.open_db(), now));
     for body in [
@@ -1995,7 +1995,7 @@ fn the_token_is_created_once_0600_and_kept() {
 }
 
 #[test]
-fn an_empty_token_file_is_replaced_the_apis_and_enrollments_alike() {
+fn an_empty_api_token_file_is_replaced() {
     let f = Fixture::new();
     let dir = StateDir::at(f.world.dir.path());
     std::fs::write(dir.api_token_file(), "\n").unwrap();
@@ -2007,6 +2007,4 @@ fn an_empty_token_file_is_replaced_the_apis_and_enrollments_alike() {
         fresh
     );
     assert_eq!(mode(&dir.api_token_file()), 0o600);
-    std::fs::write(dir.web_enroll_token_file(), "").unwrap();
-    assert!(is_hex64(&ensure_enroll_token(&dir).unwrap()));
 }

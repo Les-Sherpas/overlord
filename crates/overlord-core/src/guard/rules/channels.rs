@@ -22,7 +22,7 @@ pub(crate) fn host_barred(who: &Who<'_>) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostFiles {
-    /// The session host's socket, the API token, the enroll token and the user's client file, absolute.
+    /// The session host's socket, the API token, the state dir's other secrets and the user's client file, absolute.
     pub paths: Vec<String>,
     /// Text that names one of them: each absolute path, and its tail under the home directory (`~/…`, `$HOME/…`).
     pub names: Vec<String>,

@@ -29,7 +29,6 @@ import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { useIsMobile } from "@/components/ui/use-mobile";
-import { PasskeysSection } from "@/features/auth/PasskeysSection";
 import { CatsSection } from "@/features/cats/CatsSection";
 import { ReadingSection } from "@/features/reading/ReadingSection";
 import { ThemeSection } from "@/features/theme/ThemeSection";
@@ -347,9 +346,6 @@ function Panes({
           <SectionPane group={s.group} onSection={onSection} project={project} reveal={reveal} />
         </section>
       ))}
-      <section aria-label="Passkeys" hidden={!shown("passkeys")}>
-        <PasskeysSection />
-      </section>
       {/* Mounted only while shown: it reads the vault every 15 s. */}
       {shown("vault") ? (
         <section aria-label="Vault">

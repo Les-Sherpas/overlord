@@ -304,8 +304,8 @@ pub const ANY: usize = usize::MAX;
 /// No upper bound on an integer.
 pub const INT_MAX: i64 = i64::MAX;
 
-/// A body as sent, within its route's cap: a route that parses it in its own words (a JSON-RPC message, a WebAuthn
-/// ceremony's response).
+/// A body as sent, within its route's cap: a route that parses it in its own words (a JSON-RPC message, a Google
+/// sign-in's pasted callback).
 #[derive(Debug, Clone)]
 pub struct RawBody(pub Bytes);
 

@@ -145,9 +145,9 @@ COPY --from=tools /out/bin/ /usr/local/bin/
 COPY --from=tools /out/node/ /usr/local/node/
 COPY --from=tools /out/lib/ /opt/overlord/lib/
 COPY --from=build /out/ /opt/overlord/
-COPY docker/entrypoint.sh docker/overlord-enroll-url /usr/local/bin/
+COPY docker/entrypoint.sh /usr/local/bin/
 RUN ln -s /opt/overlord/bin/overlord /usr/local/bin/overlord \
- && chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/overlord-enroll-url \
+ && chmod 0755 /usr/local/bin/entrypoint.sh \
  && mkdir -p /workspace && chown overlord:overlord /workspace
 
 ENV HOME=/home/overlord \

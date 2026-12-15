@@ -83,9 +83,6 @@ http.workspace = true
 sysinfo.workspace = true
 # A plugin's GitHub document is parsed before it is sent (`plugins::github`).
 graphql-parser.workspace = true
-# The web app's passkey ceremonies (`api::auth::passkey`).
-webauthn-rs.workspace = true
-webauthn-rs-proto.workspace = true
 # The setup's provider address check (`api::setup`).
 url.workspace = true
 reqwest.workspace = true
@@ -125,8 +122,6 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 tokio = { workspace = true, features = ["test-util"] }
 # The telemetry tests' in-memory exporters.
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
-# `tests/it/auth_support`: the software authenticator a test signs in with.
-webauthn-authenticator-rs.workspace = true
 
 [lints]
 workspace = true

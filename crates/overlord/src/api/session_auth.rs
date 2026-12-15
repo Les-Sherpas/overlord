@@ -1,4 +1,4 @@
-//! Who a request to `/api` is (the bearer token, a client token of the user's or a session's, or a passkey
+//! Who a request to `/api` is (the bearer token, a client token of the user's or a session's, or a web
 //! session's cookie, rotated at half-life), and the guard a session's mutation passes: a listed origin, the session's
 //! CSRF token, the per-address and per-session action buckets.
 
@@ -14,7 +14,7 @@ use super::web::{WebDeps, configured_origins};
 use crate::locks::lock;
 use crate::store::tokens::{TokenOwner, token_owner};
 
-/// The buckets every browser mutation spends, the ceremonies' own, and the origins CORS and the guards accept.
+/// The buckets every browser mutation spends, the sign-in's own, and the origins CORS and the guards accept.
 #[derive(Debug)]
 pub struct WebGuards {
     pub action: Limiter,
@@ -40,7 +40,7 @@ impl Default for WebGuards {
 }
 
 impl WebGuards {
-    /// The web origins, read once: `OVERLORD_WEB_ORIGINS`, the web app's passkey origin first.
+    /// The web origins, read once: `OVERLORD_WEB_ORIGINS`, the web app's origin first.
     pub fn origins(&self, env: &Env, web: Option<&WebDeps>) -> &[String] {
         self.origins.get_or_init(|| {
             let configured = configured_origins(env);

@@ -32,7 +32,7 @@ pub enum Principal {
     User { name: String },
     /// A session, by its client token (`store::tokens`): its verbs, and the allowlisted reads, as that session.
     Child { session: String, workspace: String },
-    /// A passkey session.
+    /// A web session, opened by a Google sign-in.
     Session {
         subject: String,
         csrf: String,

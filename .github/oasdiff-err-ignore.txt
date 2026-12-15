@@ -174,3 +174,10 @@ GET /api/settings added the new `Voice` enum value to the `sections/items` respo
 GET /api/settings added the new `Voice` enum value to the `tabs/items/groups/items` response property for the response status `200`
 GET /api/node-approvals added the new `cancelled` enum value to the `approvals/items/state` response property for the response status `200`
 POST /api/node-approvals/{node}/{request} added the new `cancelled` enum value to the `state` response property for the response status `200`
+GET /api/auth/enrollment API path removed without deprecation
+POST /api/auth/login API path removed without deprecation
+POST /api/auth/login/options API path removed without deprecation
+GET /api/auth/passkeys API path removed without deprecation
+POST /api/auth/passkeys API path removed without deprecation
+POST /api/auth/register API path removed without deprecation
+POST /api/auth/register/options API path removed without deprecation

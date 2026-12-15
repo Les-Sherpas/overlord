@@ -205,7 +205,6 @@ fn refuses_the_state_dirs_tokens_and_db_and_a_link_to_them_from_under_a_root() {
     let readable = host.readable(&[&state]);
     for name in [
         "api-token",
-        "web-enroll-token",
         "mimic-key",
         "state.db",
         "state.db-wal",
@@ -438,7 +437,7 @@ fn routes() -> Routes {
     )]);
     let session = sign_in(&fixture.open_db(), T0);
     let mut deps = fixture.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     Routes {
         _fixture: fixture,
         dir,

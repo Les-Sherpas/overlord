@@ -35,7 +35,7 @@ fn p() -> String {
 async fn world() -> World {
     let f = Fixture::new();
     let mut deps = f.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let session = sign_in(&f.open_db(), T0);
     let app = app(deps);
     let fake = FakeVigie::start(&f.env);

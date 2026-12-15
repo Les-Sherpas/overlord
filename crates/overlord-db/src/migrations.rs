@@ -1298,6 +1298,17 @@ END;",
     // by a token (the main session's, a client token, the bearer) is recorded here pending and refused; the user's
     // click in the panel approves or denies it, and an approved one runs once for the same requester and `digest`.
     &|c: &Connection| c.execute_batch(MCP_DEFAULTS_AND_USER_APPROVALS),
+    // 108: the web app signs in with Google (`overlord::api::auth::google`), not passkeys: `web_passkeys` and the
+    // enrollment flag go. A challenge row of the old ceremonies goes too; a `google` row holds a sign-in's PKCE
+    // verifier and redirect under its `state`. The sessions, the audit and the other `web_meta` rows stay: a browser
+    // signed in before keeps its session until it ends.
+    &|c: &Connection| {
+        c.execute_batch(
+            "DROP TABLE web_passkeys;
+             DELETE FROM web_meta WHERE key = 'enrolled';
+             DELETE FROM web_challenges WHERE kind IN ('login', 'register');",
+        )
+    },
 ];
 
 /// Step 107's deletion and table.
@@ -2893,7 +2904,8 @@ pub const WEB_PASSKEYS_TABLE: &str = "CREATE TABLE web_passkeys (
         created_ts REAL NOT NULL
     )";
 
-/// The `web_challenges` table (step 28): one row per ceremony begun, its webauthn-rs state as JSON.
+/// The `web_challenges` table (step 28): one row per ceremony begun, its state as JSON (webauthn-rs's until step 108,
+/// a Google sign-in's since).
 pub const WEB_CHALLENGES_TABLE: &str = "CREATE TABLE web_challenges (
         id TEXT PRIMARY KEY,
         kind TEXT NOT NULL,

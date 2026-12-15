@@ -515,7 +515,7 @@ pub fn quick() -> Timing {
 /// The API's deps over `fixture` with the web app at its origin and `lavish` as the runtime.
 pub fn deps_with(fixture: &Fixture, lavish: Arc<Lavish>) -> ApiDeps {
     let mut deps = fixture.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     deps.lavish = lavish;
     deps
 }

@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 //! `/api/approvals`: the verbs acting for the user that a token asked to run (`crate::approvals`), and the user's answer
-//! to one through the API's router and gate. Only the user's passkey session answers; the session that asked is told.
+//! to one through the API's router and gate. Only the user's web session answers; the session that asked is told.
 
 use axum::Router;
 use axum::http::{Method, StatusCode};
@@ -13,7 +13,7 @@ use crate::caller::Principal;
 use crate::cli::Inputs;
 use crate::store::tokens::{mint_session_token, mint_user_token};
 
-/// The API over a workspace where session Ann's `merge admin ask` waits for approval #1, and the user's passkey session.
+/// The API over a workspace where session Ann's `merge admin ask` waits for approval #1, and the user's web session.
 fn with_waiting(f: &Fixture) -> (Router, As) {
     let typed: Vec<String> = [
         "merge",
@@ -47,7 +47,7 @@ fn with_waiting(f: &Fixture) -> (Router, As) {
     );
     assert!(waiting.is_err(), "the call waits for the user");
     let mut deps = f.deps_at(T0);
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let user = As::Session(sign_in(&f.open_db(), T0));
     (app(deps), user)
 }

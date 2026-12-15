@@ -10,7 +10,6 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AuthedRouteImport } from './routes/_authed'
-import { Route as EnrollRouteImport } from './routes/enroll'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as SwResetRouteImport } from './routes/sw-reset'
 import { Route as AuthedIndexRouteImport } from './routes/_authed/index'
@@ -28,11 +27,6 @@ import { Route as AuthedSessionsNameRouteImport } from './routes/_authed/session
 
 const AuthedRoute = AuthedRouteImport.update({
   id: '/_authed',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const EnrollRoute = EnrollRouteImport.update({
-  id: '/enroll',
-  path: '/enroll',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -108,7 +102,6 @@ const AuthedSessionsNameRoute = AuthedSessionsNameRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthedIndexRoute
-  '/enroll': typeof EnrollRoute
   '/login': typeof LoginRoute
   '/sw-reset': typeof SwResetRoute
   '/browser': typeof AuthedBrowserRoute
@@ -124,7 +117,6 @@ export interface FileRoutesByFullPath {
   '/sessions/': typeof AuthedSessionsIndexRoute
 }
 export interface FileRoutesByTo {
-  '/enroll': typeof EnrollRoute
   '/login': typeof LoginRoute
   '/sw-reset': typeof SwResetRoute
   '/browser': typeof AuthedBrowserRoute
@@ -143,7 +135,6 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_authed': typeof AuthedRouteWithChildren
-  '/enroll': typeof EnrollRoute
   '/login': typeof LoginRoute
   '/sw-reset': typeof SwResetRoute
   '/_authed/browser': typeof AuthedBrowserRoute
@@ -163,7 +154,6 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
-    | '/enroll'
     | '/login'
     | '/sw-reset'
     | '/browser'
@@ -179,7 +169,6 @@ export interface FileRouteTypes {
     | '/sessions/'
   fileRoutesByTo: FileRoutesByTo
   to:
-    | '/enroll'
     | '/login'
     | '/sw-reset'
     | '/browser'
@@ -197,7 +186,6 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_authed'
-    | '/enroll'
     | '/login'
     | '/sw-reset'
     | '/_authed/browser'
@@ -216,7 +204,6 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   AuthedRoute: typeof AuthedRouteWithChildren
-  EnrollRoute: typeof EnrollRoute
   LoginRoute: typeof LoginRoute
   SwResetRoute: typeof SwResetRoute
 }
@@ -228,13 +215,6 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AuthedRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/enroll': {
-      id: '/enroll'
-      path: '/enroll'
-      fullPath: '/enroll'
-      preLoaderRoute: typeof EnrollRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -373,7 +353,6 @@ const AuthedRouteWithChildren =
 
 const rootRouteChildren: RootRouteChildren = {
   AuthedRoute: AuthedRouteWithChildren,
-  EnrollRoute: EnrollRoute,
   LoginRoute: LoginRoute,
   SwResetRoute: SwResetRoute,
 }

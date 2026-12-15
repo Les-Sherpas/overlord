@@ -15,13 +15,14 @@
 # leaves it out, so it needs no Vigie release; Overlord reaches it at OVERLORD_VIGIE_URL.
 #
 # Everything is set by environment variables (shell, or a `.env` file beside this one). One has no default:
-# TS_TAILNET, or OVERLORD_WEB_ORIGIN and OVERLORD_WEB_RP_ID in its place; without them compose refuses to start.
+# TS_TAILNET, or OVERLORD_WEB_ORIGIN in its place; without it compose refuses to start.
 #
 #   OVERLORD_WORKSPACE        host directory the agents work in, mounted at /workspace      (default: ~/workspace)
 #   OVERLORD_EXTRA_WORKSPACE_1..3  more host directories, mounted at /extra-1 .. /extra-3     (default: an empty volume)
 #   OVERLORD_PORT, OVERLORD_BIND   where the web app is published on the host            (default: 127.0.0.1:7380)
-#   OVERLORD_WEB_ORIGIN, OVERLORD_WEB_RP_ID  the URL the browser uses and its host (default: the tailnet name below;
-#                             http://localhost:7380 and `localhost` for local-only use, which needs no TS_TAILNET)
+#   OVERLORD_WEB_ORIGIN       the URL the browser uses (default: the tailnet name below; http://localhost:7380 for
+#                             local-only use, which needs no TS_TAILNET)
+#   OVERLORD_AUTH_ALLOW       the Google addresses that may sign in, comma-separated (default: none, so nobody can)
 #   OVERLORD_MIMIC_URL        the model gateway's address (every model call goes to Mimic); its key is the `mimic_key`
 #                             secret (`docker/vault-secret set mimic`), or OVERLORD_MIMIC_KEY. To enroll nodes, Mimic is
 #                             a hub and that key one of its admin instance keys (`proxyd hub instance add <name> --admin`):
@@ -39,7 +40,9 @@
 # The files keep the host owner's mode: set OVERLORD_UID/OVERLORD_GID to the host user (`id -u`, `id -g`) so the
 # container user can read them.
 #
-# First start: `docker compose exec overlord overlord-enroll-url`, open the URL it prints, create the passkey.
+# First start: set OVERLORD_AUTH_ALLOW to your Google address, open the web app and sign in with Google. Google returns
+# to http://localhost only: when the browser is not on this host, paste the address that page failed to load into the
+# sign-in card.
 #
 # Tailscale: the `tailscale` service (tailscaled) joins the tailnet as TS_HOSTNAME and serves Overlord over HTTPS at
 # https://$TS_HOSTNAME.$TS_TAILNET. Set TS_AUTHKEY (first start only; the node state persists in a volume), TS_HOSTNAME
@@ -74,8 +77,8 @@ services:
       - bw_master_password
       - mimic_key
     environment:
-      OVERLORD_WEB_ORIGINS: ${OVERLORD_WEB_ORIGIN:-https://${TS_HOSTNAME:-overlord}.${TS_TAILNET:?set TS_TAILNET to your tailnet's MagicDNS suffix, or OVERLORD_WEB_ORIGIN and OVERLORD_WEB_RP_ID}}
-      OVERLORD_WEB_RP_ID: ${OVERLORD_WEB_RP_ID:-${TS_HOSTNAME:-overlord}.${TS_TAILNET:?set TS_TAILNET to your tailnet's MagicDNS suffix, or OVERLORD_WEB_ORIGIN and OVERLORD_WEB_RP_ID}}
+      OVERLORD_WEB_ORIGINS: ${OVERLORD_WEB_ORIGIN:-https://${TS_HOSTNAME:-overlord}.${TS_TAILNET:?set TS_TAILNET to your tailnet's MagicDNS suffix, or OVERLORD_WEB_ORIGIN}}
+      OVERLORD_AUTH_ALLOW: ${OVERLORD_AUTH_ALLOW:-}
       OVERLORD_MIMIC_URL: ${OVERLORD_MIMIC_URL:-http://host.docker.internal:8787}
       OVERLORD_MIMIC_NODE_URL: ${OVERLORD_MIMIC_NODE_URL:-}
       OVERLORD_VIGIE_URL: ${OVERLORD_VIGIE_URL:-http://vigie:8790}
@@ -138,9 +141,9 @@ services:
     cap_drop:
       - ALL
 
-  # tailscaled: reaches Overlord from the tailnet over HTTPS (a passkey needs a secure origin). It shares Overlord's
-  # network namespace, so its serve config proxies to Overlord's loopback; nothing more is published on the host. Its
-  # entrypoint restarts it when overlord restarts under it (see the header).
+  # tailscaled: reaches Overlord from the tailnet over HTTPS (the session cookie wants a secure origin). It shares
+  # Overlord's network namespace, so its serve config proxies to Overlord's loopback; nothing more is published on the
+  # host. Its entrypoint restarts it when overlord restarts under it (see the header).
   tailscale:
     image: tailscale/tailscale:stable
     restart: unless-stopped

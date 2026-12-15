@@ -15,7 +15,7 @@ export const Horizontal: Story = {
     <div className="flex w-64 flex-col gap-3 text-sm">
       <span>Profile</span>
       <Separator {...args} />
-      <span>Passkeys</span>
+      <span>Vault</span>
     </div>
   ),
 };

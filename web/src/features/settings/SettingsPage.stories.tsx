@@ -293,7 +293,6 @@ const meta = {
   render: (args) => <Driven query={args.query} section={args.section} />,
   parameters: {
     api: {
-      "GET /api/auth/passkeys": [],
       "GET /api/mimic": MIMIC_RUNNING,
       "GET /api/mcp-servers": { servers: MCP_SERVERS },
       "GET /api/models": {

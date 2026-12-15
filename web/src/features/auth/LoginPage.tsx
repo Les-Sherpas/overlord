@@ -1,52 +1,55 @@
-import { enrollmentQuery, SessionGone, signIn } from "@overlord/api/auth";
+import { googleStartUrl, pasteCallback, SessionGone } from "@overlord/api/auth";
 import { NO_VOCAB } from "@overlord/api/vocab";
-import { useConditionalSignIn, usePasskeyStep, useSession } from "@overlord/core/auth/hooks";
-import { explainAuth } from "@overlord/core/auth/trouble";
+import { useSession } from "@overlord/core/auth/hooks";
+import { type AuthTrouble, explainAuth, explainSlug } from "@overlord/core/auth/trouble";
 import { sameOrigin } from "@overlord/core/redirect";
 import { word } from "@overlord/core/vocab";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Gate } from "@/components/page/Gate";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import {
+  ACTION,
   ACTION_LINK,
   Busy,
-  CancelButton,
-  PasskeyButton,
   SECONDARY_LINK,
   Trouble,
+  WaitingButton,
 } from "@/features/auth/GateParts";
-import { conditionalAvailable } from "@/lib/webauthn";
 
 const route = getRouteApi("/login");
 
-const DESCRIPTION = "Use the passkey saved on this device, or one synced from your Mac.";
+/** overlordd's refusal when its allowlist names no one: no Google account can sign in, whoever tries. */
+const DISABLED = "disabled";
+
+/**
+ * The words this card shows: overlordd's own refusal slug first, else the session check that failed for another
+ * reason than no session.
+ */
+function troubleFor(slug: string | undefined, sessionError: unknown): AuthTrouble | null {
+  if (slug !== undefined) {
+    return explainSlug(slug);
+  }
+  if (sessionError === null || sessionError instanceof SessionGone) {
+    return null;
+  }
+  return explainAuth(sessionError);
+}
 
 export function LoginPage() {
-  const { queryClient } = route.useRouteContext();
   const search = route.useSearch();
   const router = useRouter();
   const target = sameOrigin(search.redirect, window.location.origin);
   const fresh = search.fresh === true;
   const me = useSession();
-  // A passkey-less Overlord (a fresh install, or an upgrade that cleared the passkeys) has no sign-in to offer: the
-  // card offers the first passkey instead. An unreadable answer leaves the sign-in, whose own refusal then shows.
-  const enrollment = useQuery(enrollmentQuery);
-  const open = enrollment.data?.open === true;
   // `replace`: Back from the page signed in to must not land on this card again.
   const leave = () => router.history.replace(target);
   const signedIn = me.data !== undefined;
-  const offerSignIn = !me.isPending && !enrollment.isPending && !open && (!signedIn || fresh);
-  const autofill = useConditionalSignIn(queryClient, offerSignIn, leave, conditionalAvailable);
-  const login = usePasskeyStep(
-    (signal) => signIn(queryClient, { options: autofill.take(), signal }),
-    leave,
-    autofill.rearm,
-  );
-  if (me.isPending || (!signedIn && enrollment.isPending)) {
+  if (me.isPending) {
     return (
       <Gate
         description="Checking whether this browser is signed in…"
@@ -57,7 +60,7 @@ export function LoginPage() {
       </Gate>
     );
   }
-  if (signedIn && !fresh && !login.waiting) {
+  if (signedIn && !fresh) {
     return (
       // Each card has its own key: a swap remounts it, so focus held in the old one moves to the new heading.
       <Gate
@@ -74,99 +77,125 @@ export function LoginPage() {
       </Gate>
     );
   }
-  if (open && !signedIn) {
-    return <FirstPasskey key="enroll" target={target} />;
+  // Google's leg is a full navigation: overlordd answers it with the session and a redirect to `target`.
+  const start = googleStartUrl(target === "/" ? undefined : target);
+  if (search.error === DISABLED) {
+    return <NoOneAllowed key="disabled" start={start} />;
   }
-  // An overlordd that is down shows before the first click; once the owner tries, that attempt's own answer shows.
-  const shown = login.isError
-    ? login.error
-    : (autofill.trouble ?? (me.error instanceof SessionGone ? null : me.error));
+  // The refusal overlordd sent this page back with comes first; without one, an overlordd that is down shows.
+  const shown = troubleFor(search.error, me.error);
   return (
     <Gate
       key="sign-in"
       description={
         fresh
-          ? "This step needs a sign-in from the last five minutes. Use the passkey saved on this device, or one synced from your Mac."
-          : DESCRIPTION
-      }
-      footer={
-        <>
-          <p>No passkey yet? The Mac app sets up the first one.</p>
-          <p>
-            New device? On a device that's signed in, open Settings, then Passkeys, and add one.
-          </p>
-        </>
+          ? "This step needs a sign-in from the last five minutes. Sign in with your Google account."
+          : "Sign in with the Google account this Overlord lets in."
       }
       title={fresh ? "Sign in again" : "Sign in"}
     >
-      <form
-        className="flex flex-col gap-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          login.start();
-        }}
-      >
-        {autofill.available ? <AutofillField /> : null}
-        <PasskeyButton cooling={login.cooling} type="submit" waiting={login.waiting}>
-          {login.isError ? "Try the passkey again" : "Sign in with a passkey"}
-        </PasskeyButton>
-        {login.waiting && !login.done ? <CancelButton onClick={login.cancel} /> : null}
-        <Busy cancelled={login.cancelled} waiting={login.waiting} />
-        {shown === null || login.waiting ? null : (
-          <Trouble trouble={explainAuth(shown, "sign-in")} />
-        )}
-      </form>
-    </Gate>
-  );
-}
-
-/** No passkey can sign in here yet: the way in is the first one, made with the Mac app's setup token. */
-function FirstPasskey({ target }: { readonly target: string }) {
-  const workspace = word(NO_VOCAB, "overlord");
-  return (
-    <Gate
-      description={`This ${workspace} has no passkey yet: it is new, or an upgrade asked for the passkey to be made again. Create one with the setup token the Mac app opens it with.`}
-      footer={<p>No token? Quit and reopen the Mac app: it opens the setup page with it.</p>}
-      title="Create your first passkey"
-    >
-      <Link
-        className={ACTION_LINK}
-        search={target === "/" ? {} : { redirect: target }}
-        to="/enroll"
-      >
-        Create a passkey
-      </Link>
+      <a className={ACTION_LINK} href={start}>
+        Sign in with Google
+      </a>
+      {shown === null ? null : <Trouble trouble={shown} />}
+      <Paste leave={leave} />
     </Gate>
   );
 }
 
 /**
- * The field a browser's passkey autofill hangs its suggestions on. On a desk it takes focus as it appears (when
- * nothing else has it), so the suggestions open at once; on a phone it waits for a tap, so no keyboard springs up.
+ * The allowlist is empty, so Google's answer is refused whoever signs in: the fix is overlordd's config, and the way
+ * back is the same sign-in once it names someone.
  */
-function AutofillField() {
-  const id = useId();
-  const field = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    const idle = document.activeElement === null || document.activeElement === document.body;
-    if (idle && window.matchMedia("(pointer: fine)").matches) {
-      field.current?.focus();
-    }
-  }, []);
+function NoOneAllowed({ start }: { readonly start: string }) {
+  const workspace = word(NO_VOCAB, "overlord");
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label className="text-sm text-foreground" htmlFor={id}>
-        Passkey
-      </Label>
-      <Input
-        autoCapitalize="off"
-        autoComplete="username webauthn"
-        autoCorrect="off"
-        id={id}
-        placeholder="Pick a saved passkey"
-        ref={field}
-        spellCheck={false}
-      />
-    </div>
+    <Gate
+      description={`This ${workspace} lets no Google account in yet: the list of who may sign in is empty.`}
+      footer={
+        <p>
+          Add your Google address to <code>OVERLORD_AUTH_ALLOW</code> in <code>overlordd.json</code>{" "}
+          (several are separated by commas), then sign in again.
+        </p>
+      }
+      title="No one can sign in yet"
+    >
+      <a className={ACTION_LINK} href={start}>
+        Sign in with Google
+      </a>
+    </Gate>
+  );
+}
+
+/**
+ * The way in from a browser Google cannot hand back to: overlordd's return address is on the computer it runs on
+ * (`127.0.0.1`), so on a phone or another computer that page never loads. Its address still carries Google's answer,
+ * and pasted here it signs this browser in. Folded behind its own action: most sign-ins never need it.
+ */
+function Paste({ leave }: { readonly leave: () => void }) {
+  const [open, setOpen] = useState(false);
+  if (!open) {
+    return (
+      <Button className={ACTION} onClick={() => setOpen(true)} size="lg" variant="outline">
+        Signing in from a phone or another computer?
+      </Button>
+    );
+  }
+  return <PasteForm leave={leave} />;
+}
+
+function PasteForm({ leave }: { readonly leave: () => void }) {
+  const { queryClient } = route.useRouteContext();
+  const fieldId = useId();
+  const hintId = useId();
+  const troubleId = useId();
+  const field = useRef<HTMLInputElement>(null);
+  const [url, setUrl] = useState("");
+  const paste = useMutation({
+    mutationFn: (pasted: string) => pasteCallback(queryClient, pasted),
+    onSuccess: leave,
+  });
+  // Opened by its own click: the field takes focus, so the paste goes straight in.
+  useEffect(() => field.current?.focus(), []);
+  return (
+    <form
+      className="flex flex-col gap-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!paste.isPending) {
+          paste.mutate(url.trim());
+        }
+      }}
+    >
+      <div className="flex flex-col gap-1.5">
+        <Label className="text-sm text-foreground" htmlFor={fieldId}>
+          Address of the page that didn't load
+        </Label>
+        <p className="text-xs text-pretty text-muted-foreground" id={hintId}>
+          After Google, this browser opens a <code>127.0.0.1</code> page that can't load here. Copy
+          its address from the address bar and paste it below.
+        </p>
+        <Input
+          aria-describedby={paste.isError ? `${hintId} ${troubleId}` : hintId}
+          aria-invalid={paste.isError}
+          autoCapitalize="off"
+          autoComplete="off"
+          autoCorrect="off"
+          id={fieldId}
+          inputMode="url"
+          onChange={(event) => setUrl(event.target.value)}
+          placeholder="http://127.0.0.1:…/api/auth/google/callback?code=…"
+          ref={field}
+          required
+          spellCheck={false}
+          value={url}
+        />
+      </div>
+      <WaitingButton waiting={paste.isPending}>
+        {paste.isPending ? "Signing in…" : "Finish signing in"}
+      </WaitingButton>
+      <Busy waiting={paste.isPending} />
+      {paste.isError ? <Trouble id={troubleId} trouble={explainAuth(paste.error)} /> : null}
+    </form>
   );
 }

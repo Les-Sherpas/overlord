@@ -17,7 +17,7 @@ pub const VIGIE_USER_CALLER: &str = "loup";
 /// Who acted, as Vigie's `Vigie-Caller` header names them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Caller {
-    /// The CLI, or a passkey session in the panel.
+    /// The CLI, or a web session in the panel.
     User,
     /// A workspace's main session.
     Main { workspace: String },

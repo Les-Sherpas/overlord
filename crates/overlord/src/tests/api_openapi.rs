@@ -49,8 +49,8 @@ fn declares_the_session_guards_403_and_429_a_body_caps_413_an_auth_routes_404() 
     assert!(!has(&tickets, &["403"]), "{tickets:?}");
     let me = codes("get", "/api/auth/me");
     assert!(has(&me, &["404"]), "{me:?}");
-    let login = codes("post", "/api/auth/login");
-    assert!(has(&login, &["404", "413"]), "{login:?}");
+    let paste = codes("post", "/api/auth/google/paste");
+    assert!(has(&paste, &["404", "413"]), "{paste:?}");
 }
 
 #[test]

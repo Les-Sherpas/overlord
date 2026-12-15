@@ -117,7 +117,7 @@ pub struct ApiDeps {
     pub swarm: Arc<Swarm>,
     /// The bearer token; an empty one authorizes nothing.
     pub token: String,
-    /// The passkey sessions and their auth routes; without it only the bearer (and a client token) authorizes.
+    /// The web sessions and their auth routes; without it only the bearer (and a client token) authorizes.
     pub web: Option<WebDeps>,
     /// The browser buckets and the origins CORS and the guards accept (TS `webGuards(deps)`).
     pub guards: WebGuards,
@@ -368,7 +368,7 @@ pub fn daemon_app(
     let dir = overlord_core::state::StateDir::resolve(&swarm.env)?;
     let api_token = token::ensure_api_token(&dir)?;
     crate::cli::enroll::enroll_host(&swarm.db(), &swarm.env, swarm.clock.now())?;
-    let web = web::web_deps(&swarm.db(), &swarm.env)?;
+    let web = web::web_deps(&swarm.env);
     let web_dist = static_files::web_dist(&swarm.env);
     let mut deps = ApiDeps::new(swarm, rpc, api_token, nodes);
     deps.web = Some(web);

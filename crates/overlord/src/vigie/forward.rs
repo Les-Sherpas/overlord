@@ -114,7 +114,7 @@ impl Forwarded {
     }
 }
 
-/// Who acted, as `Vigie-Caller` names them: the user's passkey session, their client token and the bearer (their CLI) are
+/// Who acted, as `Vigie-Caller` names them: the user's web session, their client token and the bearer (their CLI) are
 /// [`Caller::User`]; a session's client token is its workspace's main session, or that session.
 pub fn caller_of(call: &Call) -> Caller {
     match &call.principal {

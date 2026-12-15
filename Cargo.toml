@@ -136,15 +136,6 @@ posthog = { version = "1.20", default-features = false, features = ["mcp", "tls"
 rmcp = { version = "3.7", default-features = false }
 # The gRPC exporter's metadata (`MetadataMap::from_headers`); already built for tonic and reqwest.
 http = "1"
-# The web app's passkeys (`overlord::api::auth::passkey`): WebAuthn registration and authentication, on RustCrypto
-# (no OpenSSL). `danger-allow-state-serialisation`: a ceremony's state waits in its `web_challenges` row between the
-# options and the answer. Exact pin: its 0.x minors change the stored types.
-webauthn-rs = { version = "=0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
-# Its option types, already in the lock through it: the registration's options ask for a discoverable passkey, which
-# passkey autofill needs (webauthn-rs's own passkey options discourage one).
-webauthn-rs-proto = { version = "=0.6.2", default-features = false }
-# The passkey tests' software authenticator (dev only): the browser's side of both ceremonies, on the same crypto.
-webauthn-authenticator-rs = { version = "=0.6.2", default-features = false, features = ["softpasskey"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

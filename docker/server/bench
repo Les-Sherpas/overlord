@@ -48,7 +48,7 @@ case $what in
     state=$(mktemp -d "$work/tmp/state.XXXXXX")
     port=$((17000 + RANDOM % 1000))
     OVERLORD_INSTALL_DIR=$work/tools/overlord OVERLORD_STATE_DIR=$state/state OVERLORD_ROOT=$state/root \
-      OVERLORD_API_HOST=127.0.0.1 OVERLORD_API_PORT=$port OVERLORD_WEB_ORIGINS=http://localhost:$port OVERLORD_WEB_RP_ID=localhost \
+      OVERLORD_API_HOST=127.0.0.1 OVERLORD_API_PORT=$port OVERLORD_WEB_ORIGINS=http://localhost:$port \
       "$work/tools/overlord/bin/overlord" daemon >"$state/daemon.log" 2>&1 &
     pid=$!
     for _ in $(seq 100); do curl -fsS -o /dev/null "http://127.0.0.1:$port/healthz" && break; sleep 0.2; done

@@ -45,7 +45,8 @@ impl Modify for Security {
             "session",
             SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
                 "overlord_sid",
-                "A passkey session from /api/auth/login; `__Host-overlord_sid` when the web origin is https. \
+                "A web session from a Google sign-in (/api/auth/google/start); `__Host-overlord_sid` when the web origin \
+                 is https. \
                  Mutations also need the listed Origin and `x-overlord-csrf`.",
             ))),
         );

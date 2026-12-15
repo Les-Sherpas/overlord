@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 //! `/api/node-approvals`: the cards of the nodes' machine-change requests and the user's answer to one, through the
-//! API's router and gate. Only the user's passkey session answers. The node's side of an approval is
+//! API's router and gate. Only the user's web session answers. The node's side of an approval is
 //! `node::approval`'s.
 
 use axum::Router;
@@ -18,10 +18,10 @@ const INSTALL: &str = "/bin/bash -c \"$(curl -fsSL https://brew.example/install.
 const PATH: &str = "/api/node-approvals/nd_laptop/ap_1";
 
 /// The API over a central holding request `ap_1` of session `S`, placed on the laptop (not connected), and the user's
-/// passkey session.
+/// web session.
 fn with_request(f: &Fixture) -> (Router, As) {
     let mut deps = f.deps_at(T0);
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let node = NodeId("nd_laptop".to_owned());
     deps.nodes
         .placed

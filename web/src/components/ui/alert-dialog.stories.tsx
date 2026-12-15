@@ -28,13 +28,13 @@ export const Default: Story = {
   render: (args) => (
     <AlertDialog {...args}>
       <AlertDialogTrigger render={<Button variant="destructive" />}>
-        Delete passkey
+        Delete grant
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Delete this passkey?</AlertDialogTitle>
+          <AlertDialogTitle>Delete this grant?</AlertDialogTitle>
           <AlertDialogDescription>
-            You will not be able to sign in with it again.
+            Its node will not be able to open the vault with it again.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -45,9 +45,9 @@ export const Default: Story = {
     </AlertDialog>
   ),
   play: async ({ canvas, canvasElement, userEvent }) => {
-    await userEvent.click(canvas.getByRole("button", { name: "Delete passkey" }));
+    await userEvent.click(canvas.getByRole("button", { name: "Delete grant" }));
     const body = within(canvasElement.ownerDocument.body);
-    const dialog = await body.findByRole("alertdialog", { name: "Delete this passkey?" });
+    const dialog = await body.findByRole("alertdialog", { name: "Delete this grant?" });
     // The popup enters with an animation: a click before it settles lands on a pointer-events-none overlay.
     await waitFor(() => expect(dialog).toBeVisible());
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
