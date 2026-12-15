@@ -152,24 +152,31 @@ as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" sh -c \
 for _ in $(seq 50); do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break; sleep 0.1; done
 guard_check() {
   printf '{"tool":"bash","cwd":"%s","input":{"command":"%s"}}' "$H/code/wt" "$1" |
-    as_user overlord-s01 "$H/code/wt" env HOME="$R/A/home" GIT_CONFIG_NOSYSTEM=1 OVERLORD_SESSION=Worker1 \
+    as_user overlord-s01 "$H/code/wt" env HOME="$R/A/home" OVERLORD_SESSION=Worker1 \
       OVERLORD_PROFILE=worker OVERLORD_KEY=/ci/isolation OVERLORD_URL="http://127.0.0.1:$port" OVERLORD_TOKEN=ci \
-      OVERLORD_STATE_DIR="$S" "$bin" guard check
+      OVERLORD_STATE_DIR="$S" "$bin" guard check 2>&1
 }
-for cmd in "git push origin feat" "git push origin HEAD:main"; do
-  answer="$(guard_check "$cmd" 2>&1 || true)"
-  printf '     guard check %s -> %s\n' "$cmd" "$answer"
-  case $answer in
-    *'"block"'*) case $answer in *"checker failed"*) bad "guard check failed closed as s01 on '$cmd'" ;;
-                   *) ok "guard check decides as s01 on '$cmd'" ;; esac ;;
-    *) bad "guard check gave no answer as s01 on '$cmd'" ;;
-  esac
-done
-case "$(guard_check "git push origin HEAD:main" 2>&1 || true)" in
-  *'"block":true'*) ok "guard check as s01 refuses a push to main" ;;
-  *'"block":false'*) bad "guard check as s01 let a push to main through" ;;
-  *) bad "guard check gave no answer as s01 on a push to main" ;;
-esac
+# The verdict: "pass", "block: <rule>", or "none: <what came back>".
+verdict() {
+  python3 -c '
+import json, re, sys
+text = sys.stdin.read()
+try:
+    a = json.loads(text)
+except ValueError:
+    print("none: " + text[:300].replace("\n", " ")); sys.exit()
+if "checker failed" in (a.get("notify") or ""):
+    print("failed: " + a["notify"])
+elif a.get("block"):
+    m = re.search(r"rule `([^`]+)`", a.get("reason") or "")
+    print("block: " + (m.group(1) if m else (a.get("reason") or "")[:200]))
+else:
+    print("pass")'
+}
+v="$(guard_check "git push origin feat" | verdict)"
+[ "$v" = pass ] && ok "guard check as s01 lets a feature-branch push through" || bad "guard check as s01 on a feature push: $v"
+v="$(guard_check "git push origin HEAD:main" | verdict)"
+case $v in "block: "*) ok "guard check as s01 refuses a push to main ($v)" ;; *) bad "guard check as s01 on a push to main: $v" ;; esac
 kill "$fake_pid" 2>/dev/null || true
 
 # --- overlordd's own git runs as the code user: a hook a session plants never runs as overlordd's user
