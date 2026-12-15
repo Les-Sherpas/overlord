@@ -6,8 +6,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use overlord_core::Error;
 use overlord_core::json::repr;
-use overlord_core::{Env, Error};
 use overlord_db::Db;
 use overlord_node_proto::ExecMode;
 
@@ -15,8 +15,6 @@ use super::link::{ExecModeAsk, Links};
 use super::registry;
 use crate::config::daemon::exec_modes;
 use crate::config::row::{Applies, Control, Section, Setting, config_set, config_unset};
-use crate::config::settings::{SlotSource, SlotWrite};
-use crate::vocab::Vocabulary;
 
 /// A node's row id: this prefix, then the node's name.
 pub const ROW_PREFIX: &str = "nodes.exec.";
@@ -25,71 +23,66 @@ pub const ROW_PREFIX: &str = "nodes.exec.";
 /// (back to `approve`, or to `off`) lands within it; one that does shows as asked.
 pub const WRITE_WAIT: Duration = Duration::from_secs(5);
 
-/// The rows of the nodes online or reported since overlordd started, enrolled, and taking `exec_mode`; the writer and
-/// unset of their ids.
-#[derive(Debug)]
-pub struct NodeExecSettings {
-    pub links: Arc<Links>,
+/// The rows of the enrolled nodes that reported an `exec_mode`, in node-list order.
+pub fn rows(links: &Links, db: &Db, key: &str) -> Result<Vec<Setting>, Error> {
+    let mut rows = Vec::new();
+    for node in links.live() {
+        let Some(mode) = node.exec_mode() else {
+            continue;
+        };
+        if !registry::is_live_name(db, &node.name)? {
+            continue;
+        }
+        let ask = links.exec_mode_ask(&node.name);
+        rows.push(row(key, &node.name, mode, node.online, ask.as_ref()));
+    }
+    Ok(rows)
 }
 
-impl NodeExecSettings {
-    /// The node `id` names when it is one of [`ROW_PREFIX`]'s and the node is enrolled; none for any other id.
-    fn node_of<'a>(db: &Db, id: &'a str) -> Result<Option<&'a str>, Error> {
-        match id.strip_prefix(ROW_PREFIX) {
-            Some(name) if registry::is_live_name(db, name)? => Ok(Some(name)),
-            _ => Ok(None),
-        }
+/// The node `id` names when it is one of [`ROW_PREFIX`]'s and the node is enrolled; none for any other id.
+fn node_of<'a>(db: &Db, id: &'a str) -> Result<Option<&'a str>, Error> {
+    match id.strip_prefix(ROW_PREFIX) {
+        Some(name) if registry::is_live_name(db, name)? => Ok(Some(name)),
+        _ => Ok(None),
     }
 }
 
-impl SlotSource for NodeExecSettings {
-    fn rows(&self, db: &Db, _env: &Env, key: &str, _v: &Vocabulary) -> Result<Vec<Setting>, Error> {
-        let mut rows = Vec::new();
-        for node in self.links.live() {
-            let Some(mode) = node.exec_mode() else {
-                continue;
-            };
-            if !registry::is_live_name(db, &node.name)? {
-                continue;
-            }
-            let ask = self.links.exec_mode_ask(&node.name);
-            rows.push(row(key, &node.name, mode, node.online, ask.as_ref()));
-        }
-        Ok(rows)
-    }
+/// `config set` of `id`: ask its node for `value`, then answer its row; none when `id` is no node's row, so the caller
+/// goes on with the settings' own ids. Refused for a value that is no [`ExecMode`], a node that is offline or takes no
+/// `exec_mode`.
+pub fn set(
+    links: &Arc<Links>,
+    db: &Db,
+    key: &str,
+    id: &str,
+    value: &str,
+) -> Result<Option<Setting>, Error> {
+    let Some(name) = node_of(db, id)? else {
+        return Ok(None);
+    };
+    let mode = ExecMode::parse(value.trim()).ok_or_else(|| {
+        Error::refused(format!(
+            "{id} takes one of {}, not {}",
+            exec_modes(),
+            repr(value)
+        ))
+    })?;
+    links.ask_exec_mode(name, mode, WRITE_WAIT)?;
+    answer(links, db, key, name).map(Some)
+}
 
-    fn writer(
-        &self,
-        db: &Db,
-        _env: &Env,
-        _key: &str,
-        id: &str,
-        value: &str,
-    ) -> Result<Option<SlotWrite>, Error> {
-        let Some(name) = NodeExecSettings::node_of(db, id)? else {
-            return Ok(None);
-        };
-        let mode = ExecMode::parse(value.trim()).ok_or_else(|| {
-            Error::refused(format!(
-                "{id} takes one of {}, not {}",
-                exec_modes(),
-                repr(value)
-            ))
-        })?;
-        let (links, name) = (Arc::clone(&self.links), name.to_owned());
-        Ok(Some(Box::new(move |_, _| {
-            links.ask_exec_mode(&name, mode, WRITE_WAIT)
-        })))
-    }
+/// `config unset` of `id`: ask its node for `approve`; none when `id` is no node's row.
+pub fn unset(links: &Arc<Links>, db: &Db, key: &str, id: &str) -> Result<Option<Setting>, Error> {
+    set(links, db, key, id, ExecMode::Approve.as_str())
+}
 
-    fn unset(&self, db: &Db, _env: &Env, _key: &str, row: &Setting) -> Result<bool, Error> {
-        let Some(name) = NodeExecSettings::node_of(db, &row.id)? else {
-            return Ok(false);
-        };
-        self.links
-            .ask_exec_mode(name, ExecMode::Approve, WRITE_WAIT)?;
-        Ok(true)
-    }
+/// The row of node `name` after a write.
+fn answer(links: &Links, db: &Db, key: &str, name: &str) -> Result<Setting, Error> {
+    let id = format!("{ROW_PREFIX}{name}");
+    rows(links, db, key)?
+        .into_iter()
+        .find(|row| row.id == id)
+        .ok_or_else(|| Error::refused(format!("{id} is not reported by its node any more")))
 }
 
 /// Node `name`'s row: `mode` as it last reported it, and a warning when it is offline, a change waits for its user's

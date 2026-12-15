@@ -339,12 +339,6 @@ pub(crate) fn runtime(
             &state.central_key_file(),
         )?),
     )?;
-    crate::config::register_slot(
-        crate::config::Slot::Nodes,
-        Arc::new(crate::node::exec_setting::NodeExecSettings {
-            links: Arc::clone(&nodes),
-        }),
-    );
     let rpc: Arc<dyn Backend> =
         Arc::new(crate::rpc::remote::Routed::new(local, Arc::clone(&nodes)));
     let open_swarm: OpenSwarm = {

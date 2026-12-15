@@ -746,16 +746,13 @@ impl Links {
                 "a node's exec mode is asked from overlordd's runtime, and this thread has none",
             )
         })?;
-        self.exec_mode_asks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                node.to_owned(),
-                ExecModeAsk {
-                    mode,
-                    outcome: None,
-                },
-            );
+        crate::locks::lock(&self.exec_mode_asks).insert(
+            node.to_owned(),
+            ExecModeAsk {
+                mode,
+                outcome: None,
+            },
+        );
         let (done, answered) = std::sync::mpsc::channel();
         let (links, name) = (Arc::clone(self), node.to_owned());
         runtime.spawn(async move {
@@ -763,10 +760,7 @@ impl Links {
                 .set_exec_mode(&name, mode)
                 .await
                 .map_err(|e| e.message().to_owned());
-            let mut asks = links
-                .exec_mode_asks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut asks = crate::locks::lock(&links.exec_mode_asks);
             if let Some(ask) = asks.get_mut(&name).filter(|ask| ask.mode == mode) {
                 ask.outcome = Some(outcome);
             }
@@ -795,11 +789,7 @@ impl Links {
 
     /// The last change of `node`'s `nodes.exec` the settings asked for, and how it went.
     pub fn exec_mode_ask(&self, node: &str) -> Option<ExecModeAsk> {
-        self.exec_mode_asks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(node)
-            .cloned()
+        crate::locks::lock(&self.exec_mode_asks).get(node).cloned()
     }
 
     /// Every vault grant the nodes hold open now, by grant id.

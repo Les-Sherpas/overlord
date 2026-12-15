@@ -11,65 +11,53 @@
 
 use std::sync::{Arc, Mutex};
 
-use overlord_core::Env;
 use overlord_db::{Db, testdb};
 use overlord_node_proto::{ExecMode, ExecModeResultBody};
 
-use super::{NodeExecSettings, ROW_PREFIX, row};
+use super::{ROW_PREFIX, row, rows, set, unset};
 use crate::config::row::Control;
-use crate::config::settings::SlotSource as _;
-use crate::config::{Setting, user_decides};
+use crate::config::user_decides;
 use crate::node::link::ExecModeAsk;
 use crate::rpc::remote::fake_node::{FakeNode, link_fake_node, until};
-use crate::vocab::Vocabulary;
 
 const KEY: &str = "/test/workspace";
 const LAPTOP: &str = "loup-laptop";
 
-fn rows(slot: &NodeExecSettings, db: &Mutex<Db>) -> Vec<Setting> {
-    slot.rows(
-        &db.lock().unwrap(),
-        &Env::empty(),
-        KEY,
-        &Vocabulary::default(),
-    )
-    .unwrap()
+async fn laptop() -> (FakeNode, Arc<Mutex<Db>>) {
+    let db = Arc::new(Mutex::new(testdb()));
+    let node = link_fake_node(Arc::clone(&db), LAPTOP, &[]).await;
+    (node, db)
 }
 
-/// A write of `value` to `id` through the slot, as `config set` runs it: off the async workers.
-async fn write(slot: &Arc<NodeExecSettings>, db: &Arc<Mutex<Db>>, id: &str, value: &str) {
-    let (slot, db, id, value) = (
-        Arc::clone(slot),
+/// `config set` of `id` as overlordd runs it: off the async workers, which the node's answer needs.
+async fn write(
+    node: &FakeNode,
+    db: &Arc<Mutex<Db>>,
+    id: &str,
+    value: Option<&str>,
+) -> Result<Option<crate::config::Setting>, overlord_core::Error> {
+    let (links, db, id, value) = (
+        Arc::clone(&node.links),
         Arc::clone(db),
         id.to_owned(),
-        value.to_owned(),
+        value.map(str::to_owned),
     );
     tokio::task::spawn_blocking(move || {
         let db = db.lock().unwrap();
-        let write = slot
-            .writer(&db, &Env::empty(), KEY, &id, &value)
-            .unwrap()
-            .expect("the slot writes its own ids");
-        write(&db, 0.0).unwrap();
+        match value {
+            Some(value) => set(&links, &db, KEY, &id, &value),
+            None => unset(&links, &db, KEY, &id),
+        }
     })
     .await
-    .unwrap();
-}
-
-async fn laptop() -> (FakeNode, Arc<NodeExecSettings>, Arc<Mutex<Db>>) {
-    let db = Arc::new(Mutex::new(testdb()));
-    let node = link_fake_node(Arc::clone(&db), LAPTOP, &[]).await;
-    let slot = Arc::new(NodeExecSettings {
-        links: Arc::clone(&node.links),
-    });
-    (node, slot, db)
+    .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_s_row_shows_its_mode_and_config_set_asks_the_node_for_another() {
-    let (node, slot, db) = laptop().await;
+    let (node, db) = laptop().await;
     let id = format!("{ROW_PREFIX}{LAPTOP}");
-    let shown = rows(&slot, &db);
+    let shown = rows(&node.links, &db.lock().unwrap(), KEY).unwrap();
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].id, id);
     assert_eq!(shown[0].value.as_deref(), Some("approve"));
@@ -87,41 +75,27 @@ async fn a_node_s_row_shows_its_mode_and_config_set_asks_the_node_for_another() 
     );
     assert_eq!(shown[0].warning, None);
 
-    write(&slot, &db, &id, "unattended").await;
+    let written = write(&node, &db, &id, Some("unattended"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(*node.exec_mode.lock().unwrap(), ExecMode::Unattended);
-    let shown = rows(&slot, &db);
-    assert_eq!(shown[0].value.as_deref(), Some("unattended"));
-    assert_eq!(shown[0].warning, None, "the node took it");
+    assert_eq!(written.value.as_deref(), Some("unattended"));
+    assert_eq!(written.warning, None, "the node took it");
 
-    let unset = tokio::task::spawn_blocking({
-        let (slot, db, row) = (Arc::clone(&slot), Arc::clone(&db), shown[0].clone());
-        move || {
-            slot.unset(&db.lock().unwrap(), &Env::empty(), KEY, &row)
-                .unwrap()
-        }
-    })
-    .await
-    .unwrap();
-    assert!(unset);
+    let back = write(&node, &db, &id, None).await.unwrap().unwrap();
     assert_eq!(*node.exec_mode.lock().unwrap(), ExecMode::Approve);
+    assert_eq!(back.value.as_deref(), Some("approve"));
     let links = Arc::clone(&node.links);
     until(|| links.node_named(LAPTOP).unwrap().exec_mode() == Some(ExecMode::Approve)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_value_that_is_no_mode_or_an_id_of_no_node_is_not_written() {
-    let (node, slot, db) = laptop().await;
-    let guard = db.lock().unwrap();
-    let refused = slot
-        .writer(
-            &guard,
-            &Env::empty(),
-            KEY,
-            &format!("{ROW_PREFIX}{LAPTOP}"),
-            "always",
-        )
-        .err()
-        .expect("an unknown mode is refused");
+    let (node, db) = laptop().await;
+    let refused = write(&node, &db, &format!("{ROW_PREFIX}{LAPTOP}"), Some("always"))
+        .await
+        .expect_err("an unknown mode is refused");
     assert!(
         refused
             .message()
@@ -134,13 +108,10 @@ async fn a_value_that_is_no_mode_or_an_id_of_no_node_is_not_written() {
         "processes.run-seconds",
     ] {
         assert!(
-            slot.writer(&guard, &Env::empty(), KEY, id, "off")
-                .unwrap()
-                .is_none(),
-            "{id} is not this slot's"
+            write(&node, &db, id, Some("off")).await.unwrap().is_none(),
+            "{id} is not a node's row"
         );
     }
-    drop(guard);
     assert_eq!(*node.exec_mode.lock().unwrap(), ExecMode::Approve);
 }
 
