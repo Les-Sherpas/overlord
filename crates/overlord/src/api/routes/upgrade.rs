@@ -168,9 +168,7 @@ async fn upgrade_check(call: Call) -> Result<Reply, ApiError> {
     let panel = panel(&call.deps)?;
     // The channel is read first: the check blocks on `gh`, never while holding the db.
     let channel = host_channel_in(&call.deps.db(), &panel.env)?;
-    let app = crate::github_app::daemon::DaemonGithub::shared(&panel.env)
-        .app_auth(channel.repo())
-        .await?;
+    let app = call.deps.swarm.github.app_auth(channel.repo()).await?;
     let checking = panel.clone();
     tokio::task::spawn_blocking(move || check_now(&checking, app.as_ref(), channel))
         .await

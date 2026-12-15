@@ -176,6 +176,7 @@ impl Advise {
             )
             .unwrap(),
             env: Env::empty(),
+            github: Arc::new(crate::github_app::daemon::DaemonGithub::none()),
         }
     }
 

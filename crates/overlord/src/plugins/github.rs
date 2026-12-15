@@ -28,7 +28,6 @@ use super::api::{Caller, V1Failure};
 use super::bridge::{PluginBridgeErrorCode, PluginBridgeErrorReason};
 use super::permission::{GithubOwners, Permission};
 use crate::api::http::Call;
-use crate::github_app::daemon::DaemonGithub;
 use crate::merge::policy::account_for_owner;
 
 /// GitHub's GraphQL endpoint.
@@ -302,7 +301,10 @@ pub async fn read(
         })?;
     let account = account_for_owner(&call.deps.db(), workspace, owner)?;
     let exec = call.deps.seams.plugins.exec(&call.deps.env);
-    let auth = DaemonGithub::shared(&call.deps.env)
+    let auth = call
+        .deps
+        .swarm
+        .github
         .owner_read_auth(&exec, owner, account)
         .await
         .map_err(|e| {

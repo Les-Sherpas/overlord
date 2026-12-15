@@ -128,6 +128,8 @@ pub struct AdviseDeps {
     pub job: Option<UpgradeJob>,
     /// The environment the release check runs under.
     pub env: Env,
+    /// Who the release check reads GitHub as: overlordd's App where it is installed on the channel's repository.
+    pub github: Arc<DaemonGithub>,
 }
 
 impl fmt::Debug for AdviseDeps {
@@ -179,6 +181,7 @@ impl AdviseDeps {
             last_result: Arc::new(move || last_job.as_ref().and_then(last_result)),
             job,
             env: env.clone(),
+            github: DaemonGithub::shared(env),
         })
     }
 }
@@ -196,10 +199,7 @@ async fn latest_release(deps: &AdviseDeps, channel: Channel) -> Option<Latest> {
         return kept;
     }
     deps.checked.store(true, Ordering::SeqCst);
-    let app = match DaemonGithub::shared(&deps.env)
-        .app_auth(channel.repo())
-        .await
-    {
+    let app = match deps.github.app_auth(channel.repo()).await {
         Ok(app) => app,
         Err(e) => {
             tracing::info!("overlordd: upgrade: GitHub App: {}", e.message());

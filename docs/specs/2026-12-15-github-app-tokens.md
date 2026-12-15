@@ -6,18 +6,19 @@ Closes CRED-2 of `designs/security-study.md` and the GitHub part of ARCH-1: no s
 
 ## 1. Inventory: what touches GitHub today
 
-Every call site was read (`crates/overlord/src`, `crates/overlord-core/src`). Before §9 all used the account token from `gh auth token -u <account>` (account per owner from the `github.accounts` setting) or the active `gh` login; overlordd's own now go through `DaemonGithub` (§9).
+Every call site was read (`crates/overlord/src`, `crates/overlord-core/src`). Before this work all used the account token from `gh auth token -u <account>` (account per owner from the `github.accounts` setting) or the active `gh` login. "Runs as" is what each uses now.
 
-| Who | What | GitHub permission |
-|---|---|---|
-| A session (via `gh`, `git`) | push its branch, open/read/comment PRs, read checks and CI logs, read other repos' PRs | contents:write, pull_requests:write, checks:read, statuses:read, actions:read |
-| A session, rarely | push a change under `.github/workflows` | workflows:write |
-| overlordd, merge slots (`merge/*`) | read PRs, checks, compare, trees, blobs, repo facts (`GET repos/R`) | contents:read, pull_requests:read, checks:read, statuses:read, metadata |
-| overlordd, land (`merge/land.rs`) | `update-branch`, `merge` (squash), close PR, `revertPullRequest` | contents:write, pull_requests:write (+ ruleset bypass on protected bases) |
-| overlordd, `ci_main/*` | read main's history and checks, **rerun failed jobs**, job logs | actions:write, actions:read |
-| overlordd, waits, upgrade, doctor | `gh pr view`, releases, `gh release download`, commit/compare reads on overlord, homebrew-tap and pinned tool repos | contents:read |
-| overlordd, plugin GraphQL route | arbitrary read query | any read |
-| overlordd, `swarm/worktree.rs` | `git fetch`/`ls-remote` over HTTPS | contents:read |
+| Who | What | GitHub permission | Runs as |
+|---|---|---|---|
+| A session (via `gh`, `git`) | push its branch, open/read/comment PRs, read checks and CI logs, read other repos' PRs | contents:write, pull_requests:write, checks:read, statuses:read, actions:read | `les-sherpas-overlord-agents` (§3-§5) |
+| A session, rarely | push a change under `.github/workflows` | workflows:write | `les-sherpas-overlord-agents`, on demand (§5) |
+| overlordd, merge slots (`merge/*`) | read PRs, checks, compare, trees, blobs, repo facts (`GET repos/R`) | contents:read, pull_requests:read, checks:read, statuses:read, administration:read, metadata | `les-sherpas-overlord` (§9) |
+| overlordd, land (`merge/land.rs`) | `update-branch`, `merge` (squash), close PR, `revertPullRequest` | contents:write, pull_requests:write, workflows:write; no ruleset bypass | `les-sherpas-overlord` (§9) |
+| overlordd, `ci_main/*` | read main's history and checks, **rerun failed jobs**, job logs | actions:write, actions:read | `les-sherpas-overlord` (§9) |
+| overlordd, waits, release check, `guard facts --protected` | `gh pr view`, releases, commit/compare reads, repository facts | contents:read, administration:read | `les-sherpas-overlord` (§9) |
+| overlordd, plugin GraphQL route | arbitrary read query | any read | `les-sherpas-overlord`, owner-wide read (§9) |
+| `overlord upgrade`/`version` on a Mac, `doctor --fix` | `gh release download`, reads of homebrew-tap and pinned tool repos | contents:read | the person's `gh` account |
+| overlordd, `swarm/worktree.rs` | `git fetch`/`ls-remote` | contents:read | the host's git credentials (SSH remotes) |
 
 Not called anywhere by overlordd or a session: rulesets, branch protection, environments, secrets, deployment approvals, org members, repository deletion or creation, hooks, audit log. overlordd runs no `git push`.
 
