@@ -29,9 +29,10 @@ use overlord_core::json::js_trim;
 use overlord_db::Db;
 use serde::Deserialize;
 
-use super::gh::{Env, call_with, gh_env};
+use super::gh::{Env, call_with};
 use super::policy::gh_account;
 use super::slots::{Slot, count_events, event, live_or_refused};
+use crate::github_app::daemon::{DaemonGithub, GhAuth};
 use crate::sha::short;
 
 /// The extensions of the files the half rule does not count: deleting images is a cleanup, never a wipe.
@@ -248,13 +249,13 @@ pub fn examine(
     repo: &str,
     pr: i64,
     head: Option<&str>,
-    account: Option<&str>,
+    auth: &GhAuth,
 ) -> Result<Examined, Error> {
-    let env = gh_env(exec, account)?;
-    let size = read_size(exec, &env, repo, pr)?;
+    let env = auth.env();
+    let size = read_size(exec, env, repo, pr)?;
     let head = head.map_or_else(|| size.head_ref_oid.clone(), str::to_owned);
-    let base_tree = read_tree(exec, &env, repo, &size.base_ref_oid)?;
-    let head_tree = read_tree(exec, &env, repo, &head)?;
+    let base_tree = read_tree(exec, env, repo, &size.base_ref_oid)?;
+    let head_tree = read_tree(exec, env, repo, &head)?;
     Ok(Examined {
         pr: size,
         head,
@@ -269,6 +270,7 @@ pub fn examine(
 pub async fn gate(
     db: &Arc<Mutex<Db>>,
     exec: &Arc<dyn Exec>,
+    github: &DaemonGithub,
     key: &str,
     slot: &Slot,
     head: Option<&str>,
@@ -284,9 +286,10 @@ pub async fn gate(
         }
         gh_account(&db, key, &slot.repo)?
     };
+    let auth = github.auth(exec, &slot.repo, account).await;
     let (exec, repo, head) = (Arc::clone(exec), slot.repo.clone(), head.map(str::to_owned));
     let examined = tokio::task::spawn_blocking(move || {
-        examine(exec.as_ref(), &repo, pr, head.as_deref(), account.as_deref())
+        examine(exec.as_ref(), &repo, pr, head.as_deref(), &auth?)
     })
     .await
     .map_err(Error::internal)?

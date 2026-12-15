@@ -548,6 +548,30 @@ pub fn open_prs(exec: &dyn Exec, repo: &GithubRepo) -> Result<Vec<OpenPr>, Error
         .collect())
 }
 
+/// The pull request at `url`, read once with `env` on top of the runner's (a `GH_TOKEN`): no other account is tried.
+pub fn url_pr_with(
+    exec: &dyn Exec,
+    env: &[(String, String)],
+    url: &str,
+) -> Result<PullRequest, Error> {
+    let call = env.iter().fold(
+        Call::new(["gh", "pr", "view", url, "--json", PR_FIELDS]),
+        |call, (name, value)| call.env_add(name, value.clone()),
+    );
+    let what = format!("gh pr view {url}");
+    let out = exec.run(&call);
+    if out.code != 0 {
+        let text = if out.err.is_empty() {
+            &out.out
+        } else {
+            &out.err
+        };
+        return Err(Error::internal(format!("{what}: {}", js_trim(text))));
+    }
+    let pr: PrJson = serde_json::from_str(&out.out).map_err(|e| malformed(&what, &e))?;
+    Ok(pull_request_of(pr))
+}
+
 /// The pull request at `url`, as [`branch_pr`] reads it. Errors as `gh_read` does.
 pub fn url_pr(exec: &dyn Exec, url: &str) -> Result<PullRequest, Error> {
     let argv: Vec<String> = ["gh", "pr", "view", url, "--json", PR_FIELDS]

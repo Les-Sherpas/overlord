@@ -360,6 +360,7 @@ pub fn resolve(reference: &str, channel: Channel, deps: &UpgradeDeps) -> Result<
         let latest = release::check(
             deps.exec.as_ref(),
             &deps.env,
+            None,
             channel,
             &state,
             deps.clock.now(),
@@ -379,6 +380,7 @@ pub fn resolve(reference: &str, channel: Channel, deps: &UpgradeDeps) -> Result<
     release::fetch_release(
         deps.exec.as_ref(),
         &deps.env,
+        None,
         channel,
         release::version_arg(reference)?,
     )
@@ -587,7 +589,7 @@ pub fn real_fetch(root: &Path, exec: Arc<dyn Exec>, env: Env, lock: Option<PathB
                 let inside = env.clone();
                 tokio::task::spawn_blocking(move || {
                     let channel = host_channel(&inside)?;
-                    release::download(exec.as_ref(), &inside, channel, version, &into)
+                    release::download(exec.as_ref(), &inside, None, channel, version, &into)
                 })
                 .await
                 .map_err(Error::internal)??

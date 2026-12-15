@@ -24,8 +24,7 @@ use overlord_db::Db;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-use super::gh::gh_env;
-use super::policy::gh_account;
+use super::attach::repo_auth;
 use super::slots::{Slot, event, event_logged, tell_orchestrator_on};
 use crate::ci_main::actions;
 use crate::ci_main::github::RunRef;
@@ -181,15 +180,10 @@ pub async fn tell_red_checks(
     if untold.is_empty() {
         return Ok(());
     }
-    let env = {
-        let account = gh_account(&s.db(), key, &t.repo)?;
-        let reader = Arc::clone(exec);
-        tokio::task::spawn_blocking(move || gh_env(reader.as_ref(), account.as_deref()))
-            .await
-            .map_err(Error::internal)??
-    };
+    let auth = repo_auth(&s.db, exec, &s.github, key, &t.repo).await?;
+    let env = auth.env();
     for (check, tell_orchestrator, tell_holder) in untold {
-        let step = failed_step(exec.as_ref(), &env, &t.repo, check).await;
+        let step = failed_step(exec.as_ref(), env, &t.repo, check).await;
         if let FailedStep::Read { step, log } = &step {
             let db = s.db();
             if let Some(link) = crate::store::task_links::link_of_slot(&db, key, t.slot_no)? {

@@ -20,14 +20,14 @@ use serde_json::Value;
 use super::{Ctx, Handler, Keyed, Output, Registry};
 use crate::caller::{Caller, Gate, require_main_or_user, require_session};
 use crate::config::stored::{TICKET_TTL_MAX, TICKET_TTL_MIN};
+use crate::github_app::daemon::DaemonGithub;
 use crate::merge::attach::{
-    AttachCtx, attach_pr, not_conventional, queue_lines, read_now, read_repo_now,
+    AttachCtx, attach_pr, merge_auth, not_conventional, queue_lines, read_now, read_repo_now,
     squash_subject_required,
 };
 use crate::merge::ci::{ci_gating, override_refusal, ready_refusal};
 use crate::merge::gh::ignored_checks;
 use crate::merge::mass_deletion;
-use crate::merge::policy::merge_account;
 use crate::merge::slots::{
     Call, NewOrder, Place, Size, Slot, SlotState, Update, approve as approve_slot, ask_review,
     call as call_slot, cancel as cancel_slot, extend as extend_slot, live_slots,
@@ -264,8 +264,9 @@ async fn order(mut ctx: Ctx) -> Result<Output, Error> {
         (slug, session)
     };
     let named = target_repo(&k.db, &ctx.exec, &k.key, repo_arg, &ctx.inputs).await?;
-    merge_account(&k.db(), &k.key, &named)?;
-    let facts = read_repo_now(&k.db, &ctx.exec, &k.key, &named).await?;
+    let github = DaemonGithub::shared(&ctx.env);
+    merge_auth(&k.db, &ctx.exec, &github, &k.key, &named).await?;
+    let facts = read_repo_now(&k.db, &ctx.exec, &github, &k.key, &named).await?;
     let base_arg = ctx.args.str("base").map(|b| js_trim(b).to_owned());
     let base = base_arg.unwrap_or_else(|| facts.default_branch.clone());
     let repo = facts.repo;
@@ -355,10 +356,12 @@ async fn attach(mut ctx: Ctx) -> Result<Output, Error> {
         None => None,
         Some(name) => Some(checked_reviewer(&k.db(), &k.key, &slug, name)?),
     };
+    let github = DaemonGithub::shared(&ctx.env);
     let slot = attach_pr(
         &AttachCtx {
             db: &k.db,
             exec: &ctx.exec,
+            github: &github,
             notify: &notify,
             key: &k.key,
             now: ctx.now,
@@ -423,6 +426,7 @@ fn checked_reviewer(db: &Db, key: &str, slug: &str, name: &str) -> Result<String
 async fn ci_gate(
     k: &Keyed,
     exec: &Arc<dyn Exec>,
+    github: &DaemonGithub,
     slot: &Slot,
     ci_override: Option<&str>,
 ) -> Result<Option<CiOverride>, Error> {
@@ -432,7 +436,7 @@ async fn ci_gate(
     else {
         return Ok(None);
     };
-    let view = read_now(&k.db, exec, &k.key, &slot.repo, pr)
+    let view = read_now(&k.db, exec, github, &k.key, &slot.repo, pr)
         .await
         .map_err(|e| {
             Error::refused(format!(
@@ -512,12 +516,13 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
         }
         (edits, slot)
     };
+    let github = DaemonGithub::shared(&ctx.env);
     if let Some(given) = given_head {
         let attached = slot.pr.map(|pr| (slot.repo.clone(), pr));
-        edits.head = Some(full_head(&k.db, &ctx.exec, &k.key, attached, &given).await?);
+        edits.head = Some(full_head(&k.db, &ctx.exec, &github, &k.key, attached, &given).await?);
     }
     let bypassed = if edits.ready {
-        ci_gate(&k, &ctx.exec, &slot, ci_override.as_deref()).await?
+        ci_gate(&k, &ctx.exec, &github, &slot, ci_override.as_deref()).await?
     } else {
         None
     };
@@ -526,6 +531,7 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
         && let Some(refusal) = mass_deletion::gate(
             &k.db,
             &ctx.exec,
+            &github,
             &k.key,
             &slot,
             Some(edits.head.as_deref().unwrap_or(&slot.head_sha)),
@@ -573,6 +579,7 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
             && let Err(e) = crate::merge::facts::ensure_head_facts(
                 &k.db,
                 &ctx.exec,
+                &github,
                 &k.key,
                 &crate::merge::facts::HeadOf {
                     repo: &slot.repo,
@@ -615,6 +622,7 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
 async fn full_head(
     db: &Arc<Mutex<Db>>,
     exec: &Arc<dyn Exec>,
+    github: &DaemonGithub,
     key: &str,
     attached: Option<(String, i64)>,
     given: &str,
@@ -628,7 +636,7 @@ async fn full_head(
     let Some((repo, pr)) = attached else {
         return Ok(given.to_owned());
     };
-    match read_now(db, exec, key, &repo, pr).await {
+    match read_now(db, exec, github, key, &repo, pr).await {
         Ok(view)
             if crate::sha::same_commit(given, &view.head) && crate::sha::is_sha40(&view.head) =>
         {
@@ -877,11 +885,13 @@ async fn call(mut ctx: Ctx) -> Result<Output, Error> {
         (s, ttl_of(&db, &k.key, &ctx)?, pr)
     };
     let repo = before.repo.clone();
-    merge_account(&k.db(), &k.key, &repo)?;
-    let read = read_now(&k.db, &ctx.exec, &k.key, &repo, pr).await?;
+    let github = DaemonGithub::shared(&ctx.env);
+    merge_auth(&k.db, &ctx.exec, &github, &k.key, &repo).await?;
+    let read = read_now(&k.db, &ctx.exec, &github, &k.key, &repo, pr).await?;
     if let Some(refusal) = mass_deletion::gate(
         &k.db,
         &ctx.exec,
+        &github,
         &k.key,
         &before,
         Some(&read.head),
@@ -891,14 +901,19 @@ async fn call(mut ctx: Ctx) -> Result<Output, Error> {
     {
         return Err(Error::refused(refusal));
     }
-    let method = read_repo_now(&k.db, &ctx.exec, &k.key, &repo).await?.method;
+    let method = read_repo_now(&k.db, &ctx.exec, &github, &k.key, &repo)
+        .await?
+        .method;
     // The squash message is checked now, before the call: a title or body that is no Conventional Commit goes back to
     // its session here, not at the land (which reads and checks it again before it merges).
     if squash_subject_required(&k.db(), &k.key, &repo, method)? {
         let carried_numbers = carried_prs(&k.db(), &k.key, &repo, pr)?;
         let mut views = Vec::with_capacity(carried_numbers.len());
         for c in carried_numbers {
-            views.push((c, read_now(&k.db, &ctx.exec, &k.key, &repo, c).await?));
+            views.push((
+                c,
+                read_now(&k.db, &ctx.exec, &github, &k.key, &repo, c).await?,
+            ));
         }
         let carried: Vec<MergedPr<'_>> = views.iter().map(|(c, v)| v.merged_as(*c)).collect();
         squash_message(&read.merged_as(pr), &carried).map_err(|e| {
@@ -1185,13 +1200,14 @@ fn train_named(
 async fn refuse_merged_train(
     db: &Arc<Mutex<Db>>,
     exec: &Arc<dyn Exec>,
+    github: &DaemonGithub,
     key: &str,
     train: &Train,
 ) -> Result<(), Error> {
     let Some(pr) = train.train_pr else {
         return Ok(());
     };
-    let read = read_now(db, exec, key, &train.repo, pr).await?;
+    let read = read_now(db, exec, github, key, &train.repo, pr).await?;
     if read.state == PrState::Merged {
         return Err(Error::refused(format!(
             "{} is already merged on GitHub: what it carried settles on overlord's next pass",
@@ -1214,7 +1230,8 @@ async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
     let (train, own) = train_named(&k.db(), &k.key, &caller, &ctx, true)?;
-    refuse_merged_train(&k.db, &ctx.exec, &k.key, &train).await?;
+    let github = DaemonGithub::shared(&ctx.env);
+    refuse_merged_train(&k.db, &ctx.exec, &github, &k.key, &train).await?;
     let slot = {
         let db = k.db();
         slot_of_no(&db, &k.key, carried)?
@@ -1223,7 +1240,7 @@ async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
     // Its head is read first: the train takes the head it will hold, and a closed pull request is refused.
     let head = match slot.pr {
         Some(pr) => {
-            let read = read_now(&k.db, &ctx.exec, &k.key, &train.repo, pr).await?;
+            let read = read_now(&k.db, &ctx.exec, &github, &k.key, &train.repo, pr).await?;
             if read.state != PrState::Open {
                 return Err(Error::refused(format!(
                     "{}#{pr} is {}: only an open pull request is carried",
@@ -1318,7 +1335,8 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
     let (train, own) = train_named(&k.db(), &k.key, &caller, &ctx, false)?;
-    refuse_merged_train(&k.db, &ctx.exec, &k.key, &train).await?;
+    let github = DaemonGithub::shared(&ctx.env);
+    refuse_merged_train(&k.db, &ctx.exec, &github, &k.key, &train).await?;
     let (back, orchestrator) = {
         let db = k.db();
         let back = drop_carried(&db, &k.key, &train, carried, &note, ctx.now)?;
@@ -1402,11 +1420,12 @@ async fn train_declare(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
     let repo = target_repo(&k.db, &ctx.exec, &k.key, repo_arg, &ctx.inputs).await?;
-    merge_account(&k.db(), &k.key, &repo)?;
+    let github = DaemonGithub::shared(&ctx.env);
+    merge_auth(&k.db, &ctx.exec, &github, &k.key, &repo).await?;
     let (repo, base) = if let Some(base) = base_arg {
         (repo, base)
     } else {
-        let facts = read_repo_now(&k.db, &ctx.exec, &k.key, &repo).await?;
+        let facts = read_repo_now(&k.db, &ctx.exec, &github, &k.key, &repo).await?;
         (facts.repo, facts.default_branch)
     };
     let driver = driver_arg.unwrap_or_else(|| caller.clone());

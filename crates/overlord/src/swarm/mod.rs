@@ -92,6 +92,8 @@ pub struct Swarm {
     pub pause_cron: Arc<dyn CronPause>,
     /// The memory hooks (`memory::hooks::MemoryHooks`; a test swaps in [`hooks::NoHooks`]).
     pub hooks: Arc<dyn hooks::Hooks>,
+    /// Who overlordd calls GitHub as: overlordd's own GitHub App, else a `gh` account.
+    pub github: Arc<crate::github_app::daemon::DaemonGithub>,
 }
 
 impl std::fmt::Debug for Swarm {
@@ -126,11 +128,12 @@ impl Swarm {
             random: Arc::new(names::hashed_random),
             db,
             models: Arc::new(CatalogModels { env: env.clone() }),
-            clock,
             env: env.clone(),
             tickets: TicketHooks::baseline(),
             pause_cron: Arc::new(crate::cron::index::SetEnabled),
             hooks: Arc::new(crate::memory::hooks::MemoryHooks::of(env)?),
+            github: crate::github_app::daemon::DaemonGithub::shared(env),
+            clock,
         })
     }
 

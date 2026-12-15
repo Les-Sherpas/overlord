@@ -18,13 +18,13 @@ use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::state::StateDir;
 
+use super::attach::repo_auth;
 use super::callable::{HeadRead, tell_callable};
 use super::ci::{ci_gating, record_ci, slot_ci, uncovered};
 use super::facts::{HeadOf, ensure_head_facts};
 use super::followup::act_on_late_verdicts;
 use super::gh::{PrView, call_checks, ignored_checks, read_pr};
 use super::gh_batch::{RepoAsk, RepoRead, read_repo_prs};
-use super::policy::gh_account;
 use super::report_pins::{ReportDeps, pin_reports};
 use super::sequenced::{SequencedReads, check_slot};
 use super::slots::{
@@ -35,6 +35,7 @@ use super::slots::{
 use super::train::carried_prs;
 use super::train_pass::settle_trains;
 use crate::daemon::boot::Pass;
+use crate::github_app::daemon::GhAuth;
 use crate::rpc::backend::BoxFuture;
 use crate::sha::short;
 use crate::store::workspaces::list_workspaces;
@@ -57,19 +58,15 @@ impl SlotsPass {
     }
 }
 
-/// The slot's PR as GitHub reads it now, and the account it was read with; `None`, logged, when it cannot be read (the
-/// clock still settles a call).
-pub(super) async fn pr_now(
-    s: &Swarm,
-    exec: &Arc<dyn Exec>,
-    t: &Slot,
-) -> Option<(PrView, Option<String>)> {
+/// The slot's PR as GitHub reads it now, and who it was read as; `None`, logged, when it cannot be read (the clock
+/// still settles a call).
+pub(super) async fn pr_now(s: &Swarm, exec: &Arc<dyn Exec>, t: &Slot) -> Option<(PrView, GhAuth)> {
     t.pr?;
     let Ok(number) = u64::try_from(t.pr.unwrap_or(0)) else {
         return None;
     };
-    let account = match gh_account(&s.db(), &t.workspace, &t.repo) {
-        Ok(account) => account,
+    let auth = match repo_auth(&s.db, exec, &s.github, &t.workspace, &t.repo).await {
+        Ok(auth) => auth,
         Err(e) => {
             tracing::info!(
                 "overlordd: slots {}: {}: {}",
@@ -82,14 +79,13 @@ pub(super) async fn pr_now(
     };
     let reader = Arc::clone(exec);
     let repo = t.repo.clone();
-    let who = account.clone();
-    let read = tokio::task::spawn_blocking(move || {
-        read_pr(reader.as_ref(), &repo, number, who.as_deref())
-    })
-    .await
-    .map_err(Error::internal);
+    let read_auth = auth.clone();
+    let read =
+        tokio::task::spawn_blocking(move || read_pr(reader.as_ref(), &repo, number, &read_auth))
+            .await
+            .map_err(Error::internal);
     match read {
-        Ok(Ok(view)) => Some((view, account)),
+        Ok(Ok(view)) => Some((view, auth)),
         Ok(Err(e)) => {
             tracing::info!(
                 "overlordd: slots {}: {}: GitHub: {}",
@@ -246,7 +242,7 @@ async fn read_facts(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, slot_no: i64, no
         base: &t.base,
         sha: &t.head_sha,
     };
-    if let Err(e) = ensure_head_facts(&s.db, exec, key, &head, now).await {
+    if let Err(e) = ensure_head_facts(&s.db, exec, &s.github, key, &head, now).await {
         tracing::info!(
             "overlordd: slots {key}: {}: head facts: {}",
             t.label(),
@@ -285,13 +281,13 @@ fn ask_pending_review(s: &Swarm, key: &str, slot_no: i64, now: f64) -> Result<bo
     ask_review(&db, key, &t, gate, now)
 }
 
-/// Pin the merged PR's reports, read with its owner's account (the active one when it names none).
+/// Pin the merged PR's reports, read as `auth`.
 async fn pin_merged(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     t: &Slot,
     view: &PrView,
-    account: Option<&str>,
+    auth: &GhAuth,
     now: f64,
 ) {
     let (Some(sha), Some(pr)) = (view.merge_sha.as_deref(), t.pr) else {
@@ -313,21 +309,11 @@ async fn pin_merged(
         exec,
         docs_root: &docs_root,
     };
-    pin_reports(
-        deps,
-        &t.workspace,
-        &t.repo,
-        pr,
-        &view.files,
-        sha,
-        account,
-        now,
-    )
-    .await;
+    pin_reports(deps, &t.workspace, &t.repo, pr, &view.files, sha, auth, now).await;
 }
 
-/// Each repository's read of the round (`gh_batch`), by lowercased `owner/name`, with the `gh` account it was read
-/// with: the pull requests of the workspace's live slots not riding a train, and the branches of the pending links of
+/// Each repository's read of the round (`gh_batch`), by lowercased `owner/name`, with who it was read as: the pull
+/// requests of the workspace's live slots not riding a train, and the branches of the pending links of
 /// every slot with no pull request yet, carried or not. A repository that cannot be read is logged and left out: its
 /// slots settle on the clock alone this round.
 async fn read_slots(
@@ -335,7 +321,7 @@ async fn read_slots(
     exec: &Arc<dyn Exec>,
     key: &str,
     slots: &[Slot],
-) -> Result<BTreeMap<String, (RepoRead, Option<String>)>, Error> {
+) -> Result<BTreeMap<String, (RepoRead, GhAuth)>, Error> {
     let mut asked: BTreeMap<String, (String, Vec<i64>, Vec<String>)> = BTreeMap::new();
     for t in slots {
         if t.pr.is_some() && super::train::carrying_slot(&s.db(), key, t.slot_no)?.is_some() {
@@ -361,22 +347,22 @@ async fn read_slots(
         prs.dedup();
         branches.sort_unstable();
         branches.dedup();
-        let account = match gh_account(&s.db(), key, &repo) {
-            Ok(account) => account,
+        let auth = match repo_auth(&s.db, exec, &s.github, key, &repo).await {
+            Ok(auth) => auth,
             Err(e) => {
                 tracing::info!("overlordd: slots {key}: {repo}: {}", e.message());
                 continue;
             }
         };
         let reader = Arc::clone(exec);
-        let who = account.clone();
+        let read_auth = auth.clone();
         let read = tokio::task::spawn_blocking(move || {
             let ask = RepoAsk {
                 prs: &prs,
                 open_on: &branches,
                 ..RepoAsk::default()
             };
-            read_repo_prs(reader.as_ref(), &repo, &ask, who.as_deref())
+            read_repo_prs(reader.as_ref(), &repo, &ask, &read_auth)
         })
         .await
         .map_err(Error::internal)?;
@@ -390,7 +376,7 @@ async fn read_slots(
                     read.remaining
                         .map_or_else(|| "?".to_owned(), |r| r.to_string())
                 );
-                reads.insert(lower, (read, account));
+                reads.insert(lower, (read, auth));
             }
             Err(e) => tracing::info!("overlordd: slots {key}: {lower}: GitHub: {}", e.message()),
         }
@@ -398,10 +384,10 @@ async fn read_slots(
     Ok(reads)
 }
 
-/// What one workspace's round read for all its slots: each repository's read with the `gh` account it was read with,
+/// What one workspace's round read for all its slots: each repository's read with who it was read as ([`GhAuth`]),
 /// by lowercased `owner/name` ([`read_slots`]), and the checks the workspace ignores.
 struct RoundReads {
-    repos: BTreeMap<String, (RepoRead, Option<String>)>,
+    repos: BTreeMap<String, (RepoRead, GhAuth)>,
     ignored: Vec<String>,
 }
 
@@ -431,11 +417,8 @@ impl SlotsPass {
             return Ok(());
         }
         let read = t.pr.and_then(|pr| {
-            repo_read.and_then(|(read, account)| {
-                read.prs
-                    .get(&pr)
-                    .map(|view| (view.clone(), account.clone()))
-            })
+            repo_read
+                .and_then(|(read, auth)| read.prs.get(&pr).map(|view| (view.clone(), auth.clone())))
         });
         // A slot marked ready over red checks stays ready while those alone are red on that head.
         let covered = slot_ci(&s.db(), key, t.slot_no)?
@@ -513,12 +496,13 @@ async fn attach_ordered(
     exec: &Arc<dyn Exec>,
     key: &str,
     t: &Slot,
-    repo_read: Option<&(RepoRead, Option<String>)>,
+    repo_read: Option<&(RepoRead, GhAuth)>,
     now: f64,
 ) {
     let c = super::attach::AttachCtx {
         db: &s.db,
         exec,
+        github: &s.github,
         notify: s.notify.as_ref(),
         key,
         now,
@@ -584,7 +568,7 @@ async fn settle_and_tell(
     key: &str,
     t: &Slot,
     settled: &Settled,
-    read: Option<&(PrView, Option<String>)>,
+    read: Option<&(PrView, GhAuth)>,
     now: f64,
 ) -> Result<bool, Error> {
     let train = match t.pr {
@@ -606,7 +590,7 @@ async fn settle_and_tell(
         false
     };
     tell(s, t, settled, carried, &train).await;
-    if let (Settled::Merged { .. }, Some((view, account))) = (settled, read) {
+    if let (Settled::Merged { .. }, Some((view, auth))) = (settled, read) {
         if let Some(sha) = view.merge_sha.as_deref()
             && let Err(e) = crate::store::task_links::record_merge_sha(&s.db(), key, t.slot_no, sha)
         {
@@ -616,7 +600,7 @@ async fn settle_and_tell(
                 e.message()
             );
         }
-        pin_merged(s, exec, t, view, account.as_deref(), now).await;
+        pin_merged(s, exec, t, view, auth, now).await;
     }
     Ok(true)
 }

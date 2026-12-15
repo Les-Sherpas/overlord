@@ -166,15 +166,15 @@ async fn upgrade_cancel(call: Call) -> Result<Reply, ApiError> {
 async fn upgrade_check(call: Call) -> Result<Reply, ApiError> {
     call.user_only(USER_ONLY_CHECK)?;
     let panel = panel(&call.deps)?;
-    let (deps, checking) = (Arc::clone(&call.deps), panel.clone());
-    tokio::task::spawn_blocking(move || {
-        // The channel is read first: the check blocks on `gh`, never while holding the db.
-        let channel = host_channel_in(&deps.db(), &checking.env)?;
-        check_now(&checking, channel);
-        Ok::<(), Error>(())
-    })
-    .await
-    .map_err(Error::internal)??;
+    // The channel is read first: the check blocks on `gh`, never while holding the db.
+    let channel = host_channel_in(&call.deps.db(), &panel.env)?;
+    let app = crate::github_app::daemon::DaemonGithub::shared(&panel.env)
+        .app_auth(channel.repo())
+        .await?;
+    let checking = panel.clone();
+    tokio::task::spawn_blocking(move || check_now(&checking, app.as_ref(), channel))
+        .await
+        .map_err(Error::internal)?;
     ok(status(&call.deps, &panel).await?)
 }
 

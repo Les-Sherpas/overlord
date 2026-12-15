@@ -1,9 +1,21 @@
 #!/usr/bin/env bash
-# usage: exchange.sh <code> [state-dir]
+# usage: exchange.sh [--app agents|overlordd] <code> [state-dir]
 # Trades the one-time code of GitHub's App manifest flow for the App's id and private key and writes them to the
-# overlordd state dir, 0600: github-app.json ({"app_id","slug"}) and github-app.pem. Prints the id and slug only.
+# overlordd state dir, 0600. --app agents (default, App overlord-agents, sessions' tokens): github-app.json
+# ({"app_id","slug"}) and github-app.pem. --app overlordd (overlordd's own App, registered as les-sherpas-overlord:
+# GitHub reserves `overlord`): github-app-overlordd.json and github-app-overlordd.pem. Prints the id and slug only.
 set -euo pipefail
-code=${1:?usage: exchange.sh <code> [state-dir]}
+app=agents
+if [[ ${1:-} == --app ]]; then
+  app=${2:?usage: exchange.sh [--app agents|overlordd] <code> [state-dir]}
+  shift 2
+fi
+case $app in
+  agents) stem=github-app ;;
+  overlordd) stem=github-app-overlordd ;;
+  *) echo "--app is agents or overlordd, not $app" >&2; exit 2 ;;
+esac
+code=${1:?usage: exchange.sh [--app agents|overlordd] <code> [state-dir]}
 state=${2:-${OVERLORD_STATE_DIR:-$HOME/.local/state/overlord}}
 [[ $code =~ ^[0-9a-f]{20,64}$ ]] || { echo "code is not a manifest code" >&2; exit 2; }
 [[ -d $state ]] || { echo "no state dir $state" >&2; exit 2; }
@@ -15,6 +27,6 @@ status=$(curl -sS -o "$answer" -w '%{http_code}' -X POST -H 'Accept: application
 [[ $status == 201 ]] || { echo "GitHub answered $status: $(jq -r '.message // "no message"' "$answer")" >&2; exit 1; }
 jq -e '.id and .slug and (.pem | startswith("-----BEGIN"))' "$answer" >/dev/null \
   || { echo "GitHub's answer has no id, slug or pem" >&2; exit 1; }
-jq -r .pem "$answer" >"$state/github-app.pem"
-jq '{app_id: (.id | tostring), slug}' "$answer" >"$state/github-app.json"
-echo "App $(jq -r .slug "$state/github-app.json") (id $(jq -r .app_id "$state/github-app.json")) written to $state"
+jq -r .pem "$answer" >"$state/$stem.pem"
+jq '{app_id: (.id | tostring), slug}' "$answer" >"$state/$stem.json"
+echo "App $(jq -r .slug "$state/$stem.json") (id $(jq -r .app_id "$state/$stem.json")) written to $state/$stem.{json,pem}"

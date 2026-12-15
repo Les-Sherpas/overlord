@@ -30,6 +30,7 @@ use super::train::{
     carried_settled_outside, dissolve_in, driver_retired, end_member, end_train, merged_in,
     open_trains_of, pr_list, refresh_head,
 };
+use crate::github_app::daemon::GhAuth;
 use crate::sha::short;
 use crate::swarm::Swarm;
 
@@ -63,28 +64,20 @@ async fn train_holds(
     merge_sha: &str,
     carried_head: &str,
     train_head: &str,
-    account: Option<&str>,
+    auth: &GhAuth,
     pr: i64,
 ) -> Option<bool> {
-    let (reader, repo, pr, sha, head, train_head, who) = (
+    let (reader, repo, pr, sha, head, train_head, auth) = (
         Arc::clone(exec),
         m.repo.clone(),
         pr,
         merge_sha.to_owned(),
         carried_head.to_owned(),
         train_head.to_owned(),
-        account.map(str::to_owned),
+        auth.clone(),
     );
     let answer = tokio::task::spawn_blocking(move || {
-        holds_changes(
-            reader.as_ref(),
-            &repo,
-            pr,
-            &head,
-            &train_head,
-            &sha,
-            who.as_deref(),
-        )
+        holds_changes(reader.as_ref(), &repo, pr, &head, &train_head, &sha, &auth)
     })
     .await
     .map_err(Error::internal)
@@ -111,7 +104,7 @@ async fn close_carried(
     m: &Member,
     train: &Slot,
     view: &PrView,
-    account: Option<&str>,
+    auth: &GhAuth,
 ) -> bool {
     if view.state != PrState::Open {
         return true;
@@ -121,17 +114,17 @@ async fn close_carried(
         return false;
     };
     // Closing is a write: it never runs as whichever account happens to be active.
-    if account.is_none() {
+    if auth.is_active() {
         tracing::warn!(
-            "overlordd: trains: {}: no gh account to close it with: set github.accounts",
+            "overlordd: trains: {}: no gh account to close it with: install overlordd's GitHub App or set github.accounts",
             m.name()
         );
         return false;
     }
-    let (reader, repo, who) = (Arc::clone(exec), m.repo.clone(), account.map(str::to_owned));
+    let (reader, repo, auth) = (Arc::clone(exec), m.repo.clone(), auth.clone());
     let comment = format!("Merged in #{}", m.train_pr.unwrap_or_default());
     let closed = tokio::task::spawn_blocking(move || {
-        close_pr_with_comment(reader.as_ref(), &repo, number, &comment, who.as_deref())
+        close_pr_with_comment(reader.as_ref(), &repo, number, &comment, &auth)
     })
     .await
     .map_err(Error::internal)
@@ -270,7 +263,7 @@ async fn settle_member(
         // Ordered before its pull request exists: nothing to read until the session attaches it.
         return;
     };
-    let Some((view, account)) = pr_now(s, exec, &carried).await else {
+    let Some((view, auth)) = pr_now(s, exec, &carried).await else {
         return;
     };
     let carriage = Carriage {
@@ -285,9 +278,7 @@ async fn settle_member(
     let train_merged = train.state == SlotState::Merged
         || (ended && train_view.is_some_and(|v| v.state == PrState::Merged));
     if train_merged {
-        carriage
-            .in_merged_train(train_view, &view, account.as_deref(), pr)
-            .await;
+        carriage.in_merged_train(train_view, &view, &auth, pr).await;
         return;
     }
     match view.state {
@@ -295,9 +286,7 @@ async fn settle_member(
             settle_outside(s, key, train, m, view.state == PrState::Merged, now).await;
         }
         PrState::Open => {
-            carriage
-                .follow_open_head(train_view, &view, account.as_deref())
-                .await;
+            carriage.follow_open_head(train_view, &view, &auth).await;
         }
     }
 }
@@ -309,7 +298,7 @@ impl Carriage<'_> {
         &self,
         train_view: Option<&PrView>,
         view: &PrView,
-        account: Option<&str>,
+        auth: &GhAuth,
         pr: i64,
     ) {
         let key = self.key;
@@ -330,7 +319,7 @@ impl Carriage<'_> {
         // Whatever the slot's state and however many rounds the close took: a carried pull request is closed or counted
         // merged only while the merged train's commit holds its changes.
         if view.state != PrState::Merged {
-            match train_holds(self.exec, self.m, sha, &view.head, train_head, account, pr).await {
+            match train_holds(self.exec, self.m, sha, &view.head, train_head, auth, pr).await {
                 Some(true) => {}
                 Some(false) if view.state == PrState::Open => {
                     leave_behind(self.s, self.key, self.train, self.m, &view.head, self.now).await;
@@ -343,11 +332,7 @@ impl Carriage<'_> {
                 None => return,
             }
         }
-        if !close_carried(
-            self.s, self.exec, self.key, self.m, self.train, view, account,
-        )
-        .await
-        {
+        if !close_carried(self.s, self.exec, self.key, self.m, self.train, view, auth).await {
             return;
         }
         if let Err(e) = carried_merged(&self.s.db(), self.key, self.m, sha, self.now) {
@@ -362,12 +347,7 @@ impl Carriage<'_> {
 
     /// Its own pull request is open and its train has not merged: a new head the train branch already holds moves the
     /// row; one it does not is told once to the train's session and the orchestrator.
-    async fn follow_open_head(
-        &self,
-        train_view: Option<&PrView>,
-        view: &PrView,
-        account: Option<&str>,
-    ) {
+    async fn follow_open_head(&self, train_view: Option<&PrView>, view: &PrView, auth: &GhAuth) {
         let key = self.key;
         let name = self.m.name();
         let train_name = self.m.train_name();
@@ -389,7 +369,7 @@ impl Carriage<'_> {
                 &self.m.repo,
                 &view.head,
                 &train_view.head,
-                account,
+                auth,
             )
             .unwrap_or(false)
         {

@@ -41,6 +41,7 @@ impl Suite {
         let c = AttachCtx {
             db: &db,
             exec: &exec,
+            github: &crate::github_app::daemon::DaemonGithub::none(),
             notify: &told,
             key: KEY,
             now,

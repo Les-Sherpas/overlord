@@ -63,15 +63,15 @@ impl GithubTokenSource for AccountTokenSource {
         let exec = Arc::clone(&self.exec);
         let account = req.account.clone();
         Box::pin(async move {
-            let env = tokio::task::spawn_blocking(move || {
-                crate::merge::gh::gh_env(exec.as_ref(), Some(&account))
+            let auth = tokio::task::spawn_blocking(move || {
+                crate::github_app::daemon::account_auth(exec.as_ref(), &account)
             })
             .await
             .map_err(Error::internal)??;
-            let token = env
-                .into_iter()
-                .find_map(|(name, value)| (name == "GH_TOKEN").then_some(value))
-                .ok_or_else(|| Error::internal("gh auth token gave no token"))?;
+            let token = auth
+                .token()
+                .ok_or_else(|| Error::internal("gh auth token gave no token"))?
+                .to_owned();
             Ok(IssuedToken {
                 token,
                 expires_at: None,
