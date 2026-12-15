@@ -21,6 +21,7 @@ use overlord_core::{Env, Error};
 use super::client::{SOCKET_NAME, SpawnerClient};
 use super::spawner::{Allowed, serve};
 use super::users::{UnixUser, UserDb};
+use super::{IsolationConfig, encoded};
 use crate::locks::lock;
 
 /// The spawner overlordd started at its boot: its stdin, held open for overlordd's life, and how its start went.
