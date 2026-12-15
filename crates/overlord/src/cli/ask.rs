@@ -40,6 +40,29 @@ async fn ask_raise(mut ctx: Ctx) -> Result<Output, Error> {
     Ok(Output::Json(json!({ "id": id })))
 }
 
+/// What the card gate says to a caller that is no session.
+const SHOW_CARD_GATE: Gate = Gate {
+    does: "shows cards in the chat",
+    instead: CARD_GATE,
+};
+
+async fn ask_card(mut ctx: Ctx) -> Result<Output, Error> {
+    let text = ctx.inputs.stdin_text()?;
+    let request: Value = serde_json::from_str(&text)
+        .map_err(|e| Error::refused(format!("ask card: stdin is no JSON: {e}")))?;
+    let call = request.get("call").and_then(Value::as_str).unwrap_or("");
+    let args = request
+        .get("args")
+        .and_then(Value::as_object)
+        .ok_or_else(|| Error::refused("ask card: stdin names no args object"))?;
+    let k = Keyed::of(&mut ctx)?;
+    let session = require_session(&k.db, &k.key, &SHOW_CARD_GATE, &k.caller)?;
+    let raised = raise_card(&k.db(), &session, call, args, ctx.clock.now())?;
+    Ok(Output::Json(
+        json!({ "id": raised.id, "card": raised.card }),
+    ))
+}
+
 /// Whose asks a caller reads: every ask of the workspace (the user, overlordd, the main session), or its own alone.
 enum Reader {
     Workspace,

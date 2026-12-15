@@ -17,6 +17,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
+use super::action_card::{ActionCard, CARD, action_card_of};
 use super::cursor::ReadEntry;
 use super::entry::{Entry, IRC_INCOMING, object_of};
 use super::ticket_card::{Card, TICKET_CARD, card_line, card_of};
@@ -871,6 +872,57 @@ mod tests {
                 "{html:?}"
             );
         }
+    }
+
+    /// A `card` call draws an action card in place of its tool line exactly when the shared rule passes its arguments
+    /// (`action_card` rows); a refused one stays a tool line, and a shown one's result is not drawn.
+    #[test]
+    fn a_card_call_draws_an_action_card_on_the_shared_fixture_rows() {
+        let rules: Value = serde_json::from_str(include_str!(
+            "../../../overlord-core/tests/fixtures/lead-rules.json"
+        ))
+        .unwrap();
+        for row in rules["action_card"].as_array().unwrap() {
+            let m = json!({
+                "role": "assistant",
+                "content": [{"type": "toolCall", "id": "toolu_9", "name": "card", "arguments": row["args"]}],
+            });
+            let entries: Vec<Value> =
+                message_entries(m.as_object().unwrap(), Some("e1"), None, Path::new("/"))
+                    .iter()
+                    .map(|e| serde_json::to_value(e).unwrap())
+                    .collect();
+            if row["problem"].is_null() {
+                assert_eq!(entries[0]["role"], json!("card"), "{row}");
+                assert_eq!(entries[0]["call"], json!({"id": "toolu_9", "name": "card"}));
+                let card = &entries[0]["action_card"];
+                let id = row["args"].get("id").cloned().unwrap_or(json!("toolu_9"));
+                assert_eq!(card["id"], id, "{row}");
+                assert_eq!(
+                    card["title"],
+                    json!(row["args"]["title"].as_str().unwrap().trim())
+                );
+                assert_eq!(entries[0]["text"], card["title"]);
+                let actions = row["args"]
+                    .get("actions")
+                    .map_or(0, |a| a.as_array().unwrap().len());
+                assert_eq!(card["actions"].as_array().unwrap().len(), actions, "{row}");
+            } else {
+                assert_eq!(entries[0]["role"], json!("tool"), "{row}");
+                assert_eq!(entries[0].get("action_card"), None);
+            }
+        }
+        let result = json!({
+            "role": "toolResult", "toolCallId": "toolu_9", "toolName": "card",
+            "content": [{"type": "text", "text": "Card shown: t (t)."}],
+        });
+        let drawn = message_entries(
+            result.as_object().unwrap(),
+            Some("e2"),
+            None,
+            Path::new("/"),
+        );
+        assert_eq!(drawn.len(), 0, "a card's tool result is not drawn");
     }
 
     fn custom(details: &Value) -> ReadEntry {

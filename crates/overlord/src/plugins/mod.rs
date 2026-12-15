@@ -11,6 +11,7 @@ pub mod files;
 pub mod frame;
 pub mod github;
 pub mod grants;
+pub mod kit_theme;
 pub mod lint;
 pub mod loader;
 pub mod manage;

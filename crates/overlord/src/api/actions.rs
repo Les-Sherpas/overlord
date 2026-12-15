@@ -315,7 +315,8 @@ pub async fn answer_ask(
             AskReply::Data(data) => Some(Value::Object(data.clone())),
             AskReply::Cancelled => None,
         };
-        let text = tool_answer_text(&ask.request, data.as_ref(), lines);
+        let text =
+            card_text.unwrap_or_else(|| tool_answer_text(&ask.request, data.as_ref(), lines));
         if let Err(e) = deps.rpc.steer(&ask.session, &text, &[]).await {
             reopen_ask(&deps.db(), ask.id)?;
             return Err(e.into());
