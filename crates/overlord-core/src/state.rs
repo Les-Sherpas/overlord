@@ -386,8 +386,9 @@ pub fn open_lock_file(path: &Path) -> Result<File, Error> {
 )]
 mod tests {
     use super::{
-        SECRET_FILES, SESSION_HOST_SOCKET, StateDir, TEST_MARK, api_port, env_path, hhmm, iso,
-        iso_millis, open_lock_file, parse_ts, refuse_live,
+        GITHUB_APP_FILE, GITHUB_APP_KEY_FILE, SECRET_FILES, SESSION_HOST_SOCKET, StateDir,
+        TEST_MARK, api_port, env_path, hhmm, iso, iso_millis, open_lock_file, parse_ts,
+        refuse_live,
     };
     use crate::{Env, Error};
     use std::fs::TryLockError;
