@@ -1,8 +1,0 @@
-#!/bin/bash
-# The URL that enrolls the first passkey: the web app's origin plus the one-time token, which sits in the fragment so
-# it never reaches a server. Prints nothing and fails once a passkey exists (the token file is gone).
-set -euo pipefail
-file=${OVERLORD_STATE_DIR:?}/web-enroll-token
-[ -s "$file" ] || { echo "no enroll token: a passkey is already enrolled, or the daemon has not started" >&2; exit 1; }
-origin=${OVERLORD_WEB_ORIGINS%%,*}
-printf '%s/enroll#token=%s\n' "${origin:-http://localhost:7380}" "$(tr -d '[:space:]' <"$file")"
