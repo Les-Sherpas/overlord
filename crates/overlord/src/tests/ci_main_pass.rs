@@ -96,6 +96,16 @@ fn item_at(name: &str, state: &str, run: u64, attempt: u64) -> Value {
     }
 }
 
+/// `item` linked to its job's page (`…/runs/<run>/job/<job>`), which names no attempt.
+fn item_by_job(name: &str, state: &str, run: u64) -> Value {
+    let url = format!("https://github.com/o/r/actions/runs/{run}/job/4201");
+    if state == "PENDING" {
+        json!({"name": name, "status": "IN_PROGRESS", "detailsUrl": url})
+    } else {
+        json!({"name": name, "status": "COMPLETED", "conclusion": state, "detailsUrl": url})
+    }
+}
+
 /// Commit `n` of main with its checks; the rollup is `null` when there is none.
 fn commit(n: u64, subject: &str, checks: &[Value]) -> Value {
     json!({"oid": sha(n), "messageHeadline": subject, "author": {"name": "Ada"},
@@ -128,6 +138,19 @@ fn reran(n: u64, state: &str, run: u64) -> Value {
         &[
             item_at("main / rust", state, run, 2),
             item_at("main / web", web, run, 1),
+        ],
+    )
+}
+
+/// `ran`, its checks linked to their job's page: no attempt on either side of a restart.
+fn ran_by_job(n: u64, state: &str, run: u64) -> Value {
+    let web = if state == "FAILURE" { "SUCCESS" } else { state };
+    commit(
+        n,
+        &format!("change {n} (#{n})"),
+        &[
+            item_by_job("main / rust", state, run),
+            item_by_job("main / web", web, run),
         ],
     )
 }
@@ -429,7 +452,7 @@ async fn a_red_head_is_restarted_once_and_a_second_red_opens_one_ticket() {
     for part in [
         "on its first run and again on its restart: https://github.com/o/r/actions/runs/9",
         "### main / rust, step `test`\nhttps://github.com/o/r/actions/runs/9/attempts/2",
-        "running 40 tests\ntest api::login ... FAILED\n1\n```",
+        "<untrusted origin=\"github-actions-log\">\n```\nrunning 40 tests\ntest api::login ... FAILED\n1\n```\n</untrusted>",
         "Last green run: https://github.com/o/r/actions/runs/8 at 0000006",
         "- 0000007 change 7 (#7) (Ada)",
         "None noted.",
@@ -443,6 +466,35 @@ async fn a_red_head_is_restarted_once_and_a_second_red_opens_one_ticket() {
     assert!(!ticket.body.contains("change 6"), "{}", ticket.body);
 
     assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Idle);
+    assert_eq!(host.dispatched.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_restart_whose_links_name_no_attempt_is_ticketed_when_red_after_its_pending_round() {
+    let w = world();
+    let host = w.host();
+    let history = |state: &str| {
+        [
+            ran_by_job(7, state, 9),
+            ran(6, "SUCCESS", 8),
+            ran(5, "SUCCESS", 7),
+        ]
+    };
+
+    let red = reads(&history("FAILURE"));
+    assert_eq!(w.pass(&host, &red).await.unwrap(), CiOutcome::Restarted(9));
+    assert_eq!(
+        w.pass(&host, &red).await.unwrap(),
+        CiOutcome::Idle,
+        "a red read before the restart's jobs turn pending is still the first attempt's"
+    );
+    let pending = reads(&history("PENDING"));
+    assert_eq!(w.pass(&host, &pending).await.unwrap(), CiOutcome::Idle);
+    assert_eq!(
+        w.pass(&host, &red).await.unwrap(),
+        CiOutcome::Ticket("ci-main-0000007".to_owned()),
+        "the pending round was kept across passes, so this red is the restart's"
+    );
     assert_eq!(host.dispatched.lock().unwrap().len(), 1);
 }
 

@@ -1,0 +1,22 @@
+{
+  "notice": "task-link",
+  "version": 2,
+  "task": "example-task",
+  "event": "pr-merged",
+  "slot": 5,
+  "repo": "acme/widgets",
+  "pr": 41,
+  "merge_sha": "1111111111111111111111111111111111111111",
+  "left": [
+    {
+      "repo": "acme/widgets",
+      "branch": "fix/example-part-two",
+      "pr": 42
+    },
+    {
+      "repo": "acme/gadgets",
+      "branch": "feat/example-task",
+      "pr": null
+    }
+  ]
+}

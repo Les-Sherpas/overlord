@@ -103,7 +103,7 @@ node-schemas:
     OVERLORD_NODE_SCHEMA_BLESS=1 cargo test --locked -p overlord-node-proto --lib tests::the_committed_schemas
     bun scripts/gen-node-types.ts --write
 
-[doc("Write the task-link notice's JSON Schema (contract/task-link/v1/notice.schema.json) TaskLinkNotice generates; `just test` fails on drift")]
+[doc("Write the task-link notice's JSON Schema (contract/task-link/v2/notice.schema.json) TaskLinkNotice generates; `just test` fails on drift")]
 task-link-schema:
     OVERLORD_TASK_LINK_SCHEMA_BLESS=1 cargo test --locked -p overlord --lib merge::link_notice::tests::the_committed_schema
 
@@ -306,7 +306,12 @@ web-storybook-build:
 [group('mac')]
 [doc("Install the newest release when none is installed (--latest: even when one is), then load the LaunchAgents")]
 install *args:
-    packaging/macos/install {{ args }}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The release's signature is checked by Overlord.app's executable (`Overlord verify-release`), built here.
+    cargo build --locked --release -p overlord-app
+    OVERLORD_RELEASE_VERIFIER="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)/release/overlord-app" \
+      packaging/macos/install {{ args }}
 
 [group('mac')]
 [doc("Hand release <version> (default latest) to the upgrade job: it downloads, restarts, and rolls back on failure")]
