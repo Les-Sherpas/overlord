@@ -31,14 +31,17 @@ export function MainOffline({
   }
   return (
     <div
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-destructive-border bg-destructive-soft px-4 py-2 text-sm text-destructive"
+      className="flex items-center gap-3 border-b border-destructive-border bg-destructive-soft px-4 py-1 text-sm text-destructive"
       role="alert"
     >
       <OctagonXIcon aria-hidden="true" className="size-4 shrink-0" />
-      <p className="min-w-0 flex-1 basis-60">
+      <p className="min-w-0 flex-1 truncate">
         <span className="font-semibold">{main} is offline</span>
-        {now - since.current < 60_000 ? "" : `, since ${ago(since.current, now)}`}: its session
-        isn't running, so nothing gets dispatched, answered or merged.
+        {now - since.current < 60_000 ? "" : `, since ${ago(since.current, now)}`}
+        {/* One line (DESIGN.md rule one): on a phone the why is read aloud only, at the desk it is cut to the line. */}
+        <span className="max-md:sr-only">
+          : its session isn't running, so nothing gets dispatched, answered or merged.
+        </span>
       </p>
       {home ? null : (
         <Link

@@ -10,12 +10,15 @@ import { setPlatform } from "@overlord/api/platform";
 import { setHtmlParser } from "@overlord/core/asks/htmlParser";
 import { startColourTheme } from "@/features/theme/colourTheme";
 import { browserHtmlParser } from "@/htmlParser";
+import { startVisualViewport } from "@/lib/visualViewport";
 import { webPlatform } from "@/platform";
 
 setPlatform(webPlatform);
 setHtmlParser(browserHtmlParser);
 // The colour theme this browser chose, as `src/main.tsx` draws it.
 startColourTheme();
+// The visual viewport the shell is fixed to, as `src/main.tsx` follows it.
+startVisualViewport();
 
 /** `src/main.tsx`'s providers; next-themes is forced to the toolbar's theme so `useTheme` readers agree with it. */
 const withAppProviders: Decorator = (Story, { globals }) => (

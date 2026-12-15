@@ -51,6 +51,13 @@ const HEADER_EDGE = { bell: <NotifyBell variant="header" />, dockToggle: <DockTo
 
 const TABBED: readonly string[] = ["/tasks", "/inbox"];
 
+/**
+ * The shell's frame: fixed to what the screen shows (`lib/visualViewport`), so with an iOS keyboard up the page ends
+ * right above it, composer and Send included, instead of running on under it.
+ */
+export const SHELL_FRAME =
+  "fixed inset-x-0 top-(--viewport-top) h-(--viewport-height) min-h-0 flex-col bg-card";
+
 const TAB =
   "relative flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-2xs font-medium text-muted-foreground data-active:shadow-[inset_0_2px_0_var(--primary)] outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset";
 
@@ -106,9 +113,9 @@ export function TabBar({
       aria-label="Sections"
       // One equal column per tab, the Inbox's only while the todos are on. Implicit columns, not a template: WebKit
       // kept a column's old width when the template's count changed in place. Gone on touch while the cursor is in the
-      // chat's composer box (a button or chip taking focus raises no keyboard): the keyboard is up, and the box and the
-      // thread need the room the tabs would take above it.
-      className="grid shrink-0 auto-cols-[minmax(0,1fr)] grid-flow-col border-t bg-sidebar pb-[env(safe-area-inset-bottom)] md:hidden pointer-coarse:[body:has([data-composer]_textarea:focus)_&]:hidden [&>*+*]:border-l [&>*+*]:border-border-faint"
+      // chat's composer box (a button or chip taking focus raises no keyboard), and whenever a keyboard is up
+      // (`data-keyboard`, `lib/visualViewport`): the box, its Send and the thread need the room the tabs would take.
+      className="grid shrink-0 auto-cols-[minmax(0,1fr)] grid-flow-col border-t bg-sidebar pb-[env(safe-area-inset-bottom)] md:hidden pointer-coarse:[body:has([data-composer]_textarea:focus)_&]:hidden [:root[data-keyboard]_&]:hidden [&>*+*]:border-l [&>*+*]:border-border-faint"
     >
       <Link
         aria-current={home ? "page" : undefined}
@@ -272,7 +279,9 @@ export function Shell({
         workspace={workspace?.name ?? null}
       >
         <HeaderEdgeContext value={HEADER_EDGE}>
-          <SidebarProvider className="h-svh flex-col bg-card pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:pb-[env(safe-area-inset-bottom)]">
+          <SidebarProvider
+            className={`${SHELL_FRAME} pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:pb-[env(safe-area-inset-bottom)]`}
+          >
             <a
               className="sr-only z-chrome rounded-lg bg-card px-3 py-2 text-sm font-medium shadow-md focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
               href="#page"

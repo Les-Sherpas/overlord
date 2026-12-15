@@ -1,11 +1,38 @@
 import { KIND_WORD, type NoticeEntry, popOf } from "@overlord/core/notify/notify";
 import { cn } from "cn";
 import { XIcon } from "lucide-react";
+import { useEffect, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
+import { createListeners } from "@/lib/listeners";
 import { notifications, useNotifications } from "@/lib/notify";
 import { Details } from "./Details";
 import { KIND_BORDER, KIND_TONE, NoticeMark } from "./NoticeMark";
 import { useSwipe } from "./useSwipe";
+
+/**
+ * The main session's chats on screen: while one is, nothing pops up over it (DESIGN.md's rule one). What would have popped
+ * up waits in the centre, counted on the bell, and pops up once the owner leaves the chat.
+ */
+let mainChats = 0;
+const { notify: mainChatsChanged, subscribe: subscribeMainChats } = createListeners();
+
+/** Whether the main session's chat is on screen, so no pop-up shows (and Escape has none to dismiss). */
+export function overMainChat(): boolean {
+  return mainChats > 0;
+}
+
+/** Mounted by the main session's chat: no pop-up covers it while it is on screen. */
+export function NoPopUpOverChat() {
+  useEffect(() => {
+    mainChats += 1;
+    mainChatsChanged();
+    return () => {
+      mainChats -= 1;
+      mainChatsChanged();
+    };
+  }, []);
+  return null;
+}
 
 /** The pop-up's kind line: what it is, and whose ("FAILED · ACCOUNT", "NEEDS YOU · PUZZLEDCARSON"). */
 function kindLine(entry: NoticeEntry): string {
@@ -47,11 +74,13 @@ function Actions({ entry }: { readonly entry: NoticeEntry }) {
  * The one pop-up, top centre under the header line, far from the composer: a failure the owner caused (`role=alert`)
  * or a decision waiting on them (`role=alertdialog`; the focus stays where it was). Its kind line, title, two lines of
  * body, Details, up to two buttons and "+N more" for what waits behind it. Dismissing it (×, Escape, a swipe up)
- * keeps it in the centre, read. A repeat nudges it once. Nothing pops up while the centre is open.
+ * keeps it in the centre, read. A repeat nudges it once. Nothing pops up while the centre is open, nor over the main
+ * session's chat (`NoPopUpOverChat`).
  */
 export function PopUp() {
   const state = useNotifications();
-  const shown = popOf(state);
+  const overChat = useSyncExternalStore(subscribeMainChats, overMainChat);
+  const shown = overChat ? null : popOf(state);
   const entry = shown?.entry;
   const swipe = useSwipe("up", () => {
     if (entry !== undefined) {

@@ -29,7 +29,10 @@ function Lines() {
   );
 }
 
-/** The work lines above the composer: in the flow, so they cover nothing; the floating place stands down meanwhile. */
+/**
+ * The work lines above the composer: in the flow, so they cover nothing; the floating place stands down meanwhile. Many
+ * at once scroll inside a fifth of the window, so they never push the thread or the box off (DESIGN.md rule one).
+ */
 export function WorkSlot() {
   useEffect(() => {
     slots += 1;
@@ -40,7 +43,7 @@ export function WorkSlot() {
     };
   }, []);
   return (
-    <div className="empty:hidden pb-2">
+    <div className="max-h-[20dvh] overflow-y-auto empty:hidden pb-2">
       <Lines />
     </div>
   );

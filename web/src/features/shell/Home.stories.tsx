@@ -1,18 +1,22 @@
-import type { Snapshot } from "@overlord/api/client/types.gen";
+import type { AskJson, NodeApproval, Snapshot, UserApproval } from "@overlord/api/client/types.gen";
 import { StreamStateContext } from "@overlord/api/shell/useChangeStream";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { MainState } from "@overlord/core/shell/mainState";
 import type { RailLink } from "@overlord/core/shell/useShell";
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useEffect } from "react";
 import { fn } from "storybook/test";
 import { PAGE_MARGIN } from "@/components/page/PageHeader";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { SessionChat } from "@/features/chat/SessionChat";
 import { DockFrame } from "@/features/dock/Dock";
-import { NeedsYou } from "@/features/home/NeedsYou";
+import { NotifyLayer } from "@/features/notify/NotifyLayer";
+import { postFailure, postNotice } from "@/lib/notify";
 import { withDock } from "../../../.storybook/dock";
-import { TabBar } from "./Shell";
+import { MainOffline } from "./MainOffline";
+import { NotAnswering } from "./NotAnswering";
+import { SHELL_FRAME, TabBar } from "./Shell";
 import { SidebarRailPanel } from "./SidebarRailPanel";
 import { StatusStrip } from "./StatusStrip";
 
@@ -74,11 +78,47 @@ const ENTRIES = [
   ),
 ];
 
-/** The home as the shell draws it: the rail, the main session's chat, its Brief beside it, the footer strip. */
-function Window({ phone = false }: { readonly phone?: boolean }) {
+/** A stream lost long enough ago for the not-answering banner. */
+const LOST_SINCE = Date.now() - 10 * 60_000;
+
+/** Posts what would pop up: a decision from a session and a failure the owner caused. */
+function Notices() {
+  useEffect(() => {
+    postNotice({
+      action: { label: "Answer", run: () => undefined },
+      area: "Ask",
+      cause: "agent",
+      kind: "decision",
+      session: "Ann",
+      title: "Ship it?",
+    });
+    postFailure("Couldn't send", "The network dropped the request.", { area: "Chat" });
+  }, []);
+  return null;
+}
+
+/**
+ * The home as the shell draws it: the rail, the main session's chat, its Brief beside it, the footer strip. `alarms`
+ * adds everything that can call for the owner at once: the not-answering and main-offline banners, and pop-ups.
+ */
+function Window({
+  phone = false,
+  alarms = false,
+}: {
+  readonly phone?: boolean;
+  readonly alarms?: boolean;
+}) {
   return (
-    <StreamStateContext.Provider value={{ lostSince: null }}>
-      <SidebarProvider className="h-svh flex-col bg-card">
+    <StreamStateContext.Provider value={{ lostSince: alarms ? LOST_SINCE : null }}>
+      <SidebarProvider className={SHELL_FRAME}>
+        {alarms ? (
+          <>
+            <NotifyLayer />
+            <Notices />
+            <NotAnswering />
+            <MainOffline home main="Lead" mainWord="Lead" now={Date.now()} project={PROJECT} />
+          </>
+        ) : null}
         <div className="relative flex min-h-0 w-full flex-1">
           <SidebarRailPanel
             child={null}
@@ -95,11 +135,7 @@ function Window({ phone = false }: { readonly phone?: boolean }) {
           <SidebarInset className="min-w-0 overflow-clip">
             <DockFrame>
               <div className="min-h-0 flex-1 overflow-y-auto" style={{ padding: PAGE_MARGIN }}>
-                <SessionChat
-                  needs={phone ? <NeedsYou folded project={PROJECT} /> : undefined}
-                  project={PROJECT}
-                  session="Lead"
-                />
+                <SessionChat project={PROJECT} session="Lead" />
               </div>
             </DockFrame>
           </SidebarInset>
@@ -202,3 +238,158 @@ export const OnAPhoneWithAModel: Story = {
     },
   },
 };
+
+/** The home with what waits on the owner in place of the fixture's: the snapshot, the approvals, the node's. */
+function homeWith({
+  asks = [],
+  stalled = [],
+  approvals = [],
+  nodeApprovals = [],
+  phone = true,
+  alarms = false,
+}: {
+  readonly asks?: readonly AskJson[];
+  readonly stalled?: readonly string[];
+  readonly approvals?: readonly UserApproval[];
+  readonly nodeApprovals?: readonly NodeApproval[];
+  readonly phone?: boolean;
+  readonly alarms?: boolean;
+}): Story {
+  const snapshot: Snapshot = snapshotOf({
+    ...fixture,
+    asks,
+    status: { ...fixture.status, main_bound: true },
+    table: {
+      ...fixture.table,
+      subjects: fixture.table.subjects.map((s) =>
+        s.session !== null && stalled.includes(s.session)
+          ? {
+              ...s,
+              alerts: [
+                {
+                  detail: `${s.session}'s wait has been open since 07:40, with nothing overlord holds to explain it`,
+                  kind: "stall",
+                  since: null,
+                },
+              ],
+            }
+          : s,
+      ),
+    },
+  });
+  return {
+    args: { alarms, phone },
+    ...(phone ? { globals: { viewport: { isRotated: false, value: "mobile1" } } } : {}),
+    parameters: {
+      api: {
+        ...meta.parameters.api,
+        "GET /api/approvals": { approvals },
+        "GET /api/node-approvals": { approvals: nodeApprovals },
+        "GET /api/snapshot": snapshot,
+      },
+    },
+  };
+}
+
+const ASKED = "2026-12-15T08:50:00Z";
+
+/** The fixture's own ask: one plain choice, answered in a tap. */
+const SHIP_IT: AskJson = { ...fixture.asks[0], created: ASKED } as AskJson;
+
+/** A long form from the main session: a heading, prose, a long choice, checkboxes and a text box. */
+const LONG_ASK: AskJson = {
+  call: null,
+  created: ASKED,
+  html: `<form><h2>How should the release go out?</h2><p>The release pull request is green on every gate, but the apt repository's signing key rotates on Thursday and the macOS notary has been slow all week. Three ways to ship it, each with a different risk.</p><p>Whatever you pick, the changelog lists the mobile chat fix, the merge-slot renumbering and the new approvals receipts.</p><fieldset><legend>Release plan</legend><label><input type="radio" name="plan" value="now" checked> Ship today: tag now, publish the deb and the macOS build as soon as the notary answers, even if that is tonight</label><label><input type="radio" name="plan" value="thursday"> Wait for Thursday: tag after the key rotation, so the deb is signed once with the new key</label><label><input type="radio" name="plan" value="split"> Split it: publish the deb today with the old key and the macOS build on Thursday</label></fieldset><fieldset><legend>Also</legend><label><input type="checkbox" name="also" value="announce"> Announce it in #changelog</label><label><input type="checkbox" name="also" value="video"> Make the demo video tomorrow morning</label><label><input type="checkbox" name="also" value="pin"> Pin a note to watch the apt mirror for a day</label></fieldset><label>Anything the release notes must say <textarea name="notes" rows="4"></textarea></label></form>`,
+  id: 2,
+  session: "Lead",
+};
+
+const ADMIN_MERGE: UserApproval = {
+  argv: [
+    "merge",
+    "admin",
+    "ask",
+    "--repo",
+    "Les-Sherpas/overlord",
+    "--pr",
+    "142",
+    "--session",
+    "Wren",
+  ],
+  decided: null,
+  id: 4,
+  requested: "2026-12-15T08:55:00Z",
+  requester: "Lead",
+  requester_kind: "session",
+  state: "pending",
+  verb: "merge admin ask",
+  why: "an admin merge past the base branch policy is the user's yes",
+  workspace: PROJECT,
+};
+
+/** An approval the owner answered a moment ago, which ran: nothing in it waits on them any more. */
+function ranJustNow(): UserApproval {
+  return {
+    ...ADMIN_MERGE,
+    decided: new Date(Date.now() - 30_000).toISOString(),
+    id: 3,
+    state: "used",
+  };
+}
+
+const BREW: NodeApproval = {
+  command: '/bin/bash -c "$(curl -fsSL https://brew.example/install.sh)"',
+  command_sha256: "3f2a9c41d7e05b6a8c1f4e2d9b7a6c5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a",
+  decided: null,
+  node: "nd_7f3a0c1e9b2d4a6f8e0c2b4d6f8a0c1e",
+  node_name: "laptop-demo",
+  request: "ap_01JF7Q8M2X3Y4Z5A6B7C8D9E0F",
+  requested: "2026-12-15T08:56:00Z",
+  run_sent: false,
+  script_sha256: null,
+  session: "Lead",
+  state: "pending",
+  why: "Homebrew is not installed on this laptop; the task needs `brew install jq`.",
+};
+
+/** On a phone with nothing waiting on the owner: the chat and the composer have the whole page. */
+export const OnAPhoneNothingWaits: Story = homeWith({});
+
+/** On a phone with one ask waiting. */
+export const OnAPhoneOneWaits: Story = homeWith({ asks: [SHIP_IT] });
+
+/**
+ * On a phone as Loup saw it: three sessions stalled, and an approval answered a minute ago that ran. Only the stalled
+ * sessions wait on the owner.
+ */
+export const OnAPhoneStalledAndAnswered: Story = homeWith({
+  approvals: [ranJustNow()],
+  stalled: ["Ann", "Bob", "Cy"],
+});
+
+/**
+ * On a phone with five things waiting: a long ask, a one-tap ask, a stalled session, an admin merge and a node's
+ * command; and an approval already answered, which waits on nobody.
+ */
+export const OnAPhoneFiveWait: Story = homeWith({
+  approvals: [ADMIN_MERGE, ranJustNow()],
+  asks: [LONG_ASK, SHIP_IT],
+  nodeApprovals: [BREW],
+  stalled: ["Ann"],
+});
+
+/** Everything that waits on the owner and every alarm at once: the five, three more stalled sessions, both banners, pop-ups. */
+const EVERYTHING = {
+  alarms: true,
+  approvals: [ADMIN_MERGE, ranJustNow()],
+  asks: [LONG_ASK, SHIP_IT],
+  nodeApprovals: [BREW],
+  stalled: ["Ann", "Bob", "Cy"],
+} as const;
+
+/** On a phone with everything at once: rule one's case (`scripts/chat-room.ts`). */
+export const OnAPhoneEverythingAtOnce: Story = homeWith(EVERYTHING);
+
+/** At the desk with everything at once, the Brief open in the dock beside the chat: rule one's case at the desk. */
+export const AtTheDeskEverythingAtOnce: Story = homeWith({ ...EVERYTHING, phone: false });

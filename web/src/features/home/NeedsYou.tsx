@@ -66,11 +66,11 @@ function SessionRow({ session }: { readonly session: SessionState }) {
  * sessions, the asks, the stalled sessions. Everything it lists blocks, so it is drawn only while something does.
  */
 function Strip({
-  folded,
+  className,
   needs,
   main,
 }: {
-  readonly folded: boolean;
+  readonly className: string;
   readonly needs: Needs;
   readonly main: string | null;
 }) {
@@ -85,8 +85,7 @@ function Strip({
   ].filter((row) => row !== null);
   return (
     <NeedsBand
-      className="sm:px-4 lg:px-10 2xl:px-24"
-      folded={folded}
+      className={className}
       label="Needs you"
       line={needsLine(needs, vocab)}
       noun="what needs you"
@@ -99,16 +98,16 @@ function Strip({
  * The "Needs you" strip: the sessions stopped (with the restart the Sessions panel's banner offers), every open ask (a
  * plain choice answered in one tap, any other in the ask dialog) and the sessions stalled, read from the snapshot the
  * shell polls. With nothing waiting it draws nothing; new todos are left to the rail's Inbox count. A home no session
- * leads yet heads with it. At the desk the home with a main session has none, the main session's asks waiting in the
- * Brief beside the chat; a phone, whose Brief is a sheet out of sight, draws it over the chat's composer, `folded` to
- * its first row.
+ * leads yet heads with it; a home with a main session draws it in the chat's one "Needs you" bar (`PendingDock`), at
+ * every size.
  */
 export function NeedsYou({
   project,
-  folded = false,
+  className = "sm:px-4 lg:px-10 2xl:px-24",
 }: {
   readonly project: string;
-  readonly folded?: boolean;
+  /** The page's margins around the strip; none in a chat, whose column already has them. */
+  readonly className?: string;
 }) {
   const router = useRouter();
   const read = useNeeds(project);
@@ -127,7 +126,7 @@ export function NeedsYou({
       vocab={panel.vocab}
     >
       {needsCount(needs) === 0 ? null : (
-        <Strip folded={folded} main={panel.table?.workspace.main ?? null} needs={needs} />
+        <Strip className={className} main={panel.table?.workspace.main ?? null} needs={needs} />
       )}
     </WorkspacePage>
   );

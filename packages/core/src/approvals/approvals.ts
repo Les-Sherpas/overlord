@@ -10,9 +10,6 @@ import { useState } from "react";
  * overlordd decides what needs it and binds the approval to the exact call (`crates/overlord/src/approvals.rs`).
  */
 
-/** How long an answered card stays in its chat, so the user sees what came of it. */
-export const SETTLED_SHOWN_MS = 5 * 60_000;
-
 export type UserApprovalTone = "info" | "ok" | "neutral" | "warn";
 
 export type UserApprovalCard = {
@@ -84,14 +81,6 @@ export function userApprovalCardView(approval: UserApproval): UserApprovalCard {
   };
 }
 
-function shown(approval: UserApproval, now: number): boolean {
-  if (approval.state === "pending") {
-    return true;
-  }
-  const decided = approval.decided === null ? Number.NaN : Date.parse(approval.decided);
-  return Number.isFinite(decided) && now - decided < SETTLED_SHOWN_MS;
-}
-
 /** The chat whose cards are drawn: its session, whether it is the main session, its workspace. */
 export type ApprovalsChat = {
   readonly session: string;
@@ -100,13 +89,13 @@ export type ApprovalsChat = {
 };
 
 /**
- * The approvals a session's chat shows at `now` (ms), oldest first: the ones that session asked for; the main session's
- * chat also shows those a client token or the bearer asked for in its workspace (or naming none).
+ * The approvals still waiting that a session's chat shows over its composer, oldest first: the ones that session asked
+ * for; the main session's chat also shows those a client token or the bearer asked for in its workspace (or naming
+ * none). An answered one leaves the chat: what came of it goes to the notifications (`approvalOutcomes`).
  */
 export function userApprovalCards(
   approvals: readonly UserApproval[],
   chat: ApprovalsChat,
-  now: number,
 ): UserApprovalCard[] {
   return approvals
     .filter((a) =>
@@ -114,7 +103,7 @@ export function userApprovalCards(
         ? a.requester === chat.session
         : chat.main && (a.workspace === chat.project || a.workspace === ""),
     )
-    .filter((a) => shown(a, now))
+    .filter((a) => a.state === "pending")
     .sort((a, b) => a.id - b.id)
     .map(userApprovalCardView);
 }
@@ -128,7 +117,7 @@ export function useUserApprovalCards(chat: ApprovalsChat) {
   const decide = useDecideUserApproval();
   const [deciding, setDeciding] = useState<number | null>(null);
   const [failure, setFailure] = useState<UserApprovalFailure | null>(null);
-  const cards = userApprovalCards(data?.approvals ?? [], chat, Date.now());
+  const cards = userApprovalCards(data?.approvals ?? [], chat);
   const answer = async (card: UserApprovalCard, approve: boolean): Promise<void> => {
     setDeciding(card.id);
     setFailure(null);

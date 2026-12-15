@@ -44,10 +44,10 @@ export function Stopped({
         <AlertDescription
           className={cn(
             "flex basis-full flex-wrap items-center gap-x-2 gap-y-1 [&_p:not(:last-child)]:mb-0",
-            askable && "max-sm:ml-auto max-sm:basis-auto",
+            askable && "max-md:ml-auto max-md:basis-auto",
           )}
         >
-          <p className={cn(askable && "max-sm:sr-only")}>
+          <p className="max-md:sr-only">
             {capitalise(stoppedWhy(how))}.
             {main === session ? (
               <>
