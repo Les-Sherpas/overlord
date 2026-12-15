@@ -1,7 +1,10 @@
 import { useCallback, useSyncExternalStore } from "react";
 
-/** Whether `query` matches now, re-rendering its reader when that changes (a keyboard attached to a tablet). */
-export function useMediaQuery(query: string): boolean {
+/**
+ * Whether `query` matches now, re-rendering its reader when that changes (a keyboard attached to a tablet).
+ * `fallback` answers where the browser has no `matchMedia`.
+ */
+export function useMediaQuery(query: string, fallback: () => boolean = () => false): boolean {
   const subscribe = useCallback(
     (onChange: () => void) => {
       const list = globalThis.matchMedia?.(query);
@@ -12,7 +15,7 @@ export function useMediaQuery(query: string): boolean {
   );
   return useSyncExternalStore(
     subscribe,
-    () => globalThis.matchMedia?.(query)?.matches ?? false,
+    () => globalThis.matchMedia?.(query)?.matches ?? fallback(),
     () => false,
   );
 }

@@ -228,7 +228,7 @@ function TicketArtifacts({ slug }: { readonly slug: string }) {
 }
 
 export function TicketPanel({
-  r,
+  row,
   from,
   asks,
   chatLink,
@@ -238,7 +238,7 @@ export function TicketPanel({
   progress,
   onClose,
 }: {
-  readonly r: SubjectRow;
+  readonly row: SubjectRow;
   /** The state a live update just replaced, while its change is fresh: the State chip crossfades from it. */
   readonly from?: StateShape | undefined;
   /** The workspace's pending asks: the task menu offers to answer its session's. */
@@ -256,10 +256,10 @@ export function TicketPanel({
 }) {
   const { vocab } = usePanel();
   const titleId = useId();
-  const s: TableTicket = r.subject;
+  const s: TableTicket = row.subject;
   const watcher: WatcherOut | undefined = s.watcher;
-  const state = r.state;
-  const waiting = waitingOf(r);
+  const state = row.state;
+  const waiting = waitingOf(row);
   const stalled = stalledReason(s);
   // The panel is portaled into the dock once its host exists, after the page's own focus effect ran: it takes the
   // focus as it mounts (a row swapped in is a new mount, keyed by slug), so Escape and its actions answer at once.
@@ -309,8 +309,8 @@ export function TicketPanel({
         }
         facts={
           <>
-            <AskChip row={r} />
-            <ActivityLabel activity={r.activity} incident={r.incident} vocab={vocab} />
+            <AskChip row={row} />
+            <ActivityLabel activity={row.activity} incident={row.incident} vocab={vocab} />
             {watcher?.last_ok == null ? null : <Updated at={watcher.last_ok} now={now} />}
             {stalled === null ? null : (
               <Tooltip>
@@ -345,8 +345,8 @@ export function TicketPanel({
             {s.title}
           </h2>
         </div>
-        {r.node === null ? null : <NodeLine node={r.node} now={now} />}
-        {r.held ? (
+        {row.node === null ? null : <NodeLine node={row.node} now={now} />}
+        {row.held ? (
           <p className="inline-flex items-center gap-1.5 text-muted-foreground text-xs">
             <PauseIcon aria-hidden="true" className="size-3.5 shrink-0" />
             Last state, {heldMark(s, now)}: nothing updates it while nobody works the{" "}
@@ -372,7 +372,7 @@ export function TicketPanel({
         )}
         <div className="flex min-w-0 flex-col gap-3 text-sm">
           <div className="min-w-0 text-pretty [overflow-wrap:anywhere]" data-slot="ticket-state">
-            {state === null ? "—" : <StateLine from={from} held={r.held} state={state} />}
+            {state === null ? "—" : <StateLine from={from} held={row.held} state={state} />}
           </div>
           {waiting === null ? null : waiting.note === undefined ? (
             <div className="flex min-w-0 flex-col gap-0.5" data-slot="ticket-waiting">
@@ -392,7 +392,7 @@ export function TicketPanel({
             <div data-slot="ticket-progress">
               <ProgressLine
                 state={state}
-                tone={r.held ? "held" : watcher?.stale === true ? "warn" : "ok"}
+                tone={row.held ? "held" : watcher?.stale === true ? "warn" : "ok"}
               />
             </div>
           )}
@@ -401,7 +401,7 @@ export function TicketPanel({
               No state yet.
             </p>
           ) : (
-            <NowLine held={r.held} summary={state.summary} />
+            <NowLine held={row.held} summary={state.summary} />
           )}
           <TicketLinks allMerged={s.all_merged} links={s.links} />
           <TicketArtifacts slug={s.slug} />

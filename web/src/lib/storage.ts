@@ -34,16 +34,35 @@ export const browserStore: StringStore = {
   write: writeStored,
 };
 
+/**
+ * A value read from `key` once, then held in this component's state; a new `key` reads its own stored value in the same
+ * render, so the caller never sees the previous key's value under the new one. `hold` is the state's own setter: it
+ * keeps its identity, and is given the key the value belongs to.
+ */
+function useHeldPerKey<T>(
+  key: string | null,
+  read: () => T,
+): readonly [T, (held: { readonly key: string | null; readonly value: T }) => void] {
+  const [held, hold] = useState(() => ({ key, value: read() }));
+  if (held.key !== key) {
+    const value = read();
+    hold({ key, value });
+    return [value, hold];
+  }
+  return [held.value, hold];
+}
+
 /** A list of strings remembered per browser under `key`, `initial` until one is stored. */
 export function useStoredList(
   key: string,
   initial: readonly string[],
 ): readonly [readonly string[], (next: readonly string[]) => void] {
-  const [list, setList] = useState<readonly string[]>(
+  const [list, hold] = useHeldPerKey<readonly string[]>(
+    key,
     () => parseStoredList(readStored(key)) ?? initial,
   );
   const set = (next: readonly string[]) => {
-    setList(next);
+    hold({ key, value: next });
     writeStored(key, JSON.stringify(next));
   };
   return [list, set];
@@ -59,11 +78,11 @@ export function useStoredSizes(
   Readonly<Record<string, number>>,
   (next: Readonly<Record<string, number>>, persist?: boolean) => void,
 ] {
-  const [sizes, setSizes] = useState<Readonly<Record<string, number>>>(() =>
+  const [sizes, hold] = useHeldPerKey<Readonly<Record<string, number>>>(key, () =>
     parseStoredSizes(readStored(key)),
   );
   const set = (next: Readonly<Record<string, number>>, persist = true) => {
-    setSizes(next);
+    hold({ key, value: next });
     if (persist) {
       writeStored(key, Object.keys(next).length === 0 ? null : JSON.stringify(next));
     }
@@ -79,18 +98,18 @@ export function usePersistedFlag(
   key: string | null,
   initial = false,
 ): readonly [boolean, (on: boolean) => void] {
-  const [on, setOn] = useState(() => {
+  const [on, hold] = useHeldPerKey(key, () => {
     const stored = key === null ? null : readStored(key);
     return stored === null ? initial : stored === "1";
   });
   const set = useCallback(
     (next: boolean) => {
-      setOn(next);
+      hold({ key, value: next });
       if (key !== null) {
         writeStored(key, next ? "1" : "0");
       }
     },
-    [key],
+    [hold, key],
   );
   return [on, set];
 }

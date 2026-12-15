@@ -8,12 +8,12 @@ import { LazyMotion, MotionConfig } from "motion/react";
 import { ThemeProvider } from "next-themes";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { tabStore } from "@/lib/notify";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { RouteError, RoutePending } from "./components/RouteError";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { composerDrafts } from "./features/chat/drafts";
 import { NotifyLayer } from "./features/notify/NotifyLayer";
-import { tabStore } from "./features/notify/notify";
 import { startReading } from "./features/reading/reading";
 import { startColourTheme } from "./features/theme/colourTheme";
 import { browserHtmlParser } from "./htmlParser";
@@ -87,4 +87,4 @@ createRoot(root).render(
   </StrictMode>,
 );
 
-registerServiceWorker();
+registerServiceWorker(queryClient);

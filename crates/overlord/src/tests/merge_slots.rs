@@ -397,8 +397,20 @@ impl Suite {
     }
 
     fn run_as(&self, session: Option<&str>, args: &[&str]) -> Ran {
+        self.run_with(session, args, false)
+    }
+
+    /// [`run_as`](Self::run_as), the user approving in the panel what the run waits for and the same call made again.
+    fn run_approved(&self, session: Option<&str>, args: &[&str]) -> Ran {
+        self.run_with(session, args, true)
+    }
+
+    fn run_with(&self, session: Option<&str>, args: &[&str], approved: bool) -> Ran {
         let mut cli = verb_support::Cli::new(&self.world);
         cli.args(args);
+        if approved {
+            cli.approved();
+        }
         match session {
             Some(session) => cli.env("OVERLORD_SESSION", session),
             None => cli.env_remove("OVERLORD_SESSION"),
@@ -485,6 +497,15 @@ impl Suite {
             .chain(args.iter().copied())
             .collect();
         self.run_as(session, &full)
+    }
+
+    /// [`merge`](Self::merge), approved in the panel when it waits for the user.
+    fn merge_approved(&self, session: Option<&str>, verb: &str, args: &[&str]) -> Ran {
+        let full: Vec<&str> = ["merge", verb, "--project", KEY]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        self.run_approved(session, &full)
     }
 
     /// `overlord merge order --slug <slug> --repo REPO <extra>` as Ann.

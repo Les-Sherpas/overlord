@@ -112,23 +112,17 @@ function Harness({
   const [shown, show] = useState<string | null>(null);
   return (
     <InboxPage
-      counts={counts}
-      error={error}
       hrefOf={(link) => (link.to === "/sessions/$name" ? `/sessions/${link.params.name}` : "#")}
-      hrefOfTodo={(id) => `/inbox?todo=${id}`}
       now={NOW}
       onView={(next) => {
         setView(next);
         onView(next);
       }}
       open={vi.fn()}
-      paging={paging}
+      panel={{ hrefOf: (id) => `/inbox?todo=${id}`, show, shown }}
       project={PROJECT}
-      rows={rows}
-      show={show}
-      shown={shown}
       snapshot={snapshot}
-      total={total}
+      todos={{ counts, error, paging, rows, total }}
       view={view}
     />
   );

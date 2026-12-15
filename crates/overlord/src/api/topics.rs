@@ -43,6 +43,7 @@ pub const SKILLS: &str = "skills";
 pub const MIMIC: &str = "mimic";
 pub const ARTIFACTS: &str = "artifacts";
 pub const NODE_APPROVALS: &str = "node-approvals";
+pub const APPROVALS: &str = "approvals";
 
 /// The topic prefix of a plugin's own storage and settings (`plugin:<id>`), and of the files its `files.read` declares
 /// (`plugin-files:<id>`).
@@ -231,6 +232,10 @@ pub async fn host_prints(deps: &Shared, tick: u64) -> Vec<(String, u64)> {
         (
             NODE_APPROVALS.to_owned(),
             fingerprint(&Ok(super::routes::node_approvals::approvals_view(deps))),
+        ),
+        (
+            APPROVALS.to_owned(),
+            fingerprint(&super::routes::approvals::approvals_view(deps)),
         ),
     ];
     out.extend(dev_plugin_prints(&deps.env));

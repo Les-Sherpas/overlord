@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 use utoipa::ToSchema;
 
+use crate::approvals::Hand;
 use crate::caller::Principal;
 use crate::cli::{Inputs, Invocation};
 use crate::rpc::backend::Backend;
@@ -19,6 +20,12 @@ pub trait Verbs: Send + Sync + fmt::Debug {
     /// The verb run for the user's session: its JSON answer (`Null` when it printed nothing, its text when it printed no
     /// JSON); a refusal in the verb's words; a crash as an internal error with its stderr.
     fn run(&self, argv: &[String]) -> Result<Value, Error>;
+
+    /// [`Verbs::run`] for a caller that only holds a token (the bearer, a client token): a verb that acts for the user
+    /// waits for the user's approval in the panel ([`crate::approvals`]) instead of running.
+    fn run_from_token(&self, argv: &[String]) -> Result<Value, Error> {
+        self.run(argv)
+    }
 
     /// The verb run for `invocation`'s principal: what it printed and its exit code, as the CLI would.
     fn run_for(&self, argv: &[String], invocation: Invocation) -> Result<Ran, Error> {
@@ -115,6 +122,21 @@ impl Verbs for ChildVerbs {
                 ..Inputs::default()
             },
             rpc: None,
+            hand: Hand::Panel,
+        };
+        let ran = self.run_for(argv, user)?;
+        answer_of(argv, ran.code, &ran.stdout, &ran.stderr)
+    }
+
+    fn run_from_token(&self, argv: &[String]) -> Result<Value, Error> {
+        let user = Invocation {
+            principal: Some(Principal::User),
+            inputs: Inputs {
+                remote: true,
+                ..Inputs::default()
+            },
+            rpc: None,
+            hand: Hand::Token,
         };
         let ran = self.run_for(argv, user)?;
         answer_of(argv, ran.code, &ran.stdout, &ran.stderr)

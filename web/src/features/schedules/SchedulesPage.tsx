@@ -4,7 +4,7 @@ import { cronRows } from "@overlord/core/schedules/rows";
 import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { CalendarClockIcon } from "lucide-react";
-import { PageHeader } from "@/features/shell/PageHeader";
+import { PageHeader } from "@/components/page/PageHeader";
 import { useDataTable } from "@/features/table/DataTable";
 import { WorkspacePage } from "@/features/workspace/Page";
 import { cronColumns } from "./columns";
@@ -43,12 +43,10 @@ export function SchedulesPage({
   const rows = cronRows(panel.crons);
   const list = useDataTable({
     columns: cronColumns({ now }),
-    // The page's own order is no change of the reader's: the View button stays unlit on it.
-    defaultSort: SCHEDULES_VIEW.sort,
-    // On a phone the Filter button folds into View, so the title fits beside the toolbar.
-    filterInView: true,
-    // A job whose last run failed is a loud row, as a stuck task is on Tasks.
-    rowAttention: (r) => (r.last === "error" ? "destructive" : undefined),
+    defaults: {
+      // The page's own order is no change of the reader's: the View button stays unlit on it.
+      sort: SCHEDULES_VIEW.sort,
+    },
     empty: {
       description: `Nothing runs on a timer yet. Each job the ${word(panel.vocab, "overlord")} keeps appears here, with when it runs next and how its last run ended.`,
       icon: <CalendarClockIcon />,
@@ -60,8 +58,16 @@ export function SchedulesPage({
     noun: (n) => (n === 1 ? "schedule" : "schedules"),
     onView,
     rowId: (r) => r.name,
+    rowOptions: {
+      // A job whose last run failed is a loud row, as a stuck task is on Tasks.
+      attention: (r) => (r.last === "error" ? "destructive" : undefined),
+    },
     rows,
-    searchLabel: "/ search schedules",
+    toolbarOptions: {
+      // On a phone the Filter button folds into View, so the title fits beside the toolbar.
+      filterInView: true,
+      searchLabel: "/ search schedules",
+    },
     view,
   });
   return (

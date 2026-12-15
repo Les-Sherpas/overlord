@@ -97,6 +97,264 @@ pub(crate) fn sets_git_config(name: &str, args: &[String]) -> bool {
         .any(|a| assignment(a).is_some_and(|(n, _)| injects_git_config(&n)))
 }
 
+/// Programs that only print or look at their arguments: a guarded program's name among them is text.
+const TEXT_ONLY: &[&str] = &[
+    "echo",
+    "printf",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ag",
+    "ack",
+    "man",
+    "info",
+    "which",
+    "whereis",
+    "type",
+    "apropos",
+    "whatis",
+    "apt",
+    "apt-get",
+    "apt-cache",
+    "aptitude",
+    "brew",
+    "dpkg",
+    "yum",
+    "dnf",
+    "pacman",
+    "apk",
+    "snap",
+    "zypper",
+    "pip",
+    "pip3",
+    "cargo",
+    "go",
+    "npm",
+    "gem",
+    "tldr",
+    "help",
+    "test",
+    "[",
+    "true",
+    "false",
+    "sleep",
+];
+
+/// Whether `name` only prints or looks at its arguments ([`TEXT_ONLY`]).
+pub(crate) fn is_text_only(name: &str) -> bool {
+    TEXT_ONLY.contains(&name)
+}
+
+/// The words of `args` a write-capable program writes, deleted or links to: its destinations, as `name` reads them.
+/// Empty for a program that writes nothing a command line names.
+pub(crate) fn written_operands(name: &str, args: &[String]) -> Vec<String> {
+    let operands = |values: &[&str]| crate::guard::argv::positionals(args, values);
+    let long_or_short = |short: &[&str], long: &[&str]| -> Vec<String> {
+        let mut found = Vec::new();
+        for (at, a) in args.iter().enumerate() {
+            if short.contains(&a.as_str()) || long.contains(&a.as_str()) {
+                found.extend(args.get(at + 1).cloned());
+            } else if let Some(v) = long.iter().find_map(|l| a.strip_prefix(&format!("{l}="))) {
+                found.push(v.to_owned());
+            }
+        }
+        found
+    };
+    match name {
+        "tee" | "sponge" => operands(&[]),
+        "cp" | "install" | "rsync" | "ln" => {
+            let values: &[&str] = match name {
+                "rsync" => &[
+                    "-e",
+                    "--rsh",
+                    "--exclude",
+                    "--include",
+                    "--exclude-from",
+                    "--include-from",
+                    "-f",
+                    "--filter",
+                    "--port",
+                    "--bwlimit",
+                    "--timeout",
+                    "--rsync-path",
+                    "--chmod",
+                    "--chown",
+                    "-T",
+                    "--temp-dir",
+                    "--backup-dir",
+                    "--suffix",
+                    "--files-from",
+                    "-M",
+                ],
+                "install" => &[
+                    "-m",
+                    "--mode",
+                    "-o",
+                    "--owner",
+                    "-g",
+                    "--group",
+                    "-S",
+                    "--suffix",
+                    "--strip-program",
+                ],
+                _ => &["-S", "--suffix", "--backup"],
+            };
+            let mut out = long_or_short(&["-t"], &["--target-directory"]);
+            if let Some(last) = crate::guard::argv::positionals(
+                args,
+                &[&["-t", "--target-directory"][..], values].concat(),
+            )
+            .pop()
+            {
+                out.push(last);
+            }
+            out
+        }
+        "mv" => {
+            let mut out = long_or_short(&["-t"], &["--target-directory"]);
+            out.extend(crate::guard::argv::positionals(
+                args,
+                &["-t", "--target-directory", "-S", "--suffix"],
+            ));
+            out
+        }
+        "dd" => args
+            .iter()
+            .filter_map(|a| a.strip_prefix("of="))
+            .map(str::to_owned)
+            .collect(),
+        "sed" | "perl" => in_place_operands(name, args),
+        "truncate" => operands(&["-s", "--size", "-r", "--reference"]),
+        "touch" => operands(&["-t", "-d", "--date", "-r", "--reference", "--time"]),
+        "chmod" => {
+            let mut ops = operands(&["--reference"]);
+            if !ops.is_empty() && !args.iter().any(|a| a.starts_with("--reference")) {
+                ops.remove(0);
+            }
+            ops
+        }
+        "curl" => {
+            let mut out = cluster_values(args, "AbcCdDeEFHKmoPQrtTuUwxXyYz", "oDc");
+            out.extend(long_or_short(
+                &[],
+                &[
+                    "--output",
+                    "--output-dir",
+                    "--dump-header",
+                    "--cookie-jar",
+                    "--trace",
+                    "--trace-ascii",
+                    "--libcurl",
+                ],
+            ));
+            out
+        }
+        "wget" => {
+            let mut out = cluster_values(args, "OPoaetTwiBUQlARDIXn", "OPoa");
+            out.extend(long_or_short(
+                &[],
+                &[
+                    "--output-document",
+                    "--directory-prefix",
+                    "--output-file",
+                    "--append-output",
+                ],
+            ));
+            out.retain(|v| v != "-");
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The values the short options `wanted` take in `args`, reading a cluster as the program does: its first option in
+/// `taking` ends it, the rest of the cluster (or, at its end, the next word) being that option's value.
+fn cluster_values(args: &[String], taking: &str, wanted: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        i += 1;
+        let Some(cluster) = a
+            .strip_prefix('-')
+            .filter(|c| !c.is_empty() && !c.starts_with('-'))
+        else {
+            continue;
+        };
+        for (at, flag) in cluster.char_indices() {
+            if !taking.contains(flag) {
+                continue;
+            }
+            let rest = cluster.get(at + flag.len_utf8()..).unwrap_or_default();
+            let value = if rest.is_empty() {
+                i += 1;
+                args.get(i - 1).cloned()
+            } else {
+                Some(rest.to_owned())
+            };
+            if wanted.contains(flag) {
+                out.extend(value);
+            }
+            break;
+        }
+    }
+    out
+}
+
+/// The files `sed -i`, `perl -i` (clusters and `--in-place` too) edit; empty when the call edits nothing in place.
+fn in_place_operands(name: &str, args: &[String]) -> Vec<String> {
+    let in_place = args.iter().any(|a| {
+        a.starts_with("--in-place")
+            || (a.starts_with('-')
+                && !a.starts_with("--")
+                && a.chars()
+                    .skip(1)
+                    .take_while(char::is_ascii_alphabetic)
+                    .any(|c| c == 'i')
+                && !a.starts_with("-e"))
+    });
+    if !in_place {
+        return Vec::new();
+    }
+    let mut script_given = false;
+    let mut files = Vec::new();
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        i += 1;
+        if a == "--" {
+            files.extend(args.get(i..).unwrap_or_default().iter().cloned());
+            break;
+        }
+        if a.starts_with("--expression") || a.starts_with("--file") {
+            script_given = true;
+            if !a.contains('=') {
+                i += 1;
+            }
+        } else if let Some(cluster) = a
+            .strip_prefix('-')
+            .filter(|c| !c.starts_with('-') && !c.is_empty())
+        {
+            let takes = if name == "sed" {
+                ['e', 'f']
+            } else {
+                ['e', 'E']
+            };
+            if let Some(at) = cluster.find(takes) {
+                script_given = true;
+                if at + 1 == cluster.len() {
+                    i += 1;
+                }
+            }
+        } else if !a.starts_with('-') {
+            files.push(a.clone());
+        }
+    }
+    if !script_given && !files.is_empty() {
+        files.remove(0);
+    }
+    files
+}
+
 /// Session harnesses: one started without overlord's identity variables runs with no merge guard loaded (omp's guard
 /// extension loads from those same variables).
 const HARNESSES: &[&str] = &["omp", "claude", "codex", "pi"];
@@ -219,7 +477,7 @@ fn runner(name: &str) -> Option<&'static [&'static str]> {
         "pnpm" => Some(&["exec", "dlx"]),
         "npm" => Some(&["exec"]),
         "yarn" => Some(&["dlx", "exec"]),
-        "uv" | "pipx" => Some(&["run"]),
+        "uv" | "pipx" | "poetry" | "pipenv" => Some(&["run"]),
         _ => None,
     }
 }
@@ -246,9 +504,444 @@ pub fn unwrap(name: &str, args: &[String]) -> Option<Option<Vec<String>>> {
     if let Some(first) = runner(name) {
         return runner_args(first, args).map(Some);
     }
+    if let Some(wrapped) = extra_wrapper(name, args) {
+        return Some(wrapped);
+    }
     PLAIN_WRAPPERS
         .contains(&name)
         .then(|| plain_wrapper(name, args))
+}
+
+/// Whether `name` is a program that runs another one named in its arguments, one [`unwrap`] reads.
+pub(crate) fn is_wrapper(name: &str) -> bool {
+    PLAIN_WRAPPERS.contains(&name) || runner(name).is_some() || EXTRA_WRAPPERS.contains(&name)
+}
+
+/// The wrappers [`extra_wrapper`] reads.
+const EXTRA_WRAPPERS: &[&str] = &[
+    "busybox",
+    "taskset",
+    "parallel",
+    "systemd-run",
+    "unshare",
+    "chroot",
+    "nsenter",
+    "strace",
+    "ltrace",
+    "runuser",
+    "setpriv",
+    "prlimit",
+    "numactl",
+    "chrt",
+    "cgexec",
+    "firejail",
+    "faketime",
+    "torsocks",
+    "proxychains",
+    "proxychains4",
+    "rlwrap",
+    "catchsegv",
+    "valgrind",
+    "dbus-run-session",
+    "xvfb-run",
+    "sg",
+    "watchexec",
+    "direnv",
+    "mise",
+    "asdf",
+    "nix-shell",
+];
+
+const PARALLEL_VALUES: &[&str] = &[
+    "-j",
+    "-n",
+    "-N",
+    "-S",
+    "-a",
+    "-L",
+    "-l",
+    "-P",
+    "-C",
+    "-I",
+    "--jobs",
+    "--max-args",
+    "--max-replace-args",
+    "--sshlogin",
+    "--arg-file",
+    "--colsep",
+    "--delay",
+    "--timeout",
+    "--retries",
+    "--results",
+    "--joblog",
+    "--header",
+    "--max-lines",
+    "--load",
+    "--memfree",
+    "--workdir",
+    "--wd",
+    "--sshloginfile",
+    "--slf",
+    "--eta-sleep",
+    "--tmpdir",
+    "--tag-string",
+    "--tagstring",
+    "--shebang-wrap",
+    "--plus-pattern",
+    "--plus-replace",
+    "-d",
+    "--delimiter",
+    "--rpl",
+    "--cat-sep",
+    "--link-sep",
+    "--results-format",
+    "--bg-delay",
+];
+const SYSTEMD_RUN_VALUES: &[&str] = &[
+    "-p",
+    "--property",
+    "-u",
+    "--unit",
+    "--description",
+    "--slice",
+    "-E",
+    "--setenv",
+    "-H",
+    "--host",
+    "-M",
+    "--machine",
+    "--uid",
+    "--gid",
+    "--nice",
+    "--working-directory",
+    "--service-type",
+    "--on-active",
+    "--on-boot",
+    "--on-startup",
+    "--on-unit-active",
+    "--on-unit-inactive",
+    "--on-calendar",
+    "--on-clock-change",
+    "--on-timezone-change",
+    "--timer-property",
+    "--path-property",
+    "--socket-property",
+    "--job-mode",
+    "--exec-context",
+    "--same-dir-x",
+];
+const UNSHARE_VALUES: &[&str] = &[
+    "-S",
+    "-G",
+    "--setuid",
+    "--setgid",
+    "--propagation",
+    "--root",
+    "-R",
+    "--wd",
+    "-w",
+    "--map-user",
+    "--map-group",
+    "--map-users",
+    "--map-groups",
+    "--setgroups",
+    "--monotonic",
+    "--boottime",
+];
+const NSENTER_VALUES: &[&str] = &["-t", "--target", "-S", "--setuid", "-G", "--setgid", "--wd"];
+const STRACE_VALUES: &[&str] = &[
+    "-a",
+    "-b",
+    "-e",
+    "-E",
+    "-I",
+    "-o",
+    "-O",
+    "-p",
+    "-P",
+    "-s",
+    "-S",
+    "-u",
+    "-U",
+    "-X",
+    "-w",
+    "--output",
+    "--trace",
+    "--attach",
+    "--string-limit",
+    "--env",
+    "--signal",
+    "--inject",
+    "--fault",
+    "--status",
+    "--summary-sort-by",
+    "--user",
+    "--debug",
+    // ltrace
+    "-A",
+    "-D",
+    "-F",
+    "-l",
+    "-n",
+    "-x",
+];
+const SETPRIV_VALUES: &[&str] = &[
+    "--reuid",
+    "--regid",
+    "--groups",
+    "--inh-caps",
+    "--bounding-set",
+    "--ambient-caps",
+    "--securebits",
+    "--pdeathsig",
+    "--selinux-label",
+    "--apparmor-profile",
+    "--landlock-access",
+    "--landlock-rule",
+    "--rgid",
+    "--ruid",
+];
+const NUMACTL_VALUES: &[&str] = &[
+    "-N",
+    "--cpunodebind",
+    "--cpubind",
+    "-m",
+    "--membind",
+    "-C",
+    "--physcpubind",
+    "-i",
+    "--interleave",
+    "-p",
+    "--preferred",
+    "-w",
+    "--weighted-interleave",
+    "--preferred-many",
+];
+const RLWRAP_VALUES: &[&str] = &[
+    "-b", "-C", "-D", "-e", "-f", "-g", "-H", "-l", "-M", "-q", "-s", "-S", "-t", "-w", "-z",
+];
+const XVFB_VALUES: &[&str] = &[
+    "-e",
+    "-f",
+    "-n",
+    "-p",
+    "-s",
+    "-w",
+    "--error-file",
+    "--auth-file",
+    "--server-num",
+    "--xauth-protocol",
+    "--server-args",
+    "--wait",
+];
+const WATCHEXEC_VALUES: &[&str] = &[
+    "-w",
+    "--watch",
+    "-W",
+    "--watch-non-recursive",
+    "-e",
+    "--exts",
+    "-f",
+    "--filter",
+    "-i",
+    "--ignore",
+    "--ignore-file",
+    "-d",
+    "--debounce",
+    "--poll",
+    "-s",
+    "--signal",
+    "--stop-signal",
+    "--stop-timeout",
+    "--shell",
+    "-E",
+    "--env",
+    "--workdir",
+    "-o",
+    "--on-busy-update",
+    "--wrap-process",
+    "--project-origin",
+    "--delay-run",
+    "--socket",
+    "--filter-file",
+    "--fs-events",
+    "--emit-events-to",
+    "--filter-prog",
+    "-F",
+];
+const MISE_VALUES: &[&str] = &["-C", "--cd", "-j", "--jobs", "-E", "--env"];
+
+/// `args` past `name`'s leading options (those in `values` taking the next word) and then `operands` words.
+fn after_options(args: &[String], values: &[&str], operands: usize) -> Vec<String> {
+    let i = past_options(args, values) + operands;
+    args.get(i..).unwrap_or_default().to_vec()
+}
+
+/// `sh -c TEXT`: how a wrapper that takes a command line (`runuser -c`, `sg -c`, `nix-shell --run`) is read.
+fn shell_text(text: &str) -> Vec<String> {
+    vec!["sh".to_owned(), "-c".to_owned(), text.to_owned()]
+}
+
+/// The value of `--long TEXT`/`--long=TEXT`, or of a short option, among `args`.
+fn option_value(args: &[String], names: &[&str]) -> Option<String> {
+    args.iter().enumerate().find_map(|(at, a)| {
+        if names.contains(&a.as_str()) {
+            return args.get(at + 1).cloned();
+        }
+        names
+            .iter()
+            .filter(|n| n.starts_with("--"))
+            .find_map(|n| a.strip_prefix(&format!("{n}=")).map(str::to_owned))
+    })
+}
+
+/// The command the wrappers of [`EXTRA_WRAPPERS`] run; `None` when `name` is not one, `Some(None)` when this use runs
+/// nothing (`taskset -p`, `direnv allow`).
+#[expect(
+    clippy::option_option,
+    reason = "the three answers of `unwrap`: not a wrapper, one that runs nothing, its command"
+)]
+fn extra_wrapper(name: &str, args: &[String]) -> Option<Option<Vec<String>>> {
+    let has = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.as_str()));
+    let command = |words: Vec<String>| Some(Some(words));
+    match name {
+        "busybox" => {
+            if args.first().is_none_or(|a| a.starts_with('-')) {
+                return Some(None);
+            }
+            command(args.to_vec())
+        }
+        "taskset" => {
+            let pid = args.iter().any(|a| {
+                a == "--pid" || (a.starts_with('-') && !a.starts_with("--") && a.contains('p'))
+            });
+            if pid {
+                return Some(None);
+            }
+            command(after_options(args, &[], 1))
+        }
+        "parallel" => {
+            let mut words = after_options(args, PARALLEL_VALUES, 0);
+            if let Some(at) = words.iter().position(|w| w.starts_with(":::")) {
+                words.truncate(at);
+            }
+            command(words)
+        }
+        "systemd-run" => command(after_options(args, SYSTEMD_RUN_VALUES, 0)),
+        "unshare" => command(after_options(args, UNSHARE_VALUES, 0)),
+        "chroot" => command(after_options(args, &["--userspec", "--groups"], 1)),
+        "nsenter" => command(after_options(args, NSENTER_VALUES, 0)),
+        "strace" | "ltrace" => command(after_options(args, STRACE_VALUES, 0)),
+        "runuser" => {
+            if let Some(text) = option_value(args, &["-c", "--command"]) {
+                return command(shell_text(&text));
+            }
+            if has(&["-u", "--user"]) {
+                return command(after_options(
+                    args,
+                    &[
+                        "-u",
+                        "--user",
+                        "-g",
+                        "--group",
+                        "-G",
+                        "--supp-group",
+                        "-s",
+                        "--shell",
+                        "-w",
+                    ],
+                    0,
+                ));
+            }
+            Some(None)
+        }
+        "setpriv" => command(after_options(args, SETPRIV_VALUES, 0)),
+        "prlimit" => command(after_options(args, &["-p", "--pid"], 0)),
+        "numactl" => command(after_options(args, NUMACTL_VALUES, 0)),
+        "chrt" => {
+            if has(&["-p", "--pid"]) {
+                return Some(None);
+            }
+            command(after_options(
+                args,
+                &[
+                    "-T",
+                    "-P",
+                    "-D",
+                    "--sched-runtime",
+                    "--sched-period",
+                    "--sched-deadline",
+                ],
+                1,
+            ))
+        }
+        "cgexec" => command(after_options(args, &["-g"], 0)),
+        "firejail" | "catchsegv" | "valgrind" => command(after_options(args, &[], 0)),
+        "faketime" => command(after_options(args, &[], 1)),
+        "torsocks" => command(after_options(
+            args,
+            &[
+                "-a",
+                "--address",
+                "-P",
+                "--port",
+                "-u",
+                "--user",
+                "-p",
+                "--pass",
+            ],
+            0,
+        )),
+        "proxychains" | "proxychains4" => command(after_options(args, &["-f"], 0)),
+        "rlwrap" => command(after_options(args, RLWRAP_VALUES, 0)),
+        "dbus-run-session" => command(after_options(args, &["--config-file", "--dbus-daemon"], 0)),
+        "xvfb-run" => command(after_options(args, XVFB_VALUES, 0)),
+        "sg" => {
+            let rest = after_options(args, &[], 1);
+            let rest: Vec<String> = match rest.split_first() {
+                Some((c, text)) if c == "-c" => text.to_vec(),
+                _ => rest,
+            };
+            if rest.is_empty() {
+                return Some(None);
+            }
+            command(shell_text(&rest.join(" ")))
+        }
+        "watchexec" => match args.iter().position(|a| a == "--") {
+            Some(at) => command(args.get(at + 1..).unwrap_or_default().to_vec()),
+            None => command(after_options(args, WATCHEXEC_VALUES, 0)),
+        },
+        "direnv" => match args.first().map(String::as_str) {
+            Some("exec") => command(args.get(2..).unwrap_or_default().to_vec()),
+            _ => Some(None),
+        },
+        "mise" | "asdf" => {
+            let exec = match name {
+                "mise" => matches!(args.first().map(String::as_str), Some("exec" | "x")),
+                _ => args.first().is_some_and(|a| a == "exec"),
+            };
+            if !exec {
+                return Some(None);
+            }
+            let rest = args.get(1..).unwrap_or_default();
+            if let Some(at) = rest.iter().position(|a| a == "--") {
+                return command(rest.get(at + 1..).unwrap_or_default().to_vec());
+            }
+            if let Some(text) = option_value(rest, &["-c", "--command"]) {
+                return command(shell_text(&text));
+            }
+            let mut words = after_options(rest, MISE_VALUES, 0);
+            while words.first().is_some_and(|w| w.contains('@')) {
+                words.remove(0);
+            }
+            command(words)
+        }
+        "nix-shell" => match option_value(args, &["--run", "--command"]) {
+            Some(text) => command(shell_text(&text)),
+            None => Some(None),
+        },
+        _ => None,
+    }
 }
 
 /// A runner's own arguments skipped: its first, when the table names one, then every option it takes a value for.

@@ -366,9 +366,11 @@ pub fn stdin_text(cmd: &Command, ctx: &Ctx<'_>) -> Result<Option<String>, Stop> 
     Ok(None)
 }
 
-/// What the process substitutions among a command's words print (`bash <(echo …)`), each one an `echo` or `printf`.
-pub(crate) fn process_texts(cmd: &Command, ctx: &Ctx<'_>) -> Result<Vec<String>, Stop> {
+/// What the process substitutions among a command's words print (`bash <(echo …)`), each one an `echo` or `printf`,
+/// and whether every one of them is such a command: a `<(curl …)` is not, and what it prints is not known.
+pub(crate) fn process_texts(cmd: &Command, ctx: &Ctx<'_>) -> Result<(Vec<String>, bool), Stop> {
     let mut texts = Vec::new();
+    let mut substitutions = 0_usize;
     for word in &cmd.words {
         if let [
             Segment::Sub {
@@ -377,13 +379,35 @@ pub(crate) fn process_texts(cmd: &Command, ctx: &Ctx<'_>) -> Result<Vec<String>,
                 ..
             },
         ] = word.as_slice()
-            && let [only] = script.commands.as_slice()
-            && let Some(text) = printed_text(&fields(&only.words, ctx)?)
         {
-            texts.push(text);
+            substitutions += 1;
+            if let [only] = script.commands.as_slice()
+                && let Some(text) = printed_text(&fields(&only.words, ctx)?)
+            {
+                texts.push(text);
+            }
         }
     }
-    Ok(texts)
+    let resolved = substitutions > 0 && texts.len() == substitutions;
+    Ok((texts, resolved))
+}
+
+/// What a command writes to its stdout when the checker knows it: what an `echo` or `printf` prints, or what a
+/// `cat` with no file operand copies from its heredoc or here-string; `None` for any other command.
+pub(crate) fn stdout_text(
+    words: &[String],
+    cmd: &Command,
+    ctx: &Ctx<'_>,
+) -> Result<Option<String>, Stop> {
+    if let Some(text) = printed_text(words) {
+        return Ok(Some(text));
+    }
+    let is_cat = basename(words.first().map_or("", String::as_str)) == "cat";
+    let files = words.iter().skip(1).any(|a| !a.starts_with('-'));
+    if is_cat && !files {
+        return own_input(cmd, ctx);
+    }
+    Ok(None)
 }
 
 /// A command's own stdin: its heredoc, else its here-string expanded.

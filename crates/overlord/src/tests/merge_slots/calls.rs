@@ -929,7 +929,15 @@ fn auto_merge_ask_calls_a_slot_only_once_the_user_approved_it_and_asks_again_aft
         assert_eq!(refused.code, 1, "{who}: {}{}", refused.out, refused.err);
         assert_eq!(s.slot(slot).state.as_str(), "ready");
     }
-    let approved = s.merge(Some(MAIN), "approve", &["--slot", &slot.to_string()]);
+    let waiting = s.merge(Some(MAIN), "approve", &["--slot", &slot.to_string()]);
+    assert_eq!(waiting.code, 2, "{}{}", waiting.out, waiting.err);
+    assert!(waiting.json()["approval"].is_i64(), "{}", waiting.out);
+    assert_eq!(
+        s.call(slot).code,
+        1,
+        "no slot approval before the user approves the verb"
+    );
+    let approved = s.merge_approved(Some(MAIN), "approve", &["--slot", &slot.to_string()]);
     assert_eq!(approved.code, 0, "{}{}", approved.out, approved.err);
     let called = s.call(slot);
     assert_eq!(called.code, 0, "{}{}", called.out, called.err);
@@ -961,7 +969,7 @@ fn auto_merge_ask_calls_a_slot_only_once_the_user_approved_it_and_asks_again_aft
 fn an_approval_is_refused_unless_auto_merge_is_ask_and_the_slot_is_ready() {
     let (s, slot) = ready_under("yes");
     let args = ["--slot", &slot.to_string()];
-    let wrong_mode = s.merge(Some(MAIN), "approve", &args);
+    let wrong_mode = s.merge_approved(Some(MAIN), "approve", &args);
     assert_eq!(wrong_mode.code, 1, "{}", wrong_mode.err);
     assert_eq!(
         wrong_mode.error(),
@@ -969,7 +977,7 @@ fn an_approval_is_refused_unless_auto_merge_is_ask_and_the_slot_is_ready() {
     );
     crate::store::stored::store_value(&s.db(), KEY, "merge.auto-merge", "ask", T0).unwrap();
     crate::merge::slots::cancel(&s.db(), KEY, slot, None, T0 + 1.0).unwrap();
-    let gone = s.merge(Some(MAIN), "approve", &args);
+    let gone = s.merge_approved(Some(MAIN), "approve", &args);
     assert_eq!(gone.code, 1, "{}", gone.err);
 }
 
@@ -986,7 +994,7 @@ fn a_slot_whose_base_is_not_the_default_branch_is_called_by_the_same_rule() {
         .unwrap();
     assert_eq!(s.call(slot).code, 1);
     assert_eq!(
-        s.merge(Some(MAIN), "approve", &["--slot", &slot.to_string()])
+        s.merge_approved(Some(MAIN), "approve", &["--slot", &slot.to_string()])
             .code,
         0
     );

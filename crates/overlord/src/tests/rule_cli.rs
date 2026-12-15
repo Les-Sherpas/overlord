@@ -665,11 +665,18 @@ impl Cli {
     }
 
     fn run(&self, session: &str, verb: &str, args: &[&str]) -> Ran {
-        let out = verb_support::Cli::new(&self.world)
-            .args(["rule", verb, "--project", KEY])
+        self.run_with(session, verb, args, true)
+    }
+
+    fn run_with(&self, session: &str, verb: &str, args: &[&str], approved: bool) -> Ran {
+        let mut cli = verb_support::Cli::new(&self.world);
+        cli.args(["rule", verb, "--project", KEY])
             .args(args)
-            .env("OVERLORD_SESSION", session)
-            .run();
+            .env("OVERLORD_SESSION", session);
+        if approved {
+            cli.approved();
+        }
+        let out = cli.run();
         Ran {
             code: out.code,
             out: out.stdout,
@@ -725,6 +732,17 @@ fn set_is_the_mains_rebriefs_once_and_clear_goes_back() {
     assert_ne!(refused.code, 0);
     let said = format!("{}{}", refused.out, refused.err);
     assert!(said.contains("runs `overlord rule set`"), "{said}");
+
+    // Before the user approves, the main session's call changes nothing: the brief stays at version 1.
+    let waiting = c.run_with(
+        MAIN,
+        "set",
+        &["--id", "merge", "--text", "Only the lead merges."],
+        false,
+    );
+    assert_eq!(waiting.code, 2, "{} {}", waiting.out, waiting.err);
+    assert!(waiting.json()["approval"].is_i64(), "{}", waiting.out);
+    assert_eq!(c.run(MAIN, "list", &[]).json()["version"], json!(1));
 
     let set = c.run(
         MAIN,

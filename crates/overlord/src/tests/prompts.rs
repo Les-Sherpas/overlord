@@ -267,6 +267,18 @@ impl Cli {
             Some(a) => cli.env("OVERLORD_SESSION", a),
             None => cli.env_remove("OVERLORD_SESSION"),
         };
+        let out = cli.approved().run();
+        (out.code, out.stdout, out.stderr)
+    }
+
+    /// As [`run`](Self::run), but the user approves nothing: what a gated verb answers its first call.
+    fn run_unapproved(&self, args: &[&str], session: Option<&str>) -> (i32, String, String) {
+        let mut cli = verb_support::Cli::new(&self.world);
+        cli.args(args);
+        match session {
+            Some(a) => cli.env("OVERLORD_SESSION", a),
+            None => cli.env_remove("OVERLORD_SESSION"),
+        };
         let out = cli.run();
         (out.code, out.stdout, out.stderr)
     }
@@ -363,7 +375,26 @@ fn the_verbs_show_the_override_over_the_default_and_only_the_user_writes() {
     );
     assert_eq!(show(&[]).trim_end(), shipped.trim_end());
 
-    // the user's shell writes; a restart (each verb is a new process) keeps it.
+    // the user's token waits for the user's approval first and changes nothing.
+    let (code, out, err) = cli.run_unapproved(
+        &[
+            "prompt",
+            "set",
+            "--project",
+            KEY,
+            "--id",
+            "footprint-rank",
+            "--text",
+            "Short.",
+        ],
+        None,
+    );
+    assert_eq!(code, 2, "{out}{err}");
+    let waiting: Value = serde_json::from_str(out.trim()).unwrap();
+    assert!(waiting["approval"].is_i64(), "{out}");
+    assert_eq!(show(&[]).trim_end(), shipped.trim_end());
+
+    // once approved, the user's shell writes; a restart (each verb is a new process) keeps it.
     let (code, out, err) = cli.run(
         &[
             "prompt",

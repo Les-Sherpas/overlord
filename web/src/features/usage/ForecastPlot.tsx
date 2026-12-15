@@ -12,7 +12,7 @@ import { memo, useEffect, useId, useRef } from "react";
 /** Room left of the plot for the 100 / 50 / 0 labels, right of it, above it for the refill chips, and below it for the days. */
 const GUTTER = 26;
 const RIGHT = 6;
-export const TOP = 20;
+const TOP = 20;
 const PLOT_H = 140;
 const AXIS_H = 20;
 export const HEIGHT = TOP + PLOT_H + AXIS_H;
@@ -35,7 +35,7 @@ function chipAnchor(x: number, g: Geometry): "start" | "middle" | "end" {
 }
 const weekday = new Intl.DateTimeFormat(LOCALE, { weekday: "short" });
 
-export type Geometry = {
+type Geometry = {
   readonly left: number;
   readonly right: number;
   readonly floor: number;

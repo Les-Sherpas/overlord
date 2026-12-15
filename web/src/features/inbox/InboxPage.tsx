@@ -10,13 +10,13 @@ import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { CheckCheckIcon, InboxIcon, PlusIcon } from "lucide-react";
 import { useRef } from "react";
+import { PageHeader } from "@/components/page/PageHeader";
 import { usePanelActions } from "@/components/panel/actions";
 import { useListMotion } from "@/components/ui/animated-list";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
-import { PageHeader } from "@/features/shell/PageHeader";
 import { type AttentionTone, COMPACT_ICON, useDataTable } from "@/features/table/DataTable";
 import { Pager } from "@/features/table/Pager";
 import { usePanelFocus, usePanelSteps } from "@/features/table/panelParts";
@@ -72,6 +72,29 @@ function NewTodoItem() {
   );
 }
 
+/** The server's answer to the view, as the page draws it. */
+export type InboxTodos = {
+  /** The page the server just drew, in its order. */
+  readonly rows: readonly TodoListed[];
+  /** Every todo the view matches, on every page. */
+  readonly total: number;
+  /** The tabs' and the filter menus' counts under every other filter; undefined while the first page is unread. */
+  readonly counts: TodoCounts | undefined;
+  readonly paging: Paging;
+  /** Why the todos could not be read; null when they were. */
+  readonly error: string | null;
+};
+
+/** The todo whose panel is open beside the table, and how the page moves it. */
+export type InboxPanel = {
+  /** The todo whose panel is open, by its id; null when none is. */
+  readonly shown: string | null;
+  /** The page with the todo `id`'s panel open, as a link. */
+  readonly hrefOf: (id: string) => string;
+  /** Opens the todo `id`'s panel; null closes it. */
+  readonly show: (id: string | null) => void;
+};
+
 /**
  * The Inbox: one band at a time, as tabs counting each band under every other filter, and one page of the server's
  * answer to the view (the rows, the total, the filter menus' counts): the filters, the search, the order and the
@@ -82,44 +105,27 @@ function NewTodoItem() {
  */
 export function InboxPage({
   snapshot,
-  rows,
-  total,
-  counts,
-  paging,
-  error,
+  todos,
   project,
   open,
   hrefOf,
   now,
   view,
   onView,
-  shown: shownTodo,
-  hrefOfTodo,
-  show,
+  panel,
 }: {
   readonly snapshot: Snapshot;
-  /** The page the server just drew, in its order. */
-  readonly rows: readonly TodoListed[];
-  /** Every todo the view matches, on every page. */
-  readonly total: number;
-  /** The tabs' and the filter menus' counts under every other filter; undefined while the first page is unread. */
-  readonly counts: TodoCounts | undefined;
-  readonly paging: Paging;
-  /** Why the todos could not be read; null when they were. */
-  readonly error: string | null;
+  readonly todos: InboxTodos;
   readonly project: string;
   readonly open: (link: PanelLink) => void;
   readonly hrefOf: (link: PanelLink) => string;
   readonly now: number;
   readonly view: View;
   readonly onView: (view: View) => void;
-  /** The todo whose panel is open, by its id; null when none is. */
-  readonly shown: string | null;
-  /** The page with the todo `id`'s panel open, as a link. */
-  readonly hrefOfTodo: (id: string) => string;
-  /** Opens the todo `id`'s panel; null closes it. */
-  readonly show: (id: string | null) => void;
+  readonly panel: InboxPanel;
 }) {
+  const { rows, total, counts, paging, error } = todos;
+  const { shown: shownTodo, hrefOf: hrefOfTodo, show } = panel;
   // A row its own action just closed or postponed leaves at once; the panel still reads it until the refetch drops it.
   const motion = useListMotion();
   const { drawn, held, leave, openRow, page, stay } = useInboxPage({
@@ -161,10 +167,9 @@ export function InboxPage({
       onStay: stay,
       peek: dock !== null && dock.mode === "column" && dock.visible,
     }),
-    current: openRow === null ? null : shownTodo,
-    defaultSort: INBOX_VIEW.sort,
-    motion,
-    rowLink: (r) => ({ follow: () => show(r.todo.id), href: hrefOfTodo(r.todo.id) }),
+    defaults: {
+      sort: INBOX_VIEW.sort,
+    },
     empty: {
       action: <NewTodo />,
       description: (
@@ -179,6 +184,7 @@ export function InboxPage({
     },
     groups: [],
     label: "Inbox",
+    motion,
     name: "inbox",
     noun: (n) => word(vocab, "todo", { count: n }),
     onView,
@@ -193,29 +199,35 @@ export function InboxPage({
       },
       total,
     },
-    // The todos that wait on the owner or have failed are the table's loud rows, as a stuck task is on Tasks.
-    rowAttention: (r) => todoAttention(r.todo.state),
-    rowHint: (r) => (r.todo.unseen ? "Not seen yet" : null),
     rowId: (r) => r.todo.id,
-    rowName: (r) => r.todo.title,
-    rows: drawn,
-    searchLabel: `/ search ${many}`,
-    secondaryTools: (onScreen) => {
-      const ids = onScreen.filter((r) => r.todo.unseen).map((r) => r.todo.id);
-      return ids.length === 0
-        ? []
-        : [
-            {
-              icon: <CheckCheckIcon />,
-              id: "seen",
-              label: `Mark ${ids.length} seen`,
-              onSelect: () => act(markSeenAct(ids, project)),
-            },
-          ];
+    rowOptions: {
+      current: openRow === null ? null : shownTodo,
+      link: (r) => ({ follow: () => show(r.todo.id), href: hrefOfTodo(r.todo.id) }),
+      // The todos that wait on the owner or have failed are the table's loud rows, as a stuck task is on Tasks.
+      attention: (r) => todoAttention(r.todo.state),
+      hint: (r) => (r.todo.unseen ? "Not seen yet" : null),
+      name: (r) => r.todo.title,
     },
-    phoneTool: <NewTodoItem />,
+    rows: drawn,
     selectable: true,
-    tools: () => <NewTodo />,
+    toolbarOptions: {
+      searchLabel: `/ search ${many}`,
+      secondaryTools: (onScreen) => {
+        const ids = onScreen.filter((r) => r.todo.unseen).map((r) => r.todo.id);
+        return ids.length === 0
+          ? []
+          : [
+              {
+                icon: <CheckCheckIcon />,
+                id: "seen",
+                label: `Mark ${ids.length} seen`,
+                onSelect: () => act(markSeenAct(ids, project)),
+              },
+            ];
+      },
+      phoneTool: <NewTodoItem />,
+      tools: () => <NewTodo />,
+    },
     view,
   });
   usePanelSteps(openRow === null ? null : shownTodo, list.order, show);
@@ -241,7 +253,7 @@ export function InboxPage({
               onLeave={leave}
               onStay={stay}
               panelRef={peek}
-              r={openRow}
+              row={openRow}
               taskLink={openRow.task === null ? null : taskLinkOf(openRow.task)}
             />
           )}

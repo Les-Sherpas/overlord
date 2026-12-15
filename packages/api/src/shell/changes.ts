@@ -5,6 +5,7 @@
 
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { agentCountsQuery } from "../agentCounts/query";
+import { userApprovalsQuery } from "../approvals/approvals";
 import { artifactsKey, frameKey } from "../artifacts/api";
 import { sessionLastRequestQuery, sessionStatusQuery } from "../chat/query";
 import { titlesKey } from "../chat/titles";
@@ -92,6 +93,8 @@ export function topicKeys(project: string, topic: string): readonly QueryKey[] {
       return [mimicQuery(project).queryKey, preflightQuery.queryKey];
     case "node-approvals":
       return [nodeApprovalsQuery.queryKey];
+    case "approvals":
+      return [userApprovalsQuery.queryKey];
     default:
       return [];
   }

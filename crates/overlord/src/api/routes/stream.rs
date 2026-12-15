@@ -46,7 +46,7 @@ pub fn router() -> OpenApiRouter<Shared> {
     tag = "events",
     params(Project),
     responses(
-        (status = 200, description = "The reads of the workspace and of the host that changed, as `changed` events naming their topics (`snapshot`, `sessions`, `todos`, `processes`, `usage`, `upgrade`, `preflight`, `mcp-auth`, `skills`, `mimic`, `artifacts`, `node-approvals`, per plugin `plugin:<id>` and `plugin-files:<id>`, per session `status:<session>` and `titles:<session>`, and per framed open artifact `artifact:<id>`), and a `ping` event every 15 s", body = schema::StreamChanged, content_type = "text/event-stream"),
+        (status = 200, description = "The reads of the workspace and of the host that changed, as `changed` events naming their topics (`snapshot`, `sessions`, `todos`, `processes`, `usage`, `upgrade`, `preflight`, `mcp-auth`, `skills`, `mimic`, `artifacts`, `node-approvals`, `approvals`, per plugin `plugin:<id>` and `plugin-files:<id>`, per session `status:<session>` and `titles:<session>`, and per framed open artifact `artifact:<id>`), and a `ping` event every 15 s", body = schema::StreamChanged, content_type = "text/event-stream"),
         (status = 400, description = "The query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error)
     )

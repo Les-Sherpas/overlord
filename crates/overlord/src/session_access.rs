@@ -1,13 +1,15 @@
 //! Which MCP servers and skills a session of each profile starts with. `<agent dir>/mcp.json` lists every server the user
 //! has; each tool of each server costs the session's prompt its description, and again at every inventory change, and
 //! each skill costs its listing. Each profile has two stored settings (`sessions.mcp.<profile>`,
-//! `sessions.skills.<profile>`) naming what it starts with; unset, every profile starts with every server and skill, and [`overlay_for`] turns them
+//! `sessions.skills.<profile>`) naming what it starts with; unset, a profile starts with its default ([`mcp_default`],
+//! [`skills_default`]), and [`overlay_for`] turns them
 //! into omp's `mcp.allowedServers`, `skills.includeSkills` and `skills.ignoredSkills` in an extra `--config` overlay.
 //! omp filters MCP at server granularity: a server's tools come and go with it.
 //!
 //! A setting is a comma-separated list. Names allow: only those (for MCP, plus `overlord`, the managed entry that
 //! carries the verbs). Names with a leading `-` deny: everything but those. Both together: the allowed ones, less the
-//! denied. Empty: no filter. A skill entry may be a glob (`git-*`).
+//! denied. Empty: no filter. An entry may be a glob (`git-*`, `-slack*`): a trailing `*` matches every name it
+//! prefixes, among the skills or among the servers of `mcp.json`. `overlord` is never denied.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -63,14 +65,39 @@ pub const fn skills_default(profile: Profile) -> &'static str {
     }
 }
 
+/// The servers a worker and a documentalist do not start with by default: those that act in the user's name or on what
+/// they own, which a ticket session working in a repository never needs and a prompt injection read off the web or a
+/// repository could turn against the user. Messaging that sends as the user (`slack`, `whatsapp`, `imessage`, `gmail`,
+/// `google-perso`, `google-workspace` mail, `agent-mail`); money (`stripe`, `splitwise`); infrastructure (`argocd`,
+/// `dagu`); physical things (`tesla`); personal data (`medicap`'s health records, `nidi`'s inventory). Globs, so each
+/// account variant (`stripe-remote`, `argocd-perso`) is covered.
+pub const MCP_DENIED_TO_TICKET_SESSIONS: &str = "-slack*,-whatsapp*,-imessage*,-google-perso*,-google-workspace*,-gmail*,-stripe*,-tesla*,-argocd*,-splitwise*,-agent-mail*,-dagu*,-medicap*,-nidi*";
+
+/// What `sessions.mcp.<profile>` holds while nothing is stored. The Lead starts with every server: the main session
+/// speaks for the user under rule voice. A reviewer, an orchestrator and a sweeper start with `lsp` alone (and
+/// `overlord`, which [`allowed_servers`] always adds): they read code and call verbs, nothing else. A worker and a
+/// documentalist start with every server but [`MCP_DENIED_TO_TICKET_SESSIONS`].
+pub const fn mcp_default(profile: Profile) -> &'static str {
+    match profile {
+        Profile::Lead => "",
+        Profile::Reviewer | Profile::Orchestrator | Profile::Sweeper => "lsp",
+        Profile::Worker | Profile::Documentalist => MCP_DENIED_TO_TICKET_SESSIONS,
+    }
+}
+
+/// Whether `entry` of a setting (without its `-`) names `name`: equal, or a glob (`git-*`) prefixing it.
+fn entry_matches(entry: &str, name: &str) -> bool {
+    match entry.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => entry == name,
+    }
+}
+
 /// Whether a session of `profile` starts with the skill `name`, by the setting as `spec` holds it: an allow list names
 /// it (or a glob does), and no deny entry does.
 pub fn lets_skill_through(spec: &str, name: &str) -> bool {
     let (allow, deny) = split(spec);
-    let matches = |entry: &&str| match entry.strip_suffix('*') {
-        Some(prefix) => name.starts_with(prefix),
-        None => *entry == name,
-    };
+    let matches = |entry: &&str| entry_matches(entry, name);
     !deny.iter().any(matches) && (allow.is_empty() || allow.iter().any(matches))
 }
 
@@ -139,7 +166,8 @@ pub fn split(spec: &str) -> (Vec<&str>, Vec<&str>) {
 }
 
 /// The servers `spec` lets a session start, out of the `configured` ones of `mcp.json`: none for an empty `spec`
-/// (no filter). `overlord` is always among them.
+/// (no filter). An allowed name stands even when not configured; an allowed glob stands for the configured names it
+/// matches; a denied name or glob removes every match. `overlord` is always among them.
 pub fn allowed_servers(spec: &str, configured: &[String]) -> Option<Vec<String>> {
     let (allow, deny) = split(spec);
     if allow.is_empty() && deny.is_empty() {
@@ -148,9 +176,22 @@ pub fn allowed_servers(spec: &str, configured: &[String]) -> Option<Vec<String>>
     let mut out: Vec<String> = if allow.is_empty() {
         configured.to_vec()
     } else {
-        allow.iter().map(|n| (*n).to_owned()).collect()
+        allow
+            .iter()
+            .flat_map(|entry| {
+                if entry.ends_with('*') {
+                    configured
+                        .iter()
+                        .filter(|name| entry_matches(entry, name))
+                        .cloned()
+                        .collect()
+                } else {
+                    vec![(*entry).to_owned()]
+                }
+            })
+            .collect()
     };
-    out.retain(|n| !deny.contains(&n.as_str()));
+    out.retain(|n| !deny.iter().any(|entry| entry_matches(entry, n)));
     if !out.iter().any(|n| n == OVERLORD_SERVER) {
         out.push(OVERLORD_SERVER.to_owned());
     }
@@ -159,8 +200,8 @@ pub fn allowed_servers(spec: &str, configured: &[String]) -> Option<Vec<String>>
     Some(out)
 }
 
-/// The servers some profile of `workspace` starts with, out of the `configured` ones: a profile that stores no filter
-/// starts with every one.
+/// The servers some profile of `workspace` starts with, out of the `configured` ones: a profile whose setting (stored,
+/// else its [`mcp_default`]) filters nothing starts with every one.
 pub fn role_used_servers(
     db: &Db,
     workspace: &str,
@@ -174,10 +215,14 @@ pub fn role_used_servers(
     Ok(used)
 }
 
-/// The server names of the config at `path`: `mcpServers` unless it is empty, then `servers`, as omp reads it.
+/// The server names of the config at `path`: `mcpServers` unless it is empty, then `servers`, as omp reads it; none
+/// when there is no such file.
 pub fn configured_servers(path: &Path) -> Result<Vec<String>, Error> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| Error::refused(format!("{}: {e}", path.display())))?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(Error::refused(format!("{}: {e}", path.display()))),
+    };
     let root: Value = serde_json::from_str(&text)
         .map_err(|e| Error::refused(format!("{}: {e}", path.display())))?;
     let listed = |key: &str| {
@@ -254,7 +299,7 @@ pub fn saved_overlay_text(
         workspace,
         skills_setting_id(profile),
     );
-    let configured = if entries(&mcp_spec).any(|e| e.starts_with('-')) {
+    let configured = if entries(&mcp_spec).any(|e| e.starts_with('-') || e.ends_with('*')) {
         configured_servers(&crate::mcp::mcp_config_path(env))?
     } else {
         Vec::new()
@@ -360,6 +405,115 @@ mod tests {
         assert_eq!(
             allowed_servers("exa,slack,-slack", &names(&["x"])),
             Some(names(&["exa", "overlord"]))
+        );
+    }
+
+    #[test]
+    fn a_glob_allows_the_configured_servers_it_prefixes_and_a_glob_denial_removes_every_match() {
+        let configured = names(&["google-perso", "google-workspace", "exa", "overlord"]);
+        assert_eq!(
+            allowed_servers("google-*,lsp", &configured),
+            Some(names(&[
+                "google-perso",
+                "google-workspace",
+                "lsp",
+                "overlord"
+            ]))
+        );
+        assert_eq!(
+            allowed_servers("-google*", &configured),
+            Some(names(&["exa", "overlord"]))
+        );
+        assert_eq!(
+            allowed_servers("google-*,-google-w*", &configured),
+            Some(names(&["google-perso", "overlord"]))
+        );
+    }
+
+    #[test]
+    fn a_denial_of_every_server_by_glob_keeps_the_verbs() {
+        assert_eq!(
+            allowed_servers("-*", &names(&["exa", "overlord", "slack"])),
+            Some(names(&["overlord"]))
+        );
+    }
+
+    const CONFIGURED: [&str; 10] = [
+        "exa",
+        "linear",
+        "lsp",
+        "slack",
+        "whatsapp",
+        "google-perso",
+        "stripe-remote",
+        "tesla",
+        "argocd-perso",
+        "overlord",
+    ];
+
+    #[test]
+    fn an_unset_worker_or_documentalist_starts_without_the_servers_acting_in_the_users_name() {
+        let db = workspace_db();
+        for profile in [Profile::Worker, Profile::Documentalist] {
+            let spec = stored_value(&db, WS, mcp_setting_id(profile)).unwrap();
+            let allowed = allowed_servers(&spec, &names(&CONFIGURED)).unwrap();
+            assert_eq!(
+                allowed,
+                names(&["exa", "linear", "lsp", "overlord"]),
+                "{profile}, as {spec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unset_reviewer_orchestrator_or_sweeper_starts_with_lsp_and_the_verbs_alone() {
+        let db = workspace_db();
+        for profile in [Profile::Reviewer, Profile::Orchestrator, Profile::Sweeper] {
+            let spec = stored_value(&db, WS, mcp_setting_id(profile)).unwrap();
+            assert_eq!(
+                allowed_servers(&spec, &names(&CONFIGURED)),
+                Some(names(&["lsp", "overlord"])),
+                "{profile}, as {spec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unset_lead_starts_with_every_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(dir.path());
+        let db = workspace_db();
+        let spec = stored_value(&db, WS, mcp_setting_id(Profile::Lead)).unwrap();
+        assert_eq!(allowed_servers(&spec, &names(&CONFIGURED)), None);
+        assert_eq!(
+            saved_overlay_text(&db, &env, WS, Profile::Lead).unwrap(),
+            None
+        );
+        assert_eq!(
+            role_used_servers(&db, WS, &names(&CONFIGURED)).unwrap(),
+            names(&CONFIGURED).into_iter().collect::<BTreeSet<_>>(),
+            "the Lead starts with every server, so some role uses each"
+        );
+    }
+
+    #[test]
+    fn an_unset_workers_overlay_lists_the_configured_servers_but_those_acting_in_the_users_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(dir.path());
+        let agent = dir.path().join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::write(
+            agent.join("mcp.json"),
+            r#"{"mcpServers":{"exa":{"command":"x"},"slack":{"command":"x"},"stripe-remote":{"command":"x"}}}"#,
+        )
+        .unwrap();
+        let db = workspace_db();
+        let worker = saved_overlay_text(&db, &env, WS, Profile::Worker)
+            .unwrap()
+            .unwrap();
+        assert!(
+            worker.starts_with("mcp:\n  allowedServers: [\"exa\",\"overlord\"]\n"),
+            "{worker}"
         );
     }
 
@@ -518,10 +672,12 @@ mod tests {
                 "{profile} keeps every other skill, as {spec:?}"
             );
         }
-        assert_eq!(
-            saved_overlay_text(&db, &env, WS, Profile::Documentalist).unwrap(),
-            None,
-            "the documentalist starts with every skill: no skills overlay"
+        let documentalist = saved_overlay_text(&db, &env, WS, Profile::Documentalist)
+            .unwrap()
+            .unwrap();
+        assert!(
+            !documentalist.contains("skills:"),
+            "the documentalist starts with every skill: no skills overlay\n{documentalist}"
         );
         let worker = saved_overlay_text(&db, &env, WS, Profile::Worker)
             .unwrap()

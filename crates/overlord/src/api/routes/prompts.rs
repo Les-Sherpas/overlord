@@ -2,11 +2,13 @@
 //! Prompts & Roles study §9). A read renders as a stand-in session reads it; a write goes through `swarm::part_edit`
 //! (one transaction, refused when it brings a problem to a role's stack, holding its confirm to what its preview
 //! showed) and is followed by one rebrief under the workspace's lock: every brief rewritten, the sessions holding a
-//! ticket told. The write stands when the rebrief fails, which the answer's `briefs.error` names. A session never
-//! reaches these routes (the gate admits its verbs alone): the user writes here.
+//! ticket told. The write stands when the rebrief fails, which the answer's `briefs.error` names. A write is the user's
+//! signed-in panel's alone (`Call::user_only`): the bearer and the client tokens sit in files every session reads, and
+//! a role's prompt is what every session runs with. Reads and previews stay open to them.
 //!
 //! Status words: 404 a part, rule or revision the workspace does not have; 409 a confirm whose revision or roles moved
-//! since its preview (preview again); 422 a change refused as stated (a bad id, a tagged text, a problem it brings).
+//! since its preview (preview again), or a write not from the user's signed-in panel; 422 a change refused as stated (a
+//! bad id, a tagged text, a problem it brings).
 
 use axum::http::StatusCode;
 
@@ -52,6 +54,14 @@ use crate::vocab::{Say, vocabulary, word};
 
 /// Who the API's writes are by, as a part's revision records it.
 const BY: &str = "user";
+
+/// The refusal of a stack or part write not from the user's signed-in panel.
+const PROMPT_WRITE: &str =
+    "only the user's signed-in panel changes a role's prompt: Settings → Roles";
+
+/// The refusal of a role's model write not from the user's signed-in panel.
+const MODEL_WRITE: &str =
+    "only the user's signed-in panel changes a role's model: Settings → Roles";
 
 #[derive(Debug, serde::Deserialize)]
 struct RolePath {
@@ -979,7 +989,7 @@ async fn stack_preview(
         (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
-        (status = 409, description = "No such workspace, or the stack's revision moved since the preview", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the stack's revision moved since the preview", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 422, description = "Refused: the stack breaks an invariant (Common first, a part twice, another role's part, the role's own parts apart, an identity rule switched off) or brings a problem to a part it reads", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
@@ -991,6 +1001,7 @@ async fn stack_set(
     Path(RolePath { role }): Path<RolePath>,
     Json(body): Json<schema::StackBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(PROMPT_WRITE)?;
     assert_workspace(&call.deps.db(), &project)?;
     let stack = includes(body.includes);
     let by = by(&call, None);
@@ -1023,7 +1034,7 @@ async fn stack_set(
         (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
-        (status = 409, description = "No such workspace, or the stack's revision moved since the preview", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the stack's revision moved since the preview", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 422, description = "Refused: the shipped stack brings a problem to a part the workspace changed", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
@@ -1035,6 +1046,7 @@ async fn stack_reset(
     Path(RolePath { role }): Path<RolePath>,
     Json(body): Json<schema::ConfirmBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(PROMPT_WRITE)?;
     assert_workspace(&call.deps.db(), &project)?;
     let by = by(&call, None);
     let (revision, briefs) = written(&call, &project, |db| {
@@ -1059,7 +1071,7 @@ async fn stack_reset(
         (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
-        (status = 409, description = "No such workspace, or refused: the model is no `provider/id`, or carries an `:effort` suffix", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or refused: the model is no `provider/id`, or carries an `:effort` suffix", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -1070,6 +1082,7 @@ async fn role_model_set(
     Path(RolePath { role }): Path<RolePath>,
     Json(body): Json<schema::RoleModelBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(MODEL_WRITE)?;
     let db = call.deps.db();
     assert_workspace(&db, &project)?;
     let setting = write_role_model(
@@ -1126,7 +1139,7 @@ async fn parts_read(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "`from` names a part or rule the workspace does not have", body = schema::Error),
-        (status = 409, description = "No such workspace, or `from`'s part moved since the preview", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or `from`'s part moved since the preview", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 422, description = "Refused: a bad or taken id, no title, a position outside a stack, `from` without `confirm`, or a problem it brings to a role's stack", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
@@ -1137,6 +1150,7 @@ async fn part_create(
     Query(Project { project }): Query<Project>,
     Json(body): Json<schema::NewPartBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(PROMPT_WRITE)?;
     assert_workspace(&call.deps.db(), &project)?;
     let roles: Vec<(Profile, usize)> = body.roles.iter().map(|p| (p.role, p.position)).collect();
     let Some(from) = body.from else {
@@ -1206,7 +1220,7 @@ async fn part_read(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "The workspace has no part of this id", body = schema::Error),
-        (status = 409, description = "No such workspace, or the part moved since the preview (its revision, or the roles reading it)", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview (its revision, or the roles reading it)", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 422, description = "Refused: a shipped part is never deleted", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
@@ -1218,6 +1232,7 @@ async fn part_delete(
     Path(PartPath { id }): Path<PartPath>,
     Json(body): Json<schema::ConfirmBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(PROMPT_WRITE)?;
     part_write(
         &call,
         &project,
@@ -1272,7 +1287,7 @@ async fn part_preview(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "The workspace has no part of this id", body = schema::Error),
-        (status = 409, description = "No such workspace, or the part moved since the preview", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 422, description = "Refused: a header or footer of a prose part, a body of a ruled one, tag lines in the text, or a problem it brings to a role's stack", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
@@ -1284,6 +1299,7 @@ async fn block_set(
     Path(BlockPath { id, block }): Path<BlockPath>,
     Json(body): Json<schema::BlockBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(PROMPT_WRITE)?;
     let bytes = body.text.len();
     let reply = part_write(
         &call,
@@ -1309,7 +1325,7 @@ async fn block_set(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "The workspace has no part of this id", body = schema::Error),
-        (status = 409, description = "No such workspace, or the part moved since the preview", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 422, description = "Refused: a block the part's kind lacks, or a problem it brings to a role's stack", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
@@ -1321,6 +1337,7 @@ async fn block_reset(
     Path(BlockPath { id, block }): Path<BlockPath>,
     Json(body): Json<schema::ConfirmBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(PROMPT_WRITE)?;
     part_write(
         &call,
         &project,
@@ -1374,7 +1391,7 @@ async fn rules_read(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "The workspace has no part of this id", body = schema::Error),
-        (status = 409, description = "No such workspace, or the part moved since the preview", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 422, description = "Refused: a bad id, one the part has, empty or tagged text, a place after no rule of the part, a prose part, or a problem it brings to a role's stack (an id another part of the stack gives a rule, a value the stack does not fill)", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
@@ -1386,6 +1403,7 @@ async fn rule_add(
     Path(PartPath { id }): Path<PartPath>,
     Json(body): Json<schema::NewRuleBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(PROMPT_WRITE)?;
     let op = PartOp::AddRule(NewRule {
         id: body.id,
         text: body.text,
@@ -1436,7 +1454,7 @@ async fn rule_read(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "The workspace has no part of this id, or the part no rule of this id", body = schema::Error),
-        (status = 409, description = "No such workspace, or the part moved since the preview", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 422, description = "Refused: empty or tagged text, the common prompt's identity rule switched off, a place after no rule of the part, or a problem it brings to a role's stack", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
@@ -1448,6 +1466,7 @@ async fn rule_edit(
     Path(RulePath { id, rule }): Path<RulePath>,
     Json(body): Json<schema::RulePatchBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(PROMPT_WRITE)?;
     let bytes = body.text.as_ref().map_or(0, String::len);
     let op = PartOp::EditRule {
         rule,
@@ -1475,7 +1494,7 @@ async fn rule_edit(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "The workspace has no part of this id, or the part no rule of this id", body = schema::Error),
-        (status = 409, description = "No such workspace, or the part moved since the preview", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 422, description = "Refused: a problem it brings to a role's stack", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
@@ -1487,6 +1506,7 @@ async fn rule_delete(
     Path(RulePath { id, rule }): Path<RulePath>,
     Json(body): Json<schema::ConfirmBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(PROMPT_WRITE)?;
     part_write(
         &call,
         &project,
@@ -1512,7 +1532,7 @@ async fn rule_delete(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "The workspace has no part of this id", body = schema::Error),
-        (status = 409, description = "No such workspace, or the part moved since the preview", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 422, description = "Refused: the common prompt, a part already a role's own, a role that does not read it, a copy's id already taken", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
@@ -1524,6 +1544,7 @@ async fn part_fork(
     Path(PartPath { id }): Path<PartPath>,
     Json(body): Json<schema::ForkBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(PROMPT_WRITE)?;
     part_write(
         &call,
         &project,
@@ -1615,7 +1636,7 @@ async fn revisions_read(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "The workspace has no part of this id, or the part no such revision", body = schema::Error),
-        (status = 409, description = "No such workspace, or the part moved since the preview", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 422, description = "Refused: a problem it brings to a role's stack", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
@@ -1627,6 +1648,7 @@ async fn part_restore(
     Path(PartPath { id }): Path<PartPath>,
     Json(body): Json<schema::RestoreBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(PROMPT_WRITE)?;
     part_write(
         &call,
         &project,
@@ -1650,7 +1672,7 @@ async fn part_restore(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "The workspace has no part of this id", body = schema::Error),
-        (status = 409, description = "No such workspace, or the part moved since the preview", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 422, description = "Refused: a part the workspace made has nothing shipped to reset to, or a problem it brings to a role's stack", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
@@ -1662,6 +1684,7 @@ async fn part_reset(
     Path(PartPath { id }): Path<PartPath>,
     Json(body): Json<schema::ConfirmBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(PROMPT_WRITE)?;
     part_write(&call, &project, &id, PartOp::Reset, body.confirm, body.note).await
 }
 
@@ -1677,7 +1700,7 @@ async fn part_reset(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "The workspace has no part of this id, the part no such revision, or no such rule then or now", body = schema::Error),
-        (status = 409, description = "No such workspace, or the part moved since the preview", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 422, description = "Refused: a prose part has no rules, or a problem it brings to a role's stack", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
@@ -1689,6 +1712,7 @@ async fn rule_restore(
     Path(RulePath { id, rule }): Path<RulePath>,
     Json(body): Json<schema::RestoreBodyV1>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(PROMPT_WRITE)?;
     part_write(
         &call,
         &project,

@@ -15,7 +15,7 @@ import { SidebarProvider } from "@/components/ui/sidebar";
 import { setSingleKeys } from "@/lib/keys";
 import { routeTree } from "@/routeTree.gen";
 import { lastNotice } from "@/test/notices";
-import { SESSIONS_VIEW, SessionsPage } from "./SessionsPage";
+import { TICKETS_VIEW, TicketsPage } from "./TicketsPage";
 
 const PROJECT = "/test/workspace";
 /** The fixture's own clock (`T0 + 20` of the suite it was captured from), so every "ago" is stable. */
@@ -93,10 +93,10 @@ function Harness({
   readonly snapshot: Snapshot;
   readonly open: (link: unknown) => void;
 }) {
-  const [view, setView] = useState(SESSIONS_VIEW);
+  const [view, setView] = useState(TICKETS_VIEW);
   const [shown, setShown] = useState<string | null>(null);
   return (
-    <SessionsPage
+    <TicketsPage
       hrefOf={() => "#"}
       hrefOfTicket={() => "#"}
       now={NOW}
@@ -1139,14 +1139,14 @@ describe("what a ticket waits on", () => {
 
 describe("a list page's view in the URL", () => {
   it("reads a filter value left with a stray % as written, rather than failing the page", () => {
-    expect(readView({ f: "state:%" }, SESSIONS_VIEW).filters).toEqual({ state: ["%"] });
+    expect(readView({ f: "state:%" }, TICKETS_VIEW).filters).toEqual({ state: ["%"] });
   });
 
   it("keeps a filter on the empty value through the URL, and a real ~ apart from it", () => {
-    const view = { ...SESSIONS_VIEW, filters: { model: ["", "~"] } };
-    const search = writeView(view, SESSIONS_VIEW);
+    const view = { ...TICKETS_VIEW, filters: { model: ["", "~"] } };
+    const search = writeView(view, TICKETS_VIEW);
     expect(search.f).toBe("model:~,%7E");
-    expect(readView(search, SESSIONS_VIEW).filters).toEqual({ model: ["", "~"] });
+    expect(readView(search, TICKETS_VIEW).filters).toEqual({ model: ["", "~"] });
   });
 
   it("round-trips search, filters, sort and grouping, leaving the defaults out", () => {
@@ -1159,15 +1159,15 @@ describe("a list page's view in the URL", () => {
         { desc: false, id: "level" },
       ],
     };
-    const search = writeView(view, SESSIONS_VIEW);
+    const search = writeView(view, TICKETS_VIEW);
     expect(search).toEqual({
       f: "source:slack,gmail%20work",
       group: "none",
       q: "cir",
       sort: "-age,level",
     });
-    expect(readView(search, SESSIONS_VIEW)).toEqual(view);
-    expect(writeView(SESSIONS_VIEW, SESSIONS_VIEW)).toEqual({
+    expect(readView(search, TICKETS_VIEW)).toEqual(view);
+    expect(writeView(TICKETS_VIEW, TICKETS_VIEW)).toEqual({
       f: undefined,
       group: undefined,
       q: undefined,

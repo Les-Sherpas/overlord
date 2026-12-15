@@ -4,7 +4,7 @@ import { sessionSystemPromptQuery } from "@overlord/api/prompts/finalPrompt";
 import { promptRoleOf, sessionPromptView } from "@overlord/core/prompts/finalPrompt";
 import { useQuery } from "@tanstack/react-query";
 import { InfoIcon, RotateCwIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { DockFullScreen } from "@/features/dock/DockFullScreen";
@@ -13,6 +13,7 @@ import {
   CopyButton,
   META,
   PromptPieceList,
+  piecesWithTools,
   SizeLine,
   SourceFilter,
   ToolsLayer,
@@ -25,11 +26,8 @@ type Shown = "exact" | "role";
 /** The exact prompt `session`'s agent holds, every piece under T0's label. */
 function ExactPrompt({ project, session }: { readonly project: string; readonly session: string }) {
   const read = useQuery(sessionSystemPromptQuery(project, session));
-  const view = useMemo(
-    () => (read.data === undefined ? null : sessionPromptView(read.data)),
-    [read.data],
-  );
-  const pieces = useMemo(() => [...(view?.pieces ?? []), ...(view?.tools ?? [])], [view]);
+  const view = read.data === undefined ? null : sessionPromptView(read.data);
+  const pieces = piecesWithTools(view);
   const { filter, shown } = useFilteredPieces(pieces);
   const again = (
     <Button

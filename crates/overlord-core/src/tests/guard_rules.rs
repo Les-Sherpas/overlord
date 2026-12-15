@@ -1081,7 +1081,6 @@ static ALLOWED: &[(&str, Spec)] = &[
             r#"{"query":"{ viewer { login } }"}"#,
         )],
     ),
-    ("gh api repos/o/r/pulls/5 --input -", &[]),
     (
         "overlord config set --id vocab.main-session --value Lead",
         &[],
