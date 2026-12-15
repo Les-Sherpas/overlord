@@ -272,17 +272,20 @@ async fn a_non_ascii_redirect_returns_to_the_root() {
     assert_eq!(location(&s.callback(LOCAL, &code, &state).await), "/");
 }
 
+// Without an override, the shipped constants' client goes to Google: a default install signs in.
 #[tokio::test]
-async fn the_shipped_placeholder_client_refuses_the_trip_to_google() {
-    // No real client yet: the constants in api/auth/google.rs name it, or an environment does.
+async fn the_shipped_client_goes_to_google_without_an_override() {
     let s = Server::with(None, |_, deps| {
         deps.env = deps
             .env
             .clone()
-            .with("OVERLORD_GOOGLE_CLIENT_ID", "OVERLORD_SHIPPED_CLIENT_ID");
+            .without("OVERLORD_GOOGLE_CLIENT_ID")
+            .without("OVERLORD_GOOGLE_CLIENT_SECRET");
     });
     let started = s.start(LOCAL, None).await;
-    assert_eq!(location(&started), "/login?error=unconfigured");
+    let asked = query_of(location(&started));
+    assert_ne!(asked["client_id"], auth_support::CLIENT_ID);
+    assert!(asked["client_id"].ends_with(".apps.googleusercontent.com"));
 }
 
 #[tokio::test]

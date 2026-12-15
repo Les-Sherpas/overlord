@@ -243,4 +243,4 @@ async fn account_or_active(exec: &Arc<dyn Exec>, account: Option<String>) -> Res
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
