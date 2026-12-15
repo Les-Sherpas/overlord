@@ -131,6 +131,19 @@ mode=$(docker exec "$c" stat -c '%U:%G %a' "$key")
 as overlord-main sqlite3 "$agent/probe.db" 'create table t(x); insert into t values (1);' \
   && ok "main opens a database in the agent dir" || bad "main cannot open a database in the agent dir"
 as overlord-main rm -f "$agent/probe.db"
+
+# --- the personal plugin workspace (decisions D25): the agents' group, setgid; overlordd seeds it, a main session writes it
+ws=$S/plugins/personal
+mode=$(as overlord stat -c '%U:%G %a' "$ws")
+[ "$mode" = "overlord:overlord-agents 2770" ] && ok "the personal plugin workspace is overlord:overlord-agents 2770" \
+  || bad "the personal plugin workspace is $mode"
+for _ in $(seq 30); do as overlord test -f "$ws/AGENTS.md" && break; sleep 1; done
+group=$(as overlord stat -c '%G' "$ws/AGENTS.md" 2>&1 || true)
+[ "$group" = overlord-agents ] && ok "overlordd's seed keeps the workspace's group" || bad "the seeded AGENTS.md: $group"
+as overlord-main sh -c "echo probe >'$ws/probe'" && [ "$(as overlord stat -c '%G' "$ws/probe")" = overlord-agents ] \
+  && ok "main writes in the personal plugin workspace, its file in the agents' group" \
+  || bad "main cannot write in the personal plugin workspace, or its file lost the group"
+as overlord-main rm -f "$ws/probe"
 open=$(as overlord find "$S" -xdev \( -type f -o -type d \) -perm /o+r -print | grep -v -x "$S" || true)
 [ -z "$open" ] && ok "nothing under the state dir is readable by others" || bad "readable by others: $open"
 
