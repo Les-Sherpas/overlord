@@ -3,7 +3,7 @@ import { openTerminal, type TerminalPlace } from "@overlord/api/terminal/termina
 import { reasonParts } from "@overlord/core/notify/words";
 import { useCallback } from "react";
 import { useDockOrNull } from "@/features/dock/DockProvider";
-import { postNotice } from "@/features/notify/notify";
+import { postNotice } from "@/lib/notify";
 
 /** A first window for the shell; the tab fits it to its size as soon as it attaches. */
 const FIRST_SIZE = { cols: 100, rows: 30 } as const;

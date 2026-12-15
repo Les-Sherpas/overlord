@@ -79,12 +79,13 @@ export function useDockController({
   );
   const mode = modeOf(phone, frameWidth);
   const [citeChannels, setCiteChannels] = useState<ReadonlyMap<string, CiteChannel>>(new Map());
-  const [focus, setFocus] = useState<{ readonly target: FocusTarget; readonly n: number } | null>(
-    null,
-  );
+  const [focus, setFocus] = useState<{
+    readonly target: FocusTarget;
+    readonly request: number;
+  } | null>(null);
   const focusAnswered = useRef<number | null>(null);
   const requestFocus = useCallback(
-    (target: FocusTarget) => setFocus((was) => ({ n: (was?.n ?? 0) + 1, target })),
+    (target: FocusTarget) => setFocus((was) => ({ request: (was?.request ?? 0) + 1, target })),
     [],
   );
 

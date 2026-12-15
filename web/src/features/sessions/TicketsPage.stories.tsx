@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { expect, fn, userEvent, within } from "storybook/test";
 import { withPage } from "../../../.storybook/app";
 import { withDock, withDockFrame } from "../../../.storybook/dock";
-import { SESSIONS_VIEW, SessionsPage } from "./SessionsPage";
+import { TICKETS_VIEW, TicketsPage } from "./TicketsPage";
 
 /** The fixture's own clock, so every "ago" is stable. */
 const NOW = 1_800_000_020_000;
@@ -22,10 +22,10 @@ function Page({
   /** The ticket whose panel opens first, by slug. */
   readonly initial?: string;
 }) {
-  const [view, setView] = useState(SESSIONS_VIEW);
+  const [view, setView] = useState(TICKETS_VIEW);
   const [shown, setShown] = useState<string | null>(initial ?? null);
   return (
-    <SessionsPage
+    <TicketsPage
       hrefOf={() => "#"}
       hrefOfTicket={() => "#"}
       now={NOW}
@@ -203,7 +203,7 @@ const meta = {
     },
     layout: "fullscreen",
   },
-  title: "Features/Sessions/SessionsPage",
+  title: "Features/Sessions/TicketsPage",
 } satisfies Meta<typeof Page>;
 
 export default meta;

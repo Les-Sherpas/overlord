@@ -42,7 +42,7 @@ import {
 } from "@overlord/core/prompts/roles";
 import { isGeneratedPart } from "@overlord/core/prompts/sharedParts";
 import { cn } from "cn";
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NATIVE_SELECT } from "@/components/ui/native-select";
@@ -51,6 +51,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Callout } from "../Callout";
 import { ConfirmChange } from "./ConfirmChange";
 import { PartHistoryBar, RuleHistory } from "./PartHistory";
+import { sessionsWord } from "./sessionsWord";
 
 /** Who a part's save reaches, as its editor says it before the save: the roles reading it and their sessions. */
 export type Readers = {
@@ -82,9 +83,8 @@ function SharedPanel({ readers }: { readonly readers: Readers }) {
     >
       <p className="text-pretty text-xs">
         This part is shared: saving changes it for {n === 1 ? "1 role" : `${n} roles`} (
-        {namedRoles(readers.roles, readers.titles)}) and their{" "}
-        {readers.sessions === 1 ? "1 session" : `${readers.sessions} sessions`}. You confirm who it
-        reaches before it is saved.
+        {namedRoles(readers.roles, readers.titles)}) and their {sessionsWord(readers.sessions)}. You
+        confirm who it reaches before it is saved.
       </p>
       {readers.fork === null || role === null ? null : (
         <p className="flex flex-wrap items-center gap-x-2 text-muted-foreground text-xs">
@@ -484,8 +484,6 @@ function RuleRow({
   const field = useField({ onSaved: () => setDraft(null), part, project, readers });
   // The switch saves on its own: an open draft of the text stays open across it.
   const toggle = useField({ onSaved: () => undefined, part, project, readers });
-  const moved = draft !== null && ruleMoved(draft.base, rule);
-  const edit = draft === null || moved ? null : ruleEdit(rule, draft);
   const [history, setHistory] = useState(false);
   const meta = [
     originText(rule),
@@ -561,73 +559,118 @@ function RuleRow({
       {draft === null ? (
         field.problem
       ) : (
-        <>
-          <RuleFields
-            describedBy={field.errorId}
-            draft={{ ...draft, place: draftPlace(draft, rule) }}
-            label={`Rule ${rule.id}`}
-            rule={rule}
-            rules={rules}
-            setDraft={(d) => setDraft({ ...d, base: draft.base })}
-          />
-          {moved ? (
-            <DraftMoved
-              current={rule.template}
-              onDrop={() => setDraft(null)}
-              onReapply={() => setDraft({ ...draft, base: ruleBase(rule, part.revision) })}
-            />
-          ) : null}
-          {rule.repoTemplate !== null && rule.repoTemplate !== draft.text ? (
-            <details className="text-xs">
-              <summary className="cursor-pointer text-muted-foreground">The shipped text</summary>
-              <pre className="mt-1 whitespace-pre-wrap rounded-md border bg-muted p-2 font-mono leading-relaxed">
-                {rule.repoTemplate}
-              </pre>
-            </details>
-          ) : null}
-          {field.problem}
-          {edit === null ? null : <SharedPanel readers={readers} />}
-          <div className="flex flex-wrap items-center gap-2">
-            {rule.origin === "workspace" ? (
-              <Button
-                disabled={field.flow.busy}
-                onClick={() => field.save({ op: "deleteRule", rule: rule.id })}
-                variant="ghost"
-              >
-                Delete the rule
-              </Button>
-            ) : null}
-            {rule.origin === "repo" && rule.edited ? (
-              <Button
-                disabled={field.flow.busy}
-                onClick={() => field.save({ op: "deleteRule", rule: rule.id })}
-                variant="ghost"
-              >
-                Use the shipped rule
-              </Button>
-            ) : null}
-            <Button className="ml-auto" onClick={() => setDraft(null)} variant="outline">
-              Cancel
-            </Button>
-            <Button
-              disabled={field.flow.busy || edit === null || draft.text.trim() === ""}
-              onClick={() =>
-                field.saveDraft((now) => {
-                  const fresh = now.rules.find((r) => r.id === rule.id);
-                  return fresh === undefined || ruleMoved(draft.base, fresh)
-                    ? null
-                    : ruleEdit(fresh, draft);
-                })
-              }
-            >
-              Save
-            </Button>
-          </div>
-        </>
+        <RuleEditor
+          draft={draft}
+          field={field}
+          part={part}
+          readers={readers}
+          rule={rule}
+          rules={rules}
+          setDraft={setDraft}
+        />
       )}
       {field.dialog}
       {toggle.dialog}
     </li>
+  );
+}
+
+/** What a rule's editor takes of its `useField`: the refusal said at the field, and the saves. */
+type RuleField = {
+  readonly errorId: string | undefined;
+  readonly flow: { readonly busy: boolean };
+  readonly problem: ReactNode;
+  readonly save: (edit: PartEdit) => void;
+  readonly saveDraft: (edit: (now: PartV1) => PartEdit | null) => void;
+};
+
+/**
+ * A rule's open editor: its fields over `draft`, the note when the rule moved under the draft, the shipped text beside
+ * an edit of it, then Delete or Use the shipped rule, Cancel and Save. Its saves and refusals are `field`'s.
+ */
+function RuleEditor({
+  draft,
+  setDraft,
+  field,
+  part,
+  readers,
+  rule,
+  rules,
+}: {
+  readonly draft: RuleEditDraft;
+  readonly setDraft: (draft: RuleEditDraft | null) => void;
+  readonly field: RuleField;
+  readonly part: PartV1["part"];
+  readonly readers: Readers;
+  readonly rule: RuleV1;
+  readonly rules: readonly RuleV1[];
+}) {
+  const moved = ruleMoved(draft.base, rule);
+  const edit = moved ? null : ruleEdit(rule, draft);
+  return (
+    <>
+      <RuleFields
+        describedBy={field.errorId}
+        draft={{ ...draft, place: draftPlace(draft, rule) }}
+        label={`Rule ${rule.id}`}
+        rule={rule}
+        rules={rules}
+        setDraft={(d) => setDraft({ ...d, base: draft.base })}
+      />
+      {moved ? (
+        <DraftMoved
+          current={rule.template}
+          onDrop={() => setDraft(null)}
+          onReapply={() => setDraft({ ...draft, base: ruleBase(rule, part.revision) })}
+        />
+      ) : null}
+      {rule.repoTemplate !== null && rule.repoTemplate !== draft.text ? (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-muted-foreground">The shipped text</summary>
+          <pre className="mt-1 whitespace-pre-wrap rounded-md border bg-muted p-2 font-mono leading-relaxed">
+            {rule.repoTemplate}
+          </pre>
+        </details>
+      ) : null}
+      {field.problem}
+      {edit === null ? null : <SharedPanel readers={readers} />}
+      <div className="flex flex-wrap items-center gap-2">
+        {rule.origin === "workspace" ? (
+          <Button
+            disabled={field.flow.busy}
+            onClick={() => field.save({ op: "deleteRule", rule: rule.id })}
+            variant="ghost"
+          >
+            Delete the rule
+          </Button>
+        ) : null}
+        {rule.origin === "repo" && rule.edited ? (
+          <Button
+            disabled={field.flow.busy}
+            onClick={() => field.save({ op: "deleteRule", rule: rule.id })}
+            variant="ghost"
+          >
+            Use the shipped rule
+          </Button>
+        ) : null}
+        <Button className="ml-auto" onClick={() => setDraft(null)} variant="outline">
+          Cancel
+        </Button>
+        <Button
+          disabled={field.flow.busy || edit === null || draft.text.trim() === ""}
+          onClick={() =>
+            field.saveDraft((now) => {
+              const fresh = now.rules.find((r) => r.id === rule.id);
+              return fresh === undefined || ruleMoved(draft.base, fresh)
+                ? null
+                : ruleEdit(fresh, draft);
+            })
+          }
+        >
+          Save
+        </Button>
+      </div>
+    </>
   );
 }
 

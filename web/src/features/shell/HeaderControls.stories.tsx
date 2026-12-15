@@ -11,13 +11,13 @@ import {
   XIcon,
 } from "lucide-react";
 import { expect } from "storybook/test";
+import { PageHeader } from "@/components/page/PageHeader";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Toggle } from "@/components/ui/toggle";
 import { COMPACT_ICON } from "@/features/table/DataTable";
-import { PageHeader } from "./PageHeader";
 
 /**
  * Every kind of control a header bar holds, side by side in one: a search field, buttons of each variant, a link drawn

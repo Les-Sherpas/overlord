@@ -2,9 +2,9 @@ import { KIND_WORD, type NoticeEntry, popOf } from "@overlord/core/notify/notify
 import { cn } from "cn";
 import { XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { notifications, useNotifications } from "@/lib/notify";
 import { Details } from "./Details";
 import { KIND_BORDER, KIND_TONE, NoticeMark } from "./NoticeMark";
-import { notifications, useNotifications } from "./notify";
 import { useSwipe } from "./useSwipe";
 
 /** The pop-up's kind line: what it is, and whose ("FAILED · ACCOUNT", "NEEDS YOU · PUZZLEDCARSON"). */
