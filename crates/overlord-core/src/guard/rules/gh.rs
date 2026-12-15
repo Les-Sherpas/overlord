@@ -17,7 +17,7 @@ use crate::guard::path::resolve;
 use crate::guard::{Hit, Rule, Run};
 
 use super::context::{
-    Check, Ctx, OPAQUE, Stop, compile, deeper, documentalist, hit, isolated, record, shell_line,
+    Check, Ctx, OPAQUE, Stop, compile, deeper, documentalist, hit, record, scratch, shell_line,
     shell_words,
 };
 use super::expand::split_words;
