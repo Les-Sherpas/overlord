@@ -2,7 +2,6 @@ import { messageOf } from "@overlord/api/errors";
 import { messagesQuery, prefetchMessages } from "@overlord/api/messages";
 import { snapshotQuery } from "@overlord/api/snapshot";
 import { todosOn } from "@overlord/api/todos";
-import { readVocab } from "@overlord/api/vocab";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { viewSearch } from "@overlord/core/table/view";
 import { useQuery } from "@tanstack/react-query";
@@ -43,7 +42,7 @@ function Messages() {
         project={project}
         title="Messages"
         vigie={snapshot.data.vigie}
-        vocab={readVocab(snapshot.data)}
+        vocab={snapshot.data.vocab}
       />
     );
   }
