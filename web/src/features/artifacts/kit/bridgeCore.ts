@@ -29,7 +29,7 @@ const OUTLINE = "2px solid var(--color-primary, currentColor)";
 /** The cursor of a page whose elements are being picked, over the page's own cursors. */
 const PICK_CURSOR = "*{cursor:crosshair !important}";
 /** How long a selection holds still before it is reported: a drag, or a Shift+Arrow run, reports once it stops. */
-const SETTLE_MS = 250;
+const SELECTION_SETTLE_MS = 250;
 
 type Post = (type: string, picked: Picked) => void;
 
@@ -197,7 +197,7 @@ function selectionReports(doc: Document, citing: () => boolean, post: Post, unse
           unselect();
         }
       } else if (!pressed) {
-        settle = window.setTimeout(report, SETTLE_MS);
+        settle = window.setTimeout(report, SELECTION_SETTLE_MS);
       }
     },
     /** Drops a report still waiting to settle. */

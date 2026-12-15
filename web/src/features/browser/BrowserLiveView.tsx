@@ -125,30 +125,17 @@ function LiveHeader({
   );
 }
 
-function BrowserScreen({
-  id,
-  onReconnect,
-}: {
-  readonly id: string;
-  readonly onReconnect: () => void;
-}) {
+/**
+ * The tab's live socket, open while `id` is shown: its stream state, the tab's state, the last frame (also kept in
+ * `page` for the handlers that scale a pointer onto the page) and the socket itself, which `send` writes to.
+ */
+function useBrowserLiveSocket(id: string) {
   const dock = useDockBrowsersOrNull();
   const [link, setLink] = useState<Link>({ kind: "connecting" });
   const [tab, setTab] = useState<BrowserTab | null>(null);
   const [frame, setFrame] = useState<Frame | null>(null);
   const socket = useRef<WebSocket | null>(null);
-  const picture = useRef<HTMLImageElement | null>(null);
-  const surface = useRef<HTMLDivElement | null>(null);
-  // The last frame's size, read by the handlers that scale a pointer onto the page.
   const page = useRef<Frame | null>(null);
-  const pressed = useRef<{ button: "left" | "middle" | "right"; x: number; y: number } | null>(
-    null,
-  );
-  const held = tab?.held === true;
-  const heldNow = useRef(held);
-  heldNow.current = held;
-  // After "Take over" the keys go to the page: the picture takes the focus once the server says it is held.
-  const focusOnHold = useRef(false);
   const syncTitle = useEffectEvent((title: string) => dock?.sync(id, title));
 
   useEffect(() => {
@@ -188,32 +175,53 @@ function BrowserScreen({
     };
   }, [id]);
 
+  return { frame, link, page, socket, tab };
+}
+
+function BrowserScreen({
+  id,
+  onReconnect,
+}: {
+  readonly id: string;
+  readonly onReconnect: () => void;
+}) {
+  const { frame, link, page, socket, tab } = useBrowserLiveSocket(id);
+  const picture = useRef<HTMLImageElement | null>(null);
+  const surface = useRef<HTMLDivElement | null>(null);
+  const pressed = useRef<{ button: "left" | "middle" | "right"; x: number; y: number } | null>(
+    null,
+  );
+  const held = tab?.held === true;
+  // After "Take over" the keys go to the page: the picture takes the focus once the server says it is held.
+  const focusOnHold = useRef(false);
+
   const send = (text: string) => sendOn(socket.current, text);
+  const onWheel = useEffectEvent((event: WheelEvent) => {
+    const at = pointOf(picture.current, page.current, event);
+    if (!held || at === null) {
+      return;
+    }
+    event.preventDefault();
+    const unit = picture.current?.getBoundingClientRect().height ?? 0;
+    sendOn(
+      socket.current,
+      wheelFrame(
+        at,
+        wheelPixels(event.deltaX, event.deltaMode, unit),
+        wheelPixels(event.deltaY, event.deltaMode, unit),
+        modifiersOf(event),
+      ),
+    );
+  });
   // The wheel scrolls the page, not the dock: React's own wheel listener is passive and cannot stop the scroll.
   useEffect(() => {
     const el = surface.current;
     if (el === null) {
       return;
     }
-    const onWheel = (event: WheelEvent) => {
-      const at = pointOf(picture.current, page.current, event);
-      if (!heldNow.current || at === null) {
-        return;
-      }
-      event.preventDefault();
-      const unit = picture.current?.getBoundingClientRect().height ?? 0;
-      sendOn(
-        socket.current,
-        wheelFrame(
-          at,
-          wheelPixels(event.deltaX, event.deltaMode, unit),
-          wheelPixels(event.deltaY, event.deltaMode, unit),
-          modifiersOf(event),
-        ),
-      );
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
+    const listener = (event: WheelEvent) => onWheel(event);
+    el.addEventListener("wheel", listener, { passive: false });
+    return () => el.removeEventListener("wheel", listener);
   }, []);
   useEffect(() => {
     if (held && focusOnHold.current) {
@@ -227,32 +235,7 @@ function BrowserScreen({
     if (!held || at === null) {
       return;
     }
-    if (kind === "mousePressed") {
-      surface.current?.focus();
-      const button = buttonOf(event.button);
-      pressed.current = { button, ...at };
-      send(
-        mouseFrame({
-          event: kind,
-          at,
-          button,
-          clickCount: Math.max(1, event.detail),
-          modifiers: modifiersOf(event),
-        }),
-      );
-    } else if (kind === "mouseReleased") {
-      const button = buttonOf(event.button);
-      pressed.current = null;
-      send(
-        mouseFrame({
-          event: kind,
-          at,
-          button,
-          clickCount: Math.max(1, event.detail),
-          modifiers: modifiersOf(event),
-        }),
-      );
-    } else {
+    if (kind === "mouseMoved") {
       if (pressed.current !== null) {
         pressed.current = { ...pressed.current, ...at };
       }
@@ -265,7 +248,24 @@ function BrowserScreen({
           modifiers: modifiersOf(event),
         }),
       );
+      return;
     }
+    const button = buttonOf(event.button);
+    if (kind === "mousePressed") {
+      surface.current?.focus();
+      pressed.current = { button, ...at };
+    } else {
+      pressed.current = null;
+    }
+    send(
+      mouseFrame({
+        event: kind,
+        at,
+        button,
+        clickCount: Math.max(1, event.detail),
+        modifiers: modifiersOf(event),
+      }),
+    );
   };
   // A press dragged off the picture ends there: the page never sees a button stuck down.
   const onLeave = (event: MouseEvent) => {

@@ -1,7 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { InfoIcon, OctagonXIcon, TriangleAlertIcon } from "lucide-react";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 const meta = {
   title: "UI/Alert",
@@ -44,23 +43,6 @@ export const Destructive: Story = {
       <OctagonXIcon />
       <AlertTitle>Sync failed</AlertTitle>
       <AlertDescription>The server answered 503.</AlertDescription>
-    </Alert>
-  ),
-};
-
-/** A failure the reader can fix from the alert itself. */
-export const WithAction: Story = {
-  args: { variant: "destructive" },
-  render: (args) => (
-    <Alert {...args}>
-      <OctagonXIcon />
-      <AlertTitle>Sync failed</AlertTitle>
-      <AlertDescription>The server answered 503.</AlertDescription>
-      <AlertAction>
-        <Button size="xs" variant="outline">
-          Retry
-        </Button>
-      </AlertAction>
     </Alert>
   ),
 };

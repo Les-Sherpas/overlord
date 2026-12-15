@@ -17,7 +17,6 @@ import { SourceMark } from "@/components/SourceMark";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -28,6 +27,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { FilterValueRow } from "@/features/table/filters";
 
 /** The two filters that stay on the bar: what needs the owner, and how pressing it is. The rest wait in More filters. */
 const PRIMARY: Readonly<Record<string, true>> = { band: true, level: true };
@@ -68,20 +68,15 @@ function FilterValues({
   return (
     <>
       {shown.map((value) => (
-        <DropdownMenuCheckboxItem
-          checked={chosen.includes(value)}
-          closeOnClick={false}
+        <FilterValueRow
+          chosen={chosen}
+          count={counted?.[value] ?? 0}
           key={value}
-          onCheckedChange={(yes) =>
-            onChoose(yes ? [...chosen, value] : chosen.filter((v) => v !== value))
-          }
-        >
-          {markOf(dim)?.(value)}
-          <span className="min-w-0 flex-1 truncate">{dim.name(value)}</span>
-          <span className="pl-3 text-xs text-muted-foreground tabular-nums">
-            {counted?.[value] ?? 0}
-          </span>
-        </DropdownMenuCheckboxItem>
+          mark={markOf(dim)?.(value)}
+          name={dim.name(value)}
+          onChoose={onChoose}
+          value={value}
+        />
       ))}
       {chosen.length > 0 ? (
         <>

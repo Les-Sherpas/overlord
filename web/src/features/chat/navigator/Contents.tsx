@@ -2,8 +2,8 @@ import { KIND_LABELS, type NavKind, type NavLine } from "@overlord/core/chat/nav
 import { titleId } from "@overlord/core/chat/navigator/useTitles";
 import { cn } from "cn";
 import {
-  cloneElement,
   type KeyboardEvent,
+  type ReactNode,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -274,7 +274,7 @@ export function Contents({
           const here = section && line.section === current;
           const title = lineTitle(line, titles);
           const node = <LineNode kind={line.kind} section={section} />;
-          const button = (
+          const lineButton = (children?: ReactNode) => (
             <button
               aria-current={here ? "location" : undefined}
               aria-label={`${KIND_LABELS[line.kind]}: ${title}`}
@@ -288,7 +288,9 @@ export function Contents({
               tabIndex={at === stop ? 0 : -1}
               title={compact ? undefined : title}
               type="button"
-            />
+            >
+              {children}
+            </button>
           );
           return (
             <li
@@ -299,13 +301,16 @@ export function Contents({
               {compact ? (
                 // The icon alone: its kind and title show at once beside it, on hover and on the keyboard's focus.
                 <Tooltip>
-                  <TooltipTrigger delay={0} render={button}>
-                    {node}
-                  </TooltipTrigger>
+                  <TooltipTrigger delay={0} render={lineButton(node)} />
                   <TooltipContent side="right">{`${KIND_LABELS[line.kind]}: ${title}`}</TooltipContent>
                 </Tooltip>
               ) : (
-                cloneElement(button, undefined, node, <span className="truncate">{title}</span>)
+                lineButton(
+                  <>
+                    {node}
+                    <span className="truncate">{title}</span>
+                  </>,
+                )
               )}
             </li>
           );

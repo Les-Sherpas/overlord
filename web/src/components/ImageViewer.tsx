@@ -35,8 +35,12 @@ import {
   TransformWrapper,
 } from "react-zoom-pan-pinch";
 import { Button } from "@/components/ui/button";
+import { revokingUrl } from "@/lib/blobUrl";
 import { singleKey } from "@/lib/keys";
 import { postNotice } from "@/lib/notify";
+
+/** How long a double-click zoom (fit ↔ 100 %) takes to travel. */
+const ZOOM_ANIMATION_MS = 200;
 
 /** A `data:` URI's bytes, decoded here: the panel's CSP (`connect-src 'self'`) refuses a `fetch` of one. */
 function dataBlob(src: string): Blob {
@@ -72,9 +76,7 @@ async function blobUrl(
       }
       blob = await res.blob();
     }
-    const url = URL.createObjectURL(blob);
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    return { type: blob.type, url };
+    return { type: blob.type, url: revokingUrl(blob) };
   } catch {
     postNotice({ area: "Files", kind: "error", title: "Couldn't read the image" });
     return null;
@@ -167,6 +169,33 @@ export function ViewableImage({
   );
 }
 
+/** Native full screen follows `expanded`; the browser's own Esc (which never reaches the page) leaves it. */
+function useFullscreenSync(
+  popup: RefObject<HTMLElement | null>,
+  expanded: boolean,
+  setExpanded: (on: boolean) => void,
+): void {
+  useEffect(() => {
+    const el = popup.current;
+    if (el === null) {
+      return;
+    }
+    if (expanded && document.fullscreenElement !== el) {
+      el.requestFullscreen?.().catch(() => undefined);
+    }
+    if (!expanded && document.fullscreenElement === el) {
+      document.exitFullscreen().catch(() => undefined);
+    }
+    const left = () => {
+      if (expanded && document.fullscreenElement === null) {
+        setExpanded(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", left);
+    return () => document.removeEventListener("fullscreenchange", left);
+  }, [popup, expanded, setExpanded]);
+}
+
 function Viewer({
   src,
   name,
@@ -199,26 +228,7 @@ function Viewer({
     }
   }, [ratio]);
 
-  // Native full screen follows `expanded`; the browser's own Esc (which never reaches the page) leaves it.
-  useEffect(() => {
-    const el = popup.current;
-    if (el === null) {
-      return;
-    }
-    if (expanded && document.fullscreenElement !== el) {
-      el.requestFullscreen?.().catch(() => undefined);
-    }
-    if (!expanded && document.fullscreenElement === el) {
-      document.exitFullscreen().catch(() => undefined);
-    }
-    const left = () => {
-      if (expanded && document.fullscreenElement === null) {
-        setExpanded(false);
-      }
-    };
-    document.addEventListener("fullscreenchange", left);
-    return () => document.removeEventListener("fullscreenchange", left);
-  }, [expanded, setExpanded]);
+  useFullscreenSync(popup, expanded, setExpanded);
 
   const sayZoom = (scale: number) => setSaid(zoomLabel(scale, ratio));
 
@@ -235,7 +245,7 @@ function Viewer({
     }
     const { scale, positionX, positionY } = z.state;
     if (scale > 1.01) {
-      void z.centerView(1, 200);
+      void z.centerView(1, ZOOM_ANIMATION_MS);
       setSaid("Fit");
       return;
     }
@@ -244,7 +254,7 @@ function Viewer({
       x: x - box.left,
       y: y - box.top,
     });
-    void z.setTransform(to.x, to.y, target, 200);
+    void z.setTransform(to.x, to.y, target, ZOOM_ANIMATION_MS);
     sayZoom(target);
   };
 

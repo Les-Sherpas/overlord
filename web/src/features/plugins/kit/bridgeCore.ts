@@ -84,6 +84,27 @@ function isTopics(value: unknown): value is PluginTopic[] {
   return Array.isArray(value) && value.every((topic) => typeof topic === "string");
 }
 
+/**
+ * One followed session's event as the host relays it: its `type` and that type's own field are checked; an entry's
+ * fields are the transcript's, relayed as the host read them, so they are not checked further.
+ */
+function isSessionEvent(value: unknown): value is PluginSessionEvent {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const event = value as Record<string, unknown>;
+  switch (event.type) {
+    case "entry":
+      return typeof event.entry === "object" && event.entry !== null;
+    case "live":
+      return typeof event.live === "boolean";
+    case "reset":
+      return typeof event.reason === "string";
+    default:
+      return false;
+  }
+}
+
 /** The reason beside a refusal's code (contract 1.3); null when the host gave none it could read. */
 function reasonOf(value: unknown): PluginBridgeErrorReason | null {
   if (
@@ -231,10 +252,9 @@ export function install(win: Window, parent: Window = win.parent): () => void {
       "session-event",
       (frame) => {
         const { event, session } = frame;
-        if (typeof session === "string" && typeof event === "object" && event !== null) {
+        if (typeof session === "string" && isSessionEvent(event)) {
           for (const listener of sessionListeners) {
-            // The event's fields are the followed session's own, relayed as the host read them.
-            listener(session, event as PluginSessionEvent);
+            listener(session, event);
           }
         }
       },

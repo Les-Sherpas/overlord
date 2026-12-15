@@ -4,7 +4,6 @@
  * serves reloads onto it (`@overlord/core/update/reload` decides when).
  */
 import { upgradeQuery } from "@overlord/api/upgrade/query";
-import { carryAskDrafts } from "@overlord/core/asks/drafts";
 import {
   type PageState,
   pageBusy,
@@ -12,10 +11,10 @@ import {
   upgradedByHandSince,
 } from "@overlord/core/update/reload";
 import type { QueryClient } from "@tanstack/react-query";
-import { composerDrafts } from "@/features/chat/drafts";
 import { createListeners } from "@/lib/listeners";
 import { postNotice } from "@/lib/notify";
 import { tabStore } from "@/lib/storage";
+import { carryAcrossReload, hasUnkeptDraft } from "@/lib/visitState";
 import { BUILD_META, CACHE_PREFIX, SW_ACTIVATED } from "./sw/render";
 
 /** The browser's install prompt (Chromium's `beforeinstallprompt`), not in the standard TypeScript lib. */
@@ -130,7 +129,7 @@ function pageState(): PageState {
       active instanceof HTMLTextAreaElement ||
       active instanceof HTMLInputElement ||
       (active instanceof HTMLElement && active.isContentEditable),
-    unkeptDraft: composerDrafts.unkept(),
+    unkeptDraft: hasUnkeptDraft(),
   };
 }
 
@@ -188,8 +187,7 @@ async function upgradedByHand(queryClient: QueryClient): Promise<boolean> {
 
 /** Keeps every draft across the reload, then reloads onto `servedBuild`; false when the tab's store refused them. */
 async function reloadOnto(servedBuild: string): Promise<boolean> {
-  const kept = (await composerDrafts.carry(tabStore)) && carryAskDrafts(tabStore);
-  if (!kept) {
+  if (!(await carryAcrossReload())) {
     return false;
   }
   tabStore.write(RELOADED_FOR, servedBuild);

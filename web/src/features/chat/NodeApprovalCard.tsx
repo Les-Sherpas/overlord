@@ -59,12 +59,16 @@ export function NodeApprovalCardView({
   const Outcome = OUTCOME_ICON[card.state];
   return (
     <ApprovalShell
-      approveLabel="Approve and run"
+      answer={{
+        approveLabel: "Approve and run",
+        deciding,
+        deniable: card.deniable,
+        onApprove,
+        onDeny,
+        open: card.open,
+      }}
       asker={card.session}
-      command={card.command}
-      commandLabel="Command"
-      deciding={deciding}
-      deniable={card.deniable}
+      command={{ label: "Command", text: card.command }}
       failure={
         failure === null ? null : (
           <>
@@ -74,9 +78,6 @@ export function NodeApprovalCardView({
       }
       icon={SquareTerminalIcon}
       label={`Approval: ${card.title}`}
-      onApprove={onApprove}
-      onDeny={onDeny}
-      open={card.open}
       status={card.status}
       title={card.title}
       why={card.why}

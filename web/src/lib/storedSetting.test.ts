@@ -38,6 +38,20 @@ it("tells its listeners of a kept write, and of nothing a refused write left as 
   expect(heard).toHaveBeenCalledTimes(1);
 });
 
+it("draws once per store: now, on each change and on another tab's change", () => {
+  const setting = storedSetting(["drawn"], ([raw]) => raw);
+  const draw = vi.fn();
+  const again = vi.fn();
+  expect(setting.drawOnce(draw)).toBe(true);
+  expect(draw).toHaveBeenCalledTimes(1);
+  expect(setting.drawOnce(again)).toBe(false);
+  expect(again).not.toHaveBeenCalled();
+  setting.write("drawn", "v");
+  window.dispatchEvent(new StorageEvent("storage", { key: "drawn" }));
+  expect(draw).toHaveBeenCalledTimes(3);
+  expect(again).not.toHaveBeenCalled();
+});
+
 it("hears another tab's change of its own keys once it follows them", () => {
   const setting = storedSetting(["mine"], ([raw]) => raw);
   const heard = vi.fn();

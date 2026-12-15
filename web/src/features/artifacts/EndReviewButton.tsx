@@ -2,11 +2,11 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 
 /** How long the first press stays armed before the button goes back to "End review". */
-export const ARMED_MS = 4000;
+export const END_REVIEW_CONFIRM_MS = 4000;
 
 /**
  * End review, in two presses: the first turns the button into "End review?" in the destructive tone, the second ends the
- * review. It goes back after `ARMED_MS` or when focus leaves it; while `pending` it says "Ending…". Ending cannot be
+ * review. It goes back after `END_REVIEW_CONFIRM_MS` or when focus leaves it; while `pending` it says "Ending…". Ending cannot be
  * undone from the viewer: only the artifact's author reopens it.
  */
 export function EndReviewButton({
@@ -21,7 +21,7 @@ export function EndReviewButton({
     if (!armed) {
       return;
     }
-    const timer = window.setTimeout(() => setArmed(false), ARMED_MS);
+    const timer = window.setTimeout(() => setArmed(false), END_REVIEW_CONFIRM_MS);
     return () => window.clearTimeout(timer);
   }, [armed]);
   let words = "End review";

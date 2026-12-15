@@ -56,6 +56,7 @@ import {
 } from "react";
 import { Markdown, NoImage } from "@/components/Markdown";
 import { useIsMobile } from "@/components/ui/use-mobile";
+import { plural } from "@/lib/plural";
 import { SplitHandle, SummaryPane, useSummarySplit } from "./SummarySplit";
 import { useClamped } from "./useClamped";
 
@@ -420,7 +421,7 @@ function NewPill({ count, onGo }: { readonly count: number; readonly onGo: () =>
       type="button"
     >
       <ArrowUpIcon aria-hidden="true" className="size-3.5" />
-      {count} new {count === 1 ? "entry" : "entries"}
+      {count} new {plural(count, "entry", "entries")}
     </button>
   );
 }

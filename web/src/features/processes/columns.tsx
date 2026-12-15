@@ -13,6 +13,7 @@ import {
 import { spanShort } from "@overlord/core/time";
 import { CopyText } from "@/components/CopyText";
 import { Badge, BRACKET_TAG } from "@/components/ui/badge";
+import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";
 import { RowActions } from "./RowActions";
@@ -168,7 +169,7 @@ export function processColumns(
         label: "Queue order",
         sortWords: ["next first", "last first"],
       },
-      size: 96,
+      size: COL.WORD,
       sortFn: "basic",
     },
     {
@@ -191,7 +192,7 @@ export function processColumns(
         search: true,
         sortWords: ["A to Z", "Z to A"],
       },
-      size: 176,
+      size: COL.NAME,
       sortFn: "text",
     },
     {
@@ -223,7 +224,7 @@ export function processColumns(
       },
       id: "ticket",
       meta: { from: "lg", headerSortOnly: true, label: "Ticket", search: true },
-      size: 288,
+      size: COL.TICKET,
       sortFn: "text",
     },
     {
@@ -231,7 +232,7 @@ export function processColumns(
       cell: ({ row }) => <LoadCell entry={row.original} />,
       filterFn: oneOf,
       id: "load",
-      size: 96,
+      size: COL.WORD,
       meta: {
         filter: true,
         from: "md",
@@ -262,7 +263,7 @@ export function processColumns(
         label: "Time",
         sortWords: ["shortest first", "longest first"],
       },
-      size: 64,
+      size: COL.NARROW,
       sortFn: "basic",
     },
     {
@@ -282,7 +283,7 @@ export function processColumns(
       enableSorting: false,
       id: "actions",
       meta: { className: "px-1 text-right max-sm:w-14", label: "Actions", quiet: true },
-      size: 176,
+      size: COL.NAME,
     },
   ];
 }

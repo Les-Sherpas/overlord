@@ -7,6 +7,12 @@
 export const MOTION_FAST_S = 0.1;
 export const MOTION_DURATION_S = 0.15;
 export const MOTION_SLOW_S = 0.24;
+
+/** The same three durations in milliseconds, for the Web Animations API and timers. */
+export const MOTION_FAST_MS = MOTION_FAST_S * 1000;
+export const MOTION_DURATION_MS = MOTION_DURATION_S * 1000;
+export const MOTION_SLOW_MS = MOTION_SLOW_S * 1000;
+
 export const MOTION_EASE = [0.16, 1, 0.3, 1] as const;
 export const MOTION_EASE_MOVE = [0.4, 0, 0.2, 1] as const;
 

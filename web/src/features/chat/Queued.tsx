@@ -294,12 +294,12 @@ function QueueRow({
 }
 
 /** How long a first press of Stop and send waits for the second. */
-const ARMED_MS = 2_000;
+const STOP_AND_SEND_CONFIRM_MS = 2_000;
 
 /**
  * A queued message's Stop and send: it stops the running turn, so it takes two presses as the composer's Stop does, and
  * wears Stop's square, not Send's arrow. The first press arms it (its tone turns, its name says to press again), the
- * second within `ARMED_MS` sends; one stray tap never stops a turn.
+ * second within `STOP_AND_SEND_CONFIRM_MS` sends; one stray tap never stops a turn.
  */
 function StopAndSend({
   busy,
@@ -323,7 +323,7 @@ function StopAndSend({
       return;
     }
     setArmed(true);
-    timer.current = setTimeout(() => setArmed(false), ARMED_MS);
+    timer.current = setTimeout(() => setArmed(false), STOP_AND_SEND_CONFIRM_MS);
   };
   return (
     <Button

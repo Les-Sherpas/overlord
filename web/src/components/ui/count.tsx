@@ -1,12 +1,11 @@
 import NumberFlow, { useIsSupported } from "@number-flow/react";
-import { MOTION_DURATION_S, MOTION_EASE } from "@overlord/core/tokens/motion";
+import { MOTION_DURATION_MS, MOTION_EASE } from "@overlord/core/tokens/motion";
 import { cn } from "cn";
 import { useState } from "react";
 import { useReducedMotion } from "@/lib/motion";
 
 const EASING = `cubic-bezier(${MOTION_EASE.join(", ")})`;
-const DURATION = MOTION_DURATION_S * 1000;
-const ROLL = { duration: DURATION, easing: EASING };
+const ROLL = { duration: MOTION_DURATION_MS, easing: EASING };
 
 /**
  * A discrete count whose digits roll up as it grows and down as it shrinks, in the house motion's time. It animates

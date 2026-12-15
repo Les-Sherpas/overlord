@@ -1,7 +1,8 @@
+import { span } from "@overlord/core/chat/fold";
 import { useNow } from "@overlord/core/now";
 import { cn } from "cn";
 import { MessageSquareIcon } from "lucide-react";
-import { spanOf, type TurnFacts } from "./turn";
+import type { TurnFacts } from "./turn";
 
 /**
  * Who the message goes to, and what that agent is doing right now: `To FizzyMeitner · working · Reading Composer.tsx ·
@@ -68,5 +69,5 @@ export function TargetLine({
 /** The running turn's age, ticking on the page's one clock; nothing while the start is unknown. */
 function Elapsed({ since }: { readonly since: number | null }) {
   const now = useNow();
-  return since === null ? null : <>{spanOf(now - since)}</>;
+  return since === null ? null : <>{span(now - since)}</>;
 }

@@ -22,6 +22,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useAnnouncer } from "@/lib/announce";
+import { revokingUrl } from "@/lib/blobUrl";
 import {
   keepColourTheme,
   removeColourTheme,
@@ -62,13 +63,11 @@ function ThemeItem({ theme }: { readonly theme: Theme }) {
 }
 
 function download(name: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/yaml" }));
+  const url = revokingUrl(new Blob([text], { type: "text/yaml" }));
   const link = document.createElement("a");
   link.href = url;
   link.download = name;
   link.click();
-  // The browser starts the download after click() returns: a URL revoked at once can fail it.
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 /**

@@ -13,6 +13,7 @@ import { useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DockFrame } from "@/features/dock/Dock";
 import { DockProvider } from "@/features/dock/DockProvider";
+import { useDockSheet } from "@/features/dock/dockSheet";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
 import { usePanelFocus } from "./panelParts";
 
@@ -22,7 +23,13 @@ const hrefOf = (key: string) => `#${key}`;
 function Page() {
   const [shown, setShown] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const panel = usePanelFocus(shown, shown !== null, hrefOf, heading);
+  const panel = usePanelFocus({
+    shown,
+    drawn: shown !== null,
+    hrefOf,
+    fallback: heading,
+    sheet: useDockSheet(),
+  });
   return (
     <>
       <h1 ref={heading} tabIndex={-1}>

@@ -293,7 +293,7 @@ export function Minimap({
   width,
   loadEarlier,
 }: {
-  readonly log: HTMLElement | null;
+  readonly log: RefObject<HTMLElement | null>;
   readonly layout: LogLayout;
   readonly marks: readonly NavMark[];
   readonly sections: readonly NavLine[];
@@ -324,10 +324,11 @@ export function Minimap({
   // landed, so this asks again until the map fills the column (a taller column asks again too).
   // biome-ignore lint/correctness/useExhaustiveDependencies: `layout` changing is the log's rows moving, when the map may have shrunk below the column.
   useEffect(() => {
-    if (loadEarlier === undefined || log === null || column === 0) {
+    const el = log.current;
+    if (loadEarlier === undefined || el === null || column === 0) {
       return;
     }
-    if (!mapFillsColumn({ height: log.scrollHeight, view: log.clientHeight }, column)) {
+    if (!mapFillsColumn({ height: el.scrollHeight, view: el.clientHeight }, column)) {
       loadEarlier();
     }
   }, [loadEarlier, log, column, layout]);
@@ -342,7 +343,8 @@ export function Minimap({
   const tops = sections.map((s) => boxes.get(s.key)?.top ?? 0);
 
   const down = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || log === null) {
+    const el = log.current;
+    if (event.button !== 0 || el === null) {
       return;
     }
     const y = event.clientY - event.currentTarget.getBoundingClientRect().top;
@@ -352,29 +354,31 @@ export function Minimap({
     } else {
       // On the map: the log centres on what is drawn there, and a drag goes on from where the cursor lands.
       const scroll = scrollForPoint(layout, y, shift);
-      userScrolls(log);
-      log.scrollTop = scroll;
+      userScrolls(el);
+      el.scrollTop = scroll;
       drag.current = y - mapView(layout, scroll, column).top;
     }
     event.currentTarget.setPointerCapture(event.pointerId);
   };
   const moveTo = (event: PointerEvent<HTMLDivElement>) => {
     const y = event.clientY - event.currentTarget.getBoundingClientRect().top;
-    if (drag.current !== null && log !== null) {
-      userScrolls(log);
-      log.scrollTop = scrollForCursor(layout, y - drag.current, column);
+    const el = log.current;
+    if (drag.current !== null && el !== null) {
+      userScrolls(el);
+      el.scrollTop = scrollForCursor(layout, y - drag.current, column);
     }
     const i = sectionAt(tops, y + shift);
     setHover(i < 0 ? null : { title: titles[i] ?? "", y });
   };
   const key = (event: KeyboardEvent) => {
     const step = sliderStep(event.key, layout.view, max);
-    if (step === undefined || log === null) {
+    const el = log.current;
+    if (step === undefined || el === null) {
       return;
     }
     event.preventDefault();
-    userScrolls(log);
-    log.scrollTop = withinLog(log.scrollTop + step, max);
+    userScrolls(el);
+    el.scrollTop = withinLog(el.scrollTop + step, max);
   };
 
   const percent = sliderPercent(scrollTop, max);
@@ -391,9 +395,10 @@ export function Minimap({
         drag.current = null;
       }}
       onWheel={(event) => {
-        if (log !== null) {
-          userScrolls(log);
-          log.scrollBy({ top: wheelPixels(event.deltaY, event.deltaMode, layout.view) });
+        const el = log.current;
+        if (el !== null) {
+          userScrolls(el);
+          el.scrollBy({ top: wheelPixels(event.deltaY, event.deltaMode, layout.view) });
         }
       }}
       ref={box}

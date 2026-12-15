@@ -2,6 +2,7 @@ import type { Vocab } from "@overlord/api/vocab";
 import type { Glance } from "@overlord/core/inbox/glance";
 import { word } from "@overlord/core/vocab";
 import { Segment } from "@/features/sessions/Pulse";
+import { plural } from "@/lib/plural";
 
 /**
  * The line over the Inbox table that answers the owner's first question before they read a row, as Tasks' pulse does:
@@ -23,7 +24,7 @@ export function InboxGlance({ glance, vocab }: { readonly glance: Glance; readon
         ) : (
           <>
             {needs} <span className="max-md:sr-only">{word(vocab, "todo", { count: needs })} </span>
-            {needs === 1 ? "needs" : "need"} you
+            {plural(needs, "needs", "need")} you
           </>
         )}
       </span>

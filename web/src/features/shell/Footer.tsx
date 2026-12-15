@@ -7,7 +7,6 @@
 
 import { messageOf } from "@overlord/api/errors";
 import { useSignOut } from "@overlord/api/shell/useSignOut";
-import { clearDrafts } from "@overlord/core/asks/drafts";
 import { type FooterTone, useFooter } from "@overlord/core/shell/footer";
 import { loud, versionText } from "@overlord/core/upgrade/upgrade";
 import { useNavigate } from "@tanstack/react-router";
@@ -42,10 +41,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
-import { composerDrafts } from "@/features/chat/drafts";
 import { UpgradeDialog } from "@/features/upgrade/UpgradeDialog";
 import { setSingleKeys, useSingleKeys } from "@/lib/keys";
 import { postFailure } from "@/lib/notify";
+import { clearOnSignOut } from "@/lib/visitState";
 import { RestartDialog } from "./RestartDialog";
 
 const THEMES = [
@@ -87,8 +86,7 @@ export function Footer({
   const signOut = async () => {
     try {
       await signOutCall();
-      clearDrafts();
-      composerDrafts.clearAll();
+      clearOnSignOut();
       await navigate({ to: "/login" });
     } catch (thrown) {
       postFailure("Couldn't sign out", messageOf(thrown), { area: "Account" });

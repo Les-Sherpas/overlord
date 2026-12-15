@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { Bubble, BubbleContent, BubbleGroup, BubbleReactions } from "@/components/ui/bubble";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
 
 const meta = {
   title: "UI/Bubble",
@@ -45,29 +45,5 @@ export const Failure: Story = {
     <Bubble {...args}>
       <BubbleContent>The request timed out.</BubbleContent>
     </Bubble>
-  ),
-};
-
-/** Reactions pinned to the bubble's corner, outside its flow. */
-export const WithReactions: Story = {
-  render: (args) => (
-    <Bubble {...args}>
-      <BubbleContent>Deployed to staging.</BubbleContent>
-      <BubbleReactions>👍 2</BubbleReactions>
-    </Bubble>
-  ),
-};
-
-/** A run of messages from one speaker. */
-export const Group: Story = {
-  render: () => (
-    <BubbleGroup>
-      <Bubble>
-        <BubbleContent>Migrations ran clean.</BubbleContent>
-      </Bubble>
-      <Bubble variant="secondary">
-        <BubbleContent>Tests are next.</BubbleContent>
-      </Bubble>
-    </BubbleGroup>
   ),
 };

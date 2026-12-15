@@ -280,7 +280,7 @@ export function Navigator({
             className="min-h-0 flex-1"
             current={current}
             layout={layout}
-            log={log.current}
+            log={log}
             loadEarlier={loadEarlier}
             look={look}
             marks={marks}

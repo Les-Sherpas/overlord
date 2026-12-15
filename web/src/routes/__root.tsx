@@ -10,7 +10,7 @@ import { env } from "@/env";
 type RouterContext = { readonly queryClient: QueryClient };
 
 /** How long after a navigation a heading that appears late (a page drawn from data) still takes focus. */
-const SETTLE_MS = 3_000;
+const LATE_HEADING_FOCUS_MS = 3_000;
 
 export const Route = createRootRouteWithContext<RouterContext>()({
   component: Root,
@@ -62,7 +62,7 @@ function Root() {
     place();
     const watch = new MutationObserver(place);
     watch.observe(main, { childList: true, subtree: true });
-    const stop = window.setTimeout(() => watch.disconnect(), SETTLE_MS);
+    const stop = window.setTimeout(() => watch.disconnect(), LATE_HEADING_FOCUS_MS);
     return () => {
       watch.disconnect();
       window.clearTimeout(stop);

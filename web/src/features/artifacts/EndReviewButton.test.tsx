@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ARMED_MS, EndReviewButton } from "./EndReviewButton";
+import { END_REVIEW_CONFIRM_MS, EndReviewButton } from "./EndReviewButton";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -24,7 +24,7 @@ describe("EndReviewButton", () => {
     fireEvent.click(screen.getByRole("button"));
     expect(screen.getByRole("button", { name: "End review?" })).toBeTruthy();
     act(() => {
-      vi.advanceTimersByTime(ARMED_MS);
+      vi.advanceTimersByTime(END_REVIEW_CONFIRM_MS);
     });
     expect(screen.getByRole("button", { name: "End review" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button"));

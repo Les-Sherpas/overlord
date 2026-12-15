@@ -19,6 +19,7 @@ import { SourceMark, SourceMarks } from "@/components/SourceMark";
 import { Badge } from "@/components/ui/badge";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { StatusBadge } from "@/features/sessions/StatusBadge";
+import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import { followInApp, type InAppLink } from "@/lib/links";
 import { LevelPicker, StatePicker } from "./pickers";
@@ -241,9 +242,9 @@ export function todoColumns(
         label: "Source",
         valueLabel: sourceLabel,
       },
-      maxSize: 320,
-      minSize: 40,
-      size: 56,
+      maxSize: COL.ID_CEILING_LONG,
+      minSize: COL.ID_FLOOR,
+      size: COL.ID,
     },
     {
       accessorFn: (r) => r.todo.title,
@@ -258,7 +259,7 @@ export function todoColumns(
       cell: ({ row }) => <LevelPicker todo={row.original.todo} />,
       filterFn: oneOf,
       id: "level",
-      size: 128,
+      size: COL.BADGE,
       meta: {
         aside: true,
         label: "Priority",
@@ -273,7 +274,7 @@ export function todoColumns(
       ),
       filterFn: oneOf,
       id: "state",
-      size: 144,
+      size: COL.STATE,
       meta: {
         aside: true,
         from: "md",
@@ -287,7 +288,7 @@ export function todoColumns(
         <TaskCell row={row.original} sessionChatLink={sessionChatLink} vocab={vocab} />
       ),
       id: "task",
-      ...(peek ? {} : { minSize: 120, size: 240 }),
+      ...(peek ? {} : { minSize: COL.TEXT_FLOOR, size: COL.TASK }),
       meta: {
         ...(peek ? { groupOnly: true } : { from: "lg" }),
         groupLabel: (v) => (v === "" ? "Not carried" : `Carried by ${v}`),
@@ -301,7 +302,7 @@ export function todoColumns(
       id: "age",
       meta: { aside: true, className: "text-right", label: "Age" },
       // "added Dec 16, 2026" on one line.
-      size: 136,
+      size: COL.TIME,
       sortFn: "basic",
     },
     {
@@ -317,7 +318,7 @@ export function todoColumns(
       enableResizing: false,
       enableSorting: false,
       id: "actions",
-      size: 48,
+      size: COL.MENU,
       meta: {
         className: "py-1 pr-2 pl-1 text-right max-sm:w-14",
         label: "Actions",

@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { plural } from "@/lib/plural";
 
 /**
  * A default system prompt: its state in the row's column (the shipped default, or overridden) and an editor in a
@@ -62,7 +63,7 @@ export function PromptControl({
         {row.changed ? "Overridden" : "Shipped default"}
         <span className="text-xs">
           {" "}
-          · {editor.lines} {editor.lines === 1 ? "line" : "lines"}
+          · {editor.lines} {plural(editor.lines, "line", "lines")}
         </span>
       </span>
       <Button

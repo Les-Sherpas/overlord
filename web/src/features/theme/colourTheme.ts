@@ -98,20 +98,13 @@ export function applyColourTheme(theme: Theme, root: HTMLElement): void {
   writeStored(APPLIED_THEME_KEY, appliedThemeCache(theme));
 }
 
-let started = false;
-
 /**
  * Draw the stored theme before the first render, then follow it: a change here, a change in another tab, and the page
  * switching between light and dark, which swaps the colours it needs. Once per page.
  */
 export function startColourTheme(root: HTMLElement = document.documentElement): void {
-  if (started) {
-    return;
-  }
-  started = true;
   const apply = () => applyColourTheme(colourThemesNow().active, root);
-  apply();
-  themes.subscribe(apply);
-  themes.followOtherTabs();
-  new MutationObserver(apply).observe(root, { attributeFilter: ["class"], attributes: true });
+  if (themes.drawOnce(apply)) {
+    new MutationObserver(apply).observe(root, { attributeFilter: ["class"], attributes: true });
+  }
 }

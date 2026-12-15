@@ -27,6 +27,79 @@ export function userScrolls(log: HTMLElement): void {
 }
 
 /**
+ * Listens for the reader leaving the end of `el`, each as `userScrolls(el)`: a wheel turn up, a key that goes up, focus
+ * moving inside, a touch, a drag across the rows, a press on the view's own scrollbar. `byUser` says whether the reader
+ * moved the view just now or holds its scrollbar; `stop` removes every listener.
+ */
+function watchUserScroll(el: HTMLElement): { byUser: () => boolean; stop: () => void } {
+  // The pointer is down on the view's own scrollbar.
+  let held = false;
+  // A wheel turn or a key down cannot leave the end, and it lands in the frame where the browser may nudge the view up
+  // a pixel as rows lay out: only the way up counts.
+  const onWheel = (event: WheelEvent) => {
+    // A pinch zooms the page, it does not scroll the log.
+    if (event.deltaY < 0 && !event.ctrlKey) {
+      userScrolls(el);
+    }
+  };
+  const onTouch = () => userScrolls(el);
+  const onKey = (event: KeyboardEvent) => {
+    // Keys typed into a field (an ask's answer) move its caret, not the log.
+    const field =
+      event.target instanceof HTMLElement &&
+      (event.target.isContentEditable || event.target.matches("input, textarea, select"));
+    const up = UP_KEYS.has(event.key) || (event.key === " " && event.shiftKey);
+    if (up && !field) {
+      userScrolls(el);
+    }
+  };
+  // Focus moving inside the log (Tab, an ask's invalid field) scrolls the focused row into view, for the user.
+  const onFocus = () => userScrolls(el);
+  const onPointerDown = (event: PointerEvent) => {
+    // On the view itself, not a row: its scrollbar.
+    if (event.target === el) {
+      held = true;
+      userScrolls(el);
+    }
+  };
+  // A drag across the rows selects text, and the browser scrolls the log under it.
+  const onPointerMove = (event: PointerEvent) => {
+    if (event.buttons !== 0) {
+      userScrolls(el);
+    }
+  };
+  const onPointerUp = () => {
+    held = false;
+  };
+  el.addEventListener("wheel", onWheel, { passive: true });
+  el.addEventListener("touchstart", onTouch, { passive: true });
+  el.addEventListener("touchmove", onTouch, { passive: true });
+  el.addEventListener("keydown", onKey);
+  el.addEventListener("focusin", onFocus);
+  el.addEventListener("pointerdown", onPointerDown);
+  el.addEventListener("pointermove", onPointerMove);
+  // Released anywhere: a scrollbar drag ends outside the view as often as in it.
+  document.addEventListener("pointerup", onPointerUp);
+  document.addEventListener("pointercancel", onPointerUp);
+  return {
+    byUser: () =>
+      held ||
+      performance.now() - (userScrolledAt.get(el) ?? Number.NEGATIVE_INFINITY) < USER_SCROLL_MS,
+    stop: () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", onTouch);
+      el.removeEventListener("touchmove", onTouch);
+      el.removeEventListener("keydown", onKey);
+      el.removeEventListener("focusin", onFocus);
+      el.removeEventListener("pointerdown", onPointerDown);
+      el.removeEventListener("pointermove", onPointerMove);
+      document.removeEventListener("pointerup", onPointerUp);
+      document.removeEventListener("pointercancel", onPointerUp);
+    },
+  };
+}
+
+/**
  * Keeps the `view` scroller on its end while it follows (the rule is `@overlord/core/chat/stickToBottom`): on mount, and
  * whenever the view or its `content` changes size (a streamed token, a row opening, an image or diagram laying out, the
  * window or a pane resizing, a page of history landing above). A ResizeObserver runs after layout and before paint, so
@@ -83,50 +156,9 @@ export function useStickToBottom(
       return;
     }
     pin();
-    // The pointer is down on the view's own scrollbar.
-    let held = false;
-    const byUser = () =>
-      held ||
-      performance.now() - (userScrolledAt.get(el) ?? Number.NEGATIVE_INFINITY) < USER_SCROLL_MS;
-    // A wheel turn or a key down cannot leave the end, and it lands in the frame where the browser may nudge the view up
-    // a pixel as rows lay out: only the way up counts.
-    const onWheel = (event: WheelEvent) => {
-      // A pinch zooms the page, it does not scroll the log.
-      if (event.deltaY < 0 && !event.ctrlKey) {
-        userScrolls(el);
-      }
-    };
-    const onTouch = () => userScrolls(el);
-    const onKey = (event: KeyboardEvent) => {
-      // Keys typed into a field (an ask's answer) move its caret, not the log.
-      const field =
-        event.target instanceof HTMLElement &&
-        (event.target.isContentEditable || event.target.matches("input, textarea, select"));
-      const up = UP_KEYS.has(event.key) || (event.key === " " && event.shiftKey);
-      if (up && !field) {
-        userScrolls(el);
-      }
-    };
-    // Focus moving inside the log (Tab, an ask's invalid field) scrolls the focused row into view, for the user.
-    const onFocus = () => userScrolls(el);
-    const onPointerDown = (event: PointerEvent) => {
-      // On the view itself, not a row: its scrollbar.
-      if (event.target === el) {
-        held = true;
-        userScrolls(el);
-      }
-    };
-    // A drag across the rows selects text, and the browser scrolls the log under it.
-    const onPointerMove = (event: PointerEvent) => {
-      if (event.buttons !== 0) {
-        userScrolls(el);
-      }
-    };
-    const onPointerUp = () => {
-      held = false;
-    };
+    const watch = watchUserScroll(el);
     const onScroll = () => {
-      const user = byUser();
+      const user = watch.byUser();
       // The view got shorter or taller (a band opened under it, the keyboard, a rotation): the browser keeps its
       // offset or nudges it by a pixel, and neither is the reader leaving the end. The resize observer pins it.
       const resized = el.clientHeight !== lastHeight.current;
@@ -147,16 +179,6 @@ export function useStickToBottom(
       }
     };
     el.addEventListener("scroll", onScroll, { passive: true });
-    el.addEventListener("wheel", onWheel, { passive: true });
-    el.addEventListener("touchstart", onTouch, { passive: true });
-    el.addEventListener("touchmove", onTouch, { passive: true });
-    el.addEventListener("keydown", onKey);
-    el.addEventListener("focusin", onFocus);
-    el.addEventListener("pointerdown", onPointerDown);
-    el.addEventListener("pointermove", onPointerMove);
-    // Released anywhere: a scrollbar drag ends outside the view as often as in it.
-    document.addEventListener("pointerup", onPointerUp);
-    document.addEventListener("pointercancel", onPointerUp);
     // jsdom has none.
     const sizes =
       typeof ResizeObserver === "undefined"
@@ -171,15 +193,7 @@ export function useStickToBottom(
     sizes?.observe(rows, { box: "border-box" });
     return () => {
       el.removeEventListener("scroll", onScroll);
-      el.removeEventListener("wheel", onWheel);
-      el.removeEventListener("touchstart", onTouch);
-      el.removeEventListener("touchmove", onTouch);
-      el.removeEventListener("keydown", onKey);
-      el.removeEventListener("focusin", onFocus);
-      el.removeEventListener("pointerdown", onPointerDown);
-      el.removeEventListener("pointermove", onPointerMove);
-      document.removeEventListener("pointerup", onPointerUp);
-      document.removeEventListener("pointercancel", onPointerUp);
+      watch.stop();
       sizes?.disconnect();
     };
   }, [content, follow, pin, view]);
