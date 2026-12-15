@@ -11,6 +11,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use crate::api::ApiError;
 use crate::api::files::{
     CODE_EXTENSIONS, DOWNLOAD_CAP, FileError, FileKind, HostFile, HostRead, IMAGE_CAP, Mode,
     RESOLVE_MAX, Readable, Resolved, VIEW_CAP, kind_of,
@@ -73,7 +74,10 @@ impl Host {
 /// What a read refuses `path` with: the status and the reason.
 fn refusal(readable: &Readable, path: &Path, mode: Mode) -> (StatusCode, String) {
     match readable.read(&text(path), mode, None) {
-        Err(FileError::Refused { status, reason }) => (status, reason),
+        Err(e @ FileError::Refused { .. }) => match ApiError::from(e) {
+            ApiError::Http(status, reason) => (status, reason),
+            other => panic!("{}: {other:?}", path.display()),
+        },
         Err(FileError::Failed(e)) => panic!("{}: {e:?}", path.display()),
         Ok(_) => panic!("{} was served", path.display()),
     }

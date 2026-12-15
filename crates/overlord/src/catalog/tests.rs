@@ -298,7 +298,7 @@ fn keys(catalog: &Catalog) -> Vec<String> {
 async fn the_catalog_is_what_omp_lists_of_the_providers_models_yml_names_run_contained() {
     let (dir, env) = omp_world();
     let exec = FakeExec::new().on("models --json", Ran::ok(OMP_LISTING));
-    let catalog = load_with(&env, &exec).await.unwrap();
+    let catalog = load_with(&env, &exec, &CatalogCache::new()).await.unwrap();
     assert_eq!(keys(&catalog), ["fake/m", "fake/plain"]);
     assert_eq!(catalog.entries[0].thinking, REASONING.to_vec());
     let calls = exec.calls();
@@ -326,26 +326,27 @@ async fn omps_answer_is_kept_while_models_yml_stays_as_it_is_and_a_failure_is_no
         "models --json",
         Ran::code(1).with_err("warming\nboom: 402\n"),
     );
-    let err = load_with(&env, &failing).await.unwrap_err();
+    let cache = CatalogCache::new();
+    let err = load_with(&env, &failing, &cache).await.unwrap_err();
     assert_eq!(
         err,
         CatalogError::Unreadable("omp models --json: boom: 402".to_owned())
     );
     let exec = FakeExec::new().on("models --json", Ran::ok(OMP_LISTING));
-    let first = load_with(&env, &exec).await.unwrap();
-    let second = load_with(&env, &exec).await.unwrap();
+    let first = load_with(&env, &exec, &cache).await.unwrap();
+    let second = load_with(&env, &exec, &cache).await.unwrap();
     assert_eq!(first, second);
     assert_eq!(exec.calls().len(), 1, "the second read is the first answer");
     // Another omp is another listing; so is another models.yml.
     let other = env.clone().with("OVERLORD_OMP", "/opt/other-omp");
-    load_with(&other, &exec).await.unwrap();
+    load_with(&other, &exec, &cache).await.unwrap();
     assert_eq!(exec.calls().len(), 2);
     std::fs::write(
         dir.path().join("models.yml"),
         "providers:\n  fake:\n    baseUrl: http://h\n    api: anthropic-messages\n    models:\n      - { id: m }\n",
     )
     .unwrap();
-    let narrowed = load_with(&env, &exec).await.unwrap();
+    let narrowed = load_with(&env, &exec, &cache).await.unwrap();
     assert_eq!(keys(&narrowed), ["fake/m"]);
     assert_eq!(exec.calls().len(), 3);
 }

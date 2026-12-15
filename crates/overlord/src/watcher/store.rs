@@ -19,7 +19,9 @@ use crate::config::stored::{
     WATCHER_HISTORY_DAYS, WATCHER_HISTORY_SETTING, WATCHERS_ENABLED, WATCHERS_INTERVAL,
     WATCHERS_INTERVAL_DEFAULT, WATCHERS_INTERVAL_MIN, WATCHERS_MODEL, WATCHERS_MODEL_DEFAULT,
 };
-use crate::store::stored::{stored_choice, stored_int, stored_text};
+use crate::merge::train::merged_in_train_number;
+use crate::store::stored::{stored_int, stored_text};
+use crate::store::tickets::{OPEN_TICKET_SQL, head_ticket_sql, held_open_ticket_sql};
 use crate::store::workspaces::list_workspaces;
 
 /// How far ahead a claimed row is pushed while its run is in flight: a daemon that dies mid-run resumes it after
@@ -97,14 +99,18 @@ const COLUMNS_W: &str = "w.slug, w.state, w.session_file, w.cursor, w.model, w.e
 /// Whether a session is on the ticket `s` (a `subjects` row under that alias), as 0 or 1: open, held, started (no
 /// start prompt still waiting in `pending_brief`), the oldest open ticket of its session (the one it runs, the rest
 /// wait behind it: `store::capacity`), and not parked on a wait its session declared and overlord has not released.
-const ON_SQL: &str = "CASE WHEN s.closed_ts IS NULL AND s.session IS NOT NULL AND s.pending_brief IS NULL THEN
-       NOT EXISTS (SELECT 1 FROM subjects o
-                    WHERE o.workspace = s.workspace AND o.session = s.session AND o.closed_ts IS NULL
-                      AND (o.created_ts < s.created_ts OR (o.created_ts = s.created_ts AND o.slug < s.slug)))
+const ON_SQL: &str = concat!(
+    "CASE WHEN ",
+    held_open_ticket_sql!(),
+    " AND s.pending_brief IS NULL THEN
+       ",
+    head_ticket_sql!(),
+    "
        AND NOT EXISTS (SELECT 1 FROM waits p
                         WHERE p.workspace = s.workspace AND p.slug = s.slug AND p.session = s.session
                           AND p.released_ts IS NULL)
-     ELSE 0 END";
+     ELSE 0 END"
+);
 
 /// One ticket's row, or none.
 pub fn row(db: &Db, key: &str, slug: &str) -> Result<Option<WatcherRow>, Error> {
@@ -121,7 +127,7 @@ pub fn row(db: &Db, key: &str, slug: &str) -> Result<Option<WatcherRow>, Error> 
 /// The workspace's watcher settings, as a run reads them: on/off and the interval in seconds (never below the
 /// minimum, whatever a hand-written row says).
 pub fn settings(db: &Db, key: &str) -> Result<(bool, i64), Error> {
-    let enabled = stored_choice(db, key, WATCHERS_ENABLED, &["on", "off"], "on")? == "on";
+    let enabled = stored_value(db, key, WATCHERS_ENABLED)? == "on";
     let interval = stored_int(db, key, WATCHERS_INTERVAL, WATCHERS_INTERVAL_DEFAULT)?
         .max(WATCHERS_INTERVAL_MIN);
     Ok((enabled, interval))
@@ -177,7 +183,7 @@ pub fn ensure_open(db: &Db, now: f64) -> Result<usize, Error> {
                  SELECT s.workspace, s.slug, CASE WHEN {ON_SQL} THEN ?1 END
                    FROM subjects s
                    LEFT JOIN watchers w ON w.workspace = s.workspace AND w.slug = s.slug
-                  WHERE s.workspace = ?2 AND s.closed_ts IS NULL AND w.slug IS NULL"
+                  WHERE s.workspace = ?2 AND {OPEN_TICKET_SQL} AND w.slug IS NULL"
             ),
             rusqlite::params![now + FIRST_DELAY, key],
         )?;
@@ -203,10 +209,17 @@ pub fn ensure_open(db: &Db, now: f64) -> Result<usize, Error> {
     Ok(changed)
 }
 
-/// The rows of enabled workspaces due at `now` whose ticket a session is on (`ON_SQL`), oldest first across every
-/// workspace — so a busy one never starves the rest — each claimed (`next_run_ts` pushed [`CLAIM_SECONDS`] ahead) so no
-/// second pass takes it. At most `limit`.
-pub fn due(db: &Db, now: f64, limit: usize) -> Result<Vec<(String, String)>, Error> {
+/// A watcher row [`claim_due`] took for a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claimed {
+    pub workspace: String,
+    pub slug: String,
+}
+
+/// Claim the rows of enabled workspaces due at `now` whose ticket a session is on (`ON_SQL`), oldest first across
+/// every workspace — so a busy one never starves the rest. A claim writes: each row's `next_run_ts` is pushed
+/// [`CLAIM_SECONDS`] ahead so no second pass takes it. At most `limit`.
+pub fn claim_due(db: &Db, now: f64, limit: usize) -> Result<Vec<Claimed>, Error> {
     if limit == 0 {
         return Ok(Vec::new());
     }
@@ -242,7 +255,10 @@ pub fn due(db: &Db, now: f64, limit: usize) -> Result<Vec<(String, String)>, Err
             rusqlite::params![now + CLAIM_SECONDS, key, slug, seen],
         )?;
         if claimed == 1 {
-            out.push((key, slug));
+            out.push(Claimed {
+                workspace: key,
+                slug,
+            });
         }
     }
     Ok(out)
@@ -282,21 +298,15 @@ pub fn record_success(
     let text = serde_json::to_string(state)
         .map_err(|err| Error::refused(format!("watcher state does not serialize: {err}")))?;
     db.tx(|_| -> Result<(), Error> {
-        let previous: Option<String> = db
-            .conn()
-            .query_row(
-                "SELECT state FROM watchers WHERE workspace=?1 AND slug=?2",
-                [key, slug],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
+        let previous = stored_state(db, key, slug)?;
         let updated = db.conn().execute(
-            "UPDATE watchers SET state=?1, session_file=?2, cursor=?3, model=?4, error=NULL, failures=0,
+            &format!(
+                "UPDATE watchers SET state=?1, session_file=?2, cursor=?3, model=?4, error=NULL, failures=0,
                     last_run_ts=?5, last_ok_ts=?5, next_run_ts=?6, updated_ts=?5
               WHERE workspace=?7 AND slug=?8
                 AND EXISTS (SELECT 1 FROM subjects s WHERE s.workspace=watchers.workspace AND s.slug=watchers.slug
-                              AND s.closed_ts IS NULL)",
+                              AND {OPEN_TICKET_SQL})"
+            ),
             rusqlite::params![text, session, cursor, model, now, next, key, slug],
         )?;
         // The ticket was removed or closed while this run was in flight: a removed one's row is gone, so a history
@@ -304,43 +314,9 @@ pub fn record_success(
         if updated == 0 {
             return Ok(());
         }
-        let before = previous
-            .as_deref()
-            .and_then(|text| serde_json::from_str::<TicketState>(text).ok());
-        let prev = before.as_ref().map(|b| overlord_core::ticket_history::SummaryState {
-            status: &b.current_status,
-            summary: &b.summary,
-            progress: b.progress,
-        });
-        let next_state = overlord_core::ticket_history::SummaryState {
-            status: &state.current_status,
-            summary: &state.summary,
-            progress: state.progress,
-        };
-        if let Some(entry) = overlord_core::ticket_history::summary_entry(
-            now,
-            prev.as_ref(),
-            &next_state,
-            format!("watcher:{now}"),
-        ) {
-            crate::store::history::append(db.conn(), key, slug, &entry)?;
-        }
-        let last: Option<String> = db
-            .conn()
-            .query_row(
-                "SELECT state FROM watcher_history WHERE workspace=?1 AND slug=?2 ORDER BY ts DESC LIMIT 1",
-                [key, slug],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let worth = last
-            .as_deref()
-            .and_then(|text| serde_json::from_str::<TicketState>(text).ok())
-            .is_none_or(|last| {
-                last.current_status != state.current_status
-                    || (last.progress - state.progress).abs() >= HISTORY_STEP
-            });
-        if worth {
+        append_summary_history(db, key, slug, previous.as_ref(), state, now)?;
+        let last = last_history_point(db, key, slug)?;
+        if moved_enough(last.as_ref(), state) {
             db.conn().execute(
                 "INSERT OR REPLACE INTO watcher_history (workspace, slug, ts, state) VALUES (?1, ?2, ?3, ?4)",
                 rusqlite::params![key, slug, now, text],
@@ -353,6 +329,70 @@ pub fn record_success(
     // runs is dropped there, so a pass that runs a watcher never re-schedules itself.
     crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::Progress);
     Ok(())
+}
+
+/// The row's stored state, parsed; `None` without a row, a state, or a state that no longer parses.
+fn stored_state(db: &Db, key: &str, slug: &str) -> Result<Option<TicketState>, Error> {
+    let text: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT state FROM watchers WHERE workspace=?1 AND slug=?2",
+            [key, slug],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+/// The ticket's newest `watcher_history` point, parsed; `None` without one or when it no longer parses.
+fn last_history_point(db: &Db, key: &str, slug: &str) -> Result<Option<TicketState>, Error> {
+    let text: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT state FROM watcher_history WHERE workspace=?1 AND slug=?2 ORDER BY ts DESC LIMIT 1",
+            [key, slug],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+/// The ticket history's summary entry for a move from `previous` to `state`, when the move is worth one.
+fn append_summary_history(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    previous: Option<&TicketState>,
+    state: &TicketState,
+    now: f64,
+) -> Result<(), Error> {
+    fn summary(s: &TicketState) -> overlord_core::ticket_history::SummaryState<'_> {
+        overlord_core::ticket_history::SummaryState {
+            status: &s.current_status,
+            summary: &s.summary,
+            progress: s.progress,
+        }
+    }
+    let prev = previous.map(summary);
+    if let Some(entry) = overlord_core::ticket_history::summary_entry(
+        now,
+        prev.as_ref(),
+        &summary(state),
+        format!("watcher:{now}"),
+    ) {
+        crate::store::history::append(db.conn(), key, slug, &entry)?;
+    }
+    Ok(())
+}
+
+/// Whether `state` is worth a `watcher_history` point after the newest one, `last`: the first point, a new status, or a
+/// progress move of at least [`HISTORY_STEP`].
+fn moved_enough(last: Option<&TicketState>, state: &TicketState) -> bool {
+    last.is_none_or(|last| {
+        last.current_status != state.current_status
+            || (last.progress - state.progress).abs() >= HISTORY_STEP
+    })
 }
 
 /// A run that found no new turns: nothing to summarise, the state stays, the cursor advances and the next run is
@@ -450,10 +490,7 @@ pub fn finalize(db: &Db, key: &str, slug: &str, by: &str, now: f64) -> Result<()
             .optional()?,
         None => None,
     }
-    .and_then(|detail: String| {
-        let name = detail.split_whitespace().next()?;
-        Some(name.rsplit_once('#')?.1.to_owned())
-    });
+    .and_then(|detail: String| merged_in_train_number(&detail).map(str::to_owned));
     let (status, said) = match (merged.map(|(_, pr)| pr), train) {
         (Some(pr), Some(train)) => (
             "merged",
@@ -542,7 +579,7 @@ pub fn view(db: &Db, key: &str, slug: &str, now: f64) -> Result<Option<WatcherOu
         .conn()
         .query_row(
             &format!(
-                "SELECT {COLUMNS_W}, s.closed_ts IS NOT NULL, {ON_SQL} FROM watchers w
+                "SELECT {COLUMNS_W}, NOT ({OPEN_TICKET_SQL}), {ON_SQL} FROM watchers w
                    LEFT JOIN subjects s ON s.workspace = w.workspace AND s.slug = w.slug
                   WHERE w.workspace=?1 AND w.slug=?2"
             ),
@@ -572,7 +609,7 @@ pub fn for_subjects(
     let rows: Vec<(WatcherRow, bool, bool)> = db
         .conn()
         .prepare(&format!(
-            "SELECT {COLUMNS_W}, s.closed_ts IS NOT NULL, {ON_SQL} FROM watchers w
+            "SELECT {COLUMNS_W}, NOT ({OPEN_TICKET_SQL}), {ON_SQL} FROM watchers w
                LEFT JOIN subjects s ON s.workspace = w.workspace AND s.slug = w.slug
               WHERE w.workspace=?1"
         ))?
@@ -1018,9 +1055,9 @@ mod tests {
         ticket(&db, "a", Some("Agent A"));
         ticket(&db, "b", Some("Agent B"));
         ensure_open(&db, T0).unwrap();
-        let first = due(&db, T0 + FIRST_DELAY, 2).unwrap();
+        let first = claim_due(&db, T0 + FIRST_DELAY, 2).unwrap();
         assert_eq!(first.len(), 2);
-        assert_eq!(due(&db, T0 + FIRST_DELAY, 2).unwrap(), Vec::new());
+        assert_eq!(claim_due(&db, T0 + FIRST_DELAY, 2).unwrap(), Vec::new());
         let claimed = row(&db, KEY, "a").unwrap().unwrap().next_run_ts.unwrap();
         assert_eq!(claimed, T0 + FIRST_DELAY + CLAIM_SECONDS);
     }
@@ -1031,7 +1068,7 @@ mod tests {
         ticket(&db, "a", Some("Agent A"));
         ensure_open(&db, T0).unwrap();
         disable(&db);
-        assert_eq!(due(&db, T0 + 3_600.0, 2).unwrap(), Vec::new());
+        assert_eq!(claim_due(&db, T0 + 3_600.0, 2).unwrap(), Vec::new());
         assert_eq!(ensure_open(&db, T0).unwrap(), 0);
     }
 
@@ -1066,7 +1103,7 @@ mod tests {
         ensure_open(&db, T0).unwrap();
         park(&db, "t", "Agent A");
         ensure_open(&db, T0 + 1.0).unwrap();
-        assert_eq!(due(&db, T0 + 3_600.0, 5).unwrap(), Vec::new());
+        assert_eq!(claim_due(&db, T0 + 3_600.0, 5).unwrap(), Vec::new());
         assert_eq!(row(&db, KEY, "t").unwrap().unwrap().next_run_ts, None);
         release(&db, "t");
         ensure_open(&db, T0 + 10.0).unwrap();
@@ -1088,7 +1125,7 @@ mod tests {
             .unwrap();
         ensure_open(&db, T0).unwrap();
         assert_eq!(
-            due(&db, T0 + 3_600.0, 5).unwrap(),
+            claim_due(&db, T0 + 3_600.0, 5).unwrap(),
             Vec::new(),
             "its session still holds the conversation of the ticket before"
         );

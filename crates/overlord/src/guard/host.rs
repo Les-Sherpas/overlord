@@ -12,6 +12,7 @@ use super::check::RcSnapshot;
 use super::session::{role_of, state_dir};
 use super::{DEFS_MARKER, PROBE_TIMEOUT, RC_FILES, RC_TIMEOUT};
 use overlord_core::Env;
+use overlord_core::clock::to_ms;
 use overlord_core::exec::{Call, Exec, Ran};
 use overlord_core::guard::{
     Defs, FileKind, Probe, ProbeError, RepoForm, RowRef, ScanHit, ScanKind, Standing, collect_defs,
@@ -19,6 +20,7 @@ use overlord_core::guard::{
 use overlord_core::physical_path::physical_path;
 use serde_json::{Value, json};
 
+use crate::cli::is_success;
 use crate::cli::tools::{tool_for, tool_name};
 
 /// The largest file the checker reads (TS `FILE_MAX`).
@@ -306,7 +308,7 @@ impl<'a> HostProbe<'a> {
             SCAN_TIMEOUT,
         )
         .map_err(|e| e.to_string())?;
-        if !(200..300).contains(&status) {
+        if !is_success(status) {
             return Err(format!("overlordd answered {status}"));
         }
         let hits = answer
@@ -337,7 +339,7 @@ impl<'a> HostProbe<'a> {
 
     /// Whether a plain `git push` to `branch` of `repo` may run for this session, as overlordd answers `guard facts` for
     /// that branch: false when overlordd cannot be reached, the refusal the default level gives.
-    fn protected_push(&self, key: &str, repo: &str, branch: &str) -> bool {
+    fn fetch_push_permission(&self, key: &str, repo: &str, branch: &str) -> bool {
         let row = RowRef {
             repo: Some(repo.to_owned()),
             branch: Some(branch.to_owned()),
@@ -348,7 +350,7 @@ impl<'a> HostProbe<'a> {
 
     /// Whether the orchestrator may push to `branch` of `repo` for a renumber, as overlordd answers `guard facts` for
     /// that branch: false when overlordd cannot be reached.
-    fn renumber_push(&self, key: &str, repo: &str, branch: &str) -> bool {
+    fn fetch_renumber_permission(&self, key: &str, repo: &str, branch: &str) -> bool {
         let row = RowRef {
             repo: Some(repo.to_owned()),
             branch: Some(branch.to_owned()),
@@ -359,8 +361,8 @@ impl<'a> HostProbe<'a> {
 
     /// Record a push to a protected branch this check let through, through overlordd (`overlord guard push-record`),
     /// which holds the db and the caller's proven identity. A refusal leaves the push allowed: it was authorised already.
-    fn record_protected_push(&self, key: &str, repo: &str, branch: &str) -> Option<bool> {
-        crate::client::run_remote(
+    fn send_push_record(&self, key: &str, repo: &str, branch: &str) {
+        let _ = crate::client::run_remote(
             self.env,
             &[
                 "guard".to_owned(),
@@ -373,9 +375,7 @@ impl<'a> HostProbe<'a> {
                 branch.to_owned(),
             ],
             PROBE_TIMEOUT,
-        )
-        .ok()
-        .map(|(code, _)| code == 0)
+        );
     }
 }
 
@@ -532,19 +532,19 @@ impl Probe for HostProbe<'_> {
     fn protected_push(&self, repo: &str, branch: &str) -> Result<bool, ProbeError> {
         Ok(self
             .key
-            .is_some_and(|key| self.protected_push(key, repo, branch)))
+            .is_some_and(|key| self.fetch_push_permission(key, repo, branch)))
     }
 
     fn renumber_push(&self, repo: &str, branch: &str) -> Result<bool, ProbeError> {
         Ok(self
             .key
-            .is_some_and(|key| self.renumber_push(key, repo, branch)))
+            .is_some_and(|key| self.fetch_renumber_permission(key, repo, branch)))
     }
 
     fn record_protected_push(&self, repo: &str, branch: &str) -> Result<(), ProbeError> {
         if let Some(key) = self.key {
             // The push is allowed either way: a record overlordd could not write never refuses it.
-            self.record_protected_push(key, repo, branch);
+            self.send_push_record(key, repo, branch);
         }
         Ok(())
     }

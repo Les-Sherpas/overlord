@@ -351,10 +351,10 @@ fn adopt_profile(role: Profile) -> AdoptProfile {
 }
 
 /// The home label each spawn gives a session, so a restore reopens it under its own name.
-fn home_label(s: &Swarm, key: &str, a: &Session) -> Result<String, Error> {
-    let workspace = read_workspace(&s.db(), key)?;
+fn home_label(db: &Db, key: &str, agent: &Session) -> Result<String, Error> {
+    let workspace = read_workspace(db, key)?;
     let label = workspace_label(&workspace.key, workspace.name.as_deref());
-    Ok(match a.role {
+    Ok(match agent.role {
         Profile::Lead => main_label(Some(&label)),
         Profile::Worker | Profile::Documentalist => session_label(a.role, &workspace, &a.name),
         role => profile_mark(role, &label, a.instance.as_deref()),
@@ -366,7 +366,7 @@ fn home_label(s: &Swarm, key: &str, a: &Session) -> Result<String, Error> {
 async fn launch(
     s: &Swarm,
     key: &str,
-    a: &Session,
+    agent: &Session,
     pane: &str,
     home: &str,
     spec: &Launch,
@@ -376,8 +376,8 @@ async fn launch(
         s,
         key,
         &AdoptTarget {
-            profile: adopt_profile(a.role),
-            name: a.name.clone(),
+            profile: adopt_profile(agent.role),
+            name: agent.name.clone(),
             pane: pane.to_owned(),
             home: home.to_owned(),
         },
@@ -387,31 +387,31 @@ async fn launch(
 
 /// The home to start this session in: the session host's home of its name, else one opened under the label `spawn` gives
 /// it. A row still naming another home (an old pane id) is rewritten once the session starts.
-async fn home_for(s: &Swarm, key: &str, a: &Session, cwd: &str) -> Result<SessionPane, Error> {
-    if let Some(own) = s.host.status(&a.name).await? {
+async fn home_for(s: &Swarm, key: &str, agent: &Session, cwd: &str) -> Result<SessionPane, Error> {
+    if let Some(own) = s.host.status(&agent.name).await? {
         return Ok(own);
     }
-    let label = home_label(s, key, a)?;
-    let opened = s.host.open_home(cwd, &label, &a.name).await?;
+    let label = home_label(&s.db(), key, agent)?;
+    let opened = s.host.open_home(cwd, &label, &agent.name).await?;
     s.host.status(&opened.pane).await?.ok_or_else(|| {
         Error::refused(format!(
             "the session host opened no home {} for {}",
-            opened.pane, a.name
+            opened.pane, agent.name
         ))
     })
 }
 
 /// Keep the rows on the home the session host shows for a running session: a child left running is never launched
 /// here, so `launch` never records it.
-fn keep_recorded(s: &Swarm, key: &str, a: &Session, p: &SessionPane) -> Result<(), Error> {
+fn keep_recorded(s: &Swarm, key: &str, agent: &Session, p: &SessionPane) -> Result<(), Error> {
     let home = p.home_id.clone().unwrap_or_else(|| p.pane_id.clone());
     if a.pane.as_deref() != Some(p.pane_id.as_str()) || a.home.as_deref() != Some(home.as_str()) {
         adopt_pane(
             s,
             key,
             &AdoptTarget {
-                profile: adopt_profile(a.role),
-                name: a.name.clone(),
+                profile: adopt_profile(agent.role),
+                name: agent.name.clone(),
                 pane: p.pane_id.clone(),
                 home,
             },
@@ -431,13 +431,13 @@ async fn restore_session(
     s: &Swarm,
     key: &str,
     cwd: &str,
-    a: &Session,
+    agent: &Session,
 ) -> Result<SessionOutcome, Error> {
-    let session = on_disk(a.session.as_deref());
-    let brief = on_disk(a.brief.as_deref());
+    let session = on_disk(agent.session.as_deref());
+    let brief = on_disk(agent.brief.as_deref());
     // A ticket session starts in its own directory; the main session and the standing profiles in the workspace's.
-    let home = if a.role.is_ticket_session() {
-        session_dir(&a.name, s.state_dir()?.path())?
+    let home = if agent.role.is_ticket_session() {
+        session_dir(&agent.name, s.state_dir()?.path())?
             .display()
             .to_string()
     } else {
@@ -448,11 +448,11 @@ async fn restore_session(
     } else {
         "fresh session"
     };
-    let p = home_for(s, key, a, &home).await?;
+    let p = home_for(s, key, agent, &home).await?;
     if let Some(running) = p.session.as_deref() {
-        keep_recorded(s, key, a, &p)?;
+        keep_recorded(s, key, agent, &p)?;
         return Ok(SessionOutcome::new(
-            &a.name,
+            &agent.name,
             Some(&p.pane_id),
             format!("left: {running} runs there"),
         ));
@@ -463,11 +463,11 @@ async fn restore_session(
         s,
         key,
         &Starting {
-            name: &a.name,
-            profile: a.profile,
-            main: a.role == Profile::Lead,
+            name: &agent.name,
+            profile: agent.profile,
+            main: agent.role == Profile::Lead,
             brief: brief.as_deref(),
-            model: a.model.clone(),
+            model: agent.model.clone(),
             cwd: Some(home.clone()),
             restore: session.clone(),
         },
@@ -475,32 +475,31 @@ async fn restore_session(
     let target = p.pane_id.clone();
     let home_id = p.home_id.clone().unwrap_or_else(|| target.clone());
     // A restored session keeps its name for good: no later session is given it.
-    reserve(&s.db(), &a.name)?;
-    launch(s, key, a, &target, &home_id, &spec).await?;
+    reserve(&s.db(), &agent.name)?;
+    launch(s, key, agent, &target, &home_id, &spec).await?;
     tracing::info!(
         "restore: {key} {} {} in {target} ({home_id}): started on its {source}",
-        a.role.name(),
-        a.name
+        agent.role.name(),
+        agent.name
     );
     Ok(SessionOutcome {
         home: Some(home_id),
-        ..SessionOutcome::new(&a.name, Some(&target), format!("started: {source}"))
+        ..SessionOutcome::new(&agent.name, Some(&target), format!("started: {source}"))
     })
 }
 
 /// Sessions (each with its own model, else its role's), then each special role, then the main session: `create`'s
 /// order. A session that runs on a node (`store::sessions::node_sessions`) is not one: its node runs it, and starting it
 /// here too would run it twice and retire the token its node's child holds.
-fn sessions_of(s: &Swarm, key: &str) -> Result<(Vec<Session>, Vec<Session>, Session), Error> {
-    let db = s.db();
-    let on_nodes = node_sessions(&db, key)?;
-    let role_model = |role: Profile| launch_model(&db, key, role);
-    let main = main_session(&db, key)?;
+fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Session), Error> {
+    let on_nodes = node_sessions(db, key)?;
+    let role_model = |role: Profile| launch_model(db, key, role);
+    let main = main_session(db, key)?;
     let plain = ListOptions {
         scope: ListScope::Every,
         ..ListOptions::default()
     };
-    let sessions = sessions(&db, key, plain)?
+    let sessions = sessions(db, key, plain)?
         .into_iter()
         .filter(|w| w.profile.is_none_or(Profile::is_ticket_session))
         .filter(|w| !on_nodes.contains_key(&w.name))
@@ -522,7 +521,7 @@ fn sessions_of(s: &Swarm, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sess
             })
         })
         .collect::<Result<_, Error>>()?;
-    let special = standing_sessions(&db, key)?
+    let special = standing_sessions(db, key)?
         .into_iter()
         .map(|a| {
             let role = a.profile.unwrap_or(Profile::Worker);
@@ -570,15 +569,15 @@ async fn run_session(
     s: &Swarm,
     key: &str,
     cwd: &str,
-    a: &Session,
+    agent: &Session,
 ) -> Result<SessionOutcome, Error> {
-    match restore_session(s, key, cwd, a).await {
+    match restore_session(s, key, cwd, agent).await {
         Ok(out) => Ok(out),
         Err(e) if e.is_refusal() => Ok(SessionOutcome {
             backend_error: Some(matches!(e, Error::Unavailable(_))),
             ..SessionOutcome::new(
-                &a.name,
-                a.pane.as_deref(),
+                &agent.name,
+                agent.pane.as_deref(),
                 format!("skipped: {}: {}", error_name(&e), e.message()),
             )
         }),
@@ -617,7 +616,7 @@ pub async fn restore_workspace(s: &Swarm, key: &str) -> Result<WorkspaceOutcome,
         }
         Err(e) => return Err(e),
     };
-    let (found, special, main_session) = sessions_of(s, key)?;
+    let (found, special, main_session) = sessions_of(&s.db(), key)?;
     let mut sessions = Vec::new();
     for a in &found {
         sessions.push(run_session(s, key, &cwd, a).await?);
@@ -745,7 +744,7 @@ async fn restore_one_locked(
             "{name} runs on node {node}: it is not brought back on this machine; `overlord node stop {name}` then `overlord node spawn {node} {name}` starts it again there"
         )));
     }
-    let (sessions, special, _) = sessions_of(s, key)?;
+    let (sessions, special, _) = sessions_of(&s.db(), key)?;
     let Some(a) = sessions.iter().chain(&special).find(|a| a.name == name) else {
         return Err(Error::refused(format!(
             "no live session {} in workspace {}",

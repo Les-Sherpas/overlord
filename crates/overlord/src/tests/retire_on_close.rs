@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::rpc::fake::FakeHost;
-use crate::rpc::supervisor::trim::{CACHEDIR_SIGNATURE, CACHEDIR_TAG};
 use crate::store::sessions::{NewSession, add_worker, read_session};
 use crate::store::tickets::{self, Closed, NewTicket};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};

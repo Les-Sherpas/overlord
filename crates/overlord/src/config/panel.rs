@@ -7,13 +7,10 @@ use overlord_core::{Env, Error};
 use overlord_db::Db;
 
 use super::row::PanelFlag;
-use super::stored::CHAT_NOTICES;
-use crate::store::stored::stored_choice;
-
-const ON_OFF: [&str; 2] = ["on", "off"];
+use super::stored::{CHAT_NOTICES, stored_value};
 
 pub fn section_on(db: &Db, key: &str, flag: PanelFlag) -> Result<bool, Error> {
-    Ok(stored_choice(db, key, flag.id(), &ON_OFF, flag.fallback())? == "on")
+    Ok(stored_value(db, key, flag.id())? == "on")
 }
 
 /// Every section flag of the workspace, in `PanelFlag::ALL` order, as the panel reads them.
@@ -44,5 +41,5 @@ pub fn announce_section(db: &Db, env: &Env, key: &str, id: &str, now: f64) -> Re
 
 /// Whether `key`'s chats show internal notices (async-result…): off unless stored `on`.
 pub fn internal_notices(db: &Db, key: &str) -> Result<bool, Error> {
-    Ok(stored_choice(db, key, CHAT_NOTICES, &ON_OFF, "off")? == "on")
+    Ok(stored_value(db, key, CHAT_NOTICES)? == "on")
 }

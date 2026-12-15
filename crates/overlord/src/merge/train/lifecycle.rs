@@ -357,7 +357,7 @@ pub fn end_train(
         )?;
         let ended = train_of_id(db, key, id)?.unwrap_or(row);
         if let Some(slot_no) = ended.slot_no {
-            event(db, key, slot_no, now, "train-ended", note)?;
+            event(db, key, slot_no, now, event_kind::TRAIN_ENDED, note)?;
         }
         Ok((ended, out))
     })

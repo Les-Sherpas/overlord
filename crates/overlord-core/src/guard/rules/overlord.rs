@@ -1,10 +1,5 @@
 //! overlord's CLI: merge slots, the main session's verbs and settings, and the verbs a session calls as its MCP
 //! tools.
-//!
-//! Left out (removed with the coordinator and the role subjects): the coordinator's sub-lead bounds
-//! (`coordinatorBounds`, `boundDispatch`, `boundHolder`, `ownTicket`, `boundRelaunch`, `COORDINATOR_SUBJECT_VERBS`,
-//! `HOLDER_FLAG`, `COORDINATOR_NEVER`) and the subject verbs `set-state`, `waive`, `rewind`, `set-coordinator`, which
-//! leave the tree.
 
 use crate::guard::argv::{option_value, positionals};
 use crate::guard::{RowRef, Rule};

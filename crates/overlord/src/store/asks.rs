@@ -76,6 +76,24 @@ pub enum AskKind {
     Tool,
 }
 
+impl AskKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AskKind::Form => "form",
+            AskKind::Tool => "tool",
+        }
+    }
+
+    /// The stored word read back: any word but `tool` reads as a `form`, the column's default.
+    fn from_stored(text: &str) -> AskKind {
+        if text == AskKind::Tool.as_str() {
+            AskKind::Tool
+        } else {
+            AskKind::Form
+        }
+    }
+}
+
 /// One `asks` row. `request` is the agent's dialog id for a `form`, the tool call's id for a `tool`: the id its
 /// `[ask <id>]` message names ([`answer_marker`]). `answered_by` is who settled it through the API (the user, from the
 /// panel), none for a form its agent withdrew or one gone with its child.
@@ -132,11 +150,7 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<AskRow> {
     let state: String = r.get(6)?;
     let kind: String = r.get(7)?;
     Ok(AskRow {
-        kind: if kind == "tool" {
-            AskKind::Tool
-        } else {
-            AskKind::Form
-        },
+        kind: AskKind::from_stored(&kind),
         id: r.get(0)?,
         session: r.get(1)?,
         pid: r.get(2)?,
@@ -213,10 +227,10 @@ pub fn pending_asks(db: &Db, sessions: &[String]) -> Result<Vec<AskRow>, Error> 
     }
     let marks = vec!["?"; sessions.len()].join(",");
     let mut stmt = db.conn().prepare(&format!(
-        "SELECT {COLUMNS} FROM asks WHERE state='pending' AND session IN ({marks}) ORDER BY created_ts, id"
+        "SELECT {COLUMNS} FROM asks WHERE state=? AND session IN ({marks}) ORDER BY created_ts, id"
     ))?;
     let rows = stmt
-        .query_map(rusqlite::params_from_iter(sessions), row_of)?
+        .query_map(rusqlite::params_from_iter(params), row_of)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -249,10 +263,13 @@ pub fn asks_by_request(db: &Db, id: &str) -> Result<Vec<AskRow>, Error> {
 /// `session`'s asks, the open ones first, each part newest first; at most `limit`.
 pub fn asks_of_session(db: &Db, session: &str, limit: i64) -> Result<Vec<AskRow>, Error> {
     let mut stmt = db.conn().prepare(&format!(
-        "SELECT {COLUMNS} FROM asks WHERE session=? ORDER BY state='pending' DESC, created_ts DESC, id DESC LIMIT ?"
+        "SELECT {COLUMNS} FROM asks WHERE session=? ORDER BY state=? DESC, created_ts DESC, id DESC LIMIT ?"
     ))?;
     let rows = stmt
-        .query_map(rusqlite::params![session, limit], row_of)?
+        .query_map(
+            rusqlite::params![session, AskState::Pending.as_str(), limit],
+            row_of,
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -264,7 +281,9 @@ pub struct AskRecord {
     pub id: String,
     pub session: String,
     pub kind: &'static str,
-    pub state: &'static str,
+    /// [`AskRow::outcome`]'s word, kept as `state` on the wire.
+    #[serde(rename = "state")]
+    pub outcome: &'static str,
     pub created: Option<String>,
     pub answered: Option<String>,
     pub answered_by: Option<String>,
@@ -275,11 +294,8 @@ pub struct AskRecord {
 impl From<AskRow> for AskRecord {
     fn from(row: AskRow) -> AskRecord {
         AskRecord {
-            state: row.outcome(),
-            kind: match row.kind {
-                AskKind::Tool => "tool",
-                AskKind::Form => "form",
-            },
+            outcome: row.outcome(),
+            kind: row.kind.as_str(),
             created: iso(Some(row.created_ts)),
             answered: iso(row.answered_ts),
             answer: row
@@ -297,7 +313,9 @@ impl From<AskRow> for AskRecord {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AskLine {
     pub id: String,
-    pub state: &'static str,
+    /// [`AskRow::outcome`]'s word, kept as `state` on the wire.
+    #[serde(rename = "state")]
+    pub outcome: &'static str,
     pub created: Option<String>,
     pub excerpt: String,
 }
@@ -306,7 +324,7 @@ impl From<&AskRow> for AskLine {
     fn from(row: &AskRow) -> AskLine {
         AskLine {
             id: row.request.clone(),
-            state: row.outcome(),
+            outcome: row.outcome(),
             created: iso(Some(row.created_ts)),
             excerpt: excerpt(&row.html),
         }
@@ -358,8 +376,15 @@ pub fn settle_ask(
         ));
     }
     let changed = db.conn().execute(
-        "UPDATE asks SET state=?, answer=?, answered_by=?, answered_ts=? WHERE id=? AND state='pending'",
-        rusqlite::params![state.as_str(), answer, by, now, id],
+        "UPDATE asks SET state=?, answer=?, answered_by=?, answered_ts=? WHERE id=? AND state=?",
+        rusqlite::params![
+            state.as_str(),
+            answer,
+            by,
+            now,
+            id,
+            AskState::Pending.as_str()
+        ],
     )?;
     Ok(changed > 0)
 }
@@ -394,8 +419,8 @@ pub fn raise_tool_ask(
     let kept: Option<i64> = db
         .conn()
         .query_row(
-            "SELECT id FROM asks WHERE session=? AND request=? AND kind='tool'",
-            rusqlite::params![session, call],
+            "SELECT id FROM asks WHERE session=? AND request=? AND kind=?",
+            rusqlite::params![session, call, AskKind::Tool.as_str()],
             |r| r.get(0),
         )
         .optional()?;
@@ -404,12 +429,18 @@ pub fn raise_tool_ask(
     }
     db.atomically(|| {
         db.conn().execute(
-            "UPDATE asks SET state='superseded', answered_ts=? WHERE session=? AND kind='tool' AND state='pending'",
-            rusqlite::params![now, session],
+            "UPDATE asks SET state=?, answered_ts=? WHERE session=? AND kind=? AND state=?",
+            rusqlite::params![
+                AskState::Superseded.as_str(),
+                now,
+                session,
+                AskKind::Tool.as_str(),
+                AskState::Pending.as_str()
+            ],
         )?;
         db.conn().execute(
-            "INSERT INTO asks (session, pid, request, html, created_ts, kind) VALUES (?,0,?,?,?,'tool')",
-            rusqlite::params![session, call, html, now],
+            "INSERT INTO asks (session, pid, request, html, created_ts, kind) VALUES (?,0,?,?,?,?)",
+            rusqlite::params![session, call, html, now, AskKind::Tool.as_str()],
         )?;
         Ok(db.conn().last_insert_rowid())
     })
@@ -420,10 +451,15 @@ pub fn raise_tool_ask(
 pub fn reopen_ask(db: &Db, id: i64) -> Result<(), Error> {
     db.conn().execute(
         "UPDATE asks SET answer=NULL, answered_by=NULL, answered_ts=NULL,
-           state = CASE WHEN EXISTS (SELECT 1 FROM asks n WHERE n.session = asks.session AND n.kind = 'tool' AND n.id > asks.id)
-                        THEN 'superseded' ELSE 'pending' END
-         WHERE id=?",
-        [id],
+           state = CASE WHEN EXISTS (SELECT 1 FROM asks n WHERE n.session = asks.session AND n.kind = ?1 AND n.id > asks.id)
+                        THEN ?2 ELSE ?3 END
+         WHERE id=?4",
+        rusqlite::params![
+            AskKind::Tool.as_str(),
+            AskState::Superseded.as_str(),
+            AskState::Pending.as_str(),
+            id
+        ],
     )?;
     Ok(())
 }
@@ -459,8 +495,8 @@ pub fn tool_answer_text(call: &str, data: Option<&serde_json::Value>, lines: &st
 /// A settled answer that never reached its child: `gone`, never pending again.
 pub fn undelivered_ask(db: &Db, id: i64, now: f64) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE asks SET state='gone', answer=NULL, answered_ts=? WHERE id=?",
-        rusqlite::params![now, id],
+        "UPDATE asks SET state=?, answer=NULL, answered_ts=? WHERE id=?",
+        rusqlite::params![AskState::Gone.as_str(), now, id],
     )?;
     Ok(())
 }
@@ -474,8 +510,15 @@ pub fn withdraw_ask(
     now: f64,
 ) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE asks SET state='cancelled', answered_ts=? WHERE session=? AND pid=? AND request=? AND state='pending'",
-        rusqlite::params![now, session, pid, request],
+        "UPDATE asks SET state=?, answered_ts=? WHERE session=? AND pid=? AND request=? AND state=?",
+        rusqlite::params![
+            AskState::Cancelled.as_str(),
+            now,
+            session,
+            pid,
+            request,
+            AskState::Pending.as_str()
+        ],
     )?;
     Ok(())
 }
@@ -485,12 +528,24 @@ pub fn withdraw_ask(
 pub fn gone_asks(db: &Db, now: f64, child: Option<(&str, i64)>) -> Result<(), Error> {
     match child {
         None => db.conn().execute(
-            "UPDATE asks SET state='gone', answered_ts=? WHERE state='pending' AND kind='form'",
-            rusqlite::params![now],
+            "UPDATE asks SET state=?, answered_ts=? WHERE state=? AND kind=?",
+            rusqlite::params![
+                AskState::Gone.as_str(),
+                now,
+                AskState::Pending.as_str(),
+                AskKind::Form.as_str()
+            ],
         )?,
         Some((session, pid)) => db.conn().execute(
-            "UPDATE asks SET state='gone', answered_ts=? WHERE session=? AND pid=? AND state='pending' AND kind='form'",
-            rusqlite::params![now, session, pid],
+            "UPDATE asks SET state=?, answered_ts=? WHERE session=? AND pid=? AND state=? AND kind=?",
+            rusqlite::params![
+                AskState::Gone.as_str(),
+                now,
+                session,
+                pid,
+                AskState::Pending.as_str(),
+                AskKind::Form.as_str()
+            ],
         )?,
     };
     Ok(())
@@ -499,8 +554,13 @@ pub fn gone_asks(db: &Db, now: f64, child: Option<(&str, i64)>) -> Result<(), Er
 /// The main session's own pending asks, once her conversation moved to another session: gone, never answered.
 pub fn gone_tool_asks(db: &Db, main_session: &str) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE asks SET state='gone' WHERE session=? AND kind='tool' AND state='pending'",
-        [main_session],
+        "UPDATE asks SET state=? WHERE session=? AND kind=? AND state=?",
+        rusqlite::params![
+            AskState::Gone.as_str(),
+            main_session,
+            AskKind::Tool.as_str(),
+            AskState::Pending.as_str()
+        ],
     )?;
     Ok(())
 }

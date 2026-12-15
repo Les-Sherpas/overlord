@@ -25,7 +25,7 @@ use overlord_db::Db;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::{Notify, broadcast, watch};
 
-use crate::api::auth::audit::{AuditEntry, audit};
+use crate::audit::{AuditEntry, audit};
 use crate::locks::lock;
 
 /// The output a socket that attaches gets first: what the shell printed last, so a reload or a reconnect shows the screen.

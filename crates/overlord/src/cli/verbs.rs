@@ -7,7 +7,7 @@ use overlord_core::json::js_trim;
 use overlord_core::levels::parse_level;
 use overlord_core::{Env, Error};
 use overlord_db::Db;
-use overlord_db::ids::{IdTable, require_id};
+use overlord_db::ids::require_pin_id;
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Keyed, Output, Registry, json};
@@ -296,7 +296,7 @@ async fn pin_edit(mut ctx: Ctx) -> Result<Output, Error> {
         other => other,
     };
     let db = k.db();
-    let id = require_id(&db, IdTable::Pins, &k.key, ctx.required("id")?, "pin")?;
+    let id = require_pin_id(&db, &k.key, ctx.required("id")?)?;
     if let Some(kind) = ctx.args.str("keepKind").map(KeepKind::parse).transpose()? {
         Store::new(&db, &k.key).set_keep_kind(&id, ctx.now, kind)?;
     }
@@ -328,7 +328,7 @@ async fn pin_resolve(mut ctx: Ctx) -> Result<Output, Error> {
         )));
     }
     let db = k.db();
-    let id = require_id(&db, IdTable::Pins, &k.key, ctx.required("id")?, "pin")?;
+    let id = require_pin_id(&db, &k.key, ctx.required("id")?)?;
     json(Store::new(&db, &k.key).resolve(&id, ctx.now, &session, ctx.required("evidence")?)?)
 }
 
@@ -349,7 +349,7 @@ fn pin_set_done(mut ctx: Ctx, undone: bool) -> Result<Output, Error> {
         require_main(&k.db, &k.key, &PIN_GATE, &k.caller)?;
     }
     let db = k.db();
-    let id = require_id(&db, IdTable::Pins, &k.key, ctx.required("id")?, "pin")?;
+    let id = require_pin_id(&db, &k.key, ctx.required("id")?)?;
     let pins = Store::new(&db, &k.key);
     json(if undone {
         pins.undone(&id, ctx.now)?

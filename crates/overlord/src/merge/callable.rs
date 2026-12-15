@@ -36,18 +36,8 @@ use crate::config::stored::{
 };
 use crate::pins::{PinInput, Store as Pins, fit_title};
 use crate::sha::short;
-use crate::store::stored::stored_int;
+use crate::store::stored::stored_seconds;
 use crate::swarm::Swarm;
-
-/// A whole number of seconds setting as `f64`: every clock here is seconds, far below `2^53`.
-#[allow(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "ages in seconds, far below f64's exact range"
-)]
-fn seconds(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64, Error> {
-    Ok(stored_int(db, key, id, fallback)? as f64)
-}
 
 /// The orchestrator was told the slot is callable on the head the event names.
 pub const TOLD: &str = "callable-told";
@@ -71,8 +61,8 @@ pub(crate) struct CallableClocks {
 impl CallableClocks {
     pub(crate) fn read(db: &Db, key: &str) -> Result<CallableClocks, Error> {
         Ok(CallableClocks {
-            nudge: seconds(db, key, CALLABLE_NUDGE_SETTING, CALLABLE_NUDGE_SECONDS)?,
-            pin: seconds(db, key, CALLABLE_PIN_SETTING, CALLABLE_PIN_SECONDS)?,
+            nudge: stored_seconds(db, key, CALLABLE_NUDGE_SETTING, CALLABLE_NUDGE_SECONDS)?,
+            pin: stored_seconds(db, key, CALLABLE_PIN_SETTING, CALLABLE_PIN_SECONDS)?,
         })
     }
 }
@@ -352,9 +342,15 @@ fn base_has_call(db: &Db, key: &str, slot: &Slot) -> Result<bool, Error> {
     Ok(db
         .conn()
         .query_row(
-            "SELECT 1 FROM merge_slot WHERE workspace=?1 AND repo=lower(?2) AND base=?3 AND state='called'
+            "SELECT 1 FROM merge_slot WHERE workspace=?1 AND repo=lower(?2) AND base=?3 AND state=?5
              AND slot_no<>?4 LIMIT 1",
-            params![key, slot.repo, slot.base, slot.slot_no],
+            params![
+                key,
+                slot.repo,
+                slot.base,
+                slot.slot_no,
+                SlotState::Called.as_str()
+            ],
             |_| Ok(()),
         )
         .optional()?

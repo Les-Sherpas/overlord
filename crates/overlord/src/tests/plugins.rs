@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::api::auth::sessions::{create_session, revoke_all};
+use crate::api::routes::plugin_v1::ImplicitPermission;
 use crate::config::daemon::DaemonFile;
 use crate::config::stored::PLUGINS_ENABLED;
 use crate::plugins::bridge;
@@ -14,6 +15,7 @@ use crate::plugins::grants;
 use crate::plugins::loader::{Loader, PluginListError, PluginState};
 use crate::plugins::manage::{self, ManageError, OmpErrorCode, PluginActionOutcome};
 use crate::plugins::manifest::{self, Checked, ContractVersion};
+use crate::plugins::permission::PermissionKind;
 use crate::plugins::shown;
 use crate::store::stored::{store_value, stored_text};
 use crate::tests::api_support::{As, Fixture, KEY, T0, app, send, sign_in};
@@ -1238,8 +1240,12 @@ async fn call_as(
 
 const P: &str = "project=%2Ftest%2Fworkspace";
 
-/// The operations that need no consent: they act only on what the plugin is shown or keeps.
-const IMPLICIT: [&str; 3] = ["workspace.read", "storage", "settings"];
+/// Whether an operation's `x-overlord-permission` needs no consent: it acts only on what the plugin is shown or keeps.
+fn implicit(permission: &str) -> bool {
+    ImplicitPermission::ALL
+        .iter()
+        .any(|implicit| implicit.as_str() == permission)
+}
 
 /// Every `/api/plugin/v1` operation of the generated document: method, path with its parameters filled, and the
 /// permission it declares in `x-overlord-permission`.
@@ -1299,7 +1305,7 @@ async fn an_operation_without_the_plugins_declared_permission_is_a_403_with_the_
     for (method, path, permission) in &ops {
         let bare = call_as(&c, method.clone(), path, Some("bare@m")).await;
         let full = call_as(&c, method.clone(), path, Some("full@m")).await;
-        if IMPLICIT.contains(&permission.as_str()) {
+        if implicit(permission) {
             assert_ne!(bare.status, StatusCode::FORBIDDEN, "{path}: {}", bare.text);
         } else {
             assert_eq!(
@@ -1320,7 +1326,7 @@ async fn an_operation_without_the_plugins_declared_permission_is_a_403_with_the_
         let reads = call_as(&c, method.clone(), path, Some("reads@m")).await;
         assert_eq!(
             reads.status == StatusCode::FORBIDDEN,
-            !(IMPLICIT.contains(&permission.as_str()) || permission == "sessions.read"),
+            !(implicit(permission) || permission == PermissionKind::SessionsRead.as_str()),
             "{method} {path}: {}",
             reads.text
         );

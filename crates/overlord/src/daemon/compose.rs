@@ -225,127 +225,131 @@ pub fn job_tables() -> Vec<Vec<(&'static str, JobHandler)>> {
     ]
 }
 
-/// The daemon's second half (see the module doc): the runtime-free job tables; later layers append `parts.…` lines before the
-/// return.
-#[allow(
-    unused_mut,
-    clippy::let_and_return,
-    reason = "the lines later layers append go between the two statements"
-)]
+/// The daemon's second half (see the module doc): the boot passes, the job tables, the new workspace's seeds and the
+/// loops.
 pub fn parts(rt: &Runtime) -> Parts {
-    let mut parts = Parts {
-        passes: BootPasses::new(),
-        seeds: NewWorkspaceSeeds::default(),
-        tables: job_tables(),
-        loops: Vec::new(),
-        footprint_running: None,
-    };
-    parts
-        .passes
-        .set_restore(Box::new(crate::swarm::restore::BootRestore));
-    parts.passes.set(
+    let passes = boot_passes(rt);
+    let mut tables = job_tables();
+    tables.push(crate::supervisor::handlers::supervisor_handlers(
+        Arc::clone(&rt.rpc),
+    ));
+    let (loops, footprint_running) = loops(rt);
+    Parts {
+        passes,
+        seeds: new_workspace_seeds(),
+        tables,
+        loops,
+        footprint_running: Some(footprint_running),
+    }
+}
+
+/// The passes a boot round runs, by name.
+fn boot_passes(rt: &Runtime) -> BootPasses {
+    let mut passes = BootPasses::new();
+    passes.set_restore(Box::new(crate::swarm::restore::BootRestore));
+    passes.set(
         super::boot::PassName::Snapshot,
         Box::new(crate::swarm::snapshot::SnapshotPass),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Rules,
         Box::new(crate::swarm::rules_pass::RulesPass),
     );
     let exec: Arc<dyn overlord_core::exec::Exec> =
         Arc::new(overlord_core::exec::RealExec::new(rt.env.clone()));
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Prs,
         Box::new(crate::swarm::pr_facts::PrsPass::new(Arc::clone(&exec))),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Reconcile,
         Box::new(crate::swarm::reconcile::ReconcilePass::new(Arc::clone(
             &exec,
         ))),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Wake,
         Box::new(crate::swarm::idle::WakePass::default()),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Nodes,
         Box::new(crate::node::offline::NodesPass::new(Arc::clone(&rt.nodes))),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Waits,
         Box::new(crate::swarm::waits::WaitsPass::new(Arc::clone(&exec))),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Todos,
         Box::new(crate::vigie::reconcile::LinksPass::default()),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Pins,
         Box::new(crate::pins_pass::PinsPass::new(Arc::clone(&exec))),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::McpLogins,
         Box::new(crate::mcp_auth::McpLoginsPass::new(Arc::clone(&exec))),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::PromptOverrides,
         Box::new(crate::prompts::unreadable_pin::PromptOverridesPass),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Alert,
         Box::new(crate::swarm::alerts::AlertPass),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Guard,
         Box::new(crate::swarm::checkout_guard::GuardPass::new(Arc::clone(
             &exec,
         ))),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Hung,
         Box::new(crate::swarm::hung::HungPass::default()),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Fallback,
         Box::new(crate::swarm::fallback::FallbackPass::default()),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Mimic,
         Box::new(crate::mimic::sync::MimicPass::default()),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Reviewers,
         Box::new(crate::reviewer::pool::ReviewersPass::default()),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Orchestrator,
         Box::new(crate::orchestrator::keep::StandingPass::new(
             crate::orchestrator::keep::ORCHESTRATOR,
         )),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Sweeper,
         Box::new(crate::orchestrator::keep::StandingPass::new(
             crate::orchestrator::keep::SWEEPER,
         )),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Tickets,
         Box::new(crate::merge::pass::SlotsPass::new(Arc::clone(&exec))),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::Anthropic429,
         Box::new(crate::watch429::pass::Anthropic429Pass::new(Arc::clone(
             &exec,
         ))),
     );
-    parts.passes.set(
+    passes.set(
         super::boot::PassName::CiMain,
         Box::new(crate::ci_main::pass::CiMainPass::new(Arc::clone(&exec))),
     );
     // Spans from the rows written since the last round: only while telemetry runs.
     if crate::telemetry::otel::telemetry_on() {
-        parts.passes.set(
+        passes.set(
             super::boot::PassName::Telemetry,
             Box::new(crate::telemetry::pass::TelemetryPass::default()),
         );
@@ -366,9 +370,9 @@ pub fn parts(rt: &Runtime) -> Parts {
         Arc::clone(&rt.clock),
         Arc::clone(&rt.open_db),
     );
-    parts.footprint_running = Some(footprint.running_fn());
+    let running = footprint.running_fn();
     // The processing queue: one admission pass a second over what sessions and gates asked to run.
-    parts.loops.push(Box::new(move |rt| {
+    loops.push(Box::new(move |rt| {
         Ok(Box::new(crate::processes::loop_::ProcessLoop::overlordd(
             &rt.env,
             Arc::clone(&rt.clock),
@@ -378,25 +382,25 @@ pub fn parts(rt: &Runtime) -> Parts {
         )?))
     }));
     // Tickets close themselves on their own clock: no GitHub read or mail call stands before a close.
-    parts.loops.push(Box::new(|rt| {
+    loops.push(Box::new(|rt| {
         Ok(Box::new(crate::swarm::self_close::SelfCloseLoop::new(
             Arc::clone(&rt.open_swarm),
             Arc::clone(&rt.clock),
         )))
     }));
     // The watchers: one structured call per open ticket every ~30 s; the loop backs the rows up and runs what is due.
-    parts.loops.push(Box::new(|rt| {
+    loops.push(Box::new(|rt| {
         Ok(Box::new(crate::watcher::loop_::WatcherLoop::new(rt)?))
     }));
     // The events overlordd sends to Vigie: signed, retried until Vigie takes each. Idle with nothing queued.
-    parts.loops.push(Box::new(|rt| {
+    loops.push(Box::new(|rt| {
         Ok(Box::new(crate::vigie::outbox::OutboxLoop::new(
             (rt.open_db)()?,
             rt.env.clone(),
             Arc::clone(&rt.clock),
         )))
     }));
-    parts
+    (loops, running)
 }
 
 /// The process pass's ranking: each request's repository has its commands ranked by a model, through the analyses

@@ -131,19 +131,35 @@ impl Catalog {
 /// What one omp listing was read for: `models.yml`'s path, modification time and size, and the omp that ran.
 type CacheKey = (PathBuf, SystemTime, u64, String);
 
-/// The last omp listing [`load`] read, scoped, when it was read.
-static CACHE: Mutex<Option<(CacheKey, Instant, Catalog)>> = Mutex::new(None);
+/// The last omp listing a [`load_with`] read through it, scoped, when it was read: kept [`CACHE_TTL`] for the same
+/// `models.yml` and omp.
+#[derive(Debug, Default)]
+pub struct CatalogCache(Mutex<Option<(CacheKey, Instant, Catalog)>>);
+
+impl CatalogCache {
+    pub const fn new() -> CatalogCache {
+        CatalogCache(Mutex::new(None))
+    }
+}
+
+/// The cache [`load`] reads through: the daemon's one omp, shared by its callers.
+static CACHE: CatalogCache = CatalogCache::new();
 
 /// The `$OVERLORD_MODEL_CATALOG` file when set, as [`parse`] reads it. Else, for the providers of `<agent
 /// dir>/models.yml` in file order, the models `omp models --json` lists for each (`scoped`); a missing `models.yml`,
 /// or one that names no provider, is the empty catalog, and omp does not run. omp's answer is kept `CACHE_TTL` for
 /// the same `models.yml` and omp; a failure is not kept.
 pub async fn load(env: &Env) -> Result<Catalog, CatalogError> {
-    load_with(env, &RealExec::new(env.clone())).await
+    load_with(env, &RealExec::new(env.clone()), &CACHE).await
 }
 
-/// [`load`] with `exec` running `omp models --json`.
-pub async fn load_with(env: &Env, exec: &dyn Exec) -> Result<Catalog, CatalogError> {
+/// [`load`] with `exec` running `omp models --json`, its answers kept in `cache`: a cache holds one runner's answers,
+/// so a caller with its own `exec` passes its own cache.
+pub async fn load_with(
+    env: &Env,
+    exec: &dyn Exec,
+    cache: &CatalogCache,
+) -> Result<Catalog, CatalogError> {
     if let Some(path) = env.get(CATALOG_ENV) {
         return read_override(path);
     }
@@ -164,7 +180,7 @@ pub async fn load_with(env: &Env, exec: &dyn Exec) -> Result<Catalog, CatalogErr
         .ok()
         .map(|modified| (path, modified, meta.len(), program.clone()));
     if let Some(key) = &key
-        && let Some((cached, at, catalog)) = &*lock(&CACHE)
+        && let Some((cached, at, catalog)) = &*lock(&cache.0)
         && cached == key
         && at.elapsed() < CACHE_TTL
     {
@@ -183,7 +199,7 @@ pub async fn load_with(env: &Env, exec: &dyn Exec) -> Result<Catalog, CatalogErr
         entries: scoped(&listed, &providers),
     };
     if let Some(key) = key {
-        *lock(&CACHE) = Some((key, Instant::now(), catalog.clone()));
+        *lock(&cache.0) = Some((key, Instant::now(), catalog.clone()));
     }
     Ok(catalog)
 }

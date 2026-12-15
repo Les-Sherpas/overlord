@@ -18,6 +18,7 @@ use utoipa::ToSchema;
 
 use super::http::ApiError;
 use crate::secrets::age::identity_path;
+use crate::store::tickets::open_worktrees_everywhere;
 use crate::store::workspaces::{list_workspaces, read_workspace};
 use crate::swarm::worktree::worktrees_root;
 
@@ -58,19 +59,33 @@ impl FileKind {
     }
 }
 
+/// Why a read refuses a path, without a transport's words for it; `From<FileError> for ApiError` says what each is on
+/// the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The request is malformed: a path that is not absolute.
+    Malformed,
+    /// Nothing is at the path.
+    Missing,
+    /// The policy forbids it: outside the roots, denied, or not a regular file.
+    Forbidden,
+    /// The file is past the cap of what is read whole.
+    TooLarge,
+}
+
 /// Why a file is not served (TS `FileRefused`, and any other failure of the read).
 #[derive(Debug)]
 pub enum FileError {
-    /// A request the routes answer with `status` and `reason`, nothing read past that point.
-    Refused { status: StatusCode, reason: String },
+    /// A request refused for `reason`, nothing read past that point.
+    Refused { refusal: Refusal, reason: String },
     /// The read itself failed.
     Failed(Error),
 }
 
 impl FileError {
-    fn refused(status: StatusCode, reason: impl Into<String>) -> FileError {
+    fn refused(refusal: Refusal, reason: impl Into<String>) -> FileError {
         FileError::Refused {
-            status,
+            refusal,
             reason: reason.into(),
         }
     }
@@ -85,7 +100,15 @@ impl From<std::io::Error> for FileError {
 impl From<FileError> for ApiError {
     fn from(e: FileError) -> ApiError {
         match e {
-            FileError::Refused { status, reason } => ApiError::Http(status, reason),
+            FileError::Refused { refusal, reason } => {
+                let status = match refusal {
+                    Refusal::Malformed => StatusCode::BAD_REQUEST,
+                    Refusal::Missing => StatusCode::NOT_FOUND,
+                    Refusal::Forbidden => StatusCode::FORBIDDEN,
+                    Refusal::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+                };
+                ApiError::Http(status, reason)
+            }
             FileError::Failed(e) => ApiError::Core(e),
         }
     }
@@ -408,23 +431,23 @@ impl Readable {
     fn open_checked(&self, path: &str) -> Result<Checked, FileError> {
         if !path.starts_with('/') || path.contains('\0') {
             return Err(FileError::refused(
-                StatusCode::BAD_REQUEST,
+                Refusal::Malformed,
                 "the path must be absolute",
             ));
         }
         let Some(resolved) = real(Path::new(path)) else {
-            return Err(FileError::refused(StatusCode::NOT_FOUND, "no such file"));
+            return Err(FileError::refused(Refusal::Missing, "no such file"));
         };
         let whole = text(&resolved);
         if !self.roots.iter().any(|root| under(&whole, root)) {
             return Err(FileError::refused(
-                StatusCode::FORBIDDEN,
+                Refusal::Forbidden,
                 "outside the readable roots",
             ));
         }
         if let Some(rule) = self.denied(&resolved) {
             return Err(FileError::refused(
-                StatusCode::FORBIDDEN,
+                Refusal::Forbidden,
                 format!("denied: {rule}"),
             ));
         }
@@ -438,7 +461,7 @@ impl Readable {
             rustix::fs::Mode::empty(),
         )
         .map_err(|_| {
-            FileError::refused(StatusCode::FORBIDDEN, "changed while it was being checked")
+            FileError::refused(Refusal::Forbidden, "changed while it was being checked")
         })?;
         let file = File::from(fd);
         let meta = file.metadata()?;
@@ -562,7 +585,7 @@ fn within_cap(mode: Mode, kind: FileKind, size: u64) -> Result<(), FileError> {
     };
     if (mode == Mode::Download || kind == FileKind::Image) && size > cap {
         return Err(FileError::refused(
-            StatusCode::PAYLOAD_TOO_LARGE,
+            Refusal::TooLarge,
             format!("over {} MiB", cap / MIB),
         ));
     }

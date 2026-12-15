@@ -32,7 +32,6 @@ use overlord_core::cli::Command;
 use overlord_core::cli::argv::OptKind;
 use overlord_core::compare::compare_strings;
 use overlord_core::jobs::JobName;
-use overlord_core::poll::POLL_INTERVAL;
 use overlord_core::{Error, FakeClock};
 use overlord_db::{Db, testdb};
 use overlord_testkit::World;

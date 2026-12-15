@@ -148,8 +148,6 @@ pub struct Slot {
     pub reviewer: Option<String>,
     pub called_ts: Option<f64>,
     pub expires_ts: Option<f64>,
-    /// When its state last changed.
-    pub phase_ts: Option<f64>,
     pub ordered_ts: f64,
     pub updated_ts: f64,
     /// Called while its review was still pending, on a head the low-risk rule lets merge first: its verdict follows
@@ -161,18 +159,28 @@ pub struct Slot {
     pub default_base: String,
 }
 
+/// `#452`: slot `slot_no`'s order id, as every mail, line and the board show it.
+pub fn slot_label(slot_no: i64) -> String {
+    format!("#{slot_no}")
+}
+
+/// `owner/repo#n`: a slot's pull request, or `owner/repo (ordered)` while it has none.
+pub fn slot_name(repo: &str, pr: Option<i64>) -> String {
+    match pr {
+        Some(pr) => format!("{repo}#{pr}"),
+        None => format!("{repo} (ordered)"),
+    }
+}
+
 impl Slot {
-    /// `#452`: the order id, as every mail, line and the board show it.
+    /// [`slot_label`].
     pub fn label(&self) -> String {
-        format!("#{}", self.slot_no)
+        slot_label(self.slot_no)
     }
 
-    /// `owner/repo#n`, or `owner/repo (ordered)` while it has no pull request.
+    /// [`slot_name`].
     pub fn name(&self) -> String {
-        match self.pr {
-            Some(pr) => format!("{}#{}", self.repo, pr),
-            None => format!("{} (ordered)", self.repo),
-        }
+        slot_name(&self.repo, self.pr)
     }
 
     /// `#452 owner/repo#n`: what a notice's subject says.
@@ -202,7 +210,7 @@ impl Slot {
 }
 
 const COLUMNS: &str = "workspace, slot_no, repo, base, slug, session, pr, head_sha, state, areas, size, eta_minutes, \
-                       depends, note, reviewer, called_ts, expires_ts, phase_ts, ordered_ts, updated_ts, \
+                       depends, note, reviewer, called_ts, expires_ts, ordered_ts, updated_ts, \
                        async_review, async_settled_ts, default_base";
 
 pub(super) fn json_list<T: Serialize>(items: &[T]) -> String {
@@ -249,7 +257,6 @@ fn slot_row(r: &Row<'_>) -> rusqlite::Result<Slot> {
         reviewer: r.get("reviewer")?,
         called_ts: r.get("called_ts")?,
         expires_ts: r.get("expires_ts")?,
-        phase_ts: r.get("phase_ts")?,
         ordered_ts: r.get("ordered_ts")?,
         updated_ts: r.get("updated_ts")?,
         async_review: r.get("async_review")?,
@@ -359,8 +366,8 @@ pub fn rename_live_slots_session(
 pub fn async_pending_slots(db: &Db, key: &str) -> Result<Vec<Slot>, Error> {
     slots_where(
         db,
-        "workspace=?1 AND state='merged' AND async_review=1 AND async_settled_ts IS NULL",
-        &[&key],
+        "workspace=?1 AND state=?2 AND async_review=1 AND async_settled_ts IS NULL",
+        &[&key, &SlotState::Merged.as_str()],
     )
 }
 
@@ -380,7 +387,7 @@ pub fn mark_async_settled(
     event(db, key, slot.slot_no, now, kind, detail)
 }
 
-/// The `merge_event.kind`s read back by name outside the code that writes them.
+/// The `merge_event.kind`s: the slot writers log them under these names, and their readers match the same names.
 pub mod event_kind {
     /// The slot's land merged its pull request.
     pub const MERGED: &str = "merged";
@@ -402,12 +409,29 @@ pub mod event_kind {
     pub const GRANTED: &str = "granted";
     /// The orchestrator called it.
     pub const CALLED: &str = "called";
+    /// It was called while its review was still pending (logged beside [`CALLED`]).
+    pub const CALLED_BEFORE_REVIEW: &str = "called-before-review";
+    /// The user approved a call of its head under `merge.auto-merge: ask`; the detail is the head approved.
+    pub const APPROVED: &str = "approved";
+    /// Its head moved: it went back to `preparing`.
+    pub const HEAD_MOVED: &str = "head-moved";
+    /// Its abbreviated head was completed to the full sha.
+    pub const HEAD_COMPLETED: &str = "head-completed";
+    /// Its session marked it ready over a red check, with a reason.
+    pub const CI_OVERRIDE: &str = "ci-override";
+    /// Its gate was green on the attached head: callable.
+    pub const READY: &str = "ready";
+    /// The orchestrator took its call back.
+    pub const REVOKED: &str = "revoked";
+    /// Its call was extended.
+    pub const EXTENDED: &str = "extended";
+    /// The train carrying it carries a new head of its pull request.
+    pub const CARRIED_HEAD: &str = "carried-head";
+    /// The train carrying it ended.
+    pub const TRAIN_ENDED: &str = "train-ended";
 
     /// The kinds that say the slot's pull request merged: [`merged_kinds_sql!`](super::merged_kinds_sql) as a list.
     pub const MERGED_KINDS: [&str; 3] = [MERGED, MERGED_OUTSIDE, MERGED_IN_TRAIN];
-    /// The kinds that settle the slot's pull request on GitHub, merged or closed: [`super::SETTLED_KINDS_SQL`] as a
-    /// list.
-    pub const SETTLED_KINDS: [&str; 4] = [MERGED, MERGED_OUTSIDE, MERGED_IN_TRAIN, CLOSED_OUTSIDE];
 }
 
 /// [`event_kind::MERGED_KINDS`] as an SQL list, for `kind IN merged_kinds_sql!()`. A macro so queries can splice it
@@ -419,10 +443,8 @@ macro_rules! merged_kinds_sql {
 }
 pub(crate) use merged_kinds_sql;
 
-/// [`merged_kinds_sql!`] as a constant, for `format!`.
-pub const MERGED_KINDS_SQL: &str = merged_kinds_sql!();
-/// [`event_kind::SETTLED_KINDS`] as an SQL list, for `kind IN {SETTLED_KINDS_SQL}`: the merged kinds and
-/// `closed-outside`.
+/// The kinds that settle the slot's pull request on GitHub as an SQL list, for `kind IN {SETTLED_KINDS_SQL}`:
+/// [`event_kind::MERGED_KINDS`] and [`event_kind::CLOSED_OUTSIDE`].
 pub const SETTLED_KINDS_SQL: &str =
     "('merged','merged-outside','merged-in-train','closed-outside')";
 

@@ -684,11 +684,18 @@ fn a_settlement_writes_its_state_note_and_event_only_on_the_row_it_read() {
     };
     assert!(settle(&db, KEY, &live, &ci_red, T0 + 60.0).unwrap());
     let after = slot_of_no(&db, KEY, red).unwrap().unwrap();
+    let phase_ts: Option<f64> = db
+        .conn()
+        .query_row(
+            "SELECT phase_ts FROM merge_slot WHERE workspace=?1 AND slot_no=?2",
+            rusqlite::params![KEY, red],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(
         (
             after.state,
             after.note.clone(),
-            after.phase_ts,
             after.updated_ts
         ),
         (

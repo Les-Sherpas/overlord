@@ -3,20 +3,21 @@
 //! agent a host runs for a pane.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::Error;
 use overlord_core::state::iso;
 use overlord_db::Db;
-use rusqlite::OptionalExtension as _;
 use serde::Serialize;
 use utoipa::ToSchema;
 
+use crate::locks::lock;
 use crate::node::link::LiveNode;
 use crate::node::offline::{ParkReason, Parked};
 use crate::rpc::agent_commands::AgentCommand;
 use crate::rpc::backend::{Backend, BoxFuture};
 use crate::session_files::session::SessionModel;
+use crate::store::sessions::is_main_pane;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
 
 /// The program label a session's pane records (persisted): a session-host-owned rpc child, which runs omp.
@@ -248,11 +249,7 @@ impl RpcHost {
     }
 
     fn opened(&self, pane: &str) -> Option<(String, String)> {
-        self.opened
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(pane)
-            .cloned()
+        lock(&self.opened).get(pane).cloned()
     }
 }
 
@@ -265,10 +262,7 @@ impl SessionHost for RpcHost {
     ) -> BoxFuture<'a, Home> {
         Box::pin(async move {
             self.backend.home(session, cwd, label).await?;
-            self.opened
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(session.to_owned(), (cwd.to_owned(), label.to_owned()));
+            lock(&self.opened).insert(session.to_owned(), (cwd.to_owned(), label.to_owned()));
             Ok(Home {
                 pane: session.to_owned(),
                 home: session.to_owned(),
@@ -360,19 +354,7 @@ impl SessionHost for RpcHost {
 
     /// The db decides: a pane some workspace's main session runs in.
     fn is_main<'a>(&'a self, pane: &'a SessionPane) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
-            let found: Option<i64> = db
-                .conn()
-                .query_row(
-                    "SELECT 1 AS one FROM sessions WHERE main=1 AND pane=?1 LIMIT 1",
-                    [&pane.pane_id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(Error::from)?;
-            Ok(found.is_some())
-        })
+        Box::pin(async move { is_main_pane(&lock(&self.db), &pane.pane_id) })
     }
 
     fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>> {

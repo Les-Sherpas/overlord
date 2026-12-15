@@ -65,10 +65,7 @@ impl Spawn for RealPty {
             .kill_on_drop(true)
             .spawn(pts)
             .map_err(|e| failed(&format!("shell {}", spec.program), &e))?;
-        let group = child
-            .id()
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(Pid::from_raw);
+        let group = child.id().and_then(crate::processes::host::pid_of);
         let (output, input) = pty.into_split();
         Ok(Spawned {
             output: Box::new(output),

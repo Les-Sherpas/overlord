@@ -3,7 +3,7 @@
 //! plain inserts: `initWorkspace` is layer 06's. The pure half (`encode`, `decode`, `nextSeq`, `padId`) is
 //! `overlord_core::ids`'s test.
 //!
-//! Beyond the TS block: `find_id`, `near_ids` and `require_id`, whose TS cases sit in the verbs' tests.
+//! Beyond the TS block: `find_pin_id`, `near_ids` and `require_pin_id`, whose TS cases sit in the verbs' tests.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -14,7 +14,7 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use crate::ids::{FoundId, IdTable, NearTable, find_id, near_ids, next_id, require_id};
+use crate::ids::{FoundId, NearTable, find_pin_id, near_ids, next_id, require_pin_id};
 use crate::{Db, testdb};
 use overlord_core::ids::decode;
 use overlord_core::{Env, Error};
@@ -108,7 +108,7 @@ fn find_id_by_id_else_by_old_id() {
     let db = testdb();
     add_workspace(&db, KEY);
     add_pin(&db, "B", Some("ab12"));
-    let found = |given: &str| find_id(&db, IdTable::Pins, KEY, given).unwrap();
+    let found = |given: &str| find_pin_id(&db, KEY, given).unwrap();
     assert_eq!(
         found("B"),
         Some(FoundId {
@@ -131,7 +131,7 @@ fn near_ids_names_the_case_near_misses_never_the_id_itself() {
     let db = testdb();
     add_workspace(&db, KEY);
     add_pin(&db, "Bc", Some("AB12"));
-    let pins = NearTable::Id(IdTable::Pins);
+    let pins = NearTable::Pins;
     assert_eq!(near_ids(&db, pins, KEY, "bc").unwrap(), ["Bc"]);
     assert_eq!(near_ids(&db, pins, KEY, "ab12").unwrap(), ["AB12"]);
     let none: [&str; 0] = [];
@@ -154,6 +154,6 @@ fn require_id_resolves_an_old_id_and_refuses_naming_a_case_near_miss() {
         err.message(),
         "no pin 'bc' in workspace '/test/workspace': ids are case-sensitive, did you mean Bc?"
     );
-    let err = require_id(&db, IdTable::Pins, KEY, "zz", "pin").unwrap_err();
+    let err = require_pin_id(&db, KEY, "zz").unwrap_err();
     assert_eq!(err.message(), "no pin 'zz' in workspace '/test/workspace'");
 }

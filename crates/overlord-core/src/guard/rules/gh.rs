@@ -14,7 +14,7 @@ use crate::guard::argv::{
     stands_alone,
 };
 use crate::guard::path::resolve;
-use crate::guard::{Hit, Rule, Run};
+use crate::guard::{Rule, Run};
 
 use super::context::{
     Check, Ctx, OPAQUE, Stop, compile, deeper, documentalist, hit, record, scratch, shell_line,
@@ -29,12 +29,6 @@ use super::writes::outside_main;
 static POSITIONAL_REF: LazyLock<Regex> = LazyLock::new(|| compile(r"\$[0-9]"));
 /// The placeholders of a gh alias, `\$(\d|@|\*)` (`g`).
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| compile(r"\$([0-9]|@|\*)"));
-
-fn prefixed(head: &str, args: &[String]) -> Vec<String> {
-    std::iter::once(head.to_owned())
-        .chain(args.iter().cloned())
-        .collect()
-}
 
 pub fn gh(args: &[String], ctx: &Ctx<'_>) -> Check {
     if stands_alone(args, &["--help", "-h"]) {
@@ -53,8 +47,7 @@ pub fn gh(args: &[String], ctx: &Ctx<'_>) -> Check {
         .position(|a| *a == sub)
         .and_then(|at| args.get(at + 1..))
         .unwrap_or_default();
-    let aliased_typed = aliased(&sub, after, ctx)?;
-    let typed = if let Some(typed) = aliased_typed {
+    let typed = if let Reading::Verdict(typed) = aliased(&sub, after, ctx)? {
         typed
     } else {
         let refused_gh = record(
@@ -76,7 +69,7 @@ pub fn gh(args: &[String], ctx: &Ctx<'_>) -> Check {
         return Ok(typed);
     }
     // An alias is a cobra command: the path cobra finds can name one the typed reading skipped as a flag's value.
-    if let Some(Some(verdict)) = aliased(
+    if let Reading::Verdict(Some(verdict)) = aliased(
         leading.first().map_or("", String::as_str),
         leading.get(1..).unwrap_or_default(),
         ctx,
@@ -86,13 +79,9 @@ pub fn gh(args: &[String], ctx: &Ctx<'_>) -> Check {
     gh_command(&leading, ctx, &words, true)
 }
 
-/// What gh does when `sub`, then `after`, names one of its aliases; `None` (TS `undefined`) when it names none.
-#[expect(
-    clippy::option_option,
-    reason = "TS's three answers: no alias (`undefined`), an alias that passes (`null`), its verdict"
-)]
-fn aliased(sub: &str, after: &[String], ctx: &Ctx<'_>) -> Result<Option<Option<Hit>>, Stop> {
-    let key = format!("gh:{sub}");
+/// What gh does when `sub`, then `after`, names one of its aliases; `Skipped` when it names none.
+fn aliased(sub: &str, after: &[String], ctx: &Ctx<'_>) -> Result<Reading, Stop> {
+    let key = DefKey::GhAlias(sub.to_owned());
     let alias = if ctx.expanding.contains(&key) {
         None
     } else {
@@ -103,9 +92,9 @@ fn aliased(sub: &str, after: &[String], ctx: &Ctx<'_>) -> Result<Option<Option<H
         }
     };
     let Some(alias) = alias else {
-        return Ok(None);
+        return Ok(Reading::Skipped);
     };
-    expand_alias(&alias, after, &deeper(ctx, Some(&key), None)).map(Some)
+    expand_alias(&alias, after, &deeper(ctx, Some(key), None)).map(Reading::Verdict)
 }
 
 /// What gh does for an alias's expansion called with `after`: a `!` alias is a shell line, any other the gh command its
@@ -140,7 +129,7 @@ fn define_alias(args: &[String], pos: &[String], ctx: &Ctx<'_>) -> Check {
     if verdict.is_none() {
         ctx.aliases_written
             .borrow_mut()
-            .insert(format!("gh:{name}"), alias);
+            .insert(DefKey::GhAlias(name.clone()), alias);
     }
     Ok(verdict)
 }
@@ -192,7 +181,7 @@ fn names_gh_alias(sub: &str, ctx: &Ctx<'_>) -> Result<bool, Stop> {
     if ctx
         .aliases_written
         .borrow()
-        .contains_key(&format!("gh:{sub}"))
+        .contains_key(&DefKey::GhAlias(sub.to_owned()))
     {
         return Ok(true);
     }

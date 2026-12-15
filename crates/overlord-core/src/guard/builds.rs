@@ -2,8 +2,8 @@
 //! manager's install or script. The processing queue's hook sends them to `run_process` (`launches`), reading
 //! the executables the guard's interpreter resolves (wrappers, runners and aliases seen through).
 //!
-//! Left out: `table`, TS's name-record builder: the tables are `&[&str]` lists here. A probe read that fails sends
-//! `launches` to the word scan, as TS's `catch` did for anything `checkBash` threw.
+//! The tables are `&[&str]` lists. A probe read that fails, or anything else that stops the check, sends `launches`
+//! to the word scan.
 
 use super::rules::programs::PYTHON;
 use super::{Defs, Hit, Probe, Rule, Run, Trace, Who, classify_bash};
@@ -66,7 +66,7 @@ const GO_READS: &[&str] = &["version", "env", "doc", "help"];
 /// and "verbose" for the test runners and formatters this rule exists to refuse.
 const ASKS_ONLY: &[&str] = &["-V", "--version", "-h", "--help"];
 
-/// Whether `name` is in `table` (TS `table[name] === true`).
+/// Whether `name` is in `table`.
 fn has(table: &[&str], name: &str) -> bool {
     table.contains(&name)
 }

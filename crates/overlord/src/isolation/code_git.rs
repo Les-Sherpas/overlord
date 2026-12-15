@@ -16,6 +16,11 @@ use super::IsolationConfig;
 use super::client::{SOCKET_NAME, SpawnerClient};
 use super::users::UserDb;
 
+/// The shell's convention for a child a signal ended: this plus the signal's number.
+const SIGNAL_EXIT_BASE: i32 = 128;
+/// What `git` exits with on a fatal error, and so what this wrapper exits with when it cannot run `git` at all.
+const GIT_FATAL: i32 = 128;
+
 /// Subcommands that reach a remote, so need a credential.
 const NETWORK: [&str; 5] = ["fetch", "pull", "push", "ls-remote", "clone"];
 
@@ -139,7 +144,7 @@ impl Ctx {
         let status = started.wait().map_err(|e| e.to_string())?;
         Ok(status
             .code()
-            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
+            .unwrap_or_else(|| SIGNAL_EXIT_BASE + status.signal().unwrap_or(0)))
     }
 
     /// `git config --get remote.<name>.url`, as the code user.
@@ -190,7 +195,7 @@ pub fn main(args: &[String]) -> i32 {
         Ok(code) => code,
         Err(e) => {
             eprintln!("overlord __code-git: {e}");
-            128
+            GIT_FATAL
         }
     }
 }

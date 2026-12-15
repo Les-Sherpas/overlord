@@ -722,20 +722,22 @@ fn pushed_at(db: &Db, key: &str, kind: &str, mark: &str) -> Result<Option<f64>, 
 }
 
 /// Tell the main session, and record it so it is never told twice; a send that fails records nothing (next pass).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the episode's identity and the tell it records: splitting it would thread the same eight fields"
-)]
 async fn notify_main(
     deps: &StagnationDeps<'_>,
-    slug: &str,
-    session: &str,
-    kind: &str,
-    mark: &str,
-    subject: &str,
-    body: &str,
-    line: &str,
+    episode: &Episode<'_>,
+    push: &Tell<'_>,
 ) -> Result<bool, Error> {
+    let Episode {
+        slug,
+        session,
+        mark,
+    } = *episode;
+    let Tell {
+        kind,
+        subject,
+        body,
+        line,
+    } = *push;
     let main = main_name(&lock(deps.db), deps.key)?;
     let notice = Notice {
         tag: "supervisor",
@@ -756,6 +758,91 @@ async fn notify_main(
         rusqlite::params![deps.key, kind, slug, session, mark, line, deps.now],
     )?;
     Ok(true)
+}
+
+/// Open or rewrite `slug`'s `stagnant` alert with `line`, as of `since`; answers when its open episode began (`since`
+/// for a new one).
+fn open_stagnant_alert(
+    deps: &StagnationDeps<'_>,
+    slug: &str,
+    since: f64,
+    line: &str,
+) -> Result<f64, Error> {
+    let db = lock(deps.db);
+    let fact = Fact {
+        since,
+        detail: line.to_owned(),
+    };
+    record_alert(
+        &db,
+        deps.key,
+        slug,
+        SubjectAlertKind::Stagnant,
+        Some(&fact),
+        deps.now,
+        "",
+    )?;
+    set_open_detail(&db, deps.key, slug, SubjectAlertKind::Stagnant, line)?;
+    Ok(open_since(&db, deps.key, slug, SubjectAlertKind::Stagnant)?.unwrap_or(since))
+}
+
+/// One working session's head ticket weighed: when it reads stalled, its `stagnant` alert opened or rewritten, its
+/// slug added to `stalled`, and the main session told when a push is due. Answers `<kind> <slug>` when it told.
+async fn weigh_one(
+    deps: &StagnationDeps<'_>,
+    thresholds: &Thresholds,
+    p: &Pending,
+    trees: &BTreeMap<u32, TreeReading>,
+    stalled: &mut BTreeSet<String>,
+) -> Result<Option<String>, Error> {
+    let run = match (&p.run, deps.processes) {
+        (Some((listed, call)), Some(dir)) => Some(read_run(
+            dir,
+            listed,
+            call,
+            trees.get(&listed.request.pid),
+            deps.now,
+        )),
+        _ => None,
+    };
+    let verdict = assess(deps, thresholds, p, run).await?;
+    if !verdict.any() {
+        return Ok(None);
+    }
+    stalled.insert(p.row.slug.clone());
+    let line = detail(&verdict, deps.now);
+    let since = open_stagnant_alert(
+        deps,
+        &p.row.slug,
+        verdict.since().unwrap_or(deps.now),
+        &line,
+    )?;
+    let mark = format!("{}@{}", p.row.slug, when(since));
+    let name = format!("{} {}", p.row.id.as_deref().unwrap_or("null"), p.row.slug);
+    let (first, again) = pushes_of(deps, &mark)?;
+    let text = body(&verdict, &p.row.session, &name, deps.now);
+    let Some(kind) = due_push(first, again, deps.now, thresholds.escalate) else {
+        return Ok(None);
+    };
+    let subject = if kind == "stalled" {
+        format!("stalled: {name}")
+    } else {
+        format!("still stalled: {name}")
+    };
+    let episode = Episode {
+        slug: &p.row.slug,
+        session: &p.row.session,
+        mark: &mark,
+    };
+    let push = Tell {
+        kind,
+        subject: &subject,
+        body: &text,
+        line: &line,
+    };
+    Ok(notify_main(deps, &episode, &push)
+        .await?
+        .then(|| format!("{kind} {}", p.row.slug)))
 }
 
 /// One pass: every working session's head ticket weighed, its `stagnant` alert opened, rewritten or cleared, and the
@@ -803,78 +890,8 @@ pub async fn check(deps: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
     let mut stalled: BTreeSet<String> = BTreeSet::new();
     let mut told = Vec::new();
     for p in &pending {
-        let run = match (&p.run, deps.processes) {
-            (Some((listed, call)), Some(dir)) => Some(read_run(
-                dir,
-                listed,
-                call,
-                trees.get(&listed.request.pid),
-                deps.now,
-            )),
-            _ => None,
-        };
-        let verdict = assess(deps, &thresholds, p, run).await?;
-        if !verdict.any() {
-            continue;
-        }
-        stalled.insert(p.row.slug.clone());
-        let line = detail(&verdict, deps.now);
-        let since = verdict.since().unwrap_or(deps.now);
-        let since = {
-            let db = lock(deps.db);
-            let fact = Fact {
-                since,
-                detail: line.clone(),
-            };
-            record_alert(
-                &db,
-                deps.key,
-                &p.row.slug,
-                SubjectAlertKind::Stagnant,
-                Some(&fact),
-                deps.now,
-                "",
-            )?;
-            set_open_detail(
-                &db,
-                deps.key,
-                &p.row.slug,
-                SubjectAlertKind::Stagnant,
-                &line,
-            )?;
-            open_since(&db, deps.key, &p.row.slug, SubjectAlertKind::Stagnant)?.unwrap_or(since)
-        };
-        let mark = format!("{}@{}", p.row.slug, when(since));
-        let name = format!("{} {}", p.row.id.as_deref().unwrap_or("null"), p.row.slug);
-        let (first, again) = {
-            let db = lock(deps.db);
-            (
-                pushed_at(&db, deps.key, "stalled", &mark)?,
-                pushed_at(&db, deps.key, "stalled-again", &mark)?,
-            )
-        };
-        let text = body(&verdict, &p.row.session, &name, deps.now);
-        let due = match (first, again) {
-            (None, _) => Some(("stalled", format!("stalled: {name}"))),
-            (Some(at), None) if deps.now - at >= thresholds.escalate => {
-                Some(("stalled-again", format!("still stalled: {name}")))
-            }
-            _ => None,
-        };
-        if let Some((kind, subject)) = due
-            && notify_main(
-                deps,
-                &p.row.slug,
-                &p.row.session,
-                kind,
-                &mark,
-                &subject,
-                &text,
-                &line,
-            )
-            .await?
-        {
-            told.push(format!("{kind} {}", p.row.slug));
+        if let Some(said) = weigh_one(deps, &thresholds, p, &trees, &mut stalled).await? {
+            told.push(said);
         }
     }
     clear_recovered(deps, &stalled)?;
@@ -920,23 +937,14 @@ async fn check_held_reviews(
         }
         let what = describe_request(&request);
         let mark = format!("review:{}@{}", request.id, when(since));
-        let (first, again) = {
-            let db = lock(deps.db);
-            (
-                pushed_at(&db, deps.key, "stalled", &mark)?,
-                pushed_at(&db, deps.key, "stalled-again", &mark)?,
-            )
+        let (first, again) = pushes_of(deps, &mark)?;
+        let Some(kind) = due_push(first, again, deps.now, thresholds.escalate) else {
+            continue;
         };
-        let (kind, subject) = match (first, again) {
-            (None, _) => (
-                "stalled",
-                format!("stalled review: {what} held by {reviewer}"),
-            ),
-            (Some(at), None) if deps.now - at >= thresholds.escalate => (
-                "stalled-again",
-                format!("still stalled review: {what} held by {reviewer}"),
-            ),
-            _ => continue,
+        let subject = if kind == "stalled" {
+            format!("stalled review: {what} held by {reviewer}")
+        } else {
+            format!("still stalled review: {what} held by {reviewer}")
         };
         let line = format!(
             "{reviewer} has worked on the review of {what} for {} with no verdict",
@@ -954,7 +962,18 @@ async fn check_held_reviews(
             mins(deps.now - since),
             mins(thresholds.working_held),
         );
-        if notify_main(deps, &what, &reviewer, kind, &mark, &subject, &text, &line).await? {
+        let episode = Episode {
+            slug: &what,
+            session: &reviewer,
+            mark: &mark,
+        };
+        let push = Tell {
+            kind,
+            subject: &subject,
+            body: &text,
+            line: &line,
+        };
+        if notify_main(deps, &episode, &push).await? {
             told.push(format!("{kind} {what}"));
         }
     }

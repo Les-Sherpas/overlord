@@ -6,7 +6,7 @@ use overlord_core::Error;
 use overlord_core::ids::did_you_mean;
 use overlord_core::json::repr;
 use overlord_db::Db;
-use overlord_db::ids::{IdTable, NearTable, near_ids};
+use overlord_db::ids::{NearTable, near_ids};
 use serde::Serialize;
 
 use crate::store::tickets::{IdColumn, by_new_then_old_id};

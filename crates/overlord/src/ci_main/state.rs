@@ -110,7 +110,6 @@ impl State {
                 self.runs.remove(sha);
             }
         }
-        let tmp = path.with_extension("json.tmp");
         let text = serde_json::to_string_pretty(&self).map_err(Error::internal)?;
         std::fs::write(&tmp, format!("{text}\n")).map_err(Error::internal)?;
         std::fs::rename(&tmp, path).map_err(Error::internal)

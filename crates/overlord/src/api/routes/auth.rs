@@ -335,33 +335,7 @@ fn register_passkey(call: &Call, body: &[u8]) -> Answer {
         Err(PasskeyError::Crash(e)) => return Err(e.into()),
     };
     let id = credential_key(&passkey);
-    // One transaction: the count the enrollment password was accepted for, and the INSERT it authorises. Two
-    // concurrent first enrollments cannot both see zero.
-    let stored = {
-        let db = call.deps.db();
-        db.tx(|_| {
-            if enrol && passkey_count(&db)? > 0 {
-                return Err(TxFail::Refused("a passkey already exists".into()));
-            }
-            if credential_taken(&db, &id)? {
-                return Err(TxFail::Refused(
-                    "that credential id is already registered".into(),
-                ));
-            }
-            if enrol {
-                mark_enrolled(&db)?;
-            }
-            add_passkey(
-                &db,
-                &web.subject,
-                user_handle_of(&db, &web.subject)?,
-                &passkey,
-                call.now(),
-            )?;
-            Ok(())
-        })
-    };
-    match stored {
+    match store_passkey(call, &web.subject, enrol, &id, &passkey) {
         Ok(()) => {}
         Err(TxFail::Refused(message)) => {
             return Ok(refused(
@@ -387,6 +361,40 @@ fn register_passkey(call: &Call, body: &[u8]) -> Answer {
     };
     audit(&call.deps.db(), &entry, call.now());
     answer(StatusCode::OK, schema::Registered { id }, &cookies)
+}
+
+/// `passkey` stored as `subject`'s under `id`, and the enrollment marked done when `enrol`. One transaction: the count
+/// the enrollment password was accepted for, and the INSERT it authorises. Two concurrent first enrollments cannot
+/// both see zero.
+fn store_passkey(
+    call: &Call,
+    subject: &str,
+    enrol: bool,
+    id: &str,
+    passkey: &Passkey,
+) -> Result<(), TxFail> {
+    let db = call.deps.db();
+    db.tx(|_| {
+        if enrol && passkey_count(&db)? > 0 {
+            return Err(TxFail::Refused("a passkey already exists".into()));
+        }
+        if credential_taken(&db, id)? {
+            return Err(TxFail::Refused(
+                "that credential id is already registered".into(),
+            ));
+        }
+        if enrol {
+            mark_enrolled(&db)?;
+        }
+        add_passkey(
+            &db,
+            subject,
+            user_handle_of(&db, subject)?,
+            passkey,
+            call.now(),
+        )?;
+        Ok(())
+    })
 }
 
 fn login_options(call: &Call) -> Answer {
@@ -514,6 +522,12 @@ fn login(call: &Call, body: &[u8]) -> Answer {
         }
         Err(TxFail::Core(e)) => return Err(e.into()),
     }
+    open_session(call, &web, id, ip)
+}
+
+/// A web session opened for `web`'s subject once its credential `id` logged in from `ip`, audited, answered with its
+/// cookies: the session id and its CSRF token.
+fn open_session(call: &Call, web: &WebDeps, id: String, ip: Option<String>) -> Answer {
     let now = call.now();
     let (sid_value, session) = {
         let db = call.deps.db();
@@ -530,7 +544,7 @@ fn login(call: &Call, body: &[u8]) -> Answer {
         audit(&db, &entry, now);
         made
     };
-    let (secure, sid) = cookie_rules(&web);
+    let (secure, sid) = cookie_rules(web);
     let cookies = [
         cookie(sid, &sid_value, SESSION_SECONDS, true, secure),
         cookie(

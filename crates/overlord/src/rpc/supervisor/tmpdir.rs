@@ -12,12 +12,13 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fmt::Write as _;
 use std::fs::{self, Permissions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+use crate::isolation::session::encoded;
 
 /// The variables the child's temp directory is given in: `TMPDIR` (POSIX, Rust, Bun, Node, git), `TMP` and `TEMP`
 /// (what some tools read first).
@@ -27,26 +28,14 @@ pub const ROOT_NAME: &str = "session-tmp";
 /// How long an entry of the root no kept session owns stays before overlordd's start removes it: an hour, so a start
 /// never removes what a session made a moment ago.
 pub const ORPHAN_AGE: Duration = Duration::from_hours(1);
-/// The prefix of the directory a close moves a session's directories into before deleting them.
+/// The prefix of the directory a close moves a session's directories into before deleting them. A session's prefix
+/// ([`encoded`]: `[A-Za-z0-9_-]` kept, every other byte `%XX`) never starts with its `.`, and two sessions never share
+/// one.
 const REMOVING_PREFIX: &str = ".removing.";
 /// Random characters in a session's directory name.
 const RANDOM_LEN: usize = 10;
 /// The only mode the root and a session's directory have.
 const MODE: u32 = 0o700;
-
-/// `session` as a file name's prefix: `[A-Za-z0-9_-]` kept, every other byte `%XX`, so two sessions never share one,
-/// a name never holds a `/` or a `.`, and the prefix never starts with the `.` of [`REMOVING_PREFIX`].
-fn encoded(session: &str) -> String {
-    let mut out = String::with_capacity(session.len());
-    for byte in session.bytes() {
-        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
-            out.push(char::from(byte));
-        } else {
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
-}
 
 /// The encoded session an entry of the root belongs to: its name before the last `.`.
 fn owner_of(name: &OsStr) -> Option<&str> {

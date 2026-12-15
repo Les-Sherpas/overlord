@@ -1,7 +1,7 @@
 //! `GET /plugins/v/{cap}/{*path}`: a plugin screen's files for its sandboxed frame. The frame's document has an opaque
 //! origin and sends no cookie, so a capability in the path is its authority: 32 random bytes minted by an authenticated
 //! call from the user's web session (`POST /api/plugins/{id}/frame`), bound to that session, one plugin and its version,
-//! and kept in memory under the same TTL and cap as an artifact's ([`crate::lavish::capability`]). The route sits on the
+//! and kept in memory under the same TTL and cap as an artifact's ([`crate::capability`]). The route sits on the
 //! root router, outside `/api` and its gate.
 //!
 //! It serves static files only, from the plugin's `web/` folder: a path with a `..`, empty or absolute part, or one that
@@ -14,16 +14,13 @@ use std::path::{Path, PathBuf};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
-use axum::response::Response;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use overlord_core::Error;
-use percent_encoding::utf8_percent_encode;
 
 use crate::api::Shared;
-use crate::api::auth::base64url;
-use crate::digest::random_bytes;
-use crate::lavish::adapter::STRICT;
+use crate::capability::frame::{apply, encode_path};
 
 /// What a plugin capability opens: one plugin's `web/` folder, as it was when the frame was minted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,25 +64,15 @@ pub fn csp_for(origins: &[String]) -> String {
 pub fn router(deps: Shared) -> Router {
     Router::new()
         .route("/plugins/v/{cap}/{*rest}", get(serve))
-        .method_not_allowed_fallback(|| async { status(StatusCode::NOT_FOUND) })
+        .method_not_allowed_fallback(|| async { StatusCode::NOT_FOUND.into_response() })
         .with_state(deps)
-}
-
-fn status(code: StatusCode) -> Response {
-    let mut response = Response::new(Body::empty());
-    *response.status_mut() = code;
-    response
 }
 
 /// The `src` of a screen's frame: `entry` (relative to `web/`) under `cap`, with the load token the frame's messages carry.
 pub fn frame_src(cap: &str, entry: &str, token: &str) -> String {
-    let path: Vec<String> = entry
-        .split('/')
-        .map(|part| utf8_percent_encode(part, STRICT).to_string())
-        .collect();
     format!(
         "/plugins/v/{cap}/{}?plugin_load_token={token}",
-        path.join("/")
+        encode_path(entry)
     )
 }
 
@@ -154,16 +141,6 @@ pub fn inject_kit(html: &str, cap: &str) -> String {
     page
 }
 
-fn apply(response: &mut Response, headers: &[(&'static str, String)]) {
-    for (name, value) in headers {
-        if let Ok(value) = HeaderValue::from_str(value) {
-            response
-                .headers_mut()
-                .insert(HeaderName::from_static(name), value);
-        }
-    }
-}
-
 /// Which files an answer carries, which decides how it is cached.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -210,17 +187,17 @@ async fn read_capped(file: &Path) -> Option<Vec<u8>> {
 /// `_overlord/<file>`: the kit's file, a single plain name in the build's `plugin-kit/` folder.
 async fn kit(deps: &Shared, name: &str) -> Response {
     let Some(dist) = deps.web_dist.as_deref() else {
-        return status(StatusCode::NOT_FOUND);
+        return StatusCode::NOT_FOUND.into_response();
     };
     let Some(file) = Some(name)
         .filter(|name| !name.contains('/'))
         .and_then(|name| contained_file(&dist.join(KIT_DIR), name))
     else {
-        return status(StatusCode::NOT_FOUND);
+        return StatusCode::NOT_FOUND.into_response();
     };
     match read_capped(&file).await {
         Some(bytes) => answer(bytes, &file, Source::Kit, CSP.to_owned()),
-        None => status(StatusCode::NOT_FOUND),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -233,16 +210,16 @@ async fn serve(
         deps.plugins.capabilities.lookup(&cap, deps.now(), &db)
     };
     let Some(grant) = grant else {
-        return status(StatusCode::NOT_FOUND);
+        return StatusCode::NOT_FOUND.into_response();
     };
     if let Some(name) = rest.strip_prefix(&format!("{KIT_PART}/")) {
         return kit(&deps, name).await;
     }
     let Some(file) = contained_file(&grant.web_dir, &rest) else {
-        return status(StatusCode::NOT_FOUND);
+        return StatusCode::NOT_FOUND.into_response();
     };
     let Some(bytes) = read_capped(&file).await else {
-        return status(StatusCode::NOT_FOUND);
+        return StatusCode::NOT_FOUND.into_response();
     };
     let html = content_type(&file).starts_with("text/html");
     let source = if grant.dev {
@@ -260,6 +237,6 @@ async fn serve(
             source,
             csp_for(&grant.network_origins),
         ),
-        Err(_) => status(StatusCode::BAD_GATEWAY),
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
     }
 }

@@ -269,7 +269,7 @@ END;",
               WHERE source IS NULL AND done_ts IS NULL;",
         )
     },
-    // 9: a todo's own channel and when its message was sent (`overlord_core::citation::provenance`), materialized: the
+    // 9: a todo's own channel and when its message was sent (`crate::citation::provenance`), materialized: the
     // Inbox filters, counts and draws by the channel, and orders its age by the message's time, for every row of a page.
     // An accepted proposal cites no message row, only `gmail-work:<id> (…)` in its source, which SQL cannot read a
     // channel's time from; so the backfill runs here, once, and the todo store writes both from then on.
@@ -3167,7 +3167,7 @@ fn backfill_provenance(c: &Connection) -> rusqlite::Result<()> {
         let rows: Vec<(String, String, Option<f64>)> = cited
             .query_map([&workspace, &id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        let (channel, sent) = overlord_core::citation::provenance(
+        let (channel, sent) = crate::citation::provenance(
             &source,
             rows.iter()
                 .map(|(ch, msg, ts)| (ch.as_str(), msg.as_str(), *ts)),

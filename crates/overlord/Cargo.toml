@@ -31,6 +31,8 @@ serde_urlencoded.workspace = true
 # `GET /agents/{id}/events`: its Server-Sent Events body is a `Stream` (`api::events`).
 futures-core.workspace = true
 futures-util.workspace = true
+# Newline-framed reads of a session child's pipes (`rpc::supervisor::lines`).
+tokio-util.workspace = true
 # A node's uplink to its central (`node::wire`, `node::run`).
 tokio-tungstenite.workspace = true
 rustls.workspace = true

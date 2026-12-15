@@ -1,8 +1,7 @@
 //! Session tools, as the agent (omp or Overlord's own) calls them or as they are typed into bash.
 //!
-//! Left out (removed with the pipeline): the `github` tool's pipeline gate lookup; after the protected-branch check a
-//! `pr_push` or `pr_create` passes. TS's object keys are a `serde_json::Map` in insertion order (JS would list an
-//! integer-like key first).
+//! A `github` tool's `pr_push` or `pr_create` passes once its protected-branch check does. A tool input's object keys
+//! are a `serde_json::Map` in insertion order, an integer-like key included.
 
 use serde_json::{Map, Value};
 
@@ -149,7 +148,6 @@ pub fn tool_verdict(
     probe: &dyn Probe,
     who: &Who<'_>,
 ) -> Result<Option<Hit>, ProbeError> {
-    let op = input.get("op").and_then(Value::as_str);
     if outside_main(who) && mcp_acts(tool) {
         return Ok(Some(Hit {
             rule: Rule::McpAction,
@@ -157,55 +155,94 @@ pub fn tool_verdict(
             in_text: false,
         }));
     }
-    if outside_main(who) && matches!(tool, "write" | "edit" | "ast_edit") {
-        let opened = input
-            .get("input")
-            .and_then(Value::as_str)
-            .into_iter()
-            .flat_map(str::lines)
-            .filter_map(|line| line.strip_prefix("@@:open "));
-        let given = input
-            .get("path")
-            .and_then(Value::as_str)
-            .into_iter()
-            .flat_map(|p| p.split(';'));
-        for named in given.chain(opened).map(js_trim) {
-            if controls_git(named, cwd, probe)? {
-                return Ok(Some(Hit {
-                    rule: Rule::GitControlWrite,
-                    matched: format!("{tool} {named}"),
-                    in_text: false,
-                }));
-            }
-        }
+    if outside_main(who)
+        && let Some(refused) = git_control_write(tool, input, cwd, probe)?
+    {
+        return Ok(Some(refused));
     }
+    let op = input.get("op").and_then(Value::as_str);
     if tool == "github" && (op == Some("pr_push") || op == Some("pr_create")) {
-        let present = |key: &str| input.get(key).filter(|v| !v.is_null());
-        let branch = match present("branch").or_else(|| present("head")) {
-            Some(Value::String(named)) => Some(named.clone()),
-            _ => probe.branch(cwd)?,
-        };
-        let protected_branch = match &branch {
-            Some(branch) => {
-                let repo = probe
-                    .config(cwd, "remote.origin.url")?
-                    .and_then(|url| github_slug(&url));
-                protected_set(probe, cwd, repo.as_deref())?.contains(branch)
-            }
-            None => false,
-        };
-        if op == Some("pr_push")
-            && protected_branch
-            && let Some(branch) = branch
-        {
+        return protected_pr_push(op == Some("pr_push"), input, cwd, probe);
+    }
+    host_path_reach(tool, input, cwd, probe, who)
+}
+
+/// A `write`, `edit` or `ast_edit` naming a path that controls git (hooks, config), for a session outside main.
+fn git_control_write(
+    tool: &str,
+    input: &Map<String, Value>,
+    cwd: &str,
+    probe: &dyn Probe,
+) -> Result<Option<Hit>, ProbeError> {
+    if !matches!(tool, "write" | "edit" | "ast_edit") {
+        return Ok(None);
+    }
+    let opened = input
+        .get("input")
+        .and_then(Value::as_str)
+        .into_iter()
+        .flat_map(str::lines)
+        .filter_map(|line| line.strip_prefix("@@:open "));
+    let given = input
+        .get("path")
+        .and_then(Value::as_str)
+        .into_iter()
+        .flat_map(|p| p.split(';'));
+    for named in given.chain(opened).map(js_trim) {
+        if controls_git(named, cwd, probe)? {
             return Ok(Some(Hit {
-                rule: Rule::GitPushProtected,
-                matched: format!("github pr_push {branch}"),
+                rule: Rule::GitControlWrite,
+                matched: format!("{tool} {named}"),
                 in_text: false,
             }));
         }
-        return Ok(None);
     }
+    Ok(None)
+}
+
+/// A `github` `pr_push` or `pr_create`: refused for a push to a protected branch. A `pr_create` passes, but its
+/// probes still run, so a probe that fails stops the check as for a push.
+fn protected_pr_push(
+    pushes: bool,
+    input: &Map<String, Value>,
+    cwd: &str,
+    probe: &dyn Probe,
+) -> Result<Option<Hit>, ProbeError> {
+    let present = |key: &str| input.get(key).filter(|v| !v.is_null());
+    let branch = match present("branch").or_else(|| present("head")) {
+        Some(Value::String(named)) => Some(named.clone()),
+        _ => probe.branch(cwd)?,
+    };
+    let protected_branch = match &branch {
+        Some(branch) => {
+            let repo = probe
+                .config(cwd, "remote.origin.url")?
+                .and_then(|url| github_slug(&url));
+            protected_set(probe, cwd, repo.as_deref())?.contains(branch)
+        }
+        None => false,
+    };
+    if pushes
+        && protected_branch
+        && let Some(branch) = branch
+    {
+        return Ok(Some(Hit {
+            rule: Rule::GitPushProtected,
+            matched: format!("github pr_push {branch}"),
+            in_text: false,
+        }));
+    }
+    Ok(None)
+}
+
+/// A tool whose `path` names a file of the session host, for a session barred from them.
+fn host_path_reach(
+    tool: &str,
+    input: &Map<String, Value>,
+    cwd: &str,
+    probe: &dyn Probe,
+    who: &Who<'_>,
+) -> Result<Option<Hit>, ProbeError> {
     if let Some(Value::String(path)) = input.get("path")
         && !tool.starts_with("mcp__")
     {

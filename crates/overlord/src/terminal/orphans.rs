@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use overlord_core::exec::{Call, Exec};
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Signal, kill_process_group};
 
 /// What the ledger asks of the host's processes.
 pub trait Processes: Send + Sync + std::fmt::Debug {
@@ -39,7 +39,7 @@ impl Processes for HostProcesses {
     }
 
     fn kill_group(&self, pid: u32) {
-        if let Some(group) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+        if let Some(group) = crate::processes::host::pid_of(pid) {
             let _ = kill_process_group(group, Signal::KILL);
         }
     }

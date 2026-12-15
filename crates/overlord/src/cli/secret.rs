@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::io::Read as _;
 
-use overlord_core::exec::Call;
+use overlord_core::exec::{COMMAND_NOT_FOUND, Call};
 use overlord_core::state::{StateDir, iso};
 use overlord_core::{Env, Error, Exec};
 use overlord_db::Db;
@@ -430,7 +430,7 @@ fn sops_decrypt(exec: &dyn Exec, env: &Env, file: &str) -> Result<String, Error>
     );
     let ran = exec.run(&call);
     // sops is exec'd directly, so 127 is the runner's own answer for a binary it could not start.
-    if ran.code == 127 && !ran.timed_out && ran.out.is_empty() {
+    if ran.code == COMMAND_NOT_FOUND && !ran.timed_out && ran.out.is_empty() {
         return Err(sops_failed(format!(
             "sops not runnable: {}",
             ran.err.trim()

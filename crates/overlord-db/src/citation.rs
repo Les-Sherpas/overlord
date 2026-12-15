@@ -1,9 +1,8 @@
 //! What a todo's citation says on its own: the channel a message came from and, when its id spells one, when it was
-//! sent. Shared by the todo store, which records both when a todo is written, and the db migration that backfilled them.
+//! sent. Frozen with migration step 9 (`backfill_provenance`), its only reader: it must keep backfilling what it did.
 
 /// The channels a finding may cite a message of.
-pub const MESSAGE_SOURCES: [&str; 5] =
-    ["gmail-work", "gmail-perso", "slack", "whatsapp", "imessage"];
+const MESSAGE_SOURCES: [&str; 5] = ["gmail-work", "gmail-perso", "slack", "whatsapp", "imessage"];
 
 /// The earliest and latest epoch seconds an id may read as: Gmail opened in 2004; past 2100 the bits are no time.
 const SENT_RANGE: std::ops::RangeInclusive<f64> = 1_072_915_200.0..=4_102_444_800.0;
@@ -11,7 +10,7 @@ const SENT_RANGE: std::ops::RangeInclusive<f64> = 1_072_915_200.0..=4_102_444_80
 /// The channel and message id a scan finding's citation names, as a scout writes it
 /// (`gmail-work:1a18bee9f2d03cb5 (https://mail.google.com/…)`): the prefix when it is a message channel, and the word
 /// after it. None for any other text (a bare link, `panel`).
-pub fn citation(source: &str) -> Option<(&'static str, &str)> {
+fn citation(source: &str) -> Option<(&'static str, &str)> {
     let (prefix, rest) = source.split_once(':')?;
     let channel = MESSAGE_SOURCES.into_iter().find(|c| *c == prefix)?;
     let id = rest.split_whitespace().next()?;
@@ -21,7 +20,7 @@ pub fn citation(source: &str) -> Option<(&'static str, &str)> {
 /// When a message was sent, as its channel's id spells it: a Gmail id's bits above the low 20 are its epoch
 /// milliseconds, a Slack id (`<channel>:<ts>`, or the bare ts) is its epoch seconds. None for a channel whose ids carry
 /// no time (`WhatsApp`, `iMessage`) or an id that does not read as a time.
-pub fn sent_ts(channel: &str, id: &str) -> Option<f64> {
+fn sent_ts(channel: &str, id: &str) -> Option<f64> {
     let ts = match channel {
         "gmail-work" | "gmail-perso" => {
             if id.len() != 16 {
@@ -43,7 +42,7 @@ pub fn sent_ts(channel: &str, id: &str) -> Option<f64> {
 /// cited): the first citation's channel and the earliest citation's time (its `msg_ts`, else what its id spells). A
 /// todo citing nothing reads both off a scan finding's citation in its `source`; else its channel is `source`
 /// and its time unknown.
-pub fn provenance<'a>(
+pub(crate) fn provenance<'a>(
     source: &str,
     cited: impl IntoIterator<Item = (&'a str, &'a str, Option<f64>)>,
 ) -> (String, Option<f64>) {

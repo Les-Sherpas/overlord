@@ -1,6 +1,6 @@
 //! The one way overlord runs a command and collects its output: captured, bounded by a timeout,
-//! never an error. [`Exec`] is the injected runner (`run.ts`'s `Run` type); [`RealExec`] spawns, [`FakeExec`] answers
-//! from a script for tests.
+//! never an error. [`Exec`] is the injected runner; [`RealExec`] spawns, `FakeExec` (feature `fakes`) answers from a
+//! script for tests.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -25,7 +25,15 @@ pub const CODE_GIT_VAR: &str = "OVERLORD_CODE_GIT";
 /// `RUN_TIMEOUT_MS`: the timeout of a call that names none.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The TS `AbortSignal`: fired once by whoever no longer wants the answer, read by the run it was handed to.
+/// The shell's "command not found" exit code: what a run answers when its program could not start.
+pub const COMMAND_NOT_FOUND: i32 = 127;
+
+/// How [`spawn_error`] starts the text for a bare program name not on `PATH`; [`Ran::program_missing`] reads it back.
+const NOT_ON_PATH: &str = "Executable not found";
+/// How [`spawn_error`] starts the text for a program path that does not exist; [`Ran::program_missing`] reads it back.
+const NO_SUCH_FILE: &str = "ENOENT:";
+
+/// A cancel signal: fired once by whoever no longer wants the answer, read by the run it was handed to.
 #[derive(Clone, Debug, Default)]
 pub struct Abort(Arc<AbortInner>);
 
@@ -83,7 +91,7 @@ pub enum CallEnv {
     Add(BTreeMap<String, String>),
 }
 
-/// One command to run, with `run.ts`'s options.
+/// One command to run, with its options.
 #[derive(Clone, Debug)]
 pub struct Call {
     pub argv: Vec<String>,
@@ -226,12 +234,12 @@ impl Ran {
     /// True when the command never started because its program does not exist, as opposed to a program that ran and
     /// exited 127.
     pub fn program_missing(&self) -> bool {
-        self.code == 127
-            && (self.err.starts_with("Executable not found") || self.err.starts_with("ENOENT:"))
+        self.code == COMMAND_NOT_FOUND
+            && (self.err.starts_with(NOT_ON_PATH) || self.err.starts_with(NO_SUCH_FILE))
     }
 }
 
-/// Runs a command: `run.ts`'s `Run`, injected so a test never spawns.
+/// Runs a command, injected so a test never spawns.
 pub trait Exec: Send + Sync + std::fmt::Debug {
     fn run(&self, call: &Call) -> Ran;
     #[cfg(feature = "rt")]
@@ -319,9 +327,9 @@ fn own_group() -> bool {
     rustix::termios::tcgetpgrp(&tty).ok() != Some(rustix::process::getpgrp())
 }
 
-/// A missing binary is a fact about this host, not a crash: `127` is what callers read.
+/// A missing binary is a fact about this host, not a crash: [`COMMAND_NOT_FOUND`] is what callers read.
 fn cannot_start(err: impl std::fmt::Display) -> Ran {
-    Ran::code(127).with_err(err.to_string())
+    Ran::code(COMMAND_NOT_FOUND).with_err(err.to_string())
 }
 
 /// The `code` of a run whose child started but could not be waited on: no exit status exists, and `127` would tell
@@ -345,10 +353,10 @@ pub(crate) fn spawn_error(program: &str, e: &std::io::Error) -> String {
     use std::io::ErrorKind;
     match e.kind() {
         ErrorKind::NotFound if !program.contains('/') => {
-            format!("Executable not found in $PATH: \"{program}\"")
+            format!("{NOT_ON_PATH} in $PATH: \"{program}\"")
         }
         ErrorKind::NotFound => {
-            format!("ENOENT: no such file or directory, posix_spawn '{program}'")
+            format!("{NO_SUCH_FILE} no such file or directory, posix_spawn '{program}'")
         }
         ErrorKind::PermissionDenied => {
             format!("EACCES: permission denied, posix_spawn '{program}'")
@@ -524,7 +532,7 @@ fn aborted(call: &Call) -> bool {
     call.abort.as_ref().is_some_and(Abort::is_aborted)
 }
 
-/// The run's answer, from how it ended. `aborted` is the signal's state at the end, as TS reads it. `out` is text, or
+/// The run's answer, from how it ended. `aborted` is the signal's state at the end. `out` is text, or
 /// bytes when the call asked [`Call::raw_out`].
 fn ran(status: ExitStatus, stop: Stop, call: &Call, out: Vec<u8>, err: &[u8]) -> Ran {
     let aborted = aborted(call);
@@ -705,8 +713,9 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
-/// Answers from a script: the first rule whose text is a substring of `argv.join(" ")`, else `otherwise`, else 127.
-/// Records every call, so a test can prove what ran and what did not.
+/// Answers from a script: the first rule whose text is a substring of `argv.join(" ")`, else `otherwise`, else
+/// [`COMMAND_NOT_FOUND`]. Records every call, so a test can prove what ran and what did not.
+#[cfg(any(test, feature = "fakes"))]
 #[derive(Debug, Default)]
 pub struct FakeExec {
     script: Vec<(String, Ran)>,
@@ -714,6 +723,7 @@ pub struct FakeExec {
     calls: Mutex<Vec<Call>>,
 }
 
+#[cfg(any(test, feature = "fakes"))]
 impl FakeExec {
     pub fn new() -> FakeExec {
         FakeExec::default()
@@ -742,6 +752,7 @@ impl FakeExec {
     }
 }
 
+#[cfg(any(test, feature = "fakes"))]
 impl Exec for FakeExec {
     fn run(&self, call: &Call) -> Ran {
         self.calls

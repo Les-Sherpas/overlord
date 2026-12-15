@@ -306,8 +306,20 @@ fn omp_labels(
             state.dump_tools.len()
         ));
     }
-    let mut blocks = Vec::with_capacity(sources.blocks.len());
-    for (i, (text, block)) in state.system_prompt.iter().zip(sources.blocks).enumerate() {
+    Ok((
+        labelled_blocks(&state.system_prompt, sources.blocks, ours)?,
+        labelled_tools(&state.dump_tools, sources.tools)?,
+    ))
+}
+
+/// The blocks with omp's spans, each span checked to fit its block and to be omp's, Overlord's two texts renamed.
+fn labelled_blocks(
+    texts: &[String],
+    sources: Vec<OmpBlockSources>,
+    ours: &OverlordTexts<'_>,
+) -> Result<Vec<PromptBlock>, String> {
+    let mut blocks = Vec::with_capacity(sources.len());
+    for (i, (text, block)) in texts.iter().zip(sources).enumerate() {
         let len = utf16_len(text);
         let mut spans = block.spans;
         for span in &mut spans {
@@ -335,15 +347,23 @@ fn omp_labels(
             spans,
         });
     }
-    let mut tools = Vec::with_capacity(sources.tools.len());
-    for (tool, source) in state.dump_tools.iter().zip(sources.tools) {
+    Ok(blocks)
+}
+
+/// The tools with their origins, each origin checked to name the tool beside it.
+fn labelled_tools(
+    tools: &[OmpTool],
+    sources: Vec<OmpToolSource>,
+) -> Result<Vec<PromptTool>, String> {
+    let mut labelled = Vec::with_capacity(sources.len());
+    for (tool, source) in tools.iter().zip(sources) {
         if tool.name != source.name {
             return Err(format!(
                 "tool origin {:?} beside tool {:?}",
                 source.name, tool.name
             ));
         }
-        tools.push(PromptTool {
+        labelled.push(PromptTool {
             name: tool.name.clone(),
             description: tool.description.clone(),
             parameters: tool.parameters.clone(),
@@ -352,7 +372,7 @@ fn omp_labels(
             mcp_server: source.mcp_server,
         });
     }
-    Ok((blocks, tools))
+    Ok(labelled)
 }
 
 /// How omp renders Overlord's MCP instructions in the append slot: `### <server>\n<text>`, the text cut at
