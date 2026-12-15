@@ -470,6 +470,35 @@ async fn a_red_head_is_restarted_once_and_a_second_red_opens_one_ticket() {
 }
 
 #[tokio::test]
+async fn a_restart_whose_links_name_no_attempt_is_ticketed_when_red_after_its_pending_round() {
+    let w = world();
+    let host = w.host();
+    let history = |state: &str| {
+        [
+            ran_by_job(7, state, 9),
+            ran(6, "SUCCESS", 8),
+            ran(5, "SUCCESS", 7),
+        ]
+    };
+
+    let red = reads(&history("FAILURE"));
+    assert_eq!(w.pass(&host, &red).await.unwrap(), CiOutcome::Restarted(9));
+    assert_eq!(
+        w.pass(&host, &red).await.unwrap(),
+        CiOutcome::Idle,
+        "a red read before the restart's jobs turn pending is still the first attempt's"
+    );
+    let pending = reads(&history("PENDING"));
+    assert_eq!(w.pass(&host, &pending).await.unwrap(), CiOutcome::Idle);
+    assert_eq!(
+        w.pass(&host, &red).await.unwrap(),
+        CiOutcome::Ticket("ci-main-0000007".to_owned()),
+        "the pending round was kept across passes, so this red is the restart's"
+    );
+    assert_eq!(host.dispatched.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn a_head_that_goes_green_on_the_restart_opens_no_ticket_and_is_listed_in_the_next_one() {
     let w = world();
     let host = w.host();
