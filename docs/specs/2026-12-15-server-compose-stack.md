@@ -67,8 +67,9 @@ in a 0750 directory); overlordd's user is in overlord-cdp, no session user is; n
 | caddy | 2400 | caddy (2400) | – | /var/lib/caddy |
 
 `OVERLORD_SESSION_POOL_SIZE` (default 16, 1…32) picks how many pool users overlordd leases (`OVERLORD_SESSION_USERS`).
-`docker/server/renumber-accounts` gives a host's existing accounts these numbers once, re-owning their files, so the
-systemd install and the stack read the same disk and a rollback needs no chown.
+`docker/server/renumber-accounts` gives a host's existing accounts these numbers once, re-owning their files (outside
+/var/lib/docker and /var/lib/containerd, whose image layers keep their own numbers), so the systemd install and the
+stack read the same disk and a rollback needs no chown.
 
 ## 4. Host layout
 
