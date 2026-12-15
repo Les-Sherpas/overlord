@@ -1,21 +1,21 @@
 {
   "notice": "task-link",
   "version": 2,
-  "task": "ticket-autoclose-multi-pr",
+  "task": "example-task",
   "event": "pr-merged",
-  "slot": 334,
-  "repo": "les-sherpas/overlord",
-  "pr": 1281,
-  "merge_sha": "041e5ee36818b9e9fd81ce876d7d1bd914f5fe2e",
+  "slot": 5,
+  "repo": "acme/widgets",
+  "pr": 41,
+  "merge_sha": "1111111111111111111111111111111111111111",
   "left": [
     {
-      "repo": "les-sherpas/overlord",
-      "branch": "fix/ci-red-cause-excerpt",
-      "pr": 1282
+      "repo": "acme/widgets",
+      "branch": "fix/example-part-two",
+      "pr": 42
     },
     {
-      "repo": "les-sherpas/vigie",
-      "branch": "feat/ticket-autoclose-multi-pr",
+      "repo": "acme/gadgets",
+      "branch": "feat/example-task",
       "pr": null
     }
   ]

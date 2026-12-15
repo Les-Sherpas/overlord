@@ -1,9 +1,9 @@
 {
   "notice": "task-link",
   "version": 2,
-  "task": "ticket-autoclose-multi-pr",
+  "task": "example-task",
   "event": "pr-closed",
-  "slot": 337,
-  "repo": "les-sherpas/overlord",
-  "pr": 1282
+  "slot": 7,
+  "repo": "acme/widgets",
+  "pr": 42
 }

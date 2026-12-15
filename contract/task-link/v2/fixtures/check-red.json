@@ -1,15 +1,15 @@
 {
   "notice": "task-link",
   "version": 2,
-  "task": "ticket-autoclose-multi-pr",
+  "task": "example-task",
   "event": "check-red",
-  "slot": 334,
-  "repo": "les-sherpas/overlord",
-  "pr": 1281,
-  "head": "efa221ec1324039cb9b6cc2fc3ad831a9afd2210",
-  "check": "linux-rust",
-  "url": "https://ci.sherpas.com/repos/1/pipeline/9",
+  "slot": 5,
+  "repo": "acme/widgets",
+  "pr": 41,
+  "head": "2222222222222222222222222222222222222222",
+  "check": "rust",
+  "url": "https://github.com/acme/widgets/actions/runs/1001/job/2002",
   "failed_step": {
-    "step": "linux-rust/test"
+    "step": "rust/test"
   }
 }
