@@ -364,3 +364,101 @@ async fn a_merge_the_base_branch_policy_blocks_goes_back_to_ready_and_the_orches
     );
     assert_eq!(told(&fx, "Ann"), Vec::<String>::new());
 }
+
+/// [`called`], with overlordd's App installed on the repository (its token reads and lands everything else, but no
+/// ruleset lists it as a bypass actor) and `merge.admin` `off`; `github.accounts` maps the owner to `alice`, another
+/// person's account.
+fn called_under_off(fx: &mut Fx) -> crate::github_app::daemon::tests::Rig {
+    called(fx);
+    let mut app =
+        crate::github_app::daemon::tests::rig(&["/repos/alice-dev/minutier/installation"]);
+    fx.swarm.github = Arc::new(std::mem::replace(
+        &mut app.github,
+        crate::github_app::daemon::DaemonGithub::none(),
+    ));
+    crate::store::stored::store_value(&fx.db(), KEY, "merge.admin", "off", T0).unwrap();
+    crate::store::stored::store_value(&fx.db(), KEY, "github.accounts", "alice-dev=alice", T0)
+        .unwrap();
+    fx.exec
+        .on("gh auth token -u alice", Ran::ok("gho_alice\n".to_owned()));
+    open(
+        fx,
+        HEAD_A,
+        "MERGEABLE",
+        "BLOCKED",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    app
+}
+
+#[tokio::test]
+async fn under_merge_admin_off_a_policy_blocked_merge_lands_as_the_hosts_own_user_only() {
+    let mut fx = Fx::new();
+    let _app = called_under_off(&mut fx);
+    // The person who runs this Overlord, in another workspace: one login holds on the host.
+    init_workspace(&fx.db(), "/other", "Other", T0, &WorkspaceFields::default()).unwrap();
+    crate::store::stored::store_value(&fx.db(), "/other", "github.user", "loup", T0).unwrap();
+    fx.exec
+        .on("gh auth token -u loup", Ran::ok("gho_loup\n".to_owned()));
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    assert_eq!(
+        fx.exec.tokens(&format!("repos/{MERGE_REPO}/pulls/5/merge")),
+        [Some("gho_loup".to_owned())],
+        "merged once, as the host's own user"
+    );
+    assert!(
+        fx.exec.calls("gh auth token -u alice").is_empty(),
+        "another person's account is never read for it"
+    );
+    assert_eq!(
+        fx.exec.tokens("gh pr view").first(),
+        Some(&Some("ghs_app".to_owned())),
+        "the reads stay the App's"
+    );
+    assert_eq!(
+        merge_slot_now(&fx).note.as_deref(),
+        Some("landing: merged as eeeeeee")
+    );
+    let line: String = fx
+        .db()
+        .conn()
+        .query_row(
+            "SELECT text FROM ticket_history WHERE workspace=?1 AND slug='fix' AND kind='pr_merged'",
+            [KEY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        line.contains("merged past its base branch policy as gh account loup")
+            && line.contains("the required review was skipped"),
+        "{line}"
+    );
+    assert_eq!(told(&fx, "Orch"), Vec::<String>::new(), "nothing to raise");
+}
+
+#[tokio::test]
+async fn without_the_hosts_own_github_user_a_policy_blocked_merge_is_refused_never_tried_as_anyone_else()
+ {
+    let mut fx = Fx::new();
+    let _app = called_under_off(&mut fx);
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    assert!(
+        merges(&fx).is_empty(),
+        "no merge tried, as the App or as alice"
+    );
+    assert_eq!(
+        fx.exec.calls("gh auth token -u alice"),
+        Vec::<String>::new()
+    );
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Called);
+    let orch = told(&fx, "Orch");
+    assert_eq!(orch.len(), 1, "{orch:?}");
+    assert!(
+        orch[0].contains("only as the person who runs it") && orch[0].contains("github.user"),
+        "{orch:?}"
+    );
+}
