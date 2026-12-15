@@ -1,7 +1,7 @@
 import { workspacesQuery } from "@overlord/api/shell/query";
-import { snapshotQuery } from "@overlord/api/snapshot";
 import { NO_VOCAB } from "@overlord/api/vocab";
 import { titleOf } from "@overlord/core/title";
+import { vocabQuery } from "@overlord/core/vocab";
 import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { createRootRouteWithContext, Outlet, useLocation, useSearch } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
@@ -24,11 +24,7 @@ function Root() {
   const workspace = workspaces.data?.find((w) => w.key === project);
   const label = workspace === undefined ? null : (workspace.name ?? workspace.key);
   // The page names use the workspace's words, read from the snapshot the shell polls.
-  const vocab = useQuery({
-    ...snapshotQuery(project),
-    enabled: false,
-    select: (snapshot) => snapshot.vocab,
-  }).data;
+  const vocab = useQuery({ ...vocabQuery(project), enabled: false }).data;
   const last = useRef(pathname);
   const mainRef = useRef<HTMLDivElement>(null);
   useEffect(() => {

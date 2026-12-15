@@ -7,6 +7,7 @@ import { cn } from "cn";
 import { CpuIcon, SearchIcon } from "lucide-react";
 import { type ComponentProps, type KeyboardEvent, type RefObject, useId, useRef } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
+import { ErrorLine } from "@/components/ErrorLine";
 import { Button } from "@/components/ui/button";
 import { ALT, ALT_NAME } from "./keys";
 import { ChipChevron, type ChipTone, ChipValue, MetaChip } from "./MetaChip";
@@ -362,14 +363,14 @@ export function ModelPicker({
                 : null}
             </div>
             {models.listError === null ? null : (
-              <p className="shrink-0 px-2 py-1 text-xs text-destructive" role="alert">
+              <ErrorLine className="shrink-0 px-2 py-1" size="xs">
                 {messageOf(models.listError)}
-              </p>
+              </ErrorLine>
             )}
             {models.switchError === null ? null : (
-              <p className="shrink-0 px-2 py-1 text-xs text-destructive" role="alert">
+              <ErrorLine className="shrink-0 px-2 py-1" size="xs">
                 {messageOf(models.switchError)}
-              </p>
+              </ErrorLine>
             )}
             {!models.loaded || rows.length > 0 ? null : (
               <p className="shrink-0 px-2 py-1 text-xs text-muted-foreground">
@@ -409,9 +410,9 @@ export function ModelPicker({
               </div>
             </div>
             {thinking.error === null ? null : (
-              <p className="shrink-0 px-2 pb-1 text-xs text-destructive" role="alert">
+              <ErrorLine className="shrink-0 px-2 pb-1" size="xs">
                 {thinking.error}
-              </p>
+              </ErrorLine>
             )}
           </Popover.Popup>
         </Popover.Positioner>

@@ -7,6 +7,7 @@ import { usePanel } from "@overlord/core/panel/context";
 import { agoPast } from "@overlord/core/time";
 import { ChevronDownIcon, ChevronUpIcon, MessageCircleQuestionIcon, XIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
+import { ErrorLine } from "@/components/ErrorLine";
 import { ROW_FOCUS } from "@/components/panel/Section";
 import { AnimatedItem, AnimatedList } from "@/components/ui/animated-list";
 import { Button } from "@/components/ui/button";
@@ -92,9 +93,9 @@ function Question({
         </div>
       )}
       {failure === null ? null : (
-        <p className="px-1.5 text-xs text-destructive text-pretty" role="alert">
+        <ErrorLine className="px-1.5 text-pretty" size="xs">
           {failure}
-        </p>
+        </ErrorLine>
       )}
     </AnimatedItem>
   );

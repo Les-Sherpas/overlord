@@ -13,15 +13,14 @@ import {
   CLEAR_SELECTION,
   ELEMENT,
   type FrameRect,
-  isAppShortcut,
   KEY,
   type Picked,
   READY,
   SCHEME,
-  SCHEME_ATTRIBUTE,
   SELECTION,
   UNSELECT,
 } from "@overlord/core/artifacts/kit/messages";
+import { forwardAppShortcuts, fromParent, setSchemeAttribute } from "../../../components/frameKit";
 
 /** The most characters a report quotes. */
 const MAX_TEXT = 2000;
@@ -96,7 +95,7 @@ function textOf(el: Element): string {
 }
 
 function setScheme(doc: Document, scheme: unknown): void {
-  doc.documentElement.setAttribute(SCHEME_ATTRIBUTE, scheme === "dark" ? "dark" : "light");
+  setSchemeAttribute(doc, scheme === "dark" ? "dark" : "light");
 }
 
 /** What the document's selection holds, when there is one with words in it. */
@@ -119,14 +118,6 @@ function selectionOf(doc: Document): Picked | null {
     tag: el.localName,
     text,
   };
-}
-
-/** The parent's message, as `{type, scheme?, on?}`; null for anything else or from anyone else. */
-function readParent(event: MessageEvent, parent: Window): Record<string, unknown> | null {
-  const data: unknown = event.data;
-  return event.source === parent && typeof data === "object" && data !== null
-    ? (data as Record<string, unknown>)
-    : null;
 }
 
 /** An element with an inline style: HTML's, and SVG's. */
@@ -164,6 +155,56 @@ function pickCursor(doc: Document) {
   };
 }
 
+/**
+ * The selection's reports: once it settles (mouse up, or a pause: a long press or Shift+Arrows has no mouse up), and
+ * its going once it collapses; the same selection is not reported twice. Nothing while `citing()`: Cite element is on.
+ */
+function selectionReports(doc: Document, citing: () => boolean, post: Post, unselect: () => void) {
+  let pressed = false;
+  let settle = 0;
+  let reported = "";
+  const report = (): void => {
+    window.clearTimeout(settle);
+    const picked = citing() ? null : selectionOf(doc);
+    if (picked === null) {
+      return;
+    }
+    const key = JSON.stringify(picked);
+    if (key !== reported) {
+      reported = key;
+      post(SELECTION, picked);
+    }
+  };
+  return {
+    /** The mouse went down: a selection being dragged is not reported until it comes up. */
+    press: (): void => {
+      pressed = true;
+    },
+    /** The mouse came up: the selection is reported now. */
+    release: (): void => {
+      pressed = false;
+      report();
+    },
+    /** The selection changed: its going is reported now, a new one once it settles. */
+    change: (): void => {
+      window.clearTimeout(settle);
+      if (citing()) {
+        return;
+      }
+      if (doc.getSelection()?.isCollapsed ?? true) {
+        if (reported !== "") {
+          reported = "";
+          unselect();
+        }
+      } else if (!pressed) {
+        settle = window.setTimeout(report, SETTLE_MS);
+      }
+    },
+    /** Drops a report still waiting to settle. */
+    stop: (): void => window.clearTimeout(settle),
+  };
+}
+
 /** Installs the bridge on `win`, reporting to `parent`; the returned function removes it (tests). */
 export function install(win: Window, parent: Window = win.parent): () => void {
   const doc = win.document;
@@ -176,87 +217,43 @@ export function install(win: Window, parent: Window = win.parent): () => void {
   const outline = hoverOutline();
   const cursor = pickCursor(doc);
   let citing = false;
-  let pressed = false;
-  let settle = 0;
-  let reported = "";
+  const selection = selectionReports(
+    doc,
+    () => citing,
+    post,
+    () => parent.postMessage({ artifact_load_token: token, type: UNSELECT }, "*"),
+  );
+  /** What each of the parent's messages (`{type, scheme?, on?}`) does, by its `type`. */
+  const onMessage = new Map<unknown, (message: Record<string, unknown>) => void>([
+    [SCHEME, (message) => setScheme(doc, message["scheme"])],
+    [
+      CITE_ELEMENT,
+      (message) => {
+        citing = message["on"] === true;
+        outline.clear();
+        cursor(citing);
+      },
+    ],
+    [CLEAR_SELECTION, () => doc.getSelection()?.removeAllRanges()],
+  ]);
   parent.postMessage({ artifact_load_token: token, type: READY }, "*");
   setScheme(doc, query.get("overlord_scheme"));
   win.addEventListener(
     "message",
     (event) => {
-      const message = readParent(event, parent);
-      if (message?.["type"] === SCHEME) {
-        setScheme(doc, message["scheme"]);
-      } else if (message?.["type"] === CITE_ELEMENT) {
-        citing = message["on"] === true;
-        outline.clear();
-        cursor(citing);
-      } else if (message?.["type"] === CLEAR_SELECTION) {
-        doc.getSelection()?.removeAllRanges();
+      const message = fromParent(event, parent);
+      if (message !== null) {
+        onMessage.get(message["type"])?.(message);
       }
     },
     { signal },
   );
-  doc.addEventListener(
-    "keydown",
-    (event) => {
-      if (isAppShortcut(event)) {
-        const { altKey, code, ctrlKey, key, metaKey, shiftKey } = event;
-        parent.postMessage(
-          { altKey, artifact_load_token: token, code, ctrlKey, key, metaKey, shiftKey, type: KEY },
-          "*",
-        );
-      }
-    },
-    { capture: true, signal },
+  forwardAppShortcuts(doc, signal, (key) =>
+    parent.postMessage({ ...key, artifact_load_token: token, type: KEY }, "*"),
   );
-  // The selection is reported once it settles (mouse up, or a pause: a long press or Shift+Arrows has no mouse up),
-  // and its going is reported when it collapses; the same selection is not reported twice.
-  const report = (): void => {
-    window.clearTimeout(settle);
-    const picked = citing ? null : selectionOf(doc);
-    if (picked === null) {
-      return;
-    }
-    const key = JSON.stringify(picked);
-    if (key !== reported) {
-      reported = key;
-      post(SELECTION, picked);
-    }
-  };
-  doc.addEventListener(
-    "mousedown",
-    () => {
-      pressed = true;
-    },
-    { capture: true, signal },
-  );
-  doc.addEventListener(
-    "mouseup",
-    () => {
-      pressed = false;
-      report();
-    },
-    { signal },
-  );
-  doc.addEventListener(
-    "selectionchange",
-    () => {
-      window.clearTimeout(settle);
-      if (citing) {
-        return;
-      }
-      if (doc.getSelection()?.isCollapsed ?? true) {
-        if (reported !== "") {
-          reported = "";
-          parent.postMessage({ artifact_load_token: token, type: UNSELECT }, "*");
-        }
-      } else if (!pressed) {
-        settle = window.setTimeout(report, SETTLE_MS);
-      }
-    },
-    { signal },
-  );
+  doc.addEventListener("mousedown", selection.press, { capture: true, signal });
+  doc.addEventListener("mouseup", selection.release, { signal });
+  doc.addEventListener("selectionchange", selection.change, { signal });
   doc.addEventListener(
     "mouseover",
     (event) => {
@@ -298,7 +295,7 @@ export function install(win: Window, parent: Window = win.parent): () => void {
     { capture: true, signal },
   );
   return () => {
-    window.clearTimeout(settle);
+    selection.stop();
     outline.clear();
     cursor(false);
     stop.abort();

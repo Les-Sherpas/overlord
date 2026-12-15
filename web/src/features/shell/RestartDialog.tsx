@@ -6,6 +6,7 @@
 
 import { type RestartTiming, useRestartDialog } from "@overlord/core/restart/restart";
 import { useRef } from "react";
+import { ErrorLine } from "@/components/ErrorLine";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -47,11 +48,7 @@ export function RestartDialog({
               : "overlordd stops and starts again. This panel disconnects for a few seconds and reconnects by itself. Every session stops and resumes on its stored launch spec and session file: a turn that was running continues where it stopped, and a tool call it was making is cut, so the session is told to check what it did. Commands started with run_process keep running; jobs a worker held run again."}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        {problem === null ? null : (
-          <p className="text-destructive text-sm" role="alert">
-            {problem}
-          </p>
-        )}
+        {problem === null ? null : <ErrorLine>{problem}</ErrorLine>}
         <AlertDialogFooter>
           {phase.kind === "lost" ? (
             <>

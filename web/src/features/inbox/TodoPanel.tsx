@@ -23,7 +23,7 @@ import {
   SendIcon,
   Undo2Icon,
 } from "lucide-react";
-import { type Ref, useCallback, useId } from "react";
+import { type Ref, useId } from "react";
 import { SourceMarks } from "@/components/SourceMark";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,6 +38,7 @@ import { useIsMobile } from "@/components/ui/use-mobile";
 import { DockRow } from "@/features/dock/DockRow";
 import { StatusBadge } from "@/features/sessions/StatusBadge";
 import { Fact } from "@/features/table/panelParts";
+import { useFocusedRef } from "@/lib/focusedRef";
 import { followInApp, type InAppLink } from "@/lib/links";
 import { PhoneMore, PrimaryPair, Tip } from "./actionGroups";
 import { CommittedBadge, TodoAge } from "./columns";
@@ -51,7 +52,7 @@ const DATE_TIME = new Intl.DateTimeFormat(LOCALE, { dateStyle: "medium", timeSty
 export function TodoPanel({
   row,
   sessionChatLink,
-  panelRef,
+  ref,
   now,
   onClose,
   onLeave,
@@ -60,7 +61,7 @@ export function TodoPanel({
   readonly row: TodoRow;
   /** The carrying ticket's session chat; null when it has no session, or the todo no ticket. */
   readonly sessionChatLink: InAppLink | null;
-  readonly panelRef: Ref<HTMLElement>;
+  readonly ref: Ref<HTMLElement>;
   readonly now: number;
   readonly onClose: () => void;
 }) {
@@ -69,17 +70,7 @@ export function TodoPanel({
   const titleId = useId();
   // The panel is portaled into the dock once its tab's body exists: it takes the focus as it mounts (a row swapped in is
   // a new mount, keyed by id), so Escape and its actions answer at once.
-  const ref = useCallback(
-    (el: HTMLElement | null) => {
-      el?.focus();
-      if (typeof panelRef === "function") {
-        panelRef(el);
-      } else if (panelRef !== null) {
-        panelRef.current = el;
-      }
-    },
-    [panelRef],
-  );
+  const focused = useFocusedRef(ref);
   return (
     <section
       aria-labelledby={titleId}
@@ -91,7 +82,7 @@ export function TodoPanel({
           onClose();
         }
       }}
-      ref={ref}
+      ref={focused}
       tabIndex={-1}
     >
       <DockRow

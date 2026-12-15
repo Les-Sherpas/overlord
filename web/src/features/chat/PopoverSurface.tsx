@@ -1,7 +1,7 @@
 import { MOTION_DURATION_S, MOTION_EASE } from "@overlord/core/tokens/motion";
 import { cn } from "cn";
 import type { ComponentProps, ReactNode } from "react";
-import { Kbd } from "./ComposerHint";
+import { HintKey } from "./ComposerHint";
 
 /**
  * A popup in the command bar's grammar: a 10px popover surface at elevation 2 with a hairline ring, a one-line heading
@@ -54,5 +54,5 @@ export function PopoverHeading({
 
 /** One key of a popup's heading. */
 export function PopoverKey({ children }: { readonly children: ReactNode }) {
-  return <Kbd>{children}</Kbd>;
+  return <HintKey>{children}</HintKey>;
 }

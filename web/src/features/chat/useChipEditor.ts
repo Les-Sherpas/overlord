@@ -115,6 +115,19 @@ function copyWire(
   return true;
 }
 
+/** What a cut of `[from, to)` takes from the box: the selection grown to every chip it touches whole. */
+function cutRange(
+  refs: readonly RefRange[],
+  from: number,
+  to: number,
+): { readonly start: number; readonly end: number } {
+  const touched = refs.filter((r) => r.start < to && r.end > from);
+  return {
+    end: Math.max(to, ...touched.map((r) => r.end)),
+    start: Math.min(from, ...touched.map((r) => r.start)),
+  };
+}
+
 /**
  * Where the selection of `field` starts once it settles: a caret never rests inside a chip, it steps over it the way
  * it came (from `caret`), and the box's own caret is moved there.
@@ -135,35 +148,22 @@ function settledCaret(
 }
 
 /**
- * The composer's text and its chips: the editor state, the layer behind the box that draws each chip (`mirror`), and the
- * ways text goes in. `box` is the textarea; `catalog` names the skills and commands a typed word may become a chip of;
- * `initial` is a kept draft's text, caret and chips, null for an empty box.
+ * What follows each drawing of the box: the caret a kept draft (`initial`) was left with, put back on mount without
+ * taking the focus; the caret an edit asked for (`caretAfter`), put back once its text is drawn; the chip layer
+ * (`mirror`) scrolled with the box; and the text as last drawn (`drawnText`).
  */
-export function useChipEditor(
+function useDrawnBox(
   box: RefObject<HTMLTextAreaElement | null>,
-  catalog: Catalog | null,
-  initial: Pick<EditorState, "caret" | "refs" | "text"> | null,
+  initial: Pick<EditorState, "caret"> | null,
+  text: string,
 ) {
-  const [editor, dispatch] = useReducer(editorReducer, initial, (draft) =>
-    draft === null ? EMPTY_EDITOR : { ...EMPTY_EDITOR, ...draft },
-  );
-  const { caret, refs, text } = editor;
   /** The layer behind the box that draws each chip, scrolled with it. */
   const mirror = useRef<HTMLDivElement>(null);
-  /** Every chip made here, by label: an undo, a redo or a drag puts a label back as bare text (`adoptLabels`). */
-  const known = useRef(
-    new Map<string, Chip>((initial?.refs ?? []).map((r) => [chipLabel(r.chip), r.chip])),
-  );
-  /** The chip the edit under way writes: the next change of the box tracks it. */
-  const writing = useRef<RefRange | null>(null);
-  /** Something was just typed or pasted: once drawn, a word typed in full may become a chip (`nextPromotion`). */
-  const promote = useRef(false);
   /** Where the caret goes once the text a completion or the tree wrote is drawn. */
   const caretAfter = useRef<number | null>(null);
   /** The box's text as last drawn: a prompt that lands clears the box only if nothing was typed since it went. */
   const drawnText = useRef(text);
 
-  // A kept draft comes back with its caret where it was, without taking the focus.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, on mount: the caret the draft was left with.
   useLayoutEffect(() => {
     if (initial !== null) {
@@ -185,6 +185,78 @@ export function useChipEditor(
     }
     drawnText.current = text;
   });
+
+  return { caretAfter, drawnText, mirror };
+}
+
+/**
+ * A word typed in full becomes its chip once drawn, the caret staying where it was among the words around it. Only after
+ * an insert (`promote`, which it clears), and once the edit that ended it is over: the browser refuses an edit of its
+ * own from inside another one's events.
+ */
+function useChipPromotion({
+  box,
+  promote,
+  editor,
+  catalog,
+  replace,
+}: {
+  readonly box: RefObject<HTMLTextAreaElement | null>;
+  readonly promote: RefObject<boolean>;
+  readonly editor: Pick<EditorState, "caret" | "refs" | "text">;
+  readonly catalog: Catalog | null;
+  readonly replace: (
+    start: number,
+    end: number,
+    insert: string,
+    to: { readonly chip: Chip; readonly after: number },
+  ) => void;
+}) {
+  const { caret, refs, text } = editor;
+  useEffect(() => {
+    if (!promote.current) {
+      return;
+    }
+    promote.current = false;
+    const token = promotionOf(text, caret, refs, catalog);
+    if (token === null) {
+      return;
+    }
+    queueMicrotask(() => {
+      // Typed on since: the next edit promotes from its own text.
+      if (box.current?.value === text) {
+        replace(token.start, token.end, chipLabel(token.chip), {
+          after: token.after,
+          chip: token.chip,
+        });
+      }
+    });
+  });
+}
+
+/**
+ * The composer's text and its chips: the editor state, the layer behind the box that draws each chip (`mirror`), and the
+ * ways text goes in. `box` is the textarea; `catalog` names the skills and commands a typed word may become a chip of;
+ * `initial` is a kept draft's text, caret and chips, null for an empty box.
+ */
+export function useChipEditor(
+  box: RefObject<HTMLTextAreaElement | null>,
+  catalog: Catalog | null,
+  initial: Pick<EditorState, "caret" | "refs" | "text"> | null,
+) {
+  const [editor, dispatch] = useReducer(editorReducer, initial, (draft) =>
+    draft === null ? EMPTY_EDITOR : { ...EMPTY_EDITOR, ...draft },
+  );
+  const { caret, refs, text } = editor;
+  const { caretAfter, drawnText, mirror } = useDrawnBox(box, initial, text);
+  /** Every chip made here, by label: an undo, a redo or a drag puts a label back as bare text (`adoptLabels`). */
+  const known = useRef(
+    new Map<string, Chip>((initial?.refs ?? []).map((r) => [chipLabel(r.chip), r.chip])),
+  );
+  /** The chip the edit under way writes: the next change of the box tracks it. */
+  const writing = useRef<RefRange | null>(null);
+  /** Something was just typed or pasted: once drawn, a word typed in full may become a chip (`nextPromotion`). */
+  const promote = useRef(false);
 
   const remember = (chips: readonly RefRange[]) => {
     for (const r of chips) {
@@ -252,27 +324,7 @@ export function useChipEditor(
     replace(0, text.length, next);
   };
 
-  // A word typed in full becomes its chip once drawn, the caret staying where it was among the words around it. Once
-  // the edit that ended it is over: the browser refuses an edit of its own from inside another one's events.
-  useEffect(() => {
-    if (!promote.current) {
-      return;
-    }
-    promote.current = false;
-    const token = promotionOf(text, caret, refs, catalog);
-    if (token === null) {
-      return;
-    }
-    queueMicrotask(() => {
-      // Typed on since: the next edit promotes from its own text.
-      if (box.current?.value === text) {
-        replace(token.start, token.end, chipLabel(token.chip), {
-          after: token.after,
-          chip: token.chip,
-        });
-      }
-    });
-  });
+  useChipPromotion({ box, catalog, editor, promote, replace });
 
   const onChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const value = event.target.value;
@@ -292,9 +344,8 @@ export function useChipEditor(
     const from = event.currentTarget.selectionStart;
     const to = event.currentTarget.selectionEnd;
     if (copyWire(event, text, refs)) {
-      const touched = refs.filter((r) => r.start < to && r.end > from);
-      const start = Math.min(from, ...touched.map((r) => r.start));
-      replace(start, Math.max(to, ...touched.map((r) => r.end)), "");
+      const cut = cutRange(refs, from, to);
+      replace(cut.start, cut.end, "");
     }
   };
 

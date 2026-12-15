@@ -19,16 +19,12 @@ import { Button } from "@/components/ui/button";
 import { useArtifactOpener } from "@/features/artifacts/opener";
 import { scrollBehavior } from "@/lib/motion";
 import { ChipText } from "./Chip";
+import { flashRow } from "./flash";
 import { userScrolls } from "./useStickToBottom";
 
 /** Characters an excerpt shows before "More": in a sent message, and in the composer, where it is clamped tighter. */
 const CLAMP_CHARS = 240;
 const TIGHT_CHARS = 140;
-
-/** A row the cited-message jump flashes: a soft tint that fades over `duration-700`. */
-export const FLASH = "rounded-lg transition-colors duration-700 data-flash:bg-primary/10";
-/** How long the tint holds before it fades: past `FLASH`'s fade-in, so the row is seen tinted. */
-const FLASH_HOLD_MS = 1600;
 
 /** The row a citation's source is drawn in, found by its entry key; null when it is out of view. */
 function citedRow(key: string | null): HTMLElement | null {
@@ -48,8 +44,7 @@ function showCited(key: string | null): void {
     userScrolls(log);
   }
   row.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
-  row.dataset["flash"] = "";
-  window.setTimeout(() => delete row.dataset["flash"], FLASH_HOLD_MS);
+  flashRow(row);
 }
 
 const CAPTION_BUTTON =

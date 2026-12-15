@@ -34,19 +34,18 @@ const RUNTIME: Partial<Record<BadgeStatus, string>> = {
 
 /**
  * A status as a badge, its tone and icon readable at a glance and its word on it (on a phone only in a table's narrow
- * column; `wordy` keeps it there too): a pulsing dot while the session is in a turn (still for a reader who asked for
- * less motion). `narrow` drops the word under 375px as well, the icon kept with the word for a screen reader: a chat's
- * header has no room for it there, and from 375px its title still reads. `explained`: a tap opens the badge's reason elsewhere, so it carries no tooltip.
+ * column): a pulsing dot while the session is in a turn (still for a reader who asked for less motion). `narrow` drops
+ * the word under 375px as well, the icon kept with the word for a screen reader: a chat's header has no room for it
+ * there, and from 375px its title still reads. `explained`: a tap opens the badge's reason elsewhere, so it carries no
+ * tooltip.
  */
 export function StatusBadge({
   status,
-  wordy = false,
   narrow = false,
   explained = false,
   vocab,
 }: {
   readonly status: BadgeStatus;
-  readonly wordy?: boolean;
   readonly narrow?: boolean;
   readonly explained?: boolean;
   readonly vocab: Vocab;
@@ -57,10 +56,7 @@ export function StatusBadge({
   const hide = narrow ? "max-[374px]:sr-only" : "max-sm:sr-only";
   return (
     <Badge
-      className={cn(
-        "h-6 gap-1.5 px-2.5 text-xs",
-        narrow ? "max-[374px]:px-2" : !wordy && "max-sm:px-2",
-      )}
+      className={cn("h-6 gap-1.5 px-2.5 text-xs", narrow ? "max-[374px]:px-2" : "max-sm:px-2")}
       title={explained ? undefined : runtime === undefined ? text : `${text} · ${runtime}`}
       variant={look.tone}
     >
@@ -71,7 +67,7 @@ export function StatusBadge({
         </span>
       ) : null}
       {look.icon === null ? null : <look.icon aria-hidden="true" />}
-      <span className={wordy ? undefined : hide}>{text}</span>
+      <span className={hide}>{text}</span>
     </Badge>
   );
 }

@@ -4,6 +4,7 @@
  * unfolds the rail. It is identity, not a link: the way home is the rail's first item.
  */
 import { PanelLeftCloseIcon } from "lucide-react";
+import { BrandMark, PRODUCT_NAME } from "@/components/Brand";
 import { HEADER_BAR, HEADER_INSET } from "@/components/page/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -12,24 +13,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 
 /** The `SidebarHeader` the zone sits in: on the header line, one row; folded to the icon rail, the mark centred. */
 export const RAIL_HEAD = `p-0 ${HEADER_BAR} ${HEADER_INSET} shrink-0 flex-row items-center gap-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0`;
-
-/**
- * The product's name. Not a vocabulary term: a workspace renames its main session, its tickets and its sessions, never the
- * product it runs on.
- */
-export const PRODUCT_NAME = "overlord";
-
-/** The brand mark: the product's initial on a primary square, beside its name wherever the product names itself. */
-export function BrandMark({ size = "md" }: { readonly size?: "sm" | "md" }) {
-  return (
-    <div
-      aria-hidden="true"
-      className={`flex shrink-0 items-center justify-center rounded-sm bg-primary font-mono font-semibold tracking-tighter text-primary-foreground ${size === "sm" ? "size-6 text-xs" : "size-8 text-sm"}`}
-    >
-      {"›_"}
-    </div>
-  );
-}
 
 /** Borderless, like the phone's menu button: the head's controls stay quiet beside its identity. */
 const BARE = "border-transparent bg-transparent";

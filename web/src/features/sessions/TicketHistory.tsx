@@ -59,6 +59,11 @@ import { useIsMobile } from "@/components/ui/use-mobile";
 import { SplitHandle, SummaryPane, useSummarySplit } from "./SummarySplit";
 import { useClamped } from "./useClamped";
 
+/** A reader scrolled no further than this from the top is at the newest entry: nothing is held back for them. */
+const AT_TOP_PX = 8;
+/** How near the end of the story the reader gets before the next older page is read. */
+const LOAD_OLDER_PX = 240;
+
 /** A line of entry text whose block wrappers take no margin, so they sit on the line they are drawn in. */
 const INLINE =
   "[&_a]:underline [&_code]:rounded-sm [&_code]:bg-muted [&_code]:px-1 [&_p]:m-0 [&_p]:inline";
@@ -583,7 +588,7 @@ export function TicketHistory({
     const el = scroller.current;
     const gained = el === null || height.current === null ? 0 : el.scrollHeight - height.current;
     const fresh = freshEntries(history.entries, newestSeen.current).length;
-    if (el !== null && el.scrollTop > 8 && fresh > 0) {
+    if (el !== null && el.scrollTop > AT_TOP_PX && fresh > 0) {
       el.scrollTop += gained;
       setPill((n) => n + fresh);
     }
@@ -612,10 +617,10 @@ export function TicketHistory({
   };
   const onScroll = (event: UIEvent<HTMLElement>) => {
     const el = event.currentTarget;
-    if (el.scrollTop <= 8) {
+    if (el.scrollTop <= AT_TOP_PX) {
       setPill(0);
     }
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 240) {
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < LOAD_OLDER_PX) {
       history.older();
     }
   };

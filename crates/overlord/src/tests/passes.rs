@@ -2771,6 +2771,65 @@ async fn a_ready_slot_whose_head_turns_red_goes_back_to_preparing_and_its_sessio
 }
 
 #[tokio::test]
+async fn a_cancelled_run_beside_its_passing_replacement_on_the_head_tells_nothing_and_reads_green()
+{
+    let fx = Fx::new();
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    fx.exec.on("gh auth token", Ran::ok("token"));
+    fx.exec.on(
+        "gh pr view",
+        open_with_checks(
+            HEAD_A,
+            &[
+                ("pr / changes", "CANCELLED"),
+                ("pr / rust", "CANCELLED"),
+                ("pr / leaks", "CANCELLED"),
+                ("pr / changes", "SUCCESS"),
+                ("pr / rust", "SUCCESS"),
+                ("pr / leaks", "SUCCESS"),
+            ],
+        ),
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    pass.run(&fx.swarm).await.unwrap();
+    pass.run(&fx.swarm).await.unwrap();
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert_eq!(count_events(&fx.db(), KEY, 1, "ci-red").unwrap(), 0);
+    assert_eq!(fx.told.sent(), Vec::new(), "no check-red notice");
+    assert!(
+        matches!(
+            crate::merge::ci::head_checks(&fx.db(), KEY, MERGE_REPO, 5, HEAD_A, T0).unwrap(),
+            crate::merge::ci::HeadChecks::Green { .. }
+        ),
+        "the replacement run answers for the head"
+    );
+}
+
+#[tokio::test]
+async fn a_head_whose_only_run_was_cancelled_is_running_not_red() {
+    let fx = Fx::new();
+    merge_slot(&fx, "preparing");
+    orchestrator(&fx);
+    fx.exec.on("gh auth token", Ran::ok("token"));
+    fx.exec.on(
+        "gh pr view",
+        open_with_checks(
+            HEAD_A,
+            &[("pr / rust", "CANCELLED"), ("pr / web", "SUCCESS")],
+        ),
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    pass.run(&fx.swarm).await.unwrap();
+    assert_eq!(count_events(&fx.db(), KEY, 1, "ci-red").unwrap(), 0);
+    assert_eq!(fx.told.sent(), Vec::new(), "no check-red notice");
+    assert_eq!(
+        crate::merge::ci::head_checks(&fx.db(), KEY, MERGE_REPO, 5, HEAD_A, T0).unwrap(),
+        crate::merge::ci::HeadChecks::Running
+    );
+}
+
+#[tokio::test]
 async fn a_slot_marked_ready_over_its_red_checks_stays_ready_on_that_head() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");

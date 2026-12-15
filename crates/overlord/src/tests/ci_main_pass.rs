@@ -306,6 +306,63 @@ async fn a_head_with_no_check_yet_running_or_green_does_nothing() {
 }
 
 #[tokio::test]
+async fn a_cancelled_head_run_is_no_red_and_its_replacement_on_the_commit_answers_for_it() {
+    let w = world();
+    let host = w.host();
+    let cancelled = |n: u64, run: u64| {
+        commit(
+            n,
+            &format!("change {n} (#{n})"),
+            &[
+                item("main / rust", "CANCELLED", run),
+                item("main / web", "CANCELLED", run),
+            ],
+        )
+    };
+    for (history, outcome) in [
+        (
+            vec![cancelled(8, 10), ran(7, "SUCCESS", 9)],
+            CiOutcome::Idle,
+        ),
+        (
+            vec![
+                commit(
+                    8,
+                    "change 8 (#8)",
+                    &[
+                        item("main / rust", "CANCELLED", 10),
+                        item("main / web", "CANCELLED", 10),
+                        item("main / rust", "SUCCESS", 11),
+                        item("main / web", "SUCCESS", 11),
+                    ],
+                ),
+                ran(7, "SUCCESS", 9),
+            ],
+            CiOutcome::Green,
+        ),
+        (
+            vec![
+                commit(
+                    8,
+                    "change 8 (#8)",
+                    &[
+                        item("main / rust", "CANCELLED", 10),
+                        item("main / web", "SUCCESS", 11),
+                    ],
+                ),
+                ran(7, "SUCCESS", 9),
+            ],
+            CiOutcome::Idle,
+        ),
+    ] {
+        let exec = FakeExec::new().on("graphql", history_ran(&history));
+        assert_eq!(w.pass(&host, &exec).await.unwrap(), outcome);
+        assert_eq!(exec.calls().len(), 1, "no Actions read, no restart");
+    }
+    assert!(host.dispatched.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_check_that_is_not_the_watchs_is_ignored() {
     let w = world();
     let host = w.host();
