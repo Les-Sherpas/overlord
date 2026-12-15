@@ -345,7 +345,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 ])),
             ])),
             ("push", group("a plain `git push` to a protected branch (main, master, the default): the user's ladder, as `admin`. A session requests (`request`); the main session, on the user's word, gives the yes (`ask`); a yes is ended with `revoke`; `status` reads the level and every live yes. A force push and a branch deletion stay refused at every level. The levels, and the main-only setting that picks one (`guard.push`), are Settings → Merge", vec![
-                ("ask", keyed_verb("Give a session the user's yes to push to a protected branch, only on the user's word. It covers that branch of that repository for that session: under ask every time one push, under ask once until revoked the window, under ask once until revoked; under off it gives nothing, none needed; under on it refuses.", vec![
+                ("ask", keyed_verb("Give a session the user's yes to push to a protected branch, only on the user's word. It covers that branch of that repository for that session: under ask every time one push, under ask until revoked that branch's window, under ask once until you revoke it; under off it gives nothing, none needed; under on it refuses.", vec![
                     Opt::string("repo").required().help("owner/name of the repository, e.g. Les-Sherpas/skills"),
                     Opt::string("branch").required().help("the branch's short name, e.g. main"),
                     Opt::string("session").required().help("the session that may push with it"),
