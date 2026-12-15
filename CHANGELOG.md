@@ -2,6 +2,34 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [11.0.0](https://github.com/Les-Sherpas/overlord/compare/v10.22.1...v11.0.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auth:** Google sign-in needs this install's own OAuth client: add `OVERLORD_GOOGLE_CLIENT_ID` and `OVERLORD_GOOGLE_CLIENT_SECRET` (a Desktop app client) to overlordd.json.
+* **auth:** sign in with Google OIDC, removing passkeys ([#203](https://github.com/Les-Sherpas/overlord/issues/203))
+
+### Features
+
+* **auth:** sign in with Google OIDC, removing passkeys ([#203](https://github.com/Les-Sherpas/overlord/issues/203)) ([6b72401](https://github.com/Les-Sherpas/overlord/commit/6b724011b41a2c5ddf9ebda75e0579257ba1f99e))
+* **auth:** the real shared Google client's constants ([#206](https://github.com/Les-Sherpas/overlord/issues/206)) ([c20e776](https://github.com/Les-Sherpas/overlord/commit/c20e776c05049a560000a462d98b9258bc0239b1))
+* **merge:** `github.user`, the only account a land merges as past a base branch policy ([#204](https://github.com/Les-Sherpas/overlord/issues/204)) ([7a07242](https://github.com/Les-Sherpas/overlord/commit/7a07242bb1b1c0f14c8f62609253f5158e884101))
+* **node:** run a Mac node as a Linux container with a Touch ID helper ([#196](https://github.com/Les-Sherpas/overlord/issues/196)) ([feb01cb](https://github.com/Les-Sherpas/overlord/commit/feb01cbb01a03fac6f4b723b83c6be622d412b4f))
+* **nodes:** run the central's commands on a node with no prompt there, per node ([#194](https://github.com/Les-Sherpas/overlord/issues/194)) ([080c00d](https://github.com/Les-Sherpas/overlord/commit/080c00d2215ae38efd272938eaf294619b621651))
+
+
+### Bug Fixes
+
+* **auth:** Google sign-in uses each install's own OAuth client ([#209](https://github.com/Les-Sherpas/overlord/issues/209)) ([bbc9106](https://github.com/Les-Sherpas/overlord/commit/bbc9106e7c93e6a452695041015234e25c095d53))
+* **auth:** no shipped Google OAuth client, each install sets its own ([#209](https://github.com/Les-Sherpas/overlord/issues/209)) ([bbc9106](https://github.com/Les-Sherpas/overlord/commit/bbc9106e7c93e6a452695041015234e25c095d53))
+* **browser,merge:** forget disposed browser contexts, resolve the App key's state dir like overlordd, push lines on the head ticket ([#202](https://github.com/Les-Sherpas/overlord/issues/202)) ([4a29694](https://github.com/Les-Sherpas/overlord/commit/4a2969439f03f9a17d7329e1a8e27ea3d65efcd2))
+* **footprint:** look up a directory's repository outside the lock and retry a missing one ([#201](https://github.com/Les-Sherpas/overlord/issues/201)) ([6a8ed0a](https://github.com/Les-Sherpas/overlord/commit/6a8ed0a759cce87db1b46899a6bb94745754280f))
+* **guard:** merge admin ask and merge push ask raise no approval where the ladder gives no yes ([#204](https://github.com/Les-Sherpas/overlord/issues/204)) ([7a07242](https://github.com/Les-Sherpas/overlord/commit/7a07242bb1b1c0f14c8f62609253f5158e884101))
+* **merge:** land a policy-blocked pull request only as the host's own user, never the App ([#204](https://github.com/Les-Sherpas/overlord/issues/204)) ([7a07242](https://github.com/Les-Sherpas/overlord/commit/7a07242bb1b1c0f14c8f62609253f5158e884101))
+* **server:** enter a service's directory after dropping to its user ([#207](https://github.com/Les-Sherpas/overlord/issues/207)) ([2290164](https://github.com/Les-Sherpas/overlord/commit/229016494ce4d26308db80d311ed6b130fe42e49))
+* **upgrade:** point the Vigie job at the pinned link and reload it ([#195](https://github.com/Les-Sherpas/overlord/issues/195)) ([f9efd53](https://github.com/Les-Sherpas/overlord/commit/f9efd539cafc43a0160a728eb0f0ba0a8c5f02d5))
+
 ## [10.22.1](https://github.com/Les-Sherpas/overlord/compare/v10.22.0...v10.22.1) (2026-12-15)
 
 
