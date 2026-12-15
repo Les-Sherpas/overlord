@@ -12,7 +12,7 @@ import { CopyIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Toggle } from "@/components/ui/toggle";
-import { postNotice } from "@/features/notify/notify";
+import { postNotice } from "@/lib/notify";
 
 /** A piece longer than `FOLD_OVER` lines shows its first `FOLDED_LINES` and offers the rest: omp's base prompt alone runs to hundreds. */
 const FOLD_OVER = 20;
@@ -73,6 +73,13 @@ export function PromptPieceList({ pieces }: { readonly pieces: readonly PromptPi
       ))}
     </ol>
   );
+}
+
+/** A prompt view's pieces, then its tools: every piece its filter counts and its list draws; none before it is read. */
+export function piecesWithTools(
+  view: { readonly pieces: readonly PromptPiece[]; readonly tools: readonly PromptPiece[] } | null,
+): readonly PromptPiece[] {
+  return [...(view?.pieces ?? []), ...(view?.tools ?? [])];
 }
 
 /** Tools folded under one line: there are dozens, and each is one piece. `title` names them, `note` adds a fact. */

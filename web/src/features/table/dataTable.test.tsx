@@ -82,7 +82,6 @@ function renderTable({
   render(
     <DataTable
       columns={columns}
-      rowLink={rowLink}
       empty={EMPTY}
       groups={[]}
       label="Things"
@@ -90,8 +89,13 @@ function renderTable({
       noun={(n) => (n === 1 ? "thing" : "things")}
       onView={() => undefined}
       rowId={(r) => r.id}
+      rowOptions={{
+        link: rowLink,
+      }}
       rows={rows}
-      searchLabel="/ search things"
+      toolbarOptions={{
+        searchLabel: "/ search things",
+      }}
       view={VIEW}
     />,
   );
@@ -118,7 +122,6 @@ function Searchable({
         c.id === "title" ? { ...c, meta: { ...c.meta, search: true } } : c,
       )}
       empty={EMPTY}
-      filterInView={filterInView}
       groups={[]}
       label="Things"
       name="things"
@@ -126,7 +129,10 @@ function Searchable({
       onView={setView}
       rowId={(r) => r.id}
       rows={ROWS}
-      searchLabel="/ search things"
+      toolbarOptions={{
+        filterInView: filterInView,
+        searchLabel: "/ search things",
+      }}
       view={view}
     />
   );
@@ -520,7 +526,9 @@ describe("DataTable's columns menu", () => {
     render(
       <DataTable
         columns={COLUMNS.filter((c) => c.id === "title" || c.id === "status")}
-        defaultHidden={defaultHidden}
+        defaults={{
+          hidden: defaultHidden,
+        }}
         empty={EMPTY}
         groups={[]}
         label="Things"
@@ -529,7 +537,9 @@ describe("DataTable's columns menu", () => {
         onView={() => undefined}
         rowId={(r) => r.id}
         rows={ROWS}
-        searchLabel="/ search things"
+        toolbarOptions={{
+          searchLabel: "/ search things",
+        }}
         view={VIEW}
       />,
     );
@@ -608,7 +618,9 @@ describe("DataTable filters", () => {
         onView={onView}
         rowId={(r) => r.id}
         rows={ROWS}
-        searchLabel="/ search things"
+        toolbarOptions={{
+          searchLabel: "/ search things",
+        }}
         view={{ ...VIEW, filters: { status: ["working"], tab: ["working", "queued"] } }}
       />,
     );
@@ -648,7 +660,9 @@ describe("DataTable server search", () => {
         remote={{ total: 2 }}
         rowId={(r) => r.id}
         rows={ROWS}
-        searchLabel="/ search things"
+        toolbarOptions={{
+          searchLabel: "/ search things",
+        }}
         view={VIEW}
       />,
     );
@@ -747,14 +761,18 @@ describe("DataTable on a phone, selecting", () => {
         noun={(n) => (n === 1 ? "thing" : "things")}
         onView={() => undefined}
         rowId={(r) => r.id}
-        rowLink={(r) => ({ follow, href: `/things/${r.id}` })}
-        rowName={(r) => r.title}
+        rowOptions={{
+          link: (r) => ({ follow, href: `/things/${r.id}` }),
+          name: (r) => r.title,
+        }}
         rows={ROWS}
-        searchLabel="/ search things"
-        secondaryTools={() => [
-          { icon: <svg aria-hidden="true" />, id: "seen", label: "Mark 2 seen", onSelect: seen },
-        ]}
         selectable
+        toolbarOptions={{
+          searchLabel: "/ search things",
+          secondaryTools: () => [
+            { icon: <svg aria-hidden="true" />, id: "seen", label: "Mark 2 seen", onSelect: seen },
+          ],
+        }}
         view={VIEW}
       />,
     );
@@ -836,7 +854,9 @@ describe("DataTable grouped by a column", () => {
         onView={() => undefined}
         rowId={(r) => r.id}
         rows={ROWS}
-        searchLabel="/ search things"
+        toolbarOptions={{
+          searchLabel: "/ search things",
+        }}
         view={{ ...VIEW, group: "status" }}
       />,
     );
@@ -881,9 +901,13 @@ describe("DataTable's fold label", () => {
         noun={(n) => (n === 1 ? "thing" : "things")}
         onView={() => undefined}
         rowId={(r) => r.id}
-        rowLink={(r) => ({ follow: () => undefined, href: `/things/${r.id}` })}
+        rowOptions={{
+          link: (r) => ({ follow: () => undefined, href: `/things/${r.id}` }),
+        }}
         rows={[{ ...ROWS[0], progress: 40 } as Row]}
-        searchLabel="/ search things"
+        toolbarOptions={{
+          searchLabel: "/ search things",
+        }}
         view={VIEW}
       />,
     );
@@ -899,7 +923,6 @@ describe("DataTable's `filterInView`", () => {
       <DataTable
         columns={COLUMNS}
         empty={EMPTY}
-        filterInView={filterInView}
         groups={[]}
         label="Things"
         name="things"
@@ -907,7 +930,10 @@ describe("DataTable's `filterInView`", () => {
         onView={() => undefined}
         rowId={(r) => r.id}
         rows={ROWS}
-        searchLabel="/ search things"
+        toolbarOptions={{
+          filterInView: filterInView,
+          searchLabel: "/ search things",
+        }}
         view={VIEW}
       />,
     );

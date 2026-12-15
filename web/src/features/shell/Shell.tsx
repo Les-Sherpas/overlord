@@ -9,22 +9,25 @@ import { cn } from "cn";
 import { MenuIcon, MessageSquareIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { HeaderEdgeContext, PAGE_MARGIN } from "@/components/page/PageHeader";
 import { RoutePending } from "@/components/RouteError";
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { AgentCounts } from "@/features/agentCounts/AgentCounts";
 import { CatFloorClaim, CatStripGate } from "@/features/cats/CatStripGate";
 import { DockFrame } from "@/features/dock/Dock";
+import { DockToggle } from "@/features/dock/DockToggle";
 import { ShellDock } from "@/features/dock/ShellDock";
+import { NotifyBell } from "@/features/notify/Bell";
 import { NotifyShell } from "@/features/notify/NotifyShell";
 import { ProcessCount } from "@/features/processes/ProcessCount";
 import { Usage } from "@/features/usage/Usage";
 import { checkForNewBuild } from "@/pwa";
+import { asksWord } from "./asksWord";
 import { Footer } from "./Footer";
 import { MainOffline } from "./MainOffline";
 import { NotAnswering } from "./NotAnswering";
 import { NoWorkspace } from "./NoWorkspace";
-import { PAGE_MARGIN } from "./PageHeader";
 import { DOT } from "./railIndicators";
 import { RailIcon, SidebarRailPanel } from "./SidebarRailPanel";
 import { StatusStrip } from "./StatusStrip";
@@ -43,6 +46,9 @@ function CloseRailOnNavigate() {
 }
 
 /** The pages a phone's tab bar carries after the home; the rest are in the rail's sheet, which every page heads with. */
+/** What every page header draws at its outer edge: the notifications' bell on a phone and the dock's button. */
+const HEADER_EDGE = { bell: <NotifyBell variant="header" />, dockToggle: <DockToggle /> };
+
 const TABBED: readonly string[] = ["/tasks", "/inbox"];
 
 const TAB =
@@ -131,8 +137,7 @@ export function TabBar({
         </span>
         <span className="max-w-full truncate">{mainWord}</span>
         <span className="sr-only">
-          {main.asks === 0 ? null : `, ${main.asks} ${main.asks === 1 ? "ask" : "asks"}`},{" "}
-          {main.state}
+          {main.asks === 0 ? null : `, ${asksWord(main.asks)}`}, {main.state}
         </span>
       </Link>
       {tabs.map((link) => {
@@ -266,91 +271,93 @@ export function Shell({
         project={project}
         workspace={workspace?.name ?? null}
       >
-        <SidebarProvider className="h-svh flex-col bg-card pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:pb-[env(safe-area-inset-bottom)]">
-          <a
-            className="sr-only z-chrome rounded-lg bg-card px-3 py-2 text-sm font-medium shadow-md focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
-            href="#page"
-          >
-            Skip to the page
-          </a>
-          <CloseRailOnNavigate />
-          <NotifyShell project={project} />
-          <NotAnswering />
-          {view?.mainBound === false && view.main !== null ? (
-            <MainOffline
-              home={onHome}
-              main={view.main}
-              mainWord={mainWord}
-              now={now}
-              project={project}
-            />
-          ) : null}
-          {/* The rail's container is placed against this row, so it runs between the banners and the strip. */}
-          <div className="relative flex min-h-0 w-full flex-1">
-            <SidebarRailPanel
-              child={otherSession}
-              footer={
-                phone ? (
-                  <>
-                    {workspace === undefined ? null : (
-                      <>
-                        <AgentCounts project={project} variant="sheet" />
-                        <Usage project={project} variant="sheet" />
-                        <ProcessCount project={project} variant="sheet" />
-                      </>
-                    )}
-                    <Footer onSettings={openSettings} variant="sheet" />
-                  </>
-                ) : undefined
-              }
-              links={links}
-              main={main}
-              mainWord={mainWord}
-              onHome={onHome}
-              pathname={pathname}
-              project={project}
-              section={section}
-              vocab={vocab}
-              workspace={workspace?.name ?? null}
-            />
-            {/* `overflow-clip`, not `hidden`: the shell's main area is never a scroller, not even for a focus or a
-                scrollIntoView; only the page area under it and the pages' own panes scroll. */}
-            <SidebarInset className="min-w-0 overflow-clip">
-              {/* The page column (its scroller, then the cats' strip) and the right dock beside it, header line to strip. */}
-              <DockFrame>
-                <div
-                  className="min-h-0 flex-1 overflow-y-auto outline-none"
-                  id="page"
-                  style={{ padding: PAGE_MARGIN }}
-                  tabIndex={-1}
-                >
-                  {/* A page's bad payload loses the page, not the rail; a new route clears the error. */}
-                  <ErrorBoundary key={pathname} label="page">
-                    <CatFloorClaim value={setCatFloor}>{page}</CatFloorClaim>
-                  </ErrorBoundary>
-                </div>
-                {catFloor ? null : <CatStripGate />}
-              </DockFrame>
-              <TabBar
+        <HeaderEdgeContext value={HEADER_EDGE}>
+          <SidebarProvider className="h-svh flex-col bg-card pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:pb-[env(safe-area-inset-bottom)]">
+            <a
+              className="sr-only z-chrome rounded-lg bg-card px-3 py-2 text-sm font-medium shadow-md focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+              href="#page"
+            >
+              Skip to the page
+            </a>
+            <CloseRailOnNavigate />
+            <NotifyShell project={project} />
+            <NotAnswering />
+            {view?.mainBound === false && view.main !== null ? (
+              <MainOffline
                 home={onHome}
+                main={view.main}
+                mainWord={mainWord}
+                now={now}
+                project={project}
+              />
+            ) : null}
+            {/* The rail's container is placed against this row, so it runs between the banners and the strip. */}
+            <div className="relative flex min-h-0 w-full flex-1">
+              <SidebarRailPanel
+                child={otherSession}
+                footer={
+                  phone ? (
+                    <>
+                      {workspace === undefined ? null : (
+                        <>
+                          <AgentCounts project={project} variant="sheet" />
+                          <Usage project={project} variant="sheet" />
+                          <ProcessCount project={project} variant="sheet" />
+                        </>
+                      )}
+                      <Footer onSettings={openSettings} variant="sheet" />
+                    </>
+                  ) : undefined
+                }
+                links={links}
                 main={main}
                 mainWord={mainWord}
-                links={links}
+                onHome={onHome}
                 pathname={pathname}
                 project={project}
                 section={section}
-                todosOn={view?.todosOn === true}
+                vocab={vocab}
+                workspace={workspace?.name ?? null}
               />
-            </SidebarInset>
-          </div>
-          {phone ? null : (
-            <StatusStrip
-              onSettings={openSettings}
-              project={workspace === undefined ? null : project}
-              session={meterSession}
-            />
-          )}
-        </SidebarProvider>
+              {/* `overflow-clip`, not `hidden`: the shell's main area is never a scroller, not even for a focus or a
+                scrollIntoView; only the page area under it and the pages' own panes scroll. */}
+              <SidebarInset className="min-w-0 overflow-clip">
+                {/* The page column (its scroller, then the cats' strip) and the right dock beside it, header line to strip. */}
+                <DockFrame>
+                  <div
+                    className="min-h-0 flex-1 overflow-y-auto outline-none"
+                    id="page"
+                    style={{ padding: PAGE_MARGIN }}
+                    tabIndex={-1}
+                  >
+                    {/* A page's bad payload loses the page, not the rail; a new route clears the error. */}
+                    <ErrorBoundary key={pathname} label="page">
+                      <CatFloorClaim value={setCatFloor}>{page}</CatFloorClaim>
+                    </ErrorBoundary>
+                  </div>
+                  {catFloor ? null : <CatStripGate />}
+                </DockFrame>
+                <TabBar
+                  home={onHome}
+                  main={main}
+                  mainWord={mainWord}
+                  links={links}
+                  pathname={pathname}
+                  project={project}
+                  section={section}
+                  todosOn={view?.todosOn === true}
+                />
+              </SidebarInset>
+            </div>
+            {phone ? null : (
+              <StatusStrip
+                onSettings={openSettings}
+                project={workspace === undefined ? null : project}
+                session={meterSession}
+              />
+            )}
+          </SidebarProvider>
+        </HeaderEdgeContext>
       </ShellDock>
     </StreamStateContext.Provider>
   );

@@ -7,14 +7,14 @@ import {
   type TokenLine,
 } from "@overlord/core/files/highlight/protocol";
 import { sizeWords } from "@overlord/core/files/size";
-import { LOCALE } from "@overlord/core/time";
+import { fullDateTime } from "@overlord/core/time";
 import { DownloadIcon, ImageOffIcon } from "lucide-react";
 import { memo, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { Tokens } from "@/components/highlight/Tokens";
+import { useHighlight } from "@/components/highlight/useHighlight";
 import { ViewableImage } from "@/components/ImageViewer";
 import { Markdown, type MarkdownImage } from "@/components/Markdown";
 import { buttonVariants } from "@/components/ui/button";
-import { Tokens } from "./highlight/Tokens";
-import { useHighlight } from "./highlight/useHighlight";
 import { useObjectUrl } from "./useObjectUrl";
 
 /**
@@ -170,7 +170,7 @@ export function fileFacts(file: OpenFile): string {
   const kind =
     file.kind === "json" ? "JSON" : `${file.kind.slice(0, 1).toUpperCase()}${file.kind.slice(1)}`;
   const lines = file.text === null ? null : linesOf(file.text).length;
-  const at = file.mtime === null ? null : new Date(file.mtime).toLocaleString(LOCALE);
+  const at = file.mtime === null ? null : fullDateTime(file.mtime);
   return [
     kind,
     sizeWords(file.size),

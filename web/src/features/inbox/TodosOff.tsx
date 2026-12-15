@@ -2,8 +2,8 @@ import type { Vocab } from "@overlord/api/vocab";
 import { word } from "@overlord/core/vocab";
 import { Link } from "@tanstack/react-router";
 import { InboxIcon } from "lucide-react";
+import { PageHeader } from "@/components/page/PageHeader";
 import { buttonVariants } from "@/components/ui/button";
-import { PageHeader } from "@/features/shell/PageHeader";
 import { TableEmpty } from "@/features/table/TableEmpty";
 
 /**

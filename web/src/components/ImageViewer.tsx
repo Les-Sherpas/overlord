@@ -35,8 +35,8 @@ import {
   TransformWrapper,
 } from "react-zoom-pan-pinch";
 import { Button } from "@/components/ui/button";
-import { postNotice } from "@/features/notify/notify";
 import { singleKey } from "@/lib/keys";
+import { postNotice } from "@/lib/notify";
 
 /** A `data:` URI's bytes, decoded here: the panel's CSP (`connect-src 'self'`) refuses a `fetch` of one. */
 function dataBlob(src: string): Blob {

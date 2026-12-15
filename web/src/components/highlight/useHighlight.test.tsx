@@ -97,6 +97,22 @@ describe("useHighlight", () => {
     expect(result.current).toBeNull();
   });
 
+  it("never draws the previous text's tokens for a new text, not even for one render", () => {
+    const drawn: { text: string; blocks: unknown }[] = [];
+    const { rerender } = renderHook(
+      ({ text }) => {
+        const blocks = useHighlight(text, "json");
+        drawn.push({ blocks, text });
+        return blocks;
+      },
+      { initialProps: { text: "{}" } },
+    );
+    reply({ id: requestOf(0).id, index: 0, last: false, lines: [line("{}")] });
+    expect(drawn.at(-1)?.blocks).not.toBeNull();
+    rerender({ text: "[]" });
+    expect(drawn.some((render) => render.text === "[]" && render.blocks !== null)).toBe(false);
+  });
+
   it("cancels its request when the file goes", () => {
     const { unmount } = renderHook(() => useHighlight("{}", "json"));
     const { id } = requestOf(0);

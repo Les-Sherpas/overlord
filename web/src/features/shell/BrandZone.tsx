@@ -4,11 +4,11 @@
  * unfolds the rail. It is identity, not a link: the way home is the rail's first item.
  */
 import { PanelLeftCloseIcon } from "lucide-react";
+import { HEADER_BAR, HEADER_INSET } from "@/components/page/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { useSidebar } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { HEADER_BAR, HEADER_INSET } from "./PageHeader";
 
 /** The `SidebarHeader` the zone sits in: on the header line, one row; folded to the icon rail, the mark centred. */
 export const RAIL_HEAD = `p-0 ${HEADER_BAR} ${HEADER_INSET} shrink-0 flex-row items-center gap-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0`;
