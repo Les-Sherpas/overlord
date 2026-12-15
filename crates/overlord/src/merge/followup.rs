@@ -64,17 +64,17 @@ pub async fn act_on_late_verdicts(
 }
 
 /// The follow-up task's slug: stable, so a retry finds the task a failed round already opened.
-fn follow_up_slug(t: &Slot) -> String {
-    format!("{}-review-pr{}", t.slug, t.pr.unwrap_or(0))
+fn follow_up_slug(slot: &Slot) -> String {
+    format!("{}-review-pr{}", slot.slug, slot.pr.unwrap_or(0))
 }
 
 /// The revert PR a severe verdict opened earlier, when a failed round left the task unopened.
-fn revert_opened(db: &Db, key: &str, t: &Slot) -> Option<String> {
+fn revert_opened(db: &Db, key: &str, slot: &Slot) -> Option<String> {
     db.conn()
         .query_row(
             "SELECT detail FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind='revert-opened'
              ORDER BY ts DESC LIMIT 1",
-            params![key, t.slot_no],
+            params![key, slot.slot_no],
             |r| r.get(0),
         )
         .ok()
@@ -84,19 +84,19 @@ async fn follow_up(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     key: &str,
-    t: &Slot,
+    slot: &Slot,
     v: &Review,
     now: f64,
 ) -> Result<(), Error> {
     let revert = if v.severe {
-        Some(revert_pr(s, exec, key, t, now).await)
+        Some(revert_pr(s, exec, key, slot, now).await)
     } else {
         None
     };
-    let live = !t.session.is_empty()
-        && read_session(&s.db(), key, &t.session)?
+    let live = !slot.session.is_empty()
+        && read_session(&s.db(), key, &slot.session)?
             .is_some_and(|row| row.retired_ts.is_none() && row.gone_ts.is_none());
-    let slug = follow_up_slug(t);
+    let slug = follow_up_slug(slot);
     let revert_line = match &revert {
         Some(Ok(url)) => format!(
             "\n\nThe reviewer marked it severe, so overlord opened a revert pull request: {url}. Carry it to its merge \
@@ -106,15 +106,15 @@ async fn follow_up(
             "\n\nThe reviewer marked it severe, but overlord could not open the revert pull request ({}): revert \
              `{}` yourself.",
             e.message(),
-            t.name()
+            slot.name()
         ),
         None => String::new(),
     };
     let body = format!(
         "{}'s review of `{}` ({}) found changes after it merged:\n\n{}{revert_line}\n\nFix them in a new pull request.",
         v.reviewer,
-        t.name(),
-        short(&t.head_sha),
+        slot.name(),
+        short(&slot.head_sha),
         v.note
     );
     {
@@ -122,29 +122,29 @@ async fn follow_up(
         if record_of(&db, key, &slug).is_err() {
             let new = NewTicket {
                 slug: &slug,
-                title: &format!("Review findings on {}", t.name()),
+                title: &format!("Review findings on {}", slot.name()),
                 body: &body,
-                session: live.then_some(t.session.as_str()),
+                session: live.then_some(slot.session.as_str()),
                 ..NewTicket::default()
             };
             tickets::add(&db, key, &new, now)?;
         }
-        mark_async_settled(&db, key, t, "async-changes", &slug, now)?;
+        mark_async_settled(&db, key, slot, "async-changes", &slug, now)?;
     }
     let said = format!(
         "{}'s review of `{}`, which merged before it, found changes{}: task `{slug}` holds them.",
         v.reviewer,
-        t.name(),
+        slot.name(),
         if v.severe { " (severe)" } else { "" }
     );
     if live {
         let to_session = format!(
             "{said}\n\nIt is queued behind your open task: close that one (`subject_close`) to start it.\n\n{body}"
         );
-        if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), t, None, &to_session).await {
+        if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), slot, None, &to_session).await {
             tracing::info!(
                 "overlordd: tickets {key}: {}: its session not told: {}",
-                t.name(),
+                slot.name(),
                 e.message()
             );
         }
@@ -158,7 +158,7 @@ async fn follow_up(
             key,
             &Notice {
                 tag: "overlord-merge",
-                subject: &format!("{} needs a follow-up", t.name()),
+                subject: &format!("{} needs a follow-up", slot.name()),
                 from: OVERLORD,
                 body: &to_main,
             },
@@ -173,24 +173,24 @@ async fn revert_pr(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     key: &str,
-    t: &Slot,
+    slot: &Slot,
     now: f64,
 ) -> Result<String, Error> {
     let account = {
         let db = s.db();
-        if let Some(url) = revert_opened(&db, key, t) {
+        if let Some(url) = revert_opened(&db, key, slot) {
             return Ok(url);
         }
-        gh_account(&db, key, &t.repo)?
+        gh_account(&db, key, &slot.repo)?
     };
     let reader = Arc::clone(exec);
-    let (repo, pr) = (t.repo.clone(), t.pr.unwrap_or(0));
+    let (repo, pr) = (slot.repo.clone(), slot.pr.unwrap_or(0));
     let url = tokio::task::spawn_blocking(move || {
         open_revert_pr(reader.as_ref(), account.as_deref(), &repo, pr)
     })
     .await
     .map_err(Error::internal)??;
-    event(&s.db(), key, t.slot_no, now, "revert-opened", &url)?;
+    event(&s.db(), key, slot.slot_no, now, "revert-opened", &url)?;
     Ok(url)
 }
 

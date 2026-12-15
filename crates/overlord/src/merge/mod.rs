@@ -2,7 +2,7 @@
 //! slot through the GitHub API, no session ever merging (`land`), the attach of a slot's pull
 //! request, named by its session or found on its branch (`attach`), the one GitHub read per repository a round makes
 //! (`gh_batch`), the daemon pass that settles and lands them (`pass`) and pins
-//! a merged PR's reports (`report_pins`), the notices that tell the orchestrator a slot is callable and chase one left
+//! a merged PR's reports (`report_pins`), the merge rows that follow a repository's links to its new name (`repo_moves`), the notices that tell the orchestrator a slot is callable and chase one left
 //! uncalled (`callable`) or that a check failed (`ci_red`), the check of the paths a repository declares sequenced
 //! (`sequenced`: a head whose base changed one since its branch point is renumbered by the orchestrator at its call),
 //! what a slot lands by (`policy`: `merge.auto-merge`, the `gh` account per
@@ -27,6 +27,7 @@ pub mod pass;
 pub mod policy;
 pub mod post_merge;
 pub mod push_grants;
+pub mod repo_moves;
 pub mod report_pins;
 pub mod sequenced;
 pub mod slots;

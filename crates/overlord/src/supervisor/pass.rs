@@ -14,7 +14,7 @@
 //! peer asks (`peers.ts`: the pipeline's plan validations), with the outcome's `notes` and `peers`.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::Error;
 use overlord_core::exec::Exec;
@@ -30,6 +30,7 @@ use super::incidents::{Found, IncidentChange, classify, incident_of, record};
 use super::push::{PushDeps, send_due};
 use super::stagnation::{StagnationDeps, check};
 use super::tickets::observe;
+use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::processes::tree::ProcessTrees;
 use crate::profile::Profile;
@@ -116,10 +117,6 @@ pub struct Session {
     pub session_file: Option<String>,
     /// The session's own home: what the main session acts on when she restarts it.
     pub pane: Option<String>,
-}
-
-fn lock(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Every session of the workspace with its session: the main session, the workers, the standing profiles.

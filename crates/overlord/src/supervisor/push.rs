@@ -15,6 +15,7 @@ use overlord_db::Db;
 use serde::Serialize;
 
 use super::tickets::{Due, DueKind, Observed, Ticket, js_round, tickets};
+use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell as tell_session};
 use crate::store::sessions::main_name;
 
@@ -85,7 +86,7 @@ fn ci_red_text(m: &Ticket, name: &str, kind: DueKind) -> String {
     let pr =
         m.pr.as_ref()
             .map_or_else(String::new, |p| format!(" #{}", p.number));
-    if kind == DueKind::CiRed {
+    if kind == DueKind::CiRedNudge {
         format!(
             "{name}: CI has been red on{pr} {head} for {}m and you are not on it: {checks}. Fix it, push, `merge_update` the \
              slot's head, mark it ready once green; never wait for a review on a red head.",
@@ -141,7 +142,7 @@ pub fn push_text(m: &Ticket, kind: DueKind) -> String {
                 minutes(m.ready.as_ref().map(|r| r.age_s))
             )
         }
-        DueKind::CiRed | DueKind::CiRedEscalate => ci_red_text(m, &name, kind),
+        DueKind::CiRedNudge | DueKind::CiRedEscalate => ci_red_text(m, &name, kind),
         DueKind::Blocked => format!(
             "{name}: {} has waited {}m on your answer. Answer it (your message ends its wait), or clear its wait.",
             m.session,
@@ -160,11 +161,6 @@ pub struct PushDeps<'a> {
     pub observed: &'a Observed,
 }
 
-fn lock<'a>(d: &PushDeps<'a>) -> std::sync::MutexGuard<'a, Db> {
-    d.db.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// What one push records.
 struct Record<'a> {
     id: Option<&'a str>,
@@ -176,7 +172,7 @@ struct Record<'a> {
 }
 
 fn record(d: &PushDeps<'_>, push: Record<'_>, to: &str) -> Result<Push, Error> {
-    lock(d).conn().execute(
+    lock(d.db).conn().execute(
         "INSERT INTO supervisor_pushes (workspace, kind, slug, session, mark, text, ts)
          VALUES (?, ?, ?, ?, ?, ?, ?)",
         rusqlite::params![
@@ -215,7 +211,7 @@ async fn nudge(d: &PushDeps<'_>, m: &Ticket, due: &Due) -> Result<Push, Error> {
         d,
         Record {
             id: m.id.as_deref(),
-            kind: "nudge",
+            kind: due.kind.pushed_kind(),
             slug: &m.slug,
             session: Some(&m.session),
             mark: &due.mark,
@@ -227,7 +223,7 @@ async fn nudge(d: &PushDeps<'_>, m: &Ticket, due: &Due) -> Result<Push, Error> {
 
 /// Tell the main session an escalation or a stuck ticket: `[supervisor] <kind>: <id> <slug>`, from overlord.
 async fn tell(d: &PushDeps<'_>, m: &Ticket, due: &Due) -> Result<Push, Error> {
-    let main_session = main_name(&lock(d), d.key)?;
+    let main_session = main_name(&lock(d.db), d.key)?;
     let text = cut(&push_text(m, due.kind), TEXT_MAX);
     let subject = format!("{}: {} {}", due.kind.as_str(), m.id_text(), m.slug);
     let notice = Notice {
@@ -241,7 +237,7 @@ async fn tell(d: &PushDeps<'_>, m: &Ticket, due: &Due) -> Result<Push, Error> {
         d,
         Record {
             id: m.id.as_deref(),
-            kind: due.kind.as_str(),
+            kind: due.kind.pushed_kind(),
             slug: &m.slug,
             session: None,
             mark: &due.mark,
@@ -256,15 +252,15 @@ async fn tell(d: &PushDeps<'_>, m: &Ticket, due: &Due) -> Result<Push, Error> {
 /// each of its tickets). A push that fails to send is logged and left unrecorded, so it is still due on the next pass;
 /// the others go out regardless.
 pub async fn send_due(d: &PushDeps<'_>) -> Result<Vec<Push>, Error> {
-    let all = tickets(&lock(d), d.key, d.now, d.observed)?;
+    let all = tickets(&lock(d.db), d.key, d.now, d.observed)?;
     let mut taken: BTreeSet<String> = BTreeSet::new();
     let mut sent = Vec::new();
     for m in &all.tickets {
         for due in &m.due {
             let once = if due.kind.nudging() {
-                format!("nudge:{}", m.session)
+                format!("{}:{}", due.kind.pushed_kind(), m.session)
             } else {
-                format!("{}:{}", due.kind.as_str(), due.mark)
+                format!("{}:{}", due.kind.pushed_kind(), due.mark)
             };
             if !taken.insert(once) {
                 continue;

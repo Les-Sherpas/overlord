@@ -289,7 +289,8 @@ pub fn urlencode(params: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-/// Python's `_sse_json`: a JSON body, or the last `data:` line of an SSE reply.
+/// Python's `_sse_json`: a JSON body, or the last `data:` line of an SSE reply. Only the tests read it.
+#[cfg(test)]
 pub fn sse_json(raw: &str) -> Result<Value, serde_json::Error> {
     let trimmed = raw.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
     let text = if trimmed.starts_with("event:") || trimmed.starts_with("data:") {
@@ -386,6 +387,13 @@ mod client {
         }
     }
 
+    /// The first `Retry-After` of `headers`, whose names are lower-cased.
+    pub(super) fn retry_after(headers: &[(String, String)]) -> Option<String> {
+        headers
+            .iter()
+            .find_map(|(name, value)| (name == "retry-after").then(|| value.clone()))
+    }
+
     /// One reply, whoever answered it: a server or an in-process handler.
     struct Exchange {
         status: u16,
@@ -469,13 +477,9 @@ mod client {
                 .await?;
             let raw = String::from_utf8_lossy(&reply.body);
             if !(200..300).contains(&reply.status) {
-                let retry_after = reply
-                    .headers
-                    .iter()
-                    .find_map(|(name, value)| (name == "retry-after").then(|| value.clone()));
                 return Err(HttpFailure::Status(HttpError::new(
                     reply.status,
-                    retry_after,
+                    retry_after(&reply.headers),
                     api_error_body(&raw),
                 )));
             }
@@ -530,13 +534,9 @@ mod client {
             timeout: Option<Duration>,
         ) -> Result<Reply, HttpFailure> {
             let raw = self.raw(method, url, headers, body, timeout).await?;
-            let retry_after = raw
-                .headers
-                .into_iter()
-                .find_map(|(name, value)| (name == "retry-after").then_some(value));
             Ok(Reply {
                 status: raw.status,
-                retry_after,
+                retry_after: retry_after(&raw.headers),
                 body: raw.body,
             })
         }
@@ -808,12 +808,32 @@ mod tests {
 
     #[cfg(feature = "rt")]
     mod client {
-        use super::super::client::RawReply;
+        use super::super::client::{RawReply, retry_after};
         use super::super::{HttpClient, HttpFailure, HttpRoute};
         use crate::Env;
         use serde_json::json;
         use std::sync::{Arc, Mutex};
         use std::time::Duration;
+
+        #[test]
+        fn retry_after_is_the_first_lower_cased_retry_after_header() {
+            let headers = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+                pairs
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                    .collect()
+            };
+            assert_eq!(
+                retry_after(&headers(&[
+                    ("content-type", "text/plain"),
+                    ("retry-after", "7"),
+                    ("retry-after", "9"),
+                ])),
+                Some("7".to_owned())
+            );
+            assert_eq!(retry_after(&headers(&[("Retry-After", "7")])), None);
+            assert_eq!(retry_after(&[]), None);
+        }
 
         fn runtime() -> tokio::runtime::Runtime {
             tokio::runtime::Builder::new_current_thread()

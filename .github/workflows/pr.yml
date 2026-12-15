@@ -123,6 +123,13 @@ jobs:
         env:
           CI_COMMIT_TARGET_BRANCH: ${{ github.base_ref || 'main' }}
         run: bash scripts/ci/linux-oasdiff-breaking.sh
+      # Like oasdiff, reads only Cargo.lock (and the RustSec database): every crate free of a known advisory, not yanked,
+      # from crates.io (deny.toml).
+      - name: cargo deny
+        if: ${{ !cancelled() }}
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          cargo deny --locked check advisories sources
 
   # Session isolation, proved on the runner with sudo: the real spawner, with the unit's three capabilities, runs commands
   # as pool users that hit EACCES on every secret of overlordd's and on another session's files

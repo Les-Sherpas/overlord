@@ -107,7 +107,7 @@ impl Queue for FileQueue {
 
     fn output(&self, id: &str, tail: &[String]) {
         let output = Output {
-            at: (self.now_ms)(),
+            at_ms: (self.now_ms)(),
             tail: tail.to_vec(),
         };
         if let Err(e) = write_output(&self.dir, id, &output) {

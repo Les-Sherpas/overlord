@@ -13,6 +13,7 @@ use rusqlite::OptionalExtension as _;
 
 use super::episodes::{Episode, settle};
 use super::sources::{Kind, SOURCES};
+use crate::locks::lock;
 use crate::notice::{Notice, OVERLORD};
 use crate::rpc::backend::BoxFuture;
 use crate::swarm::models::Catalog;
@@ -216,10 +217,6 @@ pub struct LaunchDeps<'a> {
     /// Epoch seconds.
     pub now: f64,
     pub host: &'a dyn WatchHost,
-}
-
-fn lock(db: &std::sync::Mutex<Db>) -> std::sync::MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// What overlord would tell the workspace's main session of an episode: a quiet kind, logged and never sent; the

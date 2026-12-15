@@ -9,10 +9,9 @@ use serde::Serialize;
 
 use super::alerts::open_alerts;
 use super::waiting_on::{WaitingOn, waiting_on};
-use crate::merge::slots::subject_pr_of;
 use crate::merge::train::carrying;
 use crate::store::sessions::{ListOptions, SessionLoad, list_sessions, main_name};
-use crate::store::tickets::{Ticket, list};
+use crate::store::tickets::{Ticket, list, ticket_pr_of};
 use crate::store::workspaces::{read_workspace, workspace_json};
 
 /// `HH:MM` of an ISO timestamp.
@@ -132,9 +131,9 @@ pub struct TableJson {
 }
 
 /// The merge train a ticket is in, by its pull request: the train that carries it, or the train that pull request
-/// itself is. None for a ticket in no train, or with no pull request (`merge::slots::subject_pr_of`).
+/// itself is. None for a ticket in no train, or with no pull request (`store::tickets::ticket_pr_of`).
 fn train_of(db: &Db, key: &str, slug: &str) -> Result<Option<i64>, Error> {
-    let Some((repo, pr)) = subject_pr_of(db, key, slug)? else {
+    let Some((repo, pr)) = ticket_pr_of(db, key, slug)? else {
         return Ok(None);
     };
     if let Some(train) = carrying(db, key, &repo, pr)? {

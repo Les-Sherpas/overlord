@@ -433,8 +433,8 @@ impl StatusSections for Later {
                     detail: None,
                     phase: RunPhase::Never,
                 },
-                scan_start_ts: None,
-                scan_end_ts: None,
+                scan_start_iso: None,
+                scan_end_iso: None,
             }]))
         })
     }

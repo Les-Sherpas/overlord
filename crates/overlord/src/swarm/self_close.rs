@@ -22,6 +22,7 @@ use crate::config::stored::{
 };
 use crate::daemon::Loop;
 use crate::daemon::boot::OpenSwarm;
+use crate::merge::slots::SlotState;
 use crate::store::stored::stored_int;
 use crate::store::tickets;
 use crate::store::workspaces::workspace_keys;
@@ -35,16 +36,17 @@ const CLOSER: &str = "overlord";
 /// The open tickets of `key` held by a documentalist session, which opened no pull request and no merge slot, and whose
 /// session was idle for `idle` seconds (it never acted: since its ticket opened).
 fn closable_documentalist(db: &Db, key: &str, now: f64, idle: f64) -> Result<Vec<String>, Error> {
-    let mut stmt = db.conn().prepare(
+    let mut stmt = db.conn().prepare(&format!(
         "SELECT s.slug
            FROM subjects s JOIN sessions a ON a.workspace=s.workspace AND a.name=s.session
           WHERE s.workspace=?1 AND s.closed_ts IS NULL AND a.profile='documentalist'
             AND NOT EXISTS (SELECT 1 FROM task_links p WHERE p.workspace=s.workspace AND p.slug=s.slug AND p.pr IS NOT NULL)
             AND ?2 - MAX(s.created_ts, COALESCE(a.last_activity_ts, 0)) >= ?3
             AND NOT EXISTS (SELECT 1 FROM merge_slot o WHERE o.workspace=s.workspace AND o.slug=s.slug
-                              AND o.state IN ('ordered','preparing','ready','called','expired'))
+                              AND o.state IN {live})
           ORDER BY s.slug",
-    )?;
+        live = SlotState::LIVE_SQL
+    ))?;
     let slugs = stmt
         .query_map(rusqlite::params![key, now, idle], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;

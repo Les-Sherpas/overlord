@@ -184,11 +184,197 @@ pub fn record_of(db: &Db, key: &str, slug: &str) -> Result<TicketRecord, Error> 
         .ok_or_else(|| no_subject(key, slug))
 }
 
+/// The b64 id of the ticket `slug` names: what every reader shows; None for a slug no ticket carries, or a ticket from
+/// before ids.
+pub fn ticket_id_of(db: &Db, key: &str, slug: &str) -> Result<Option<String>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT id FROM subjects WHERE workspace=?1 AND slug=?2",
+            rusqlite::params![key, slug],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// A ticket's label: its b64 id, else its slug.
+pub fn ticket_label(db: &Db, key: &str, slug: &str) -> Result<String, Error> {
+    Ok(ticket_id_of(db, key, slug)?.unwrap_or_else(|| slug.to_owned()))
+}
+
+/// Which id column found a row: its current id, or its old id (`old_id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdColumn {
+    Id,
+    OldId,
+}
+
+impl IdColumn {
+    pub const fn name(self) -> &'static str {
+        match self {
+            IdColumn::Id => "id",
+            IdColumn::OldId => "old_id",
+        }
+    }
+}
+
+/// Look `given` up as a new id first, then as an old id: the first column `find` finds something under wins. None when
+/// neither does. The one place the new-then-old order of id lookups lives.
+pub fn by_new_then_old_id<T>(
+    mut find: impl FnMut(IdColumn) -> Result<Option<T>, Error>,
+) -> Result<Option<(T, IdColumn)>, Error> {
+    for column in [IdColumn::Id, IdColumn::OldId] {
+        if let Some(found) = find(column)? {
+            return Ok(Some((found, column)));
+        }
+    }
+    Ok(None)
+}
+
+/// The slug of the ticket `id` names (new id, else old id); refused when none does.
+pub fn ticket_slug_of(db: &Db, key: &str, id: &str) -> Result<String, Error> {
+    let found = by_new_then_old_id(|column| {
+        Ok(db
+            .conn()
+            .query_row(
+                &format!(
+                    "SELECT slug FROM subjects WHERE workspace=?1 AND {}=?2",
+                    column.name()
+                ),
+                rusqlite::params![key, id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?)
+    })?;
+    match found {
+        Some((slug, IdColumn::Id)) => Ok(slug),
+        Some((slug, IdColumn::OldId)) => {
+            tracing::info!("{id} is the old id of {}", ticket_label(db, key, &slug)?);
+            Ok(slug)
+        }
+        None => {
+            let word_ticket = crate::vocab::word(
+                &crate::vocab::vocabulary(db, key)?,
+                crate::vocab::TermId::Ticket,
+                crate::vocab::Say::ONE,
+            );
+            let near =
+                overlord_db::ids::near_ids(db, overlord_db::ids::NearTable::Subjects, key, id)?;
+            Err(Error::refused(format!(
+                "no {word_ticket} {} in workspace {}{}",
+                repr(id),
+                repr(key),
+                overlord_core::ids::did_you_mean(&near),
+            )))
+        }
+    }
+}
+
+/// The session a ticket is assigned to; None when unassigned.
+pub fn ticket_session_of(db: &Db, key: &str, slug: &str) -> Result<Option<String>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT session FROM subjects WHERE workspace=?1 AND slug=?2",
+            rusqlite::params![key, slug],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Whether `session` holds the ticket: the session it is assigned to.
+pub fn ticket_held_by(db: &Db, key: &str, slug: &str, session: &str) -> Result<bool, Error> {
+    Ok(ticket_session_of(db, key, slug)?.as_deref() == Some(session))
+}
+
+/// Whether `session` holds an open ticket other than `slug`.
+pub fn holds_other_open_ticket(
+    db: &Db,
+    key: &str,
+    session: &str,
+    slug: &str,
+) -> Result<bool, Error> {
+    let held: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT slug FROM subjects WHERE workspace=? AND slug != ? AND session=? AND closed_ts IS NULL LIMIT 1",
+            [key, slug, session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(held.is_some())
+}
+
+/// What `session`'s tickets weigh in its load.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TicketLoad {
+    /// How many of its tickets are open.
+    pub open: i64,
+    /// Its open tickets' slugs in queue order, space-separated; None when it holds none.
+    pub open_slugs: Option<String>,
+    /// The latest close of its tickets (a creation, for one never closed); None when it never held one.
+    pub last_ts: Option<f64>,
+}
+
+/// The [`TicketLoad`] of `session`.
+pub fn ticket_load_of(db: &Db, key: &str, session: &str) -> Result<TicketLoad, Error> {
+    Ok(db
+        .conn()
+        .prepare_cached(
+            "SELECT COUNT(*) FILTER (WHERE closed_ts IS NULL),
+                    group_concat(slug, ' ' ORDER BY created_ts, slug) FILTER (WHERE closed_ts IS NULL),
+                    MAX(COALESCE(closed_ts, created_ts))
+               FROM subjects WHERE workspace=? AND session=?",
+        )?
+        .query_row([key, session], |r| {
+            Ok(TicketLoad {
+                open: r.get(0)?,
+                open_slugs: r.get(1)?,
+                last_ts: r.get(2)?,
+            })
+        })?)
+}
+
+/// The slugs of the open tickets `session` holds, on `conn`: inside the caller's transaction.
+pub fn ticket_open_slugs_of(
+    conn: &rusqlite::Connection,
+    key: &str,
+    session: &str,
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT slug FROM subjects WHERE workspace=? AND session=? AND closed_ts IS NULL",
+    )?;
+    stmt.query_map([key, session], |row| row.get::<_, String>(0))?
+        .collect()
+}
+
+/// Move every ticket session `from` holds, open or closed, to session `to`, on `conn`: inside the caller's transaction.
+pub fn ticket_rename_session(
+    conn: &rusqlite::Connection,
+    key: &str,
+    from: &str,
+    to: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE subjects SET session=?1 WHERE workspace=?2 AND session=?3",
+        rusqlite::params![to, key, from],
+    )?;
+    Ok(())
+}
+
+/// The pull request of a ticket: its `owner/name` and number, its newest link's (`store::task_links::primary_pr`);
+/// None while it has none.
+pub fn ticket_pr_of(db: &Db, key: &str, slug: &str) -> Result<Option<(String, i64)>, Error> {
+    super::task_links::primary_pr(db, key, slug)
+}
+
 type Place = (Option<String>, Option<String>, Option<String>);
 
 /// The ticket as verbs print it: the row with its session's pane, home and tab.
-fn ticket_of(db: &Db, key: &str, r: TicketRecord) -> Result<Ticket, Error> {
-    let place: Place = match &r.session {
+fn ticket_of(db: &Db, key: &str, record: TicketRecord) -> Result<Ticket, Error> {
+    let place: Place = match &record.session {
         Some(session) => db
             .conn()
             .query_row(
@@ -201,28 +387,28 @@ fn ticket_of(db: &Db, key: &str, r: TicketRecord) -> Result<Ticket, Error> {
         None => (None, None, None),
     };
     Ok(Ticket {
-        created: iso(Some(r.created_ts)),
-        closed: iso(r.closed_ts),
-        slug: r.slug,
-        id: r.id,
-        title: r.title,
-        body: r.body,
-        session: r.session,
+        created: iso(Some(record.created_ts)),
+        closed: iso(record.closed_ts),
+        slug: record.slug,
+        id: record.id,
+        title: record.title,
+        body: record.body,
+        session: record.session,
         pane: place.0,
         home: place.1,
         tab: place.2,
-        level: parse_level(&r.level)?,
-        repo: r.repo,
-        worktree: r.worktree,
-        branch: r.branch,
-        placement: Some(r.placement).filter(|p| !p.is_empty()),
+        level: parse_level(&record.level)?,
+        repo: record.repo,
+        worktree: record.worktree,
+        branch: record.branch,
+        placement: Some(record.placement).filter(|p| !p.is_empty()),
     })
 }
 
 /// One ticket, refused when there is none.
 pub fn get(db: &Db, key: &str, slug: &str) -> Result<Ticket, Error> {
-    let r = record_of(db, key, slug)?;
-    ticket_of(db, key, r)
+    let record = record_of(db, key, slug)?;
+    ticket_of(db, key, record)
 }
 
 fn tickets_where(
@@ -237,7 +423,9 @@ fn tickets_where(
     let rows = stmt
         .query_map(params, TicketRecord::of)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    rows.into_iter().map(|r| ticket_of(db, key, r)).collect()
+    rows.into_iter()
+        .map(|record| ticket_of(db, key, record))
+        .collect()
 }
 
 /// Every ticket of the workspace: the open ones in queue order (`created_ts`, slug), then the closed ones by close.
@@ -263,14 +451,14 @@ pub fn open_of_session(db: &Db, key: &str, session: &str) -> Result<Vec<Ticket>,
 
 /// Whether the ticket is its holder's head: open, held, and no open ticket of its session sorts before it.
 pub fn is_head(db: &Db, key: &str, slug: &str) -> Result<bool, Error> {
-    let r = record_of(db, key, slug)?;
-    let Some(session) = r.session.as_deref().filter(|_| r.is_open()) else {
+    let record = record_of(db, key, slug)?;
+    let Some(session) = record.session.as_deref().filter(|_| record.is_open()) else {
         return Ok(false);
     };
     let before: i64 = db.conn().query_row(
         "SELECT COUNT(*) FROM subjects WHERE workspace=?1 AND session=?2 AND closed_ts IS NULL
            AND (created_ts < ?3 OR (created_ts = ?3 AND slug < ?4))",
-        rusqlite::params![key, session, r.created_ts, slug],
+        rusqlite::params![key, session, record.created_ts, slug],
         |row| row.get(0),
     )?;
     Ok(before == 0)
@@ -289,14 +477,14 @@ fn stamp_head(db: &Db, key: &str, session: &str, now: f64) -> Result<(), Error> 
 }
 
 /// Take `slug` off its session: the session's next ticket becomes its head when `slug` was.
-fn leave_session(db: &Db, key: &str, r: &TicketRecord, now: f64) -> Result<(), Error> {
-    let Some(session) = r.session.as_deref() else {
+fn leave_session(db: &Db, key: &str, record: &TicketRecord, now: f64) -> Result<(), Error> {
+    let Some(session) = record.session.as_deref() else {
         return Ok(());
     };
-    let was_head = is_head(db, key, &r.slug)?;
+    let was_head = is_head(db, key, &record.slug)?;
     db.conn().execute(
         "UPDATE subjects SET session=NULL WHERE workspace=? AND slug=? AND closed_ts IS NULL",
-        [key, r.slug.as_str()],
+        [key, record.slug.as_str()],
     )?;
     if was_head {
         stamp_head(db, key, session, now)?;
@@ -306,8 +494,8 @@ fn leave_session(db: &Db, key: &str, r: &TicketRecord, now: f64) -> Result<(), E
 
 /// A new ticket, open. With a session (live, not retired) it joins that session's queue as its newest; without one it
 /// waits for the main session to assign it. Takes the workspace's next id.
-pub fn add(db: &Db, key: &str, t: &NewTicket<'_>, now: f64) -> Result<Ticket, Error> {
-    add_with(db, key, t, now, |_| Ok(()))
+pub fn add(db: &Db, key: &str, ticket: &NewTicket<'_>, now: f64) -> Result<Ticket, Error> {
+    add_with(db, key, ticket, now, |_| Ok(()))
 }
 
 /// Record what ticket `slug` asked of placement, in its dispatch's transaction; nothing asked leaves the column null.
@@ -332,12 +520,12 @@ pub fn record_placement(
 pub fn add_with(
     db: &Db,
     key: &str,
-    t: &NewTicket<'_>,
+    ticket: &NewTicket<'_>,
     now: f64,
     also: impl FnOnce(&rusqlite::Connection) -> Result<(), Error>,
 ) -> Result<Ticket, Error> {
     assert_workspace(db, key)?;
-    let session = t.session.filter(|a| !a.is_empty());
+    let session = ticket.session.filter(|a| !a.is_empty());
     if let Some(session) = session {
         require_live(db, key, session)?;
     }
@@ -345,7 +533,7 @@ pub fn add_with(
         .conn()
         .query_row(
             "SELECT slug FROM subjects WHERE workspace=? AND slug=?",
-            [key, t.slug],
+            [key, ticket.slug],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -353,7 +541,7 @@ pub fn add_with(
     if exists {
         return Err(Error::refused(format!(
             "subject {} already exists in workspace {}",
-            repr(t.slug),
+            repr(ticket.slug),
             repr(key)
         )));
     }
@@ -364,15 +552,15 @@ pub fn add_with(
                opened_by, created_ts) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             rusqlite::params![
                 key,
-                t.slug,
+                ticket.slug,
                 id,
-                t.title,
-                t.body,
+                ticket.title,
+                ticket.body,
                 session,
-                t.repo,
-                t.worktree.filter(|w| !w.is_empty()),
-                t.branch,
-                t.opened_by,
+                ticket.repo,
+                ticket.worktree.filter(|w| !w.is_empty()),
+                ticket.branch,
+                ticket.opened_by,
                 now
             ],
         )?;
@@ -383,22 +571,22 @@ pub fn add_with(
             "Task created.",
             "created",
         );
-        if let Some(by) = t.opened_by.filter(|by| !by.is_empty()) {
+        if let Some(by) = ticket.opened_by.filter(|by| !by.is_empty()) {
             made = made.by(by);
         }
-        crate::store::history::append(conn, key, t.slug, &made)?;
+        crate::store::history::append(conn, key, ticket.slug, &made)?;
         also(conn)
     })?;
-    get(db, key, t.slug)
+    get(db, key, ticket.slug)
 }
 
 /// The open ticket, refused when it is closed.
 fn open_record(db: &Db, key: &str, slug: &str) -> Result<TicketRecord, Error> {
-    let r = record_of(db, key, slug)?;
-    if !r.is_open() {
+    let record = record_of(db, key, slug)?;
+    if !record.is_open() {
         return Err(closed_refusal(slug));
     }
-    Ok(r)
+    Ok(record)
 }
 
 /// What [`assign`] did: the ticket as it now reads, and the live merge slots that followed it to the new session.
@@ -416,17 +604,17 @@ pub fn assign(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Result
     let moved_slots = db.atomically(|| -> Result<_, Error> {
         record_of(db, key, slug)?;
         require_live(db, key, session)?;
-        let r = open_record(db, key, slug)?;
-        if r.session.as_deref() == Some(session) {
+        let record = open_record(db, key, slug)?;
+        if record.session.as_deref() == Some(session) {
             return crate::merge::slots::move_live_slots(db, key, slug, session, now);
         }
-        leave_session(db, key, &r, now)?;
+        leave_session(db, key, &record, now)?;
         db.conn().execute(
             "UPDATE subjects SET session=?
               WHERE workspace=? AND slug=? AND closed_ts IS NULL",
             rusqlite::params![session, key, slug],
         )?;
-        let (text, kind) = match r.session.as_deref() {
+        let (text, kind) = match record.session.as_deref() {
             Some(from) => (
                 format!("Reassigned from {from} to {session}."),
                 overlord_core::ticket_history::Kind::Reassigned,
@@ -461,10 +649,10 @@ pub fn assign(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Result
 
 /// Hand an open ticket back: its session cleared, still open (TS `deallocateSubject`).
 pub fn unassign(db: &Db, key: &str, slug: &str, now: f64) -> Result<Ticket, Error> {
-    let r = open_record(db, key, slug)?;
+    let record = open_record(db, key, slug)?;
     db.atomically(|| -> Result<_, Error> {
-        leave_session(db, key, &r, now)?;
-        if let Some(from) = r.session.as_deref() {
+        leave_session(db, key, &record, now)?;
+        if let Some(from) = record.session.as_deref() {
             crate::store::history::append(
                 db.conn(),
                 key,
@@ -503,8 +691,8 @@ pub fn close(
     why: &str,
     now: f64,
 ) -> Result<Closed, Error> {
-    let r = record_of(db, key, slug)?;
-    if !r.is_open() {
+    let record = record_of(db, key, slug)?;
+    if !record.is_open() {
         return Err(Error::refused(format!(
             "{slug} is already closed: a closed ticket never reopens; dispatch a new one"
         )));
@@ -534,7 +722,7 @@ pub fn close(
             closed = closed.detail(why);
         }
         crate::store::history::append(db.conn(), key, slug, &closed)?;
-        if let Some(session) = r.session.as_deref().filter(|_| was_head) {
+        if let Some(session) = record.session.as_deref().filter(|_| was_head) {
             stamp_head(db, key, session, now)?;
         }
         Ok(was_head)
@@ -553,8 +741,8 @@ pub fn close(
 /// deletes, so a ticket assigned meanwhile is seen.
 pub fn remove(db: &Db, key: &str, slug: &str) -> Result<Value, Error> {
     db.tx(|_| {
-        let r = record_of(db, key, slug)?;
-        if let Some(session) = r.session.as_deref().filter(|_| r.is_open()) {
+        let record = record_of(db, key, slug)?;
+        if let Some(session) = record.session.as_deref().filter(|_| record.is_open()) {
             return Err(Error::refused(format!(
                 "{slug} is {session}'s open ticket: deallocate or close it first"
             )));
@@ -600,9 +788,9 @@ pub fn remove_deallocating(
     now: f64,
 ) -> Result<TicketRemoved, Error> {
     db.tx(|_| {
-        let r = record_of(db, key, slug)?;
-        if r.is_open() {
-            leave_session(db, key, &r, now)?;
+        let record = record_of(db, key, slug)?;
+        if record.is_open() {
+            leave_session(db, key, &record, now)?;
         }
         delete_ticket_rows(db, key, slug)?;
         Ok(TicketRemoved {

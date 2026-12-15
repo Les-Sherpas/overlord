@@ -95,9 +95,9 @@ pub fn is_overridden(db: &Db, id: &str) -> Result<bool, Error> {
     Ok(stored(db, id)?.is_some())
 }
 
-/// Why the parser refuses `text` as prompt `d`: none for a text that reads, or a prompt that is no ruled one.
-fn refusal(d: &PromptDef, text: &str) -> Option<String> {
-    if !d.ruled {
+/// Why the parser refuses `text` as prompt `definition`: none for a text that reads, or a prompt that is no ruled one.
+fn refusal(definition: &PromptDef, text: &str) -> Option<String> {
+    if !definition.ruled {
         return None;
     }
     PromptDoc::parse(text).err().map(|e| e.to_string())
@@ -106,15 +106,15 @@ fn refusal(d: &PromptDef, text: &str) -> Option<String> {
 /// What runs for prompt `id`, a prompt read at each use (not a part of a session's stack, which is per workspace:
 /// `swarm::parts`): the user's override, else the shipped default.
 pub fn effective(db: &Db, id: &str) -> Result<String, Error> {
-    let d = def(id)?;
-    if d.reach == Reach::Briefs {
+    let definition = def(id)?;
+    if definition.reach == Reach::Briefs {
         return Err(Error::internal(format!(
             "prompt {id} is a part of a session's stack: each workspace reads its own (`swarm::parts`)"
         )));
     }
     Ok(match stored(db, id)? {
-        Some(s) if refusal(d, &s.text).is_none() => s.text,
-        _ => d.default.to_owned(),
+        Some(saved) if refusal(definition, &saved.text).is_none() => saved.text,
+        _ => definition.default.to_owned(),
     })
 }
 
@@ -130,11 +130,13 @@ pub struct Unreadable {
 /// Every override the parser refuses, in the order Settings lists the prompts.
 pub fn unreadable(db: &Db) -> Result<Vec<Unreadable>, Error> {
     let mut out = Vec::new();
-    for d in DEFS.iter().filter(|d| d.ruled) {
-        if let Some(error) = stored(db, d.id)?.and_then(|s| refusal(d, &s.text)) {
+    for definition in DEFS.iter().filter(|definition| definition.ruled) {
+        if let Some(error) =
+            stored(db, definition.id)?.and_then(|saved| refusal(definition, &saved.text))
+        {
             out.push(Unreadable {
-                id: d.id,
-                title: d.title,
+                id: definition.id,
+                title: definition.title,
                 error,
             });
         }
@@ -144,21 +146,27 @@ pub fn unreadable(db: &Db) -> Result<Vec<Unreadable>, Error> {
 
 /// One prompt's state, as workspace `key` has it.
 pub fn state_of(db: &Db, key: &str, id: &str) -> Result<PromptState, Error> {
-    let d = def(id)?;
-    let s = stored(db, id)?;
-    let (state, text, set_ts, default_changed, unreadable) = if d.reach == Reach::Briefs {
+    let definition = def(id)?;
+    let saved = stored(db, id)?;
+    let (state, text, set_ts, default_changed, unreadable) = if definition.reach == Reach::Briefs {
         let part =
             repo_part(id).ok_or_else(|| Error::internal(format!("prompt {id} is no part")))?;
         let layer = load_layer(db, key, id)?;
-        match s.and_then(|s| refusal(d, &s.text).map(|e| (s, e))) {
-            Some((s, error)) => (
+        match saved.and_then(|saved| refusal(definition, &saved.text).map(|e| (saved, e))) {
+            Some((saved, error)) => (
                 State::Overridden,
-                s.text,
-                Some(s.set_ts),
-                s.default_sha != digest(d.default),
+                saved.text,
+                Some(saved.set_ts),
+                saved.default_sha != digest(definition.default),
                 Some(error),
             ),
-            None if layer.is_empty() => (State::Default, d.default.to_owned(), None, false, None),
+            None if layer.is_empty() => (
+                State::Default,
+                definition.default.to_owned(),
+                None,
+                false,
+                None,
+            ),
             None => (
                 State::Overridden,
                 match part.kind {
@@ -171,33 +179,33 @@ pub fn state_of(db: &Db, key: &str, id: &str) -> Result<PromptState, Error> {
             ),
         }
     } else {
-        let default_changed = s
+        let default_changed = saved
             .as_ref()
-            .is_some_and(|s| s.default_sha != digest(d.default));
-        let state = if s.is_some() {
+            .is_some_and(|saved| saved.default_sha != digest(definition.default));
+        let state = if saved.is_some() {
             State::Overridden
         } else {
             State::Default
         };
-        let set_ts = s.as_ref().map(|s| s.set_ts);
-        let text = s.map_or_else(|| d.default.to_owned(), |s| s.text);
-        let unreadable = refusal(d, &text);
+        let set_ts = saved.as_ref().map(|saved| saved.set_ts);
+        let text = saved.map_or_else(|| definition.default.to_owned(), |saved| saved.text);
+        let unreadable = refusal(definition, &text);
         (state, text, set_ts, default_changed, unreadable)
     };
     Ok(PromptState {
-        id: d.id.to_owned(),
-        title: d.title.to_owned(),
-        summary: d.summary.to_owned(),
-        kind: d.kind,
+        id: definition.id.to_owned(),
+        title: definition.title.to_owned(),
+        summary: definition.summary.to_owned(),
+        kind: definition.kind,
         state,
         default_changed,
         set_ts,
-        rules: d.rule_count(&text),
+        rules: definition.rule_count(&text),
         unreadable,
         text,
-        default: d.default.to_owned(),
-        reach: d.reach,
-        placeholders: d
+        default: definition.default.to_owned(),
+        reach: definition.reach,
+        placeholders: definition
             .placeholders
             .iter()
             .map(|p| PlaceholderOut {
@@ -205,8 +213,12 @@ pub fn state_of(db: &Db, key: &str, id: &str) -> Result<PromptState, Error> {
                 what: p.what.to_owned(),
             })
             .collect(),
-        words: d.words_list(),
-        required: d.required.iter().map(|n| (*n).to_owned()).collect(),
+        words: definition.words_list(),
+        required: definition
+            .required
+            .iter()
+            .map(|n| (*n).to_owned())
+            .collect(),
     })
 }
 
@@ -222,7 +234,9 @@ fn whole_seconds(ts: f64) -> i64 {
 
 /// Every prompt as workspace `key` has it, in the order Settings lists them.
 pub fn list(db: &Db, key: &str) -> Result<Vec<PromptState>, Error> {
-    DEFS.iter().map(|d| state_of(db, key, d.id)).collect()
+    DEFS.iter()
+        .map(|definition| state_of(db, key, definition.id))
+        .collect()
 }
 
 /// Who saves a prompt's text: `overlord prompt set|unset` are the user's alone.
@@ -232,9 +246,9 @@ const BY_USER: &str = "user";
 /// `text` (refused when it would break the stack of a role reading the part), replacing an override step 87 left; for
 /// any other prompt, the host's override. Text equal to the default is no edit: it reverts. Answers the prompt's state.
 pub fn set(db: &Db, key: &str, id: &str, text: &str, now: f64) -> Result<PromptState, Error> {
-    let d = def(id)?;
-    d.check(text)?;
-    if d.reach == Reach::Briefs {
+    let definition = def(id)?;
+    definition.check(text)?;
+    if definition.reach == Reach::Briefs {
         let part =
             repo_part(id).ok_or_else(|| Error::internal(format!("prompt {id} is no part")))?;
         let old = load_layer(db, key, id)?;
@@ -263,21 +277,21 @@ pub fn set(db: &Db, key: &str, id: &str, text: &str, now: f64) -> Result<PromptS
 /// Override prompt `id`, a prompt read at each use, with `text` for the whole host, after `check`; text equal to the
 /// default deletes the override.
 pub fn set_override(db: &Db, id: &str, text: &str, now: f64) -> Result<(), Error> {
-    let d = def(id)?;
-    if d.reach == Reach::Briefs {
+    let definition = def(id)?;
+    if definition.reach == Reach::Briefs {
         return Err(Error::internal(format!(
             "prompt {id} is a part of a session's stack: each workspace sets its own (`prompts::set`)"
         )));
     }
-    d.check(text)?;
-    if text == d.default {
+    definition.check(text)?;
+    if text == definition.default {
         db.conn()
             .execute("DELETE FROM prompt_overrides WHERE id=?", [id])?;
     } else {
         db.conn().execute(
             "INSERT INTO prompt_overrides (id, text, default_sha, set_ts) VALUES (?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET text=excluded.text, default_sha=excluded.default_sha, set_ts=excluded.set_ts",
-            params![id, text, digest(d.default), now],
+            params![id, text, digest(definition.default), now],
         )?;
     }
     Ok(())
@@ -287,9 +301,9 @@ pub fn set_override(db: &Db, id: &str, text: &str, now: f64) -> Result<(), Error
 /// revision, so its history keeps what it was) and an override step 87 left goes; any other prompt's override is
 /// deleted. Whether there was an edit.
 pub fn unset(db: &Db, key: &str, id: &str, now: f64) -> Result<bool, Error> {
-    let d = def(id)?;
+    let definition = def(id)?;
     let mut had = false;
-    if d.reach == Reach::Briefs && !load_layer(db, key, id)?.is_empty() {
+    if definition.reach == Reach::Briefs && !load_layer(db, key, id)?.is_empty() {
         save_layer(
             db,
             key,

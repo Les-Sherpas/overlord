@@ -386,6 +386,52 @@ async fn a_resolved_note_is_told_once_to_the_lead_and_the_workers_it_concerns_bu
 }
 
 #[tokio::test]
+async fn a_resolved_note_on_an_unassigned_ticket_is_told_to_the_lead_and_does_not_stop_the_others()
+{
+    let w = world();
+    {
+        let db = w.db.lock().unwrap();
+        session(&db, "Busy", "worker", false);
+        open_ticket(&db, "slack-sync", "Busy");
+        db.conn()
+            .execute(
+                "INSERT INTO subjects (workspace, slug, title, created_ts, session) VALUES (?, ?, ?, ?, NULL)",
+                rusqlite::params![KEY, "nobody-yet", "nobody-yet", T0],
+            )
+            .unwrap();
+    }
+    let resolve = |title: &str, until: Until| {
+        let db = w.db.lock().unwrap();
+        let store = Store::new(&db, KEY);
+        let pin = store
+            .add_kept(
+                T0,
+                &PinInput {
+                    title: title.into(),
+                    text: String::new(),
+                    links: Vec::new(),
+                    cmd: None,
+                    level: Level::High,
+                    until: Some(until),
+                    expires_in: None,
+                    doc: None,
+                },
+                Some(KeepKind::UserOnly),
+            )
+            .unwrap();
+        store
+            .resolve(&pin.id, T0 + 10.0, "Sweep", "verified done")
+            .unwrap();
+    };
+    resolve("Unassigned work", Until::Ticket("nobody-yet".into()));
+    resolve("Assigned work", Until::Ticket("slack-sync".into()));
+    w.tick(T0 + 300.0).await;
+    let mut to: Vec<String> = w.sent().into_iter().map(|(who, _)| who).collect();
+    to.sort();
+    assert_eq!(to, ["Busy", "Lead"], "{:?}", w.sent());
+}
+
+#[tokio::test]
 async fn a_failure_to_hand_notes_over_pins_one_note_an_hour_at_most() {
     let w = world();
     w.note("Sign in to Slack", Some(KeepKind::UserOnly));

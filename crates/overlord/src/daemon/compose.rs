@@ -8,7 +8,7 @@
 //!   async fn, as TS's `telemetryStart` runs first) with its shutdown pushed onto `on_stop`.
 //! - [`parts`], once hosting is decided and the [`Runtime`] is built: `parts.passes.set(PassName::X, …)`,
 //!   `parts.passes.set_restore(…)`, `parts.seeds.0.push(…)`, `parts.tables.push(<layer>_handlers(…))` (only a
-//!   table that needs the runtime; the others are `jobs::handlers::tables`), `parts.loops.push(Box::new(|rt| …))`. The
+//!   table that needs the runtime; the others are [`job_tables`]), `parts.loops.push(Box::new(|rt| …))`. The
 //!   `jobs` pass is 11's: `daemon::main` sets it from the final `parts.seeds`.
 
 use std::pin::Pin;
@@ -209,6 +209,20 @@ pub async fn early(env: &Env, clock: &Arc<dyn Clock>) -> Early {
     early
 }
 
+/// The job tables a handler builds from nothing but its job's deps, in TS's `PARTS` order, then layer 18's, the upgrade
+/// advisor's and the artifacts' clean. A table whose handlers need the runtime is pushed by [`parts`] after these. The
+/// bodies live in their domain.
+pub fn job_tables() -> Vec<Vec<(&'static str, JobHandler)>> {
+    vec![
+        crate::backup::handlers::backup_handlers(),
+        crate::hindsight::handlers::hindsight_handlers(),
+        crate::memory::index::memory_handlers(),
+        crate::upgrade::handlers::upgrade_handlers(),
+        crate::lavish::clean::lavish_handlers(),
+        crate::sweeper::pass::sweeper_handlers(),
+    ]
+}
+
 /// The daemon's second half (see the module doc): the runtime-free job tables; later layers append `parts.…` lines before the
 /// return.
 #[allow(
@@ -220,7 +234,7 @@ pub fn parts(rt: &Runtime) -> Parts {
     let mut parts = Parts {
         passes: BootPasses::new(),
         seeds: NewWorkspaceSeeds::default(),
-        tables: crate::jobs::handlers::tables(),
+        tables: job_tables(),
         loops: Vec::new(),
         footprint_running: None,
     };

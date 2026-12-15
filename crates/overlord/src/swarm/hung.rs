@@ -10,7 +10,7 @@
 use overlord_core::json::js_number;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::Error;
 use overlord_core::state::iso_millis;
@@ -25,6 +25,7 @@ use crate::config::stored::{
     TOOL_CALL_GRACE_SETTING,
 };
 use crate::daemon::boot::Pass;
+use crate::locks::lock;
 use crate::notice::{Notice, OVERLORD};
 use crate::profile::Profile;
 use crate::reviewer::requests::take_back_from;
@@ -259,10 +260,6 @@ pub struct HungOutcome {
     pub told: Vec<String>,
 }
 
-fn locked(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// What a hang looks like, in a line the main session can act on.
 fn what_hung(hung: &Hung) -> Result<String, Error> {
     let at = iso_millis(hung.since)?;
@@ -343,9 +340,9 @@ pub async fn hung_idle(
 ) -> Result<HungOutcome, Error> {
     let run = HungRun { key };
     let mut out = HungOutcome::default();
-    let clocks = HungClocks::read(&locked(db), key)?;
+    let clocks = HungClocks::read(&lock(db), key)?;
     let watched: Vec<Watched> = {
-        let db = locked(db);
+        let db = lock(db);
         let sessions = list_sessions(&db, key, now, ListOptions::default())?
             .into_iter()
             .map(|a| a.session)
@@ -378,7 +375,7 @@ pub async fn hung_idle(
         }) else {
             continue;
         };
-        let path = pane_session(Some(&pane)).or_else(|| ops.recorded(&locked(db), key, &w.name));
+        let path = pane_session(Some(&pane)).or_else(|| ops.recorded(&lock(db), key, &w.name));
         let state = path.map_or_else(SessionState::default, |p| {
             session_state(Path::new(&p), now, clocks)
         });
@@ -446,7 +443,7 @@ pub async fn hung_all(
     episodes: &mut HungEpisodes,
 ) -> Result<HungOutcome, Error> {
     let mut all = HungOutcome::default();
-    let keys = workspace_keys(&locked(db))?;
+    let keys = workspace_keys(&lock(db))?;
     for key in keys {
         let out = hung_idle(db, &key, now(), ops, episodes).await?;
         all.restarted
@@ -461,8 +458,7 @@ pub async fn hung_all(
             .collect();
         told.sort_unstable();
         for name in told {
-            if let Err(e) =
-                take_back_from(&locked(db), &key, name, now(), &format!("{name} is hung"))
+            if let Err(e) = take_back_from(&lock(db), &key, name, now(), &format!("{name} is hung"))
             {
                 tracing::info!("hung: {key} {name}: review not taken back: {}", e.message());
             }

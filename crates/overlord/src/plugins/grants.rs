@@ -84,7 +84,7 @@ impl Components {
             .map_or_default(|file| {
                 file.mcp_servers
                     .into_iter()
-                    .filter_map(|(name, entry)| entry.component(name))
+                    .filter_map(|(name, entry)| component(name, entry))
                     .collect()
             });
         Components {
@@ -117,37 +117,32 @@ enum McpEntry {
     Sse { url: String },
 }
 
-trait AsComponent {
-    fn component(self, name: String) -> Option<McpServerComponent>;
-}
-
-impl AsComponent for serde_json::Value {
-    fn component(self, name: String) -> Option<McpServerComponent> {
-        let entry: McpEntry = serde_json::from_value(self).ok()?;
-        Some(match entry {
-            McpEntry::Stdio { command, args } => McpServerComponent {
-                name,
-                transport: McpTransport::Stdio,
-                command: Some(command),
-                args,
-                url: None,
-            },
-            McpEntry::StreamableHttp { url } => McpServerComponent {
-                name,
-                transport: McpTransport::StreamableHttp,
-                command: None,
-                args: Vec::new(),
-                url: Some(url),
-            },
-            McpEntry::Sse { url } => McpServerComponent {
-                name,
-                transport: McpTransport::Sse,
-                command: None,
-                args: Vec::new(),
-                url: Some(url),
-            },
-        })
-    }
+/// The server `name` of `mcp.json` as a component; `None` when its entry is not a shape omp runs.
+fn component(name: String, entry: serde_json::Value) -> Option<McpServerComponent> {
+    let entry: McpEntry = serde_json::from_value(entry).ok()?;
+    Some(match entry {
+        McpEntry::Stdio { command, args } => McpServerComponent {
+            name,
+            transport: McpTransport::Stdio,
+            command: Some(command),
+            args,
+            url: None,
+        },
+        McpEntry::StreamableHttp { url } => McpServerComponent {
+            name,
+            transport: McpTransport::StreamableHttp,
+            command: None,
+            args: Vec::new(),
+            url: Some(url),
+        },
+        McpEntry::Sse { url } => McpServerComponent {
+            name,
+            transport: McpTransport::Sse,
+            command: None,
+            args: Vec::new(),
+            url: Some(url),
+        },
+    })
 }
 
 /// What a grant's key hashes.

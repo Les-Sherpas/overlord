@@ -247,65 +247,20 @@ fn plan_queue(deps: &PassDeps<'_>) -> QueuePlan {
         // its runner is gone, so the pass kills it (a stop button, or its session's shutdown).
         .filter(|l| !l.done && (!l.cancelled || l.request.service))
     {
-        let request = &one.request;
-        if !(deps.alive)(request.pid) {
-            stale.push(one.id);
-            continue;
-        }
-        let known = match request.session.as_deref() {
-            None => true,
-            Some(session) => match (deps.known)(&request.workspace, session) {
-                Ok(known) => known,
-                Err(e) => {
-                    tracing::info!(
-                        "processes: {}: whether {} knows {session} is unread, kept as it is: {}",
-                        one.id,
-                        request.workspace,
-                        e.message()
-                    );
-                    if request.service {
-                        // Unreadable records keep a service rather than kill it on a transient read failure.
-                        services.push(one);
-                    } else if let Some(admit) = one.admit.clone() {
-                        running.push(Running { listed: one, admit });
-                    } else {
-                        let priced = load_of(&request.command, &[]);
-                        waiting.push(Waiting {
-                            listed: one,
-                            priced,
-                            held: true,
-                        });
-                    }
-                    continue;
-                }
-            },
-        };
-        if request.service {
-            let closed = request
-                .ticket
-                .as_deref()
-                .is_some_and(|t| !(deps.ticket_open)(&request.workspace, t));
-            if !known || one.cancelled || closed {
-                // Retired, stopped, or its ticket closed: no runner of its own to act, so reap it here.
-                kill.push((one.id, request.pid));
-            } else {
-                services.push(one);
+        match place(deps, &one) {
+            Placement::Stale => stale.push(one.id),
+            Placement::Foreign => foreign.push(one.id),
+            Placement::Kill => {
+                let pid = one.request.pid;
+                kill.push((one.id, pid));
             }
-        } else if !known {
-            foreign.push(one.id);
-        } else if let Some(admit) = one.admit.clone() {
-            running.push(Running { listed: one, admit });
-        } else {
-            let ranked = (deps.ranked_for)(RankRequest {
-                cwd: &request.cwd,
-                workspace: &request.workspace,
-            });
-            let priced = load_of(&request.command, &ranked);
-            waiting.push(Waiting {
+            Placement::Service => services.push(one),
+            Placement::Running(admit) => running.push(Running { listed: one, admit }),
+            Placement::Waiting { priced, held } => waiting.push(Waiting {
                 listed: one,
                 priced,
-                held: false,
-            });
+                held,
+            }),
         }
     }
     waiting.sort_by(|a, b| {
@@ -338,6 +293,76 @@ fn plan_queue(deps: &PassDeps<'_>) -> QueuePlan {
         waiting,
         admissions,
         held,
+    }
+}
+
+/// Which of a [`QueuePlan`]'s lists one listed request goes to.
+enum Placement {
+    Stale,
+    Foreign,
+    Kill,
+    Service,
+    Running(Admit),
+    Waiting { priced: Priced, held: bool },
+}
+
+/// Where `one` goes this pass. A request whose session the workspace cannot be asked about is kept as it is: a
+/// service stays, an admitted run runs, anything else waits held, priced without the ranking.
+fn place(deps: &PassDeps<'_>, one: &Listed) -> Placement {
+    let request = &one.request;
+    if !(deps.alive)(request.pid) {
+        return Placement::Stale;
+    }
+    let known = match request.session.as_deref() {
+        None => true,
+        Some(session) => match (deps.known)(&request.workspace, session) {
+            Ok(known) => known,
+            Err(e) => {
+                tracing::info!(
+                    "processes: {}: whether {} knows {session} is unread, kept as it is: {}",
+                    one.id,
+                    request.workspace,
+                    e.message()
+                );
+                return if request.service {
+                    // Unreadable records keep a service rather than kill it on a transient read failure.
+                    Placement::Service
+                } else if let Some(admit) = one.admit.clone() {
+                    Placement::Running(admit)
+                } else {
+                    Placement::Waiting {
+                        priced: load_of(&request.command, &[]),
+                        held: true,
+                    }
+                };
+            }
+        },
+    };
+    if request.service {
+        let closed = request
+            .ticket
+            .as_deref()
+            .is_some_and(|t| !(deps.ticket_open)(&request.workspace, t));
+        // Retired, stopped, or its ticket closed: no runner of its own to act, so reap it here.
+        return if !known || one.cancelled || closed {
+            Placement::Kill
+        } else {
+            Placement::Service
+        };
+    }
+    if !known {
+        return Placement::Foreign;
+    }
+    if let Some(admit) = one.admit.clone() {
+        return Placement::Running(admit);
+    }
+    let ranked = (deps.ranked_for)(RankRequest {
+        cwd: &request.cwd,
+        workspace: &request.workspace,
+    });
+    Placement::Waiting {
+        priced: load_of(&request.command, &ranked),
+        held: false,
     }
 }
 
@@ -444,7 +469,7 @@ fn apply_plan(deps: &PassDeps<'_>, plan: &QueuePlan) -> usize {
     }
     let heartbeat = Heartbeat {
         sessions: f64::from(deps.sessions),
-        at: deps.now_ms,
+        at_ms: deps.now_ms,
         enabled: plan.on,
         host: deps.host,
     };
@@ -889,7 +914,7 @@ mod tests {
             read_heartbeat(dir.path()),
             Some(Heartbeat {
                 sessions: 0.0,
-                at: 10_000.0,
+                at_ms: 10_000.0,
                 enabled: false,
                 host: HostLoad::Unsampled,
             })

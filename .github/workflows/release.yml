@@ -3,14 +3,17 @@
 # made, or a workflow_dispatch's) runs the downstream jobs in this same run, ordered by `needs`: macos builds the
 # runtime tarball and Overlord.app while deb builds the Debian package, each handing its files over as a run artifact
 # and attaching nothing. Only when both builds passed does publish attach them to the release, then apt publishes the
-# deb to apt.sherpas.com and tap ships the Homebrew cask: a failed build releases nothing anywhere. A workflow_dispatch
+# deb to apt.sherpas.com and tap ships the Homebrew cask: a failed build releases nothing anywhere. publish attests
+# every file's build provenance before attaching it. A workflow_dispatch
 # names a `tag` to (re)build and an optional `dry_run`, and checks the tag out itself, so no tag-push webhook relays
 # anything.
 #
 # Every secret lives in the `release` environment, never in the repository: it deploys from main and v* tags only,
 # and each job in it waits for Loup's approval, so a branch's own workflow gets none. Only cut, macos (the Developer ID
-# that signs the vault helper), apt and tap run in it: a release asks three times, for cut when it starts, for macos
-# once cut tagged, and for apt and tap together once publish passed. Only the mint steps hold the `gh_app_id` and
+# that signs the vault helper and Overlord.app, and the notary key that notarises the app), apt and tap run in it: a
+# release asks three times, for cut when it starts, for macos once cut tagged, and for apt and tap together once
+# publish passed. A secret sits in the `env` of the one step that spends it, never a job's (gha-trust.ts). A release is
+# never ad hoc signed: a missing signing secret fails it; the app is notarised once the notary secrets exist. Only the mint steps hold the `gh_app_id` and
 # `gh_app_pem` secrets (the release GitHub App, AGENTS.md "CI"): the token cut tags with (the tag ruleset lets only the
 # App create v* tags), a read token where a job only looks, and the write token tap pushes the cask with. The workflow's own token does everything else, with each job's `permissions`:
 # release-pr opens the release pull request with it, release-gates dispatches the pull request gates on it (a pull
@@ -190,7 +193,7 @@ jobs:
           gh workflow run pr.yml --repo "$CI_REPO" --ref "$branch"
 
   # The builds look at the release with the workflow's read-only token. macos runs in the `release` environment for
-  # the Developer ID its `sign the vault helper` step alone reads; deb holds no secret.
+  # the Developer ID and the notary key its two signing steps alone read; deb holds no secret.
   macos:
     name: macos
     needs: [please, cut]
@@ -235,8 +238,8 @@ jobs:
       # The vault helper, signed with the Les Sherpas Developer ID (team 2A799699M5) so its code identity, and with it
       # the "Always Allow" on its login-keychain item, survives upgrades. The only step holding the signing secrets: it
       # runs swiftc and codesign on the tag's own helper and script, nothing third-party, and the script deletes its
-      # throwaway keychain. Without the secrets the script signs ad hoc; a tag older than the script skips this step,
-      # and its own build.sh signs ad hoc.
+      # throwaway keychain. A release never ships an ad hoc helper: a missing secret, or a tag older than the script,
+      # fails the job.
       - name: sign the vault helper
         env:
           MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
@@ -244,8 +247,11 @@ jobs:
         run: |
           . scripts/ci/macos-release-env.sh
           if [ "${PUBLISHED:-}" = 1 ]; then echo "the release carries its runtime: kept"; exit 0; fi
-          if [ ! -x packaging/release/vault-helper.sh ]; then echo "$TAG predates vault-helper.sh: build.sh signs ad hoc"; exit 0; fi
-          if [ -z "$MACOS_SIGNING_P12" ]; then echo "::warning::no MACOS_SIGNING_P12 secret: the vault helper is signed ad hoc"; fi
+          if [ ! -x packaging/release/vault-helper.sh ]; then echo "FATAL: $TAG predates vault-helper.sh: its helper cannot be signed with the Developer ID" >&2; exit 1; fi
+          if [ -z "$MACOS_SIGNING_P12" ] || [ -z "$MACOS_SIGNING_P12_PASSWORD" ]; then
+            echo "FATAL: the release environment lacks MACOS_SIGNING_P12 or MACOS_SIGNING_P12_PASSWORD: a release is never signed ad hoc" >&2
+            exit 1
+          fi
           packaging/release/vault-helper.sh "$RUNNER_TEMP/overlord-vault-helper"
       - name: build the runtime
         run: |
@@ -276,19 +282,43 @@ jobs:
           [ "$(jq -r .tag <<<"$stamped")" = "$TAG" ] || { echo "FATAL: version.json names another tag" >&2; exit 1; }
           [ "$(jq -r .commit <<<"$stamped")" = "$(git rev-parse HEAD)" ] \
             || { echo "FATAL: version.json names another commit" >&2; exit 1; }
-      # The tag's own build-app.sh assembles the app, whatever its age; its Info.plist says 1.0 at every tag, so the
-      # version is stamped here, and stamping breaks the ad hoc signature, so it is signed again.
+      # The tag's own build-app.sh assembles the app (cargo, third-party build code: no secret here); its Info.plist
+      # says 1.0 at every tag, so the version is stamped here. Stamping breaks build-app.sh's ad hoc signature: the next
+      # step signs it with the Developer ID.
       - name: build Overlord.app
         run: |
           . scripts/ci/macos-release-env.sh
           app="$(packaging/macos/build-app.sh dist/app)"
           plutil -replace CFBundleShortVersionString -string "$VERSION" "$app/Contents/Info.plist"
           plutil -replace CFBundleVersion -string "$VERSION" "$app/Contents/Info.plist"
-          codesign --force --sign - "$app"
-          codesign --verify --strict "$app"
+      # The only step holding the Developer ID and the notary key: it runs the tag's signing and notarising scripts,
+      # codesign, notarytool and stapler, nothing third-party. A missing signing secret, a tag older than the scripts,
+      # or a notarisation Apple does not accept fails the job: a release is never ad hoc signed. Notarisation runs once
+      # the three notary secrets exist; until then the step says it skipped it (SUP-5 makes it mandatory next).
+      - name: sign and notarise Overlord.app
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          . scripts/ci/macos-release-env.sh
+          for script in developer-id-sign.sh notarize.sh; do
+            [ -x "packaging/release/$script" ] || { echo "FATAL: $TAG predates packaging/release/$script: its app cannot be notarised" >&2; exit 1; }
+          done
+          app=dist/app/Overlord.app
+          packaging/release/developer-id-sign.sh io.spare-cycles.overlord.app "$app"
+          if [ -n "$MACOS_NOTARY_KEY" ] && [ -n "$MACOS_NOTARY_KEY_ID" ] && [ -n "$MACOS_NOTARY_ISSUER_ID" ]; then
+            packaging/release/notarize.sh "$app"
+            echo "NOTARIZED=1" >>"$HOME/release.env"
+          else
+            echo "::notice::no MACOS_NOTARY_KEY, MACOS_NOTARY_KEY_ID and MACOS_NOTARY_ISSUER_ID in the release environment: Overlord.app is Developer ID signed but NOT notarised"
+          fi
           ditto -c -k --keepParent "$app" "dist/Overlord-$VERSION.zip"
-      # What a Mac unpacks, checked rather than what was zipped: a valid signature, the tag's version, and an
-      # installer the launcher can run.
+      # What a Mac unpacks, checked rather than what was zipped: the Les Sherpas Developer ID signature, a stapled
+      # notarisation ticket Gatekeeper accepts when the app was notarised, the tag's version, and an installer the
+      # launcher can run.
       - name: check the app
         run: |
           . scripts/ci/macos-release-env.sh
@@ -296,6 +326,14 @@ jobs:
           ditto -x -k "dist/Overlord-$VERSION.zip" "$unpacked"
           app="$unpacked/Overlord.app"
           codesign --verify --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | grep -qx "TeamIdentifier=2A799699M5" \
+            || { echo "FATAL: the app is not signed by the Les Sherpas Developer ID (team 2A799699M5)" >&2; exit 1; }
+          if [ "${NOTARIZED:-}" = 1 ]; then
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=4 "$app" 2>&1 | tee "$unpacked/spctl"
+            grep -q "source=Notarized Developer ID" "$unpacked/spctl" \
+              || { echo "FATAL: Gatekeeper does not see a notarised Developer ID app" >&2; exit 1; }
+          fi
           for key in CFBundleShortVersionString CFBundleVersion; do
             stamped="$(plutil -extract "$key" raw "$app/Contents/Info.plist")"
             [ "$stamped" = "$VERSION" ] || { echo "FATAL: the app's $key says $stamped, the tag $VERSION" >&2; exit 1; }
@@ -378,12 +416,16 @@ jobs:
     name: publish
     # Nothing is attached unless every build passed: a failed or skipped macos or deb skips publish, and with it apt
     # and tap. No step here runs repository or third-party build code: it attaches the builds' files as they are, with
-    # the workflow's token, which this job alone may write the repository's contents with.
+    # the workflow's token, which this job alone may write the repository's contents with. It first attests their
+    # build provenance (Sigstore, through the workflow's OIDC token): `gh attestation verify <file> --repo
+    # Les-Sherpas/overlord` proves a file came out of this workflow at the tag's commit.
     needs: [please, cut, macos, deb]
     if: ${{ !cancelled() && needs.macos.result == 'success' && needs.deb.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       CI_PIPELINE_EVENT: tag
       CI_COMMIT_TAG: ${{ needs.cut.outputs.tag || needs.please.outputs.tag }}
@@ -404,6 +446,14 @@ jobs:
         with:
           name: deb
           path: dist/deb
+      - name: attest the build provenance
+        if: ${{ env.DRY_RUN == '' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/macos/*.tar.gz
+            dist/macos/*.zip
+            dist/deb/*.deb
       # The tarball and the zip land before the SHA256SUMS that names them.
       - name: attach the macOS files
         env:
@@ -451,10 +501,6 @@ jobs:
       CI_WORKSPACE: ${{ github.workspace }}
       DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
       APT_BUCKET: sherpas-apt
-      APT_SIGNING_KEY: ${{ secrets.apt_signing_key }}
-      APT_AWS_ACCESS_KEY_ID: ${{ secrets.apt_aws_access_key_id }}
-      APT_AWS_SECRET_ACCESS_KEY: ${{ secrets.apt_aws_secret_access_key }}
-      APT_DISTRIBUTION_ID: ${{ secrets.apt_cloudfront_distribution_id }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -477,14 +523,22 @@ jobs:
           env -i HOME="$t" PATH=/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" \
             "$t/bun-linux-x64/bun" gh-app-token.ts --repo "$CI_REPO" --permission contents=read \
             --out "$CI_WORKSPACE/.ci-tokens/release-read"
-      # A secret left unset fails the job before anything is uploaded (scripts/ci/linux-apt.sh refuses an empty one).
-      - name: publish to apt.sherpas.com
+      # Before the step that holds the apt key: apt-get runs package maintainer scripts as root.
+      - name: install the apt tools
         run: |
           sudo apt-get update -qq
           # AWS CLI v2 ships on the runner image (ubuntu-24.04 has no awscli package to install).
           sudo apt-get install -y -qq --no-install-recommends apt-utils curl git gnupg gzip openssl >/dev/null
           aws --version
-          bash scripts/ci/linux-apt.sh
+      # The only step holding the apt signing key and the AWS keys: it runs the tag's linux-apt.sh and nothing else. A
+      # secret left unset fails it before anything is uploaded (scripts/ci/linux-apt.sh refuses an empty one).
+      - name: publish to apt.sherpas.com
+        env:
+          APT_SIGNING_KEY: ${{ secrets.apt_signing_key }}
+          APT_AWS_ACCESS_KEY_ID: ${{ secrets.apt_aws_access_key_id }}
+          APT_AWS_SECRET_ACCESS_KEY: ${{ secrets.apt_aws_secret_access_key }}
+          APT_DISTRIBUTION_ID: ${{ secrets.apt_cloudfront_distribution_id }}
+        run: bash scripts/ci/linux-apt.sh
 
   tap:
     name: tap

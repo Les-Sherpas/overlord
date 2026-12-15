@@ -9,7 +9,7 @@
 //! restarting (it died at start too often in a row) is told to the main session once, from the same pane reads.
 //!
 //! Light model mapping (no state, claim, `live` column, PR state or coordinator):
-//! - TS's claim is [`STARTED_SQL`]: the ticket has a fact of its session's work (a pull request, a wait, a
+//! - TS's claim is [`started_sql`]: the ticket has a fact of its session's work (a pull request, a wait, a
 //!   live merge slot) or its session has been active since it was opened. TS's assignment time is the
 //!   ticket's `created_ts`.
 //! - A ticket is held (TS `owned`) when it is its session's head (the oldest open one, `store::capacity`) and started,
@@ -37,6 +37,7 @@ use crate::config::stored::{
     WAIT_STALL_SETTING,
 };
 use crate::daemon::boot::Pass;
+use crate::merge::slots::SlotState;
 use crate::notice::{Notice, OVERLORD, tell, tell_main};
 use crate::rpc::backend::BoxFuture;
 use crate::session_files::entry::{newest_turn, newest_worktree};
@@ -90,12 +91,17 @@ fn seconds(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64, Error> {
 
 /// Whether the ticket `s` (an unaliased-to-`s` `subjects` row) was started: a fact of its session's work on record, or
 /// its session active since it was opened. TS's claim (`claimed_ts`) and `OWNED_SQL`, which the light row has not.
-pub const STARTED_SQL: &str = "(EXISTS (SELECT 1 FROM task_links p WHERE p.workspace=s.workspace AND p.slug=s.slug AND p.pr IS NOT NULL)
+pub fn started_sql() -> String {
+    format!(
+        "(EXISTS (SELECT 1 FROM task_links p WHERE p.workspace=s.workspace AND p.slug=s.slug AND p.pr IS NOT NULL)
   OR EXISTS (SELECT 1 FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug AND w.session=s.session)
   OR EXISTS (SELECT 1 FROM merge_slot o WHERE o.workspace=s.workspace AND o.slug=s.slug
-             AND o.state IN ('ordered','preparing','ready','called','expired'))
+             AND o.state IN {live})
   OR EXISTS (SELECT 1 FROM sessions a WHERE a.workspace=s.workspace AND a.name=s.session
-             AND a.last_activity_ts >= s.created_ts))";
+             AND a.last_activity_ts >= s.created_ts))",
+        live = SlotState::LIVE_SQL
+    )
+}
 
 /// What overlord can see of a session right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,7 +298,7 @@ struct Row {
 fn tickets_of(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
     let sql = format!(
         "SELECT s.slug, s.title, s.session, s.created_ts, s.worktree,
-           s.closed_ts IS NOT NULL, {STARTED_SQL},
+           s.closed_ts IS NOT NULL, {started},
            EXISTS (SELECT 1 FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug AND w.session=s.session
                    AND w.released_ts IS NULL),
            (SELECT MAX(w.released_ts) FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug
@@ -303,11 +309,13 @@ fn tickets_of(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
              WHERE o.workspace=s.workspace AND o.session=s.session AND o.closed_ts IS NULL
                AND (o.created_ts < s.created_ts OR (o.created_ts = s.created_ts AND o.slug < s.slug))),
            EXISTS (SELECT 1 FROM merge_slot m WHERE m.workspace=s.workspace AND m.slug=s.slug
-                   AND m.state IN ('ready','called'))
+                   AND m.state IN {called_or_ready})
          FROM subjects s
         WHERE s.workspace=? AND ((s.closed_ts IS NULL AND s.session IS NOT NULL) OR {})
         ORDER BY s.slug",
-        open_alert_sql()
+        open_alert_sql(),
+        started = started_sql(),
+        called_or_ready = SlotState::sql_list(&[SlotState::Ready, SlotState::Called]),
     );
     let mut stmt = db.conn().prepare(&sql)?;
     let rows = stmt

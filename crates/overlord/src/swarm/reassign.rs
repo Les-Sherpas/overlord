@@ -130,7 +130,7 @@ fn slots_note(moved: &[MovedSlot]) -> String {
 /// then give the ticket to `to`, whose start prompt names its worktree. The old session is not relaunched.
 /// Refused before any kill when the ticket is closed or unassigned, when `to` already holds it or is retired, or when
 /// its holder is no longer a session of the workspace: killing its pane's agent would stop someone else.
-pub async fn reassign_subject(
+pub async fn reassign_ticket(
     s: &Swarm,
     key: &str,
     slug: &str,

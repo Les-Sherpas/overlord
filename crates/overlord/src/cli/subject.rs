@@ -7,7 +7,7 @@
 //! `--after` and `--status`, `list --state`, `assign`'s `--after` check (`--force` stays the main session's), the
 //! coordinator's sub-lead gates and notices (`coordinatorWithin`, `told`, `recordAct`), and the cut `worktree-rm`.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::Error;
 use overlord_core::jobs::USER_SENDER;
@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use super::{Ctx, Handler, Output, Registry, json};
 use crate::caller::{Caller, Gate, proven_spawned, require_main, require_main_or_user, sender_of};
+use crate::locks::lock;
 use crate::merge::slots::{tell_moved_holders, tell_slots_moved};
 use crate::rpc::supervisor::{LogFn, STOP_TIMEOUT};
 use crate::store::notes::{add_note, notes_of};
@@ -24,17 +25,13 @@ use crate::store::sessions::main_name;
 use crate::store::tickets::{self, NewTicket, record_of};
 use crate::swarm::Swarm;
 use crate::swarm::aside::AsideRequest;
-use crate::swarm::reassign::{ReassignTo, reassign_subject};
+use crate::swarm::reassign::{ReassignTo, reassign_ticket};
 use crate::swarm::set_model::sigterm;
 use crate::swarm::waits::waits_of;
 use crate::swarm::waits::{
     clear_wait, declare_wait, parse_fact, require_main_question, sha_in_overlord,
 };
 use overlord_core::github::origin_repo_of;
-
-fn lock(db: &Mutex<Db>) -> std::sync::MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// The keyed verb's db moved into the swarm a hook needs.
 fn swarm_of(ctx: &mut Ctx) -> Result<(Swarm, String), Error> {
@@ -339,7 +336,7 @@ async fn reassign(mut ctx: Ctx) -> Result<Output, Error> {
         &ctx.caller(),
     )?;
     Ok(Output::Json(
-        reassign_subject(
+        reassign_ticket(
             &swarm,
             &key,
             &slug,
