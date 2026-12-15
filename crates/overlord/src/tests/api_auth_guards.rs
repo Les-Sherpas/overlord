@@ -59,12 +59,11 @@ async fn every_route_answers_503_when_the_session_store_cannot_be_read() {
     let s = Server::new(None);
     s.db.conn().execute("DROP TABLE web_sessions", []).unwrap();
     let answers = [
-        s.post("/api/auth/register/options", &json, &[]).await,
-        s.post("/api/auth/register", &json, &[]).await,
-        s.post("/api/auth/login", &json, &[]).await,
-        s.post("/api/auth/passkeys", &json, &[]).await,
-        s.get("/api/auth/passkeys", &[]).await,
-        s.get("/api/auth/enrollment", &[]).await,
+        s.get("/api/auth/google/start", &[]).await,
+        s.get("/api/auth/google/callback?code=c&state=s", &[]).await,
+        s.post("/api/auth/google/paste", &json!({ "url": "x" }), &[])
+            .await,
+        s.get("/api/auth/me", &[]).await,
     ];
     for answer in answers {
         assert_eq!(

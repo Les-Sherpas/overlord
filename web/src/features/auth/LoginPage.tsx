@@ -102,9 +102,14 @@ function NoOneAllowed({ start }: { readonly start: string }) {
   const workspace = word(NO_VOCAB, "overlord");
   return (
     <Gate
-      description={`This ${workspace} has no passkey yet: it is new, or an upgrade asked for the passkey to be made again. Create one with the setup token the Mac app opens it with.`}
-      footer={<p>No token? Quit and reopen the Mac app: it opens the setup page with it.</p>}
-      title="Create your first passkey"
+      description={`This ${workspace} lets no Google account in yet: the list of who may sign in is empty.`}
+      footer={
+        <p>
+          Add your Google address to <code>OVERLORD_AUTH_ALLOW</code> in <code>overlordd.json</code>{" "}
+          (several are separated by commas), then sign in again.
+        </p>
+      }
+      title="No one can sign in yet"
     >
       <a className={ACTION_LINK} href={start}>
         Sign in with Google
@@ -152,19 +157,45 @@ function PasteForm({ id, leave }: { readonly id: string; readonly leave: () => v
   // Opened by its own click: the field takes focus, so the paste goes straight in.
   useEffect(() => field.current?.focus(), []);
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label className="text-sm text-foreground" htmlFor={id}>
-        Passkey
-      </Label>
-      <Input
-        autoCapitalize="off"
-        autoComplete="username webauthn"
-        autoCorrect="off"
-        id={id}
-        placeholder="Pick a saved passkey"
-        ref={field}
-        spellCheck={false}
-      />
-    </div>
+    <form
+      className="flex flex-col gap-3"
+      id={id}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!paste.isPending) {
+          paste.mutate(url.trim());
+        }
+      }}
+    >
+      <div className="flex flex-col gap-1.5">
+        <Label className="text-sm text-foreground" htmlFor={fieldId}>
+          Address of the page that didn't load
+        </Label>
+        <p className="text-xs text-pretty text-muted-foreground" id={hintId}>
+          After Google, this browser opens a <code>127.0.0.1</code> page that can't load here. Copy
+          its address from the address bar and paste it below.
+        </p>
+        <Input
+          aria-describedby={paste.isError ? `${hintId} ${troubleId}` : hintId}
+          aria-invalid={paste.isError}
+          autoCapitalize="off"
+          autoComplete="off"
+          autoCorrect="off"
+          id={fieldId}
+          inputMode="url"
+          onChange={(event) => setUrl(event.target.value)}
+          placeholder="http://127.0.0.1:…/api/auth/google/callback?code=…"
+          ref={field}
+          required
+          spellCheck={false}
+          value={url}
+        />
+      </div>
+      <WaitingButton waiting={paste.isPending}>
+        {paste.isPending ? "Signing in…" : "Finish signing in"}
+      </WaitingButton>
+      <Busy waiting={paste.isPending} />
+      {paste.isError ? <Trouble id={troubleId} trouble={explainAuth(paste.error)} /> : null}
+    </form>
   );
 }

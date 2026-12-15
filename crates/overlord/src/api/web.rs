@@ -92,4 +92,27 @@ mod tests {
         let previous = Env::empty().with("OVERLORD_WEB_SUBJECT", "loup");
         assert_eq!(web_subject(&previous), "user");
     }
+
+    #[test]
+    fn the_allowlist_is_the_file_s_else_the_env_s_trimmed_and_lower_cased_and_a_malformed_file_is_refused()
+     {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("overlordd.json");
+        let env = Env::empty()
+            .with("OVERLORD_DAEMON_CONFIG", config.to_string_lossy())
+            .with("OVERLORD_AUTH_ALLOW", "env@example.com");
+        assert_eq!(allowed_emails(&env).unwrap(), ["env@example.com"]);
+        DaemonFile::of(&env)
+            .write(
+                "OVERLORD_AUTH_ALLOW",
+                " Ada@Example.com ,, grace@example.com",
+            )
+            .unwrap();
+        assert_eq!(
+            allowed_emails(&env).unwrap(),
+            ["ada@example.com", "grace@example.com"]
+        );
+        std::fs::write(&config, "[").unwrap();
+        assert!(allowed_emails(&env).is_err());
+    }
 }

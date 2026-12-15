@@ -120,8 +120,9 @@ describe("/login", () => {
     session.signedIn = true;
     renderAt("/login?fresh=true&redirect=%2Fsettings");
     expect(await screen.findByRole("heading", { level: 1, name: "Sign in again" })).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Sign in with a passkey" }));
-    await waitFor(() => expect(signIn).toHaveBeenCalledOnce());
+    expect(screen.getByRole("link", { name: "Sign in with Google" }).getAttribute("href")).toBe(
+      "/api/auth/google/start?redirect=%2Fsettings",
+    );
   });
 });
 

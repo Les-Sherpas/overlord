@@ -237,9 +237,19 @@ fn local_path(redirect: Option<String>) -> String {
     }
 }
 
-impl From<Error> for TxFail {
-    fn from(e: Error) -> TxFail {
-        TxFail::Core(e)
+/// The redirect URI Google returns to. On a loopback Host (`localhost` or `127.0.0.1`, any port) it is that Host's own
+/// callback, so the session cookie lands on the host the browser already uses; overlordd's listener speaks plain http
+/// there. Any other Host (a tailnet name) is not one Google returns to for this loopback client: the callback is this
+/// listener's on 127.0.0.1, which only a browser on this machine reaches, and the web app offers the paste.
+fn redirect_uri(call: &Call) -> String {
+    let host = call.header("host").unwrap_or_default();
+    let (name, port) = host.rsplit_once(':').unwrap_or((host, ""));
+    let loopback =
+        matches!(name, "localhost" | "127.0.0.1") && port.bytes().all(|b| b.is_ascii_digit());
+    if loopback {
+        format!("http://{host}{CALLBACK}")
+    } else {
+        format!("http://127.0.0.1:{}{CALLBACK}", api_port(&call.deps.env))
     }
 }
 

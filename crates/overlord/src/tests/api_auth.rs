@@ -42,7 +42,8 @@ fn challenge_rows(s: &Server) -> i64 {
 // --- the sign-in ---
 
 #[tokio::test]
-async fn a_registered_passkey_logs_in_and_yields_a_session_logout_needs_csrf() {
+async fn a_sign_in_exchanges_the_code_with_the_kept_verifier_and_returns_signed_in_to_its_redirect()
+{
     let s = Server::new(None);
     let started = s.start(LOCAL, Some("/tickets?project=x")).await;
     assert_eq!(started.header("cache-control"), Some("no-store"));
@@ -67,11 +68,13 @@ async fn a_registered_passkey_logs_in_and_yields_a_session_logout_needs_csrf() {
     assert_eq!(me.json()["csrf"], login.csrf.as_str());
     let row = &audit_rows(&s.db)[0];
     assert_eq!(
-        cleared,
-        [
-            "overlord_sid=; Path=/; Max-Age=0; SameSite=Strict; HttpOnly",
-            "overlord_csrf=; Path=/; Max-Age=0; SameSite=Strict"
-        ]
+        (
+            row.0.as_deref(),
+            row.1.as_str(),
+            row.2.as_deref(),
+            row.3.as_str()
+        ),
+        (Some(SUBJECT), "auth.login", Some(EMAIL), "ok")
     );
 }
 
@@ -110,28 +113,30 @@ async fn a_state_is_void_after_five_minutes_and_a_later_start_sweeps_its_row() {
 #[tokio::test]
 async fn an_address_off_the_list_or_unverified_is_not_allowed_and_audited_with_it() {
     let s = Server::new(None);
-    let (mut soft, first) = s.signed_in().await;
-    let second = s.soft_login(&mut soft).await;
-    s.advance(7.0 * 60.0 * 60.0); // past half the 12 h life: the next use rotates the id
-    let bad_csrf = s
-        .post(
-            "/api/auth/logout",
-            &json!({}),
-            &session_headers(&first.cookie(), "nope"),
-        )
-        .await;
-    assert_eq!(bad_csrf.status, StatusCode::FORBIDDEN);
-    assert_ne!(sid_of(&bad_csrf), "");
-    let stale = s
-        .post(
-            "/api/auth/register/options",
-            &json!({}),
-            &session_headers(&second.cookie(), &second.csrf),
-        )
-        .await;
-    assert_eq!(stale.status, StatusCode::FORBIDDEN);
-    assert_eq!(stale.error(), "log in again before adding a passkey");
-    assert_ne!(sid_of(&stale), "");
+    for (email, verified, why) in [
+        (
+            "mallory@example.com",
+            true,
+            "OVERLORD_AUTH_ALLOW does not list this address",
+        ),
+        (EMAIL, false, "Google has not verified this address"),
+    ] {
+        let back = s.sign_in_as(email, verified).await;
+        assert_eq!(location(&back), "/login?error=not-allowed", "{email}");
+        assert_eq!(sid_of(&back), "");
+        let row = &audit_rows(&s.db)[0];
+        assert_eq!(
+            (
+                row.0.as_deref(),
+                row.1.as_str(),
+                row.2.as_deref(),
+                row.3.as_str()
+            ),
+            (None, "auth.login", Some(email), "refused")
+        );
+        assert_eq!(row.4.as_deref(), Some(why));
+    }
+    assert_eq!(session_count(&s.db).unwrap(), 0);
 }
 
 #[tokio::test]
@@ -192,41 +197,20 @@ async fn with_nobody_allowed_the_start_goes_back_disabled_and_a_pending_sign_in_
 }
 
 #[tokio::test]
-async fn a_challenge_is_void_after_five_minutes_in_either_ceremony() {
-    let s = Server::new(None);
-    let mut soft = SoftPasskey::new(true);
-    let enroll = [("x-overlord-enroll", ENROLL)];
-    let options = s.options("/api/auth/register/options", &enroll).await;
-    s.advance(5.0 * 60.0 + 1.0);
-    let late = s
-        .post(
-            "/api/auth/register",
-            &soft_registration(&mut soft, &options, ORIGIN),
-            &enroll,
-        )
-        .await;
-    assert_eq!(late.status, StatusCode::FORBIDDEN);
-    assert_eq!(late.error(), SPENT);
-    s.soft_register(&mut soft).await;
-    let options = s.options("/api/auth/login/options", &[]).await;
-    s.advance(5.0 * 60.0 + 1.0);
-    let late = s
-        .post(
-            "/api/auth/login",
-            &soft_assertion(&mut soft, &options, ORIGIN),
-            &[],
-        )
-        .await;
-    assert_eq!(late.status, StatusCode::FORBIDDEN);
-    assert_eq!(late.error(), SPENT);
-    // Just inside the five minutes, the same ceremony passes.
-    let options = s.options("/api/auth/login/options", &[]).await;
-    s.advance(5.0 * 60.0 - 1.0);
-    let body = soft_assertion(&mut soft, &options, ORIGIN);
-    assert_eq!(
-        s.post("/api/auth/login", &body, &[]).await.status,
-        StatusCode::OK
-    );
+async fn the_allowlist_matches_any_case_and_an_edit_of_overlordd_json_holds_at_the_next_sign_in() {
+    let s = Server::with(None, |_, deps| {
+        deps.env = deps.env.clone().with(
+            "OVERLORD_AUTH_ALLOW",
+            " Ada@Example.COM , grace@example.com",
+        );
+    });
+    login_of(&s.sign_in_as("ADA@example.com", true).await);
+    DaemonFile::of(&s.env)
+        .write("OVERLORD_AUTH_ALLOW", "grace@example.com")
+        .unwrap();
+    let ada = s.sign_in_as(EMAIL, true).await;
+    assert_eq!(location(&ada), "/login?error=not-allowed");
+    login_of(&s.sign_in_as("Grace@Example.com", true).await);
 }
 
 #[tokio::test]
