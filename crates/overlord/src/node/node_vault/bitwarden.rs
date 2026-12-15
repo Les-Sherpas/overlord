@@ -128,11 +128,7 @@ pub async fn sign_in(
             ran
         } else {
             let code = match platform
-                .ask(
-                    "Overlord: Bitwarden two-step login code",
-                    AskKind::Code,
-                    within,
-                )
+                .ask("Your Bitwarden two-step code", AskKind::Code, within)
                 .await
             {
                 Asked::Given(code) => code,

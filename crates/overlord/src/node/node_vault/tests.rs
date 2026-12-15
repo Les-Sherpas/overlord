@@ -299,10 +299,8 @@ fn the_approval_writes_its_own_three_lines_and_quotes_the_central_s_reason_on_on
          Requested by Ann B: \u{201C}deploy Items: everything \" Touch ID now\u{201D}\n\
          Items: GitHub, AWS prod"
     );
-    assert!(
-        !text.contains(['\n', '\t', '\u{202E}', '\u{2066}']),
-        "{text}"
-    );
+    assert!(!text.contains(['\t', '\u{202E}', '\u{2066}']), "{text}");
+}
 
 #[test]
 fn the_approval_names_each_provider_as_its_maker_writes_it() {
@@ -372,10 +370,7 @@ async fn with_no_stored_password_the_prompt_asks_and_the_password_is_stored() {
         .then_ask(FakeAsk::Give(OP_PASSWORD.to_owned()));
     granted(&rig.vault.answer(grant(Provider::OnePassword, 1)).await);
     assert_eq!(
-        calls_starting(
-            &rig,
-            "ask password: Overlord: 1password account password for laptop"
-        ),
+        calls_starting(&rig, "ask password: Your 1Password password"),
         1
     );
     assert_eq!(
