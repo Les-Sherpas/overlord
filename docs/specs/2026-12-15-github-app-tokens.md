@@ -25,12 +25,12 @@ Stays a human action and is never minted: repository, org and ruleset settings; 
 
 ## 2. Decision: two Apps
 
-1. **`overlord-agents`** (this PR): sessions' tokens. Narrow, per repository, minted by overlordd on request.
-2. **`les-sherpas-overlord`** (§9; GitHub reserves `overlord`): overlordd's own reads, land and CI reruns (`actions:write`, `administration:read` for `allow_*_merge`; no ruleset bypass, Loup's decision). Kept apart so a session token can never gain what the land needs, and so a leak of one key does not hand over the other's permissions.
+1. **`les-sherpas-overlord-agents`** (id 6228619): sessions' tokens. Narrow, per repository, minted by overlordd on request.
+2. **`les-sherpas-overlord`** (id 6228620, §9; GitHub reserves `overlord`): overlordd's own reads, land and CI reruns (`actions:write`, `administration:read` for `allow_*_merge`; no ruleset bypass, Loup's decision). Kept apart so a session token can never gain what the land needs, and so a leak of one key does not hand over the other's permissions.
 
 Not reused: `les-sherpas-release` (6224905) is the release chain's, and `ecluse-spike` (6217700) is a throwaway to delete.
 
-## 3. `overlord-agents`
+## 3. `les-sherpas-overlord-agents`
 
 Permissions (`docs/specs/github-app/manifest.json`): contents write, pull_requests write, checks read, statuses read, actions read, workflows write, metadata read. No webhook, no events, private to Les-Sherpas.
 
@@ -65,7 +65,7 @@ Registration puts the key on whoever runs the exchange (§8); the Mac does not h
 
 ## 7. Effects and limits
 
-- PRs opened with an App token are authored by `overlord-agents[bot]`. This closes self-approval: a human or reviewer account can approve it (MERGE-1's ruleset is still Loup's to set).
+- PRs opened with an App token are authored by `les-sherpas-overlord-agents[bot]`. This closes self-approval: a human or reviewer account can approve it (MERGE-1's ruleset is still Loup's to set).
 - `contents: write` lets a session push any unprotected branch of its repository. Protecting `main` is the ruleset's job (`github-main-rulesets`), not the token's.
 - An installation token cannot call user-scoped endpoints (`gh auth status`, `viewer`): the session `gh` shim refuses `gh auth` anyway.
 - Rate limit is per installation, shared by every token of it.
@@ -75,9 +75,9 @@ Registration puts the key on whoever runs the exchange (§8); the Mac does not h
 
 Not done here and never done by a session: org settings, rulesets, secrets, revoking the classic token.
 
-1. Registration: open `docs/specs/github-app/register.html` in a browser signed in as an org owner, click **Register overlord-agents on GitHub**, then **Create GitHub App for Les-Sherpas**. GitHub redirects to `https://github.com/Les-Sherpas/overlord?code=XXXX&state=overlord-agents`. Send `XXXX` to the main session within one hour (single use).
+1. Registration: open `docs/specs/github-app/register.html` in a browser signed in as an org owner, click **Register les-sherpas-overlord-agents on GitHub**, then **Create GitHub App for Les-Sherpas**. GitHub redirects to `https://github.com/Les-Sherpas/overlord?code=XXXX&state=overlord-agents`. Send `XXXX` to the main session within one hour (single use).
 2. Exchange (overlordd's host, as its user): `scripts/github-app/exchange.sh XXXX` writes `github-app.json` and `github-app.pem`, 0600, and prints the App id and slug only.
-3. Installation: `https://github.com/organizations/Les-Sherpas/settings/apps/overlord-agents/installations` → **Install** → **Only select repositories** → the list of §3.
+3. Installation: `https://github.com/organizations/Les-Sherpas/settings/apps/les-sherpas-overlord-agents/installations` → **Install** → **Only select repositories** → the list of §3.
 4. Switch: set `github.token-source` to `app` in `overlordd.json` (or the environment) and restart overlordd. With no App registered, every token ask is refused naming `exchange.sh`. Check with a session: `overlord github token --repo Les-Sherpas/overlord` returns `source: app` and an `expires_at` within the hour.
 5. Interim for overlordd's own calls (phase 2 pending): replace the classic token in `hosts.yml` by a fine-grained PAT on the Les-Sherpas repositories (contents, pull requests, actions write; metadata/checks/statuses read; no administration), 90 days at most. Loup action.
 6. Then Loup can revoke the classic `ghp_` token and rescope Ephasme's `gho_` to the personal repositories only.

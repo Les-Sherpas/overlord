@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # usage: exchange.sh [--app agents|overlordd] <code> [state-dir]
 # Trades the one-time code of GitHub's App manifest flow for the App's id and private key and writes them to the
-# overlordd state dir, 0600. --app agents (default, App overlord-agents, sessions' tokens): github-app.json
+# overlordd state dir, 0600. --app agents (default, App les-sherpas-overlord-agents, sessions' tokens): github-app.json
 # ({"app_id","slug"}) and github-app.pem. --app overlordd (overlordd's own App, registered as les-sherpas-overlord:
 # GitHub reserves `overlord`): github-app-overlordd.json and github-app-overlordd.pem. Prints the id and slug only.
 set -euo pipefail

@@ -1,6 +1,6 @@
 //! A GitHub App as a token source: overlordd signs the App's JWT with a private key only it reads and trades it for an
 //! installation token holding the permissions a use needs, for one repository or for every repository of one owner
-//! the App is installed on (1 h). Two Apps use it: `overlord-agents` mints sessions' tokens (never admin), and
+//! the App is installed on (1 h). Two Apps use it: `les-sherpas-overlord-agents` mints sessions' tokens (never admin), and
 //! overlordd's own App (registered as `les-sherpas-overlord`) mints overlordd's ([`daemon::DaemonGithub`]). Nothing
 //! here talks to GitHub except through [`GithubHttp`].
 //!
@@ -154,7 +154,7 @@ impl GithubAppMinter {
         &self.slug
     }
 
-    /// The App `overlord-agents`: the state dir's `github-app.json` and `github-app.pem`, as [`Self::from_files`].
+    /// The App `les-sherpas-overlord-agents`: the state dir's `github-app.json` and `github-app.pem`, as [`Self::from_files`].
     pub fn from_state_dir(
         dir: &std::path::Path,
         http: Arc<dyn GithubHttp>,
