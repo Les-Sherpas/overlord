@@ -6,9 +6,15 @@
 # `gh alias list`) works. The runner's own user plays overlordd's. Usage: linux-isolation.sh <overlord binary>.
 set -euo pipefail
 
-bin="$(realpath "$1")"
+# Installed where session users can reach them, as the package installs /opt/overlord/bin: the runner's home is not
+# traversable by other users.
+ci=/opt/ovl-ci
 here="$(cd "$(dirname "$0")" && pwd)"
-client="$here/spawner_client.py"
+sudo install -d -m 0755 "$ci"
+sudo install -m 0755 "$(realpath "$1")" "$ci/overlord"
+sudo install -m 0644 "$here/spawner_client.py" "$here/fake_overlordd.py" "$ci/"
+bin="$ci/overlord"
+client="$ci/spawner_client.py"
 me="$(id -un)"
 my_uid="$(id -u)"
 fail=0
@@ -139,7 +145,7 @@ fi
 # --- the guard checker as a session user (C-GUARD): its git probes in the shared worktree, its own gh config dir, its
 # remote calls to overlordd (a stand-in here) all work, so it decides instead of failing closed
 port=17380
-python3 "$here/fake_overlordd.py" "$port" example/repo 2>"$(mktemp)" &
+python3 "$ci/fake_overlordd.py" "$port" example/repo 2>"$(mktemp)" &
 fake_pid=$!
 as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" sh -c \
   "git remote set-url origin https://github.com/example/repo.git && git remote set-url --push origin '$H/code/remote.git'"
@@ -160,7 +166,9 @@ for cmd in "git push origin feat" "git push origin HEAD:main"; do
   esac
 done
 case "$(guard_check "git push origin HEAD:main" 2>&1 || true)" in
-  *'"block":true'*) ok "guard check as s01 refuses a push to main" ;; *) bad "guard check as s01 let a push to main through" ;;
+  *'"block":true'*) ok "guard check as s01 refuses a push to main" ;;
+  *'"block":false'*) bad "guard check as s01 let a push to main through" ;;
+  *) bad "guard check gave no answer as s01 on a push to main" ;;
 esac
 kill "$fake_pid" 2>/dev/null || true
 
@@ -189,8 +197,10 @@ as_me python3 "$client" "$sock" refused "$me" >/dev/null && ok "the spawner refu
 as_me python3 "$client" "$sock" signal-sleeper overlord-s01 && ok "a child is signalled through the spawner, a stranger's pid is not" || bad "signals"
 as_me python3 "$client" "$sock" reap overlord-s02 && ok "a reap kills every process of the pool user" || bad "reap"
 # Only overlordd's user may talk to the spawner.
+sudo -u overlord-s01 test -r "$client" || bad "s01 cannot read the test client itself"
 err="$(sudo -u overlord-s01 python3 "$client" "$sock" refused overlord-s02 2>&1 || true)"
-case $err in *"Permission denied"*) ok "a session user cannot reach the spawner's socket" ;; *) bad "a session user reached the spawner: $err" ;; esac
+case $err in *PermissionError*"$sock"* | *"connect"*"Permission denied"*) ok "a session user cannot reach the spawner's socket" ;;
+  *) bad "a session user reached the spawner, or failed elsewhere: $err" ;; esac
 
 # --- overlordd closing its end stops the spawner and its children
 exec 9>&-
