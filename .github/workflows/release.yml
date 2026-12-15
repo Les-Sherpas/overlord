@@ -13,7 +13,7 @@
 # that signs the vault helper and Overlord.app, and the notary key that notarises the app), apt and tap run in it: a
 # release asks three times, for cut when it starts, for macos once cut tagged, and for apt and tap together once
 # publish passed. A secret sits in the `env` of the one step that spends it, never a job's (gha-trust.ts). A release is
-# never ad hoc signed nor unnotarised: a missing signing or notary secret fails it. Only the mint steps hold the `gh_app_id` and
+# never ad hoc signed: a missing signing secret fails it; the app is notarised once the notary secrets exist. Only the mint steps hold the `gh_app_id` and
 # `gh_app_pem` secrets (the release GitHub App, AGENTS.md "CI"): the token cut tags with (the tag ruleset lets only the
 # App create v* tags), a read token where a job only looks, and the write token tap pushes the cask with. The workflow's own token does everything else, with each job's `permissions`:
 # release-pr opens the release pull request with it, release-gates dispatches the pull request gates on it (a pull
@@ -292,8 +292,9 @@ jobs:
           plutil -replace CFBundleShortVersionString -string "$VERSION" "$app/Contents/Info.plist"
           plutil -replace CFBundleVersion -string "$VERSION" "$app/Contents/Info.plist"
       # The only step holding the Developer ID and the notary key: it runs the tag's signing and notarising scripts,
-      # codesign, notarytool and stapler, nothing third-party. A missing secret, a tag older than the scripts, or a
-      # notarisation Apple does not accept fails the job: a release is never ad hoc signed nor shipped unnotarised.
+      # codesign, notarytool and stapler, nothing third-party. A missing signing secret, a tag older than the scripts,
+      # or a notarisation Apple does not accept fails the job: a release is never ad hoc signed. Notarisation runs once
+      # the three notary secrets exist; until then the step says it skipped it (SUP-5 makes it mandatory next).
       - name: sign and notarise Overlord.app
         env:
           MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
@@ -308,10 +309,16 @@ jobs:
           done
           app=dist/app/Overlord.app
           packaging/release/developer-id-sign.sh io.spare-cycles.overlord.app "$app"
-          packaging/release/notarize.sh "$app"
+          if [ -n "$MACOS_NOTARY_KEY" ] && [ -n "$MACOS_NOTARY_KEY_ID" ] && [ -n "$MACOS_NOTARY_ISSUER_ID" ]; then
+            packaging/release/notarize.sh "$app"
+            echo "NOTARIZED=1" >>"$HOME/release.env"
+          else
+            echo "::notice::no MACOS_NOTARY_KEY, MACOS_NOTARY_KEY_ID and MACOS_NOTARY_ISSUER_ID in the release environment: Overlord.app is Developer ID signed but NOT notarised"
+          fi
           ditto -c -k --keepParent "$app" "dist/Overlord-$VERSION.zip"
       # What a Mac unpacks, checked rather than what was zipped: the Les Sherpas Developer ID signature, a stapled
-      # notarisation ticket Gatekeeper accepts, the tag's version, and an installer the launcher can run.
+      # notarisation ticket Gatekeeper accepts when the app was notarised, the tag's version, and an installer the
+      # launcher can run.
       - name: check the app
         run: |
           . scripts/ci/macos-release-env.sh
@@ -321,10 +328,12 @@ jobs:
           codesign --verify --strict --verbose=2 "$app"
           codesign -dv "$app" 2>&1 | grep -qx "TeamIdentifier=2A799699M5" \
             || { echo "FATAL: the app is not signed by the Les Sherpas Developer ID (team 2A799699M5)" >&2; exit 1; }
-          xcrun stapler validate "$app"
-          spctl --assess --type execute --verbose=4 "$app" 2>&1 | tee "$unpacked/spctl"
-          grep -q "source=Notarized Developer ID" "$unpacked/spctl" \
-            || { echo "FATAL: Gatekeeper does not see a notarised Developer ID app" >&2; exit 1; }
+          if [ "${NOTARIZED:-}" = 1 ]; then
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=4 "$app" 2>&1 | tee "$unpacked/spctl"
+            grep -q "source=Notarized Developer ID" "$unpacked/spctl" \
+              || { echo "FATAL: Gatekeeper does not see a notarised Developer ID app" >&2; exit 1; }
+          fi
           for key in CFBundleShortVersionString CFBundleVersion; do
             stamped="$(plutil -extract "$key" raw "$app/Contents/Info.plist")"
             [ "$stamped" = "$VERSION" ] || { echo "FATAL: the app's $key says $stamped, the tag $VERSION" >&2; exit 1; }

@@ -22,8 +22,9 @@
  * - No job puts a secret in its own `env`: every step would get it, the ones running third-party code (apt-get, a
  *   build) included. A secret goes in the `env` of the one step that spends it.
  * - The release workflow signs nothing ad hoc (`--sign -`), and the job that builds Overlord.app (`build-app.sh`)
- *   signs it with the Developer ID (`developer-id-sign.sh`) and notarises it (`notarize.sh`): Macs install what it
- *   ships, and an ad hoc app is one anybody could have built.
+ *   signs it with the Developer ID (`developer-id-sign.sh`) and runs the notarising script (`notarize.sh`, which the
+ *   workflow skips with a notice until the notary secrets exist): Macs install what it ships, and an ad hoc app is one
+ *   anybody could have built.
  * - The release workflow attests the build provenance (`actions/attest-build-provenance`) in every job that attaches
  *   files to the release (`gh release upload`, `gh-release-asset.ts`).
  *
