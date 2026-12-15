@@ -473,9 +473,35 @@ async fn every_verb_appends_to_the_change_feed_and_the_listener_applies_it() {
 fn the_cron_verbs_append_to_the_change_feed_from_their_own_process() {
     let fx = Fx::new();
     let run = |args: &[&str]| {
-        let out = verb_support::Cli::new(&fx.world).args(args).run();
+        let out = verb_support::Cli::new(&fx.world)
+            .args(args)
+            .approved()
+            .run();
         (out.code, out.stdout, out.stderr)
     };
+    let waiting = verb_support::Cli::new(&fx.world)
+        .args([
+            "cron",
+            "add",
+            "--project",
+            KEY,
+            "--name",
+            "scan",
+            "--schedule",
+            "0 * * * *",
+            "--action",
+            "backup.run",
+            "--args",
+            "{\"to\":[\"S\"]}",
+        ])
+        .run();
+    assert_eq!(waiting.code, 2, "{}", waiting.stdout);
+    assert!(
+        waiting.stdout.contains("\"approval\""),
+        "{}",
+        waiting.stdout
+    );
+    none(&fx.ids());
     let (code, out, _) = run(&[
         "cron",
         "add",

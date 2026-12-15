@@ -123,6 +123,10 @@ impl Verbs for EnvVerbs {
         self.child().run(argv)
     }
 
+    fn run_from_token(&self, argv: &[String]) -> Result<Value, Error> {
+        self.child().run_from_token(argv)
+    }
+
     fn run_for(&self, argv: &[String], invocation: Invocation) -> Result<Ran, Error> {
         self.child().run_for(argv, invocation)
     }
@@ -137,6 +141,8 @@ pub struct Cli {
     args: Vec<String>,
     stdin: Vec<u8>,
     local_stdin: bool,
+    /// The user approves in the panel what a run waits for ([`crate::approvals`]), and the run is made again.
+    approved: bool,
 }
 
 /// What a [`Cli`] run printed and exited with.
@@ -156,6 +162,7 @@ impl Cli {
             args: Vec::new(),
             stdin: Vec::new(),
             local_stdin: false,
+            approved: false,
         }
     }
 
@@ -167,6 +174,7 @@ impl Cli {
             args: Vec::new(),
             stdin: Vec::new(),
             local_stdin: false,
+            approved: false,
         }
     }
 
@@ -184,6 +192,13 @@ impl Cli {
     pub fn local_stdin(&mut self, stdin: impl AsRef<[u8]>) -> &mut Cli {
         self.stdin = stdin.as_ref().to_vec();
         self.local_stdin = true;
+        self
+    }
+
+    /// A verb acting for the user that this run's token sends waits for the user's approval: approve it in the panel's
+    /// stead and make the same call again, as the caller would once told.
+    pub fn approved(&mut self) -> &mut Cli {
+        self.approved = true;
         self
     }
 
@@ -260,6 +275,29 @@ impl Cli {
     /// once instead of once per command: a run's writes land on the server's own db handle, and the run still sets the
     /// server's environment, so a long sweep of verbs behaves exactly as one server per command would.
     pub fn run_over(&mut self, server: &VerbServer) -> CliOut {
+        let first = self.run_once(server);
+        if !self.approved {
+            return first;
+        }
+        let waiting = serde_json::from_str::<Value>(first.stdout.trim())
+            .ok()
+            .and_then(|v| v.get("approval").and_then(Value::as_i64));
+        let Some(id) = waiting else {
+            return first;
+        };
+        let db = server.db();
+        crate::approvals::decide(
+            &db,
+            id,
+            true,
+            clock_from_env(&self.resolved_env()).unwrap().now(),
+        )
+        .unwrap();
+        drop(db);
+        self.run_once(server)
+    }
+
+    fn run_once(&mut self, server: &VerbServer) -> CliOut {
         let env = self.resolved_env();
         let session = self
             .vars

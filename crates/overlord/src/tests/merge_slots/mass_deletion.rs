@@ -87,7 +87,7 @@ fn a_mass_deletion_the_main_session_allows_is_marked_ready_called_and_merged() {
     let by_holder = s.merge(Some(ANN), "allow-mass-deletion", &reason);
     assert_eq!(by_holder.code, 1, "{}", by_holder.out);
     assert_eq!(
-        s.merge(
+        s.merge_approved(
             Some(MAIN),
             "allow-mass-deletion",
             &["--slot", "1", "--reason", " "]
@@ -96,7 +96,15 @@ fn a_mass_deletion_the_main_session_allows_is_marked_ready_called_and_merged() {
         1
     );
 
-    let allowed = s.merge(Some(MAIN), "allow-mass-deletion", &reason);
+    let waiting = s.merge(Some(MAIN), "allow-mass-deletion", &reason);
+    assert_eq!(waiting.code, 2, "{}{}", waiting.out, waiting.err);
+    assert!(waiting.json()["approval"].is_i64(), "{}", waiting.out);
+    assert_eq!(
+        s.update(slot, &["--ready"]).code,
+        1,
+        "nothing allowed before the user approves"
+    );
+    let allowed = s.merge_approved(Some(MAIN), "allow-mass-deletion", &reason);
     assert_eq!(allowed.code, 0, "{}{}", allowed.out, allowed.err);
     assert!(
         s.told_to(ANN).iter().any(|t| t.contains(

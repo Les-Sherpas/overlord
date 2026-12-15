@@ -1,4 +1,6 @@
-//! The API's actions, each audited: prompt, steer or abort a session, answer a form.
+//! The API's actions, each audited: prompt, steer or abort a session, answer a form. Speaking to a session as the user
+//! (prompt, steer, deliver a queued message, answer its ask) is the user's signed-in panel's alone (`Call::user_only`):
+//! the bearer and the client tokens sit in files every session reads, and the panel is these routes' only caller.
 
 use std::sync::LazyLock;
 
@@ -24,6 +26,10 @@ static BASE64: LazyLock<Option<Regex>> = LazyLock::new(|| {
 });
 
 const EMPTY_PROMPT: &str = "a prompt needs text or at least one image";
+
+/// The refusal of a message to a session not from the user's signed-in panel.
+const SPEAK_AS_USER: &str =
+    "only the user's signed-in panel speaks to a session as the user: the session's chat";
 
 /// What a prompt's or a steer's body must hold beyond its type: base64 images, then a text (trimmed) or an image.
 /// The trimmed text on success.
@@ -101,9 +107,9 @@ pub fn router() -> OpenApiRouter<Shared> {
         (status = 200, description = "The agent admitted the prompt", body = schema::Prompted),
         (status = 400, description = "The body or the query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
-        (status = 403, description = "The bearer token aimed it at a workspace's main session: the main session's come from the user's web session only", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "No such session", body = schema::Error),
-        (status = 409, description = "The session host refused it", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), or the session host refused it", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -114,6 +120,7 @@ async fn session_prompt(
     Path(id): Path<String>,
     Json(body): Json<schema::PromptBody>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(SPEAK_AS_USER)?;
     let message = prompt_text(&body.message, body.images.as_ref(), "message")?;
     let behavior = body.streaming_behavior.map(|b| match b {
         schema::StreamingBehavior::Steer => StreamingBehavior::Steer,
@@ -135,9 +142,9 @@ async fn session_prompt(
         (status = 200, description = "The child took the text", body = schema::Steered),
         (status = 400, description = "The body or the query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
-        (status = 403, description = "The bearer token aimed it at a workspace's main session: the main session's come from the user's web session only", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "No such session", body = schema::Error),
-        (status = 409, description = "The session host refused it", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), or the session host refused it", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -148,6 +155,7 @@ async fn session_steer(
     Path(id): Path<String>,
     Json(body): Json<schema::SteerBody>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(SPEAK_AS_USER)?;
     let text = prompt_text(&body.text, body.images.as_ref(), "text")?;
     let images = images_of(body.images);
     let (out, detail) = steer_session(&call.deps, &id, &text, &images, &call.caller()).await?;
@@ -191,9 +199,9 @@ async fn session_abort(
         (status = 200, description = "The turn stopped and the message was sent", body = schema::Delivered),
         (status = 400, description = "The body or the query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
-        (status = 403, description = "The bearer token aimed it at a workspace's main session: the main session's come from the user's web session only", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "No such session", body = schema::Error),
-        (status = 409, description = "The message is no longer queued, or the session host refused it", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), the message is no longer queued, or the session host refused it", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -204,6 +212,7 @@ async fn queued_deliver(
     Path(id): Path<String>,
     Json(body): Json<schema::QueuedMessageBody>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(SPEAK_AS_USER)?;
     let (out, detail) = deliver_queued(
         &call.deps,
         &id,
@@ -259,9 +268,9 @@ async fn queued_remove(
         (status = 200, description = "The form's answer reached its child", body = schema::Answered),
         (status = 400, description = "The body or the ask id does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
-        (status = 403, description = "The bearer token answered a workspace's main session's form: the main session's come from the user's web session only", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "No such ask", body = schema::Error),
-        (status = 409, description = "The ask is already settled, or its child is gone", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), the ask is already settled, or its child is gone", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -271,6 +280,9 @@ async fn ask_answer(
     Path(AskId { id }): Path<AskId>,
     Json(body): Json<schema::FormAnswer>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(
+        "only the user's signed-in panel answers a session's ask: its card in the chat or on Home",
+    )?;
     let lines = match &body {
         schema::FormAnswer::V0 { lines, .. } => lines.clone().unwrap_or_default(),
         schema::FormAnswer::V1 { .. } => String::new(),

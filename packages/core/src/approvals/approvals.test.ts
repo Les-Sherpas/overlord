@@ -1,0 +1,73 @@
+import type { UserApproval } from "@overlord/api/client/types.gen";
+import { describe, expect, it } from "vitest";
+import { SETTLED_SHOWN_MS, userApprovalCards, userApprovalCardView } from "./approvals";
+
+const NOW = Date.parse("2026-12-15T10:00:00Z");
+
+function approval(over: Partial<UserApproval> = {}): UserApproval {
+  return {
+    argv: ["merge", "admin", "ask", "--repo", "o/r", "--pr", "7", "--session", "Ann"],
+    decided: null,
+    id: 1,
+    requested: "2026-12-15T09:59:00Z",
+    requester: "Lead",
+    requester_kind: "session",
+    state: "pending",
+    verb: "merge admin ask",
+    why: "an admin merge past the base branch policy is the user's yes",
+    workspace: "/w",
+    ...over,
+  };
+}
+
+describe("userApprovalCardView", () => {
+  it("shows the exact call and who asked, and is open while it waits", () => {
+    const card = userApprovalCardView(approval());
+    expect(card.command).toBe("overlord merge admin ask --repo o/r --pr 7 --session Ann");
+    expect(card.requester).toBe("Lead");
+    expect(card.open).toBe(true);
+    expect(card.outcome).toBeNull();
+  });
+
+  it("names a client token and the bearer rather than a session", () => {
+    expect(userApprovalCardView(approval({ requester_kind: "user" })).requester).toBe(
+      "A client token of yours",
+    );
+    expect(userApprovalCardView(approval({ requester_kind: "overlordd" })).requester).toBe(
+      "overlordd's bearer token",
+    );
+  });
+
+  it("is closed once answered and says what came of it", () => {
+    const denied = userApprovalCardView(
+      approval({ decided: "2026-12-15T10:00:00Z", state: "denied" }),
+    );
+    expect(denied.open).toBe(false);
+    expect(denied.outcome).toBe("Denied. It did not run.");
+  });
+});
+
+describe("userApprovalCards", () => {
+  it("shows a session its own requests, and the main session the tokens' ones in its workspace", () => {
+    const all = [
+      approval({ id: 1, requester: "Lead" }),
+      approval({ id: 2, requester: "Ann" }),
+      approval({ id: 3, requester: "the user", requester_kind: "user" }),
+      approval({ id: 4, requester: "the user", requester_kind: "user", workspace: "/other" }),
+    ];
+    expect(
+      userApprovalCards(all, { main: true, project: "/w", session: "Lead" }, NOW).map((c) => c.id),
+    ).toEqual([1, 3]);
+    expect(
+      userApprovalCards(all, { main: false, project: "/w", session: "Ann" }, NOW).map((c) => c.id),
+    ).toEqual([2]);
+  });
+
+  it("drops an answered card once it has shown for a while", () => {
+    const decided = new Date(NOW - SETTLED_SHOWN_MS - 1).toISOString();
+    const old = approval({ decided, state: "used" });
+    expect(userApprovalCards([old], { main: true, project: "/w", session: "Lead" }, NOW)).toEqual(
+      [],
+    );
+  });
+});

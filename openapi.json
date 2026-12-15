@@ -1549,7 +1549,7 @@
             }
           },
           "403": {
-            "description": "The bearer token aimed it at a workspace's main session: the main session's come from the user's web session only",
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
             "content": {
               "application/json": {
                 "schema": {
@@ -1569,7 +1569,7 @@
             }
           },
           "409": {
-            "description": "The session host refused it",
+            "description": "Not the user's signed-in panel (the bearer, a client token), or the session host refused it",
             "content": {
               "application/json": {
                 "schema": {
@@ -1667,7 +1667,7 @@
             }
           },
           "403": {
-            "description": "The bearer token aimed it at a workspace's main session: the main session's come from the user's web session only",
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
             "content": {
               "application/json": {
                 "schema": {
@@ -1687,7 +1687,7 @@
             }
           },
           "409": {
-            "description": "The session host refused it",
+            "description": "Not the user's signed-in panel (the bearer, a client token), or the session host refused it",
             "content": {
               "application/json": {
                 "schema": {
@@ -1903,7 +1903,7 @@
             }
           },
           "403": {
-            "description": "The bearer token aimed it at a workspace's main session: the main session's come from the user's web session only",
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
             "content": {
               "application/json": {
                 "schema": {
@@ -1923,7 +1923,7 @@
             }
           },
           "409": {
-            "description": "The message is no longer queued, or the session host refused it",
+            "description": "Not the user's signed-in panel (the bearer, a client token), the message is no longer queued, or the session host refused it",
             "content": {
               "application/json": {
                 "schema": {
@@ -2139,7 +2139,7 @@
             }
           },
           "403": {
-            "description": "The bearer token answered a workspace's main session's form: the main session's come from the user's web session only",
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
             "content": {
               "application/json": {
                 "schema": {
@@ -2159,7 +2159,7 @@
             }
           },
           "409": {
-            "description": "The ask is already settled, or its child is gone",
+            "description": "Not the user's signed-in panel (the bearer, a client token), the ask is already settled, or its child is gone",
             "content": {
               "application/json": {
                 "schema": {
@@ -3987,7 +3987,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The reads of the workspace and of the host that changed, as `changed` events naming their topics (`snapshot`, `sessions`, `todos`, `processes`, `usage`, `upgrade`, `preflight`, `mcp-auth`, `skills`, `mimic`, `artifacts`, `node-approvals`, per plugin `plugin:<id>` and `plugin-files:<id>`, per session `status:<session>` and `titles:<session>`, and per framed open artifact `artifact:<id>`), and a `ping` event every 15 s",
+            "description": "The reads of the workspace and of the host that changed, as `changed` events naming their topics (`snapshot`, `sessions`, `todos`, `processes`, `usage`, `upgrade`, `preflight`, `mcp-auth`, `skills`, `mimic`, `artifacts`, `node-approvals`, `approvals`, per plugin `plugin:<id>` and `plugin-files:<id>`, per session `status:<session>` and `titles:<session>`, and per framed open artifact `artifact:<id>`), and a `ping` event every 15 s",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -7267,6 +7267,125 @@
         }
       }
     },
+    "/api/approvals": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "responses": {
+          "200": {
+            "description": "The verbs acting for the user that a session, a client token or the bearer asked to run in the last day, newest first: each waits for the user's answer, or says what came of it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserApprovals"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/approvals/{id}": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "responses": {
+          "200": {
+            "description": "The approval as it now stands; the session that asked is told",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserApproval"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the path does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's token, or a passkey session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such approval",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's passkey session (the bearer, a client token), or the approval is no longer waiting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The approval's number, as the refusal named it",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserApprovalDecisionBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/vault": {
       "get": {
         "tags": [
@@ -7773,7 +7892,7 @@
             }
           },
           "409": {
-            "description": "Refused, in the CLI's own words",
+            "description": "Not the user's signed-in panel (the bearer, a client token) for a setting only the user decides (guard., merge., sessions., prompt., models., plugins., backup., upgrade., otel., vigie., vault., secret.), or refused, in the CLI's own words",
             "content": {
               "application/json": {
                 "schema": {
@@ -7900,7 +8019,7 @@
             }
           },
           "409": {
-            "description": "Refused, in the CLI's own words",
+            "description": "Not the user's signed-in panel (the bearer, a client token) for a setting only the user decides (guard., merge., sessions., prompt., models., plugins., backup., upgrade., otel., vigie., vault., secret.), or refused, in the CLI's own words",
             "content": {
               "application/json": {
                 "schema": {
@@ -7999,7 +8118,7 @@
             }
           },
           "409": {
-            "description": "Refused, in the CLI's own words",
+            "description": "Not the user's signed-in panel (the bearer, a client token) for a setting only the user decides, or refused, in the CLI's own words",
             "content": {
               "application/json": {
                 "schema": {
@@ -8108,7 +8227,7 @@
             }
           },
           "409": {
-            "description": "Refused, in the CLI's own words",
+            "description": "Not the user's signed-in panel (the bearer, a client token), or refused, in the CLI's own words",
             "content": {
               "application/json": {
                 "schema": {
@@ -8229,7 +8348,7 @@
             }
           },
           "409": {
-            "description": "Refused, in the CLI's own words",
+            "description": "Not the user's signed-in panel (the bearer, a client token), or refused, in the CLI's own words",
             "content": {
               "application/json": {
                 "schema": {
@@ -11042,7 +11161,7 @@
             }
           },
           "409": {
-            "description": "Refused: a bad name or field, a name mcp.json already lists",
+            "description": "Not the user's signed-in panel (the bearer, a client token), or refused: a bad name or field, a name mcp.json already lists",
             "content": {
               "application/json": {
                 "schema": {
@@ -11142,7 +11261,7 @@
             }
           },
           "409": {
-            "description": "Refused: overlord's own server",
+            "description": "Not the user's signed-in panel (the bearer, a client token), or refused: overlord's own server",
             "content": {
               "application/json": {
                 "schema": {
@@ -11242,7 +11361,7 @@
             }
           },
           "409": {
-            "description": "Refused: overlord's own server",
+            "description": "Not the user's signed-in panel (the bearer, a client token), or refused: overlord's own server",
             "content": {
               "application/json": {
                 "schema": {
@@ -11610,7 +11729,7 @@
             }
           },
           "409": {
-            "description": "Refused: no name, or omp cannot be run",
+            "description": "Not the user's signed-in panel (the bearer, a client token), or refused: no name, or omp cannot be run",
             "content": {
               "application/json": {
                 "schema": {
@@ -14671,7 +14790,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or the stack's revision moved since the preview",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the stack's revision moved since the preview",
             "content": {
               "application/json": {
                 "schema": {
@@ -14787,7 +14906,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or the stack's revision moved since the preview",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the stack's revision moved since the preview",
             "content": {
               "application/json": {
                 "schema": {
@@ -14905,7 +15024,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or refused: the model is no `provider/id`, or carries an `:effort` suffix",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or refused: the model is no `provider/id`, or carries an `:effort` suffix",
             "content": {
               "application/json": {
                 "schema": {
@@ -15081,7 +15200,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or `from`'s part moved since the preview",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or `from`'s part moved since the preview",
             "content": {
               "application/json": {
                 "schema": {
@@ -15278,7 +15397,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or the part moved since the preview (its revision, or the roles reading it)",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview (its revision, or the roles reading it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -15536,7 +15655,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or the part moved since the preview",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview",
             "content": {
               "application/json": {
                 "schema": {
@@ -15671,7 +15790,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or the part moved since the preview",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview",
             "content": {
               "application/json": {
                 "schema": {
@@ -15885,7 +16004,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or the part moved since the preview",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview",
             "content": {
               "application/json": {
                 "schema": {
@@ -16100,7 +16219,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or the part moved since the preview",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview",
             "content": {
               "application/json": {
                 "schema": {
@@ -16236,7 +16355,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or the part moved since the preview",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview",
             "content": {
               "application/json": {
                 "schema": {
@@ -16374,7 +16493,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or the part moved since the preview",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview",
             "content": {
               "application/json": {
                 "schema": {
@@ -16582,7 +16701,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or the part moved since the preview",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview",
             "content": {
               "application/json": {
                 "schema": {
@@ -16711,7 +16830,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or the part moved since the preview",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview",
             "content": {
               "application/json": {
                 "schema": {
@@ -16840,7 +16959,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or the part moved since the preview",
+            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or the part moved since the preview",
             "content": {
               "application/json": {
                 "schema": {
@@ -31949,6 +32068,113 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          }
+        }
+      },
+      "UserApproval": {
+        "type": "object",
+        "description": "A verb acting for the user that a session, a client token or the bearer asked to run: it runs only once the user\napproves it here.",
+        "required": [
+          "id",
+          "workspace",
+          "requester",
+          "requester_kind",
+          "verb",
+          "argv",
+          "why",
+          "state",
+          "requested",
+          "decided"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "workspace": {
+            "type": "string",
+            "description": "The workspace it acts in; empty when it names none."
+          },
+          "requester": {
+            "type": "string",
+            "description": "The session's name, `the user` (a client token of theirs) or `overlordd` (the bearer)."
+          },
+          "requester_kind": {
+            "type": "string",
+            "description": "`session`, `user` or `overlordd`."
+          },
+          "verb": {
+            "type": "string",
+            "description": "The verb (`merge admin ask`)."
+          },
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The words as typed after `overlord`; a secret setting's value reads `[secret]`."
+          },
+          "why": {
+            "type": "string",
+            "description": "Why it needs the user."
+          },
+          "state": {
+            "$ref": "#/components/schemas/UserApprovalState"
+          },
+          "requested": {
+            "type": "string"
+          },
+          "decided": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UserApprovalDecision": {
+        "type": "string",
+        "description": "The user's answer to an approval.",
+        "enum": [
+          "approve",
+          "deny"
+        ]
+      },
+      "UserApprovalDecisionBody": {
+        "type": "object",
+        "description": "The body of `POST /approvals/{id}`.",
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/UserApprovalDecision"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UserApprovalState": {
+        "type": "string",
+        "description": "Where a user approval stands (`crate::approvals`).",
+        "enum": [
+          "pending",
+          "approved",
+          "denied",
+          "used",
+          "expired"
+        ]
+      },
+      "UserApprovals": {
+        "type": "object",
+        "description": "The approvals of the last day, newest first.",
+        "required": [
+          "approvals"
+        ],
+        "properties": {
+          "approvals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserApproval"
             }
           }
         }

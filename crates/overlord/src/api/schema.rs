@@ -1505,6 +1505,66 @@ pub struct NodeApprovalDecisionBody {
     pub command_sha256: Option<String>,
 }
 
+/// Where a user approval stands (`crate::approvals`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UserApprovalState {
+    /// Waiting for the user.
+    Pending,
+    /// The user approved it: the same call runs once, within 30 minutes.
+    Approved,
+    /// The user denied it: it never runs.
+    Denied,
+    /// Approved, and the call ran.
+    Used,
+    /// Nobody answered within a day, or the approved call was not made within 30 minutes.
+    Expired,
+}
+
+/// A verb acting for the user that a session, a client token or the bearer asked to run: it runs only once the user
+/// approves it here.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UserApproval {
+    pub id: i64,
+    /// The workspace it acts in; empty when it names none.
+    pub workspace: String,
+    /// The session's name, `the user` (a client token of theirs) or `overlordd` (the bearer).
+    pub requester: String,
+    /// `session`, `user` or `overlordd`.
+    pub requester_kind: String,
+    /// The verb (`merge admin ask`).
+    pub verb: String,
+    /// The words as typed after `overlord`; a secret setting's value reads `[secret]`.
+    pub argv: Vec<String>,
+    /// Why it needs the user.
+    pub why: String,
+    pub state: UserApprovalState,
+    pub requested: String,
+    #[schema(required = true)]
+    pub decided: Option<String>,
+}
+
+/// The approvals of the last day, newest first.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UserApprovals {
+    pub approvals: Vec<UserApproval>,
+}
+
+/// The user's answer to an approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UserApprovalDecision {
+    Approve,
+    Deny,
+}
+
+/// The body of `POST /approvals/{id}`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UserApprovalDecisionBody {
+    pub decision: UserApprovalDecision,
+}
+
 /// The queue: the pool, then running processes and the queue in admission order.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ProcessesView {
