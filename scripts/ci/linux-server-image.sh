@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
-# The server images of one release (.github/workflows/release.yml, job `servers`;
-# docs/specs/2026-12-15-server-compose-stack.md): overlord-server and overlord-chrome, linux/amd64, in private ECR
-# (eu-west-3), each under the vX.Y.Z tag and `latest`, its pushed digest signed with the KMS key
-# alias/overlord-release-signing (no transparency log) and attested with its SLSA provenance. Servers pull and verify
-# them with `overlord-stack upgrade` against the key overlord-ansible installs (roles/stack/files/cosign.pub). The
-# phases also build and push this runner's architecture on arm64 (overlord-server alone), for the linux/arm64 image Mac
-# nodes will run (docs/specs/2026-12-15-mac-node-compose.md), which the release does not run yet.
+# The server images of one release (.github/workflows/release.yml, jobs `servers`, `server-arm64` and `server-index`;
+# docs/specs/2026-12-15-server-compose-stack.md, docs/specs/2026-12-15-mac-node-compose.md): overlord-server, a
+# linux/amd64 + linux/arm64 index, and overlord-chrome, linux/amd64 only, in private ECR (eu-west-3), each under the
+# vX.Y.Z tag and `latest`, its pushed digest (the index's, for overlord-server) signed with the KMS key
+# alias/overlord-release-signing (no transparency log) and attested with its SLSA provenance. Servers and Mac nodes pull
+# and verify them with `overlord-stack upgrade` / `overlord-mac-node upgrade` against the key overlord-ansible installs
+# (roles/stack/files/cosign.pub). Each architecture's image is built natively on a runner of that architecture.
 #   sesame        copies the sesame client out of its pinned image to $RUNNER_TEMP/sesame
 #   dist          unpacks this runner's architecture's release deb's /opt/overlord into docker/server/dist/ (the image's
 #                 overlordd is the apt release's); no credential but the workflow's read token
 #   vendor        fetches the private releases docker/server/Dockerfile pins for this runner's architecture into
 #                 docker/server/vendor/ (docker/server/fetch-vendor), each with a 1 h sesame token reading that
-#                 repository alone
+#                 repository alone (the arm64 job runs fetch-vendor itself, with a GitHub App read token)
 #   context       dist, then vendor
 #   build         builds this runner's architecture's images (amd64: server and chrome; arm64: server) to docker-archive
 #                 tarballs dist-images/<image>-<arch>.tar; holds no credential
 #   push          pushes every tarball in dist-images/ under <image>:vX.Y.Z-<arch> (role image-push-overlord), and writes
 #                 each digest to $GITHUB_OUTPUT as <server|chrome>_<arch>; nothing is signed or tagged vX.Y.Z yet
-#   publish       pushes every tarball in dist-images/ under <image>:vX.Y.Z, signs each pushed digest with the KMS key
-#                 and attests its SLSA provenance (role overlord-signer), then tags it latest
+#   publish       makes overlord-server's index of SERVER_AMD64 and SERVER_ARM64 (push's outputs in the earlier jobs),
+#                 signs the index digest and CHROME_AMD64 with the KMS key and attests their SLSA provenance (role
+#                 overlord-signer), and only then tags each vX.Y.Z and latest
 #   A dry run (DRY_RUN=1) builds, and stops before push and publish.
 # Credentials come from the credential broker's public listener (SESAME_URL, SESAME_AUTH=github-actions): the job's
 # GitHub OIDC token proves the sesame workload overlord-release, whose registry entry federates exactly the subject
@@ -35,6 +36,7 @@ version=${tag#v}
 repo=${CI_REPO:?}
 sesame=${RUNNER_TEMP:?}/sesame
 # The sesame client of release v0.1.12 (scripts/verify-release.sh in Les-Sherpas/sesame checks a new pin).
+# arm64 (server-arm64) needs a multi-arch sesame image at this pin: this one is linux/amd64 only (sesame-linux-arm64).
 sesame_image=public.ecr.aws/q8n4g4f2/sesame@sha256:dcb75f506b1a6751540265a6800f3d6deb8cf222e20f9a5b3e2043a7f9210954
 ctx=docker/server
 # cosign v3.1.6 and crane v0.22.1 (go-containerregistry), per architecture.
@@ -82,7 +84,7 @@ dist() {
   echo "dist: $(cat "$ctx/dist/version.json")"
 }
 
-# vendor <arch>: with sesame read tokens.
+# vendor <arch>: with sesame read tokens; the arm64 job runs fetch-vendor with its GitHub App token instead.
 vendor() {
   GH_TOKEN=$("$sesame" mint mimic) "$ctx/fetch-vendor" --arch "$1" proxyd
   GH_TOKEN=$("$sesame" mint vigie) "$ctx/fetch-vendor" --arch "$1" vigie
@@ -157,7 +159,8 @@ digest_of() {
 }
 
 # push_tarballs [per-arch]: each dist-images/<image>-<arch>.tar under <image>:vX.Y.Z (per-arch: vX.Y.Z-<arch>);
-# `<server|chrome>_<arch>=<digest>` lines on stdout.
+# `<server|chrome>_<arch>=<digest>` lines on stdout. The per-architecture tag keeps the image tagged (out of any
+# untagged-image expiry) until its index exists.
 push_tarballs() {
   local tar base name a pushed digest
   for tar in dist-images/*.tar; do
@@ -175,13 +178,14 @@ push() {
   rm -rf "$work"
 }
 
-# release <image> <digest>: signs and attests <image>@<digest> (pushed under vX.Y.Z), then tags it latest.
+# release <image> <digest>: signs and attests <image>@<digest>, then tags it vX.Y.Z and latest.
 # shellcheck disable=SC2154 # login sets registry and work, publish sets sign
 release() {
   local ref=$registry/$1@$2
   cosign sign "${sign[@]}" "$ref"
   provenance "$ref" >"$work/$1.provenance.json"
   cosign attest "${sign[@]}" --type slsaprovenance1 --predicate "$work/$1.provenance.json" "$ref"
+  crane tag "$ref" "$tag"
   crane tag "$ref" latest
   echo "$1:$tag $ref"
   echo "- \`$1:$tag\` \`$ref\`" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -189,16 +193,28 @@ release() {
 
 publish() {
   dry_run && return
-  local pushed line name
+  local server_amd64 server_arm64 chrome_amd64 index platforms
+  server_amd64=$(digest_of SERVER_AMD64 "${SERVER_AMD64:-}")
+  server_arm64=$(digest_of SERVER_ARM64 "${SERVER_ARM64:-}")
+  chrome_amd64=$(digest_of CHROME_AMD64 "${CHROME_AMD64:-}")
   login
   sign=(--key awskms:///alias/overlord-release-signing --signing-config "$work/signing-config.json" --yes)
   echo '{"mediaType":"application/vnd.dev.sigstore.signingconfig.v0.2+json","rekorTlogConfig":{},"tsaConfig":{}}' \
     >"$work/signing-config.json"
-  pushed=$(push_tarballs)
-  for line in $pushed; do
-    name=overlord-${line%%_*}
-    release "$name" "${line#*=}"
-  done
+  # The digests handed over are what this release pushed under its per-architecture tags.
+  [ "$(crane digest "$registry/overlord-server:$tag-amd64")" = "$server_amd64" ] \
+    && [ "$(crane digest "$registry/overlord-server:$tag-arm64")" = "$server_arm64" ] \
+    && [ "$(crane digest "$registry/overlord-chrome:$tag-amd64")" = "$chrome_amd64" ] \
+    || { echo "FATAL: SERVER_AMD64, SERVER_ARM64 or CHROME_AMD64 is not what its $tag-<arch> tag holds" >&2; exit 1; }
+  # Under vX.Y.Z before its signature, as a single-architecture push always was: overlord-stack refuses it until signed.
+  index=$(crane index append --docker-empty-base -t "$registry/overlord-server:$tag" \
+    -m "$registry/overlord-server@$server_amd64" -m "$registry/overlord-server@$server_arm64")
+  index=$(digest_of "crane index append" "${index##*@}")
+  platforms=$(crane manifest "$registry/overlord-server@$index" \
+    | jq -r '[.manifests[] | .platform.os + "/" + .platform.architecture] | sort | join(" ")')
+  [ "$platforms" = "linux/amd64 linux/arm64" ] || { echo "FATAL: the index holds $platforms" >&2; exit 1; }
+  release overlord-server "$index"
+  release overlord-chrome "$chrome_amd64"
   rm -rf "$work"
 }
 
