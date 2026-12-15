@@ -324,6 +324,14 @@ fn cannot_start(err: impl std::fmt::Display) -> Ran {
     Ran::code(127).with_err(err.to_string())
 }
 
+/// The `code` of a run whose child started but could not be waited on: no exit status exists, and `127` would tell
+/// callers the program is missing. Negative, so no real exit code or `128 + signal` can equal it.
+pub const WAIT_FAILED: i32 = -1;
+
+fn wait_failed(e: &std::io::Error) -> Ran {
+    Ran::code(WAIT_FAILED).with_err(format!("waiting on the started child failed: {e}"))
+}
+
 const EMPTY_ARGV: &str = "an empty command line: nothing to run";
 
 /// The program a call names (its first word; empty for an empty argv, which never reaches a spawn).
@@ -562,7 +570,7 @@ impl Exec for RealExec {
             if status.is_none() {
                 status = match child.try_wait() {
                     Ok(status) => status,
-                    Err(e) => return cannot_start(e),
+                    Err(e) => return wait_failed(&e),
                 };
             }
             if status.is_some() && closed(out.as_ref()) && closed(err.as_ref()) {
@@ -577,7 +585,7 @@ impl Exec for RealExec {
         // Unreaped only past the SIGKILL: the wait is short.
         let status = match status.map_or_else(|| child.wait(), Ok) {
             Ok(status) => status,
-            Err(e) => return cannot_start(e),
+            Err(e) => return wait_failed(&e),
         };
         stopping.settled = true;
         ran(status, stopping.stop(), call, bytes(out), &bytes(err))
@@ -628,7 +636,7 @@ impl Exec for RealExec {
                     tokio::select! {
                         waited = child.wait(), if status.is_none() => match waited {
                             Ok(waited) => status = Some(waited),
-                            Err(e) => return cannot_start(e),
+                            Err(e) => return wait_failed(&e),
                         },
                         () = &mut reading_out, if out_open => out_open = false,
                         () = &mut reading_err, if err_open => err_open = false,
@@ -649,7 +657,7 @@ impl Exec for RealExec {
             stopping.settled = true;
             match status {
                 Ok(status) => ran(status, stopping.stop(), call, out, &err),
-                Err(e) => cannot_start(e),
+                Err(e) => wait_failed(&e),
             }
         })
     }

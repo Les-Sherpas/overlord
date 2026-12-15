@@ -1365,6 +1365,7 @@ fn held(release: &Path) -> Script {
                 args: json!({ "command": "true" }).as_object().unwrap().clone(),
                 result: "ok".to_owned(),
                 release: Some(release.to_path_buf()),
+                untyped_end: false,
             }],
         }],
     }]);

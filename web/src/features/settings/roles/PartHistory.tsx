@@ -85,9 +85,10 @@ function DiffView({
 /** When a save was made, short (`2h ago`, `30 Oct`), its full date on hover. */
 function SavedAt({ ts }: { readonly ts: number }) {
   const ms = msOf(ts);
+  const now = useNowEvery(AGE_STEP_MS);
   return (
     <time className="tabular-nums" dateTime={new Date(ms).toISOString()} title={fullDateTime(ms)}>
-      {agoOrDay(ms, Date.now())}
+      {agoOrDay(ms, now)}
     </time>
   );
 }

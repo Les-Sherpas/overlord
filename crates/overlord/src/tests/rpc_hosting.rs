@@ -183,6 +183,7 @@ fn held_turn(release: &Path) -> Script {
                     args,
                     result: "built".to_owned(),
                     release: Some(release.to_path_buf()),
+                    untyped_end: false,
                 }],
             },
             Assistant {
