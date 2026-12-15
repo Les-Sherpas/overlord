@@ -122,16 +122,12 @@ fn honest(clock: FakeClock) -> Answer {
         let body = request.body.clone().unwrap();
         let mut permissions = body["permissions"].clone();
         permissions["metadata"] = json!("read");
-        let repositories: Vec<Value> = body["repositories"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|name| json!({"name": name}))
-            .collect();
+        let names = body["repositories"].as_array().cloned().unwrap_or_default();
+        let repositories: Vec<Value> = names.iter().map(|name| json!({"name": name})).collect();
         GithubResponse {
             status: 201,
             body: json!({
-                "token": format!("ghs_{}", request.body.as_ref().unwrap()["repositories"][0].as_str().unwrap()),
+                "token": format!("ghs_{}", names.first().and_then(Value::as_str).unwrap_or("owner")),
                 "expires_at": iso(clock.now() + 3600.0),
                 "permissions": permissions,
                 "repositories": repositories,
@@ -159,7 +155,8 @@ fn rig_with(answer: impl FnOnce(FakeClock) -> Answer) -> Rig {
         AppKey::from_pem(&keys.pkcs8_pem).unwrap(),
         github.clone(),
         Arc::new(clock.clone()),
-    );
+    )
+    .with_slug("overlord-agents".to_owned());
     Rig {
         minter,
         github,
@@ -466,7 +463,14 @@ fn the_state_dir_holds_no_app_until_it_is_registered_and_a_half_registered_one_i
     assert!(load().is_err(), "the key file is missing");
 
     std::fs::write(dir.path().join(super::APP_KEY_FILE), keys().pkcs1_pem).unwrap();
-    assert!(load().unwrap().is_some());
+    assert_eq!(load().unwrap().unwrap().slug(), "overlord-agents");
+
+    std::fs::write(dir.path().join(super::APP_FILE), r#"{"app_id":"4242"}"#).unwrap();
+    assert_eq!(
+        load().unwrap().unwrap().slug(),
+        "app 4242",
+        "an info file naming no slug names the App by its id"
+    );
 
     std::fs::write(
         dir.path().join(super::APP_FILE),
@@ -504,6 +508,152 @@ fn the_manifest_covers_every_session_permission_and_grants_no_administration() {
     }
     assert_eq!(manifest["public"], false);
     assert_eq!(manifest["hook_attributes"]["active"], false);
+}
+
+/// overlordd's App asks for exactly what its own calls need: never an administration write, never a session's
+/// workflows ceiling beyond it, and every permission [`Use::Overlordd`] and [`Use::OverlorddRead`] mint.
+#[test]
+fn the_overlord_manifest_covers_overlordds_permissions_and_writes_no_administration() {
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../../docs/specs/github-app/overlord-manifest.json"
+    ))
+    .unwrap();
+    let granted = manifest["default_permissions"].as_object().unwrap();
+    for use_ in [Use::Overlordd, Use::OverlorddRead] {
+        for (name, level) in use_.permissions() {
+            let has = granted.get(name).and_then(Value::as_str);
+            assert!(
+                has == Some(level) || (level == "read" && has == Some("write")),
+                "{name}:{level} is not in the manifest ({has:?})"
+            );
+        }
+    }
+    assert_eq!(granted["administration"], "read");
+    for forbidden in [
+        "organization_administration",
+        "secrets",
+        "environments",
+        "members",
+    ] {
+        assert!(!granted.contains_key(forbidden), "{forbidden}");
+    }
+    assert_eq!(manifest["public"], false);
+    assert_eq!(
+        manifest.pointer("/hook_attributes/active"),
+        Some(&Value::Bool(false)),
+        "overlordd's App takes no webhook"
+    );
+    assert!(
+        Use::OverlorddRead
+            .permissions()
+            .values()
+            .all(|level| *level == "read"),
+        "a plugin's read token writes nothing"
+    );
+    for use_ in [
+        Use::Session,
+        Use::SessionWithWorkflows,
+        Use::Overlordd,
+        Use::OverlorddRead,
+    ] {
+        assert_ne!(use_.permissions().get("administration"), Some(&"write"));
+    }
+}
+
+#[tokio::test]
+async fn an_owner_token_names_no_repository_and_is_cached_per_owner() {
+    let rig = rig();
+    let token = rig
+        .minter
+        .owner_token_if_installed("o", Use::OverlorddRead)
+        .await
+        .unwrap();
+    assert!(token.is_some());
+    let requests = rig.github.requests();
+    assert_eq!(requests[0].path, "/orgs/o/installation");
+    assert!(
+        requests[1]
+            .body
+            .as_ref()
+            .unwrap()
+            .get("repositories")
+            .is_none()
+    );
+    rig.minter
+        .owner_token_if_installed("O", Use::OverlorddRead)
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.github.requests().len(),
+        2,
+        "one token per owner, any case"
+    );
+    assert!(
+        rig.minter
+            .owner_token_if_installed("o/r", Use::OverlorddRead)
+            .await
+            .unwrap_err()
+            .is_refusal()
+    );
+}
+
+#[tokio::test]
+async fn a_repository_without_the_app_is_none_and_asked_again_only_after_ten_minutes() {
+    let rig = rig_with(|_| {
+        Box::new(|_| GithubResponse {
+            status: 404,
+            body: json!({"message": "Not Found"}),
+        })
+    });
+    for _ in 0..2 {
+        assert!(
+            rig.minter
+                .token_if_installed("o/r", Use::Overlordd)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(rig.github.requests().len(), 1);
+    rig.clock.advance(Duration::from_secs(601));
+    rig.minter
+        .token_if_installed("o/r", Use::Overlordd)
+        .await
+        .unwrap();
+    assert_eq!(rig.github.requests().len(), 2);
+}
+
+#[test]
+fn the_overlord_registration_page_posts_its_manifest_file_to_the_org() {
+    registration_page_posts(
+        include_str!("../../../../docs/specs/github-app/overlord-register.html"),
+        include_str!("../../../../docs/specs/github-app/overlord-manifest.json"),
+        "overlord",
+    );
+}
+
+/// `page` posts `manifest` to the org's App registration with `state`.
+fn registration_page_posts(page: &str, manifest: &str, state: &str) {
+    let manifest: Value = serde_json::from_str(manifest).unwrap();
+    let start = page
+        .find("name=\"manifest\" value=\"")
+        .expect("a manifest field")
+        + "name=\"manifest\" value=\"".len();
+    let field = &page[start..start + page[start..].find('"').unwrap()];
+    let posted = field
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
+        .replace("&amp;", "&");
+    assert_eq!(
+        serde_json::from_str::<Value>(&posted).unwrap(),
+        manifest,
+        "the registration page is stale: regenerate it from its manifest"
+    );
+    assert!(page.contains(&format!(
+        "https://github.com/organizations/Les-Sherpas/settings/apps/new?state={state}\""
+    )));
 }
 
 #[test]

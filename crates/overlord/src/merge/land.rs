@@ -38,17 +38,20 @@ use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 use serde::Deserialize;
 
-use super::attach::{not_conventional, read_now, read_repo_now, squash_subject_required};
+use super::attach::{
+    not_conventional, read_now, read_repo_now, repo_auth, squash_subject_required,
+};
 use super::ci::{ci_gating, slot_ci, uncovered};
 use super::facts::head_facts;
-use super::gh::{Env, call_with, gh_env};
-use super::policy::{MergeMethod, gh_account};
+use super::gh::{Env, call_with};
+use super::policy::MergeMethod;
 use super::sequenced::{Collision, Sequenced};
 use super::slots::{
     ReviewState, Settled, Slot, SlotState, event, minutes_to_seconds, review_gate, review_state,
     settle, slot_of_no, tell_orchestrator, tell_worker, ttl_minutes,
 };
 use super::train::carried_prs;
+use crate::github_app::daemon::GhAuth;
 use crate::sha::short;
 use crate::swarm::Swarm;
 
@@ -474,7 +477,7 @@ pub async fn adopt_update(
     {
         return Ok(false);
     }
-    let account = {
+    {
         let db = s.db();
         let since = slot.called_ts.unwrap_or(f64::MAX);
         if event_since(
@@ -489,15 +492,13 @@ pub async fn adopt_update(
         {
             return Ok(false);
         }
-        gh_account(&db, &slot.workspace, &slot.repo)?
-    };
+    }
+    let auth = repo_auth(&s.db, exec, &s.github, &slot.workspace, &slot.repo).await?;
     let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), github_head.to_owned());
-    let read = tokio::task::spawn_blocking(move || {
-        let env = gh_env(reader.as_ref(), account.as_deref())?;
-        parents(reader.as_ref(), &env, &repo, &head)
-    })
-    .await
-    .map_err(Error::internal)??;
+    let read =
+        tokio::task::spawn_blocking(move || parents(reader.as_ref(), auth.env(), &repo, &head))
+            .await
+            .map_err(Error::internal)??;
     if read.len() != 2 || read.first() != Some(&slot.head_sha) {
         return Ok(false);
     }
@@ -780,7 +781,6 @@ pub async fn land_slot(
 struct LandInputs {
     slot: Slot,
     pr: i64,
-    account: Option<String>,
     ignored: Vec<String>,
     covered: Vec<String>,
     /// Overlord updated the head during this call.
@@ -809,12 +809,10 @@ fn read_land_inputs(
         event_since(&db, key, slot_no, ADOPTED, Some(&slot.head_sha), since)?.map(|ts| now - ts);
     let covered =
         slot_ci(&db, key, slot_no)?.map_or_default(|c| c.covered_on(&slot.head_sha).to_vec());
-    let account = gh_account(&db, key, &slot.repo)?;
     let ignored = super::gh::ignored_checks(&db, key)?;
     Ok(Some(LandInputs {
         slot,
         pr,
-        account,
         ignored,
         covered,
         updated_this_call,
@@ -833,7 +831,6 @@ async fn land(
     let Some(LandInputs {
         slot: t,
         pr,
-        account,
         ignored,
         covered,
         updated_this_call,
@@ -842,22 +839,23 @@ async fn land(
     else {
         return Ok(());
     };
-    let (reader, repo, head, who) = (
+    let auth = repo_auth(&s.db, exec, &s.github, key, &t.repo).await?;
+    let (reader, repo, head, read_auth) = (
         Arc::clone(exec),
         t.repo.clone(),
         t.head_sha.clone(),
-        account.clone(),
+        auth.clone(),
     );
     let (view, behind) =
         tokio::task::spawn_blocking(move || -> Result<(LandView, Option<i64>), Error> {
-            let env = gh_env(reader.as_ref(), who.as_deref())?;
-            let view = read_view(reader.as_ref(), &env, &repo, pr)?;
+            let env = read_auth.env();
+            let view = read_view(reader.as_ref(), env, &repo, pr)?;
             let behind = if updated_this_call || view.head != head || view.state != PrState::Open {
                 None
             } else {
                 Some(behind_by(
                     reader.as_ref(),
-                    &env,
+                    env,
                     &repo,
                     &view.base,
                     &view.head,
@@ -920,9 +918,9 @@ async fn land(
         }
         LandStep::SendBack(why) => send_back(s, &t, &why, now).await,
         LandStep::Blocked => blocked(s, &t, now).await,
-        LandStep::Update => update(s, exec, &t, pr, account, now).await,
+        LandStep::Update => update(s, exec, &t, pr, auth, now).await,
         LandStep::Renumber(c) => ask_renumber(s, &t, &view.branch, &c, now).await,
-        LandStep::Merge => merge(s, exec, &t, pr, &view, account, now).await,
+        LandStep::Merge => merge(s, exec, &t, pr, &view, auth, now).await,
     }
 }
 
@@ -931,16 +929,15 @@ async fn update(
     exec: &Arc<dyn Exec>,
     slot: &Slot,
     pr: i64,
-    account: Option<String>,
+    auth: GhAuth,
     now: f64,
 ) -> Result<(), Error> {
     let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), slot.head_sha.clone());
-    let asked = tokio::task::spawn_blocking(move || -> Result<Asked, Error> {
-        let env = gh_env(reader.as_ref(), account.as_deref())?;
-        Ok(update_branch(reader.as_ref(), &env, &repo, pr, &head))
+    let asked = tokio::task::spawn_blocking(move || {
+        update_branch(reader.as_ref(), auth.env(), &repo, pr, &head)
     })
     .await
-    .map_err(Error::internal)??;
+    .map_err(Error::internal)?;
     match asked {
         Asked::Done(_) => {
             let db = s.db();
@@ -984,22 +981,34 @@ async fn merge(
     slot: &Slot,
     pr: i64,
     view: &LandView,
-    account: Option<String>,
+    auth: GhAuth,
     now: f64,
 ) -> Result<(), Error> {
     let key = slot.workspace.as_str();
-    if let Some(refusal) =
-        super::mass_deletion::gate(&s.db, exec, key, slot, Some(&slot.head_sha), "cannot merge")
-            .await?
+    if let Some(refusal) = super::mass_deletion::gate(
+        &s.db,
+        exec,
+        &s.github,
+        key,
+        slot,
+        Some(&slot.head_sha),
+        "cannot merge",
+    )
+    .await?
     {
         return send_back(s, slot, &SendBack::MassDeletion(refusal), now).await;
     }
-    let method = read_repo_now(&s.db, exec, key, &slot.repo).await?.method;
+    let method = read_repo_now(&s.db, exec, &s.github, key, &slot.repo)
+        .await?
+        .method;
     let message = if squash_subject_required(&s.db(), key, &slot.repo, method)? {
         let carried = carried_prs(&s.db(), key, &slot.repo, pr)?;
         let mut views = Vec::with_capacity(carried.len());
         for c in carried {
-            views.push((c, read_now(&s.db, exec, key, &slot.repo, c).await?));
+            views.push((
+                c,
+                read_now(&s.db, exec, &s.github, key, &slot.repo, c).await?,
+            ));
         }
         let carried: Vec<MergedPr<'_>> = views.iter().map(|(c, v)| v.merged_as(*c)).collect();
         let own = MergedPr {
@@ -1019,20 +1028,19 @@ async fn merge(
     };
     let admin = view.merge_state_status == "BLOCKED";
     let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), slot.head_sha.clone());
-    let asked = tokio::task::spawn_blocking(move || -> Result<Asked, Error> {
-        let env = gh_env(reader.as_ref(), account.as_deref())?;
-        Ok(merge_pr(
+    let asked = tokio::task::spawn_blocking(move || {
+        merge_pr(
             reader.as_ref(),
-            &env,
+            auth.env(),
             &repo,
             pr,
             &head,
             method,
             message.as_ref(),
-        ))
+        )
     })
     .await
-    .map_err(Error::internal)??;
+    .map_err(Error::internal)?;
     match asked {
         Asked::Done(sha) => {
             let db = s.db();

@@ -19,8 +19,9 @@ use serde_json::{Map, Value, json};
 
 use super::{Ctx, Handler, LeafKind, Output, Registry};
 use crate::caller::{Principal, proven_spawned};
+use crate::github_app::daemon::{DaemonGithub, GhAuth};
 use crate::guard::check::{check, launches, request_of};
-use crate::guard::facts::{facts_of, protected_of};
+use crate::guard::facts::{facts_of, protected_cached, protected_of, repo_named};
 use crate::guard::session::identity;
 use crate::processes::files::{self, port_of, processes_dir, valid_id};
 use crate::processes::host::leads_group;
@@ -48,7 +49,7 @@ fn guard_check(ctx: &Ctx) -> Result<Output, Error> {
 
 /// `guard facts`, on overlordd: the main session, a merge slot's owner and whether the caller may push to a protected
 /// branch ([`crate::guard::facts`]).
-fn guard_facts(ctx: &Ctx) -> Result<Output, Error> {
+async fn guard_facts(ctx: Ctx) -> Result<Output, Error> {
     let text = |name: &str| ctx.args.str(name).map(str::to_owned);
     let row = RowRef {
         slot: ctx.args.int("slot"),
@@ -67,7 +68,15 @@ fn guard_facts(ctx: &Ctx) -> Result<Output, Error> {
     let session = proven_spawned(&ctx.caller());
     let mut facts = facts_of(ctx.db()?, ctx.key()?, asked, session.as_deref(), ctx.now)?;
     if let Some(repo) = ctx.args.str("protected") {
-        facts.protected_branches = protected_of(ctx.exec.as_ref(), repo, ctx.now)?;
+        repo_named(repo)?;
+        let auth = if protected_cached(repo, ctx.now) {
+            GhAuth::active()
+        } else {
+            DaemonGithub::shared(&ctx.env)
+                .auth(&ctx.exec, repo, None)
+                .await?
+        };
+        facts.protected_branches = protected_of(ctx.exec.as_ref(), &auth, repo, ctx.now)?;
     }
     Ok(Output::Json(
         serde_json::to_value(facts).map_err(|e| Error::internal(e.to_string()))?,
@@ -453,7 +462,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
             Opt::string("branch"),
             Opt::string("protected"),
         ],
-        Handler::sync(|ctx| guard_facts(&ctx)),
+        Handler::async_fn(guard_facts),
     )?;
     registry.add_hidden(
         "guard push-record",

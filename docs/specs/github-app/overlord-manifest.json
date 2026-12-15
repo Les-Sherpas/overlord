@@ -1,0 +1,22 @@
+{
+  "name": "les-sherpas-overlord",
+  "url": "https://github.com/Les-Sherpas/overlord",
+  "description": "overlordd's own GitHub identity: reads and lands merge slots, reruns failed CI, reads releases. No ruleset bypass, no admin write.",
+  "hook_attributes": {
+    "url": "https://example.com/overlord/no-webhook",
+    "active": false
+  },
+  "redirect_url": "https://github.com/Les-Sherpas/overlord",
+  "public": false,
+  "default_permissions": {
+    "contents": "write",
+    "pull_requests": "write",
+    "actions": "write",
+    "workflows": "write",
+    "checks": "read",
+    "statuses": "read",
+    "administration": "read",
+    "metadata": "read"
+  },
+  "default_events": []
+}

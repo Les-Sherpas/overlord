@@ -13,6 +13,7 @@ use crate::store::stored::stored_text;
 use crate::store::task_links::ticket_marker;
 
 use super::policy::MergeMethod;
+use crate::github_app::daemon::GhAuth;
 
 /// A pull request as `gh pr view` reports it: its state, title, body, base and head and head branch, its merge commit
 /// once merged, the files it changes, and the checks on its head that gate a call.
@@ -56,23 +57,6 @@ pub(crate) fn call_with(argv: &[&str], env: &Env) -> Call {
         Call::new(argv.iter().map(|a| (*a).to_owned())),
         |call, (name, value)| call.env_add(name, value.clone()),
     )
-}
-
-/// The `gh` environment one call needs: `account`'s token, never the host's active account's; none for `None`, the
-/// active account itself.
-pub fn gh_env(exec: &dyn Exec, account: Option<&str>) -> Result<Vec<(String, String)>, Error> {
-    let Some(account) = account else {
-        return Ok(Vec::new());
-    };
-    let token = exec.run(&Call::new(["gh", "auth", "token", "-u", account]));
-    let text = js_trim(&token.out);
-    if token.code != 0 || text.is_empty() {
-        return Err(Error::internal(format!(
-            "gh auth token -u {account} failed: {}",
-            js_trim(&token.err)
-        )));
-    }
-    Ok(vec![("GH_TOKEN".to_owned(), text.to_owned())])
 }
 
 #[derive(Deserialize)]
@@ -189,14 +173,9 @@ fn read_pr_with(exec: &dyn Exec, env: &Env, repo: &str, pr: u64) -> Result<PrVie
 }
 
 /// `gh pr view`, with `account`'s token when one is named, else the host's active account.
-pub fn read_pr(
-    exec: &dyn Exec,
-    repo: &str,
-    pr: u64,
-    account: Option<&str>,
-) -> Result<PrView, Error> {
-    let env = gh_env(exec, account)?;
-    read_pr_with(exec, &env, repo, pr)
+pub fn read_pr(exec: &dyn Exec, repo: &str, pr: u64, auth: &GhAuth) -> Result<PrView, Error> {
+    let env = auth.env();
+    read_pr_with(exec, env, repo, pr)
 }
 
 /// Close `repo#pr` with `comment`, as `account` (`None`: the active one): what a carried pull request gets once its
@@ -206,9 +185,9 @@ pub fn close_pr_with_comment(
     repo: &str,
     pr: u64,
     comment: &str,
-    account: Option<&str>,
+    auth: &GhAuth,
 ) -> Result<(), Error> {
-    let env = gh_env(exec, account)?;
+    let env = auth.env();
     let number = pr.to_string();
     let closed = exec.run(&call_with(
         &[
@@ -221,7 +200,7 @@ pub fn close_pr_with_comment(
             "--comment",
             comment,
         ],
-        &env,
+        env,
     ));
     if closed.code != 0 {
         return Err(Error::internal(format!(
@@ -239,26 +218,26 @@ pub fn holds_commit(
     repo: &str,
     commit: &str,
     head: &str,
-    account: Option<&str>,
+    auth: &GhAuth,
 ) -> Result<bool, Error> {
-    let env = gh_env(exec, account)?;
-    Ok(compare_status(exec, &env, repo, commit, head)? == CompareStatus::Holds)
+    let env = auth.env();
+    Ok(compare_status(exec, env, repo, commit, head)? == CompareStatus::Holds)
 }
 
 /// The newest commit of `git_ref`'s history that changes `path` (a file, or a directory: anything under it), as
 /// `account`; `None` when none does.
 pub fn last_commit_touching(
     exec: &dyn Exec,
-    account: Option<&str>,
+    auth: &GhAuth,
     repo: &str,
     git_ref: &str,
     path: &str,
 ) -> Result<Option<String>, Error> {
-    let env = gh_env(exec, account)?;
+    let env = auth.env();
     let full = format!("repos/{repo}/commits?sha={git_ref}&path={path}&per_page=1");
     let read = exec.run(&call_with(
         &["gh", "api", &full, "--jq", ".[0].sha // \"\""],
-        &env,
+        env,
     ));
     if read.code != 0 {
         return Err(Error::internal(format!(
@@ -334,12 +313,12 @@ fn diff_at(exec: &dyn Exec, env: &Env, repo: &str, path: &str) -> Result<String,
 /// that `path` does not exist there (HTTP 404).
 pub fn file_at(
     exec: &dyn Exec,
-    account: Option<&str>,
+    auth: &GhAuth,
     repo: &str,
     path: &str,
     git_ref: &str,
 ) -> Result<Option<String>, Error> {
-    let env = gh_env(exec, account)?;
+    let env = auth.env();
     let full = format!("repos/{repo}/contents/{path}?ref={git_ref}");
     let read = exec.run(&call_with(
         &[
@@ -349,7 +328,7 @@ pub fn file_at(
             "-H",
             "Accept: application/vnd.github.raw",
         ],
-        &env,
+        env,
     ));
     if read.code != 0 {
         if read.err.contains("HTTP 404") {
@@ -376,14 +355,14 @@ pub fn holds_changes(
     carried_head: &str,
     train_head: &str,
     merge_sha: &str,
-    account: Option<&str>,
+    auth: &GhAuth,
 ) -> Result<bool, Error> {
-    let env = gh_env(exec, account)?;
-    if compare_status(exec, &env, repo, carried_head, train_head)? == CompareStatus::Holds {
+    let env = auth.env();
+    if compare_status(exec, env, repo, carried_head, train_head)? == CompareStatus::Holds {
         return Ok(true);
     }
-    let merged = diff_at(exec, &env, repo, &format!("commits/{merge_sha}"))?;
-    let carried = diff_at(exec, &env, repo, &format!("pulls/{pr}"))?;
+    let merged = diff_at(exec, env, repo, &format!("commits/{merge_sha}"))?;
+    let carried = diff_at(exec, env, repo, &format!("pulls/{pr}"))?;
     Ok(super::facts::holds_patch(&merged, &carried))
 }
 
@@ -423,9 +402,9 @@ pub struct RepoFacts {
 }
 
 /// Read [`RepoFacts`] for `repo`; a refusal names the fact GitHub did not give.
-pub fn read_repo(exec: &dyn Exec, repo: &str, account: Option<&str>) -> Result<RepoFacts, Error> {
-    let env = gh_env(exec, account)?;
-    let repo_read = exec.run(&call_with(&["gh", "api", &format!("repos/{repo}")], &env));
+pub fn read_repo(exec: &dyn Exec, repo: &str, auth: &GhAuth) -> Result<RepoFacts, Error> {
+    let env = auth.env();
+    let repo_read = exec.run(&call_with(&["gh", "api", &format!("repos/{repo}")], env));
     if repo_read.code != 0 {
         return Err(Error::refused(format!(
             "{repo}: its repo settings could not be read ({})",
@@ -441,7 +420,7 @@ pub fn read_repo(exec: &dyn Exec, repo: &str, account: Option<&str>) -> Result<R
         return Err(Error::refused(format!(
             "{}: {} cannot read its merge methods",
             view.full_name,
-            account.unwrap_or("the active gh account")
+            auth.who()
         )));
     }
     let Some(method) = method_of(&view) else {
@@ -466,14 +445,10 @@ struct RepoById {
 
 /// The `owner/name` GitHub gives repository `id` now, read as `account` (`None`: the active one); `None` when GitHub
 /// answers it is not found: deleted, or never visible to that account.
-pub fn repo_name_of_id(
-    exec: &dyn Exec,
-    id: i64,
-    account: Option<&str>,
-) -> Result<Option<String>, Error> {
-    let env = gh_env(exec, account)?;
+pub fn repo_name_of_id(exec: &dyn Exec, id: i64, auth: &GhAuth) -> Result<Option<String>, Error> {
+    let env = auth.env();
     let path = format!("repositories/{id}");
-    let ran = exec.run(&call_with(&["gh", "api", &path], &env));
+    let ran = exec.run(&call_with(&["gh", "api", &path], env));
     // `gh api` prints GitHub's JSON reply on an HTTP error too: a 404 says so in its `status` field.
     let reply: RepoById = serde_json::from_str(&ran.out)
         .map_err(|_| Error::internal(format!("gh api {path}: {}", js_trim(&ran.err))))?;
@@ -580,11 +555,15 @@ mod tests {
                  "detailsUrl": "https://github.com/o/r/actions/runs/9"},
             ],
         });
-        let exec = FakeExec::new()
-            .on("auth token -u octocat", Ran::ok("  tok \n"))
-            .on("pr view 7 --repo o/r", Ran::ok(reply.to_string()));
+        let exec = FakeExec::new().on("pr view 7 --repo o/r", Ran::ok(reply.to_string()));
         assert_eq!(
-            read_pr(&exec, "o/r", 7, Some("octocat")).unwrap(),
+            read_pr(
+                &exec,
+                "o/r",
+                7,
+                &GhAuth::account("octocat", "tok".to_owned())
+            )
+            .unwrap(),
             PrView {
                 state: PrState::Merged,
                 title: "fix(dock): one tab per item".to_owned(),
@@ -621,9 +600,9 @@ mod tests {
             last.env,
             CallEnv::Add(BTreeMap::from([("GH_TOKEN".to_owned(), "tok".to_owned())]))
         );
-        // No account: the host's active one, no token asked for.
+        // The active account: no token.
         let active = FakeExec::new().on("pr view", Ran::ok(reply.to_string()));
-        read_pr(&active, "o/r", 7, None).unwrap();
+        read_pr(&active, "o/r", 7, &GhAuth::active()).unwrap();
         assert_eq!(active.calls().len(), 1);
     }
 
@@ -680,24 +659,16 @@ mod tests {
 
     #[test]
     fn a_failed_read_names_what_failed() {
-        let no_token = FakeExec::new().on("auth token", Ran::code(1).with_err("not logged in\n"));
-        assert_eq!(
-            read_pr(&no_token, "o/r", 1, Some("octocat"))
-                .unwrap_err()
-                .message(),
-            "gh auth token -u octocat failed: not logged in"
-        );
-        let blank = FakeExec::new().on("auth token", Ran::ok("  \n"));
-        assert!(gh_env(&blank, Some("octocat")).is_err());
-
         let gone = FakeExec::new().on("pr view", Ran::code(1).with_err("no such pr\n"));
         assert_eq!(
-            read_pr(&gone, "o/r", 9, None).unwrap_err().message(),
+            read_pr(&gone, "o/r", 9, &GhAuth::active())
+                .unwrap_err()
+                .message(),
             "gh pr view o/r#9: no such pr"
         );
         let junk = FakeExec::new().on("pr view", Ran::ok("{\"state\":\"OPEN\"}"));
         assert!(
-            read_pr(&junk, "o/r", 9, None)
+            read_pr(&junk, "o/r", 9, &GhAuth::active())
                 .unwrap_err()
                 .message()
                 .starts_with("gh pr view o/r#9: malformed reply")
@@ -706,7 +677,7 @@ mod tests {
 
     #[test]
     fn a_repo_is_read_with_its_canonical_name_default_branch_and_squash_preferred() {
-        let facts = read_repo(&Gh::new().exec(), "acme/new-thing", None).unwrap();
+        let facts = read_repo(&Gh::new().exec(), "acme/new-thing", &GhAuth::active()).unwrap();
         assert_eq!(
             facts,
             RepoFacts {
@@ -719,26 +690,24 @@ mod tests {
     }
 
     #[test]
-    fn a_repo_is_read_with_the_named_accounts_token_else_the_active_account() {
+    fn a_repo_is_read_with_the_auths_token_else_the_active_account() {
+        let token_of = |exec: &FakeExec| {
+            let calls = exec.calls();
+            let CallEnv::Add(vars) = &calls.last().unwrap().env;
+            vars.get("GH_TOKEN").cloned()
+        };
         let active = Gh::new().exec();
-        read_repo(&active, "acme/new-thing", None).unwrap();
-        assert!(
-            active
-                .calls()
-                .iter()
-                .all(|c| !c.argv.join(" ").contains("auth token")),
-            "no account named: no token asked for"
-        );
+        read_repo(&active, "acme/new-thing", &GhAuth::active()).unwrap();
+        assert_eq!(token_of(&active), None, "the active account: no token");
 
-        let named = Gh::new().exec();
-        read_repo(&named, "acme/new-thing", Some("octocat")).unwrap();
-        let asked: Vec<String> = named
-            .calls()
-            .iter()
-            .map(|c| c.argv.join(" "))
-            .filter(|l| l.contains("auth token"))
-            .collect();
-        assert_eq!(asked, vec!["gh auth token -u octocat".to_owned()]);
+        let app = Gh::new().exec();
+        read_repo(
+            &app,
+            "acme/new-thing",
+            &GhAuth::app("overlord", "ghs_1".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(token_of(&app).as_deref(), Some("ghs_1"));
     }
 
     #[test]
@@ -746,7 +715,9 @@ mod tests {
         let mut merge = Gh::new();
         merge.repo = json!({"allow_squash_merge": false, "full_name": "acme/r"});
         assert_eq!(
-            read_repo(&merge.exec(), "acme/r", None).unwrap().method,
+            read_repo(&merge.exec(), "acme/r", &GhAuth::active())
+                .unwrap()
+                .method,
             MergeMethod::Merge
         );
         let mut rebase_only = Gh::new();
@@ -754,7 +725,7 @@ mod tests {
             "allow_merge_commit": false, "allow_squash_merge": false, "full_name": "acme/s",
         });
         assert_eq!(
-            read_repo(&rebase_only.exec(), "acme/s", None)
+            read_repo(&rebase_only.exec(), "acme/s", &GhAuth::active())
                 .unwrap()
                 .method,
             MergeMethod::Rebase
@@ -764,7 +735,7 @@ mod tests {
     #[test]
     fn a_repo_read_refuses_naming_the_fact_it_cannot_read() {
         let refusal = |gh: &Gh, repo: &str| {
-            read_repo(&gh.exec(), repo, None)
+            read_repo(&gh.exec(), repo, &GhAuth::active())
                 .unwrap_err()
                 .message()
                 .to_owned()

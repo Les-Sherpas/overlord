@@ -17,10 +17,9 @@ use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::github::CiCheck;
 
+use super::attach::repo_auth;
 use super::ci_red::{CiRed, RedOn, failed_step};
-use super::gh::gh_env;
 use super::link_notice::{PostMergeOn, tell_post_merge_red};
-use super::policy::gh_account;
 use super::slots::{event, event_logged, slot_of_no, tell_orchestrator_on};
 use crate::ci_main::github::{Check, Commit, main_history};
 use crate::ci_main::pass::{BRANCH, REPO_SETTING};
@@ -116,15 +115,8 @@ pub async fn watch_post_merge(
             .push(l);
     }
     for ((repo, base), links) in by_base {
-        let env = {
-            let account = gh_account(&s.db(), key, &repo)?;
-            let reader = Arc::clone(exec);
-            tokio::task::spawn_blocking(move || gh_env(reader.as_ref(), account.as_deref()))
-                .await
-                .map_err(Error::internal)?
-        };
-        let env = match env {
-            Ok(env) => env,
+        let auth = match repo_auth(&s.db, exec, &s.github, key, &repo).await {
+            Ok(auth) => auth,
             Err(e) => {
                 tracing::info!(
                     "overlordd: post-merge CI {key}: {repo}#{base}: {}",
@@ -133,7 +125,8 @@ pub async fn watch_post_merge(
                 continue;
             }
         };
-        let history = match main_history(exec.as_ref(), &env, &repo, &base).await {
+        let env = auth.env();
+        let history = match main_history(exec.as_ref(), env, &repo, &base).await {
             Ok(history) => history,
             Err(e) => {
                 tracing::info!(
@@ -152,7 +145,7 @@ pub async fn watch_post_merge(
                     link,
                     &red,
                     ci_main_watches(&watched, &repo, &base),
-                    &env,
+                    env,
                     now,
                 )
                 .await;
@@ -319,7 +312,7 @@ mod tests {
             commit(
                 "c1",
                 vec![
-                    check("main / rust", CheckState::Cancelled),
+                    check("main / rust", CheckState::Pending),
                     check("main / web", CheckState::Success),
                 ],
                 vec![],

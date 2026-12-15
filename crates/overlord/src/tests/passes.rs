@@ -386,6 +386,7 @@ impl Fx {
             tickets: TicketHooks::baseline(),
             pause_cron: Arc::new(SetEnabled),
             hooks: Arc::new(NoHooks),
+            github: Arc::new(crate::github_app::daemon::DaemonGithub::none()),
         };
         Fx {
             world,
@@ -1859,16 +1860,16 @@ fn slot_place(fx: &Fx, slot_no: i64) -> String {
 }
 
 async fn adopt_o_r(fx: &Fx) -> Result<(), Error> {
-    crate::merge::attach::adopt_repo_name(
-        &fx.swarm.db,
-        &fx.exec(),
-        fx.told.as_ref(),
-        KEY,
-        "o/r",
-        1234,
-        T0,
-    )
-    .await
+    let exec = fx.exec();
+    let c = crate::merge::attach::AttachCtx {
+        db: &fx.swarm.db,
+        exec: &exec,
+        github: &fx.swarm.github,
+        notify: fx.told.as_ref(),
+        key: KEY,
+        now: T0,
+    };
+    crate::merge::attach::adopt_repo_name(&c, "o/r", 1234).await
 }
 
 /// Old ticket's slot 5 rides o/r#7 of repository 777, which GitHub now names `o/r-old`, where slot 6 already holds
@@ -2767,6 +2768,65 @@ async fn a_ready_slot_whose_head_turns_red_goes_back_to_preparing_and_its_sessio
     pass.run(&fx.swarm).await.unwrap();
     assert_eq!(fx.told.sent().len(), 2);
     assert_eq!(count_events(&fx.db(), KEY, 1, "ci-red").unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_cancelled_run_beside_its_passing_replacement_on_the_head_tells_nothing_and_reads_green()
+{
+    let fx = Fx::new();
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    fx.exec.on("gh auth token", Ran::ok("token"));
+    fx.exec.on(
+        "gh pr view",
+        open_with_checks(
+            HEAD_A,
+            &[
+                ("pr / changes", "CANCELLED"),
+                ("pr / rust", "CANCELLED"),
+                ("pr / leaks", "CANCELLED"),
+                ("pr / changes", "SUCCESS"),
+                ("pr / rust", "SUCCESS"),
+                ("pr / leaks", "SUCCESS"),
+            ],
+        ),
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    pass.run(&fx.swarm).await.unwrap();
+    pass.run(&fx.swarm).await.unwrap();
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert_eq!(count_events(&fx.db(), KEY, 1, "ci-red").unwrap(), 0);
+    assert_eq!(fx.told.sent(), Vec::new(), "no check-red notice");
+    assert!(
+        matches!(
+            crate::merge::ci::head_checks(&fx.db(), KEY, MERGE_REPO, 5, HEAD_A, T0).unwrap(),
+            crate::merge::ci::HeadChecks::Green { .. }
+        ),
+        "the replacement run answers for the head"
+    );
+}
+
+#[tokio::test]
+async fn a_head_whose_only_run_was_cancelled_is_running_not_red() {
+    let fx = Fx::new();
+    merge_slot(&fx, "preparing");
+    orchestrator(&fx);
+    fx.exec.on("gh auth token", Ran::ok("token"));
+    fx.exec.on(
+        "gh pr view",
+        open_with_checks(
+            HEAD_A,
+            &[("pr / rust", "CANCELLED"), ("pr / web", "SUCCESS")],
+        ),
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    pass.run(&fx.swarm).await.unwrap();
+    assert_eq!(count_events(&fx.db(), KEY, 1, "ci-red").unwrap(), 0);
+    assert_eq!(fx.told.sent(), Vec::new(), "no check-red notice");
+    assert_eq!(
+        crate::merge::ci::head_checks(&fx.db(), KEY, MERGE_REPO, 5, HEAD_A, T0).unwrap(),
+        crate::merge::ci::HeadChecks::Running
+    );
 }
 
 #[tokio::test]

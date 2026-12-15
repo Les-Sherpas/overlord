@@ -6,7 +6,7 @@
 
 use overlord_core::Error;
 use overlord_core::exec::Exec;
-use overlord_core::github::RollupItem;
+use overlord_core::github::{RollupItem, live_items};
 use overlord_core::json::js_trim;
 use serde::Deserialize;
 
@@ -27,15 +27,14 @@ pub const HISTORY: usize = 50;
 /// GitHub's state of one check on a commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckState {
-    /// Queued or in progress; a legacy status's pending or expected.
+    /// Queued or in progress; a legacy status's pending or expected; a run cancelled with no run of the same check
+    /// replacing it on the commit (a newer push superseded it, main.yml's `concurrency` cancels it, or someone stopped
+    /// it), as `overlord_core::github::check_reads` reads it: no verdict, red or green.
     Pending,
     /// Succeeded, neutral, or skipped (a job its `if` kept from running on this event).
     Success,
     /// Failed, timed out, action required, stale, or a startup failure.
     Failure,
-    /// Cancelled: a newer push to main superseded the run (main.yml's `concurrency` cancels it), or someone stopped it.
-    /// No verdict on the commit, red or green.
-    Cancelled,
     /// A legacy status's error.
     Error,
 }
@@ -62,7 +61,7 @@ impl CheckState {
             "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "STALE" => {
                 Some(CheckState::Failure)
             }
-            "CANCELLED" => Some(CheckState::Cancelled),
+            "CANCELLED" => Some(CheckState::Pending),
             _ => None,
         }
     }
@@ -168,15 +167,9 @@ pub struct Run {
 }
 
 impl Run {
-    /// The run on `commit` (`repo` is `owner/name`); none when no gate check reported on it, or when one was cancelled:
-    /// a superseded run says nothing about its commit.
+    /// The run on `commit` (`repo` is `owner/name`); none when no gate check reported on it.
     pub fn of(commit: &Commit, repo: &str) -> Option<Run> {
-        if commit.checks.is_empty()
-            || commit
-                .checks
-                .iter()
-                .any(|c| c.state == CheckState::Cancelled)
-        {
+        if commit.checks.is_empty() {
             return None;
         }
         let newest = |checks: &[&Check]| {
@@ -380,8 +373,9 @@ pub async fn main_history(
         .map(|c| {
             let mut checks = Vec::new();
             let mut release_checks = Vec::new();
-            for item in c.status_check_rollup.map_or_default(|r| r.contexts.nodes) {
-                match check(&item) {
+            let rollup = c.status_check_rollup.map_or_default(|r| r.contexts.nodes);
+            for item in live_items(&rollup) {
+                match check(item) {
                     Some(("gate", one)) => checks.push(one),
                     Some((_, one)) => release_checks.push(one),
                     None => {}
@@ -540,7 +534,11 @@ mod tests {
         assert_eq!(state(Some("SKIPPED")), CheckState::Success);
         assert_eq!(state(Some("FAILURE")), CheckState::Failure);
         assert_eq!(state(Some("TIMED_OUT")), CheckState::Failure);
-        assert_eq!(state(Some("CANCELLED")), CheckState::Cancelled);
+        assert_eq!(
+            state(Some("CANCELLED")),
+            CheckState::Pending,
+            "a cancelled run no other run replaced is no verdict, red or green"
+        );
         assert!(
             check(&run_item(
                 "main / rust",
@@ -610,14 +608,6 @@ mod tests {
         assert_eq!(
             verdict(&[("main / rust", Failure, 9), ("main / web", Pending, 9)]),
             Some(Verdict::Running)
-        );
-        assert_eq!(
-            verdict(&[
-                ("main / rust", CheckState::Cancelled, 9),
-                ("main / web", Success, 9)
-            ]),
-            None,
-            "a run a newer push cancelled is no verdict"
         );
     }
 

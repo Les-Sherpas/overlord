@@ -18,6 +18,7 @@ use super::policy::{MergeMethod, conventional_owners, gh_account, merge_account}
 use super::slots::{
     Slot, ask_review, event, event_logged, live_slots, slot_line, tell_orchestrator, tell_worker,
 };
+use crate::github_app::daemon::{DaemonGithub, GhAuth};
 use crate::notice::{Notify, OVERLORD};
 use crate::sha::short;
 use crate::store::task_links;
@@ -32,18 +33,48 @@ fn lock(db: &Mutex<Db>) -> std::sync::MutexGuard<'_, Db> {
     db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `repo` as GitHub reads it now, as the account its owner maps to in `github.accounts` (else the active one): its
-/// canonical name, default branch and merge method. Never kept: each use reads again.
+/// Who overlordd reads `repo` as ([`DaemonGithub::auth`]): overlordd's own GitHub App, else the account its owner maps to in
+/// `github.accounts`, else the active one.
+pub async fn repo_auth(
+    db: &Arc<Mutex<Db>>,
+    exec: &Arc<dyn Exec>,
+    github: &DaemonGithub,
+    key: &str,
+    repo: &str,
+) -> Result<GhAuth, Error> {
+    let account = gh_account(&lock(db), key, repo)?;
+    github.auth(exec, repo, account).await
+}
+
+/// Who a merge verb (order, attach, call) acts as for `repo`: [`repo_auth`]'s, refused naming `github.accounts` when it
+/// would be the active account. A merge never runs as whichever account happens to be active.
+pub async fn merge_auth(
+    db: &Arc<Mutex<Db>>,
+    exec: &Arc<dyn Exec>,
+    github: &DaemonGithub,
+    key: &str,
+    repo: &str,
+) -> Result<GhAuth, Error> {
+    let auth = repo_auth(db, exec, github, key, repo).await?;
+    if auth.is_active() {
+        merge_account(&lock(db), key, repo)?;
+    }
+    Ok(auth)
+}
+
+/// `repo` as GitHub reads it now, as [`repo_auth`]: its canonical name, default branch and merge method. Never kept:
+/// each use reads again.
 pub async fn read_repo_now(
     db: &Arc<Mutex<Db>>,
     exec: &Arc<dyn Exec>,
+    github: &DaemonGithub,
     key: &str,
     repo: &str,
 ) -> Result<RepoFacts, Error> {
-    let account = gh_account(&lock(db), key, repo)?;
+    let auth = repo_auth(db, exec, github, key, repo).await?;
     let exec = Arc::clone(exec);
     let repo = repo.to_owned();
-    tokio::task::spawn_blocking(move || read_repo(exec.as_ref(), &repo, account.as_deref()))
+    tokio::task::spawn_blocking(move || read_repo(exec.as_ref(), &repo, &auth))
         .await
         .map_err(Error::internal)?
 }
@@ -53,28 +84,21 @@ pub async fn read_repo_now(
 /// account, else to [`task_links::deleted_name`]. A live slot that can no longer land (its repository deleted, or its
 /// pull request's live slot already at the destination) is cancelled at `now` and moved there, in the transaction that
 /// moves the links; then the orchestrator is told of each, as `merge cancel` tells it.
-pub async fn adopt_repo_name(
-    db: &Arc<Mutex<Db>>,
-    exec: &Arc<dyn Exec>,
-    notify: &dyn Notify,
-    key: &str,
-    repo: &str,
-    repo_id: i64,
-    now: f64,
-) -> Result<(), Error> {
+pub async fn adopt_repo_name(c: &AttachCtx<'_>, repo: &str, repo_id: i64) -> Result<(), Error> {
+    let (db, exec, github, notify, key, now) = (c.db, c.exec, c.github, c.notify, c.key, c.now);
     let foreign = task_links::foreign_repo_ids(&lock(db), key, repo, repo_id)?;
     if foreign.is_empty() {
         return super::repo_moves::adopt_repo(&lock(db), key, repo, repo_id, &[]).map(|_| ());
     }
     let account = gh_account(&lock(db), key, repo)?;
+    let owner = repo.split('/').next().unwrap_or_default();
+    let auth = github.owner_read_auth(exec, owner, account).await?;
     let mut moved = Vec::with_capacity(foreign.len());
     for id in foreign {
-        let (exec, account) = (Arc::clone(exec), account.clone());
-        let named = tokio::task::spawn_blocking(move || {
-            repo_name_of_id(exec.as_ref(), id, account.as_deref())
-        })
-        .await
-        .map_err(Error::internal)??;
+        let (exec, auth) = (Arc::clone(exec), auth.clone());
+        let named = tokio::task::spawn_blocking(move || repo_name_of_id(exec.as_ref(), id, &auth))
+            .await
+            .map_err(Error::internal)??;
         moved.push(task_links::Moved {
             repo_id: id,
             deleted: named.is_none(),
@@ -106,19 +130,20 @@ pub async fn adopt_repo_name(
     Ok(())
 }
 
-/// The PR as GitHub reads it now, with its owner's account (else the active one).
+/// The PR as GitHub reads it now, as [`repo_auth`].
 pub async fn read_now(
     db: &Arc<Mutex<Db>>,
     exec: &Arc<dyn Exec>,
+    github: &DaemonGithub,
     key: &str,
     repo: &str,
     pr: i64,
 ) -> Result<PrView, Error> {
     let number = u64::try_from(pr).map_err(|_| Error::refused("--pr takes a positive number"))?;
-    let account = gh_account(&lock(db), key, repo)?;
+    let auth = repo_auth(db, exec, github, key, repo).await?;
     let exec = Arc::clone(exec);
     let repo = repo.to_owned();
-    tokio::task::spawn_blocking(move || read_pr(exec.as_ref(), &repo, number, account.as_deref()))
+    tokio::task::spawn_blocking(move || read_pr(exec.as_ref(), &repo, number, &auth))
         .await
         .map_err(Error::internal)?
 }
@@ -245,6 +270,7 @@ fn ticket_owns(exec: &dyn Exec, db: &Db, ask: &OwnAsk) -> Result<(), Error> {
 pub struct AttachCtx<'a> {
     pub db: &'a Arc<Mutex<Db>>,
     pub exec: &'a Arc<dyn Exec>,
+    pub github: &'a DaemonGithub,
     pub notify: &'a dyn Notify,
     pub key: &'a str,
     pub now: f64,
@@ -275,13 +301,13 @@ pub async fn attach_pr(
     let slot_no = slot.slot_no;
     let slug = slot.slug.clone();
     let repo = slot.repo.clone();
-    merge_account(&lock(db), key, &repo)?;
-    let read = read_now(db, exec, key, &repo, pr).await?;
-    let facts = read_repo_now(db, exec, key, &repo).await?;
+    merge_auth(db, exec, c.github, key, &repo).await?;
+    let read = read_now(db, exec, c.github, key, &repo, pr).await?;
+    let facts = read_repo_now(db, exec, c.github, key, &repo).await?;
     let method = facts.method;
     // Links an earlier repository of this name left neither claim nor block this pull request. A failed adopt is told
     // and the attach goes on, judged by the links as they stand.
-    if let Err(e) = adopt_repo_name(db, exec, c.notify, key, &repo, facts.id, now).await {
+    if let Err(e) = adopt_repo_name(c, &repo, facts.id).await {
         tracing::info!(
             "merge attach: {repo}: links of an earlier repository of the name: {}",
             e.message()
@@ -326,6 +352,7 @@ pub async fn attach_pr(
     if let Err(e) = ensure_head_facts(
         db,
         exec,
+        c.github,
         key,
         &HeadOf {
             repo: &repo,
@@ -461,7 +488,7 @@ pub async fn attach_found(
             Ok(Some(attached))
         }
         Err(Error::Refused { message, .. }) => {
-            let head = read_now(c.db, c.exec, c.key, &slot.repo, pr)
+            let head = read_now(c.db, c.exec, c.github, c.key, &slot.repo, pr)
                 .await
                 .map_or_else(|_| String::new(), |v| v.head);
             let detail = format!("{}#{pr} {head} {message}", slot.repo);

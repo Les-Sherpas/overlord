@@ -32,7 +32,8 @@ use super::Swarm;
 use super::pr_set::{read_set, ticket_branches, worktree_repo};
 use super::worktree::subject_branch;
 use crate::daemon::boot::Pass;
-use crate::merge::attach::adopt_repo_name;
+use crate::github_app::daemon::DaemonGithub;
+use crate::merge::attach::{AttachCtx, adopt_repo_name};
 use crate::merge::gh::PrView;
 use crate::merge::gh_batch::{RepoAsk, RepoRead, read_repo_prs};
 use crate::merge::policy::gh_account;
@@ -271,11 +272,21 @@ fn read_key(db: &Db, key: &str, repo: &GithubRepo) -> Result<ReadKey, Error> {
 }
 
 /// Read every repository the plans ask of, once each.
-async fn read_repositories(exec: &Arc<dyn Exec>, asked: BTreeMap<ReadKey, Asked>) -> Reads {
+async fn read_repositories(
+    exec: &Arc<dyn Exec>,
+    github: &DaemonGithub,
+    asked: BTreeMap<ReadKey, Asked>,
+) -> Reads {
     let mut reads = HashMap::new();
     for (read_key, a) in asked {
+        let auth = match github.auth(exec, &a.repo, read_key.0.clone()).await {
+            Ok(auth) => auth,
+            Err(e) => {
+                reads.insert(read_key, Err(e.message().to_owned()));
+                continue;
+            }
+        };
         let reader = Arc::clone(exec);
-        let account = read_key.0.clone();
         let read = tokio::task::spawn_blocking(move || {
             let prs: Vec<i64> = a.prs.into_iter().collect();
             let newest_on: Vec<String> = a.newest_on.into_iter().collect();
@@ -285,7 +296,7 @@ async fn read_repositories(exec: &Arc<dyn Exec>, asked: BTreeMap<ReadKey, Asked>
                 open_list: a.open_list,
                 ..RepoAsk::default()
             };
-            read_repo_prs(reader.as_ref(), &a.repo, &ask, account.as_deref())
+            read_repo_prs(reader.as_ref(), &a.repo, &ask, &auth)
         })
         .await
         .map_err(Error::internal)
@@ -436,7 +447,7 @@ pub async fn refresh_due_prs(
     let plans = plan_reads(s, exec, due).await?;
     let mut keys = ReadKeys::default();
     let asked = asked_of(s, &plans, &mut keys);
-    let reads = read_repositories(exec, asked).await;
+    let reads = read_repositories(exec, &s.github, asked).await;
     let repo_ids = adopt_repo_ids(s, exec, &plans, &mut keys, &reads, now).await;
     for p in &plans {
         let d = &p.due;
@@ -590,17 +601,15 @@ async fn adopt_repo_ids(
             else {
                 continue;
             };
-            if let Err(e) = adopt_repo_name(
-                &s.db,
+            let c = AttachCtx {
+                db: &s.db,
                 exec,
-                s.notify.as_ref(),
-                &p.due.workspace,
-                &name,
-                *repo_id,
+                github: &s.github,
+                notify: s.notify.as_ref(),
+                key: &p.due.workspace,
                 now,
-            )
-            .await
-            {
+            };
+            if let Err(e) = adopt_repo_name(&c, &name, *repo_id).await {
                 tracing::info!("prs: {} {name}: {}", p.due.workspace, e.message());
             }
             repo_ids.insert(at, *repo_id);

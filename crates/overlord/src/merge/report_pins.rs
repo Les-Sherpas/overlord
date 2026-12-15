@@ -21,7 +21,7 @@ use overlord_core::levels::Level;
 
 use overlord_db::Db;
 
-use super::gh::gh_env;
+use crate::github_app::daemon::GhAuth;
 use crate::notice::{Notice, OVERLORD};
 use crate::pins::{PinInput, PinView, Store, fit_title};
 
@@ -180,28 +180,15 @@ pub async fn pin_reports(
     pr: i64,
     files: &[String],
     sha: &str,
-    account: Option<&str>,
+    auth: &GhAuth,
     now: f64,
 ) {
     let docs = report_docs(files);
     if docs.is_empty() {
         return;
     }
-    let exec = Arc::clone(deps.exec);
-    let who = account.map(str::to_owned);
-    let env = match tokio::task::spawn_blocking(move || gh_env(exec.as_ref(), who.as_deref()))
-        .await
-        .map_err(Error::internal)
-        .and_then(|r| r)
-    {
-        Ok(env) => env,
-        Err(e) => {
-            tracing::info!("report pins: {repo}#{pr}: {}", e.message());
-            return;
-        }
-    };
     for doc in docs {
-        if let Err(e) = pin_one(deps, &env, key, repo, pr, sha, &doc, now).await {
+        if let Err(e) = pin_one(deps, auth.env(), key, repo, pr, sha, &doc, now).await {
             tracing::info!("report pins: {repo}#{pr} {doc}: {}", e.message());
         }
     }
@@ -469,7 +456,7 @@ mod tests {
                 7,
                 &["docs/research/x.md".to_owned()],
                 "merge1",
-                Some("acct"),
+                &GhAuth::account("acct", "token".to_owned()),
                 1_800_000_000.0,
             )
             .await;

@@ -16,7 +16,7 @@ use crate::guard::{RepoForm, Rule, Run, ScanKind};
 
 use super::context::{
     Check, Ctx, HEADS_PREFIX, OPAQUE, SHORT_FLAGS, Stop, copy_defs, current_branch, deeper,
-    documentalist, hit, holds_git_config, is_protected, isolated, orchestrator, record, shell_line,
+    documentalist, hit, holds_git_config, is_protected, orchestrator, record, scratch, shell_line,
 };
 use super::expand::split_words;
 use super::writes::outside_main;
@@ -605,11 +605,7 @@ fn define_alias(args: &[String], ctx: &Ctx<'_>) -> Check {
     let Some(value) = args.get(at + 1) else {
         return Ok(None);
     };
-    let mut scratch = Ctx {
-        seen: None,
-        ..isolated(ctx, Some(None))
-    };
-    let verdict = expand_alias(value, &[], ctx, &mut scratch)?;
+    let verdict = expand_alias(value, &[], ctx, &mut scratch(ctx))?;
     if verdict.is_none() {
         ctx.aliases_written.borrow_mut().insert(key, value.clone());
     }
