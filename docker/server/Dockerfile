@@ -73,10 +73,9 @@ ARG PROXYD_VERSION=1.15.0
 ARG PROXYD_SHA256_amd64=7906ed1ba6606270d1d12d0959589d3dfe1bc0f7578e82da75006559422b5719
 ARG PROXYD_SHA256_arm64=d54a9bf1574b32d5846341c40956e03c4898cb35072ceeb9420454f0979f7920
 # Vigie: vigie-<GNU_ARCH>-unknown-linux-gnu.tar.gz of the public Les-Sherpas/vigie's v<version> release.
-# TODO(vigie-public-overlord): fill both sha256 from v0.3.1's SHA256SUMS (vigie public-switch runbook, step 2.8).
 ARG VIGIE_VERSION=0.3.1
-ARG VIGIE_SHA256_amd64=
-ARG VIGIE_SHA256_arm64=
+ARG VIGIE_SHA256_amd64=931176fc57207985b1dbada0ad7e1855a2624178209d1753e17109650f9f93a2
+ARG VIGIE_SHA256_arm64=a8b773f9d08b9a0fb7e71764fa91fa20be2eb73581baf68848ab3cd194b03542
 # omp, the Les Sherpas fork: omp_<version>_<TARGETARCH>.deb of Les-Sherpas/homebrew-tap's omp-v<version> release.
 ARG OMP_VERSION=19.6.0-spare.1
 ARG OMP_SHA256_amd64=c99216cb0693300b149a75bd4a5a855c086fc5f259737a7d2c7f4a301b57b646
