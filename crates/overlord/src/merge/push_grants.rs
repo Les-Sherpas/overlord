@@ -356,7 +356,8 @@ enum Line {
     Pushed,
 }
 
-/// The one line the pushing session's open ticket gains (its newest, when it holds several; none when it holds none).
+/// The one line the pushing session's head ticket gains (the one it runs, [`crate::store::tickets::is_head`]; none
+/// when it holds no open ticket).
 fn ticket_line(
     db: &Db,
     key: &str,
@@ -368,8 +369,12 @@ fn ticket_line(
     let slug: Option<String> = db
         .conn()
         .query_row(
-            "SELECT slug FROM subjects WHERE workspace=?1 AND session=?2 AND closed_ts IS NULL
-              ORDER BY created_ts DESC LIMIT 1",
+            concat!(
+                "SELECT s.slug FROM subjects s WHERE s.workspace=?1 AND s.session=?2 AND ",
+                crate::store::tickets::held_open_ticket_sql!(),
+                " AND ",
+                crate::store::tickets::head_ticket_sql!()
+            ),
             params![key, at.session],
             |r| r.get(0),
         )
@@ -459,6 +464,29 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<Vec<String>>>()
             .unwrap()
+    }
+
+    #[test]
+    fn a_push_line_goes_to_the_ticket_its_session_runs_not_one_queued_behind_it() {
+        let db = world();
+        db.conn()
+            .execute(
+                "INSERT INTO subjects (workspace, slug, id, title, session, created_ts) VALUES (?1, 'later', 'L', 't', ?2, ?3)",
+                params![KEY, ANN, T0 + 60.0],
+            )
+            .unwrap();
+        set_level(&db, "off");
+        record_push(&db, KEY, ANN, REPO, "main", T0 + 120.0).unwrap();
+        assert_eq!(lines(&db), ["Ann pushed to `main` of o/r (`guard.push`)."]);
+        let queued: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM ticket_history WHERE workspace=?1 AND slug='later'",
+                [KEY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 0, "the queued ticket gains no line");
     }
 
     #[test]
