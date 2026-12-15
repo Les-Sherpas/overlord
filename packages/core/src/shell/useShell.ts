@@ -59,7 +59,14 @@ function joined(parts: readonly (string | null)[]): string | null {
   return said.length === 0 ? null : said.join(" · ");
 }
 
-export type RailPage = "/tasks" | "/inbox" | "/processes" | "/roles" | "/schedules" | "/memory";
+export type RailPage =
+  | "/tasks"
+  | "/inbox"
+  | "/processes"
+  | "/browser"
+  | "/roles"
+  | "/schedules"
+  | "/memory";
 
 /**
  * A rail link: its page and word; its count (neutral) and its danger count (the sessions that need attention, 0 for
@@ -78,7 +85,7 @@ export type RailLink = {
 /**
  * The rail's links under the workspace, each with the count it shows: the tickets running now, with the sessions
  * stopped or stalled in the danger tone beside them; the Inbox with the new todos waiting on the user; the processes on this
- * Mac; the standing roles and jobs at work now; the schedules, which carry no count.
+ * Mac; the server browser, which carries no count; the standing roles and jobs at work now; the schedules, which carry no count.
  *
  * The list never changes with the data: every page is always an item, so a count arriving never pushes the ones below
  * it down. A count that cannot be read is simply absent (`count: null`), and a page whose feature is off — the todos
@@ -133,6 +140,14 @@ function useRailLinks(
       label: "Processes",
       tip: null,
       to: "/processes",
+      words: null,
+    },
+    {
+      alarm: 0,
+      count: null,
+      label: "Browser",
+      tip: null,
+      to: "/browser",
       words: null,
     },
     {

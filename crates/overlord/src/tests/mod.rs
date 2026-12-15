@@ -12,6 +12,7 @@ mod api_cli;
 mod api_support;
 mod auth_support;
 mod brief_verb;
+mod browser_gateway;
 mod caller;
 mod config_cli;
 mod config_support;
