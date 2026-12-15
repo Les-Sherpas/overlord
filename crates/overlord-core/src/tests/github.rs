@@ -281,6 +281,45 @@ fn a_malformed_reply_is_an_internal_error_and_url_pr_reads_one() {
     assert_eq!((pr.number, pr.checks), (215, PrChecks::Pass));
 }
 
+#[test]
+fn a_cancelled_run_is_no_verdict_and_its_replacement_on_the_head_answers_for_it() {
+    let item = |name: &str, conclusion: &str| RollupItem {
+        name: Some(name.to_owned()),
+        status: Some("COMPLETED".to_owned()),
+        conclusion: Some(conclusion.to_owned()),
+        ..RollupItem::default()
+    };
+    let replaced = [
+        item("pr / rust", "CANCELLED"),
+        item("pr / leaks", "CANCELLED"),
+        item("pr / rust", "SUCCESS"),
+        item("pr / leaks", "SUCCESS"),
+    ];
+    assert_eq!(checks_of(&replaced), PrChecks::Pass);
+    assert_eq!(
+        ci_of(&replaced),
+        Ci {
+            total: 2,
+            ..Ci::default()
+        }
+    );
+
+    let only_cancelled = [item("pr / rust", "CANCELLED"), item("pr / web", "SUCCESS")];
+    assert_eq!(checks_of(&only_cancelled), PrChecks::Pending);
+    let reads = check_reads(&only_cancelled);
+    assert_eq!(
+        (reads[0].state, reads[0].queued, reads[0].started),
+        (CheckState::Pending, true, None),
+        "waits for a run that answers"
+    );
+
+    for failed in ["FAILURE", "TIMED_OUT", "STARTUP_FAILURE"] {
+        let rollup = [item("pr / rust", "CANCELLED"), item("pr / rust", failed)];
+        assert_eq!(checks_of(&rollup), PrChecks::Fail, "{failed}");
+        assert_eq!(ci_of(&rollup).red.len(), 1, "{failed}");
+    }
+}
+
 /// What a test reads of a `CheckRead`: its name, state, whether queued, its start and its finish.
 type Seen<'a> = (&'a str, CheckState, bool, Option<f64>, Option<f64>);
 

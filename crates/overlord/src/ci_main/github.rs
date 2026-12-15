@@ -168,32 +168,44 @@ pub struct Run {
 }
 
 impl Run {
-    /// The run on `commit` (`repo` is `owner/name`); none when no gate check reported on it, or when one was cancelled:
-    /// a superseded run says nothing about its commit.
+    /// The run on `commit` (`repo` is `owner/name`); none when no gate check reported on it, or when one was cancelled
+    /// and no other run of that check on the commit replaced it: a superseded run says nothing about its commit. A
+    /// cancelled check its replacement answers for is dropped.
     pub fn of(commit: &Commit, repo: &str) -> Option<Run> {
+        let answered = |c: &Check| {
+            commit
+                .checks
+                .iter()
+                .any(|o| o.name == c.name && o.state != CheckState::Cancelled)
+        };
         if commit.checks.is_empty()
             || commit
                 .checks
                 .iter()
-                .any(|c| c.state == CheckState::Cancelled)
+                .any(|c| c.state == CheckState::Cancelled && !answered(c))
         {
             return None;
         }
+        let checks: Vec<&Check> = commit
+            .checks
+            .iter()
+            .filter(|c| c.state != CheckState::Cancelled)
+            .collect();
         let newest = |checks: &[&Check]| {
             checks.iter().map(|c| c.run).max().unwrap_or(RunRef {
                 run_id: 0,
                 attempt: 0,
             })
         };
-        let red: Vec<&Check> = commit.checks.iter().filter(|c| c.state.red()).collect();
+        let red: Vec<&Check> = checks.iter().copied().filter(|c| c.state.red()).collect();
         let picked = if red.is_empty() {
-            newest(&commit.checks.iter().collect::<Vec<_>>())
+            newest(&checks)
         } else {
             newest(&red)
         };
-        let verdict = if commit.checks.iter().any(|c| c.state == CheckState::Pending) {
+        let verdict = if checks.iter().any(|c| c.state == CheckState::Pending) {
             Verdict::Running
-        } else if commit.checks.iter().any(|c| c.state.red()) {
+        } else if checks.iter().any(|c| c.state.red()) {
             Verdict::Red
         } else {
             Verdict::Green
@@ -208,7 +220,7 @@ impl Run {
                 picked.url(repo)
             },
             verdict,
-            checks: commit.checks.clone(),
+            checks: checks.into_iter().cloned().collect(),
         })
     }
 
@@ -618,6 +630,22 @@ mod tests {
             ]),
             None,
             "a run a newer push cancelled is no verdict"
+        );
+        assert_eq!(
+            verdict(&[
+                ("main / rust", CheckState::Cancelled, 9),
+                ("main / rust", Success, 10),
+                ("main / web", Success, 10)
+            ]),
+            Some(Verdict::Green),
+            "a run that replaced the cancelled one on the commit answers for it"
+        );
+        assert_eq!(
+            verdict(&[
+                ("main / rust", CheckState::Cancelled, 9),
+                ("main / rust", Failure, 10)
+            ]),
+            Some(Verdict::Red)
         );
     }
 
