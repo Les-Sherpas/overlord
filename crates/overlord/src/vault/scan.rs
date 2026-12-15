@@ -14,8 +14,9 @@ use utoipa::ToSchema;
 pub enum ScanKind {
     /// What `git commit` would commit: `git diff --cached`.
     Commit,
-    /// What `git push` would push: `git log -p @{upstream}..HEAD`, else `origin/HEAD..HEAD`, else the commits no remote
-    /// holds.
+    /// What `git push` would push: the commits no remote-tracking ref holds, `git log -p HEAD --not --remotes`. What
+    /// the remote's default branch or the branch's own remote head already has (lines a rebase onto main carries) is
+    /// never scanned again.
     Push,
 }
 
@@ -119,18 +120,16 @@ pub async fn scan(cwd: &Path, kind: ScanKind, cleaner: &Cleaner) -> Result<Vec<H
     let patch = match kind {
         ScanKind::Commit => git(cwd, &[&["diff", "--cached"][..], &PATCH[..]].concat()).await?,
         ScanKind::Push => {
-            let mut found = None;
-            for range in [
-                &["@{upstream}..HEAD"][..],
-                &["origin/HEAD..HEAD"],
-                &["HEAD", "--not", "--remotes"],
-            ] {
-                found = git(cwd, &[&["log", "-p"][..], &PATCH[..], range].concat()).await?;
-                if found.is_some() {
-                    break;
-                }
-            }
-            found
+            git(
+                cwd,
+                &[
+                    &["log", "-p"][..],
+                    &PATCH[..],
+                    &["HEAD", "--not", "--remotes"],
+                ]
+                .concat(),
+            )
+            .await?
         }
     };
     let patch = patch.ok_or_else(|| {
@@ -202,5 +201,116 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!((hits[0].file.as_str(), hits[0].line), ("x.txt", 2));
+    }
+
+    /// A bare `origin` whose `main` holds one clean commit, and a clone of it at `work` on `feat`, pushed with its
+    /// upstream set, one clean commit ahead of `main`.
+    struct Remote {
+        _dir: tempfile::TempDir,
+        origin: std::path::PathBuf,
+        work: std::path::PathBuf,
+    }
+
+    fn run_git(at: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(at)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} in {}: {}",
+            at.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn commit_file(at: &std::path::Path, name: &str, text: &str) {
+        std::fs::write(at.join(name), text).unwrap();
+        run_git(at, &["add", name]);
+        run_git(at, &["commit", "-q", "-m", name]);
+    }
+
+    fn remote_with_feat() -> Remote {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin.git");
+        let work = dir.path().join("work");
+        run_git(
+            dir.path(),
+            &["init", "-q", "--bare", "-b", "main", "origin.git"],
+        );
+        run_git(dir.path(), &["clone", "-q", "origin.git", "work"]);
+        run_git(&work, &["checkout", "-q", "-b", "main"]);
+        commit_file(&work, "base.txt", "base\n");
+        run_git(&work, &["push", "-q", "-u", "origin", "main"]);
+        run_git(&work, &["checkout", "-q", "-b", "feat"]);
+        commit_file(&work, "feat.txt", "feat\n");
+        run_git(&work, &["push", "-q", "-u", "origin", "feat"]);
+        Remote {
+            _dir: dir,
+            origin,
+            work,
+        }
+    }
+
+    /// `main` on `origin` gains a commit adding the value, pushed from another clone, as a teammate's merge would.
+    fn main_gains_the_value(remote: &Remote) {
+        let other = remote.origin.parent().unwrap().join("other");
+        run_git(
+            remote.origin.parent().unwrap(),
+            &["clone", "-q", "-b", "main", "origin.git", "other"],
+        );
+        commit_file(&other, "ecr.txt", &format!("image={VALUE}.dkr.ecr\n"));
+        run_git(&other, &["push", "-q", "origin", "main"]);
+        run_git(&remote.work, &["fetch", "-q", "origin"]);
+    }
+
+    #[tokio::test]
+    async fn a_branch_rebased_onto_main_is_not_refused_for_main_s_lines() {
+        let remote = remote_with_feat();
+        main_gains_the_value(&remote);
+        run_git(&remote.work, &["rebase", "-q", "origin/main"]);
+        commit_file(&remote.work, "more.txt", "clean\n");
+        let hits = scan(&remote.work, ScanKind::Push, &cleaner())
+            .await
+            .unwrap();
+        assert_eq!(hits, Vec::new());
+    }
+
+    #[tokio::test]
+    async fn a_new_branch_from_main_with_a_clean_commit_is_not_refused() {
+        let remote = remote_with_feat();
+        main_gains_the_value(&remote);
+        run_git(
+            &remote.work,
+            &["checkout", "-q", "-b", "fresh", "--no-track", "origin/main"],
+        );
+        commit_file(&remote.work, "fresh.txt", "clean\n");
+        let hits = scan(&remote.work, ScanKind::Push, &cleaner())
+            .await
+            .unwrap();
+        assert_eq!(hits, Vec::new());
+    }
+
+    #[tokio::test]
+    async fn a_pushed_commit_adding_the_value_is_refused_on_a_rebased_branch() {
+        let remote = remote_with_feat();
+        main_gains_the_value(&remote);
+        run_git(&remote.work, &["rebase", "-q", "origin/main"]);
+        commit_file(&remote.work, "leak.txt", &format!("one\nkey={VALUE}\n"));
+        let hits = scan(&remote.work, ScanKind::Push, &cleaner())
+            .await
+            .unwrap();
+        let at: Vec<(&str, u64)> = hits.iter().map(|h| (h.file.as_str(), h.line)).collect();
+        assert_eq!(at, [("leak.txt", 2)]);
     }
 }

@@ -9,6 +9,7 @@ mod guard_builds;
 mod guard_gaps_gh;
 mod guard_gaps_shell;
 mod guard_gaps_tools;
+mod guard_launches_spend;
 mod guard_rules;
 mod guard_support;
 mod placement;

@@ -1,0 +1,21 @@
+{
+  "name": "overlord-agents",
+  "url": "https://github.com/Les-Sherpas/overlord",
+  "description": "Short-lived, per-repository tokens for Overlord's agent sessions. Minted by overlordd; no admin permission.",
+  "hook_attributes": {
+    "url": "https://example.com/overlord-agents/no-webhook",
+    "active": false
+  },
+  "redirect_url": "https://github.com/Les-Sherpas/overlord",
+  "public": false,
+  "default_permissions": {
+    "contents": "write",
+    "pull_requests": "write",
+    "checks": "read",
+    "statuses": "read",
+    "actions": "read",
+    "workflows": "write",
+    "metadata": "read"
+  },
+  "default_events": []
+}
