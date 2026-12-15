@@ -9,18 +9,20 @@ role=${1:?role: setup, overlord, mimic, vigie, chrome, caddy}
 shift || true
 lib=/usr/local/lib/overlord-server
 
-# drop <user> <dir> <caps, comma-separated, or -> <command...>: exec as <user> with its groups, those capabilities
+# drop <user> <dir> <caps, comma-separated, or -> <command...>: exec as <user> with its primary group (overlord-chrome's
+# is overlord-cdp, not a group of its own name) and supplementary groups, those capabilities
 # ambient, no new privileges, in <dir>. The bounding set is already the service's cap_add list (Docker sets it so);
 # reducing it again would need CAP_SETPCAP, which no service is given. <dir> is entered only once <user>: root here has
 # no CAP_DAC_OVERRIDE nor CAP_DAC_READ_SEARCH, and setup makes a service's directory its user's alone (0700, 0750).
 drop() {
-  local user=$1 dir=$2 caps=$3
+  local user=$1 dir=$2 caps=$3 gid
   shift 3
+  gid=$(id -g "$user")
   if [ "$caps" = - ]; then
-    exec setpriv --reuid "$user" --regid "$user" --init-groups --inh-caps -all --no-new-privs -- env --chdir="$dir" "$@"
+    exec setpriv --reuid "$user" --regid "$gid" --init-groups --inh-caps -all --no-new-privs -- env --chdir="$dir" "$@"
   fi
   local plus=+${caps//,/,+}
-  exec setpriv --reuid "$user" --regid "$user" --init-groups --inh-caps "-all,$plus" --ambient-caps "$plus" \
+  exec setpriv --reuid "$user" --regid "$gid" --init-groups --inh-caps "-all,$plus" --ambient-caps "$plus" \
     --no-new-privs -- env --chdir="$dir" "$@"
 }
 

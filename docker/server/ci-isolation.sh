@@ -8,8 +8,8 @@
 #   - a session user reads none of the files overlordd made in its state dir, nor lists it; the spawner runs commands as
 #     a pool user (uid, no capability, no new privileges), signals and reaps them, and refuses overlordd's own user;
 #   - nothing in the state dir is readable by others;
-#   - the mimic, caddy and chrome roles reach their command as their user, in their 0700/0750 directory, with every
-#     capability but the service's dropped (a stand-in binary in place of proxyd, caddy and overlord).
+#   - the mimic, caddy and chrome roles reach their command as their user and primary group, in their 0700/0750
+#     directory, with every capability but the service's dropped (a stand-in binary for proxyd, caddy and overlord).
 # Usage: ci-isolation.sh <overlord binary>. Leaves the host's /var/lib/overlord* as it made them (a throwaway host).
 set -euo pipefail
 
@@ -139,7 +139,7 @@ client reap overlord-s02 </dev/null && ok "a reap kills every process of the poo
 # --- the other roles, through the real entrypoint and their service's capabilities, into the directories setup made
 # theirs alone: root there holds no DAC_OVERRIDE, so only their own user can enter them.
 probe=$project/probe
-printf '#!/bin/sh\necho "probe $(id -un) $(pwd)"\n' >"$probe"
+printf '#!/bin/sh\necho "probe $(id -un):$(id -gn) $(pwd)"\n' >"$probe"
 chmod 0755 "$probe"
 sudo install -d -m 0755 /etc/caddy
 sudo touch /etc/caddy/aws-credentials
@@ -147,22 +147,23 @@ for d in mimic:750 caddy:700 overlord-chrome:700; do
   mode=$(stat -c %a "/var/lib/${d%%:*}")
   [ "$mode" = "${d#*:}" ] && ok "/var/lib/${d%%:*} is ${d#*:}" || bad "/var/lib/${d%%:*} is $mode, setup makes it ${d#*:}"
 done
+# role_reaches <user:group> <dir> <command...>: the role's command ran as that user and primary group, in that directory.
 role_reaches() {
-  local user=$1 dir=$2 out
+  local who=$1 dir=$2 out
   shift 2
   out=$("$@" 2>&1 || true)
   case $out in
-    *"probe $user $dir"*) ok "the $user role runs its command as $user in $dir" ;;
-    *) bad "the $user role did not reach its command as $user in $dir: $out" ;;
+    *"probe $who $dir"*) ok "the ${who%%:*} role runs its command as $who in $dir" ;;
+    *) bad "the ${who%%:*} role did not reach its command as $who in $dir: $out" ;;
   esac
 }
-role_reaches mimic /var/lib/mimic compose run --rm --no-deps -T -v "$probe:/usr/bin/proxyd:ro" mimic
-role_reaches caddy /var/lib/caddy compose --profile edge run --rm --no-deps -T -e OVERLORD_FQDN=ci.invalid \
+role_reaches mimic:mimic /var/lib/mimic compose run --rm --no-deps -T -v "$probe:/usr/bin/proxyd:ro" mimic
+role_reaches caddy:caddy /var/lib/caddy compose --profile edge run --rm --no-deps -T -e OVERLORD_FQDN=ci.invalid \
   -v "$probe:/usr/local/bin/caddy:ro" caddy
 # The chrome service's image is the server's plus Chrome, which CI does not build: the same entrypoint, its options.
-role_reaches overlord-chrome /var/lib/overlord-chrome docker run --rm --read-only --cap-drop ALL --cap-add SETUID \
-  --cap-add SETGID --security-opt no-new-privileges:true -v /var/lib/overlord-chrome:/var/lib/overlord-chrome \
-  -v "$probe:/opt/overlord/bin/overlord:ro" overlord-server:ci chrome
+role_reaches overlord-chrome:overlord-cdp /var/lib/overlord-chrome docker run --rm --read-only --cap-drop ALL \
+  --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges:true \
+  -v /var/lib/overlord-chrome:/var/lib/overlord-chrome -v "$probe:/opt/overlord/bin/overlord:ro" overlord-server:ci chrome
 
 compose down --timeout 20 >/dev/null 2>&1 || true
 exit "$fail"
