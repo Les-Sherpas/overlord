@@ -18,10 +18,10 @@ use overlord_core::state::StateDir;
 use overlord_core::version::agent_dir;
 use overlord_core::{Env, Error};
 
-use super::IsolationConfig;
 use super::client::{SOCKET_NAME, SpawnerClient};
 use super::spawner::{Allowed, serve};
 use super::users::{UnixUser, UserDb};
+use super::{IsolationConfig, encoded};
 use crate::locks::lock;
 
 /// The spawner overlordd started at its boot: its stdin, held open for overlordd's life, and how its start went.
@@ -119,20 +119,6 @@ fn spawner_ready() -> Result<(), String> {
         Some(Err(e)) => Err(e.clone()),
         None => Err("no spawner was started at overlordd's boot".to_owned()),
     }
-}
-
-/// `session` as a directory name: `[A-Za-z0-9_-]` kept, every other byte `%XX`; never `.`-led, never a `/`.
-pub fn encoded(session: &str) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(session.len());
-    for byte in session.bytes() {
-        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
-            out.push(char::from(byte));
-        } else {
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
 }
 
 fn refused(why: impl std::fmt::Display) -> Error {
@@ -846,10 +832,5 @@ mod tests {
         assert_eq!(mode(&omp), 0o2750);
         assert_eq!(mode(&omp.join("extensions/lib")), 0o2750);
         assert_eq!(mode(&omp.join("1/config.yml")), 0o640);
-    }
-
-    #[test]
-    fn a_session_name_never_escapes_the_root() {
-        assert_eq!(encoded("../x/.y"), "%2E%2E%2Fx%2F%2Ey");
     }
 }
