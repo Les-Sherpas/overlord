@@ -782,17 +782,49 @@ fn shell_text(text: &str) -> Vec<String> {
     vec!["sh".to_owned(), "-c".to_owned(), text.to_owned()]
 }
 
-/// The value of `--long TEXT`/`--long=TEXT`, or of a short option, among `args`.
+/// The value of `--long TEXT`/`--long=TEXT`, or of a short option, among `args`: its last occurrence, the one `su`,
+/// `runuser` and `nix-shell` run (`-c true -c X` runs `X`). A value word is the option's, never read as a name.
+/// A short option is read as getopt does, glued to its value (`-cTEXT`) or ending a cluster (`-qc TEXT`); a letter
+/// before it that takes a value of its own makes this read text the wrapper does not run, which refuses more, never
+/// less.
 fn option_value(args: &[String], names: &[&str]) -> Option<String> {
-    args.iter().enumerate().find_map(|(at, a)| {
+    let shorts: Vec<char> = names
+        .iter()
+        .filter(|n| !n.starts_with("--"))
+        .filter_map(|n| n.strip_prefix('-')?.chars().next())
+        .collect();
+    let mut value = None;
+    let mut at = 0;
+    while let Some(a) = args.get(at) {
         if names.contains(&a.as_str()) {
-            return args.get(at + 1).cloned();
+            value = args.get(at + 1).cloned();
+            at += 2;
+            continue;
         }
-        names
+        if let Some(v) = names
             .iter()
             .filter(|n| n.starts_with("--"))
-            .find_map(|n| a.strip_prefix(&format!("{n}=")).map(str::to_owned))
-    })
+            .find_map(|n| a.strip_prefix(&format!("{n}=")))
+        {
+            value = Some(v.to_owned());
+        } else if let Some(cluster) = a.strip_prefix('-').filter(|c| !c.starts_with('-')) {
+            let short = cluster
+                .char_indices()
+                .take_while(|(_, c)| c.is_ascii_alphabetic())
+                .find(|(_, c)| shorts.contains(c));
+            if let Some((i, c)) = short {
+                let glued = cluster.get(i + c.len_utf8()..).unwrap_or_default();
+                if glued.is_empty() {
+                    value = args.get(at + 1).cloned();
+                    at += 2;
+                    continue;
+                }
+                value = Some(glued.to_owned());
+            }
+        }
+        at += 1;
+    }
+    value
 }
 
 /// The command the wrappers of [`EXTRA_WRAPPERS`] run; `None` when `name` is not one, `Some(None)` when this use runs
@@ -1024,9 +1056,11 @@ fn split_string(args: &mut Vec<String>, at: usize) {
 
 /// The command line `watch`, `su -c`, `script -c` or `ssh host …` runs.
 pub(crate) fn as_text(name: &str, args: &[String]) -> Option<String> {
-    if name == "su" || name == "script" {
-        let c = args.iter().position(|a| a == "-c" || a == "--command")?;
-        return args.get(c + 1).cloned();
+    if name == "su" {
+        return option_value(args, &["-c", "--command", "--session-command"]);
+    }
+    if name == "script" {
+        return option_value(args, &["-c", "--command"]);
     }
     if name == "watch" {
         // `-d`/`--differences` takes its value only glued (`--differences=permanent`), never the next word.

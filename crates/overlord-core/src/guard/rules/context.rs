@@ -347,6 +347,16 @@ pub fn isolated<'a>(ctx: &Ctx<'a>, positional: Option<Option<Vec<String>>>) -> C
     }
 }
 
+/// A scratch evaluation's context (an alias being defined): isolated like a child process, recording no run, and owning
+/// a protected-push queue nobody reads, so a push it would make spends no `guard.push` yes.
+pub fn scratch<'a>(ctx: &Ctx<'a>) -> Ctx<'a> {
+    Ctx {
+        seen: None,
+        protected_pushes: Rc::new(RefCell::new(Vec::new())),
+        ..isolated(ctx, Some(None))
+    }
+}
+
 /// Record a run the interpreter is about to make; a policy's verdict on it refuses the call, and so the rest.
 pub fn record(ctx: &Ctx<'_>, run: Run) -> Option<Hit> {
     let seen = ctx.seen?;
