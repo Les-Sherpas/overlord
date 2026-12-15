@@ -17,6 +17,9 @@ export type BundleFile =
 /** The name every shell cache starts with, the worker's (`sw/worker.js`) and the kill switch's alike. */
 export const CACHE_PREFIX = "overlord-shell-";
 
+/** The message type the worker posts to every page once a new build took over, with its `version`. */
+export const SW_ACTIVATED = "overlord-sw-activated";
+
 /** The meta tag that names the build in its `index.html`, which a page compares with the worker's version. */
 export const BUILD_META = "overlord-build";
 
@@ -61,7 +64,10 @@ export function precacheOf(
   return ["/index.html", ...new Set(paths)].sort();
 }
 
-/** The worker's source with this build's version and precache list in place of its placeholders. */
+/**
+ * The worker's source with this build's version and precache list, and the cache prefix and activation message type
+ * the page shares with it, in place of its placeholders.
+ */
 export function renderWorker(
   template: string,
   build: { readonly precache: readonly string[]; readonly version: string },
@@ -71,7 +77,9 @@ export function renderWorker(
   }
   return template
     .replace('"__VERSION__"', JSON.stringify(build.version))
-    .replace("__PRECACHE__", JSON.stringify(build.precache));
+    .replace("__PRECACHE__", JSON.stringify(build.precache))
+    .replace('"__CACHE_PREFIX__"', JSON.stringify(CACHE_PREFIX))
+    .replace('"__ACTIVATED__"', JSON.stringify(SW_ACTIVATED));
 }
 
 /** `index.html` naming its build, the tag right after the charset so it is read before anything runs. */

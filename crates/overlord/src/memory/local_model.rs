@@ -13,7 +13,7 @@
 //! download every time. Every call here blocks: run it through `spawn_blocking`.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError, TryLockError};
+use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use fastembed::{
@@ -22,6 +22,8 @@ use fastembed::{
 };
 use overlord_core::Env;
 use overlord_core::version::overlord_root;
+
+use crate::locks::lock;
 
 /// The embedding model's name, as `memory_docs.embedding_model` records it (with its provider prefix).
 pub const EMBED_MODEL: &str = "bge-small-en-v1.5";
@@ -142,7 +144,7 @@ impl<T> Lazy<T> {
         run: impl FnOnce(&mut T) -> Result<R, String>,
     ) -> Result<R, String> {
         let mut slot = match &gate {
-            None => self.0.lock().unwrap_or_else(PoisonError::into_inner),
+            None => lock(&self.0),
             Some(why) => match self.0.try_lock() {
                 Ok(slot) => slot,
                 Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),

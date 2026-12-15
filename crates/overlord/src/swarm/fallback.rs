@@ -303,7 +303,7 @@ pub type FallbackEpisodes = HashMap<String, FallbackEpisode>;
 pub trait FallbackOps: Send + Sync {
     fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>>;
     /// The session `snapshot` recorded, for a pane that reports none.
-    fn recorded(&self, db: &Db, key: &str, profile: Profile, name: &str) -> Option<String>;
+    fn recorded(&self, db: &Db, key: &str, name: &str) -> Option<String>;
     /// What the agent runs for a selector, as `provider/id`; refuses when it cannot resolve it.
     fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, String>;
     /// set-model to `model`, recording nothing on the session's row (`store::overrides` holds the move); an error is
@@ -348,6 +348,133 @@ fn back_argv(key: &str, a: &Session, model: &str) -> String {
         .unwrap_or_default()
 }
 
+impl FallbackEpisode {
+    /// The episode of a refusal that moved nothing: at most the main session is owed a notice.
+    fn unmoved(r: &Refusal, main_session: Option<Owed>) -> Self {
+        Self {
+            entry: r.entry.clone(),
+            main_session,
+            session: None,
+        }
+    }
+}
+
+/// The refusal's first line in a code span, which a backtick inside it would end early.
+fn answered(r: &Refusal) -> String {
+    format!("`{}` answered `{}`", r.model, r.message.replace('`', "'"))
+}
+
+/// The main session's notice about `a`'s refusal `r`: the refusal, then `lines`.
+fn main_notice(a: &Session, r: &Refusal, subject: &str, lines: &[String]) -> Owed {
+    let at = iso(Some(r.since)).unwrap_or_default();
+    let mut body = vec![format!(
+        "**{}** (pane `{}`) stopped on a provider {}: {} at {at}.",
+        a.name,
+        a.pane,
+        r.kind.words(),
+        answered(r)
+    )];
+    body.extend(lines.iter().cloned());
+    Owed {
+        tag: "provider-fallback".to_owned(),
+        subject: format!("{} {subject}", a.name),
+        body: body.join("\n\n"),
+    }
+}
+
+/// What a move's notices say about how long it lasts: the ticket the session is on, or else the turn it resumes.
+struct Wording {
+    /// `, with` the ticket, closing the session's "go on".
+    with: String,
+    /// ` in` the ticket, closing the main session's "told it to go on".
+    in_thread: String,
+    /// How long the fallback holds.
+    scope: String,
+    /// What ends it.
+    ends: &'static str,
+    /// The session notice's tag.
+    tag: String,
+    /// The session notice's subject.
+    subject: String,
+}
+
+impl Wording {
+    fn of(thread: Option<&SubjectThread>, fallback: &str) -> Self {
+        match thread {
+            Some(t) => Wording {
+                with: format!(", with `{}`", t.slug),
+                in_thread: format!(" in `{}`", t.slug),
+                scope: format!("for the rest of `{}`", t.slug),
+                ends: "ticket ends",
+                tag: t.slug.clone(),
+                subject: if t.title.is_empty() {
+                    t.slug.clone()
+                } else {
+                    t.title.clone()
+                },
+            },
+            None => Wording {
+                with: String::new(),
+                in_thread: String::new(),
+                scope: "for the turn it resumes".to_owned(),
+                ends: "turn ends",
+                tag: "provider-fallback".to_owned(),
+                subject: format!("go on, now on {fallback}"),
+            },
+        }
+    }
+}
+
+/// The episode of a move to `fallback` that took: the session is told to go on, the main session how to move it
+/// `back`.
+fn moved_episode(
+    key: &str,
+    a: &Session,
+    r: &Refusal,
+    fallback: &str,
+    back: &str,
+    words: &Wording,
+) -> FallbackEpisode {
+    let Wording {
+        with,
+        in_thread,
+        scope,
+        ends,
+        tag,
+        subject,
+    } = words;
+    FallbackEpisode {
+        entry: r.entry.clone(),
+        session: Some(Owed {
+            body: [
+                format!(
+                    "Your last turn ended on a provider {}: {}.",
+                    r.kind.words(),
+                    answered(r)
+                ),
+                format!(
+                    "You now run `{fallback}` {scope}, same session. This is temporary: your own model `{back}` is untouched, and you go back to it when that {ends}."
+                ),
+                format!("This is not a new ticket: go on where you stopped{with}."),
+            ]
+            .join("\n\n"),
+            tag: tag.clone(),
+            subject: subject.clone(),
+        }),
+        main_session: Some(main_notice(
+            a,
+            r,
+            &format!("moved to {fallback}"),
+            &[
+                format!(
+                    "overlordd moved it to `{fallback}` {scope} and told it to go on{in_thread}. This is temporary: its own model `{back}` is untouched, and it goes back when that {ends}."
+                ),
+                format!("Back to its recorded model now: `{}`", back_argv(key, a, back)),
+            ],
+        )),
+    }
+}
+
 /// One pass's shared inputs.
 struct Run<'a> {
     db: &'a Mutex<Db>,
@@ -368,23 +495,6 @@ impl Run<'_> {
         covered: bool,
     ) -> Result<FallbackEpisode, Error> {
         let key = self.key;
-        // The error's first line in a code span, which a backtick inside it would end early.
-        let answered = format!("`{}` answered `{}`", r.model, r.message.replace('`', "'"));
-        let at = iso(Some(r.since)).unwrap_or_default();
-        let tell = |subject: &str, lines: &[String]| -> Owed {
-            let mut body = vec![format!(
-                "**{}** (pane `{}`) stopped on a provider {}: {answered} at {at}.",
-                a.name,
-                a.pane,
-                r.kind.words()
-            )];
-            body.extend(lines.iter().cloned());
-            Owed {
-                tag: "provider-fallback".to_owned(),
-                subject: format!("{} {subject}", a.name),
-                body: body.join("\n\n"),
-            }
-        };
         let target = match self.ops.resolve(fallback).await {
             Ok(t) => t,
             Err(e) => {
@@ -393,35 +503,33 @@ impl Run<'_> {
                     "provider-fallback: {key} {}: cannot resolve {fallback}: {why}",
                     a.name
                 );
-                return Ok(FallbackEpisode {
-                    entry: r.entry.clone(),
-                    main_session: Some(tell(
+                return Ok(FallbackEpisode::unmoved(
+                    r,
+                    Some(main_notice(
+                        a,
+                        r,
                         "not moved",
                         &[format!(
                             "`model.fallback` (`{fallback}`) does not resolve: {why}. Not retried."
                         )],
                     )),
-                    session: None,
-                });
+                ));
             }
         };
         if target == r.model {
-            return Ok(FallbackEpisode {
-                entry: r.entry.clone(),
-                main_session: Some(tell(
+            return Ok(FallbackEpisode::unmoved(
+                r,
+                Some(main_notice(
+                    a,
+                    r,
                     "refused on the fallback",
                     &["That is `model.fallback` itself, so overlordd did not move it again. A different model or a new session is yours to decide.".to_owned()],
                 )),
-                session: None,
-            });
+            ));
         }
         if covered {
             // The override already moved it for this session: nothing more to do or say.
-            return Ok(FallbackEpisode {
-                entry: r.entry.clone(),
-                main_session: None,
-                session: None,
-            });
+            return Ok(FallbackEpisode::unmoved(r, None));
         }
         // The model it would run without the fallback: its own row's, else the one it inherits. What it goes back to,
         // and what the main session's command names.
@@ -459,16 +567,17 @@ impl Run<'_> {
                 a.name
             );
             drop_override(&lock(self.db), key, &a.name)?;
-            return Ok(FallbackEpisode {
-                entry: r.entry.clone(),
-                main_session: Some(tell(
+            return Ok(FallbackEpisode::unmoved(
+                r,
+                Some(main_notice(
+                    a,
+                    r,
                     "not moved",
                     &[format!(
                         "overlordd's move to `{fallback}` failed: {why}. Not retried."
                     )],
                 )),
-                session: None,
-            });
+            ));
         }
         tracing::warn!(
             "provider-fallback: {key} {} moved to {fallback} for {} after {} on {}",
@@ -477,54 +586,8 @@ impl Run<'_> {
             r.kind.name(),
             r.model
         );
-        let with = thread
-            .as_ref()
-            .map_or_else(String::new, |t| format!(", with `{}`", t.slug));
-        let in_thread = thread
-            .as_ref()
-            .map_or_else(String::new, |t| format!(" in `{}`", t.slug));
-        let (scope, ends) = thread.as_ref().map_or_else(
-            || ("for the turn it resumes".to_owned(), "turn ends"),
-            |t| (format!("for the rest of `{}`", t.slug), "ticket ends"),
-        );
-        Ok(FallbackEpisode {
-            entry: r.entry.clone(),
-            session: Some(Owed {
-                body: [
-                    format!(
-                        "Your last turn ended on a provider {}: {answered}.",
-                        r.kind.words()
-                    ),
-                    format!(
-                        "You now run `{fallback}` {scope}, same session. This is temporary: your own model `{back}` is untouched, and you go back to it when that {ends}."
-                    ),
-                    format!("This is not a new ticket: go on where you stopped{with}."),
-                ]
-                .join("\n\n"),
-                tag: thread
-                    .as_ref()
-                    .map_or_else(|| "provider-fallback".to_owned(), |t| t.slug.clone()),
-                subject: thread.as_ref().map_or_else(
-                    || format!("go on, now on {fallback}"),
-                    |t| {
-                        if t.title.is_empty() {
-                            t.slug.clone()
-                        } else {
-                            t.title.clone()
-                        }
-                    },
-                ),
-            }),
-            main_session: Some(tell(
-                &format!("moved to {fallback}"),
-                &[
-                    format!(
-                        "overlordd moved it to `{fallback}` {scope} and told it to go on{in_thread}. This is temporary: its own model `{back}` is untouched, and it goes back when that {ends}."
-                    ),
-                    format!("Back to its recorded model now: `{}`", back_argv(key, a, &back)),
-                ],
-            )),
-        })
+        let words = Wording::of(thread.as_ref(), fallback);
+        Ok(moved_episode(key, a, r, fallback, &back, &words))
     }
 
     /// Settle what an episode owes. The main session's notice is a quiet kind: logged, never sent, and settled as if
@@ -574,10 +637,9 @@ impl Run<'_> {
             return Ok(());
         };
         let head = thread_of(&lock(self.db), self.key, &a.name)?;
-        let path = live.and_then(|p| pane_session(Some(p))).or_else(|| {
-            self.ops
-                .recorded(&lock(self.db), self.key, a.profile, &a.name)
-        });
+        let path = live
+            .and_then(|p| pane_session(Some(p)))
+            .or_else(|| self.ops.recorded(&lock(self.db), self.key, &a.name));
         let over_now = match over.slug.as_deref() {
             Some(slug) => head.as_ref().is_none_or(|h| h.slug != slug),
             None => {
@@ -661,10 +723,8 @@ impl Run<'_> {
         if !matches!(pane.status.as_deref(), Some("idle" | "blocked")) {
             return Ok(());
         }
-        let path = pane_session(Some(&pane)).or_else(|| {
-            self.ops
-                .recorded(&lock(self.db), self.key, a.profile, &a.name)
-        });
+        let path = pane_session(Some(&pane))
+            .or_else(|| self.ops.recorded(&lock(self.db), self.key, &a.name));
         let r = path.and_then(|p| refusal_at(Path::new(&p), self.now));
         if let Some(ep) = &ep {
             if r.as_ref().is_some_and(|r| r.entry == ep.entry)
@@ -762,7 +822,7 @@ impl FallbackOps for SwarmFallback<'_> {
         self.swarm.host.status(pane)
     }
 
-    fn recorded(&self, db: &Db, key: &str, _profile: Profile, name: &str) -> Option<String> {
+    fn recorded(&self, db: &Db, key: &str, name: &str) -> Option<String> {
         session_file_of(db, key, name).ok().flatten()
     }
 
@@ -801,5 +861,111 @@ impl Pass for FallbackPass {
             fallback_all(&s.db, &now, s.notify.as_ref(), &ops, &mut self.episodes).await?;
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test fails by panicking")]
+mod tests {
+    use super::{
+        Owed, Profile, Refusal, RefusalKind, Session, SubjectThread, Wording, back_argv,
+        moved_episode,
+    };
+
+    const KEY: &str = "/test/fallback";
+    const AT: &str = "2027-01-15T08:00:00Z";
+
+    fn session() -> Session {
+        Session {
+            name: "BeeOne".to_owned(),
+            profile: Profile::Worker,
+            pane: "%3".to_owned(),
+            home: None,
+            model: None,
+        }
+    }
+
+    fn refusal() -> Refusal {
+        Refusal {
+            entry: "e1".to_owned(),
+            kind: RefusalKind::Overloaded,
+            message: "529 `overloaded`".to_owned(),
+            model: "anthropic/opus".to_owned(),
+            moved: false,
+            since: 1_800_000_000.0,
+        }
+    }
+
+    #[test]
+    fn a_move_on_a_ticket_tells_the_session_to_go_on_with_it_and_the_main_session_how_back() {
+        let thread = SubjectThread {
+            slug: "fix-it".to_owned(),
+            title: "Fix it".to_owned(),
+        };
+        let (a, r) = (session(), refusal());
+        let ep = moved_episode(
+            KEY,
+            &a,
+            &r,
+            "deepseek/v4",
+            "anthropic/opus",
+            &Wording::of(Some(&thread), "deepseek/v4"),
+        );
+        assert_eq!(ep.entry, "e1");
+        assert_eq!(
+            ep.session.unwrap(),
+            Owed {
+                tag: "fix-it".to_owned(),
+                subject: "Fix it".to_owned(),
+                body: "Your last turn ended on a provider overload: `anthropic/opus` answered `529 'overloaded'`.\n\n\
+                       You now run `deepseek/v4` for the rest of `fix-it`, same session. This is temporary: your own model `anthropic/opus` is untouched, and you go back to it when that ticket ends.\n\n\
+                       This is not a new ticket: go on where you stopped, with `fix-it`."
+                    .to_owned(),
+            }
+        );
+        assert_eq!(
+            ep.main_session.unwrap(),
+            Owed {
+                tag: "provider-fallback".to_owned(),
+                subject: "BeeOne moved to deepseek/v4".to_owned(),
+                body: format!(
+                    "**BeeOne** (pane `%3`) stopped on a provider overload: `anthropic/opus` answered `529 'overloaded'` at {AT}.\n\n\
+                     overlordd moved it to `deepseek/v4` for the rest of `fix-it` and told it to go on in `fix-it`. This is temporary: its own model `anthropic/opus` is untouched, and it goes back when that ticket ends.\n\n\
+                     Back to its recorded model now: `{}`",
+                    back_argv(KEY, &a, "anthropic/opus")
+                ),
+            }
+        );
+    }
+
+    #[test]
+    fn a_move_with_no_ticket_lasts_the_turn_it_resumes() {
+        let (a, r) = (session(), refusal());
+        let words = Wording::of(None, "deepseek/v4");
+        let ep = moved_episode(KEY, &a, &r, "deepseek/v4", "anthropic/opus", &words);
+        let owed = ep.session.unwrap();
+        assert_eq!(owed.tag, "provider-fallback");
+        assert_eq!(owed.subject, "go on, now on deepseek/v4");
+        assert!(
+            owed.body
+                .contains("`deepseek/v4` for the turn it resumes, same session")
+        );
+        assert!(owed.body.ends_with(
+            "when that turn ends.\n\nThis is not a new ticket: go on where you stopped."
+        ));
+        let main = ep.main_session.unwrap().body;
+        assert!(
+            main.contains("and told it to go on. This is temporary"),
+            "{main}"
+        );
+        // A ticket with no title is named by its slug.
+        let untitled = SubjectThread {
+            slug: "fix-it".to_owned(),
+            title: String::new(),
+        };
+        assert_eq!(
+            Wording::of(Some(&untitled), "deepseek/v4").subject,
+            "fix-it"
+        );
     }
 }

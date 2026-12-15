@@ -336,8 +336,21 @@ impl Db {
     /// Open the db with WAL, foreign keys and a 10 s busy timeout, its parent dir created: migrated to
     /// `SCHEMA_VERSION` when this code may migrate it (`may_migrate`), else refused unless it is already at exactly
     /// that version (`require_schema`). A test process (`OVERLORD_UNDER_TEST`) never opens the live state dir, and in a
-    /// test build skips the fsync per commit (`unsynced_in_tests`).
+    /// test build skips the fsync per commit (`unsynced_in_tests`). The code that may migrate is the running
+    /// executable's install.
     pub fn open(path: &Path, env: &Env) -> Result<Db, Error> {
+        Db::open_with_code(path, env, || {
+            std::env::current_exe().map(|exe| installed_exe(&exe))
+        })
+    }
+
+    /// [`Db::open`] as the executable `code` names would open it: `code` is what `may_migrate` weighs, asked only once
+    /// the live db is not refused and the parent dir exists.
+    pub fn open_with_code(
+        path: &Path,
+        env: &Env,
+        code: impl FnOnce() -> std::io::Result<PathBuf>,
+    ) -> Result<Db, Error> {
         refuse_live(path, env)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, &e))?;
@@ -352,7 +365,7 @@ impl Db {
             unsynced_in_tests(&conn, env)?;
             Ok(conn)
         };
-        let code = installed_exe(&std::env::current_exe()?);
+        let code = code()?;
         if may_migrate(path, &code, &live_db_path(env), env) {
             // Migrated on a handle of its own, closed before the handle callers get (as TS, whose statement cache
             // needed it).
@@ -452,6 +465,7 @@ impl Db {
         out
     }
 
+    #[cfg(test)]
     pub fn user_version(&self) -> rusqlite::Result<i64> {
         read_user_version(&self.conn)
     }

@@ -5,6 +5,9 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useIsMobile } from "@/components/ui/use-mobile";
 
+/** A row of the band: a badge, who, what and its action on one line that wraps. */
+export const BAND_ROW = "flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 py-1";
+
 /**
  * The one warn band what blocks the owner is drawn in, above the main session's chat on the home and above the table on Tasks:
  * every row in it blocks (an ask, a stopped session, an alert). It opens by default, and its first row, the first

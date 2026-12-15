@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::config::stored::ADMIN_MERGE;
-use crate::merge::ladder::{ADMIN_MERGE_LADDER, Stance, stance, yes_holds};
+use crate::merge::ladder::{
+    ADMIN_MERGE_LADDER, Stance, Yes, named_repo, spent_by_use, stance, yes_holds,
+};
 use crate::merge::slots::{SlotState, slot_of_pr};
 use crate::store::history::slug_of_pr;
 
@@ -49,8 +51,18 @@ impl Grant {
     fn covers(&self, repo: &str, pr: i64, session: &str, now: f64, current: &str) -> bool {
         self.session == session
             && self.repo.eq_ignore_ascii_case(repo)
-            && (self.pr == pr || (self.pr == 0 && self.level != "ask-every-time"))
+            && (self.pr == pr || (self.pr == 0 && !spent_by_use(&self.level)))
             && yes_holds(&self.level, self.expires_ts, now, current)
+    }
+}
+
+impl Yes for Grant {
+    fn given_at(&self) -> &str {
+        &self.level
+    }
+
+    fn expires_ts(&self) -> Option<f64> {
+        self.expires_ts
     }
 }
 
@@ -62,26 +74,6 @@ pub fn level(db: &Db, key: &str) -> Result<&'static str, Error> {
 /// How long an `ask-until-revoked` yes lasts, in minutes.
 pub fn window_minutes(db: &Db, key: &str) -> Result<i64, Error> {
     ADMIN_MERGE_LADDER.window_minutes(db, key)
-}
-
-/// A repository spelled `owner/name`, as GitHub and every merge slot spell it: a yes stored under any other spelling
-/// would never match a merge.
-fn named_repo(repo: &str) -> Result<(), Error> {
-    let part = |p: &str| {
-        !p.is_empty()
-            && p.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-    };
-    let spelled = repo.split_once('/').is_some_and(|(owner, name)| {
-        part(owner) && part(name) && !name.to_ascii_lowercase().ends_with(".git")
-    });
-    if spelled {
-        Ok(())
-    } else {
-        Err(Error::refused(format!(
-            "`{repo}` is not a repository spelled owner/name (as `Les-Sherpas/overlord`)"
-        )))
-    }
 }
 
 fn positive(pr: i64) -> Result<(), Error> {
@@ -124,10 +116,9 @@ pub fn grant_for(
     session: &str,
     now: f64,
 ) -> Result<Option<Grant>, Error> {
-    let current = level(db, key)?;
-    Ok(read_grants(db, key, Some(repo))?
-        .into_iter()
-        .find(|g| g.covers(repo, pr, session, now, current)))
+    ADMIN_MERGE_LADDER.covering(db, key, read_grants(db, key, Some(repo))?, |g, current| {
+        g.covers(repo, pr, session, now, current)
+    })
 }
 
 /// Whether `gh pr merge --admin` may run for pull request `pr` of `repo` at `now` when `session` runs it: what the
@@ -141,24 +132,15 @@ pub fn allowed(
     session: Option<&str>,
     now: f64,
 ) -> Result<bool, Error> {
-    Ok(match stance(level(db, key)?) {
-        Stance::Allow => true,
-        Stance::Ask => match session {
-            Some(session) => grant_for(db, key, repo, pr, session, now)?.is_some(),
-            None => false,
-        },
-        Stance::Refuse => false,
+    ADMIN_MERGE_LADDER.allowed(db, key, session, |session| {
+        Ok(grant_for(db, key, repo, pr, session, now)?.is_some())
     })
 }
 
 /// Every yes that holds now, by repository: what `merge admin status` lists. A lapsed yes, or one the level has been
 /// tightened below, is no authorisation and does not show.
 pub fn grants(db: &Db, key: &str, now: f64) -> Result<Vec<Grant>, Error> {
-    let current = level(db, key)?;
-    Ok(read_grants(db, key, None)?
-        .into_iter()
-        .filter(|g| yes_holds(&g.level, g.expires_ts, now, current))
-        .collect())
+    ADMIN_MERGE_LADDER.holding(db, key, read_grants(db, key, None)?, now)
 }
 
 /// What the main session or the user gives: `session` may merge `pr` of `repo` with `--admin`. `ask-every-time` gives it
@@ -192,7 +174,7 @@ pub fn grant(
             )));
         }
     }
-    let grant_pr = if level == "ask-every-time" { pr } else { 0 };
+    let grant_pr = if spent_by_use(level) { pr } else { 0 };
     let expires_ts = ADMIN_MERGE_LADDER.expiry(db, key, level, now)?;
     let given = Grant {
         repo: repo.to_owned(),

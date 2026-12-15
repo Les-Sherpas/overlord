@@ -3,7 +3,7 @@
 //! `stop.wait(s)` the loop's `interval`.
 
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlord_core::{Clock, Error};
@@ -16,6 +16,7 @@ use crate::cron::scheduler::{
 use crate::daemon::events::DaemonEvents;
 use crate::jobs::queue::{BLOCK, ClaimFilter, WorkOpts, work_once};
 use crate::jobs::{JobDeps, JobTables};
+use crate::locks::lock;
 
 type PassFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
@@ -223,7 +224,7 @@ impl Loop for EventsLoop {
         Box::pin(async move {
             // A producer in this process published straight into the bus; a producer in another left rows here.
             let rows = {
-                let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+                let db = lock(&self.db);
                 crate::daemon::events::drain(&db)
             };
             match rows {
@@ -281,7 +282,7 @@ impl CronListener {
     }
 
     fn listen_once(&mut self) -> Result<(), Error> {
-        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        let db = lock(&self.db);
         apply_changes(&db, &self.scheduler, self.clock.now())?;
         let at = self.clock.monotonic();
         if at.saturating_sub(self.last_reconcile) >= Duration::from_secs(RECONCILE_SECONDS) {

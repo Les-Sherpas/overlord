@@ -12,7 +12,7 @@
 //! Layer 10: the coordinator is gone, so a non-main session's question goes to its workspace's main session alone (TS also
 //! named each attached ticket's coordinator).
 
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use overlord_core::state::iso;
 use overlord_core::{Clock, Error};
@@ -22,6 +22,7 @@ use rusqlite::{OptionalExtension as _, Row};
 use serde::Serialize;
 
 use super::sessions::{find_session, main_name, workspace_of_main};
+use crate::locks::lock;
 use crate::rpc::backend::AskSink;
 use overlord_node_proto::session::Ask as RaisedAsk;
 
@@ -521,7 +522,7 @@ impl StoreAsks {
     }
 
     fn db(&self) -> MutexGuard<'_, Db> {
-        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.db)
     }
 }
 

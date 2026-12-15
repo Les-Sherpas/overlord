@@ -26,8 +26,8 @@ use crate::store::workspaces::{Workspace, read_workspace, workspace_label};
 use crate::swarm::Swarm;
 use crate::swarm::brief::{PromptFields, session_prompt_path};
 use crate::swarm::brief_notice::{
-    BriefFiles, PreviousFiles, brief_notice, brief_version, bump_brief_version, content_of, map_of,
-    notice_delivered, rewrite_noticed,
+    brief_notice, brief_version, bump_brief_version, content_of, map_of, notice_delivered,
+    rewrite_noticed,
 };
 use crate::swarm::panes::{brief_dir, session_dir};
 use crate::swarm::rules::{RuleMap, diff_rules};
@@ -123,10 +123,7 @@ fn rewrite_session_brief(
         &db,
         key,
         &w.name,
-        PreviousFiles {
-            brief: read.as_deref(),
-            profile: None,
-        },
+        read.as_deref(),
         || {
             let written = path_string(&write_brief(&db, state.path(), key, profile, &fields)?);
             let prompt = write_prompt(
@@ -139,10 +136,7 @@ fn rewrite_session_brief(
                 Some(&written),
             )?;
             brief = written;
-            Ok(BriefFiles {
-                brief: path_string(&prompt),
-                profile: None,
-            })
+            Ok(path_string(&prompt))
         },
         now,
     )?;
@@ -181,10 +175,7 @@ fn rewrite_special_brief(
         &db,
         key,
         &a.name,
-        PreviousFiles {
-            brief: read.as_deref(),
-            profile: None,
-        },
+        read.as_deref(),
         || {
             let written = path_string(&write_brief(&db, state.path(), key, profile, &fields)?);
             let prompt = write_prompt(
@@ -197,10 +188,7 @@ fn rewrite_special_brief(
                 Some(&written),
             )?;
             brief = written;
-            Ok(BriefFiles {
-                brief: path_string(&prompt),
-                profile: None,
-            })
+            Ok(path_string(&prompt))
         },
         now,
     )?;
@@ -235,10 +223,7 @@ fn rewrite_main_prompt(s: &Swarm, key: &str, m: &Session) -> Result<Option<Rebri
         &db,
         key,
         &m.name,
-        PreviousFiles {
-            brief: Some(&read),
-            profile: None,
-        },
+        Some(&read),
         || {
             lead = write_main_lead(&db, state.path(), key, &m.name)?;
             let written = write_prompt(
@@ -250,10 +235,7 @@ fn rewrite_main_prompt(s: &Swarm, key: &str, m: &Session) -> Result<Option<Rebri
                 m.profile,
                 Some(&lead),
             )?;
-            Ok(BriefFiles {
-                brief: path_string(&written),
-                profile: None,
-            })
+            Ok(path_string(&written))
         },
         now,
     )?;
@@ -385,11 +367,11 @@ fn drifted(db: &Db, dir: &Path, key: &str, w: &Session, brief: &str) -> Result<b
     let (read, next) = match content_of(Some(&prompt))? {
         Some(read) => {
             let next = render_session_prompt(db, key, &w.name, w.main, w.profile, Some(brief))?;
-            (map_of(Some(&read), None)?, map_of(Some(&next), None)?)
+            (map_of(Some(&read))?, map_of(Some(&next))?)
         }
         None => (
-            map_of(content_of(w.brief.as_deref())?.as_deref(), None)?,
-            map_of(Some(brief), None)?,
+            map_of(content_of(w.brief.as_deref())?.as_deref())?,
+            map_of(Some(brief))?,
         ),
     };
     Ok(!same_rules(read.as_ref(), next.as_ref()))

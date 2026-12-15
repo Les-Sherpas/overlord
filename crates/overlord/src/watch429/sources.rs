@@ -287,19 +287,7 @@ pub enum MacRead {
 pub async fn mac_sightings(feed: &dyn MimicFeed, cursors: &MacCursors) -> Result<MacRead, Error> {
     let text = match feed.read().await {
         Ok(text) => text,
-        Err(FeedError::NotConfigured) => {
-            return Ok(MacRead::Failed {
-                why: "mimic not configured".to_owned(),
-                missing: true,
-            });
-        }
-        Err(FeedError::NotServed(why)) => return Ok(MacRead::Failed { why, missing: true }),
-        Err(FeedError::Failed(why)) => {
-            return Ok(MacRead::Failed {
-                why,
-                missing: false,
-            });
-        }
+        Err(e) => return Ok(feed_failed(e)),
     };
     let Ok(parsed) = serde_json::from_str::<MacOutput>(text.trim()) else {
         return Ok(MacRead::Failed {
@@ -307,19 +295,65 @@ pub async fn mac_sightings(feed: &dyn MimicFeed, cursors: &MacCursors) -> Result
             missing: false,
         });
     };
+    let (mut sightings, errors) = usage_sightings(&parsed.accounts, &cursors.errors)?;
     let labels: BTreeMap<&str, Option<&str>> = parsed
         .accounts
         .iter()
         .map(|a| (a.key.as_str(), a.label.as_deref()))
         .collect();
+    let top = parsed
+        .requests
+        .iter()
+        .fold(0.0_f64, |max, r| max.max(r.seq));
+    let since = if top < cursors.seq { 0.0 } else { cursors.seq };
+    for r in &parsed.requests {
+        #[allow(
+            clippy::float_cmp,
+            reason = "an HTTP status, a whole number compared as TS compares it"
+        )]
+        if r.seq <= since || r.status != 429.0 {
+            continue;
+        }
+        sightings.push(request_sighting(r, &labels));
+    }
+    Ok(MacRead::Ok {
+        sightings,
+        cursors: MacCursors {
+            seq: since.max(top),
+            errors,
+        },
+    })
+}
+
+/// The read a feed that did not answer gives: a Mimic that is not configured or does not serve the API is missing, no
+/// failure.
+fn feed_failed(e: FeedError) -> MacRead {
+    match e {
+        FeedError::NotConfigured => MacRead::Failed {
+            why: "mimic not configured".to_owned(),
+            missing: true,
+        },
+        FeedError::NotServed(why) => MacRead::Failed { why, missing: true },
+        FeedError::Failed(why) => MacRead::Failed {
+            why,
+            missing: false,
+        },
+    }
+}
+
+/// The accounts' usage polls whose `lastError` is a 429 newer than the account's cursor in `seen` (ms), and the
+/// cursors moved past them.
+fn usage_sightings(
+    accounts: &[MacAccount],
+    seen: &BTreeMap<String, f64>,
+) -> Result<(Vec<Sighting>, BTreeMap<String, f64>), Error> {
     let mut sightings = Vec::new();
-    let mut errors = cursors.errors.clone();
-    for a in &parsed.accounts {
+    let mut errors = seen.clone();
+    for a in accounts {
         let Some(err) = &a.last_error else {
             continue;
         };
-        if err.status != Some(429.0) || err.at <= cursors.errors.get(&a.key).copied().unwrap_or(0.0)
-        {
+        if err.status != Some(429.0) || err.at <= seen.get(&a.key).copied().unwrap_or(0.0) {
             continue;
         }
         errors.insert(a.key.clone(), err.at);
@@ -335,57 +369,41 @@ pub async fn mac_sightings(feed: &dyn MimicFeed, cursors: &MacCursors) -> Result
             ),
         });
     }
-    let top = parsed
-        .requests
-        .iter()
-        .fold(0.0_f64, |max, r| max.max(r.seq));
-    let since = if top < cursors.seq { 0.0 } else { cursors.seq };
-    for r in &parsed.requests {
-        #[allow(
-            clippy::float_cmp,
-            reason = "an HTTP status, a whole number compared as TS compares it"
-        )]
-        if r.seq <= since || r.status != 429.0 {
-            continue;
-        }
-        let key = r
-            .account_id
+    Ok((sightings, errors))
+}
+
+/// The sighting of a request Mimic answered 429, its account's label (in `labels`, by key) as its email.
+fn request_sighting(r: &MacRequest, labels: &BTreeMap<&str, Option<&str>>) -> Sighting {
+    let key = r
+        .account_id
+        .as_deref()
+        .filter(|a| !a.is_empty())
+        .map(|a| format!("acct-{a}"));
+    let detail = [
+        r.route.clone(),
+        r.upstream_request_id
             .as_deref()
-            .filter(|a| !a.is_empty())
-            .map(|a| format!("acct-{a}"));
-        let detail = [
-            r.route.clone(),
-            r.upstream_request_id
-                .as_deref()
-                .filter(|id| !id.is_empty())
-                .map(|id| format!("request-id {id}")),
-            r.error.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
-        sightings.push(Sighting {
-            kind: Kind::Inference,
-            source: Source::MimicRequest,
-            account: Some(
-                key.as_ref()
-                    .map_or_else(|| MIMIC_UNATTRIBUTED.to_owned(), |k| format!("mimic:{k}")),
-            ),
-            email: key
-                .as_deref()
-                .and_then(|k| labels.get(k).copied().flatten())
-                .map(str::to_owned),
-            at: date_parse(&r.at).unwrap_or(0.0),
-            detail,
-        });
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("request-id {id}")),
+        r.error.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|p| !p.is_empty())
+    .collect::<Vec<_>>()
+    .join(", ");
+    Sighting {
+        kind: Kind::Inference,
+        source: Source::MimicRequest,
+        account: Some(
+            key.as_ref()
+                .map_or_else(|| MIMIC_UNATTRIBUTED.to_owned(), |k| format!("mimic:{k}")),
+        ),
+        email: key
+            .as_deref()
+            .and_then(|k| labels.get(k).copied().flatten())
+            .map(str::to_owned),
+        at: date_parse(&r.at).unwrap_or(0.0),
+        detail,
     }
-    Ok(MacRead::Ok {
-        sightings,
-        cursors: MacCursors {
-            seq: since.max(top),
-            errors,
-        },
-    })
 }

@@ -146,11 +146,43 @@ fn opt(v: Option<&str>) -> Value {
     v.map_or(Value::Null, Value::from)
 }
 
-fn fresh_row(entries: [(&str, Value); 10]) -> Row {
-    entries
-        .into_iter()
-        .map(|(k, v)| (k.to_owned(), v))
-        .collect()
+/// A new upgrade row: `id` toward `target` from `installed`, by `by`, armed at `armed_ts` to fire at `fire_ts`, or
+/// requested at `requested_ts`; no outcome yet, nothing told.
+struct FreshRow<'a> {
+    id: i64,
+    target: &'a str,
+    installed: Option<&'a str>,
+    by: &'a str,
+    armed_ts: Option<f64>,
+    fire_ts: Option<f64>,
+    requested_ts: Option<f64>,
+}
+
+fn fresh_row(fresh: &FreshRow<'_>) -> Row {
+    let ts = |t: Option<f64>| t.map_or(Value::Null, Value::from);
+    [
+        ("armed_ts", ts(fresh.armed_ts)),
+        ("by", Value::from(fresh.by)),
+        ("fire_ts", ts(fresh.fire_ts)),
+        ("id", Value::from(fresh.id)),
+        ("installed", opt(fresh.installed)),
+        ("outcome", Value::Null),
+        ("outcome_ts", Value::Null),
+        ("requested_ts", ts(fresh.requested_ts)),
+        ("target", Value::from(fresh.target)),
+        ("told", Value::Null),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect()
+}
+
+/// Close `row` when it is open: its outcome and when.
+fn close_open(row: Option<&mut Row>, outcome: String, ts: f64) {
+    if let Some(r) = row.filter(|r| is_open(r)) {
+        r.insert("outcome".into(), Value::from(outcome));
+        r.insert("outcome_ts".into(), Value::from(ts));
+    }
 }
 
 /// The row after one command, under the guards today's SQL had; observations are applied by the caller.
@@ -164,18 +196,15 @@ fn command(row: Option<&Row>, body: &UpgradeBody, ts: f64) -> Option<Row> {
             installed,
         } => {
             if row.is_none() {
-                next = Some(fresh_row([
-                    ("armed_ts", Value::from(ts)),
-                    ("by", Value::from("overlordd")),
-                    ("fire_ts", Value::from(*fire_ts)),
-                    ("id", Value::from(*id)),
-                    ("installed", opt(installed.as_deref())),
-                    ("outcome", Value::Null),
-                    ("outcome_ts", Value::Null),
-                    ("requested_ts", Value::Null),
-                    ("target", Value::from(target.as_str())),
-                    ("told", Value::Null),
-                ]));
+                next = Some(fresh_row(&FreshRow {
+                    id: *id,
+                    target,
+                    installed: installed.as_deref(),
+                    by: "overlordd",
+                    armed_ts: Some(ts),
+                    fire_ts: Some(*fire_ts),
+                    requested_ts: None,
+                }));
             }
         }
         UpgradeBody::Requested {
@@ -185,18 +214,15 @@ fn command(row: Option<&Row>, body: &UpgradeBody, ts: f64) -> Option<Row> {
             installed,
         } => match &mut next {
             None => {
-                next = Some(fresh_row([
-                    ("armed_ts", Value::Null),
-                    ("by", Value::from(by.as_str())),
-                    ("fire_ts", Value::Null),
-                    ("id", Value::from(*id)),
-                    ("installed", opt(installed.as_deref())),
-                    ("outcome", Value::Null),
-                    ("outcome_ts", Value::Null),
-                    ("requested_ts", Value::from(ts)),
-                    ("target", Value::from(target.as_str())),
-                    ("told", Value::Null),
-                ]));
+                next = Some(fresh_row(&FreshRow {
+                    id: *id,
+                    target,
+                    installed: installed.as_deref(),
+                    by,
+                    armed_ts: None,
+                    fire_ts: None,
+                    requested_ts: Some(ts),
+                }));
             }
             Some(r) if is_armed_only(r) => {
                 let installed = installed
@@ -216,17 +242,9 @@ fn command(row: Option<&Row>, body: &UpgradeBody, ts: f64) -> Option<Row> {
             }
         }
         UpgradeBody::Cancelled { by, .. } => {
-            if let Some(r) = next.as_mut().filter(|r| is_open(r)) {
-                r.insert("outcome".into(), Value::from(format!("cancelled by {by}")));
-                r.insert("outcome_ts".into(), Value::from(ts));
-            }
+            close_open(next.as_mut(), format!("cancelled by {by}"), ts);
         }
-        UpgradeBody::Failed { why, .. } => {
-            if let Some(r) = next.as_mut().filter(|r| is_open(r)) {
-                r.insert("outcome".into(), Value::from(format!("failed: {why}")));
-                r.insert("outcome_ts".into(), Value::from(ts));
-            }
-        }
+        UpgradeBody::Failed { why, .. } => close_open(next.as_mut(), format!("failed: {why}"), ts),
         UpgradeBody::Told { what, .. } => {
             if let Some(r) = next.as_mut() {
                 r.insert("told".into(), Value::from(what.as_str()));

@@ -9,7 +9,10 @@ use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, Row, params};
 use serde::Serialize;
 
-use crate::telemetry::otel::{AttrValue, count_provider_error};
+use crate::telemetry::attributes::{
+    GEN_AI_REQUEST_MODEL, HTTP_RESPONSE_STATUS_CODE, SESSION_PROFILE,
+};
+use crate::telemetry::otel::{AttrValue, Attrs, count_provider_error};
 
 /// An incident as `status` and the panel print it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -136,6 +139,19 @@ pub fn classify(old: Option<&IncidentRecord>, found: Option<&Found>) -> Option<I
     }
 }
 
+/// The attributes a new provider error is counted under: the session's profile, and the HTTP status and the model
+/// when the session file named them.
+fn provider_error_attrs(found: &Found) -> Attrs {
+    let mut attrs = vec![(SESSION_PROFILE, AttrValue::Str(found.profile.clone()))];
+    if let Some(status) = found.status {
+        attrs.push((HTTP_RESPONSE_STATUS_CODE, AttrValue::Int(status)));
+    }
+    if let Some(model) = &found.model {
+        attrs.push((GEN_AI_REQUEST_MODEL, AttrValue::Str(model.clone())));
+    }
+    attrs
+}
+
 /// Write what [`classify`] returned for this sighting; a `None` change on a live error refreshes its retries.
 pub fn record(
     db: &Db,
@@ -157,17 +173,7 @@ pub fn record(
     };
     match change {
         Some(IncidentChange::New) => {
-            let mut attrs = vec![(
-                "overlord.session.profile",
-                AttrValue::Str(found.profile.clone()),
-            )];
-            if let Some(status) = found.status {
-                attrs.push(("http.response.status_code", AttrValue::Int(status)));
-            }
-            if let Some(model) = &found.model {
-                attrs.push(("gen_ai.request.model", AttrValue::Str(model.clone())));
-            }
-            count_provider_error(attrs);
+            count_provider_error(provider_error_attrs(found));
             db.conn().execute(
                 "INSERT INTO supervisor_incidents (workspace, session, profile, model, error, retries, since_ts, notified_ts)
                  VALUES (?,?,?,?,?,?,?,?)",

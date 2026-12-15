@@ -2,7 +2,14 @@ import type { NavKind, NavLine, NavMark } from "@overlord/core/chat/navigator/en
 import type { LogLayout } from "@overlord/core/chat/navigator/layout";
 import type { MinimapLook } from "@overlord/core/reading/reading";
 import { cn } from "cn";
-import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { userScrolls } from "../useStickToBottom";
 import { KIND_STYLE } from "./kinds";
 import { drawLook, type Palette } from "./looks";
@@ -180,6 +187,90 @@ function useColours(): Palette {
 const VIEW_BOX =
   "rounded-[3px] border border-foreground/45 bg-foreground/20 hover:bg-foreground/28 active:bg-foreground/36";
 
+/** The height of the column `box` stands in, followed as it resizes; 0 until measured. */
+function useColumnHeight(box: RefObject<HTMLDivElement | null>): number {
+  const [column, setColumn] = useState(0);
+  useEffect(() => {
+    const el = box.current;
+    if (el === null) {
+      return;
+    }
+    const sizes = new ResizeObserver(() => setColumn(el.clientHeight));
+    sizes.observe(el);
+    setColumn(el.clientHeight);
+    return () => sizes.disconnect();
+  }, [box]);
+  return column;
+}
+
+/**
+ * The marks drawn on `canvas`, `width` by `column` CSS pixels at the device's ratio, in `look`, scrolled up by `shift`:
+ * redrawn when one of them changes, and only then.
+ */
+function useMapDrawing(
+  canvas: RefObject<HTMLCanvasElement | null>,
+  {
+    boxes,
+    column,
+    look,
+    marks,
+    palette,
+    shift,
+    width,
+  }: {
+    readonly boxes: LogLayout["boxes"];
+    readonly column: number;
+    readonly look: MinimapLook;
+    readonly marks: readonly NavMark[];
+    readonly palette: Palette;
+    readonly shift: number;
+    readonly width: number;
+  },
+): void {
+  useEffect(() => {
+    const el = canvas.current;
+    if (el === null || column === 0) {
+      return;
+    }
+    const ratio = globalThis.devicePixelRatio ?? 1;
+    const pixels = Math.round(width * ratio);
+    const height = Math.round(column * ratio);
+    if (el.width !== pixels || el.height !== height) {
+      el.width = pixels;
+      el.height = height;
+    }
+    const context = el.getContext("2d");
+    if (context === null) {
+      return;
+    }
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const drawn = marks.toSorted((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
+    drawLook(look, {
+      boxes,
+      column,
+      context,
+      marks: drawn,
+      offset: -shift,
+      palette,
+      ratio,
+      scale: MAP_SCALE,
+      width,
+    });
+  }, [canvas, marks, boxes, column, shift, palette, look, width]);
+}
+
+/** The title of the section under the pointer, beside the map at `y`. */
+function SectionTip({ title, y }: { readonly title: string; readonly y: number }) {
+  return (
+    <div
+      className="pointer-events-none absolute left-full z-10 ml-2 max-w-56 -translate-y-1/2 truncate rounded-md border bg-popover px-2 py-1 text-popover-foreground text-xs shadow-md"
+      style={{ top: y }}
+    >
+      {title}
+    </div>
+  );
+}
+
 /**
  * The rows the log holds in miniature, at `MAP_SCALE`: each row a mark at its place, in its kind's colour, drawn in one
  * of two looks (`looks.ts`), each moment's kind a shape in the lane at the right as well as a colour; the cursor over it
@@ -221,23 +312,12 @@ export function Minimap({
 }) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [column, setColumn] = useState(0);
   const [hover, setHover] = useState<{ y: number; title: string } | null>(null);
   const drag = useRef<number | null>(null);
   const palette = useColours();
+  const column = useColumnHeight(box);
   const view = mapView(layout, scrollTop, column);
   const shift = view.shift;
-
-  useEffect(() => {
-    const el = box.current;
-    if (el === null) {
-      return;
-    }
-    const sizes = new ResizeObserver(() => setColumn(el.clientHeight));
-    sizes.observe(el);
-    setColumn(el.clientHeight);
-    return () => sizes.disconnect();
-  }, []);
 
   // The log's heights are read live, not from `layout`: a page that just landed is in the DOM, measured into `layout`
   // only a frame later, and a stale `layout` would ask for one page too many. `loadEarlier` comes back once the page
@@ -256,36 +336,7 @@ export function Minimap({
   // that fits never scrolls, so the log's scroll moves only the cursor. `boxes` is the same map until a row moves
   // (`settle`), so a layout tick that moves nothing draws nothing.
   const boxes = layout.boxes;
-  useEffect(() => {
-    const el = canvas.current;
-    if (el === null || column === 0) {
-      return;
-    }
-    const ratio = globalThis.devicePixelRatio ?? 1;
-    const pixels = Math.round(width * ratio);
-    const height = Math.round(column * ratio);
-    if (el.width !== pixels || el.height !== height) {
-      el.width = pixels;
-      el.height = height;
-    }
-    const g = el.getContext("2d");
-    if (g === null) {
-      return;
-    }
-    g.setTransform(ratio, 0, 0, ratio, 0, 0);
-    const drawn = marks.toSorted((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
-    drawLook(look, {
-      boxes,
-      column,
-      g,
-      marks: drawn,
-      offset: -shift,
-      palette,
-      ratio,
-      scale: MAP_SCALE,
-      width,
-    });
-  }, [marks, boxes, column, shift, palette, look, width]);
+  useMapDrawing(canvas, { boxes, column, look, marks, palette, shift, width });
 
   const max = Math.max(0, layout.height - layout.view);
   const tops = sections.map((s) => boxes.get(s.key)?.top ?? 0);
@@ -367,14 +418,7 @@ export function Minimap({
         style={{ height: view.height, top: view.top }}
         tabIndex={0}
       />
-      {hover === null || hover.title === "" ? null : (
-        <div
-          className="pointer-events-none absolute left-full z-10 ml-2 max-w-56 -translate-y-1/2 truncate rounded-md border bg-popover px-2 py-1 text-popover-foreground text-xs shadow-md"
-          style={{ top: hover.y }}
-        >
-          {hover.title}
-        </div>
-      )}
+      {hover === null || hover.title === "" ? null : <SectionTip title={hover.title} y={hover.y} />}
     </div>
   );
 }

@@ -23,6 +23,7 @@ use crate::config::stored::{
 };
 use crate::daemon::boot::Pass;
 use crate::locks::lock;
+use crate::orchestrator::keep::{PaneLife, backing_off, pane_alive, pane_life, seconds};
 use crate::profile::Profile;
 use crate::rpc::backend::BoxFuture;
 use crate::session_host::SessionPane;
@@ -32,16 +33,6 @@ use crate::store::workspaces::{is_stopped, list_workspaces};
 use crate::swarm::Swarm;
 use crate::swarm::sessions_life::retire_home;
 use crate::swarm::spawn::{SpawnedRows, SpecialSpawn, spawn_special};
-
-/// A whole number of seconds setting as `f64`: every backoff here is seconds, far below `2^53`.
-#[allow(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "a stored number of seconds, far below f64's exact range"
-)]
-fn seconds(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64, Error> {
-    Ok(stored_int(db, key, id, fallback)? as f64)
-}
 
 /// What the keeper remembers between ticks, for the daemon's life; keyed `<workspace>:<slot>`.
 #[derive(Debug, Default, Clone)]
@@ -147,25 +138,17 @@ async fn keep_slot(
     let key = run.key;
     let id = format!("{key}:{slot}");
     if let Some(row) = row {
-        let alive = match &row.pane {
-            Some(pane) => match ops.status(pane).await {
-                Ok(found) => found.is_some(),
-                // The session host did not answer: nothing is known of the pane, so nothing moves this tick.
-                Err(e) => {
-                    tracing::info!("reviewers {key}: status of {}: {}", row.name, e.message());
-                    return Ok(());
-                }
-            },
-            None => false,
+        let alive = match pane_alive(row.pane.as_deref().map(|pane| ops.status(pane))).await {
+            Ok(alive) => alive,
+            // The session host did not answer: nothing is known of the pane, so nothing moves this tick.
+            Err(e) => {
+                tracing::info!("reviewers {key}: status of {}: {}", row.name, e.message());
+                return Ok(());
+            }
         };
-        if alive {
-            memory.suspect.remove(&id);
+        if pane_life(&mut memory.suspect, &id, alive) != PaneLife::Dead {
             return Ok(());
         }
-        if memory.suspect.insert(id.clone()) {
-            return Ok(());
-        }
-        memory.suspect.remove(&id);
         let back = take_back_from(
             &lock(run.db),
             key,
@@ -186,9 +169,7 @@ async fn keep_slot(
     } else {
         run.backoff
     };
-    if let Some(failed_at) = memory.failed.get(&id)
-        && run.now - failed_at < backoff
-    {
+    if backing_off(&memory.failed, &id, run.now, backoff) {
         return Ok(());
     }
     match ops.spawn(key, slot).await {

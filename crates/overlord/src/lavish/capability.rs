@@ -5,7 +5,7 @@
 //! a plugin screen's in `crate::plugins::frame`, under the same TTL and cap.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::{Env, Error};
 use overlord_db::Db;
@@ -13,6 +13,7 @@ use overlord_db::Db;
 use crate::api::auth::base64url;
 use crate::api::auth::sessions::live_session;
 use crate::digest::random_bytes;
+use crate::locks::lock;
 
 /// `lavish.capability-ttl-seconds` at its code default, in seconds: how long a capability opens, 12 hours.
 #[allow(
@@ -90,7 +91,7 @@ impl<G: Clone> Capabilities<G> {
     /// A capability for `grant`, bound to `web_session` (the id of the user's passkey session): 32 random bytes, base64url.
     pub fn mint(&self, grant: G, web_session: &str, now: f64) -> Result<String, Error> {
         let cap = base64url(&random_bytes(32)?);
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = lock(&self.held);
         held.retain(|_, entry| entry.minted + self.ttl > now);
         while held.len() >= MAX_HELD {
             let oldest = held
@@ -116,7 +117,7 @@ impl<G: Clone> Capabilities<G> {
     /// What `cap` opens at `now`: it is unexpired and its web session still lives (a logout or a revoke ends it).
     pub fn lookup(&self, cap: &str, now: f64, db: &Db) -> Option<G> {
         let (grant, session, minted) = {
-            let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+            let held = lock(&self.held);
             let entry = held.get(cap)?;
             (entry.grant.clone(), entry.web_session.clone(), entry.minted)
         };
@@ -129,10 +130,7 @@ impl<G: Clone> Capabilities<G> {
 
     /// How many are held (a test's).
     pub fn held(&self) -> usize {
-        self.held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        lock(&self.held).len()
     }
 }
 

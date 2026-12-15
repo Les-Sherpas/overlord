@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 
 use crate::pins::{
-    Due, KeptAction, PinChange, PinInput, PinKind, PrRead, Store, TodoReads, Until, UntilKind,
-    end_due, end_due_with, parse_span, parse_until, pr_reads_due,
+    Due, KeptAction, PinChange, PinEnd, PinInput, PinKind, PrRead, Store, TodoReads, Until,
+    UntilKind, end_due, end_due_with, parse_span, parse_until, pr_reads_due,
 };
 use crate::swarm::which_id::{IdKind, which_id};
 use overlord_core::Error;
@@ -1351,4 +1351,66 @@ fn an_answered_or_dismissed_ask_leaves_the_main_sessions_open_questions() {
     )
     .unwrap();
     assert_eq!(pending(), 0);
+}
+
+fn stored_end(db: &Db, id: &str) -> (String, Option<String>) {
+    db.conn()
+        .query_row(
+            "SELECT kind, end_reason FROM pins WHERE workspace=?1 AND id=?2",
+            [KEY, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_pin_end_stores_its_word_and_a_due_end_reads_as_its_phrase() {
+    let ends = [
+        PinEnd::Done,
+        PinEnd::Swept,
+        PinEnd::Expired,
+        PinEnd::Ticket,
+        PinEnd::Pr,
+        PinEnd::Todo,
+        PinEnd::File,
+        PinEnd::Artifact,
+        PinEnd::Replaced,
+    ]
+    .map(|end| (end.as_str(), end.due_why()));
+    assert_eq!(
+        ends,
+        [
+            ("done", "done"),
+            ("swept", "swept"),
+            ("expired", "expired"),
+            ("ticket", "ticket closed"),
+            ("pr", "pull request done"),
+            ("todo", "todo closed"),
+            ("file", "file gone"),
+            ("artifact", "artifact"),
+            ("replaced", "replaced"),
+        ]
+    );
+    assert_eq!(
+        (PinKind::Note.as_str(), PinKind::Doc.as_str()),
+        ("note", "doc")
+    );
+
+    let db = world();
+    let pins = Store::new(&db, KEY);
+    let expiring = pins.add(T0, &note("x", None, None)).unwrap();
+    let marked = pins.add(T0, &note("y", None, None)).unwrap();
+    pins.done(&marked.id, T0 + 1.0).unwrap();
+    assert_eq!(
+        ended(&db, T0 + 86_400.0, &none()),
+        [(expiring.id.clone(), "expired".to_owned())]
+    );
+    assert_eq!(
+        stored_end(&db, &expiring.id),
+        ("note".to_owned(), Some("expired".to_owned()))
+    );
+    assert_eq!(
+        stored_end(&db, &marked.id),
+        ("note".to_owned(), Some("done".to_owned()))
+    );
 }

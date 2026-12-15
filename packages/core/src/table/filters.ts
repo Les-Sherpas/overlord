@@ -82,11 +82,3 @@ export function hiddenBy(
     .join(" and ");
   return { by, filtered, own, searched };
 }
-
-/** Rows and every row nested under them, depth first. */
-export function flattenRows<T>(
-  rows: readonly T[],
-  subRows: (row: T) => readonly T[],
-): readonly T[] {
-  return rows.flatMap((row) => [row, ...flattenRows(subRows(row), subRows)]);
-}

@@ -1,7 +1,7 @@
 import { type ItemKind, itemTabOf } from "@overlord/core/dock/state";
 import { type ReactNode, useEffect, useEffectEvent, useRef } from "react";
 import { createPortal } from "react-dom";
-import { useDockOrNull } from "../DockProvider";
+import { useDockItemsOrNull } from "../DockProvider";
 
 /**
  * A list page's hand-off to the dock: the row it has open (`selected`, the URL's) is an item with a tab in the right
@@ -33,7 +33,7 @@ export function ItemSlot({
   readonly close: () => void;
   readonly children: ReactNode;
 }) {
-  const dock = useDockOrNull();
+  const items = useDockItemsOrNull();
   const opened = useRef<string | null>(null);
   const onSelect = useEffectEvent((id: string) => select(id));
   const onClose = useEffectEvent((id: string) => {
@@ -42,21 +42,21 @@ export function ItemSlot({
     }
   });
   const channelsKey = channels.join("\n");
-  const inShell = dock !== null;
-  const register = dock?.items.register;
-  const drop = dock?.items.drop;
+  const inShell = items !== null;
+  const register = items?.register;
+  const drop = items?.drop;
   useEffect(() => register?.(kind, { close: onClose, select: onSelect }), [register, kind]);
   useEffect(() => () => drop?.(kind), [drop, kind]);
   // Effect events read the dock's latest calls, so the effect below runs on the row's changes alone, never on the dock's.
   const sync = useEffectEvent((id: string, open: boolean) => {
     const item = { channels, id, key: itemTabOf(kind, id), kind, title };
     if (open) {
-      dock?.items.open(item);
+      items?.open(item);
     } else {
-      dock?.items.sync(item);
+      items?.sync(item);
     }
   });
-  const closeTab = useEffectEvent((id: string) => dock?.items.close(itemTabOf(kind, id)));
+  const closeTab = useEffectEvent((id: string) => items?.close(itemTabOf(kind, id)));
   // biome-ignore lint/correctness/useExhaustiveDependencies: a changed title or icon set refreshes the open tab; the effect event reads them.
   useEffect(() => {
     const before = opened.current;
@@ -70,9 +70,9 @@ export function ItemSlot({
       closeTab(before);
     }
   }, [selected, title, channelsKey, inShell]);
-  if (dock === null) {
+  if (items === null) {
     return children;
   }
-  const host = selected === null ? undefined : dock.items.hosts.get(itemTabOf(kind, selected));
+  const host = selected === null ? undefined : items.hosts.get(itemTabOf(kind, selected));
   return host === undefined ? null : createPortal(children, host);
 }

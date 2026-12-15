@@ -7,6 +7,7 @@ import type { SettingRow } from "@overlord/api/client/types.gen";
 import { loses } from "@overlord/core/settings/rows";
 import { SECRET_SCOPES, useAddSecret, useSecretControl } from "@overlord/core/settings/secret";
 import { type ReactNode, useId, useState } from "react";
+import { Callout } from "@/components/panel/Callout";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -34,7 +35,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Callout } from "../Callout";
 
 type Sealed = NonNullable<SettingRow["sealed"]>;
 

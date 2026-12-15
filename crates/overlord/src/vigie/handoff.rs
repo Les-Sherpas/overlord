@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::client::Caller;
 use super::verbs::{todo, todo_action};
+use crate::locks::lock;
 use crate::notice::{Notice, Notify, tell_main};
 use crate::vocab::{Say, TermId, Vocabulary, WordCase, a_word, vocabulary, word};
 
@@ -147,7 +148,7 @@ pub async fn hand_off(
         )));
     }
     let body = {
-        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = lock(db);
         handoff_body(&found, &vocabulary(&db, key)?)
     };
     let tag = format!("todo {todo_id}");

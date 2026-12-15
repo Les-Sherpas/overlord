@@ -19,7 +19,7 @@ import { SUMMARY } from "@/components/panel/Section";
 import { SessionLink } from "@/components/panel/SessionLink";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/components/ui/use-mobile";
-import { NeedsBand } from "@/features/home/NeedsBand";
+import { NeedsBand } from "@/features/asks/NeedsBand";
 
 /** What goes before the `i`th of `count` names: nothing, ", " or " and " before the last. */
 function joiner(i: number, count: number): string {
@@ -90,22 +90,23 @@ export function AskMain({ main, remedy }: { readonly main: string; readonly reme
  * the row keeps to what happened and its actions on one line: what it means joins the system's text behind a Details
  * toggle in that line, opening under it, so an alert costs the table as little of the screen as it can.
  */
-function AlertRow({ alert: a, main }: { readonly alert: Alert; readonly main: string | null }) {
+function AlertRow({ alert, main }: { readonly alert: Alert; readonly main: string | null }) {
   const { act, project } = usePanel();
   const phone = useIsMobile();
   const [more, setMore] = useState(false);
   const moreId = useId();
-  const label = `${a.sessions.join(", ")} ${a.what}`.trim();
-  const why = a.why === "" ? null : a.why;
-  const detail = a.detail === null ? null : <p className="font-mono break-all">{a.detail}</p>;
+  const label = `${alert.sessions.join(", ")} ${alert.what}`.trim();
+  const why = alert.why === "" ? null : alert.why;
+  const detail =
+    alert.detail === null ? null : <p className="font-mono break-all">{alert.detail}</p>;
   const folds = phone && (why !== null || detail !== null);
   return (
     <li className="flex items-start gap-2 py-1.5">
       <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-start sm:gap-2">
         <div className="flex min-w-0 flex-1 flex-col py-0.5">
           <p className="text-pretty break-words">
-            {a.sessions.length === 0 ? null : <>{sessionNames(a.sessions, a.tasks)} </>}
-            {a.what}
+            {alert.sessions.length === 0 ? null : <>{sessionNames(alert.sessions, alert.tasks)} </>}
+            {alert.what}
             {why === null || phone ? null : `: ${why}`}
           </p>
           {detail === null || phone ? null : (
@@ -116,7 +117,9 @@ function AlertRow({ alert: a, main }: { readonly alert: Alert; readonly main: st
           )}
         </div>
         <div className="flex min-w-0 items-start gap-1 sm:max-w-1/2 sm:shrink-0">
-          {main === null || a.remedy === null ? null : <AskMain main={main} remedy={a.remedy} />}
+          {main === null || alert.remedy === null ? null : (
+            <AskMain main={main} remedy={alert.remedy} />
+          )}
           {folds ? (
             <Button
               aria-controls={moreId}
@@ -140,7 +143,7 @@ function AlertRow({ alert: a, main }: { readonly alert: Alert; readonly main: st
               act({
                 failed: `dismiss the alert ${label}`,
                 label: `dismissed: ${label} (shown again if it recurs)`,
-                run: () => dismissAlerts(project, a.keys),
+                run: () => dismissAlerts(project, alert.keys),
               })
             }
             size="icon-sm"

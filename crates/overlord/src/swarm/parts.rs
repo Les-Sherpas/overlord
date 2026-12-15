@@ -475,9 +475,6 @@ pub fn load_layer(db: &Db, key: &str, part: &str) -> Result<Layer, Error> {
     Ok(layer)
 }
 
-/// Who saved a layer, as its revision records it.
-pub const BY_MIGRATION: &str = "migration";
-
 /// Replace workspace `key`'s layer over `part` with `layer` and append the revision holding it, in one transaction.
 /// The revision's number. Refused when `layer` touches overlord's peers text in a way the saved one does not
 /// ([`peers_touches`]): a touch saved before stays as it is until removed.

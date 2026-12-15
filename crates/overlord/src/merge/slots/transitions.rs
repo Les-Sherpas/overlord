@@ -1,7 +1,9 @@
 //! The state changes a slot goes through besides its call: order, attach, refresh, cancel, revoke, waive, extend.
 
-use super::rows::{Size, Slot, SlotState, event, json_list, slot_of_no, slot_of_pr};
-use super::settle::completes_head;
+use super::rows::{
+    HOLDER_MOVED, Size, Slot, SlotState, event, json_list, slot_of_no, slot_of_pr, slots_where,
+};
+use super::settle::{completes_head, outside_settlement};
 use crate::config::stored::{TICKET_TTL_MINUTES, TICKET_TTL_SETTING};
 use crate::store::stored::stored_int;
 use overlord_core::Error;
@@ -13,6 +15,8 @@ pub fn ttl_minutes(db: &Db, key: &str) -> Result<i64, Error> {
     stored_int(db, key, TICKET_TTL_SETTING, TICKET_TTL_MINUTES)
 }
 
+/// A call's TTL of `minutes` in seconds, refused past `i32`: the orchestrator named it, and is told it is too long. The
+/// ladder's window converts every stored value instead (`merge::ladder`).
 pub(crate) fn minutes_to_seconds(minutes: i64) -> Result<f64, Error> {
     i32::try_from(minutes)
         .map(|m| f64::from(m) * 60.0)
@@ -130,7 +134,9 @@ pub(crate) fn live_or_refused(db: &Db, key: &str, slot_no: i64) -> Result<Slot, 
     }
 }
 
-fn set_state(
+/// Write `slot`'s `state` and `note`, its phase starting at `now`, and answer the slot as it now is. No event: the
+/// caller logs the one its transition is.
+pub(crate) fn set_state(
     db: &Db,
     slot: &Slot,
     state: SlotState,
@@ -147,6 +153,148 @@ fn set_state(
         phase_ts: Some(now),
         updated_ts: now,
         ..slot.clone()
+    })
+}
+
+/// Settle `slot` as its pull request merged (`merged`) or closed outside any call, as [`super::settle`] does, with no
+/// check that the row is still the one `slot` read: for a caller that read it inside its own transaction (a carried
+/// slot whose train had not merged yet). Its event is logged and its task link settled.
+pub(crate) fn settle_outside_in(
+    db: &Db,
+    key: &str,
+    slot: &Slot,
+    merged: bool,
+    now: f64,
+) -> Result<(), Error> {
+    let (state, kind, link) = outside_settlement(merged);
+    set_state(db, slot, state, None, now)?;
+    event(db, key, slot.slot_no, now, kind, &slot.head_sha)?;
+    crate::store::task_links::settle_slot_link(db, key, slot.slot_no, link, now)
+}
+
+/// A `merge_slot` column a refresh or a waive sets on its own.
+#[derive(Debug, Clone, Copy)]
+enum Column {
+    HeadSha,
+    Areas,
+    Size,
+    EtaMinutes,
+    Depends,
+    Note,
+}
+
+impl Column {
+    const fn name(self) -> &'static str {
+        match self {
+            Column::HeadSha => "head_sha",
+            Column::Areas => "areas",
+            Column::Size => "size",
+            Column::EtaMinutes => "eta_minutes",
+            Column::Depends => "depends",
+            Column::Note => "note",
+        }
+    }
+}
+
+/// Set one column of slot `slot_no` to `value`, and its `updated_ts` to `now`; nothing else of the row changes.
+fn set_column(
+    db: &Db,
+    key: &str,
+    slot_no: i64,
+    column: Column,
+    value: &dyn rusqlite::ToSql,
+    now: f64,
+) -> Result<(), Error> {
+    db.conn().execute(
+        &format!(
+            "UPDATE merge_slot SET {}=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+            column.name()
+        ),
+        params![value, now, key, slot_no],
+    )?;
+    Ok(())
+}
+
+/// Set slot `slot_no`'s head to `head`, its state, reviewer and review untouched: the same commit named in full, or the
+/// head a merge train's branch holds of a carried slot. No event.
+pub(crate) fn set_head(
+    db: &Db,
+    key: &str,
+    slot_no: i64,
+    head: &str,
+    now: f64,
+) -> Result<(), Error> {
+    set_column(db, key, slot_no, Column::HeadSha, &head, now)
+}
+
+/// A new commit on slot `s`'s pull request: the slot is `preparing` again on `head`, its reviewer and note dropped.
+fn move_head(db: &Db, key: &str, s: &Slot, head: &str, now: f64) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE merge_slot SET head_sha=?1, reviewer=NULL, state='preparing', note=NULL, phase_ts=?2, \
+         updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+        params![head, now, key, s.slot_no],
+    )?;
+    event(db, key, s.slot_no, now, "head-moved", head)
+}
+
+/// A live slot that followed its work ticket to another session ([`move_live_slots`]): who held it before, and the
+/// merge trains whose driver it took along.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovedSlot {
+    pub from: String,
+    pub slot: Slot,
+    pub trains: Vec<i64>,
+}
+
+/// Give `slug`'s live slots (ordered … expired) to `session`, the ticket's new holder, each logging [`HOLDER_MOVED`]: a
+/// slot's session is who updates it and marks it ready, and whom its notices reach. A called slot goes on landing:
+/// overlord lands it whoever holds it. The trains the old session drove for a moved slot follow it
+/// ([`crate::merge::train::move_driver_in`]). Merged and cancelled slots keep the session that held them. Joins the caller's
+/// transaction.
+pub fn move_live_slots(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    session: &str,
+    now: f64,
+) -> Result<Vec<MovedSlot>, Error> {
+    db.atomically(|| {
+        let held = slots_where(
+            db,
+            &format!(
+                "workspace=?1 AND slug=?2 AND session<>?3 AND state IN {}",
+                SlotState::LIVE_SQL
+            ),
+            &[&key, &slug, &session],
+        )?;
+        let mut moved = Vec::with_capacity(held.len());
+        for s in held {
+            db.conn().execute(
+                "UPDATE merge_slot SET session=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+                params![session, now, key, s.slot_no],
+            )?;
+            let from = if s.session.is_empty() {
+                "nobody"
+            } else {
+                s.session.as_str()
+            };
+            event(
+                db,
+                key,
+                s.slot_no,
+                now,
+                HOLDER_MOVED,
+                &format!("from {from} to {session}"),
+            )?;
+            let slot = live_or_refused(db, key, s.slot_no)?;
+            let trains = crate::merge::train::move_driver_in(db, key, &s.session, &slot, now)?;
+            moved.push(MovedSlot {
+                from: s.session,
+                slot,
+                trains,
+            });
+        }
+        Ok(moved)
     })
 }
 
@@ -263,37 +411,20 @@ pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result
                 )));
             }
             if completes_head(&s.head_sha, head) {
-                db.conn().execute(
-                    "UPDATE merge_slot SET head_sha=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
-                    params![head, now, key, slot_no],
-                )?;
+                set_head(db, key, slot_no, head, now)?;
                 event(db, key, slot_no, now, "head-completed", head)?;
             } else {
-                db.conn().execute(
-                    "UPDATE merge_slot SET head_sha=?1, reviewer=NULL, state='preparing', note=NULL, phase_ts=?2, \
-                     updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
-                    params![head, now, key, slot_no],
-                )?;
-                event(db, key, slot_no, now, "head-moved", head)?;
+                move_head(db, key, &s, head, now)?;
             }
         }
         if let Some(areas) = u.areas.as_deref() {
-            db.conn().execute(
-                "UPDATE merge_slot SET areas=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
-                params![json_list(areas), now, key, slot_no],
-            )?;
+            set_column(db, key, slot_no, Column::Areas, &json_list(areas), now)?;
         }
         if let Some(size) = u.size {
-            db.conn().execute(
-                "UPDATE merge_slot SET size=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
-                params![size.as_str(), now, key, slot_no],
-            )?;
+            set_column(db, key, slot_no, Column::Size, &size.as_str(), now)?;
         }
         if u.eta_minutes.is_some() {
-            db.conn().execute(
-                "UPDATE merge_slot SET eta_minutes=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
-                params![u.eta_minutes, now, key, slot_no],
-            )?;
+            set_column(db, key, slot_no, Column::EtaMinutes, &u.eta_minutes, now)?;
         }
         if let Some(depends) = u.depends.as_deref() {
             for dep in depends {
@@ -304,16 +435,10 @@ pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result
                 }
             }
             no_carried_depends(db, key, Some(&s), depends)?;
-            db.conn().execute(
-                "UPDATE merge_slot SET depends=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
-                params![json_list(depends), now, key, slot_no],
-            )?;
+            set_column(db, key, slot_no, Column::Depends, &json_list(depends), now)?;
         }
         if let Some(note) = u.note.as_deref() {
-            db.conn().execute(
-                "UPDATE merge_slot SET note=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
-                params![note, now, key, slot_no],
-            )?;
+            set_column(db, key, slot_no, Column::Note, &note, now)?;
         }
         let s = slot_of_no(db, key, slot_no)?
             .ok_or_else(|| Error::internal(format!("slot #{slot_no} vanished as it updated")))?;
@@ -401,10 +526,7 @@ pub fn waive(
                 None => format!("slot {} depends on no slot", s.label()),
             }));
         }
-        db.conn().execute(
-            "UPDATE merge_slot SET depends=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
-            params![json_list(&kept), now, key, slot_no],
-        )?;
+        set_column(db, key, slot_no, Column::Depends, &json_list(&kept), now)?;
         let list = dropped
             .iter()
             .map(|d| format!("#{d}"))

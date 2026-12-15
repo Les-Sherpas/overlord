@@ -4,11 +4,12 @@
 //! running (stopped, starting, restarting) refuses it. Sessions talk to each other over omp's IRC, never through here.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::Error;
 use overlord_db::Db;
 
+use crate::locks::lock;
 use crate::rpc::backend::{Backend, BoxFuture};
 use crate::store::sessions::main_name;
 
@@ -105,7 +106,7 @@ pub async fn tell_main(
     notice: &Notice<'_>,
 ) -> Result<(), Error> {
     let main = {
-        let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+        let db = lock(db);
         main_name(&db, key)?
     };
     tell(n, &main, notice).await
@@ -139,18 +140,10 @@ pub struct RecordingNotify {
 impl Notify for RecordingNotify {
     fn notify<'a>(&'a self, session: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if let Some(why) = self
-                .refuse
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
-            {
+            if let Some(why) = lock(&self.refuse).clone() {
                 return Err(Error::refused(why));
             }
-            self.sent
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((session.to_owned(), text.to_owned()));
+            lock(&self.sent).push((session.to_owned(), text.to_owned()));
             Ok(())
         })
     }

@@ -2,8 +2,8 @@
 //! stdout (`docs/reports/progress-calibration/`, `just progress-extract`).
 //!
 //! Read-only: `Db::open_read_only`, no write path at all. Every ticket's row is `watcher::calibration::Ticket`: its
-//! (t, progress) series, the timestamps of the facts that end its work, and its phases. The summary the report quotes is
-//! the same code's (`calibration`), so the document and the tool cannot disagree.
+//! (t, progress) series and the timestamps of the facts that end its work. The summary the report quotes is the same
+//! code's (`calibration`), so the document and the tool cannot disagree.
 
 use std::process::ExitCode;
 

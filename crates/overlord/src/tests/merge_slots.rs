@@ -1,11 +1,12 @@
 //! CLI tests for `overlord merge order|attach|update|cancel|status|plan|call|extend|revoke|train …` and `overlord review
 //! verdict`: the merge slots through the CLI client and its verb server in this process, with a fake `gh`.
 
+use crate::locks::lock;
 use crate::tests::verb_support;
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::merge::slots::{Slot, reassign_reviewer, slot_of_no};
@@ -104,46 +105,32 @@ fn tree_of(files: &[&str]) -> Value {
 impl FakeGh {
     /// The pull request `number` of `repo` as `gh pr view` shows it from now on.
     fn set(&self, repo: &str, number: i64, view: Value) {
-        self.views
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(format!("{}#{number}", repo.to_lowercase()), view);
+        lock(&self.views).insert(format!("{}#{number}", repo.to_lowercase()), view);
     }
 
     /// The tree GitHub lists for commit `sha` from now on.
     fn set_tree(&self, sha: &str, tree: Value) {
-        self.trees
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(sha.to_owned(), tree);
+        lock(&self.trees).insert(sha.to_owned(), tree);
     }
 }
 
 impl FakeGh {
     /// The diff GitHub answers for `from...to` of `REPO` from now on.
     fn set_diff(&self, from: &str, to: &str, diff: &str) {
-        self.compares
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                format!(
-                    "-H Accept: application/vnd.github.diff repos/{REPO}/compare/{from}...{to}"
-                )
+        lock(&self.compares).insert(
+            format!("-H Accept: application/vnd.github.diff repos/{REPO}/compare/{from}...{to}")
                 .to_lowercase(),
-                diff.to_owned(),
-            );
+            diff.to_owned(),
+        );
     }
 
     /// The merge base GitHub answers for `base...head` of `REPO` from now on.
     fn set_merge_base(&self, base: &str, head: &str, merge_base: &str) {
-        self.compares
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                format!("repos/{REPO}/compare/{base}...{head} --jq .merge_base_commit.sha")
-                    .to_lowercase(),
-                format!("{merge_base}\n"),
-            );
+        lock(&self.compares).insert(
+            format!("repos/{REPO}/compare/{base}...{head} --jq .merge_base_commit.sha")
+                .to_lowercase(),
+            format!("{merge_base}\n"),
+        );
     }
 
     /// The repository settings `gh api repos/<repo>` shows from now on; without an `id`, one of its name's own.
@@ -156,10 +143,7 @@ impl FakeGh {
         if let Some(fields) = view.as_object_mut() {
             fields.entry("id").or_insert(json!(named));
         }
-        self.repos
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(repo.to_lowercase(), view);
+        lock(&self.repos).insert(repo.to_lowercase(), view);
     }
 }
 
@@ -173,10 +157,7 @@ impl Exec for FakeGh {
                     .rsplit_once("/git/trees/")
                     .and_then(|(_, rest)| rest.split('?').next())
                     .unwrap_or_default();
-                let tree = self
-                    .trees
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
+                let tree = lock(&self.trees)
                     .get(sha)
                     .cloned()
                     .unwrap_or_else(ordinary_tree);
@@ -185,12 +166,7 @@ impl Exec for FakeGh {
             ["gh", "pr", "view", number, "--repo", repo, ..] => {
                 // GitHub resolves owner/repo whatever their case.
                 let key = format!("{}#{number}", repo.to_lowercase());
-                match self
-                    .views
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(&key)
-                {
+                match lock(&self.views).get(&key) {
                     Some(view) => Program::ok(view.to_string()),
                     None => Program::code(1).with_err(format!(
                         "GraphQL: Could not resolve to a PullRequest with the number of {number}."
@@ -199,21 +175,13 @@ impl Exec for FakeGh {
             }
             ["gh", "api", path] if path.starts_with("repos/") => {
                 let repo = path.trim_start_matches("repos/").to_lowercase();
-                match self
-                    .repos
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(&repo)
-                {
+                match lock(&self.repos).get(&repo) {
                     Some(view) => Program::ok(view.to_string()),
                     None => Program::code(1).with_err("gh: Not Found (HTTP 404)"),
                 }
             }
             ["gh", "api", rest @ ..] if rest.iter().any(|a| a.contains("/compare/")) => {
-                match self
-                    .compares
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
+                match lock(&self.compares)
                     // GitHub resolves owner/repo whatever their case.
                     .get(&rest.join(" ").to_lowercase())
                 {
@@ -223,7 +191,7 @@ impl Exec for FakeGh {
             }
             ["gh", "api", path] if path.starts_with("repositories/") => {
                 let id = path.trim_start_matches("repositories/").parse::<i64>().ok();
-                let repos = self.repos.lock().unwrap_or_else(PoisonError::into_inner);
+                let repos = lock(&self.repos);
                 match repos
                     .values()
                     .find(|v| id.is_some() && v["id"].as_i64() == id)
@@ -483,7 +451,7 @@ impl Suite {
 
     /// What `gh pr view <pr> --repo <repo>` answers from now on, with `title` for its title.
     fn retitle(&self, repo: &str, pr: i64, title: &str) {
-        let mut views = self.gh.views.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut views = lock(&self.gh.views);
         let view = views
             .get_mut(&format!("{}#{pr}", repo.to_lowercase()))
             .expect("retitle a pull request `pr` set first");
@@ -1358,8 +1326,7 @@ fn a_reused_repo_name_lets_its_new_pull_requests_attach_past_the_old_repositorys
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    let id = s.gh.repos.lock().unwrap_or_else(PoisonError::into_inner)[&REPO.to_lowercase()]["id"]
-        .clone();
+    let id = lock(&s.gh.repos)[&REPO.to_lowercase()]["id"].clone();
     assert_eq!(
         links,
         [
@@ -1664,6 +1631,17 @@ fn live_sql_lists_exactly_the_live_states() {
         .map(|s| format!("'{}'", s.as_str()))
         .collect();
     assert_eq!(SlotState::LIVE_SQL, format!("({})", live.join(",")));
+}
+
+#[test]
+fn open_sql_lists_exactly_the_open_train_states() {
+    use crate::merge::train::TrainState;
+    let open: Vec<String> = TrainState::ALL
+        .into_iter()
+        .filter(|s| s.is_open())
+        .map(|s| format!("'{}'", s.as_str()))
+        .collect();
+    assert_eq!(TrainState::OPEN_SQL, format!("({})", open.join(",")));
 }
 
 #[test]

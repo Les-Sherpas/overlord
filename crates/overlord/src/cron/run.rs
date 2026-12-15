@@ -105,8 +105,12 @@ pub fn job_run(db: &Db, key: &str, job: JobName, now: f64) -> Result<RunView, Er
 /// Where the run of cron row `name` stands, its last end at `done`. A run is stale once its last end is older than
 /// two of its schedule's periods: it should have run twice since and has not.
 fn scheduled_run(db: &Db, key: &str, name: &str, facts: &RunFacts) -> Result<RunView, Error> {
-    let RunFacts { now, done, working } = *facts;
-    let row = db
+    run_view(cron_facts(db, key, name)?.as_ref(), facts)
+}
+
+/// Cron row `name`'s schedule and what its last firing and its last result said; none without the row.
+fn cron_facts(db: &Db, key: &str, name: &str) -> Result<Option<CronFacts>, Error> {
+    Ok(db
         .conn()
         .query_row(
             "SELECT schedule, last_run_ts, last_status, last_result, last_result_ts FROM crons
@@ -122,14 +126,16 @@ fn scheduled_run(db: &Db, key: &str, name: &str, facts: &RunFacts) -> Result<Run
                 })
             },
         )
-        .optional()?;
-    let fired = row.as_ref().and_then(|r| r.last_run_ts);
-    let status = row
-        .as_ref()
-        .and_then(|r| r.last_status.as_deref())
-        .unwrap_or("");
-    let result = row.as_ref().and_then(|r| r.last_result.as_deref());
-    let result_ts = row.as_ref().and_then(|r| r.last_result_ts);
+        .optional()?)
+}
+
+/// Where a run stands from its cron row (`row`, none without one) and `facts`: the phase decision, no read.
+fn run_view(row: Option<&CronFacts>, facts: &RunFacts) -> Result<RunView, Error> {
+    let RunFacts { now, done, working } = *facts;
+    let fired = row.and_then(|r| r.last_run_ts);
+    let status = row.and_then(|r| r.last_status.as_deref()).unwrap_or("");
+    let result = row.and_then(|r| r.last_result.as_deref());
+    let result_ts = row.and_then(|r| r.last_result_ts);
     let woke = result.is_some_and(|r| r.starts_with(WOKE));
     let result_after_end = done.is_none_or(|d| d < result_ts.unwrap_or(0.0));
     if status.starts_with("enqueue failed") {
@@ -165,7 +171,7 @@ fn scheduled_run(db: &Db, key: &str, name: &str, facts: &RunFacts) -> Result<Run
     if end == 0.0 {
         return Ok(answer(None, None, RunPhase::Never));
     }
-    let every = match &row {
+    let every = match row {
         Some(r) => period(&r.schedule, now)?,
         None => None,
     };

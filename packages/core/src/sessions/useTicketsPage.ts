@@ -11,7 +11,7 @@ import { sameShape } from "./tag";
  * changes a live update just made, the alerts, the ticket whose panel is open (`shown`, by
  * slug) and the polite announcement when the last ask is answered.
  */
-export function useSessionsPage(snapshot: Snapshot, shown: string | null) {
+export function useTicketsPage(snapshot: Snapshot, shown: string | null) {
   const vocab = snapshot.vocab;
   const main = snapshot.table.workspace.main ?? null;
   const mainAsks = snapshot.asks.filter((a) => a.session === main);

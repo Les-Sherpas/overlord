@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlord_core::exec::{Exec, RealExec};
@@ -174,7 +174,7 @@ fn pump(stream: impl AsyncRead + Unpin + Send + 'static, tail: Tail) {
         let mut lines = BufReader::new(stream).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             tracing::info!("lavish: {line}");
-            let mut held = tail.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut held = lock(&tail);
             if held.len() == TAIL_LINES {
                 held.pop_front();
             }
@@ -247,7 +247,7 @@ pub struct HandoffTurn {
 impl Drop for HandoffTurn {
     fn drop(&mut self) {
         self.guard.take();
-        let mut held = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = lock(&self.map);
         // The map's handle and this turn's own: no other holder or waiter has cloned the lock (they do so under this
         // map lock, so the count cannot move while it is held).
         if Arc::strong_count(&self.lock) == 2 {
@@ -263,7 +263,7 @@ pub struct Lavish {
     exec: Arc<dyn Exec>,
     spawner: Arc<dyn Spawner>,
     timing: Timing,
-    /// The version `ensure` starts and waits for instead of the pin's (`at_version`).
+    /// The version `ensure` starts and waits for instead of the pin's: only a test's runtime names one (`at_version`).
     version: Option<String>,
     http: HttpClient,
     start: tokio::sync::Mutex<()>,
@@ -285,11 +285,7 @@ fn pinned_version() -> String {
 }
 
 fn tail_of(tail: &Tail) -> Vec<String> {
-    tail.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .cloned()
-        .collect()
+    lock(tail).iter().cloned().collect()
 }
 
 fn free_port() -> Result<u16, Error> {
@@ -338,8 +334,9 @@ impl Lavish {
         }
     }
 
-    /// This runtime for lavish-axi `version` instead of the pinned one: the contract tests of a candidate version
-    /// (`just lavish-upgrade-check`) are its only caller. The install is looked for under that version's own folder.
+    /// This runtime for lavish-axi `version` instead of the pinned one, for the runtime's tests. The install is looked
+    /// for under that version's own folder.
+    #[cfg(test)]
     #[must_use]
     pub fn at_version(mut self, version: &str) -> Lavish {
         self.version = Some(version.to_owned());
@@ -412,35 +409,7 @@ impl Lavish {
                 if alive {
                     signal(Sig::Kill);
                 }
-                let lines = tail_of(&tail);
-                let refused = {
-                    let mut live = lock(&self.live);
-                    live.last_tail.clone_from(&lines);
-                    live.accounting.exited(started, self.clock.now())
-                };
-                let said = if lines.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", lines.join(" | "))
-                };
-                // The third failed start in a row: the doctor's `lavish:` line says so until the refusal lapses.
-                if let Some(until) = refused {
-                    let failing = format!(
-                        "exited {QUICK_EXITS} times within {QUICK_EXIT} s of starting: {why}{said}"
-                    );
-                    if let Err(e) = status::write(
-                        &self.env,
-                        &Status::Failing {
-                            why: failing,
-                            until,
-                        },
-                    ) {
-                        tracing::info!("lavish: status not written: {}", e.message());
-                    }
-                }
-                return Err(Error::Unavailable(format!(
-                    "lavish was not ready: {why}{said}"
-                )));
+                return Err(self.start_failed(&why, &tail, started));
             }
         };
         let (gone_tx, gone_rx) = watch::channel(false);
@@ -474,6 +443,38 @@ impl Lavish {
             tail,
         ));
         Ok(Endpoint { port })
+    }
+
+    /// A start that never got ready because of `why`: the child's last lines kept, its quick exit counted (the third in
+    /// a row writes the `Failing` status the doctor's `lavish:` line reads until the refusal lapses), and the error the
+    /// caller gets.
+    fn start_failed(&self, why: &str, tail: &Tail, started: f64) -> Error {
+        let lines = tail_of(tail);
+        let refused = {
+            let mut live = lock(&self.live);
+            live.last_tail.clone_from(&lines);
+            live.accounting.exited(started, self.clock.now())
+        };
+        let said = if lines.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", lines.join(" | "))
+        };
+        if let Some(until) = refused {
+            let failing = format!(
+                "exited {QUICK_EXITS} times within {QUICK_EXIT} s of starting: {why}{said}"
+            );
+            if let Err(e) = status::write(
+                &self.env,
+                &Status::Failing {
+                    why: failing,
+                    until,
+                },
+            ) {
+                tracing::info!("lavish: status not written: {}", e.message());
+            }
+        }
+        Error::Unavailable(format!("lavish was not ready: {why}{said}"))
     }
 
     /// Polls `/health` until it is ready at the pin on loopback alone; the last thing it saw otherwise.
@@ -541,7 +542,7 @@ impl Lavish {
     /// wait.
     pub async fn handoff(&self, key: &str) -> HandoffTurn {
         let lock = {
-            let mut held = self.handoffs.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut held = lock(&self.handoffs);
             Arc::clone(held.entry(key.to_owned()).or_default())
         };
         let mut turn = HandoffTurn {
@@ -557,10 +558,7 @@ impl Lavish {
     /// How many keys have a handoff lock held or waited on now.
     #[cfg(test)]
     pub fn handoff_keys(&self) -> usize {
-        self.handoffs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        lock(&self.handoffs).len()
     }
 
     /// A call to the server on `endpoint` found nothing listening ([`adapter::gone`]): it exited and its exit is not seen

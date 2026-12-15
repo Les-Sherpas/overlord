@@ -243,16 +243,8 @@ pub fn recorded(db: &Db, key: &str, slug: &str) -> Result<Vec<Recorded>, Error> 
     Ok(rows)
 }
 
-/// The pull requests `slug`'s merge slots hold, as `(repo lowercased, number)`.
-pub fn merge_slot_prs(db: &Db, key: &str, slug: &str) -> Result<Vec<(String, i64)>, Error> {
-    let mut stmt = db.conn().prepare(
-        "SELECT repo, pr FROM merge_slot WHERE workspace=?1 AND slug=?2 AND pr IS NOT NULL ORDER BY repo, pr",
-    )?;
-    let rows = stmt
-        .query_map(params![key, slug], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
-}
+// `swarm::pr_facts` reads the slots' pull requests under this name.
+pub use crate::merge::slots::prs_of_ticket as merge_slot_prs;
 
 /// The ticket that holds `repo#pr` in its set, if one does.
 pub fn owner(db: &Db, key: &str, repo: &str, pr: i64) -> Result<Option<String>, Error> {
@@ -402,28 +394,14 @@ pub fn attach_link(db: &Db, key: &str, slot_no: i64, row: &Row<'_>, now: f64) ->
     })
 }
 
-/// A merge slot `q` (a `merge_slot` row under that alias) settled its pull request: merged, or cancelled once it was
-/// closed on GitHub (`closed-outside`; a slot its session cancelled says nothing of its pull request). A macro so
-/// constants can splice it with `concat!`.
-macro_rules! settled_slot_sql {
-    () => {
-        "(q.state='merged' OR (q.state='cancelled' AND EXISTS (
-           SELECT 1 FROM merge_event e WHERE e.workspace=q.workspace AND e.slot_no=q.slot_no
-              AND e.kind='closed-outside')))"
-    };
-}
-pub(crate) use settled_slot_sql;
-
 /// A link `p` (a `task_links` row under that alias) is open: GitHub showed its pull request open, and no merge slot
-/// settled it since (`settled_slot_sql!`). A macro so the constants below can splice it.
+/// settled it since (`merge::slots::settled_slot_sql!`). A macro so the constants below can splice it.
 macro_rules! open_link_sql {
     () => {
         concat!(
             "p.state='open'
-       AND NOT EXISTS (SELECT 1 FROM merge_slot q WHERE q.workspace=p.workspace AND q.repo=p.repo
-                         AND q.pr=p.pr AND ",
-            settled_slot_sql!(),
-            ")"
+       AND NOT ",
+            crate::merge::slots::link_settled_by_slot_sql!()
         )
     };
 }
@@ -432,8 +410,11 @@ macro_rules! open_link_sql {
 /// attach records none).
 macro_rules! link_base_sql {
     () => {
-        "COALESCE(NULLIF(p.base, ''), (SELECT q.base FROM merge_slot q WHERE q.workspace=p.workspace
-                                       AND q.slot_no=p.slot_no), '')"
+        concat!(
+            "COALESCE(NULLIF(p.base, ''), ",
+            crate::merge::slots::link_base_of_slot_sql!(),
+            ", '')"
+        )
     };
 }
 
@@ -595,7 +576,9 @@ pub fn merged_since(db: &Db, key: &str, since: f64) -> Result<Vec<MergedLink>, E
           WHERE p.workspace=?1 AND p.state='merged' AND p.merge_sha IS NOT NULL AND p.slot_no IS NOT NULL
             AND p.pr IS NOT NULL
             AND (SELECT MAX(e.ts) FROM merge_event e WHERE e.workspace=p.workspace AND e.slot_no=p.slot_no
-                   AND e.kind IN ('merged','merged-outside','merged-in-train')) >= ?2
+                   AND e.kind IN ",
+        crate::merge::slots::merged_kinds_sql!(),
+        ") >= ?2
           ORDER BY p.link_id"
     ))?;
     let rows = stmt
@@ -647,8 +630,9 @@ macro_rules! link_row_sql {
             ", p.branch, p.pr,
                 CASE WHEN p.state='open' AND NOT (",
             open_link_sql!(),
-            ") THEN (CASE WHEN EXISTS (SELECT 1 FROM merge_slot q WHERE q.workspace=p.workspace AND q.repo=p.repo
-                                     AND q.pr=p.pr AND q.state='merged') THEN 'merged' ELSE 'closed' END)
+            ") THEN (CASE WHEN ",
+            crate::merge::slots::link_merged_by_slot_sql!(),
+            " THEN 'merged' ELSE 'closed' END)
                      ELSE p.state END,
                 p.slot_no, p.merge_sha
            FROM task_links p "
@@ -698,12 +682,13 @@ pub fn links_of_tasks(db: &Db, key: &str, slugs: &[String]) -> Result<Vec<LinkRo
 /// The pull requests of task `slug` that merged, as `(repo, pr)`, oldest link first: the link says so, or a merge slot
 /// settled it as merged.
 pub fn merged_links(db: &Db, key: &str, slug: &str) -> Result<Vec<(String, i64)>, Error> {
-    let mut stmt = db.conn().prepare(
+    let mut stmt = db.conn().prepare(concat!(
         "SELECT p.repo, p.pr FROM task_links p WHERE p.workspace=?1 AND p.slug=?2 AND p.pr IS NOT NULL
-           AND (p.state='merged' OR EXISTS (SELECT 1 FROM merge_slot q WHERE q.workspace=p.workspace
-                 AND q.repo=p.repo AND q.pr=p.pr AND q.state='merged'))
-         ORDER BY p.link_id",
-    )?;
+           AND (p.state='merged' OR ",
+        crate::merge::slots::link_merged_by_slot_sql!(),
+        ")
+         ORDER BY p.link_id"
+    ))?;
     let rows = stmt
         .query_map(params![key, slug], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;

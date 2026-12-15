@@ -46,7 +46,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => navigate,
 }));
-vi.mock("@/features/chat/composerFocus", () => ({
+vi.mock("@/components/cite/composerFocus", () => ({
   focusComposer: () => focusComposer(),
   focusSend: () => focusSend(),
 }));

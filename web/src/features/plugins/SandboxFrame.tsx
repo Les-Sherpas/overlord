@@ -1,5 +1,5 @@
+import { cn } from "cn";
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
-import { cn } from "@/lib/utils";
 
 /** How long a loaded page may take to say it is ready: without it the proxy answered with an error page. */
 export const READY_MS = 8000;

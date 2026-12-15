@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use overlord_core::Env;
@@ -17,6 +17,7 @@ use tokio::time::{Instant, interval_at, timeout_at};
 
 use super::files::{MAX_COMMAND, Request, command_too_long, ms_to_s};
 use super::queue::{Queue, QueueState};
+use crate::locks::lock;
 
 /// Lines of each stream kept: the tail a session reads.
 pub const TAIL_LINES: usize = 200;
@@ -252,7 +253,7 @@ async fn keep(stream: impl tokio::io::AsyncRead + Unpin, tail: Tail) {
             Ok(_) => {}
         }
         let text = String::from_utf8_lossy(&chunk);
-        let mut lines = tail.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut lines = lock(&tail);
         for line in text.split('\n').filter(|line| !line.is_empty()) {
             lines.push_back(line.to_owned());
             if lines.len() > TAIL_LINES {
@@ -263,11 +264,7 @@ async fn keep(stream: impl tokio::io::AsyncRead + Unpin, tail: Tail) {
 }
 
 fn lines_of(tail: &Tail) -> Vec<String> {
-    tail.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .cloned()
-        .collect()
+    lock(tail).iter().cloned().collect()
 }
 
 /// The text a finished run answers: stdout's tail, then stderr's after a blank line when it has any.
@@ -442,16 +439,7 @@ pub async fn run_process(
         return run_service(deps, params);
     }
     if !deps.queue.queueing() {
-        let opts = CommandOpts {
-            abort,
-            on_update,
-            cancelled: None,
-            tick: deps.tick,
-            report: deps.report,
-            clocks: deps.clocks,
-        };
-        let (code, output) = run_command(params, &opts).await;
-        return Outcome::Ran { code, output };
+        return run_now(deps, params, abort, on_update).await;
     }
     let queued_s = params
         .timeout_s
@@ -462,6 +450,36 @@ pub async fn run_process(
     outcome
 }
 
+/// Run the command unwatched by any queue: no overlordd admits, or no request exists to admit.
+async fn run_now(
+    deps: &RunnerDeps,
+    params: &Params,
+    abort: Option<&Abort>,
+    on_update: Option<Update<'_>>,
+) -> Outcome {
+    let opts = CommandOpts {
+        abort,
+        on_update,
+        cancelled: None,
+        tick: deps.tick,
+        report: deps.report,
+        clocks: deps.clocks,
+    };
+    let (code, output) = run_command(params, &opts).await;
+    Outcome::Ran { code, output }
+}
+
+/// How a queued call's wait for its admit ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    /// Admitted, or no overlordd admits any more (the queue went off): run now, watched by the queue.
+    Admitted,
+    /// No request was recorded, so none can be admitted: waiting would wait for nobody, so run now, as with no queue.
+    Unrecorded,
+    /// Aborted, past `queued_s`, or cancelled before the admit: never run.
+    Cancelled,
+}
+
 async fn queued(
     deps: &RunnerDeps,
     params: &Params,
@@ -469,6 +487,21 @@ async fn queued(
     on_update: Option<Update<'_>>,
     queued_s: f64,
 ) -> Outcome {
+    match wait_admission(deps, params, abort, on_update, queued_s).await {
+        Admission::Cancelled => Outcome::Refused("cancelled before admission".to_owned()),
+        Admission::Unrecorded => run_now(deps, params, abort, on_update).await,
+        Admission::Admitted => run_admitted(deps, params, abort, on_update).await,
+    }
+}
+
+/// Record the call's request and wait for its admit, reporting `queued, <n>s` through `on_update` on each tick.
+async fn wait_admission(
+    deps: &RunnerDeps,
+    params: &Params,
+    abort: Option<&Abort>,
+    on_update: Option<Update<'_>>,
+    queued_s: f64,
+) -> Admission {
     let recorded = deps.queue.request(
         &deps.id,
         &Request {
@@ -485,44 +518,41 @@ async fn queued(
         },
     );
     if !recorded {
-        // No request exists to admit: waiting would wait for nobody, so run now, as with no queue.
-        let (code, output) = run_command(
-            params,
-            &CommandOpts {
-                abort,
-                on_update,
-                cancelled: None,
-                tick: deps.tick,
-                report: deps.report,
-                clocks: deps.clocks,
-            },
-        )
-        .await;
-        return Outcome::Ran { code, output };
+        return Admission::Unrecorded;
     }
     let since = (deps.now)();
     loop {
         let waited = ms_to_s((deps.now)() - since);
         if abort.is_some_and(Abort::is_aborted) || waited.round() >= queued_s {
-            return Outcome::Refused("cancelled before admission".to_owned());
+            return Admission::Cancelled;
         }
         let Some(state) = settled_or_tick(deps, abort).await else {
-            return Outcome::Refused("cancelled before admission".to_owned());
+            return Admission::Cancelled;
         };
         if state.admitted {
-            break;
+            return Admission::Admitted;
         }
         if state.cancelled {
-            return Outcome::Refused("cancelled before admission".to_owned());
+            return Admission::Cancelled;
         }
         if !state.queueing {
             // No overlordd admits any more, or the queue went off: run now rather than wait for nobody.
-            break;
+            return Admission::Admitted;
         }
         if let Some(update) = on_update {
             update(&format!("queued, {}s", waited.round()));
         }
     }
+}
+
+/// Run an admitted call, watched by the queue: a cancel through it stops the command, and the output it reports as it
+/// grows tells the supervisor a silent run from a talking one. Marks the request done.
+async fn run_admitted(
+    deps: &RunnerDeps,
+    params: &Params,
+    abort: Option<&Abort>,
+    on_update: Option<Update<'_>>,
+) -> Outcome {
     // The queue is asked off the runtime, on a thread of its own: its calls block (an HTTP round trip to overlordd),
     // and the command's output is read on this runtime meanwhile. The same thread reports the output as it grows, so
     // the supervisor can tell a silent run from a talking one.
@@ -539,7 +569,7 @@ async fn queued(
                     flag.store(true, Ordering::Relaxed);
                     return;
                 }
-                let seen = tail.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let seen = lock(&tail).clone();
                 if let Some(lines) = reports.due(seen.as_deref(), std::time::Instant::now()) {
                     queue.output(&id, &lines);
                 }
@@ -550,7 +580,7 @@ async fn queued(
     let seen = Arc::clone(&flag);
     let cancelled = move || seen.load(Ordering::Relaxed);
     let report = |text: &str| {
-        *tail.lock().unwrap_or_else(PoisonError::into_inner) = Some(text.to_owned());
+        *lock(&tail) = Some(text.to_owned());
         if let Some(update) = on_update {
             update(text);
         }
