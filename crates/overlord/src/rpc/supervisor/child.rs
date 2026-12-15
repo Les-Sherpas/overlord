@@ -293,8 +293,30 @@ impl Supervisor {
                 return Err(Error::refused(format!("rpc {session}: omp's setup: {e}")));
             }
         };
-        let argv = child_argv(&omp.argv, &entry.spec, resume.as_deref());
+        let mut argv = child_argv(&omp.argv, &entry.spec, resume.as_deref());
+        // Session isolation: the session's user, its area's HOME, TMPDIR and agent dir; a resumed transcript moved in.
+        let mut run_as = None;
+        let mut isolated_env = None;
+        if let Some(users) = &self.0.opts.users {
+            let mut env = Launch::compose(&argv, &self.0.opts.env, &entry.spec.env, omp, &cwd).env;
+            let main = entry.spec.env.get("OVERLORD_MAIN").is_some_and(|m| m == "1");
+            match users.prepare(session, main, &mut env, &mut argv, &cwd) {
+                Ok(user) => {
+                    run_as = Some(user);
+                    isolated_env = Some(env);
+                }
+                Err(e) => {
+                    let why = format!("its Unix user: {}", e.message());
+                    self.fail(entry, session, &why);
+                    return Err(Error::refused(format!("rpc {session}: {why}")));
+                }
+            }
+        }
         let mut launch = Launch::compose(&argv, &self.0.opts.env, &entry.spec.env, omp, &cwd);
+        if let Some(env) = isolated_env {
+            launch.env = env;
+            launch.run_as = run_as;
+        }
         if let Some(root) = &self.0.opts.tmp_root {
             match super::tmpdir::session_tmpdir(root, session) {
                 Ok(dir) => {

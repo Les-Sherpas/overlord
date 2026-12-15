@@ -25,6 +25,8 @@ pub struct Launch<'a> {
     pub env: BTreeMap<String, String>,
     /// The directory the child runs in.
     pub cwd: &'a str,
+    /// The Unix user it runs as, through the spawner (session isolation); `None`: overlordd's own.
+    pub run_as: Option<String>,
 }
 
 impl<'a> Launch<'a> {
@@ -45,7 +47,12 @@ impl<'a> Launch<'a> {
         for name in &omp.unset {
             env.remove(name);
         }
-        Launch { argv, env, cwd }
+        Launch {
+            argv,
+            env,
+            cwd,
+            run_as: None,
+        }
     }
 }
 
@@ -129,6 +136,53 @@ impl Processes for OsProcesses {
             .ok()
             .and_then(Pid::from_raw)
             .is_some_and(|pid| kill_process(pid, signal).is_ok())
+    }
+}
+
+/// The machine's processes under session isolation: a launch with a `run_as` user starts through the spawner, which
+/// alone may switch users and signal another user's process; anything else is [`OsProcesses`]'.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone)]
+pub struct SpawnerProcesses {
+    pub client: crate::isolation::client::SpawnerClient,
+}
+
+#[cfg(target_os = "linux")]
+impl ProcessReader for SpawnerProcesses {
+    fn argv(&self, pid: u32) -> Option<Vec<String>> {
+        SystemProcesses.argv(pid)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Processes for SpawnerProcesses {
+    fn spawn(&self, launch: &Launch<'_>) -> io::Result<Spawned> {
+        let Some(user) = &launch.run_as else {
+            return OsProcesses.spawn(launch);
+        };
+        let (stdin_r, stdin_w) = std::io::pipe()?;
+        let (stdout_r, stdout_w) = std::io::pipe()?;
+        let (stderr_r, stderr_w) = std::io::pipe()?;
+        let started = self.client.spawn(
+            user,
+            launch.argv,
+            &launch.env,
+            launch.cwd,
+            false,
+            [stdin_r.into(), stdout_w.into(), stderr_w.into()],
+        )?;
+        let pid = started.pid;
+        Ok(Spawned {
+            pid,
+            stdin: Box::new(tokio::net::unix::pipe::Sender::from_owned_fd(stdin_w.into())?),
+            stdout: Box::new(tokio::net::unix::pipe::Receiver::from_owned_fd(stdout_r.into())?),
+            stderr: Box::new(tokio::net::unix::pipe::Receiver::from_owned_fd(stderr_r.into())?),
+            exit: Box::pin(started.exited()),
+        })
+    }
+
+    fn signal(&self, pid: u32, signal: Signal) -> bool {
+        OsProcesses.signal(pid, signal) || self.client.signal(pid, signal, false)
     }
 }
 

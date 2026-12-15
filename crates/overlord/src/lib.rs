@@ -23,6 +23,7 @@ pub mod doctor;
 pub mod footprint;
 pub mod guard;
 pub mod hindsight;
+pub mod isolation;
 pub mod jobs;
 pub mod lavish;
 pub mod mcp;
