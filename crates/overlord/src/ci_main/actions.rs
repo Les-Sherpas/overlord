@@ -38,9 +38,7 @@ struct StepJson {
 fn failed(conclusion: Option<&str>) -> bool {
     matches!(
         conclusion.map(str::to_ascii_uppercase).as_deref(),
-        Some(
-            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "STALE"
-        )
+        Some("FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE")
     )
 }
 
@@ -164,6 +162,10 @@ mod tests {
         assert!(failed(Some("CANCELLED")));
         assert!(!failed(Some("SUCCESS")));
         assert!(!failed(Some("SKIPPED")));
+        assert!(
+            !failed(Some("stale")),
+            "a superseded job is pending, not red"
+        );
         assert!(!failed(None));
     }
 }
