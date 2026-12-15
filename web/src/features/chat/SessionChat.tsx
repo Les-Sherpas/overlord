@@ -243,7 +243,7 @@ export function SessionChat({
             {isMain || panel === undefined ? null : (
               <OwnerAsks all={panel.asks} asks={ownerAsks} project={project} vocab={words} />
             )}
-            {needs}
+            {isMain ? <NeedsYou className="" project={project} /> : null}
             <UserApprovals main={isMain} project={project} session={session} />
             <NodeApprovals session={session} />
           </PendingDock>

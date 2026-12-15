@@ -50,10 +50,7 @@ function Home() {
       ) : main === undefined ? (
         <NoMain project={project} />
       ) : (
-        <SessionChat
-          project={project}
-          session={main.session}
-        />
+        <SessionChat project={project} session={main.session} />
       )}
     </div>
   );

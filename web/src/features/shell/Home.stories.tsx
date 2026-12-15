@@ -135,10 +135,7 @@ function Window({
           <SidebarInset className="min-w-0 overflow-clip">
             <DockFrame>
               <div className="min-h-0 flex-1 overflow-y-auto" style={{ padding: PAGE_MARGIN }}>
-                <SessionChat
-                  project={PROJECT}
-                  session="Lead"
-                />
+                <SessionChat project={PROJECT} session="Lead" />
               </div>
             </DockFrame>
           </SidebarInset>
