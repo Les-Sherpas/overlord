@@ -22,7 +22,7 @@
 use overlord_core::json::{js_string, slice_utf16};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use overlord_core::Error;
 use overlord_core::state::iso;
@@ -35,6 +35,7 @@ use super::set_model::{LiveCatalog, SetModelOptions, set_model};
 use super::snapshot::pane_own;
 use crate::config::stored::{FALLBACK_DEFAULT, FALLBACK_OFF, FALLBACK_SETTING};
 use crate::daemon::boot::Pass;
+use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::profile::Profile;
 use crate::role_models::launch_model;
@@ -316,10 +317,6 @@ pub struct FallbackOutcome {
     pub told: Vec<String>,
 }
 
-fn locked(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// The ticket a session is on: its head.
 fn thread_of(db: &Db, key: &str, session: &str) -> Result<Option<SubjectThread>, Error> {
     Ok(open_of_session(db, key, session)?
@@ -429,21 +426,21 @@ impl Run<'_> {
         // The model it would run without the fallback: its own row's, else the one it inherits. What it goes back to,
         // and what the main session's command names.
         let back = {
-            let db = locked(self.db);
+            let db = lock(self.db);
             match a.model.clone() {
                 Some(m) => m,
                 None => launch_model(&db, key, a.profile)?.unwrap_or_else(|| r.model.clone()),
             }
         };
         let thread = if a.profile.is_ticket_session() {
-            thread_of(&locked(self.db), key, &a.name)?
+            thread_of(&lock(self.db), key, &a.name)?
         } else {
             None
         };
         // The override goes down before the move: an overlordd that dies between the two finds the move accounted for,
         // and the ticket boundary takes it back all the same.
         put_override(
-            &locked(self.db),
+            &lock(self.db),
             key,
             &ModelOverride {
                 session: a.name.clone(),
@@ -461,7 +458,7 @@ impl Run<'_> {
                 "provider-fallback: {key} {}: move to {fallback} failed: {why}",
                 a.name
             );
-            drop_override(&locked(self.db), key, &a.name)?;
+            drop_override(&lock(self.db), key, &a.name)?;
             return Ok(FallbackEpisode {
                 entry: r.entry.clone(),
                 main_session: Some(tell(
@@ -573,13 +570,13 @@ impl Run<'_> {
     /// row an earlier fallback left recording the fallback itself (an override migration 20 backfilled) is written
     /// back to what it held before that move; one that is gone needs no switch.
     async fn restore(&self, a: &Session, live: Option<&SessionPane>) -> Result<(), Error> {
-        let Some(over) = override_of(&locked(self.db), self.key, &a.name)? else {
+        let Some(over) = override_of(&lock(self.db), self.key, &a.name)? else {
             return Ok(());
         };
-        let head = thread_of(&locked(self.db), self.key, &a.name)?;
+        let head = thread_of(&lock(self.db), self.key, &a.name)?;
         let path = live.and_then(|p| pane_session(Some(p))).or_else(|| {
             self.ops
-                .recorded(&locked(self.db), self.key, a.profile, &a.name)
+                .recorded(&lock(self.db), self.key, a.profile, &a.name)
         });
         let over_now = match over.slug.as_deref() {
             Some(slug) => head.as_ref().is_none_or(|h| h.slug != slug),
@@ -609,7 +606,7 @@ impl Run<'_> {
             );
             return Ok(());
         }
-        let db = locked(self.db);
+        let db = lock(self.db);
         // A row that still records the fallback the override names is one an earlier fallback rewrote (migration 20's
         // backfill): it takes back what it held before the move, its own model or none when it inherits, so the next
         // ticket starts on that model and not on the fallback again.
@@ -666,7 +663,7 @@ impl Run<'_> {
         }
         let path = pane_session(Some(&pane)).or_else(|| {
             self.ops
-                .recorded(&locked(self.db), self.key, a.profile, &a.name)
+                .recorded(&lock(self.db), self.key, a.profile, &a.name)
         });
         let r = path.and_then(|p| refusal_at(Path::new(&p), self.now));
         if let Some(ep) = &ep {
@@ -678,7 +675,7 @@ impl Run<'_> {
             }
             episodes.remove(&id);
         }
-        let fallback = fallback_model(&locked(self.db), self.key)?;
+        let fallback = fallback_model(&lock(self.db), self.key)?;
         let (Some(r), Some(fallback)) = (r, fallback) else {
             return Ok(());
         };
@@ -687,7 +684,7 @@ impl Run<'_> {
         }
         // The override covers the refusal it moved, and no other: a fresh entry on another model (a mid-ticket
         // respawn started the session on its own again) is moved once more, and the override recorded anew.
-        let covered = override_of(&locked(self.db), self.key, &a.name)?
+        let covered = override_of(&lock(self.db), self.key, &a.name)?
             .is_some_and(|o| r.since <= o.since || r.model == o.model);
         let handled = self.handle(a, &r, &fallback, covered).await?;
         if handled.session.is_some() {
@@ -714,7 +711,7 @@ pub async fn fallback_idle(
 ) -> Result<FallbackOutcome, Error> {
     let mut out = FallbackOutcome::default();
     let sessions = {
-        let db = locked(db);
+        let db = lock(db);
         let main_session = main_name(&db, key)?;
         sessions_of(&db, key, now, &main_session)?
     };
@@ -742,7 +739,7 @@ pub async fn fallback_all(
     episodes: &mut FallbackEpisodes,
 ) -> Result<FallbackOutcome, Error> {
     let mut all = FallbackOutcome::default();
-    let keys = workspace_keys(&locked(db))?;
+    let keys = workspace_keys(&lock(db))?;
     for key in keys {
         let out = fallback_idle(db, &key, now(), notify, ops, episodes).await?;
         all.moved

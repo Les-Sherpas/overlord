@@ -7,7 +7,7 @@
 
 use overlord_core::json::slice_utf16;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::Clock;
 use overlord_core::Error;
@@ -18,6 +18,7 @@ use serde_json::{Map, Value};
 use super::row::{CronDbRow, all_rows, find_row};
 use super::trigger::{CronTrigger, trigger};
 use crate::jobs::queue::enqueue;
+use crate::locks::lock;
 
 /// How far behind its fire time a slot may be and still fire (TS `MISFIRE_GRACE`, 12 h).
 pub const MISFIRE_GRACE: f64 = 43_200.0;
@@ -35,10 +36,6 @@ pub fn job_id(key: &str, name: &str) -> String {
 #[derive(Clone, Debug)]
 pub struct FireDeps {
     pub clock: Arc<dyn Clock>,
-}
-
-fn lock(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What a cron firing does: queue the row's job and say which job it queued. A row gone or disabled since is skipped,
@@ -239,8 +236,9 @@ impl CronScheduler {
     }
 
     /// The ids of the jobs in memory, sorted.
+    #[cfg(test)]
     pub fn job_ids(&self) -> Vec<String> {
-        lock_jobs(&self.state).by_id.keys().cloned().collect()
+        lock(&self.state).by_id.keys().cloned().collect()
     }
 
     /// One pass over the jobs (TS `tick`): the due ones advance their fire time, then fire one after another, and
@@ -253,7 +251,7 @@ impl CronScheduler {
                 tracing::warn!("cron: {id} firing failed: {}", e.message());
             }
         }
-        let mut jobs = lock_jobs(&self.state);
+        let mut jobs = lock(&self.state);
         for (id, _, _) in &due {
             if let Some(job) = jobs.by_id.get_mut(id) {
                 job.running = false;
@@ -270,7 +268,7 @@ impl CronScheduler {
     /// Answers how many rows fired.
     pub async fn fire_now(&self, name: &str) -> usize {
         let due: Vec<(String, String)> = {
-            let mut jobs = lock_jobs(&self.state);
+            let mut jobs = lock(&self.state);
             let ids: Vec<String> = jobs
                 .by_id
                 .iter()
@@ -295,7 +293,7 @@ impl CronScheduler {
                 Err(e) => tracing::warn!("cron: {id} event firing failed: {}", e.message()),
             }
         }
-        let mut jobs = lock_jobs(&self.state);
+        let mut jobs = lock(&self.state);
         for (id, _) in &due {
             if let Some(job) = jobs.by_id.get_mut(id) {
                 job.running = false;
@@ -307,7 +305,7 @@ impl CronScheduler {
     /// The jobs due at `now`, each advanced and marked running; `(id, key, name)`.
     fn take_due(&self, now: f64) -> Vec<(String, String, String)> {
         let db = lock(&self.db);
-        let mut jobs = lock_jobs(&self.state);
+        let mut jobs = lock(&self.state);
         let mut due = Vec::new();
         for (id, job) in &mut jobs.by_id {
             if job.running || now < job.next_run {
@@ -331,10 +329,6 @@ impl CronScheduler {
     }
 }
 
-fn lock_jobs(state: &Mutex<Jobs>) -> MutexGuard<'_, Jobs> {
-    state.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Make one job match its row, whatever the change was (overlordd's listener): the cron's own
 /// `(workspace, name)`, never a concatenated id.
 pub fn apply_change(
@@ -345,7 +339,7 @@ pub fn apply_change(
     now: f64,
 ) -> Result<(), Error> {
     let row = find_row(db, key, name)?;
-    let mut jobs = lock_jobs(&s.state);
+    let mut jobs = lock(&s.state);
     match row {
         Some(row) => upsert_row(db, &mut jobs, &row, now),
         None => remove_in(db, &mut jobs, key, name),
@@ -360,7 +354,7 @@ pub fn reconcile(db: &Db, s: &CronScheduler, now: f64) -> Result<Vec<String>, Er
         .filter(|r| r.enabled)
         .map(|r| (job_id(&r.workspace, &r.name), r))
         .collect();
-    let mut jobs = lock_jobs(&s.state);
+    let mut jobs = lock(&s.state);
     let orphans: Vec<(String, String)> = jobs
         .by_id
         .iter()

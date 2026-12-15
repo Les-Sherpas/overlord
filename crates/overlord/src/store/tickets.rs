@@ -187,8 +187,8 @@ pub fn record_of(db: &Db, key: &str, slug: &str) -> Result<TicketRecord, Error> 
 type Place = (Option<String>, Option<String>, Option<String>);
 
 /// The ticket as verbs print it: the row with its session's pane, home and tab.
-fn ticket_of(db: &Db, key: &str, r: TicketRecord) -> Result<Ticket, Error> {
-    let place: Place = match &r.session {
+fn ticket_of(db: &Db, key: &str, record: TicketRecord) -> Result<Ticket, Error> {
+    let place: Place = match &record.session {
         Some(session) => db
             .conn()
             .query_row(
@@ -201,28 +201,28 @@ fn ticket_of(db: &Db, key: &str, r: TicketRecord) -> Result<Ticket, Error> {
         None => (None, None, None),
     };
     Ok(Ticket {
-        created: iso(Some(r.created_ts)),
-        closed: iso(r.closed_ts),
-        slug: r.slug,
-        id: r.id,
-        title: r.title,
-        body: r.body,
-        session: r.session,
+        created: iso(Some(record.created_ts)),
+        closed: iso(record.closed_ts),
+        slug: record.slug,
+        id: record.id,
+        title: record.title,
+        body: record.body,
+        session: record.session,
         pane: place.0,
         home: place.1,
         tab: place.2,
-        level: parse_level(&r.level)?,
-        repo: r.repo,
-        worktree: r.worktree,
-        branch: r.branch,
-        placement: Some(r.placement).filter(|p| !p.is_empty()),
+        level: parse_level(&record.level)?,
+        repo: record.repo,
+        worktree: record.worktree,
+        branch: record.branch,
+        placement: Some(record.placement).filter(|p| !p.is_empty()),
     })
 }
 
 /// One ticket, refused when there is none.
 pub fn get(db: &Db, key: &str, slug: &str) -> Result<Ticket, Error> {
-    let r = record_of(db, key, slug)?;
-    ticket_of(db, key, r)
+    let record = record_of(db, key, slug)?;
+    ticket_of(db, key, record)
 }
 
 fn tickets_where(
@@ -263,14 +263,14 @@ pub fn open_of_session(db: &Db, key: &str, session: &str) -> Result<Vec<Ticket>,
 
 /// Whether the ticket is its holder's head: open, held, and no open ticket of its session sorts before it.
 pub fn is_head(db: &Db, key: &str, slug: &str) -> Result<bool, Error> {
-    let r = record_of(db, key, slug)?;
-    let Some(session) = r.session.as_deref().filter(|_| r.is_open()) else {
+    let record = record_of(db, key, slug)?;
+    let Some(session) = record.session.as_deref().filter(|_| record.is_open()) else {
         return Ok(false);
     };
     let before: i64 = db.conn().query_row(
         "SELECT COUNT(*) FROM subjects WHERE workspace=?1 AND session=?2 AND closed_ts IS NULL
            AND (created_ts < ?3 OR (created_ts = ?3 AND slug < ?4))",
-        rusqlite::params![key, session, r.created_ts, slug],
+        rusqlite::params![key, session, record.created_ts, slug],
         |row| row.get(0),
     )?;
     Ok(before == 0)
@@ -289,14 +289,14 @@ fn stamp_head(db: &Db, key: &str, session: &str, now: f64) -> Result<(), Error> 
 }
 
 /// Take `slug` off its session: the session's next ticket becomes its head when `slug` was.
-fn leave_session(db: &Db, key: &str, r: &TicketRecord, now: f64) -> Result<(), Error> {
-    let Some(session) = r.session.as_deref() else {
+fn leave_session(db: &Db, key: &str, record: &TicketRecord, now: f64) -> Result<(), Error> {
+    let Some(session) = record.session.as_deref() else {
         return Ok(());
     };
-    let was_head = is_head(db, key, &r.slug)?;
+    let was_head = is_head(db, key, &record.slug)?;
     db.conn().execute(
         "UPDATE subjects SET session=NULL WHERE workspace=? AND slug=? AND closed_ts IS NULL",
-        [key, r.slug.as_str()],
+        [key, record.slug.as_str()],
     )?;
     if was_head {
         stamp_head(db, key, session, now)?;
@@ -306,8 +306,8 @@ fn leave_session(db: &Db, key: &str, r: &TicketRecord, now: f64) -> Result<(), E
 
 /// A new ticket, open. With a session (live, not retired) it joins that session's queue as its newest; without one it
 /// waits for the main session to assign it. Takes the workspace's next id.
-pub fn add(db: &Db, key: &str, t: &NewTicket<'_>, now: f64) -> Result<Ticket, Error> {
-    add_with(db, key, t, now, |_| Ok(()))
+pub fn add(db: &Db, key: &str, ticket: &NewTicket<'_>, now: f64) -> Result<Ticket, Error> {
+    add_with(db, key, ticket, now, |_| Ok(()))
 }
 
 /// Record what ticket `slug` asked of placement, in its dispatch's transaction; nothing asked leaves the column null.
@@ -332,12 +332,12 @@ pub fn record_placement(
 pub fn add_with(
     db: &Db,
     key: &str,
-    t: &NewTicket<'_>,
+    ticket: &NewTicket<'_>,
     now: f64,
     also: impl FnOnce(&rusqlite::Connection) -> Result<(), Error>,
 ) -> Result<Ticket, Error> {
     assert_workspace(db, key)?;
-    let session = t.session.filter(|a| !a.is_empty());
+    let session = ticket.session.filter(|a| !a.is_empty());
     if let Some(session) = session {
         require_live(db, key, session)?;
     }
@@ -345,7 +345,7 @@ pub fn add_with(
         .conn()
         .query_row(
             "SELECT slug FROM subjects WHERE workspace=? AND slug=?",
-            [key, t.slug],
+            [key, ticket.slug],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -353,7 +353,7 @@ pub fn add_with(
     if exists {
         return Err(Error::refused(format!(
             "subject {} already exists in workspace {}",
-            repr(t.slug),
+            repr(ticket.slug),
             repr(key)
         )));
     }
@@ -364,15 +364,15 @@ pub fn add_with(
                opened_by, created_ts) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             rusqlite::params![
                 key,
-                t.slug,
+                ticket.slug,
                 id,
-                t.title,
-                t.body,
+                ticket.title,
+                ticket.body,
                 session,
-                t.repo,
-                t.worktree.filter(|w| !w.is_empty()),
-                t.branch,
-                t.opened_by,
+                ticket.repo,
+                ticket.worktree.filter(|w| !w.is_empty()),
+                ticket.branch,
+                ticket.opened_by,
                 now
             ],
         )?;
@@ -383,22 +383,22 @@ pub fn add_with(
             "Task created.",
             "created",
         );
-        if let Some(by) = t.opened_by.filter(|by| !by.is_empty()) {
+        if let Some(by) = ticket.opened_by.filter(|by| !by.is_empty()) {
             made = made.by(by);
         }
-        crate::store::history::append(conn, key, t.slug, &made)?;
+        crate::store::history::append(conn, key, ticket.slug, &made)?;
         also(conn)
     })?;
-    get(db, key, t.slug)
+    get(db, key, ticket.slug)
 }
 
 /// The open ticket, refused when it is closed.
 fn open_record(db: &Db, key: &str, slug: &str) -> Result<TicketRecord, Error> {
-    let r = record_of(db, key, slug)?;
-    if !r.is_open() {
+    let record = record_of(db, key, slug)?;
+    if !record.is_open() {
         return Err(closed_refusal(slug));
     }
-    Ok(r)
+    Ok(record)
 }
 
 /// What [`assign`] did: the ticket as it now reads, and the live merge slots that followed it to the new session.
@@ -416,17 +416,17 @@ pub fn assign(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Result
     let moved_slots = db.atomically(|| -> Result<_, Error> {
         record_of(db, key, slug)?;
         require_live(db, key, session)?;
-        let r = open_record(db, key, slug)?;
-        if r.session.as_deref() == Some(session) {
+        let record = open_record(db, key, slug)?;
+        if record.session.as_deref() == Some(session) {
             return crate::merge::slots::move_live_slots(db, key, slug, session, now);
         }
-        leave_session(db, key, &r, now)?;
+        leave_session(db, key, &record, now)?;
         db.conn().execute(
             "UPDATE subjects SET session=?
               WHERE workspace=? AND slug=? AND closed_ts IS NULL",
             rusqlite::params![session, key, slug],
         )?;
-        let (text, kind) = match r.session.as_deref() {
+        let (text, kind) = match record.session.as_deref() {
             Some(from) => (
                 format!("Reassigned from {from} to {session}."),
                 overlord_core::ticket_history::Kind::Reassigned,
@@ -461,10 +461,10 @@ pub fn assign(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Result
 
 /// Hand an open ticket back: its session cleared, still open (TS `deallocateSubject`).
 pub fn unassign(db: &Db, key: &str, slug: &str, now: f64) -> Result<Ticket, Error> {
-    let r = open_record(db, key, slug)?;
+    let record = open_record(db, key, slug)?;
     db.atomically(|| -> Result<_, Error> {
-        leave_session(db, key, &r, now)?;
-        if let Some(from) = r.session.as_deref() {
+        leave_session(db, key, &record, now)?;
+        if let Some(from) = record.session.as_deref() {
             crate::store::history::append(
                 db.conn(),
                 key,
@@ -503,8 +503,8 @@ pub fn close(
     why: &str,
     now: f64,
 ) -> Result<Closed, Error> {
-    let r = record_of(db, key, slug)?;
-    if !r.is_open() {
+    let record = record_of(db, key, slug)?;
+    if !record.is_open() {
         return Err(Error::refused(format!(
             "{slug} is already closed: a closed ticket never reopens; dispatch a new one"
         )));
@@ -534,7 +534,7 @@ pub fn close(
             closed = closed.detail(why);
         }
         crate::store::history::append(db.conn(), key, slug, &closed)?;
-        if let Some(session) = r.session.as_deref().filter(|_| was_head) {
+        if let Some(session) = record.session.as_deref().filter(|_| was_head) {
             stamp_head(db, key, session, now)?;
         }
         Ok(was_head)
@@ -553,8 +553,8 @@ pub fn close(
 /// deletes, so a ticket assigned meanwhile is seen.
 pub fn remove(db: &Db, key: &str, slug: &str) -> Result<Value, Error> {
     db.tx(|_| {
-        let r = record_of(db, key, slug)?;
-        if let Some(session) = r.session.as_deref().filter(|_| r.is_open()) {
+        let record = record_of(db, key, slug)?;
+        if let Some(session) = record.session.as_deref().filter(|_| record.is_open()) {
             return Err(Error::refused(format!(
                 "{slug} is {session}'s open ticket: deallocate or close it first"
             )));
@@ -600,9 +600,9 @@ pub fn remove_deallocating(
     now: f64,
 ) -> Result<TicketRemoved, Error> {
     db.tx(|_| {
-        let r = record_of(db, key, slug)?;
-        if r.is_open() {
-            leave_session(db, key, &r, now)?;
+        let record = record_of(db, key, slug)?;
+        if record.is_open() {
+            leave_session(db, key, &record, now)?;
         }
         delete_ticket_rows(db, key, slug)?;
         Ok(TicketRemoved {

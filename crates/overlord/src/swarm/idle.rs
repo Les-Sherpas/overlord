@@ -4,7 +4,7 @@
 //! is rolled first (`swarm::fresh`), once per episode too.
 //!
 //! Light ticket model: a session runs its head ticket (`store::capacity`), so only the head is told, and "never
-//! started" is `reconcile::STARTED_SQL` false (TS: never claimed, no fact of work since the assignment).
+//! started" is `reconcile::started_sql` false (TS: never claimed, no fact of work since the assignment).
 
 use std::collections::HashMap;
 
@@ -15,7 +15,7 @@ use rusqlite::OptionalExtension as _;
 
 use super::Swarm;
 use super::fresh::fresh_for_ticket;
-use super::reconcile::STARTED_SQL;
+use super::reconcile::started_sql;
 use super::snapshot::pane_own;
 use crate::daemon::boot::Pass;
 use crate::notice::{Notice, OVERLORD, tell};
@@ -39,9 +39,10 @@ pub struct Unstarted {
 pub fn unstarted(db: &Db, key: &str, session: &str) -> Result<Option<Unstarted>, Error> {
     let sql = format!(
         "SELECT s.slug, s.title, s.worktree, s.created_ts,
-                NOT {STARTED_SQL} AND s.pending_brief IS NULL FROM subjects s
+                NOT {started} AND s.pending_brief IS NULL FROM subjects s
           WHERE s.workspace=? AND s.session=? AND s.closed_ts IS NULL
-          ORDER BY s.created_ts, s.slug LIMIT 1"
+          ORDER BY s.created_ts, s.slug LIMIT 1",
+        started = started_sql()
     );
     let head = db
         .conn()

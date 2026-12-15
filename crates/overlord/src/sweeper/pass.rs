@@ -3,7 +3,7 @@
 //! last seen a recheck time ago) and ends; the sweeper's run is its own turn. A tick that finds the sweeper in a turn
 //! does nothing, or aborts it once past its time cap. A pass that does nothing says why in its record.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::Error;
 use overlord_core::jobs::{JobName, job_spec};
@@ -34,10 +34,6 @@ pub const NOTES_PER_RUN: usize = 8;
 
 /// The one pin the sweeper's own failure keeps.
 const FAILURE_SOURCE: &str = "sweeper";
-
-fn locked(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// What a tick needs.
 #[derive(Clone, Copy, Debug)]
@@ -87,9 +83,10 @@ fn notes_text(notes: &[PinView]) -> String {
         .join("\n\n")
 }
 
-fn skip(open: usize, detail: impl Into<String>) -> Run {
+/// A run that sent nothing and resolved nothing.
+fn bare(outcome: Outcome, open: usize, detail: impl Into<String>) -> Run {
     Run {
-        outcome: Outcome::Skipped,
+        outcome,
         open,
         sent: Vec::new(),
         resolved: Vec::new(),
@@ -97,10 +94,14 @@ fn skip(open: usize, detail: impl Into<String>) -> Run {
     }
 }
 
+fn skip(open: usize, detail: impl Into<String>) -> Run {
+    bare(Outcome::Skipped, open, detail)
+}
+
 /// One workspace's tick; the record it wrote.
 pub async fn sweeper_pass(d: &PassDeps<'_>) -> Result<Run, Error> {
     let (enabled, recheck, turn, session) = {
-        let db = locked(d.db);
+        let db = lock(d.db);
         (
             stored_value(&db, d.key, SWEEPER_ENABLED)? == "on",
             stored_int(&db, d.key, SWEEPER_RECHECK_SETTING, SWEEPER_RECHECK_MINUTES)?,
@@ -118,69 +119,33 @@ pub async fn sweeper_pass(d: &PassDeps<'_>) -> Result<Run, Error> {
         clippy::cast_precision_loss,
         reason = "minutes of a setting: exact in an f64"
     )]
-    let (recheck_seconds, turn_seconds) = (recheck as f64 * 60.0, turn as f64 * 60.0);
+    let recheck_seconds = recheck as f64 * 60.0;
 
-    let mut running = false;
-    if let Some(row) = &session {
-        let reply = d.rpc.status(&row.name).await?;
-        running = reply.status.as_ref().is_some_and(|s| s.running);
-        if running && status_word(reply.status.as_ref()) == Some("working") {
-            let started = last_of(&locked(d.db), d.key, Outcome::Sent)?.unwrap_or(d.now);
-            if d.now - started >= turn_seconds {
-                d.rpc.abort(&row.name).await?;
-                let run = Run {
-                    outcome: Outcome::Aborted,
-                    open: 0,
-                    sent: Vec::new(),
-                    resolved: Vec::new(),
-                    detail: format!("a run past {turn} min was aborted"),
-                };
-                record_run(&locked(d.db), d.key, d.now, &run)?;
-                return Ok(run);
-            }
-            return Ok(skip(0, "the previous run is still going"));
-        }
-    }
+    let running = match &session {
+        None => false,
+        Some(row) => match previous_run(d, &row.name, turn).await? {
+            Previous::Ended { running } => running,
+            Previous::Going(run) => return Ok(run),
+        },
+    };
     let name = session.as_ref().map_or("sweeper", |s| s.name.as_str());
     let told = flush(d.db, d.key, d.now, d.notify, name).await?;
-
-    let (open, due_notes) = {
-        let db = locked(d.db);
-        forget_closed(&db, d.key)?;
-        let open: Vec<PinView> = Store::new(&db, d.key)
-            .list(false)?
-            .into_iter()
-            .filter(sweepable)
-            .collect();
-        let mut due_notes = Vec::new();
-        for pin in &open {
-            if due(&db, d.key, pin, d.now, recheck_seconds)? {
-                due_notes.push(pin.clone());
-            }
-        }
-        (open.len(), due_notes)
-    };
-    let with_told = |mut run: Run| {
+    let (open, due_notes) = due_notes(d, recheck_seconds)?;
+    let finish = |mut run: Run| -> Result<Run, Error> {
         run.resolved.clone_from(&told.pins);
-        run
-    };
-    let finish = |run: Run| -> Result<Run, Error> {
         if run.outcome != Outcome::Skipped || !told.pins.is_empty() || run.detail != "off" {
-            record_run(&locked(d.db), d.key, d.now, &run)?;
+            record_run(&lock(d.db), d.key, d.now, &run)?;
         }
         Ok(run)
     };
     if open == 0 {
-        return finish(with_told(skip(0, "no open notes")));
+        return finish(skip(0, "no open notes"));
     }
     if due_notes.is_empty() {
-        return finish(with_told(skip(
-            open,
-            "no note changed and none is due for a recheck",
-        )));
+        return finish(skip(open, "no note changed and none is due for a recheck"));
     }
     let Some(row) = session.filter(|_| running) else {
-        return finish(with_told(skip(open, "the sweeper session is not running")));
+        return finish(skip(open, "the sweeper session is not running"));
     };
     let handed: Vec<PinView> = due_notes.into_iter().take(NOTES_PER_RUN).collect();
     let subject = format!(
@@ -196,35 +161,83 @@ pub async fn sweeper_pass(d: &PassDeps<'_>) -> Result<Run, Error> {
     };
     if let Err(e) = tell(d.notify, &row.name, &notice).await {
         let run = Run {
-            outcome: Outcome::Error,
-            open,
-            sent: Vec::new(),
             resolved: told.pins.clone(),
-            detail: e.message().to_owned(),
+            ..bare(Outcome::Error, open, e.message())
         };
         raise_failure(d, &run)?;
         return Ok(run);
     }
     {
-        let db = locked(d.db);
+        let db = lock(d.db);
         for pin in &handed {
             mark_checked(&db, d.key, pin, d.now)?;
         }
         Store::new(&db, d.key).keep_source_pin(FAILURE_SOURCE, d.now, None)?;
     }
-    finish(with_told(Run {
-        outcome: Outcome::Sent,
-        open,
+    finish(Run {
         sent: handed.iter().map(|p| p.id.clone()).collect(),
-        resolved: Vec::new(),
-        detail: String::new(),
-    }))
+        ..bare(Outcome::Sent, open, "")
+    })
+}
+
+/// Where the sweeper session's previous run stands.
+enum Previous {
+    /// No run of it is going; whether the session runs at all.
+    Ended { running: bool },
+    /// A run is still going: this tick's record, the abort of a run past the turn cap or a skip.
+    Going(Run),
+}
+
+/// The sweeper session `name`'s previous run: a turn still going past `turn` minutes (counted from the last hand-over)
+/// is aborted and recorded; one within its time is left to finish.
+async fn previous_run(d: &PassDeps<'_>, name: &str, turn: i64) -> Result<Previous, Error> {
+    let reply = d.rpc.status(name).await?;
+    let running = reply.status.as_ref().is_some_and(|s| s.running);
+    if !running || status_word(reply.status.as_ref()) != Some("working") {
+        return Ok(Previous::Ended { running });
+    }
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "minutes of a setting: exact in an f64"
+    )]
+    let turn_seconds = turn as f64 * 60.0;
+    let started = last_of(&lock(d.db), d.key, Outcome::Sent)?.unwrap_or(d.now);
+    if d.now - started < turn_seconds {
+        return Ok(Previous::Going(skip(0, "the previous run is still going")));
+    }
+    d.rpc.abort(name).await?;
+    let run = bare(
+        Outcome::Aborted,
+        0,
+        format!("a run past {turn} min was aborted"),
+    );
+    record_run(&lock(d.db), d.key, d.now, &run)?;
+    Ok(Previous::Going(run))
+}
+
+/// After the closed tickets' checks are forgotten: how many notes are open to the sweeper, and those due a check.
+fn due_notes(d: &PassDeps<'_>, recheck_seconds: f64) -> Result<(usize, Vec<PinView>), Error> {
+    let db = lock(d.db);
+    forget_closed(&db, d.key)?;
+    let open: Vec<PinView> = Store::new(&db, d.key)
+        .list(false)?
+        .into_iter()
+        .filter(sweepable)
+        .collect();
+    let mut due_notes = Vec::new();
+    for pin in &open {
+        if due(&db, d.key, pin, d.now, recheck_seconds)? {
+            due_notes.push(pin.clone());
+        }
+    }
+    Ok((open.len(), due_notes))
 }
 
 /// Record a failed pass, and pin it for the user unless a failure already was in the window
 /// (`sweeper.failure-pin-seconds`).
 fn raise_failure(d: &PassDeps<'_>, run: &Run) -> Result<(), Error> {
-    let db = locked(d.db);
+    let db = lock(d.db);
     #[allow(
         clippy::as_conversions,
         clippy::cast_precision_loss,
@@ -293,12 +306,12 @@ pub async fn sweeper_job(p: JobPayload, deps: JobDeps) -> Result<Value, Error> {
         rpc: deps.rpc.as_ref(),
     })
     .await?;
-    crate::store::job_state::mark_end(&locked(&deps.db), &key, JobName::Sweeper, now)?;
+    crate::store::job_state::mark_end(&lock(&deps.db), &key, JobName::Sweeper, now)?;
     let mut out = Map::new();
     out.insert("summary".to_owned(), Value::from(summary(&run)));
     out.insert(
         "runs".to_owned(),
-        serde_json::to_value(recent_runs(&locked(&deps.db), &key, 5)?)?,
+        serde_json::to_value(recent_runs(&lock(&deps.db), &key, 5)?)?,
     );
     Ok(Value::Object(out))
 }

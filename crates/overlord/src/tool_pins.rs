@@ -194,66 +194,103 @@ pub fn read(text: &str) -> Result<Vec<Pin>, Error> {
         if !is_version(version) {
             return Err(bad("has a version that is no x.y.z"));
         }
-        let checksum = match checksum {
-            "-" => None,
-            sum if sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                Some(sum.to_ascii_lowercase())
-            }
-            _ => return Err(bad("has a checksum that is neither a sha256 nor -")),
-        };
-        let mut attrs: BTreeMap<String, String> = BTreeMap::new();
-        let mut last: Option<String> = None;
-        for word in words {
-            match word.split_once('=') {
-                Some((key, value)) if !key.is_empty() && !key.contains('/') => {
-                    attrs.insert(key.to_owned(), value.to_owned());
-                    last = Some(key.to_owned());
-                }
-                _ => {
-                    let Some(value) = last.as_ref().and_then(|k| attrs.get_mut(k)) else {
-                        return Err(bad("has a word that is no key=value"));
-                    };
-                    value.push(' ');
-                    value.push_str(word);
-                }
-            }
-        }
-        if attrs
-            .get("accept")
-            .is_some_and(|range| range_floor(range).is_none())
-        {
-            return Err(bad("has an accept= that is neither ^x.y.z nor ~x.y.z"));
-        }
-        if attrs
-            .get("plugins")
-            .is_some_and(|v| semver::Version::parse(v).is_err())
-        {
-            return Err(bad(
-                "has a plugins= that is no semver x.y.z[-pre] (19.4.9-spare.5)",
-            ));
-        }
-        if matches!(kind, Kind::Binary | Kind::App)
-            && checksum.is_none()
-            && !attrs.contains_key("checksums")
-        {
-            return Err(bad("is a download without a sha256 (or a checksums= file)"));
-        }
-        if kind == Kind::Npm && checksum.is_none() {
-            return Err(bad("is an npm package without the sha256 of its lockfile"));
-        }
-        if pins.iter().any(|p| p.kind == kind && p.name == name) {
-            return Err(bad("repeats a pinned name"));
-        }
-        pins.push(Pin {
-            kind,
-            name: name.to_owned(),
-            version: version.to_owned(),
-            checksum,
-            source: source.to_owned(),
-            attrs,
-        });
+        pins.push(pin);
     }
     Ok(pins)
+}
+
+/// One row of the lock, or why it is refused.
+fn read_row(line: &str) -> Result<Pin, &'static str> {
+    let mut words = line.split_whitespace();
+    let (Some(kind), Some(name), Some(version), Some(checksum), Some(source)) = (
+        words.next(),
+        words.next(),
+        words.next(),
+        words.next(),
+        words.next(),
+    ) else {
+        return Err("is not \"kind name version checksum source [key=value ...]\"");
+    };
+    let kind = Kind::parse(kind).ok_or("has an unknown kind")?;
+    if !is_version(version) {
+        return Err("has a version that is no x.y.z");
+    }
+    let checksum = read_checksum(checksum)?;
+    let attrs = read_attrs(words)?;
+    check_attrs(kind, checksum.as_deref(), &attrs)?;
+    Ok(Pin {
+        kind,
+        name: name.to_owned(),
+        version: version.to_owned(),
+        checksum,
+        source: source.to_owned(),
+        attrs,
+    })
+}
+
+/// A checksum word: `-` is none, a sha256 is itself lowercased; anything else is refused.
+fn read_checksum(word: &str) -> Result<Option<String>, &'static str> {
+    match word {
+        "-" => Ok(None),
+        sum if sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Ok(Some(sum.to_ascii_lowercase()))
+        }
+        _ => Err("has a checksum that is neither a sha256 nor -"),
+    }
+}
+
+/// The `key=value` words of a row; a word that is no `key=value` continues the value before it, with a space.
+fn read_attrs<'a>(
+    words: impl Iterator<Item = &'a str>,
+) -> Result<BTreeMap<String, String>, &'static str> {
+    let mut attrs: BTreeMap<String, String> = BTreeMap::new();
+    let mut last: Option<String> = None;
+    for word in words {
+        match word.split_once('=') {
+            Some((key, value)) if !key.is_empty() && !key.contains('/') => {
+                attrs.insert(key.to_owned(), value.to_owned());
+                last = Some(key.to_owned());
+            }
+            _ => {
+                let Some(value) = last.as_ref().and_then(|k| attrs.get_mut(k)) else {
+                    return Err("has a word that is no key=value");
+                };
+                value.push(' ');
+                value.push_str(word);
+            }
+        }
+    }
+    Ok(attrs)
+}
+
+/// The rules across a row's fields, in the order they are checked.
+fn check_attrs(
+    kind: Kind,
+    checksum: Option<&str>,
+    attrs: &BTreeMap<String, String>,
+) -> Result<(), &'static str> {
+    if attrs
+        .get("accept")
+        .is_some_and(|range| range_floor(range).is_none())
+    {
+        return Err("has an accept= that is neither ^x.y.z nor ~x.y.z");
+    }
+    if attrs
+        .get("plugins")
+        .is_some_and(|v| semver::Version::parse(v).is_err())
+    {
+        return Err("has a plugins= that is no semver x.y.z[-pre] (19.4.9-spare.5)");
+    }
+    if matches!(kind, Kind::Binary | Kind::App)
+        && checksum.is_none()
+        && !attrs.contains_key("checksums")
+    {
+        return Err("is a download without a sha256 (or a checksums= file)");
+    }
+    if kind == Kind::Npm && checksum.is_none() {
+        return Err("is an npm package without the sha256 of its lockfile");
+    }
+    Ok(())
 }
 
 fn is_version(version: &str) -> bool {
@@ -286,15 +323,18 @@ fn numbers(version: &str) -> Vec<u64> {
         .collect()
 }
 
-/// `have >= need`, part by part.
+/// `have >= need`, part by part ([`numbers`]: a leading `v` dropped, a part that is no number 0).
 fn at_least(have: &str, need: &str) -> bool {
-    let (have, need) = (numbers(have), numbers(need));
-    for i in 0..have.len().max(need.len()) {
-        let (a, b) = (
-            have.get(i).copied().unwrap_or(0),
-            need.get(i).copied().unwrap_or(0),
-        );
-        if a != b {
+    parts_at_least(&numbers(have), &numbers(need), 0)
+}
+
+/// `have >= need` over `need`'s parts, a part `have` lacks read as `zero`: the first pair that does not compare equal
+/// decides. Each caller parses the parts its own way (`doctor::host::at_least` reads them as TS `Number`s, where a NaN
+/// equals nothing); with parts never below `zero`, `have`'s parts past `need`'s cannot make it smaller.
+pub(crate) fn parts_at_least<T: PartialOrd + Copy>(have: &[T], need: &[T], zero: T) -> bool {
+    for (i, b) in need.iter().copied().enumerate() {
+        let a = have.get(i).copied().unwrap_or(zero);
+        if a.partial_cmp(&b) != Some(std::cmp::Ordering::Equal) {
             return a > b;
         }
     }
@@ -396,6 +436,31 @@ mod tests {
         assert!(exact[0].accepts("1.12.0") && !exact[0].accepts("1.13.0"));
         let err = read(&format!("app x 1.12.0 {SUM} u accept=latest\n")).unwrap_err();
         assert!(err.to_string().contains("accept="), "{err}");
+    }
+
+    /// The pins' comparator and the doctor's share their loop and differ only in how they read a part; each keeps its
+    /// own reading.
+    #[test]
+    fn the_pins_and_the_doctor_compare_versions_each_their_own_way() {
+        let host = crate::doctor::host::at_least;
+        for (have, need, pins, doctor) in [
+            ("1.2.0", "1.2.0", true, true),
+            ("1.2.1", "1.2", true, true),
+            ("1.2.0.0", "1.2", true, true),
+            ("1.2", "1.2.1", false, false),
+            ("1.10.0", "1.9.0", true, true),
+            ("2", "1.x", true, true),
+            // A leading `v`: dropped by the pins, a NaN first part for the doctor.
+            ("v1.2.0", "1.2.0", true, false),
+            ("1.2.0", "v1.2.0", true, false),
+            // A part that is no number: 0 for the pins, a NaN (never equal, never greater) for the doctor.
+            ("1.x", "1.0", true, false),
+            ("1.0", "1.x", true, false),
+            ("1", "1.x", true, false),
+        ] {
+            assert_eq!(at_least(have, need), pins, "pins: {have} >= {need}");
+            assert_eq!(host(have, need), doctor, "doctor: {have} >= {need}");
+        }
     }
 
     #[test]

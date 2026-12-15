@@ -1,7 +1,7 @@
 //! An in-memory [`Backend`]: homes and children in a map, every call recorded, no process. It starts, switches, stops
 //! and kills children the way overlordd's [`Supervisor`](super::Supervisor) does; [`FakeHost::down`] answers every op
-//! `Unavailable`, as a session host that does not answer. For tests (this crate's and `tests/it`) and any harness that
-//! runs no child: `overlord-testkit` cannot hold it, since it never depends on this crate.
+//! `Unavailable`, as a session host that does not answer. Compiled for this crate's tests only: `overlord-testkit`
+//! cannot hold it, since it never depends on this crate.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;

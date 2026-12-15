@@ -265,8 +265,30 @@ pub fn apply(shipped: &PromptDoc, layer: &Layer) -> PromptDoc {
             place => pending.push((place, row.id.clone(), placed)),
         }
     }
-    // Each placed rule goes right after its anchor, after the rules already placed there; a rule whose anchor never
-    // comes (gone, or a loop) is read last, by id.
+    PromptDoc {
+        header: layer
+            .header
+            .as_ref()
+            .map_or_else(|| shipped.header.clone(), |b| b.text.clone()),
+        rules: order_by_anchor(seq, pending)
+            .into_iter()
+            .filter(|(_, p)| p.active)
+            .map(|(_, p)| p.rule)
+            .collect(),
+        footer: layer
+            .footer
+            .as_ref()
+            .map_or_else(|| shipped.footer.clone(), |b| b.text.clone()),
+    }
+}
+
+/// `seq` with each of `pending` inserted right after its anchor (`Place::First`: before every rule), after the rules
+/// already placed there, ids in order; an anchor may be a rule placed in the same pass. A rule whose anchor never comes
+/// (gone, or a loop) is read last, by id. `pending` holds no `Place::Shipped`.
+fn order_by_anchor<T>(
+    mut seq: Vec<(String, T)>,
+    mut pending: Vec<(Place, String, T)>,
+) -> Vec<(String, T)> {
     pending.sort_by(|a, b| a.1.cmp(&b.1));
     let mut runs: BTreeMap<Option<String>, usize> = BTreeMap::new();
     loop {
@@ -297,21 +319,7 @@ pub fn apply(shipped: &PromptDoc, layer: &Layer) -> PromptDoc {
         }
     }
     seq.extend(pending.into_iter().map(|(_, id, placed)| (id, placed)));
-    PromptDoc {
-        header: layer
-            .header
-            .as_ref()
-            .map_or_else(|| shipped.header.clone(), |b| b.text.clone()),
-        rules: seq
-            .into_iter()
-            .filter(|(_, p)| p.active)
-            .map(|(_, p)| p.rule)
-            .collect(),
-        footer: layer
-            .footer
-            .as_ref()
-            .map_or_else(|| shipped.footer.clone(), |b| b.text.clone()),
-    }
+    seq
 }
 
 /// A prose part's text read through `layer`.
@@ -475,7 +483,7 @@ pub fn delta_prose(shipped: &str, target: &str) -> Layer {
 mod tests {
     use super::{
         BlockLayer, Layer, Origin, Place, RuleLayer, RuleWhen, apply, apply_prose, delta,
-        delta_prose,
+        delta_prose, order_by_anchor,
     };
     use crate::prompt_doc::{Example, ExampleKind, PromptDoc, Rule, When};
 
@@ -486,6 +494,29 @@ mod tests {
             body: body.to_owned(),
             examples: Vec::new(),
         }
+    }
+
+    #[test]
+    fn order_by_anchor_places_after_anchors_and_leaves_the_unanchored_last() {
+        let after = |anchor: &str| Place::After(anchor.to_owned());
+        let seq = vec![("s1".to_owned(), ()), ("s2".to_owned(), ())];
+        let pending = [
+            (after("s1"), "b"),
+            (after("s1"), "a"),
+            (Place::First, "f"),
+            (after("a"), "c"),
+            (after("gone"), "z"),
+            (after("y"), "x"),
+            (after("x"), "y"),
+        ]
+        .into_iter()
+        .map(|(place, id)| (place, id.to_owned(), ()))
+        .collect();
+        let order: Vec<String> = order_by_anchor(seq, pending)
+            .into_iter()
+            .map(|(id, ())| id)
+            .collect();
+        assert_eq!(order, ["f", "s1", "a", "c", "b", "s2", "x", "y", "z"]);
     }
 
     fn doc(header: &str, rules: &[Rule], footer: &str) -> PromptDoc {

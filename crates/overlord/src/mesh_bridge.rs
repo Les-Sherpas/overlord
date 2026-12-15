@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use overlord_core::Clock;
@@ -30,6 +30,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::locks::lock;
 use crate::mesh::{DELIVERED, Mesh, MeshPeerFacts, TITLE, join_as, write_line};
 
 /// The lowest pid a proxy takes: above every pid a host hands out (Linux's `pid_max` tops at 2^22, macOS's at
@@ -41,6 +42,8 @@ pub const CARRY_WITHIN: Duration = Duration::from_secs(25);
 /// How long the receiving host waits for its own mesh's receipt: inside [`CARRY_WITHIN`], so the answer still travels
 /// back in time.
 pub const DELIVER_WITHIN: Duration = Duration::from_secs(20);
+/// How long a proxy's join of the local mesh may take: the message "no answer within 5 s" names it.
+const JOIN_WITHIN: Duration = Duration::from_secs(5);
 /// How long a proxy made for an incoming message's sender stays when the route names no such session (yet): the
 /// receiver's reply goes to it.
 const MADE_FOR_A_MESSAGE_KEEP_S: f64 = 300.0;
@@ -120,10 +123,6 @@ pub fn local_peers<S: std::hash::BuildHasher>(
         }
     }
     by_name.into_values().collect()
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The `state` frame a proxy publishes: the session's name as its title and its session id, its directory as its
@@ -291,7 +290,7 @@ impl MeshBridge {
                 .any(|p| p.pid == pid && p.peer.name != peer.name)
         });
         let joined = tokio::time::timeout(
-            Duration::from_secs(5),
+            JOIN_WITHIN,
             join_as(self.mesh.dir(), pid, &proxy_state(&peer)),
         )
         .await
@@ -486,6 +485,7 @@ impl MeshBridge {
     }
 
     /// The pid of `name`'s proxy, when this bridge holds one.
+    #[cfg(test)]
     pub async fn proxy_of(&self, name: &str) -> Option<u32> {
         self.proxies.lock().await.get(name).map(|p| p.pid)
     }

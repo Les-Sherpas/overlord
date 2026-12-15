@@ -15,7 +15,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::time::{Instant, interval_at, timeout_at};
 
-use super::files::{MAX_COMMAND, Request, command_too_long};
+use super::files::{MAX_COMMAND, Request, command_too_long, ms_to_s};
 use super::queue::{Queue, QueueState};
 
 /// Lines of each stream kept: the tail a session reads.
@@ -502,7 +502,7 @@ async fn queued(
     }
     let since = (deps.now)();
     loop {
-        let waited = ((deps.now)() - since) / 1000.0;
+        let waited = ms_to_s((deps.now)() - since);
         if abort.is_some_and(Abort::is_aborted) || waited.round() >= queued_s {
             return Outcome::Refused("cancelled before admission".to_owned());
         }
@@ -624,7 +624,7 @@ mod tests {
             dir,
             &Heartbeat {
                 sessions: 1.0,
-                at: system_now_ms(),
+                at_ms: system_now_ms(),
                 enabled: true,
                 host: crate::processes::measure::HostLoad::Unsampled,
             },

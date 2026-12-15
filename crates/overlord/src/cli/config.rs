@@ -1,7 +1,7 @@
 //! `overlord config get|set|unset|models`, every runtime setting through the settings
 //! library (`crate::config`), with the main session's gate on the ids `MAIN_ONLY` names.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::Error;
 use overlord_core::jobs::USER_PRINCIPAL;
@@ -29,10 +29,6 @@ fn db_and_key(ctx: &mut Ctx) -> Result<(Arc<Mutex<Db>>, String), Error> {
     let db = ctx.take_db()?;
     let key = ctx.key()?.to_owned();
     Ok((Arc::new(Mutex::new(db)), key))
-}
-
-fn lock(db: &Mutex<Db>) -> std::sync::MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The main session's name when `id` is main-session-only (refusing anyone else), else none. `set` and `unset` share it.

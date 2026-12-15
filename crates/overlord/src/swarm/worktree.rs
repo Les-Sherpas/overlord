@@ -334,15 +334,19 @@ fn untrack_remote_branch(exec: &dyn Exec, repo: &str, branch: &str) {
 }
 
 /// The branch a ticket's work is on, in its worktree and on GitHub.
-pub fn subject_branch(slug: &str) -> String {
+pub fn ticket_branch(slug: &str) -> String {
     format!("feat/{slug}")
 }
+
+/// The old names, kept for importers another ticket is editing (`cli/merge.rs`, `swarm/dispatch.rs`,
+/// `swarm/pr_facts.rs`).
+pub use self::{ticket_branch as subject_branch, ticket_worktree as subject_worktree};
 
 /// Create the ticket's worktree and branch, cut from the remote's default branch, tracking `origin/<branch>`: by the
 /// host's `worktree.command` when it names one, else `git worktree add` under [`worktrees_root`]. With `fetch`, the
 /// default branch is fetched first. Refused, leaving no worktree or branch behind, when the branch already exists,
 /// when the command fails, or when what it printed is not a worktree of this repo on that branch at that base.
-pub fn subject_worktree(
+pub fn ticket_worktree(
     exec: &dyn Exec,
     env: &Env,
     repo_given: &str,
@@ -372,7 +376,7 @@ pub fn subject_worktree(
         )));
     }
     let (_, base) = origin_default(exec, &repo, fetch)?;
-    let branch = subject_branch(slug);
+    let branch = ticket_branch(slug);
     if git(
         exec,
         &repo,
@@ -604,7 +608,7 @@ fn take_back(exec: &dyn Exec, repo: &str, before: &[String], candidates: &[Optio
     }
 }
 
-/// Take back a worktree [`subject_worktree`] just made, branch included, when the dispatch that asked for it sent
+/// Take back a worktree [`ticket_worktree`] just made, branch included, when the dispatch that asked for it sent
 /// nothing. Best effort: the caller's own error is the one to report.
 pub fn discard_worktree(exec: &dyn Exec, w: &Worktree) {
     let lock = repo_lock(&w.repo);
@@ -820,7 +824,7 @@ mod tests {
     #[test]
     fn cuts_feat_slug_from_origin_main_under_the_worktrees_root() {
         let f = fx();
-        let wt = subject_worktree(&f.exec, &f.env, &f.repo, "fix-panel", false).unwrap();
+        let wt = ticket_worktree(&f.exec, &f.env, &f.repo, "fix-panel", false).unwrap();
         assert_eq!(wt.branch, "feat/fix-panel");
         assert_eq!(
             wt.path,
@@ -832,7 +836,7 @@ mod tests {
             "feat/fix-panel"
         );
         // A second cut of the same slug is refused.
-        assert!(subject_worktree(&f.exec, &f.env, &f.repo, "fix-panel", false).is_err());
+        assert!(ticket_worktree(&f.exec, &f.env, &f.repo, "fix-panel", false).is_err());
     }
 
     fn no_branch(f: &Fx, branch: &str) -> bool {
@@ -888,20 +892,20 @@ mod tests {
     fn refuses_a_bad_slug_a_root_inside_the_checkout_and_a_missing_origin_head() {
         let f = fx();
         for slug in ["../elsewhere", "a/b", ""] {
-            assert!(subject_worktree(&f.exec, &f.env, &f.repo, slug, false).is_err());
+            assert!(ticket_worktree(&f.exec, &f.env, &f.repo, slug, false).is_err());
         }
         let env = f
             .env
             .clone()
             .with("OVERLORD_WORKTREES", format!("{}/.worktrees", f.repo));
-        let err = subject_worktree(&f.exec, &env, &f.repo, "inside", false).unwrap_err();
+        let err = ticket_worktree(&f.exec, &env, &f.repo, "inside", false).unwrap_err();
         assert!(err.message().contains("inside the shared checkout"));
         sh(
             &f.exec,
             &f.repo,
             &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
         );
-        let err = subject_worktree(&f.exec, &f.env, &f.repo, "no-default", false).unwrap_err();
+        let err = ticket_worktree(&f.exec, &f.env, &f.repo, "no-default", false).unwrap_err();
         assert!(err.message().contains("origin/HEAD"));
         assert!(!f.dir.join("worktrees/repo/no-default").exists());
         assert_eq!(
@@ -920,7 +924,7 @@ mod tests {
             &["clone", "-q", "--bare", &f.repo, &remote],
         );
         sh(&f.exec, &f.repo, &["remote", "add", "origin", &remote]);
-        subject_worktree(&f.exec, &f.env, &f.repo, "wide", false).unwrap();
+        ticket_worktree(&f.exec, &f.env, &f.repo, "wide", false).unwrap();
         assert_eq!(
             sh(
                 &f.exec,
@@ -943,7 +947,7 @@ mod tests {
                 "+refs/heads/main:refs/remotes/origin/main",
             ],
         );
-        let narrow = subject_worktree(&f.exec, &f.env, &f.repo, "narrow", false).unwrap();
+        let narrow = ticket_worktree(&f.exec, &f.env, &f.repo, "narrow", false).unwrap();
         assert!(
             sh(
                 &f.exec,
@@ -988,7 +992,7 @@ mod tests {
         let made: Vec<Result<Worktree, Error>> = std::thread::scope(|scope| {
             let threads: Vec<_> = slugs
                 .iter()
-                .map(|slug| scope.spawn(|| subject_worktree(&f.exec, &f.env, &f.repo, slug, false)))
+                .map(|slug| scope.spawn(|| ticket_worktree(&f.exec, &f.env, &f.repo, slug, false)))
                 .collect();
             threads.into_iter().map(|t| t.join().unwrap()).collect()
         });
@@ -1037,7 +1041,7 @@ mod tests {
             ],
         );
         assert_ne!(git(&f.exec, &f.repo, &["fetch", "-q"]).code, 0);
-        subject_worktree(&f.exec, &f.env, &f.repo, "next", false).unwrap();
+        ticket_worktree(&f.exec, &f.env, &f.repo, "next", false).unwrap();
         sh(&f.exec, &f.repo, &["fetch", "-q"]);
         assert!(
             sh(
@@ -1060,7 +1064,7 @@ mod tests {
         );
         sh(&f.exec, &f.repo, &["remote", "add", "origin", &remote]);
         let exec = Faulty::new(&f, "config branch.feat/x.remote origin", Fault::Fail);
-        let err = subject_worktree(&exec, &f.env, &f.repo, "x", false).unwrap_err();
+        let err = ticket_worktree(&exec, &f.env, &f.repo, "x", false).unwrap_err();
         assert!(
             err.message()
                 .contains("cannot make feat/x track origin/feat/x"),
@@ -1077,7 +1081,7 @@ mod tests {
     fn a_failing_worktree_add_is_refused_naming_the_path() {
         let f = fx();
         let exec = Faulty::new(&f, "worktree add", Fault::Fail);
-        let err = subject_worktree(&exec, &f.env, &f.repo, "nope", false).unwrap_err();
+        let err = ticket_worktree(&exec, &f.env, &f.repo, "nope", false).unwrap_err();
         let path = f.dir.join("worktrees/repo/nope");
         assert!(
             err.message()
@@ -1091,7 +1095,7 @@ mod tests {
     #[test]
     fn only_a_clean_linked_worktree_is_removed_never_the_repository_itself() {
         let f = fx();
-        let wt = subject_worktree(&f.exec, &f.env, &f.repo, "tidy", false).unwrap();
+        let wt = ticket_worktree(&f.exec, &f.env, &f.repo, "tidy", false).unwrap();
         std::fs::write(Path::new(&wt.path).join("draft.txt"), "x\n").unwrap();
         assert_eq!(
             remove_clean_worktree(&f.exec, &f.repo, &wt.path),

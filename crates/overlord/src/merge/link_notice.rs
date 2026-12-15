@@ -211,11 +211,11 @@ fn left_text(left: &[LeftLink]) -> String {
         .join(", ")
 }
 
-async fn send(s: &Swarm, t: &Slot, notice: &TaskLinkNotice, prose: &str) -> Result<bool, Error> {
+async fn send(s: &Swarm, slot: &Slot, notice: &TaskLinkNotice, prose: &str) -> Result<bool, Error> {
     tell_holder(
         &s.db,
         s.notify.as_ref(),
-        t,
+        slot,
         &notice.subject(),
         None,
         &notice.body(prose),
@@ -223,21 +223,21 @@ async fn send(s: &Swarm, t: &Slot, notice: &TaskLinkNotice, prose: &str) -> Resu
     .await
 }
 
-/// Tell slot `t`'s holder that `check` failed on `head`, its pull request `pr`'s head, with its failed `step`. True
+/// Tell `slot`'s holder that `check` failed on `head`, its pull request `pr`'s head, with its failed `step`. True
 /// when told; false when no live session holds the slot.
 pub async fn tell_check_red(
     s: &Swarm,
-    t: &Slot,
+    slot: &Slot,
     pr: i64,
     head: &str,
     check: &CiCheck,
     step: &FailedStep,
 ) -> Result<bool, Error> {
     let notice = TaskLinkNotice::new(
-        &t.slug,
+        &slot.slug,
         LinkEvent::CheckRed {
-            slot: t.slot_no,
-            repo: t.repo.to_lowercase(),
+            slot: slot.slot_no,
+            repo: slot.repo.to_lowercase(),
             pr,
             head: head.to_owned(),
             check: check.name.clone(),
@@ -253,18 +253,18 @@ pub async fn tell_check_red(
          check.\n\n{}",
         check.name,
         short(head),
-        t.repo,
-        t.label(),
+        slot.repo,
+        slot.label(),
         step.text(),
     );
-    send(s, t, &notice, &prose).await
+    send(s, slot, &notice, &prose).await
 }
 
-/// Tell slot `t`'s holder that `check` failed in the `on` pipeline (push or tag) of `sha` on its base, after its pull
+/// Tell `slot`'s holder that `check` failed in the `on` pipeline (push or tag) of `sha` on its base, after its pull
 /// request `pr` merged, with the failed `step`. True when told; false when no live session holds the slot.
 pub async fn tell_post_merge_red(
     s: &Swarm,
-    t: &Slot,
+    slot: &Slot,
     pr: i64,
     sha: &str,
     on: PostMergeOn,
@@ -272,10 +272,10 @@ pub async fn tell_post_merge_red(
     step: &FailedStep,
 ) -> Result<bool, Error> {
     let notice = TaskLinkNotice::new(
-        &t.slug,
+        &slot.slug,
         LinkEvent::CheckRed {
-            slot: t.slot_no,
-            repo: t.repo.to_lowercase(),
+            slot: slot.slot_no,
+            repo: slot.repo.to_lowercase(),
             pr,
             head: sha.to_owned(),
             check: check.name.clone(),
@@ -295,25 +295,25 @@ pub async fn tell_post_merge_red(
          said once for this commit and check.\n\n{}",
         check.name,
         short(sha),
-        t.base,
-        t.repo,
-        t.label(),
+        slot.base,
+        slot.repo,
+        slot.label(),
         step.text(),
     );
-    send(s, t, &notice, &prose).await
+    send(s, slot, &notice, &prose).await
 }
 
-/// Tell slot `t`'s holder that its pull request merged (as `merge_sha` when GitHub said): `pr-merged` with the task's
+/// Tell `slot`'s holder that its pull request merged (as `merge_sha` when GitHub said): `pr-merged` with the task's
 /// links still to land, or `all-merged` when none is left. Read after the slot's settle recorded its link as merged.
-async fn tell_merged(s: &Swarm, t: &Slot, merge_sha: Option<&str>) -> Result<bool, Error> {
-    let Some(pr) = t.pr else {
+async fn tell_merged(s: &Swarm, slot: &Slot, merge_sha: Option<&str>) -> Result<bool, Error> {
+    let Some(pr) = slot.pr else {
         return Ok(false);
     };
     let (left, merged) = {
         let db = s.db();
         (
-            left_links(&db, &t.workspace, &t.slug)?,
-            merged_links(&db, &t.workspace, &t.slug)?,
+            left_links(&db, &slot.workspace, &slot.slug)?,
+            merged_links(&db, &slot.workspace, &slot.slug)?,
         )
     };
     let merge_sha = merge_sha.map(str::to_owned);
@@ -333,15 +333,15 @@ async fn tell_merged(s: &Swarm, t: &Slot, merge_sha: Option<&str>) -> Result<boo
         let prose = format!(
             "`{}#{pr}` (slot {}) merged{at}: every pull request of this task has merged ({list}). Take the step the \
              task asks next, if any (a release, a deploy check); else close the task (`subject_close` with a note).",
-            t.repo,
-            t.label(),
+            slot.repo,
+            slot.label(),
         );
         let event = LinkEvent::AllMerged {
-            slot: t.slot_no,
+            slot: slot.slot_no,
             merge_sha,
             prs,
         };
-        (TaskLinkNotice::new(&t.slug, event), prose)
+        (TaskLinkNotice::new(&slot.slug, event), prose)
     } else {
         let left: Vec<LeftLink> = left
             .into_iter()
@@ -350,42 +350,42 @@ async fn tell_merged(s: &Swarm, t: &Slot, merge_sha: Option<&str>) -> Result<boo
         let prose = format!(
             "`{}#{pr}` (slot {}) merged{at}. Still to land: {}. Go on with them; close the task once the last one \
              merged.",
-            t.repo,
-            t.label(),
+            slot.repo,
+            slot.label(),
             left_text(&left),
         );
         let event = LinkEvent::PrMerged {
-            slot: t.slot_no,
-            repo: t.repo.to_lowercase(),
+            slot: slot.slot_no,
+            repo: slot.repo.to_lowercase(),
             pr,
             merge_sha,
             left,
         };
-        (TaskLinkNotice::new(&t.slug, event), prose)
+        (TaskLinkNotice::new(&slot.slug, event), prose)
     };
-    send(s, t, &notice, &prose).await
+    send(s, slot, &notice, &prose).await
 }
 
-/// Tell slot `t`'s holder that its pull request was closed unmerged on GitHub and the slot cancelled.
-async fn tell_closed(s: &Swarm, t: &Slot) -> Result<bool, Error> {
-    let Some(pr) = t.pr else {
+/// Tell `slot`'s holder that its pull request was closed unmerged on GitHub and the slot cancelled.
+async fn tell_closed(s: &Swarm, slot: &Slot) -> Result<bool, Error> {
+    let Some(pr) = slot.pr else {
         return Ok(false);
     };
     let notice = TaskLinkNotice::new(
-        &t.slug,
+        &slot.slug,
         LinkEvent::PrClosed {
-            slot: t.slot_no,
-            repo: t.repo.to_lowercase(),
+            slot: slot.slot_no,
+            repo: slot.repo.to_lowercase(),
             pr,
         },
     );
     let prose = format!(
         "`{}#{pr}` (slot {}) was closed unmerged: the slot is cancelled. If its work must still land, open a new pull \
          request and order a slot for it (`merge_order`); else say why in a task note.",
-        t.repo,
-        t.label(),
+        slot.repo,
+        slot.label(),
     );
-    send(s, t, &notice, &prose).await
+    send(s, slot, &notice, &prose).await
 }
 
 /// The event that says a slot's holder was told its pull request merged or closed, or that no live session held it.

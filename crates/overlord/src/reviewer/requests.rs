@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::merge::ci::{HeadChecks, head_checks};
 use crate::merge::slots::{
-    Verdict, event, reassign_reviewer_of_pr, reviewed_slot_of_pr, verdict_on,
+    Verdict, drop_slot_reviewer, event, reassign_reviewer_of_pr, reviewed_slot_of_pr, verdict_on,
 };
 use crate::store::sessions::main_name;
 
@@ -746,70 +746,18 @@ pub fn assign(db: &Db, key: &str, now: f64) -> Result<Vec<Assignment>, Error> {
     let made = db.atomically(|| -> Result<_, Error> {
         let mut idle = idle_reviewers(db, key)?;
         let mut made = Vec::new();
-        let mut waiting: Vec<(ReviewRequest, Option<String>)> = Vec::new();
-        for r in open_requests(db, key)? {
-            if r.state != RequestState::Waiting {
-                continue;
-            }
-            // Only a green head is worth a reviewer's round: a red, running or unread one waits until its checks are
-            // green, and a push meanwhile supersedes it (`request_merge`), so no stale head is reviewed.
-            if let (Some(repo), Some(pr), Some(sha)) = (r.repo.as_deref(), r.pr, r.sha.as_deref())
-                && !matches!(
-                    head_checks(db, key, repo, pr, sha, now)?,
-                    HeadChecks::Green { .. }
-                )
-            {
-                continue;
-            }
-            // A pin on a dead or retired reviewer, or on the author, holds nothing.
-            let pin = match r.pinned.as_deref() {
-                Some(p) if Some(p) != r.author.as_deref() && is_live_reviewer(db, key, p)? => {
-                    Some(p.to_owned())
+        for (mut r, pin) in assignable(db, key, now)? {
+            let chosen = match pin {
+                Some(p) => {
+                    idle.retain(|c| c.session != p);
+                    p
                 }
-                _ => None,
+                None => match take_idle_for(db, key, &r, &mut idle)? {
+                    Some(chosen) => chosen,
+                    None => continue,
+                },
             };
-            waiting.push((r, pin));
-        }
-        waiting.sort_by_key(|(_, pin)| pin.is_none());
-        for (mut r, pin) in waiting {
-            let chosen = if let Some(p) = pin {
-                idle.retain(|c| c.session != p);
-                p
-            } else {
-                // A reviewer that held this request and gave no verdict is passed over while another one lives; a
-                // pool with no other live reviewer hands it back to them rather than let the review wait for nobody.
-                let passed: &[String] = if has_other_live_reviewer(db, key, &r)? {
-                    &r.passed_over
-                } else {
-                    &[]
-                };
-                let Some(at) = idle.iter().position(|c| {
-                    Some(c.session.as_str()) != r.author.as_deref() && !passed.contains(&c.session)
-                }) else {
-                    continue;
-                };
-                idle.remove(at).session
-            };
-            db.conn().execute(
-                "UPDATE review_requests SET state='assigned', reviewer=?1, assigned_ts=?2, nudged_ts=NULL, note='' WHERE id=?3",
-                params![chosen, now, r.id],
-            )?;
-            if let (Some(repo), Some(pr)) = (r.repo.as_deref(), r.pr) {
-                reassign_reviewer_of_pr(db, key, repo, pr, Some(&chosen), now)?;
-                if let Some(s) = reviewed_slot_of_pr(db, key, repo, pr)? {
-                    event(
-                        db,
-                        key,
-                        s.slot_no,
-                        now,
-                        "review-asked",
-                        r.sha.as_deref().unwrap_or(""),
-                    )?;
-                }
-            }
-            r.assigned_ts = Some(now);
-            r.reviewer = Some(chosen.clone());
-            r.state = RequestState::Assigned;
+            hand_to(db, key, &mut r, &chosen, now)?;
             made.push(Assignment {
                 request: r,
                 reviewer: chosen,
@@ -852,19 +800,7 @@ pub fn take_back(db: &Db, key: &str, id: i64, now: f64, why: &str) -> Result<(),
             (r.repo.as_deref(), r.pr, r.reviewer.as_deref())
             && let Some(s) = reviewed_slot_of_pr(db, key, repo, pr)?
         {
-            db.conn().execute(
-                "UPDATE merge_slot SET reviewer=NULL, updated_ts=?1
-                 WHERE workspace=?2 AND slot_no=?3 AND reviewer=?4",
-                params![now, key, s.slot_no, reviewer],
-            )?;
-            event(
-                db,
-                key,
-                s.slot_no,
-                now,
-                "reviewer-dropped",
-                &format!("{reviewer}: {why}"),
-            )?;
+            drop_slot_reviewer(db, key, s.slot_no, reviewer, why, now)?;
         }
         Ok(())
     })

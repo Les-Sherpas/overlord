@@ -206,43 +206,43 @@ async fn tell_one(
 
 /// `merge.auto-merge` is `ask` and the user has not approved this callable slot: raise the HIGH pin that asks them (once
 /// per head) and tell the orchestrator to wait for the approval. True while the pin should stay open.
-async fn ask_user(s: &Swarm, t: &Slot, why: &str, now: f64) -> Result<bool, Error> {
-    let key = &t.workspace;
-    if !event_logged(&s.db(), key, t.slot_no, ASKED, &t.head_sha)? {
-        let effect = deploy_effect(&s.db(), key, t)?;
-        let pin = ask_pin(t, why, effect);
-        Pins::new(&s.db(), key).keep_source_pin(&pin_source(t.slot_no), now, Some(&pin))?;
-        event(&s.db(), key, t.slot_no, now, ASKED, &t.head_sha)?;
+async fn ask_user(s: &Swarm, slot: &Slot, why: &str, now: f64) -> Result<bool, Error> {
+    let key = &slot.workspace;
+    if !event_logged(&s.db(), key, slot.slot_no, ASKED, &slot.head_sha)? {
+        let effect = deploy_effect(&s.db(), key, slot)?;
+        let pin = ask_pin(slot, why, effect);
+        Pins::new(&s.db(), key).keep_source_pin(&pin_source(slot.slot_no), now, Some(&pin))?;
+        event(&s.db(), key, slot.slot_no, now, ASKED, &slot.head_sha)?;
         let body = format!(
             "slot {} ({}) is ready to call: {why}. merge.auto-merge is ask: overlord asked the user (a HIGH note naming \
              its pull request, base {} and {effect}); you are told once they approved it, then call it. Do not \
              call it before.",
-            t.label(),
-            t.name(),
-            t.base
+            slot.label(),
+            slot.name(),
+            slot.base
         );
-        tell(s, t, &body, "ask").await;
+        tell(s, slot, &body, "ask").await;
     }
     Ok(true)
 }
 
 /// The HIGH note that asks the user whether the slot may be called: its pull request, base and deploy effect, and the
 /// command that approves it.
-fn ask_pin(t: &Slot, why: &str, effect: &str) -> PinInput {
-    let pr = t.pr.unwrap_or_default();
+fn ask_pin(slot: &Slot, why: &str, effect: &str) -> PinInput {
+    let pr = slot.pr.unwrap_or_default();
     PinInput {
         title: fit_title(
-            &format!("Call merge slot {} ({})?", t.label(), t.name()),
+            &format!("Call merge slot {} ({})?", slot.label(), slot.name()),
             "Call a merge slot?",
         ),
         text: format!(
             "- {} into `{}`: {why}\n- {effect}\n- approve the call: `overlord merge approve --slot {}`",
-            t.name(),
-            t.base,
-            t.slot_no
+            slot.name(),
+            slot.base,
+            slot.slot_no
         ),
-        links: vec![format!("https://github.com/{}/pull/{pr}", t.repo)],
-        cmd: Some(format!("overlord merge approve --slot {}", t.slot_no)),
+        links: vec![format!("https://github.com/{}/pull/{pr}", slot.repo)],
+        cmd: Some(format!("overlord merge approve --slot {}", slot.slot_no)),
         level: Level::High,
         until: None,
         expires_in: None,
@@ -251,12 +251,11 @@ fn ask_pin(t: &Slot, why: &str, effect: &str) -> PinInput {
 }
 
 /// Why the slot's review lets it merge now, for the notice; `None` while it does not.
-fn review_lets_merge(db: &Db, key: &str, t: &Slot) -> Result<Option<&'static str>, Error> {
-    let gate = review_gate(db, key, &t.repo)?;
-    Ok(match review_state(db, key, t, gate)? {
+fn review_lets_merge(db: &Db, key: &str, slot: &Slot) -> Result<Option<&'static str>, Error> {
+    let gate = review_gate(db, key, &slot.repo)?;
+    Ok(match review_state(db, key, slot, gate)? {
         ReviewState::Approved => Some("approved"),
-        ReviewState::None => Some("it asks no review"),
-        ReviewState::Pending if low_risk_head(db, key, t)? => {
+        ReviewState::Pending if low_risk_head(db, key, slot)? => {
             Some("low-risk, so it merges before its review")
         }
         ReviewState::Pending | ReviewState::Changes => None,
@@ -264,14 +263,14 @@ fn review_lets_merge(db: &Db, key: &str, t: &Slot) -> Result<Option<&'static str
 }
 
 /// Tell the orchestrator `body`, else the main session; true once one of them took it. A failure is logged.
-async fn tell(s: &Swarm, t: &Slot, body: &str, what: &str) -> bool {
-    match tell_orchestrator(&s.db, s.notify.as_ref(), t, None, body).await {
+async fn tell(s: &Swarm, slot: &Slot, body: &str, what: &str) -> bool {
+    match tell_orchestrator(&s.db, s.notify.as_ref(), slot, None, body).await {
         Ok(_) => true,
         Err(e) => {
             tracing::warn!(
                 "overlordd: slots {}: {}: {what}: nobody told: {}",
-                t.workspace,
-                t.label(),
+                slot.workspace,
+                slot.label(),
                 e.message()
             );
             false
@@ -284,8 +283,8 @@ fn pin_source(slot_no: i64) -> String {
 }
 
 /// The main session's pin about a slot left uncalled `idle` seconds.
-fn uncalled_pin(t: &Slot, why: &str, orchestrator: Option<&str>, idle: f64) -> PinInput {
-    let pr = t.pr.unwrap_or_default();
+fn uncalled_pin(slot: &Slot, why: &str, orchestrator: Option<&str>, idle: f64) -> PinInput {
+    let pr = slot.pr.unwrap_or_default();
     let who = orchestrator.map_or_else(
         || "no orchestrator runs".to_owned(),
         |o| format!("the orchestrator {o} was told and nudged"),
@@ -294,7 +293,7 @@ fn uncalled_pin(t: &Slot, why: &str, orchestrator: Option<&str>, idle: f64) -> P
         title: fit_title(
             &format!(
                 "Merge slot {} uncalled for {} min",
-                t.label(),
+                slot.label(),
                 minutes(idle)
             ),
             "Merge slot uncalled",
@@ -302,10 +301,10 @@ fn uncalled_pin(t: &Slot, why: &str, orchestrator: Option<&str>, idle: f64) -> P
         text: format!(
             "- {} is ready to call: {why}\n- its base holds no call; {who}\n- message the orchestrator to call it \
              (`merge_call` with `slot`: {})",
-            t.name(),
-            t.slot_no
+            slot.name(),
+            slot.slot_no
         ),
-        links: vec![format!("https://github.com/{}/pull/{pr}", t.repo)],
+        links: vec![format!("https://github.com/{}/pull/{pr}", slot.repo)],
         cmd: None,
         level: Level::High,
         until: None,
@@ -348,22 +347,22 @@ fn event_ts(
         .flatten())
 }
 
-/// Whether another slot of `t`'s base is called now.
-fn base_has_call(db: &Db, key: &str, t: &Slot) -> Result<bool, Error> {
+/// Whether another slot of `slot`'s base is called now.
+fn base_has_call(db: &Db, key: &str, slot: &Slot) -> Result<bool, Error> {
     Ok(db
         .conn()
         .query_row(
             "SELECT 1 FROM merge_slot WHERE workspace=?1 AND repo=lower(?2) AND base=?3 AND state='called'
              AND slot_no<>?4 LIMIT 1",
-            params![key, t.repo, t.base, t.slot_no],
+            params![key, slot.repo, slot.base, slot.slot_no],
             |_| Ok(()),
         )
         .optional()?
         .is_some())
 }
 
-/// When the last call of `t`'s base ended: its merge, expiry, revoke, cancel or close.
-fn base_freed_ts(db: &Db, key: &str, t: &Slot) -> Result<Option<f64>, Error> {
+/// When the last call of `slot`'s base ended: its merge, expiry, revoke, cancel or close.
+fn base_freed_ts(db: &Db, key: &str, slot: &Slot) -> Result<Option<f64>, Error> {
     let kinds = CALL_ENDED
         .iter()
         .map(|k| format!("'{k}'"))
@@ -375,7 +374,7 @@ fn base_freed_ts(db: &Db, key: &str, t: &Slot) -> Result<Option<f64>, Error> {
              WHERE e.workspace=?1 AND s.repo=lower(?2) AND s.base=?3 AND s.called_ts IS NOT NULL
              AND e.kind IN ({kinds})"
         ),
-        params![key, t.repo, t.base],
+        params![key, slot.repo, slot.base],
         |r| r.get::<_, Option<f64>>(0),
     )?)
 }

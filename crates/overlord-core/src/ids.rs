@@ -10,6 +10,7 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 const MAX_SAFE: u64 = (1 << 53) - 1;
 
 /// The cells an id takes in a line or a panel row; a longer one overflows rather than being cut.
+#[cfg(test)]
 pub(crate) const ID_SLOT: usize = 3;
 
 /// The id spelling `n`; above `2^53 − 1` it is not an id number (TS's `RangeError`).
@@ -62,6 +63,7 @@ pub fn next_seq(after: u64) -> u64 {
 }
 
 /// `id` padded with spaces to `ID_SLOT` UTF-16 units (`padEnd`), never cut.
+#[cfg(test)]
 pub fn pad_id(id: &str) -> String {
     let len = id.encode_utf16().count();
     format!("{id}{}", " ".repeat(ID_SLOT.saturating_sub(len)))

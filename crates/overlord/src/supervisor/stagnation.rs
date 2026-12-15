@@ -35,9 +35,10 @@ use crate::config::stored::{
     STALL_ESCALATE_MINUTES, STALL_ESCALATE_SETTING, STALL_HUNG_MINUTES, STALL_HUNG_SETTING,
     STALL_PROGRESS_MINUTES, STALL_PROGRESS_SETTING, WORKING_HELD_MINUTES, WORKING_HELD_SETTING,
 };
+use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::processes::files::{
-    Listed, Sample, list_requests, read_output, read_sample, write_sample,
+    Admit, Listed, Output, Sample, list_requests, read_output, read_sample, write_sample,
 };
 use crate::processes::runner::DEADLINE_CODE;
 use crate::processes::tree::{Leaf, ProcessTrees, TreeReading};
@@ -100,11 +101,6 @@ pub struct StagnationDeps<'a> {
     pub processes: Option<&'a Path>,
     pub trees: &'a dyn ProcessTrees,
     pub exec: &'a dyn Exec,
-}
-
-fn lock<'a>(d: &StagnationDeps<'a>) -> std::sync::MutexGuard<'a, Db> {
-    d.db.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A working session's head ticket.
@@ -234,10 +230,11 @@ pub struct RunReading {
     /// When the run was admitted (or queued, before its admit), epoch seconds.
     pub started: f64,
     pub pid: u32,
-    /// When its tree last used more than [`IDLE_CPU_SHARE`] of a core; `None` when its tree could not be read.
-    pub busy_at: Option<f64>,
-    /// When its output last grew (its start when it never printed).
-    pub output_at: f64,
+    /// When its tree last used more than [`IDLE_CPU_SHARE`] of a core, epoch seconds; `None` when its tree could not be
+    /// read.
+    pub busy_at_s: Option<f64>,
+    /// When its output last grew (its start when it never printed), epoch seconds.
+    pub output_at_s: f64,
     pub tail: Vec<String>,
     pub leaf: Option<Leaf>,
 }
@@ -245,7 +242,7 @@ pub struct RunReading {
 impl RunReading {
     /// Since when it has been idle and silent both; `None` when its CPU could not be read (never hung on output alone).
     pub fn quiet_since(&self) -> Option<f64> {
-        Some(self.busy_at?.max(self.output_at).max(self.started))
+        Some(self.busy_at_s?.max(self.output_at_s).max(self.started))
     }
 }
 
@@ -253,14 +250,14 @@ impl RunReading {
 /// of the wall time between them. A first reading has no history: it counts as busy now.
 pub fn next_sample(last: Option<&Sample>, cpu_ms: f64, now: f64) -> Sample {
     let busy =
-        last.is_none_or(|s| cpu_ms - s.cpu_ms > IDLE_CPU_SHARE * (now - s.at).max(0.0) * 1000.0);
+        last.is_none_or(|s| cpu_ms - s.cpu_ms > IDLE_CPU_SHARE * (now - s.at_s).max(0.0) * 1000.0);
     Sample {
         cpu_ms,
-        at: now,
-        busy_at: if busy {
+        at_s: now,
+        busy_at_s: if busy {
             now
         } else {
-            last.map_or(now, |s| s.busy_at)
+            last.map_or(now, |s| s.busy_at_s)
         },
     }
 }
@@ -419,7 +416,7 @@ pub fn body(v: &Verdict, session: &str, name: &str, now: f64) -> String {
             when(run.called),
             mins(now - run.called)
         ));
-        match run.busy_at {
+        match run.busy_at_s {
             Some(busy) => lines.push(format!(
                 "- its processes (pid {}{}): under {}% of a core since {} ({})",
                 run.pid,
@@ -436,13 +433,13 @@ pub fn body(v: &Verdict, session: &str, name: &str, now: f64) -> String {
         if run.tail.is_empty() {
             lines.push(format!(
                 "- output: none since it started ({})",
-                mins(now - run.output_at)
+                mins(now - run.output_at_s)
             ));
         } else {
             lines.push(format!(
                 "- output: none since {} ({}); its last lines:",
-                when(run.output_at),
-                mins(now - run.output_at)
+                when(run.output_at_s),
+                mins(now - run.output_at_s)
             ));
             let fence = fence_for(&run.tail);
             lines.push(format!("{fence}text"));
@@ -522,14 +519,17 @@ fn read_run(
     tree: Option<&TreeReading>,
     now: f64,
 ) -> RunReading {
-    let started = listed.admit.as_ref().map_or(listed.request.at, |a| a.at) / 1000.0;
+    let started = listed
+        .admit
+        .as_ref()
+        .map_or_else(|| listed.request.at_s(), Admit::at_s);
     let output = read_output(dir, &listed.id);
-    let busy_at = tree.map(|t| {
+    let busy_at_s = tree.map(|t| {
         let sample = next_sample(read_sample(dir, &listed.id).as_ref(), t.cpu_ms, now);
         if let Err(e) = write_sample(dir, &listed.id, &sample) {
             tracing::info!("stagnation: sample of {} not written: {e}", listed.id);
         }
-        sample.busy_at
+        sample.busy_at_s
     });
     RunReading {
         command: listed.request.command.clone(),
@@ -537,8 +537,8 @@ fn read_run(
         called: call.started,
         started,
         pid: listed.request.pid,
-        busy_at,
-        output_at: output.as_ref().map_or(started, |o| o.at / 1000.0),
+        busy_at_s,
+        output_at_s: output.as_ref().map_or(started, Output::at_s),
         tail: output.map_or_default(|o| o.tail),
         leaf: tree.and_then(|t| t.leaf.clone()),
     }
@@ -619,7 +619,7 @@ fn db_ts(db: &Db, sql: &str, key: &str, slug: &str) -> Result<Option<f64>, Error
 /// opening or its wait's release.
 async fn newest_artifact(d: &StagnationDeps<'_>, row: &Row) -> Result<(f64, &'static str), Error> {
     let (note, watcher, merge) = {
-        let db = lock(d);
+        let db = lock(d.db);
         (
             db_ts(
                 &db,
@@ -727,7 +727,7 @@ async fn notify_main(
     body: &str,
     line: &str,
 ) -> Result<bool, Error> {
-    let main = main_name(&lock(d), d.key)?;
+    let main = main_name(&lock(d.db), d.key)?;
     let notice = Notice {
         tag: "supervisor",
         subject,
@@ -742,7 +742,7 @@ async fn notify_main(
         );
         return Ok(false);
     }
-    lock(d).conn().execute(
+    lock(d.db).conn().execute(
         "INSERT INTO supervisor_pushes (workspace, kind, slug, session, mark, text, ts) VALUES (?, ?, ?, ?, ?, ?, ?)",
         rusqlite::params![d.key, kind, slug, session, mark, line, d.now],
     )?;
@@ -754,7 +754,7 @@ async fn notify_main(
 /// `<kind> <slug>`.
 pub async fn check(d: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
     let (thresholds, rows) = {
-        let db = lock(d);
+        let db = lock(d.db);
         (Thresholds::of(&db, d.key)?, rows(&db, d.key)?)
     };
     let requests: Vec<Listed> = d
@@ -766,7 +766,7 @@ pub async fn check(d: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
             continue;
         }
         let Some(session_file) =
-            live_session_file_of(&lock(d), d.key, &row.session, &d.observed.sessions)?
+            live_session_file_of(&lock(d.db), d.key, &row.session, &d.observed.sessions)?
         else {
             continue;
         };
@@ -808,7 +808,7 @@ pub async fn check(d: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
         let line = detail(&verdict, d.now);
         let since = verdict.since().unwrap_or(d.now);
         let since = {
-            let db = lock(d);
+            let db = lock(d.db);
             let fact = Fact {
                 since,
                 detail: line.clone(),
@@ -828,7 +828,7 @@ pub async fn check(d: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
         let mark = format!("{}@{}", p.row.slug, when(since));
         let name = format!("{} {}", p.row.id.as_deref().unwrap_or("null"), p.row.slug);
         let (first, again) = {
-            let db = lock(d);
+            let db = lock(d.db);
             (
                 pushed_at(&db, d.key, "stalled", &mark)?,
                 pushed_at(&db, d.key, "stalled-again", &mark)?,
@@ -875,7 +875,7 @@ async fn check_held_reviews(
     // Each working reviewer's first-held request only: a request pinned to a busy reviewer is assigned at once but not
     // begun, so it is weighed from when the reviewer reached it (`first_held`), and only once it is the first.
     let held: Vec<(ReviewRequest, String, f64)> = {
-        let db = lock(d);
+        let db = lock(d.db);
         let mut reviewers: Vec<String> = Vec::new();
         for r in open_requests(&db, d.key)? {
             if let (RequestState::Assigned, Some(who)) = (r.state, r.reviewer)
@@ -902,7 +902,7 @@ async fn check_held_reviews(
         let what = describe_request(&request);
         let mark = format!("review:{}@{}", request.id, when(since));
         let (first, again) = {
-            let db = lock(d);
+            let db = lock(d.db);
             (
                 pushed_at(&db, d.key, "stalled", &mark)?,
                 pushed_at(&db, d.key, "stalled-again", &mark)?,
@@ -945,7 +945,7 @@ async fn check_held_reviews(
 /// Clear every open `stagnant` row whose ticket no longer reads stalled (moved again, idle, closed): the chip goes,
 /// and nobody is told.
 fn clear_recovered(d: &StagnationDeps<'_>, stalled: &BTreeSet<String>) -> Result<(), Error> {
-    let db = lock(d);
+    let db = lock(d.db);
     let open: Vec<(String, bool)> = db
         .conn()
         .prepare(

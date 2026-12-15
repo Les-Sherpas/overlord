@@ -1121,7 +1121,7 @@ mod processes {
         std::fs::create_dir_all(dir(&t)).unwrap();
         let beat = |at: f64| Heartbeat {
             sessions: 0.0,
-            at,
+            at_ms: at,
             enabled: true,
             host: HostLoad::Measured {
                 cpu: 3000,

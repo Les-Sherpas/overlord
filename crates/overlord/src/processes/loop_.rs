@@ -10,7 +10,7 @@ use overlord_core::state::StateDir;
 use overlord_core::{Clock, Env, Error};
 use overlord_db::Db;
 
-use super::files::processes_dir;
+use super::files::{processes_dir, s_to_ms};
 use super::host::{alive, kill_group, known_session, processes_enabled, working_sessions};
 use super::measure::{HostLoad, HostSampler, LoadMeter};
 use super::pass::{PassDeps, process_pass};
@@ -168,7 +168,7 @@ struct DaemonPass {
 impl AdmissionPass for DaemonPass {
     fn pass(&mut self) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>> {
         Box::pin(async move {
-            let now_ms = self.clock.now() * 1000.0;
+            let now_ms = s_to_ms(self.clock.now());
             // Sessions in a turn cost the pool their baseline.
             let sessions = self.count.refresh(now_ms, self.rpc.as_ref()).await;
             let host = match &mut self.host {

@@ -126,6 +126,7 @@ pub fn waiting_on_one(
     };
     let sessions: Vec<String> = t.session.iter().cloned().collect();
     let facts = Facts {
+        tickets: &tickets,
         asking: pending_asks(db, &sessions)?
             .into_iter()
             .map(|a| a.session)
@@ -133,7 +134,7 @@ pub fn waiting_on_one(
         questions: questions(db, key)?,
         live: live_and_carried(db, key)?,
     };
-    one(db, key, t, &row, &tickets, &facts, now).map(Some)
+    one(db, key, t, &row, &facts, now).map(Some)
 }
 
 /// The row facts a ticket's derivation reads beside its store row.
@@ -225,7 +226,9 @@ fn questions(db: &Db, key: &str) -> Result<HashMap<String, Question>, Error> {
 }
 
 /// What the workspace's facts say once per read, shared by every ticket.
-struct Facts {
+struct Facts<'t> {
+    /// The workspace's ticket list (`store::tickets::list`): a ticket waited behind is named from it.
+    tickets: &'t [Ticket],
     asking: HashSet<String>,
     questions: HashMap<String, Question>,
     live: Vec<Slot>,
@@ -246,6 +249,7 @@ pub fn waiting_on(
         .into_iter()
         .collect();
     let facts = Facts {
+        tickets,
         asking: pending_asks(db, &sessions)?
             .into_iter()
             .map(|a| a.session)
@@ -259,7 +263,7 @@ pub fn waiting_on(
         let Some(row) = rows.get(&t.slug) else {
             continue;
         };
-        out.insert(t.slug.clone(), one(db, key, t, row, tickets, &facts, now)?);
+        out.insert(t.slug.clone(), one(db, key, t, row, &facts, now)?);
     }
     Ok(out)
 }
@@ -269,12 +273,12 @@ fn name_of(t: &Ticket) -> &str {
     t.id.as_deref().unwrap_or(&t.slug)
 }
 
+/// Ticket `t`'s waiting fact: the first of the facts below that holds, in [`WaitingKind`]'s order.
 fn one(
     db: &Db,
     key: &str,
     t: &Ticket,
     row: &Row,
-    tickets: &[Ticket],
     facts: &Facts,
     now: f64,
 ) -> Result<WaitingOn, Error> {
@@ -289,33 +293,8 @@ fn one(
     if let Some(gone) = session_gone(db, key, session, now)? {
         return Ok(gone);
     }
-    // A session holds one ticket, but `subject assign`/`reassign` can hand it a second: the oldest open one runs.
-    let mut open = open_of_session(db, key, session)?.into_iter();
-    let head = open.next();
-    let queued: Vec<String> = open.map(|q| q.slug).collect();
-    if let Some(position) = queued.iter().position(|s| s == &t.slug)
-        && let Some(head) = head.as_ref()
-    {
-        let head_name = tickets
-            .iter()
-            .find(|h| h.slug == head.slug)
-            .map_or(head.slug.as_str(), name_of);
-        let place = if queued.len() > 1 {
-            format!(", {} of {} in its queue", position + 1, queued.len())
-        } else {
-            String::new()
-        };
-        return Ok(WaitingOn {
-            kind: WaitingKind::Queued,
-            text: format!("Queued behind {head_name} · {}", head.title),
-            detail: format!(
-                "{session} runs {head_name} first: this one starts once it closes{place}."
-            ),
-            ticket: Some(head.slug.clone()),
-            note: None,
-            note_body: None,
-            object: format!("{head_name} to close"),
-        });
+    if let Some(queued) = queued_fact(db, key, session, t, facts.tickets)? {
+        return Ok(queued);
     }
     if row.pending_brief {
         return Ok(fact(
@@ -352,60 +331,11 @@ fn one(
         .iter()
         .filter(|m| m.slug == t.slug)
         .max_by(|a, b| a.ordered_ts.total_cmp(&b.ordered_ts));
-    // A wait on its own pull request's merge says less than its live slot does.
-    let own = newest.and_then(|m| {
-        m.pr.map(|pr| format!("https://github.com/{}/pull/{pr}", m.repo))
-    });
-    let waits: Vec<String> = waits_of(db, key, &t.slug)?
-        .into_iter()
-        .filter(|w| w.released.is_none())
-        .filter(|w| {
-            !(w.kind == "merged"
-                && own
-                    .as_ref()
-                    .is_some_and(|o| o.eq_ignore_ascii_case(&w.target)))
-        })
-        .map(|w| wait_words(&w.kind, &w.target))
-        .collect();
-    if let Some(first) = waits.first() {
-        let more = if waits.len() > 1 {
-            format!(" +{}", waits.len() - 1)
-        } else {
-            String::new()
-        };
-        return Ok(fact(
-            WaitingKind::Wait,
-            format!("Waiting for {first}{more}"),
-            format!(
-                "{session} declared a wait: overlord wakes it once every fact holds ({}).",
-                waits.join(", ")
-            ),
-            format!("{first}{more}"),
-        ));
+    if let Some(wait) = wait_fact(db, key, t, session, newest)? {
+        return Ok(wait);
     }
-    // A slot whose own head was read red names the failed checks; the verdict of the ticket's pull request's checks below
-    // (its link's, whatever head GitHub shows) only says that some fail.
-    if let Some(m) = newest
-        && matches!(
-            m.state,
-            SlotState::Preparing | SlotState::Ready | SlotState::Expired
-        )
-        && let Some(ci) = slot_ci(db, key, m.slot_no)?
-    {
-        let red = ci.red_on(&m.head_sha);
-        if !red.is_empty() {
-            let slot_pr = m.pr.map_or_else(|| m.label(), |n| format!("#{n}"));
-            return Ok(fact(
-                WaitingKind::CiFailing,
-                format!("CI red: {} · {slot_pr}", names(&red)),
-                format!(
-                    "{} failed on {slot_pr}'s head {}: {session} fixes it and pushes; a red head is neither reviewed nor called.",
-                    names(&red),
-                    short(&m.head_sha)
-                ),
-                format!("CI fix on {slot_pr}"),
-            ));
-        }
+    if let Some(red) = slot_red_fact(db, key, session, newest)? {
+        return Ok(red);
     }
     let pr = row.pr.map(|n| format!("#{n}"));
     let checks = row.pr_checks;
@@ -419,7 +349,7 @@ fn one(
     }
     // An ordered slot holds no pull request yet: the ticket waits on its own session's work, not on the merge.
     if let Some(m) = newest.filter(|m| m.state != SlotState::Ordered) {
-        return merge_fact(db, key, m, &facts.live, tickets, now);
+        return merge_fact(db, key, m, facts, now);
     }
     if let (Some(pr), Some("pending")) = (&pr, checks) {
         return Ok(fact(
@@ -437,6 +367,121 @@ fn one(
         ),
         String::new(),
     ))
+}
+
+/// Ticket `t` queued behind the open ticket its `session` runs first, if it is. A session holds one ticket, but
+/// `subject assign`/`reassign` can hand it a second: the oldest open one runs.
+fn queued_fact(
+    db: &Db,
+    key: &str,
+    session: &str,
+    t: &Ticket,
+    tickets: &[Ticket],
+) -> Result<Option<WaitingOn>, Error> {
+    let mut open = open_of_session(db, key, session)?.into_iter();
+    let head = open.next();
+    let queued: Vec<String> = open.map(|q| q.slug).collect();
+    let (Some(position), Some(head)) = (queued.iter().position(|s| s == &t.slug), head.as_ref())
+    else {
+        return Ok(None);
+    };
+    let head_name = tickets
+        .iter()
+        .find(|h| h.slug == head.slug)
+        .map_or(head.slug.as_str(), name_of);
+    let place = if queued.len() > 1 {
+        format!(", {} of {} in its queue", position + 1, queued.len())
+    } else {
+        String::new()
+    };
+    Ok(Some(WaitingOn {
+        kind: WaitingKind::Queued,
+        text: format!("Queued behind {head_name} · {}", head.title),
+        detail: format!("{session} runs {head_name} first: this one starts once it closes{place}."),
+        ticket: Some(head.slug.clone()),
+        note: None,
+        note_body: None,
+        object: format!("{head_name} to close"),
+    }))
+}
+
+/// The waits `session` declared for ticket `t` that overlord has not released, if any. A wait on the merge of the pull
+/// request of `newest`, its newest live slot, says less than that slot does, so it is left out.
+fn wait_fact(
+    db: &Db,
+    key: &str,
+    t: &Ticket,
+    session: &str,
+    newest: Option<&Slot>,
+) -> Result<Option<WaitingOn>, Error> {
+    let own = newest.and_then(|m| {
+        m.pr.map(|pr| format!("https://github.com/{}/pull/{pr}", m.repo))
+    });
+    let waits: Vec<String> = waits_of(db, key, &t.slug)?
+        .into_iter()
+        .filter(|w| w.released.is_none())
+        .filter(|w| {
+            !(w.kind == "merged"
+                && own
+                    .as_ref()
+                    .is_some_and(|o| o.eq_ignore_ascii_case(&w.target)))
+        })
+        .map(|w| wait_words(&w.kind, &w.target))
+        .collect();
+    let Some(first) = waits.first() else {
+        return Ok(None);
+    };
+    let more = if waits.len() > 1 {
+        format!(" +{}", waits.len() - 1)
+    } else {
+        String::new()
+    };
+    Ok(Some(fact(
+        WaitingKind::Wait,
+        format!("Waiting for {first}{more}"),
+        format!(
+            "{session} declared a wait: overlord wakes it once every fact holds ({}).",
+            waits.join(", ")
+        ),
+        format!("{first}{more}"),
+    )))
+}
+
+/// The checks that failed on the own head of `newest`, the ticket's newest live slot, while it prepares, is ready or
+/// its call expired. A slot whose own head was read red names the failed checks; the verdict of the ticket's pull
+/// request's checks (its link's, whatever head GitHub shows) only says that some fail.
+fn slot_red_fact(
+    db: &Db,
+    key: &str,
+    session: &str,
+    newest: Option<&Slot>,
+) -> Result<Option<WaitingOn>, Error> {
+    let Some(m) = newest.filter(|m| {
+        matches!(
+            m.state,
+            SlotState::Preparing | SlotState::Ready | SlotState::Expired
+        )
+    }) else {
+        return Ok(None);
+    };
+    let Some(ci) = slot_ci(db, key, m.slot_no)? else {
+        return Ok(None);
+    };
+    let red = ci.red_on(&m.head_sha);
+    if red.is_empty() {
+        return Ok(None);
+    }
+    let slot_pr = m.pr.map_or_else(|| m.label(), |n| format!("#{n}"));
+    Ok(Some(fact(
+        WaitingKind::CiFailing,
+        format!("CI red: {} · {slot_pr}", names(&red)),
+        format!(
+            "{} failed on {slot_pr}'s head {}: {session} fixes it and pushes; a red head is neither reviewed nor called.",
+            names(&red),
+            short(&m.head_sha)
+        ),
+        format!("CI fix on {slot_pr}"),
+    )))
 }
 
 fn session_gone(db: &Db, key: &str, session: &str, now: f64) -> Result<Option<WaitingOn>, Error> {
@@ -476,9 +521,31 @@ fn merge_fact(
         Some(pr) => format!("#{pr}"),
         None => m.label(),
     };
+    if let Some(train) = train_fact(db, key, m, &pr)? {
+        return Ok(train);
+    }
+    if let Some(held) = auto_merge_fact(db, key, m, &pr)? {
+        return Ok(held);
+    }
+    let session = if m.session.is_empty() {
+        "its session"
+    } else {
+        m.session.as_str()
+    };
+    if let Some(call) = call_fact(m, &pr, session, now) {
+        return Ok(call);
+    }
+    if let Some(review) = review_fact(db, key, m, &pr, session, now)? {
+        return Ok(review);
+    }
+    Ok(turn_fact(m, &pr, session, facts))
+}
+
+/// Slot `m` (its pull request `pr` as named) on a merge train: landed with one, or carried by one, declared or live.
+fn train_fact(db: &Db, key: &str, m: &Slot, pr: &str) -> Result<Option<WaitingOn>, Error> {
     if let Some((train_pr, sha, _)) = landed_member(db, key, &m.repo, m.pr.unwrap_or(0))? {
         let train = train_pr.map_or_else(|| "its train".to_owned(), |n| format!("#{n}"));
-        return Ok(fact(
+        return Ok(Some(fact(
             WaitingKind::MergeCall,
             format!("Landed in merge train {train} · {pr}"),
             format!(
@@ -488,31 +555,10 @@ fn merge_fact(
                 short(&sha)
             ),
             format!("merge of train {train}"),
-        ));
+        )));
     }
-    if carried_by_slot(db, key, m.slot_no)?.is_some() {
-        let train = carrying_slot(db, key, m.slot_no)?;
-        let (name, shown) = match &train {
-            Some(t) if t.train_pr.is_some() => {
-                (t.label(), format!("{} ({})", t.label(), t.state.as_str()))
-            }
-            Some(t) => (t.label(), t.label()),
-            None => ("its train".to_owned(), "its train (assembling)".to_owned()),
-        };
-        return Ok(fact(
-            WaitingKind::MergeCall,
-            format!("In merge train {shown} · {pr}"),
-            match train {
-                Some(t) if t.state == crate::merge::train::TrainState::Assembling => format!(
-                    "{pr} rides the merge train {} {driver} declared, which has no pull request yet: it is called \
-                     on nothing of its own, and merges when the train's pull request does.",
-                    t.name(),
-                    driver = t.driver
-                ),
-                _ => format!("{pr} rides merge train {name}: it merges when the train does."),
-            },
-            format!("merge of train {name}"),
-        ));
+    if carried_by_slot(db, key, m.slot_no)?.is_none() {
+        return Ok(None);
     }
     let held = match auto_merge(db, key)? {
         AutoMerge::No if m.state == SlotState::Ready => Some(format!(
@@ -528,39 +574,38 @@ fn merge_fact(
         }
         AutoMerge::Yes | AutoMerge::No | AutoMerge::Ask => None,
     };
-    if let Some(detail) = held {
-        return Ok(fact(
+    Ok(held.map(|detail| {
+        fact(
             WaitingKind::MergeAwaitsUser,
             format!("Merge waits for you · {pr}"),
             detail,
             "merge approval".to_owned(),
-        ));
-    }
-    let session = if m.session.is_empty() {
-        "its session"
-    } else {
-        m.session.as_str()
-    };
-    if m.state == SlotState::Called {
-        let expires = m.expires_ts.map_or_else(String::new, |e| {
-            format!(" within {}m", minutes(e - now).max(0))
-        });
-        return Ok(fact(
-            WaitingKind::MergeCalled,
-            format!("Merge called · {pr}"),
-            format!(
-                "Slot {} is called: overlord lands {pr}{expires}{step}.",
-                m.label(),
-                step = m
-                    .note
-                    .as_deref()
-                    .map_or_else(String::new, |n| format!(" ({n})"))
-            ),
-            format!("merge of {pr}"),
-        ));
-    }
-    if m.state == SlotState::Expired {
-        return Ok(fact(
+        )
+    }))
+}
+
+/// Slot `m`'s call: called, overlord lands it; expired, its `session` marks it ready again.
+fn call_fact(m: &Slot, pr: &str, session: &str, now: f64) -> Option<WaitingOn> {
+    match m.state {
+        SlotState::Called => {
+            let expires = m.expires_ts.map_or_else(String::new, |e| {
+                format!(" within {}m", minutes(e - now).max(0))
+            });
+            Some(fact(
+                WaitingKind::MergeCalled,
+                format!("Merge called · {pr}"),
+                format!(
+                    "Slot {} is called: overlord lands {pr}{expires}{step}.",
+                    m.label(),
+                    step = m
+                        .note
+                        .as_deref()
+                        .map_or_else(String::new, |n| format!(" ({n})"))
+                ),
+                format!("merge of {pr}"),
+            ))
+        }
+        SlotState::Expired => Some(fact(
             WaitingKind::MergeExpired,
             format!("Merge call expired · {pr}"),
             format!(
@@ -568,23 +613,33 @@ fn merge_fact(
                 m.label()
             ),
             format!("requeue of {pr}"),
-        ));
+        )),
+        _ => None,
     }
+}
+
+/// Slot `m`'s review when it holds the merge: changes asked, or waiting for (or under) a pool reviewer.
+fn review_fact(
+    db: &Db,
+    key: &str,
+    m: &Slot,
+    pr: &str,
+    session: &str,
+    now: f64,
+) -> Result<Option<WaitingOn>, Error> {
     let gate = review_gate(db, key, &m.repo)?;
     match review_state(db, key, m, gate)? {
-        ReviewState::Changes => {
-            return Ok(fact(
-                WaitingKind::ReviewChanges,
-                format!("Changes requested · {pr}"),
-                format!(
-                    "The review asked for changes on {pr}'s head: {session} fixes them and asks again."
-                ),
-                format!("review fixes on {pr}"),
-            ));
-        }
+        ReviewState::Changes => Ok(Some(fact(
+            WaitingKind::ReviewChanges,
+            format!("Changes requested · {pr}"),
+            format!(
+                "The review asked for changes on {pr}'s head: {session} fixes them and asks again."
+            ),
+            format!("review fixes on {pr}"),
+        ))),
         ReviewState::Pending => {
             let request = open_merge_request(db, key, &m.repo, m.pr.unwrap_or(0), &m.head_sha)?;
-            return Ok(match request {
+            Ok(Some(match request {
                 Some(r) if r.state == RequestState::Assigned => {
                     let who = r.reviewer.unwrap_or_else(|| "a reviewer".to_owned());
                     fact(
@@ -610,12 +665,16 @@ fn merge_fact(
                         format!("a reviewer for {pr}"),
                     )
                 }
-            });
+            }))
         }
-        ReviewState::Approved | ReviewState::None => {}
+        ReviewState::Approved => Ok(None),
     }
+}
+
+/// Approved slot `m` waiting its turn: still preparing, behind another slot's call on its base, or ready to be called.
+fn turn_fact(m: &Slot, pr: &str, session: &str, facts: &Facts) -> WaitingOn {
     if m.state == SlotState::Preparing {
-        return Ok(fact(
+        return fact(
             WaitingKind::MergePreparing,
             format!("Slot {} attached · {pr}", m.label()),
             format!(
@@ -623,20 +682,21 @@ fn merge_fact(
                 m.label()
             ),
             format!("gate on {pr}"),
-        ));
+        );
     }
-    let holder = live.iter().find(|o| {
+    let holder = facts.live.iter().find(|o| {
         o.state == SlotState::Called
             && o.slug != m.slug
             && o.repo.eq_ignore_ascii_case(&m.repo)
             && o.base == m.base
     });
     if let Some(o) = holder {
-        let other = tickets
+        let other = facts
+            .tickets
             .iter()
             .find(|t| t.slug == o.slug)
             .map_or(o.slug.as_str(), name_of);
-        return Ok(WaitingOn {
+        return WaitingOn {
             kind: WaitingKind::BaseBusy,
             text: format!("Waiting behind a merge on {} · {pr}", m.base),
             detail: format!(
@@ -649,9 +709,9 @@ fn merge_fact(
             note: None,
             note_body: None,
             object: format!("merge base of {pr}"),
-        });
+        };
     }
-    Ok(fact(
+    fact(
         WaitingKind::MergeCall,
         format!("Waiting to be called · {pr}"),
         format!(
@@ -659,7 +719,7 @@ fn merge_fact(
             m.label()
         ),
         format!("merge call for {pr}"),
-    ))
+    )
 }
 
 #[cfg(test)]

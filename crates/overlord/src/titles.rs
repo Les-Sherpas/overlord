@@ -7,7 +7,7 @@
 //! for [`RETRY_AFTER`]: the navigator keeps its own heuristic title meanwhile, so a failure costs nothing but the call.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlord_core::json::{js_trim, slice_utf16};
@@ -20,6 +20,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Semaphore;
 
 use crate::config::stored::{TITLES_ENABLED, TITLES_MODEL, TITLES_MODEL_DEFAULT};
+use crate::locks::lock;
 use crate::model::{OneShot, json_reply, model_failed};
 use crate::prompts;
 use crate::store::stored::{stored_choice, stored_text};
@@ -216,10 +217,6 @@ impl std::fmt::Debug for Titler {
     }
 }
 
-fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Titler {
     pub fn new(model: Arc<dyn OneShot>, env: Env, clock: Arc<dyn overlord_core::Clock>) -> Titler {
         Titler {
@@ -245,7 +242,7 @@ impl Titler {
         let mut fresh = Vec::new();
         let mut pending = 0;
         {
-            let mut state = locked(&self.state);
+            let mut state = lock(&self.state);
             state.failed.retain(|_, until| *until > now);
             for w in missing {
                 let hash = w.hash();
@@ -277,7 +274,7 @@ impl Titler {
         };
         let titled = self.run_batch(db, key, &batch).await;
         let now = self.clock.now();
-        let mut state = locked(&self.state);
+        let mut state = lock(&self.state);
         let done = match titled {
             Ok(done) => done,
             Err(e) => {
@@ -310,7 +307,7 @@ impl Titler {
         batch: &[Wanted],
     ) -> Result<HashSet<usize>, Error> {
         let (model, template) = {
-            let db = locked(db);
+            let db = lock(db);
             (model_of(&db, key)?, prompts::effective(&db, PROMPT)?)
         };
         let text = prompt(&template, batch, None)?;
@@ -320,7 +317,7 @@ impl Titler {
             .await?;
         let titles = parse_reply(&stdout, batch.len())?;
         let now = self.clock.now();
-        let db = locked(db);
+        let db = lock(db);
         for (at, title) in &titles {
             if let Some(w) = batch.get(*at) {
                 record(&db, &w.hash(), title, &model, now)?;
@@ -331,14 +328,14 @@ impl Titler {
 
     /// Whether nothing is being titled (tests wait on it).
     pub fn idle(&self) -> bool {
-        locked(&self.state).running.is_empty()
+        lock(&self.state).running.is_empty()
     }
 
     /// Forgets the generations of workspace `key`'s sessions that are not among `live`: a session that left the
     /// roster keeps no entry, and one that comes back counts from zero.
     pub fn retain_sessions<'a>(&self, key: &str, live: impl IntoIterator<Item = &'a str>) {
         let live: HashSet<&str> = live.into_iter().collect();
-        locked(&self.state)
+        lock(&self.state)
             .generations
             .retain(|(workspace, session), _| workspace != key || live.contains(session.as_str()));
     }
@@ -346,7 +343,7 @@ impl Titler {
     /// How many batches of `session` in workspace `key` have ended: the change stream's `titles:<session>`
     /// fingerprint, which moves each time that session's titles land or fail.
     pub fn generation(&self, key: &str, session: &str) -> u64 {
-        locked(&self.state)
+        lock(&self.state)
             .generations
             .get(&(key.to_owned(), session.to_owned()))
             .copied()

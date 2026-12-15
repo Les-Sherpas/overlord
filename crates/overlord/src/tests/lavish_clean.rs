@@ -262,7 +262,7 @@ fn the_cron_row_is_seeded_once_daily_and_an_edited_one_is_left_alone() {
 #[test]
 fn the_action_is_declared_and_the_lavish_table_registers_it() {
     assert!(crate::jobs::actions::JOB_ACTIONS.contains(&"artifacts.clean"));
-    let registered: Vec<&str> = crate::jobs::handlers::tables()
+    let registered: Vec<&str> = crate::daemon::compose::job_tables()
         .iter()
         .flatten()
         .map(|(name, _)| *name)

@@ -12,7 +12,7 @@ use overlord_core::exec::{Call, Exec};
 use overlord_core::github::{GithubRepo, OpenPr, PrState, origin_repo_of};
 use overlord_core::json::js_trim;
 
-use super::worktree::subject_branch;
+use super::worktree::ticket_branch;
 use crate::merge::gh::PrView;
 use crate::store::task_links::{Claim, Held, claims};
 
@@ -75,7 +75,7 @@ pub fn ticket_branches(
     branch: Option<&str>,
     worktree: Option<&str>,
 ) -> Vec<String> {
-    let mut names = vec![subject_branch(slug)];
+    let mut names = vec![ticket_branch(slug)];
     names.extend(branch.map(str::to_owned));
     if let Some(w) = worktree {
         names.extend(worktree_branches(exec, w));

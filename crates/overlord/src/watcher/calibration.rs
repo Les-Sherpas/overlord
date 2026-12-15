@@ -86,11 +86,6 @@ impl Ticket {
             .unwrap_or(self.created)
     }
 
-    /// Seconds from the start to `t`; `None` when either is absent.
-    pub fn since_start(&self, t: Option<f64>) -> Option<f64> {
-        Some(t? - self.milestones.start?)
-    }
-
     /// How long each phase took, in seconds, keyed by the phase's name; a phase whose ends are unknown is left out.
     /// `write` is the work before the pull request, `review` the wait for its approval, `call` the wait for the merge
     /// call after the approval, `merge` the call to the merge, `close` the merge to the close.

@@ -629,19 +629,50 @@ fn pr_settled(db: &Db, key: &str, repo: &str, number: i64) -> Result<bool, Error
     Ok(db
         .conn()
         .query_row(
-            "SELECT 1 WHERE EXISTS (
+            concat!(
+                "SELECT 1 WHERE EXISTS (
                SELECT 1 FROM merge_slot q WHERE q.workspace=?1 AND q.repo=lower(?2) AND q.pr=?3
-                 AND (q.state='merged' OR (q.state='cancelled' AND EXISTS (
-                   SELECT 1 FROM merge_event e WHERE e.workspace=q.workspace AND e.slot_no=q.slot_no
-                      AND e.kind='closed-outside'))))
+                 AND ",
+                crate::store::task_links::settled_slot_sql!(),
+                ")
              OR EXISTS (
                SELECT 1 FROM task_links p WHERE p.workspace=?1 AND p.repo=lower(?2) AND p.pr=?3
-                 AND p.state IN ('merged','closed'))",
+                 AND p.state IN ('merged','closed'))"
+            ),
             rusqlite::params![key, repo, number],
             |_| Ok(()),
         )
         .optional()?
         .is_some())
+}
+
+/// The open ticket (of `open`, its slug and worktree) whose worktree holds the document `doc`. The document's path is
+/// canonical; a worktree recorded through a link (`/var` on macOS) is read as one.
+fn ticket_holding(open: Vec<(String, Option<String>)>, doc: &str) -> Option<String> {
+    let holds = |worktree: &str| {
+        let canonical = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.into());
+        Path::new(doc).starts_with(canonical) || Path::new(doc).starts_with(worktree)
+    };
+    open.into_iter()
+        .find(|(_, worktree)| worktree.as_deref().is_some_and(holds))
+        .map(|(slug, _)| slug)
+}
+
+/// Whether `a` and `b` name the same pull request (the repository in any case).
+fn same_pr(a: &Until, b: &Until) -> bool {
+    match (a, b) {
+        (
+            Until::Pr {
+                repo: ra,
+                number: na,
+            },
+            Until::Pr {
+                repo: rb,
+                number: nb,
+            },
+        ) => ra.eq_ignore_ascii_case(rb) && na == nb,
+        _ => false,
+    }
 }
 
 /// The words of a pin's text a condition may be read from: split on spaces and brackets, outer punctuation trimmed.
@@ -841,15 +872,7 @@ impl<'a> Store<'a> {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         if let Some(doc) = &p.doc {
-            // The document's path is canonical; a worktree recorded through a link (`/var` on macOS) is read as one.
-            let holds = |worktree: &str| {
-                let canonical = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.into());
-                Path::new(doc).starts_with(canonical) || Path::new(doc).starts_with(worktree)
-            };
-            return Ok(open
-                .into_iter()
-                .find(|(_, worktree)| worktree.as_deref().is_some_and(holds))
-                .map(|(slug, _)| Until::Ticket(slug)));
+            return Ok(ticket_holding(open, doc).map(Until::Ticket));
         }
         let is_open = |slug: &str| open.iter().any(|(s, _)| s == slug);
         let mut prs: Vec<Until> = Vec::new();
@@ -862,37 +885,12 @@ impl<'a> Store<'a> {
             .chain(words_of(&p.text));
         for word in words {
             if let Some(pr) = pr_of_word(word) {
-                let same = |a: &Until, b: &Until| match (a, b) {
-                    (
-                        Until::Pr {
-                            repo: ra,
-                            number: na,
-                        },
-                        Until::Pr {
-                            repo: rb,
-                            number: nb,
-                        },
-                    ) => ra.eq_ignore_ascii_case(rb) && na == nb,
-                    _ => false,
-                };
-                if !prs.iter().any(|seen| same(seen, &pr)) {
+                if !prs.iter().any(|seen| same_pr(seen, &pr)) {
                     prs.push(pr);
                 }
                 continue;
             }
-            let slug = if word.contains("://") {
-                match (query_value(word, "artifact"), query_value(word, "task")) {
-                    (Some(id), _) => {
-                        crate::lavish::store::get(self.db, self.key, id)?.and_then(|a| a.slug)
-                    }
-                    (None, Some(slug)) => Some(slug.to_owned()),
-                    (None, None) => None,
-                }
-            } else {
-                Some(word.strip_prefix("ticket:").unwrap_or(word).to_owned())
-                    .filter(|s| s.contains('-'))
-            };
-            if let Some(slug) = slug.filter(|s| is_open(s))
+            if let Some(slug) = self.slug_of_word(word)?.filter(|s| is_open(s))
                 && !tickets.contains(&slug)
             {
                 tickets.push(slug);

@@ -16,12 +16,12 @@ use super::facts::{HeadOf, ensure_head_facts};
 use super::gh::{PrView, RepoFacts, read_pr, read_repo, repo_name_of_id};
 use super::policy::{MergeMethod, conventional_owners, gh_account, merge_account};
 use super::slots::{
-    Slot, ask_review, event, event_logged, live_slots, slot_line, subject_pr_of, tell_orchestrator,
-    tell_worker, ticket_label,
+    Slot, ask_review, event, event_logged, live_slots, slot_line, tell_orchestrator, tell_worker,
 };
 use crate::notice::{Notify, OVERLORD};
 use crate::sha::short;
 use crate::store::task_links;
+use crate::store::tickets::{ticket_label, ticket_pr_of};
 use crate::swarm::pr_set::ticket_branches;
 
 /// The `merge_event` kind of a refusal the slots pass told the slot's session, its detail naming the pull request, its
@@ -48,7 +48,7 @@ pub async fn read_repo_now(
         .map_err(Error::internal)?
 }
 
-/// Make `repo` the name of GitHub repository `repo_id` in workspace `key`'s links ([`task_links::adopt_repo`]): the
+/// Make `repo` the name of GitHub repository `repo_id` in workspace `key`'s links ([`super::repo_moves::adopt_repo`]): the
 /// links of a repository that bore the name before move to the name GitHub reports for its id now, read as `repo`'s
 /// account, else to [`task_links::deleted_name`]. A live slot that can no longer land (its repository deleted, or its
 /// pull request's live slot already at the destination) is cancelled at `now` and moved there, in the transaction that
@@ -64,7 +64,7 @@ pub async fn adopt_repo_name(
 ) -> Result<(), Error> {
     let foreign = task_links::foreign_repo_ids(&lock(db), key, repo, repo_id)?;
     if foreign.is_empty() {
-        return task_links::adopt_repo(&lock(db), key, repo, repo_id, &[]).map(|_| ());
+        return super::repo_moves::adopt_repo(&lock(db), key, repo, repo_id, &[]).map(|_| ());
     }
     let account = gh_account(&lock(db), key, repo)?;
     let mut moved = Vec::with_capacity(foreign.len());
@@ -86,9 +86,9 @@ pub async fn adopt_repo_name(
         let db = lock(db);
         db.atomically(|| -> Result<Vec<Slot>, Error> {
             let mut cancelled = Vec::new();
-            for s in task_links::adopt_repo(&db, key, repo, repo_id, &moved)? {
+            for s in super::repo_moves::adopt_repo(&db, key, repo, repo_id, &moved)? {
                 let slot = super::slots::cancel(&db, key, s.slot_no, Some(&note), now)?;
-                task_links::move_slot(&db, key, s.slot_no, &s.to)?;
+                super::repo_moves::move_slot(&db, key, s.slot_no, &s.to)?;
                 cancelled.push(Slot { repo: s.to, ..slot });
             }
             Ok(cancelled)
@@ -159,10 +159,10 @@ pub fn not_conventional(repo: &str, e: &NotConventional) -> String {
 }
 
 /// The other live slots of the slot's repository and base, for the orchestrator's notice.
-pub fn queue_lines(db: &Db, s: &Slot, now: f64) -> Result<Vec<String>, Error> {
-    live_slots(db, &s.workspace)?
+pub fn queue_lines(db: &Db, slot: &Slot, now: f64) -> Result<Vec<String>, Error> {
+    live_slots(db, &slot.workspace)?
         .iter()
-        .filter(|o| o.repo == s.repo && o.base == s.base && o.slot_no != s.slot_no)
+        .filter(|o| o.repo == slot.repo && o.base == slot.base && o.slot_no != slot.slot_no)
         .map(|o| slot_line(db, o, now).map(|line| format!("- {line}")))
         .collect()
 }
@@ -289,7 +289,7 @@ pub async fn attach_pr(
     }
     // A work ticket whose pull request overlordd read attaches pull requests of its own: its links (every one of its
     // branches, its `Ticket: <slug>` marked ones, those stacked on them) or a merge train that carries one of them.
-    let mine = subject_pr_of(&lock(db), key, &slug)?;
+    let mine = ticket_pr_of(&lock(db), key, &slug)?;
     let label = ticket_label(&lock(db), key, &slug)?;
     if let Some(mine) = mine {
         let db = Arc::clone(db);

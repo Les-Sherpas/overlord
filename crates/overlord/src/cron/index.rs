@@ -5,10 +5,10 @@
 //! [`CHANGES_POLL_SECONDS`](super::scheduler::CHANGES_POLL_SECONDS), whichever process the verb ran in.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::Error;
-use overlord_core::compare::compare_strings;
+use overlord_core::errors::one_of;
 use overlord_core::json::{repr, stringify};
 use overlord_db::Db;
 use serde_json::{Map, Value};
@@ -16,7 +16,8 @@ use serde_json::{Map, Value};
 use super::row::{ScheduleRow, assert_cron, format_row, get_row, rows_of, schedule_row};
 use super::scheduler::{FireDeps, fire};
 use super::trigger::{format_paris_iso, trigger};
-use crate::jobs::actions::JOB_ACTIONS;
+use crate::jobs::actions::{JOB_ACTIONS, sorted_job_actions};
+use crate::locks::lock;
 use crate::store::workspaces::assert_workspace;
 use crate::swarm::CronPause;
 
@@ -27,13 +28,6 @@ pub struct CronRowInput<'a> {
     pub schedule: &'a str,
     pub action: &'a str,
     pub args: &'a Value,
-}
-
-/// The declared actions, sorted, as the refusals list them.
-pub(crate) fn known_actions() -> String {
-    let mut known = JOB_ACTIONS.to_vec();
-    known.sort_by(|a, b| compare_strings(a, b));
-    known.join(", ")
 }
 
 /// Tell the scheduler a row changed: appended to `cron_changes`, which names the cron by its own
@@ -75,13 +69,12 @@ pub fn add(
         )));
     }
     trigger(row.schedule)?;
-    if !JOB_ACTIONS.contains(&row.action) {
-        return Err(Error::refused(format!(
-            "unknown action {}: one of {}",
-            repr(row.action),
-            known_actions()
-        )));
-    }
+    one_of(
+        row.action,
+        &sorted_job_actions(),
+        "unknown action",
+        Some(&repr(row.action)),
+    )?;
     if !row.args.is_object() {
         return Err(Error::refused("args must be a JSON object"));
     }
@@ -170,10 +163,6 @@ pub fn listing(db: &Db, key: &str) -> Result<Vec<ScheduleRow>, Error> {
         .collect()
 }
 
-fn lock(db: &Mutex<Db>) -> std::sync::MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// `cron run`: fire one row now through the scheduler's own path, refusing what `fire` would only log. The row and
 /// the `job` it queued.
 pub async fn run_now(
@@ -188,7 +177,7 @@ pub async fn run_now(
             "schedule {}: action {} has no handler: one of {}",
             repr(name),
             repr(&row.action),
-            known_actions()
+            sorted_job_actions().join(", ")
         )));
     }
     if !row.enabled {

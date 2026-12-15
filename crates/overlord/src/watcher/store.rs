@@ -248,23 +248,37 @@ pub fn due(db: &Db, now: f64, limit: usize) -> Result<Vec<(String, String)>, Err
     Ok(out)
 }
 
-/// A successful run: the new state, the session and cursor it read to, the model, and the next run it scheduled. A
-/// history point lands when the state moved enough (its first point included).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one row's success carries every column it writes"
-)]
+/// Where a run read the ticket's session to: its session file and the cursor past the last entry read. `None` writes
+/// NULL into the column.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReadTo<'a> {
+    pub session: Option<&'a str>,
+    pub cursor: Option<&'a str>,
+}
+
+/// What a successful run writes: the new state, where it read to, the model that read it, and its next run.
+#[derive(Debug, Clone, Copy)]
+pub struct Success<'a> {
+    pub state: &'a TicketState,
+    pub read: ReadTo<'a>,
+    pub model: &'a str,
+    pub next: f64,
+}
+
+/// A successful run (see [`Success`]). A history point lands when the state moved enough (its first point included).
 pub fn record_success(
     db: &Db,
     key: &str,
     slug: &str,
-    state: &TicketState,
-    session: Option<&str>,
-    cursor: Option<&str>,
-    model: &str,
-    next: f64,
+    run: &Success<'_>,
     now: f64,
 ) -> Result<(), Error> {
+    let Success {
+        state,
+        read: ReadTo { session, cursor },
+        model,
+        next,
+    } = *run;
     let text = serde_json::to_string(state)
         .map_err(|err| Error::refused(format!("watcher state does not serialize: {err}")))?;
     db.tx(|_| -> Result<(), Error> {
@@ -348,11 +362,11 @@ pub fn record_skip(
     db: &Db,
     key: &str,
     slug: &str,
-    session: Option<&str>,
-    cursor: Option<&str>,
+    read: ReadTo<'_>,
     next: f64,
     now: f64,
 ) -> Result<(), Error> {
+    let ReadTo { session, cursor } = read;
     db.conn().execute(
         "UPDATE watchers SET session_file=?1, cursor=?2, last_run_ts=?3, next_run_ts=?4, last_ok_ts=?3
           WHERE workspace=?5 AND slug=?6",

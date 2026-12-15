@@ -139,6 +139,16 @@ enum Lookup {
     Unreadable,
 }
 
+impl Lookup {
+    /// The repository the ticket's own pull request is read in; none when it is unreadable.
+    fn repo(&self) -> Option<&GithubRepo> {
+        match self {
+            Lookup::Branch { repo, .. } | Lookup::Number { repo, .. } => Some(repo),
+            Lookup::Unreadable => None,
+        }
+    }
+}
+
 /// One ticket's own pull request: by its worktree's branch, else its slot's repository, else its newest link's.
 fn lookup(exec: &dyn Exec, d: &Due) -> Lookup {
     if let Some((branch, repo)) = d.worktree.as_deref().and_then(|w| branch_of(exec, w)) {
@@ -393,6 +403,30 @@ fn record_set(
     Ok(())
 }
 
+/// Each repository's read of the round, by what it was asked as.
+type Reads = HashMap<ReadKey, Result<RepoRead, String>>;
+
+/// The round's [`read_key`]s by `(workspace, lowercased repo name)`, each worked out once, the first time asked: its
+/// error as its message.
+#[derive(Debug, Default)]
+struct ReadKeys(HashMap<(String, String), Result<ReadKey, String>>);
+
+impl ReadKeys {
+    fn of(&mut self, s: &Swarm, workspace: &str, repo: &GithubRepo) -> Result<ReadKey, String> {
+        self.0
+            .entry((workspace.to_owned(), repo_name(repo).to_lowercase()))
+            .or_insert_with(|| {
+                read_key(&s.db(), workspace, repo).map_err(|e| e.message().to_owned())
+            })
+            .clone()
+    }
+}
+
+/// The read of the repository asked as `k`; none when its key could not be worked out.
+fn read_for(reads: &Reads, k: Result<ReadKey, String>) -> Option<&Result<RepoRead, String>> {
+    k.ok().and_then(|k| reads.get(&k))
+}
+
 /// The due tickets, the longest unread first and `TICKETS_PER_ROUND` of them, each read and recorded; a failed read is
 /// logged, keeps what was recorded, and waits `PR_TTL_SECONDS` like any other.
 pub async fn refresh_due_prs(
@@ -401,7 +435,49 @@ pub async fn refresh_due_prs(
     memory: &mut PrMemory,
 ) -> Result<(), Error> {
     let now = s.now();
-    let mut due: Vec<(Option<f64>, Due)> = candidates(&s.db(), now)?
+    let due = due_tickets(&s.db(), memory, now)?;
+    let plans = plan_reads(s, exec, due).await?;
+    let mut keys = ReadKeys::default();
+    let asked = asked_of(s, &plans, &mut keys);
+    let reads = read_repositories(exec, asked).await;
+    let repo_ids = adopt_repo_ids(s, exec, &plans, &mut keys, &reads, now).await;
+    for p in &plans {
+        let d = &p.due;
+        let id = (d.workspace.clone(), d.slug.clone());
+        let Some(repo) = p.lookup.repo() else {
+            // Only marked read, so it waits its turn again.
+            mark_read(memory, id, now);
+            continue;
+        };
+        let k = keys.of(s, &d.workspace, repo);
+        let why = k.as_ref().err().cloned();
+        let own = own_pr(&p.lookup, read_for(&reads, k))
+            .map_err(|e| why.map_or(e, |w| Error::internal(format!("its gh account: {w}"))));
+        match own {
+            Ok(pr) => {
+                let state = record_own(s, p, &repo_name(repo), pr, &repo_ids, now)?;
+                memory.insert(id, (now, state));
+                if let Some(set) = &p.set {
+                    let read = read_for(&reads, keys.of(s, &d.workspace, &set.repo));
+                    if let Err(e) = record_set(&s.db(), p, set, read, now) {
+                        tracing::info!("prs: {} {} set: {}", d.workspace, d.slug, e.message());
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::info!("prs: {} {}: {}", d.workspace, d.slug, e.message());
+                // Marked read too: a read that keeps failing waits its turn, and never starves the others.
+                mark_read(memory, id, now);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The tickets due a read this round, never read first, then the longest unread, `TICKETS_PER_ROUND` of them: a ticket
+/// read within `PR_TTL_SECONDS` is fresh, and a closed one whose pull request was last read settled is done.
+fn due_tickets(db: &Db, memory: &PrMemory, now: f64) -> Result<Vec<Due>, Error> {
+    let mut due: Vec<(Option<f64>, Due)> = candidates(db, now)?
         .into_iter()
         .filter_map(|d| {
             let last = memory.get(&(d.workspace.clone(), d.slug.clone())).copied();
@@ -420,8 +496,17 @@ pub async fn refresh_due_prs(
             .then_with(|| x.workspace.cmp(&y.workspace))
             .then_with(|| x.slug.cmp(&y.slug))
     });
+    Ok(due
+        .into_iter()
+        .take(TICKETS_PER_ROUND)
+        .map(|(_, d)| d)
+        .collect())
+}
+
+/// Each due ticket's plan: its local `git` reads, and for its set the pull requests it holds that are left to settle.
+async fn plan_reads(s: &Swarm, exec: &Arc<dyn Exec>, due: Vec<Due>) -> Result<Vec<Plan>, Error> {
     let mut plans = Vec::new();
-    for (_, d) in due.into_iter().take(TICKETS_PER_ROUND) {
+    for d in due {
         let reader = Arc::clone(exec);
         let ticket = d.clone();
         let (lookup, set) =
@@ -446,23 +531,16 @@ pub async fn refresh_due_prs(
             set,
         });
     }
-    // What each repository is asked, once for every ticket reading it.
+    Ok(plans)
+}
+
+/// What each repository is asked, once for every ticket reading it: its own pull request's lookup, and its set's open
+/// list and pull requests to settle. A repository whose key cannot be worked out is not asked.
+fn asked_of(s: &Swarm, plans: &[Plan], keys: &mut ReadKeys) -> BTreeMap<ReadKey, Asked> {
     let mut asked: BTreeMap<ReadKey, Asked> = BTreeMap::new();
-    let mut keys: HashMap<(String, String), Result<ReadKey, String>> = HashMap::new();
-    let mut key_of = |s: &Swarm, workspace: &str, repo: &GithubRepo| {
-        keys.entry((workspace.to_owned(), repo_name(repo).to_lowercase()))
-            .or_insert_with(|| {
-                read_key(&s.db(), workspace, repo).map_err(|e| e.message().to_owned())
-            })
-            .clone()
-    };
-    for p in &plans {
-        let own = match &p.lookup {
-            Lookup::Branch { repo, .. } | Lookup::Number { repo, .. } => Some(repo),
-            Lookup::Unreadable => None,
-        };
-        if let Some(repo) = own
-            && let Ok(k) = key_of(s, &p.due.workspace, repo)
+    for p in plans {
+        if let Some(repo) = p.lookup.repo()
+            && let Ok(k) = keys.of(s, &p.due.workspace, repo)
         {
             let a = asked.entry(k).or_default();
             a.repo = repo_name(repo);
@@ -477,7 +555,7 @@ pub async fn refresh_due_prs(
             }
         }
         if let Some(set) = &p.set
-            && let Ok(k) = key_of(s, &p.due.workspace, &set.repo)
+            && let Ok(k) = keys.of(s, &p.due.workspace, &set.repo)
         {
             let a = asked.entry(k).or_default();
             a.repo = repo_name(&set.repo);
@@ -485,19 +563,23 @@ pub async fn refresh_due_prs(
             a.prs.extend(set.to_settle.iter().copied());
         }
     }
-    let reads = read_repositories(exec, asked).await;
-    let read_for = |k: Result<ReadKey, String>| match k {
-        Ok(k) => reads.get(&k),
-        Err(_) => None,
-    };
-    // Each repository read names itself by GitHub's id: what an earlier repository of the name left moves off it
-    // before anything is recorded under it.
+    asked
+}
+
+/// GitHub's id of each repository read, by `(workspace, lowercased name)`. Each repository read names itself by that
+/// id: what an earlier repository of the name left moves off it before anything is recorded under it (a failure is
+/// logged).
+async fn adopt_repo_ids(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    plans: &[Plan],
+    keys: &mut ReadKeys,
+    reads: &Reads,
+    now: f64,
+) -> HashMap<(String, String), i64> {
     let mut repo_ids: HashMap<(String, String), i64> = HashMap::new();
-    for p in &plans {
-        let own = match &p.lookup {
-            Lookup::Branch { repo, .. } | Lookup::Number { repo, .. } => Some(repo),
-            Lookup::Unreadable => None,
-        };
+    for p in plans {
+        let own = p.lookup.repo();
         for repo in own.into_iter().chain(p.set.as_ref().map(|set| &set.repo)) {
             let name = repo_name(repo);
             let at = (p.due.workspace.clone(), name.to_lowercase());
@@ -507,7 +589,7 @@ pub async fn refresh_due_prs(
             let Some(Ok(RepoRead {
                 repo_id: Some(repo_id),
                 ..
-            })) = read_for(key_of(s, &p.due.workspace, repo))
+            })) = read_for(reads, keys.of(s, &p.due.workspace, repo))
             else {
                 continue;
             };
@@ -527,94 +609,72 @@ pub async fn refresh_due_prs(
             repo_ids.insert(at, *repo_id);
         }
     }
-    for p in &plans {
-        let d = &p.due;
-        let id = (d.workspace.clone(), d.slug.clone());
-        let own = match &p.lookup {
-            Lookup::Branch { repo, .. } | Lookup::Number { repo, .. } => {
-                let k = key_of(s, &d.workspace, repo);
-                let why = k.as_ref().err().cloned();
-                own_pr(&p.lookup, read_for(k))
-                    .map_err(|e| why.map_or(e, |w| Error::internal(format!("its gh account: {w}"))))
-            }
-            Lookup::Unreadable => {
-                // Only marked read, so it waits its turn again.
-                let state = memory.get(&id).and_then(|(_, st)| *st);
-                memory.insert(id, (now, state));
-                continue;
-            }
-        };
-        match own {
-            Ok(pr) => {
-                let repo = match &p.lookup {
-                    Lookup::Branch { repo, .. } | Lookup::Number { repo, .. } => repo_name(repo),
-                    Lookup::Unreadable => String::new(),
-                };
-                // Read by number, its pull request was its newest link before the round: a link the round moved off
-                // the name is another repository's, and the number read under the name now is no longer its.
-                let pr = match pr {
-                    Some((number, _))
-                        if matches!(p.lookup, Lookup::Number { .. })
-                            && task_links::owner(&s.db(), &d.workspace, &repo, number)?
-                                .as_deref()
-                                != Some(d.slug.as_str()) =>
-                    {
-                        None
-                    }
-                    pr => pr,
-                };
-                if let Some((number, view)) = pr {
-                    let db = s.db();
-                    let repo_id = repo_ids
-                        .get(&(d.workspace.clone(), repo.to_lowercase()))
-                        .copied();
-                    task_links::upsert(
-                        &db,
-                        &d.workspace,
-                        &Row {
-                            slug: &d.slug,
-                            repo: &repo,
-                            pr: number,
-                            state: view.state,
-                            head: &view.branch,
-                            how: How::Branch,
-                            slot_no: None,
-                            repo_id,
-                        },
-                        now,
-                    )?;
-                    // A failed adopt leaves an earlier repository's link under the name: the checks of the number
-                    // read now are never its.
-                    if let Some(link) =
-                        task_links::link_of_pr(&db, &d.workspace, &repo, number, repo_id)?
-                    {
-                        task_link_checks::record(
-                            &db,
-                            &d.workspace,
-                            link,
-                            &view.head,
-                            &check_reads(&view.rollup),
-                            now,
-                        )?;
-                    }
-                }
-                memory.insert(id, (now, pr.map(|(_, view)| view.state)));
-                if let Some(set) = &p.set {
-                    let read = read_for(key_of(s, &d.workspace, &set.repo));
-                    if let Err(e) = record_set(&s.db(), p, set, read, now) {
-                        tracing::info!("prs: {} {} set: {}", d.workspace, d.slug, e.message());
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::info!("prs: {} {}: {}", d.workspace, d.slug, e.message());
-                // Marked read too: a read that keeps failing waits its turn, and never starves the others.
-                let state = memory.get(&id).and_then(|(_, st)| *st);
-                memory.insert(id, (now, state));
-            }
+    repo_ids
+}
+
+/// Records ticket `p`'s own pull request `pr`, read in `repo`, on its links with the checks on its head; returns the
+/// state to remember it read with.
+fn record_own(
+    s: &Swarm,
+    p: &Plan,
+    repo: &str,
+    pr: Option<(i64, &PrView)>,
+    repo_ids: &HashMap<(String, String), i64>,
+    now: f64,
+) -> Result<Option<PrState>, Error> {
+    let d = &p.due;
+    // Read by number, its pull request was its newest link before the round: a link the round moved off the name is
+    // another repository's, and the number read under the name now is no longer its.
+    let pr = match pr {
+        Some((number, _))
+            if matches!(p.lookup, Lookup::Number { .. })
+                && task_links::owner(&s.db(), &d.workspace, repo, number)?.as_deref()
+                    != Some(d.slug.as_str()) =>
+        {
+            None
+        }
+        pr => pr,
+    };
+    if let Some((number, view)) = pr {
+        let db = s.db();
+        let repo_id = repo_ids
+            .get(&(d.workspace.clone(), repo.to_lowercase()))
+            .copied();
+        task_links::upsert(
+            &db,
+            &d.workspace,
+            &Row {
+                slug: &d.slug,
+                repo,
+                pr: number,
+                state: view.state,
+                head: &view.branch,
+                how: How::Branch,
+                slot_no: None,
+                repo_id,
+            },
+            now,
+        )?;
+        // A failed adopt leaves an earlier repository's link under the name: the checks of the number read now are
+        // never its.
+        if let Some(link) = task_links::link_of_pr(&db, &d.workspace, repo, number, repo_id)? {
+            task_link_checks::record(
+                &db,
+                &d.workspace,
+                link,
+                &view.head,
+                &check_reads(&view.rollup),
+                now,
+            )?;
         }
     }
-    Ok(())
+    Ok(pr.map(|(_, view)| view.state))
+}
+
+/// Marks ticket `id` read now, keeping the state it was last read with: it waits its turn again.
+fn mark_read(memory: &mut PrMemory, id: (String, String), now: f64) {
+    let state = memory.get(&id).and_then(|(_, st)| *st);
+    memory.insert(id, (now, state));
 }
 
 /// The boot loop's `prs` pass, holding its read memory for the daemon's life.

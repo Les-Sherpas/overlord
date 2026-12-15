@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use overlord_core::exec::{Exec, RealExec};
@@ -21,6 +21,7 @@ use super::adapter;
 use super::capability::{Capabilities, Grant};
 use super::status::{self, Status};
 use super::tools::Tools;
+use crate::locks::lock;
 use crate::tool_pins::{self, Kind};
 
 /// An exit within this many seconds of its start is a quick one.
@@ -44,6 +45,11 @@ impl Endpoint {
         adapter::origin_of(self.port)
     }
 }
+
+/// How long [`Lavish::lost`] waits for a server's exit to be seen before it kills the server.
+const LOST_EXIT_WAIT: Duration = Duration::from_secs(2);
+/// How long a SIGKILL is given to show as the server's exit.
+const KILL_GRACE: Duration = Duration::from_secs(1);
 
 /// How long each wait of a start and a stop lasts.
 #[derive(Debug, Clone, Copy)]
@@ -272,10 +278,6 @@ impl std::fmt::Debug for Lavish {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Lavish").finish_non_exhaustive()
     }
-}
-
-fn lock(live: &Mutex<Live>) -> MutexGuard<'_, Live> {
-    live.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn pinned_version() -> String {
@@ -553,6 +555,7 @@ impl Lavish {
     }
 
     /// How many keys have a handoff lock held or waited on now.
+    #[cfg(test)]
     pub fn handoff_keys(&self) -> usize {
         self.handoffs
             .lock()
@@ -561,7 +564,7 @@ impl Lavish {
     }
 
     /// A call to the server on `endpoint` found nothing listening ([`adapter::gone`]): it exited and its exit is not seen
-    /// yet. Waits up to 2 s for that exit (counted as `watch_exit` counts any), else kills it as stopped on purpose; the
+    /// yet. Waits up to [`LOST_EXIT_WAIT`] for that exit (counted as `watch_exit` counts any), else kills it as stopped on purpose; the
     /// next `ensure` then starts another. Nothing when another server already runs.
     pub async fn lost(&self, endpoint: &Endpoint) {
         let (signal, mut gone) = {
@@ -571,7 +574,7 @@ impl Lavish {
             };
             (Arc::clone(&server.signal), server.gone.clone())
         };
-        if tokio::time::timeout(Duration::from_secs(2), gone.wait_for(|gone| *gone))
+        if tokio::time::timeout(LOST_EXIT_WAIT, gone.wait_for(|gone| *gone))
             .await
             .is_ok()
         {
@@ -579,7 +582,7 @@ impl Lavish {
         }
         lock(&self.live).stopping = true;
         signal(Sig::Kill);
-        let _ = tokio::time::timeout(Duration::from_secs(1), gone.wait_for(|gone| *gone)).await;
+        let _ = tokio::time::timeout(KILL_GRACE, gone.wait_for(|gone| *gone)).await;
     }
 
     /// overlordd's stop: `POST /shutdown {reason: "stop"}`, SIGTERM after `term_after`, SIGKILL after `kill_after`.
@@ -617,7 +620,7 @@ impl Lavish {
             return;
         }
         signal(Sig::Kill);
-        let _ = tokio::time::timeout(Duration::from_secs(1), gone.wait_for(|gone| *gone)).await;
+        let _ = tokio::time::timeout(KILL_GRACE, gone.wait_for(|gone| *gone)).await;
     }
 }
 

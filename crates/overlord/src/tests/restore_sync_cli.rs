@@ -26,7 +26,7 @@ use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::swarm::Swarm;
 use crate::swarm::aside::{AsideRequest, aside, aside_line};
 use crate::swarm::models::CatalogModels;
-use crate::swarm::reassign::{ReassignTo, reassign_subject};
+use crate::swarm::reassign::{ReassignTo, reassign_ticket};
 use crate::swarm::restart::{AdoptProfile, AdoptTarget, adopt_pane};
 use crate::swarm::restore::{
     BootRestore, RESTORE_LOCK, SEED_FILE, restore, restore_one, restore_workspace,
@@ -1011,7 +1011,7 @@ async fn reassign_refuses_before_any_kill() {
         ("s1", "Ann", "Ann already holds s1"),
         ("s1", "Old", "Old is retired"),
     ] {
-        let e = reassign_subject(
+        let e = reassign_ticket(
             &f.swarm,
             KEY,
             slug,
@@ -1036,7 +1036,7 @@ async fn reassign_moves_an_idle_holders_ticket_and_stores_the_new_sessions_start
         session(db, "Bob", Some("Bob"));
         ticket(db, "s1", Some("Ann"));
     });
-    let out = reassign_subject(
+    let out = reassign_ticket(
         &f.swarm,
         KEY,
         "s1",
@@ -1110,7 +1110,7 @@ async fn reassign_refuses_to_stop_an_agent_whose_holder_is_no_longer_a_session()
         session: "Bob",
         reason: None,
     };
-    let e = reassign_subject(&f.swarm, KEY, "s1", to, Duration::ZERO, &stop)
+    let e = reassign_ticket(&f.swarm, KEY, "s1", to, Duration::ZERO, &stop)
         .await
         .unwrap_err();
     assert_eq!(
@@ -1130,7 +1130,7 @@ async fn reassign_stops_the_holders_agent_and_reports_its_pid() {
         reason: None,
     };
     let stop = killing(Arc::clone(&f.rpc));
-    let out = reassign_subject(&f.swarm, KEY, "s1", to, Duration::ZERO, &stop)
+    let out = reassign_ticket(&f.swarm, KEY, "s1", to, Duration::ZERO, &stop)
         .await
         .unwrap();
     assert_eq!(out["stopped"], json!(pid));
@@ -1146,7 +1146,7 @@ async fn reassign_refuses_when_the_holders_agent_outlives_the_timeout() {
         session: "Bob",
         reason: None,
     };
-    let e = reassign_subject(&f.swarm, KEY, "s1", to, Duration::ZERO, &no_stop)
+    let e = reassign_ticket(&f.swarm, KEY, "s1", to, Duration::ZERO, &no_stop)
         .await
         .unwrap_err();
     assert_eq!(

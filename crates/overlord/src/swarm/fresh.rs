@@ -4,7 +4,6 @@
 //! state, so the session is between tickets when it holds no other open ticket.
 
 use overlord_core::Error;
-use rusqlite::OptionalExtension as _;
 
 use super::Swarm;
 

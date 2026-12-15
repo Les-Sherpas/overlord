@@ -1633,3 +1633,24 @@ fn a_head_recorded_by_update_is_asked_at_once_and_supersedes_the_older_ask() {
         ]
     );
 }
+
+#[test]
+fn live_sql_lists_exactly_the_live_states() {
+    use crate::merge::slots::SlotState;
+    let live: Vec<String> = SlotState::ALL
+        .into_iter()
+        .filter(|s| s.is_live())
+        .map(|s| format!("'{}'", s.as_str()))
+        .collect();
+    assert_eq!(SlotState::LIVE_SQL, format!("({})", live.join(",")));
+}
+
+#[test]
+fn live_attached_sql_lists_the_live_states_but_ordered() {
+    use crate::merge::slots::SlotState;
+    let attached: Vec<SlotState> = SlotState::ALL
+        .into_iter()
+        .filter(|s| s.is_live() && *s != SlotState::Ordered)
+        .collect();
+    assert_eq!(SlotState::LIVE_ATTACHED_SQL, SlotState::sql_list(&attached));
+}

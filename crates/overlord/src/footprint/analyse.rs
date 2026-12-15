@@ -5,7 +5,7 @@
 //! files move.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlord_core::exec::Exec;
@@ -19,6 +19,7 @@ use super::store::{
     RankedRow, capped, copy_ranks, ready_with, record_checked, record_failed, record_ready,
     repo_row,
 };
+use crate::locks::lock;
 use crate::model::OneShot;
 use crate::notice::{Notice, OVERLORD};
 use crate::prompts::effective;
@@ -48,10 +49,6 @@ fn say(repo: &str, what: &str) {
     tracing::info!("footprint: {repo}: {what}");
 }
 
-fn locked(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// What an attempt reached before it failed: the fingerprint of the listing (`""` before it) and the model asked.
 #[derive(Debug, Default)]
 struct Reached {
@@ -72,7 +69,7 @@ pub async fn analyse(
         return Ok(());
     };
     let error = e.message().to_owned();
-    let attempts = record_failed(&locked(db), repo, &reached.fp, &error, (deps.now)())?;
+    let attempts = record_failed(&lock(db), repo, &reached.fp, &error, (deps.now)())?;
     say(
         repo,
         &format!("failed ({attempts}/{MAX_ATTEMPTS}): {error}"),
@@ -102,27 +99,27 @@ async fn attempt(
             ),
         );
     }
-    let template = effective(&locked(db), "footprint-rank")?;
+    let template = effective(&lock(db), "footprint-rank")?;
     reached.fp = fingerprint(&files, &template);
     let fp = reached.fp.clone();
-    let row = repo_row(&locked(db), repo)?;
+    let row = repo_row(&lock(db), repo)?;
     // `fingerprint` is written by successes alone: equal, these files' ranks are stored, whatever failed since.
     if row.as_ref().is_some_and(|r| r.fingerprint == fp) {
-        record_ready(&locked(db), repo, &fp, "", None, (deps.now)())?;
+        record_ready(&lock(db), repo, &fp, "", None, (deps.now)())?;
         say(repo, "unchanged");
         return Ok(());
     }
     if capped(row.as_ref(), &fp) {
-        record_checked(&locked(db), repo, (deps.now)())?;
+        record_checked(&lock(db), repo, (deps.now)())?;
         return Ok(());
     }
-    let twin = ready_with(&locked(db), &fp, repo)?;
+    let twin = ready_with(&lock(db), &fp, repo)?;
     if let Some(twin) = twin {
-        copy_ranks(&locked(db), &twin, repo, &fp, (deps.now)())?;
+        copy_ranks(&lock(db), &twin, repo, &fp, (deps.now)())?;
         say(repo, &format!("copied from {twin}"));
         return Ok(());
     }
-    reached.model = footprint_model(&locked(db), key)?;
+    reached.model = footprint_model(&lock(db), key)?;
     let model = reached.model.clone();
     let (kept, left) = readable(&files);
     if left > 0 {
@@ -137,7 +134,7 @@ async fn attempt(
             .await?;
         ranked.extend(parse_reply(&reply, &batch)?);
     }
-    record_ready(&locked(db), repo, &fp, &model, Some(&ranked), (deps.now)())?;
+    record_ready(&lock(db), repo, &fp, &model, Some(&ranked), (deps.now)())?;
     say(
         repo,
         &format!("ready, {} commands ranked by {model}", ranked.len()),

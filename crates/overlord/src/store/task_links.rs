@@ -141,7 +141,7 @@ pub struct Row<'a> {
 }
 
 /// Record a pull request as the row's ticket's, in the state GitHub said at `now`. One another ticket claimed first stays
-/// that ticket's, untouched, and so does one recorded for another repository that bore the name ([`adopt_repo`] moves it
+/// that ticket's, untouched, and so does one recorded for another repository that bore the name ([`crate::merge::repo_moves::adopt_repo`] moves it
 /// off first).
 pub fn upsert(db: &Db, key: &str, row: &Row<'_>, now: f64) -> Result<(), Error> {
     let known: bool = db
@@ -267,7 +267,7 @@ pub fn owner(db: &Db, key: &str, repo: &str, pr: i64) -> Result<Option<String>, 
 }
 
 /// The GitHub ids, other than `repo_id`, that links recorded under `repo` (any case) carry: repositories that bore the
-/// name before the one GitHub gives it now. [`adopt_repo`] moves their links once the caller knows where they go.
+/// name before the one GitHub gives it now. [`crate::merge::repo_moves::adopt_repo`] moves their links once the caller knows where they go.
 pub fn foreign_repo_ids(db: &Db, key: &str, repo: &str, repo_id: i64) -> Result<Vec<i64>, Error> {
     let mut stmt = db.conn().prepare(
         "SELECT DISTINCT repo_id FROM task_links
@@ -285,140 +285,45 @@ pub fn deleted_name(repo: &str, repo_id: i64) -> String {
     format!("{}-deleted-{repo_id}", repo.to_lowercase())
 }
 
-/// Make `repo` (any case) the name of GitHub repository `repo_id` among workspace `key`'s links. Each of `moved` is a
-/// repository that bore the name before ([`foreign_repo_ids`]) and the name it goes by now (else [`deleted_name`]): its
-/// links move there, with every merge slot carrying them (live ones too: a slot left under the name would put its pull
-/// request back in its task's set), and the reviews, review requests, head facts and admin-merge rows of their pull
-/// requests, so none of it blocks, claims, approves or lets through a pull request of `repo_id`, and it shows under the
-/// repository it belongs to. A row already recorded at the destination is the same pull request's: the moved copy
-/// goes. Then every link under `repo` without an id gets `repo_id`: each link is written with the id of the repository
-/// read, so one without dates from before ids were kept, and the name's holder then is its holder now (migration step
-/// 84 settled the one name reused before). Trains move with the slots they are or carry. Returns the live slots
-/// (ordered ones included) that can no longer land: moved to a deleted repository, or held under the name because the
-/// destination already has that pull request's live slot. The caller cancels each in the same transaction, then moves
-/// a held one with [`move_slot`] (cancelled, it no longer clashes with the destination's live slot).
-pub fn adopt_repo(
-    db: &Db,
-    key: &str,
-    repo: &str,
-    repo_id: i64,
-    moved: &[Moved],
-) -> Result<Vec<Stranded>, Error> {
-    const MOVED_PRS: &str = "(SELECT l.pr FROM task_links l WHERE l.workspace=?1 AND l.repo=lower(?2) AND l.repo_id=?3)";
-    const CARRIED: &str = "workspace=?1 AND repo=lower(?2)
-        AND EXISTS (SELECT 1 FROM task_links l WHERE l.workspace=merge_slot.workspace AND l.repo=lower(?2) AND l.repo_id=?3
-                      AND (l.slot_no=merge_slot.slot_no OR (l.pr=merge_slot.pr AND l.slug=merge_slot.slug)))";
-    db.atomically(|| -> Result<Vec<Stranded>, Error> {
-        let c = db.conn();
-        let mut stranded = Vec::new();
-        for m in moved {
-            let p = params![key, repo, m.repo_id, m.to];
-            let live: Vec<i64> = c
-                .prepare(&format!(
-                    "SELECT slot_no FROM merge_slot WHERE {CARRIED}
-                       AND state IN ('ordered','preparing','ready','called','expired') ORDER BY slot_no"
-                ))?
-                .query_map(params![key, repo, m.repo_id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            c.execute(&format!("UPDATE OR IGNORE merge_slot SET repo=lower(?4) WHERE {CARRIED}"), p)?;
-            for slot_no in live {
-                let left: bool = c.query_row(
-                    "SELECT repo=lower(?3) FROM merge_slot WHERE workspace=?1 AND slot_no=?2",
-                    params![key, slot_no, repo],
-                    |r| r.get(0),
-                )?;
-                if left || m.deleted {
-                    stranded.push(Stranded {
-                        slot_no,
-                        to: m.to.clone(),
-                    });
-                }
-            }
-            for table in ["merge_train", "merge_train_member"] {
-                c.execute(
-                    &format!(
-                        "UPDATE OR IGNORE {table} SET repo=lower(?3) WHERE workspace=?1 AND repo=lower(?2)
-                           AND slot_no IN (SELECT slot_no FROM merge_slot WHERE workspace=?1 AND repo=lower(?3))"
-                    ),
-                    params![key, repo, m.to],
-                )?;
-            }
-            for table in [
-                "merge_reviews",
-                "merge_head_facts",
-                "review_requests",
-                "admin_merge_grant",
-                "admin_merge_event",
-            ] {
-                c.execute(
-                    &format!(
-                        "UPDATE OR IGNORE {table} SET repo=lower(?4)
-                          WHERE workspace=?1 AND repo=lower(?2) AND pr IN {MOVED_PRS}"
-                    ),
-                    p,
-                )?;
-            }
-            c.execute(
-                &format!(
-                    "DELETE FROM admin_merge_grant WHERE workspace=?1 AND repo=lower(?2) AND pr IN {MOVED_PRS}"
-                ),
-                params![key, repo, m.repo_id],
-            )?;
-            c.execute(
-                "UPDATE OR IGNORE task_links SET repo=lower(?4) WHERE workspace=?1 AND repo=lower(?2) AND repo_id=?3",
-                p,
-            )?;
-            c.execute(
-                "DELETE FROM task_link_checks WHERE workspace=?1 AND link_id IN (
-                   SELECT link_id FROM task_links WHERE workspace=?1 AND repo=lower(?2) AND repo_id=?3)",
-                params![key, repo, m.repo_id],
-            )?;
-            c.execute(
-                "DELETE FROM task_links WHERE workspace=?1 AND repo=lower(?2) AND repo_id=?3",
-                params![key, repo, m.repo_id],
-            )?;
-        }
-        c.execute(
-            "UPDATE task_links SET repo_id=?3 WHERE workspace=?1 AND repo=lower(?2) AND repo_id IS NULL",
-            params![key, repo, repo_id],
-        )?;
-        Ok(stranded)
-    })
-}
-
-/// Move merge slot `slot_no` and the trains it is or rides to `to`: a slot [`adopt_repo`] held under the name, once
-/// cancelled. Joins the caller's transaction.
-pub fn move_slot(db: &Db, key: &str, slot_no: i64, to: &str) -> Result<(), Error> {
+/// Move the links of `moved`'s repository from the name `repo` to `moved.to`, for
+/// [`crate::merge::repo_moves::adopt_repo`]: a link already recorded at the destination is the same pull request's, so
+/// the moved copy and its check rows go. Joins the caller's transaction.
+pub fn move_links_in(db: &Db, key: &str, repo: &str, moved: &Moved) -> Result<(), Error> {
     let c = db.conn();
     c.execute(
-        "UPDATE merge_slot SET repo=lower(?3) WHERE workspace=?1 AND slot_no=?2",
-        params![key, slot_no, to],
+        "UPDATE OR IGNORE task_links SET repo=lower(?4) WHERE workspace=?1 AND repo=lower(?2) AND repo_id=?3",
+        params![key, repo, moved.repo_id, moved.to],
     )?;
-    for table in ["merge_train", "merge_train_member"] {
-        c.execute(
-            &format!(
-                "UPDATE OR IGNORE {table} SET repo=lower(?3) WHERE workspace=?1 AND slot_no=?2"
-            ),
-            params![key, slot_no, to],
-        )?;
-    }
+    c.execute(
+        "DELETE FROM task_link_checks WHERE workspace=?1 AND link_id IN (
+           SELECT link_id FROM task_links WHERE workspace=?1 AND repo=lower(?2) AND repo_id=?3)",
+        params![key, repo, moved.repo_id],
+    )?;
+    c.execute(
+        "DELETE FROM task_links WHERE workspace=?1 AND repo=lower(?2) AND repo_id=?3",
+        params![key, repo, moved.repo_id],
+    )?;
     Ok(())
 }
 
-/// A repository that bore a name before, for [`adopt_repo`]: its GitHub id, the name it goes by now (else
+/// Give every link under `repo` without an id the id `repo_id`: each link is written with the id of the repository
+/// read, so one without dates from before ids were kept, and the name's holder then is its holder now (migration step
+/// 84 settled the one name reused before). Joins the caller's transaction.
+pub fn stamp_repo_id_in(db: &Db, key: &str, repo: &str, repo_id: i64) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE task_links SET repo_id=?3 WHERE workspace=?1 AND repo=lower(?2) AND repo_id IS NULL",
+        params![key, repo, repo_id],
+    )?;
+    Ok(())
+}
+
+/// A repository that bore a name before, for [`crate::merge::repo_moves::adopt_repo`]: its GitHub id, the name it goes by now (else
 /// [`deleted_name`]), and whether GitHub no longer has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Moved {
     pub repo_id: i64,
     pub to: String,
     pub deleted: bool,
-}
-
-/// A live slot [`adopt_repo`] found can no longer land, and the name its repository goes by now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stranded {
-    pub slot_no: i64,
-    pub to: String,
 }
 
 /// A link a merge slot carries before its pull request exists.
@@ -497,16 +402,29 @@ pub fn attach_link(db: &Db, key: &str, slot_no: i64, row: &Row<'_>, now: f64) ->
     })
 }
 
+/// A merge slot `q` (a `merge_slot` row under that alias) settled its pull request: merged, or cancelled once it was
+/// closed on GitHub (`closed-outside`; a slot its session cancelled says nothing of its pull request). A macro so
+/// constants can splice it with `concat!`.
+macro_rules! settled_slot_sql {
+    () => {
+        "(q.state='merged' OR (q.state='cancelled' AND EXISTS (
+           SELECT 1 FROM merge_event e WHERE e.workspace=q.workspace AND e.slot_no=q.slot_no
+              AND e.kind='closed-outside')))"
+    };
+}
+pub(crate) use settled_slot_sql;
+
 /// A link `p` (a `task_links` row under that alias) is open: GitHub showed its pull request open, and no merge slot
-/// settled it as merged, or as closed on GitHub (`closed-outside`; a slot its session cancelled says nothing of its pull
-/// request), since. A macro so the constants below can splice it.
+/// settled it since (`settled_slot_sql!`). A macro so the constants below can splice it.
 macro_rules! open_link_sql {
     () => {
-        "p.state='open'
+        concat!(
+            "p.state='open'
        AND NOT EXISTS (SELECT 1 FROM merge_slot q WHERE q.workspace=p.workspace AND q.repo=p.repo
-                         AND q.pr=p.pr AND (q.state='merged' OR (q.state='cancelled' AND EXISTS (
-                           SELECT 1 FROM merge_event e WHERE e.workspace=q.workspace AND e.slot_no=q.slot_no
-                              AND e.kind='closed-outside'))))"
+                         AND q.pr=p.pr AND ",
+            settled_slot_sql!(),
+            ")"
+        )
     };
 }
 

@@ -3,6 +3,7 @@
 //! that a row is never updated, and that step 54 fills the table from what a db held before it, from step 52 or 53.
 
 use crate::watcher::state::{Confidence, TicketState};
+use crate::watcher::store::{ReadTo, Success};
 use overlord_db::Db;
 use overlord_db::history;
 use rusqlite::params;
