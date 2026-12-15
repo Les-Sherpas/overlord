@@ -1,6 +1,6 @@
 # GitHub App tokens for agent sessions (CRED-2)
 
-Status: sessions' source built (`crates/overlord/src/github_app/`), wired into the broker seam after sec-session-isolation merges. Phase 2 (overlordd's own `gh` calls) is **not done**.
+Status: sessions' source built (`crates/overlord/src/github_app/`) and wired into the broker (`github_broker::source_for_daemon`, `github.token-source = "app"`); the default stays `account` until Loup registers the App. Phase 2 (overlordd's own `gh` calls, ticket `github-app-overlordd`) is **not done**.
 
 Closes CRED-2 of `designs/security-study.md` and the GitHub part of ARCH-1: no session holds a classic, no-expiry, 21-scope token (`admin:org`, `admin:enterprise`, `delete_repo`, `workflow`, …). A session's GitHub credential becomes an installation token of an App: one repository, at most one hour, no administration permission.
 
@@ -78,7 +78,7 @@ Not done here and never done by a session: org settings, rulesets, secrets, revo
 1. Registration: open `docs/specs/github-app/register.html` in a browser signed in as an org owner, click **Register overlord-agents on GitHub**, then **Create GitHub App for Les-Sherpas**. GitHub redirects to `https://github.com/Les-Sherpas/overlord?code=XXXX&state=overlord-agents`. Send `XXXX` to the main session within one hour (single use).
 2. Exchange (overlordd's host, as its user): `scripts/github-app/exchange.sh XXXX` writes `github-app.json` and `github-app.pem`, 0600, and prints the App id and slug only.
 3. Installation: `https://github.com/organizations/Les-Sherpas/settings/apps/overlord-agents/installations` → **Install** → **Only select repositories** → the list of §3.
-4. Switch: set the token source to `app` (key named by sec-session-isolation's seam) and restart overlordd. Check with a session: `overlord github token --repo Les-Sherpas/overlord` returns `source: app` and an `expires_at` within the hour.
+4. Switch: set `github.token-source` to `app` in `overlordd.json` (or the environment) and restart overlordd. With no App registered, every token ask is refused naming `exchange.sh`. Check with a session: `overlord github token --repo Les-Sherpas/overlord` returns `source: app` and an `expires_at` within the hour.
 5. Interim for overlordd's own calls (phase 2 pending): replace the classic token in `hosts.yml` by a fine-grained PAT on the Les-Sherpas repositories (contents, pull requests, actions write; metadata/checks/statuses read; no administration), 90 days at most. Loup action.
 6. Then Loup can revoke the classic `ghp_` token and rescope Ephasme's `gho_` to the personal repositories only.
 

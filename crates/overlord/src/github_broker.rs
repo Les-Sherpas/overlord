@@ -94,15 +94,27 @@ impl GithubTokenSource for RefusingSource {
     }
 }
 
-/// overlordd's source, by [`TOKEN_SOURCE_SETTING`] read once here: `account` (or unset) gives the account's token; any
-/// other value, or a setting that cannot be read, refuses every ask naming the setting.
+/// overlordd's source, by [`TOKEN_SOURCE_SETTING`] read once here: `account` (or unset) gives the account's token, `app`
+/// the GitHub App's installation tokens (`github_app`, its key in the state dir); any other value, an `app` with no App
+/// registered, or a setting that cannot be read, refuses every ask naming the setting.
 pub fn source_for_daemon(env: &Env, exec: Arc<dyn Exec>) -> Arc<dyn GithubTokenSource> {
     match crate::config::daemon::daemon_setting(env, TOKEN_SOURCE_SETTING) {
         Ok(None) => Arc::new(AccountTokenSource { exec }),
         Ok(Some(value)) if value == "account" => Arc::new(AccountTokenSource { exec }),
+        Ok(Some(value)) if value == "app" => {
+            match crate::github_app::app_source(
+                &crate::guard::session::state_dir(env),
+                Arc::new(overlord_core::SystemClock),
+            ) {
+                Ok(source) => source,
+                Err(e) => Arc::new(RefusingSource {
+                    why: e.message().to_owned(),
+                }),
+            }
+        }
         Ok(Some(value)) => Arc::new(RefusingSource {
             why: format!(
-                "{TOKEN_SOURCE_SETTING} is {value:?}: this overlordd issues GitHub tokens from `account` alone; set it to account or unset it, and restart overlordd"
+                "{TOKEN_SOURCE_SETTING} is {value:?}: this overlordd issues GitHub tokens from `account` or `app`; set it to one of them or unset it, and restart overlordd"
             ),
         }),
         Err(e) => Arc::new(RefusingSource {
@@ -196,9 +208,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let env = Env::empty()
             .with("HOME", dir.path().to_str().unwrap())
+            .with(TOKEN_SOURCE_SETTING, "pat");
+        let source = source_for_daemon(&env, Arc::new(FakeExec::new()));
+        let refused = source.issue(&request()).await.unwrap_err();
+        assert!(
+            refused.message().contains(TOKEN_SOURCE_SETTING),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_app_source_without_a_registered_app_refuses_naming_how_to_register_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::empty()
+            .with("HOME", dir.path().to_str().unwrap())
+            .with("OVERLORD_STATE_DIR", dir.path().to_str().unwrap())
             .with(TOKEN_SOURCE_SETTING, "app");
         let source = source_for_daemon(&env, Arc::new(FakeExec::new()));
         let refused = source.issue(&request()).await.unwrap_err();
+        assert!(refused.message().contains("exchange.sh"), "{refused:?}");
         assert!(
             refused.message().contains(TOKEN_SOURCE_SETTING),
             "{refused:?}"

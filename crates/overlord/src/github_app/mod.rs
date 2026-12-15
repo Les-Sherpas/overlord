@@ -6,6 +6,7 @@
 
 mod http;
 mod key;
+mod source;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,6 +16,7 @@ use serde_json::{Value, json};
 
 pub use http::{API_ROOT, GithubHttp, GithubRequest, GithubResponse, ReqwestGithub};
 pub use key::AppKey;
+pub use source::app_source;
 
 use overlord_core::state::{GITHUB_APP_FILE as APP_FILE, GITHUB_APP_KEY_FILE as APP_KEY_FILE};
 
@@ -225,16 +227,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `owner/name`, both parts GitHub-legal.
+/// `owner/name` as [`crate::github_broker::valid_repo`] accepts it: a name of `.` or `..` would put another path into
+/// the API URL the minter builds.
 pub fn split_repo(repo: &str) -> Result<(&str, &str), Error> {
-    let legal = |part: &str, dot: bool| {
-        !part.is_empty()
-            && part
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || (dot && (c == '.' || c == '_')))
-    };
     match repo.split_once('/') {
-        Some((owner, name)) if legal(owner, false) && legal(name, true) => Ok((owner, name)),
+        Some(parts) if crate::github_broker::valid_repo(repo) => Ok(parts),
         _ => Err(Error::refused(format!(
             "repository `{repo}` is not owner/name"
         ))),

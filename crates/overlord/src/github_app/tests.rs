@@ -447,7 +447,7 @@ fn a_repository_is_owner_slash_name() {
     );
     assert_eq!(split_repo("o/my.repo_2").unwrap(), ("o", "my.repo_2"));
     for bad in [
-        "", "o", "o/", "/r", "o/r/x", "o/../r", "o r/x", "o/r?x=1", "o/r\n",
+        "", "o", "o/", "/r", "o/r/x", "o/../r", "o r/x", "o/r?x=1", "o/r\n", "o/.", "o/..", "-o/r",
     ] {
         assert!(split_repo(bad).is_err(), "{bad:?}");
     }
@@ -538,4 +538,44 @@ fn the_registration_page_posts_the_manifest_file_to_the_org() {
     assert!(page.contains(
         "https://github.com/organizations/Les-Sherpas/settings/apps/new?state=overlord-agents"
     ));
+}
+
+fn ask(repo: &str, workflows: bool, main_session: bool) -> crate::github_broker::TokenRequest {
+    crate::github_broker::TokenRequest {
+        session: "s".to_owned(),
+        repo: repo.to_owned(),
+        account: "loup-peluso".to_owned(),
+        workflows,
+        main_session,
+    }
+}
+
+#[tokio::test]
+async fn as_the_brokers_source_the_app_issues_an_expiring_app_token() {
+    use crate::github_broker::GithubTokenSource as _;
+    let rig = rig();
+    let issued = rig.minter.issue(&ask("o/r", false, false)).await.unwrap();
+    assert_eq!(issued.source, "app");
+    assert_eq!(issued.token, "ghs_r");
+    assert_eq!(issued.expires_at, Some(iso(NOW + 3600.0)));
+    let refused = rig
+        .minter
+        .issue(&ask("o/r", true, false))
+        .await
+        .unwrap_err();
+    assert!(refused.message().contains("main session only"));
+}
+
+#[test]
+fn the_app_source_without_a_registered_app_says_how_to_register_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = super::app_source(dir.path(), Arc::new(FakeClock::new(NOW))).unwrap_err();
+    assert!(
+        error.message().contains("exchange.sh"),
+        "{}",
+        error.message()
+    );
+    std::fs::write(dir.path().join(super::APP_FILE), r#"{"app_id":"1"}"#).unwrap();
+    std::fs::write(dir.path().join(super::APP_KEY_FILE), keys().pkcs1_pem).unwrap();
+    assert!(super::app_source(dir.path(), Arc::new(FakeClock::new(NOW))).is_ok());
 }
