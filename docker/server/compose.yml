@@ -32,7 +32,9 @@ services:
     image: ${OVERLORD_SERVER_IMAGE:?run through overlord-stack, which sets the image digests}
     restart: "no"
     command: [setup]
-    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    # FSETID: root has only gid 0, so without it chmod g+s (and chown) silently clears the setgid bit on every shared
+    # directory (the agent dir, the code tree, the worktrees), leaving them 0700/0770 and locking sessions out.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, FSETID]
     env_file: [/etc/overlord/overlord.env]
     environment:
       TZ: ${TZ:-UTC}

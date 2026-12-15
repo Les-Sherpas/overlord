@@ -33,7 +33,7 @@ under setpriv as its own user, with only the listed capabilities ambient.
 
 | Service | Runs as | `cap_add` (ambient after the drop) | Listens | Writes (bind mounts, same path) |
 |---|---|---|---|---|
-| `setup` (one-shot, first) | root | CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID | – | every root below: owners, modes |
+| `setup` (one-shot, first) | root | CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, FSETID (root has only gid 0: without FSETID its `chmod g+s` clears the setgid bit on the shared directories) | – | every root below: owners, modes |
 | `mimic` | mimic | SETUID, SETGID (none) | 127.0.0.1:8080 | /var/lib/mimic |
 | `overlord` | overlord | SETUID, SETGID, KILL (all three) | 127.0.0.1:7380 | /var/lib/overlord, -sessions, -slots, -code; /run/overlord-chrome |
 | `vigie` (profile) | overlord | SETUID, SETGID (none) | 127.0.0.1:8790 | ~overlord/.local/state/vigie, ~overlord/.config/vigie |

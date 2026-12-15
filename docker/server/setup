@@ -1,7 +1,7 @@
 #!/bin/bash
 # The `setup` service (docker/server/compose.yml): runs once before every other service at each `docker compose up`,
-# as root with CHOWN, DAC_OVERRIDE, FOWNER, SETUID and SETGID only, and puts the host's data in the shape the services
-# expect: what overlord-ansible's roles base, overlord, session_isolation (isolation.yml), mimic_hub, vigie and shell did
+# as root with CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID and FSETID only, and puts the host's data in the shape the
+# services expect: what overlord-ansible's roles base, overlord, session_isolation (isolation.yml), mimic_hub, vigie and shell did
 # to the data on every apply. Idempotent: prints one line per change, nothing when everything is in place.
 #
 # Environment (compose passes /etc/overlord/overlord.env and the stack's .env):
