@@ -162,6 +162,10 @@ mod tests {
         assert!(failed(Some("CANCELLED")));
         assert!(!failed(Some("SUCCESS")));
         assert!(!failed(Some("SKIPPED")));
+        assert!(
+            !failed(Some("stale")),
+            "a superseded job is pending, not red"
+        );
         assert!(!failed(None));
     }
 }
