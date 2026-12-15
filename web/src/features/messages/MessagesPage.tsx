@@ -5,9 +5,9 @@ import { messageRows } from "@overlord/core/messages/rows";
 import type { PanelLink } from "@overlord/core/panel/context";
 import type { View } from "@overlord/core/table/view";
 import { MailCheckIcon } from "lucide-react";
-import { PageHeader } from "@/features/shell/PageHeader";
-import { useDataTable } from "@/features/table/DataTable";
-import { WorkspacePage } from "@/features/workspace/Page";
+import { PageHeader } from "@/components/page/PageHeader";
+import { WorkspacePage } from "@/features/asks/WorkspacePage";
+import { useDataTable } from "@/features/table/useDataTable";
 import { messageColumns } from "./columns";
 
 /** The Messages page's view with nothing in its URL: grouped by state, the oldest message first. */
@@ -55,7 +55,7 @@ export function MessagesPage({
   const rows: MessageRow[] = messageRows([...waiting, ...handled]);
   const list = useDataTable<MessageRow>({
     columns: messageColumns({ now }),
-    defaultFolded: ["state:answered", "state:ignored"],
+    defaults: { folded: ["state:answered", "state:ignored"] },
     empty: {
       description:
         "Messages found in Slack, Gmail, WhatsApp and iMessage that wait on your reply show here.",
@@ -67,11 +67,13 @@ export function MessagesPage({
     name: "messages",
     noun: (n) => (n === 1 ? "message" : "messages"),
     onView,
-    rowAttention: (r) => (r.state === "answer" && r.unseen ? "warn" : undefined),
     rowId: (r) => r.id,
-    rowName: (r) => r.title,
+    rowOptions: {
+      attention: (r) => (r.state === "answer" && r.unseen ? "warn" : undefined),
+      name: (r) => r.title,
+    },
     rows,
-    searchLabel: "/ search messages",
+    toolbarOptions: { searchLabel: "/ search messages" },
     view,
   });
   return (
