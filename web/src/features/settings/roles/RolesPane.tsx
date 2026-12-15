@@ -22,11 +22,10 @@ import { isGeneratedPart } from "@overlord/core/prompts/sharedParts";
 import type { Group } from "@overlord/core/settings/rows";
 import { cn } from "cn";
 import { useState } from "react";
-import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { type ReadRequest, RoleFinalPrompt } from "@/features/prompts/RoleFinalPrompt";
-import { isOneOf } from "@/lib/oneOf";
+import { Callout } from "../Callout";
 import { PartList } from "../PartList";
 import { PART_HEADING } from "../Row";
 import { NewSharedPart } from "./PartForms";
@@ -41,7 +40,6 @@ import { UsedByMatrix } from "./UsedByMatrix";
 export type Reveal = { readonly row: string; readonly seq: number };
 
 type View = "prompt" | "final" | RoleView;
-const VIEWS: readonly View[] = ["prompt", "access", "model", "final"];
 
 /** What the pane shows beside its list: a role, a shared part's page, or the Used by overview. */
 type Picked =
@@ -296,7 +294,7 @@ function RolePage({
           {role.liveSessions.length === 0 ? "" : `: ${role.liveSessions.join(", ")}`}
         </span>
       </div>
-      <Tabs onValueChange={(v) => (isOneOf(VIEWS, v) ? setView(v) : undefined)} value={view}>
+      <Tabs onValueChange={(v) => setView(v as View)} value={view}>
         <TabsList>
           <TabsTrigger value="prompt">Prompt</TabsTrigger>
           <TabsTrigger value="access">Access</TabsTrigger>
@@ -323,7 +321,7 @@ function RolePage({
         </TabsContent>
         <TabsContent className="pt-3" value="final">
           {view === "final" ? (
-            <RoleFinalPrompt roleId={role.role} project={project} reveal={reading} />
+            <RoleFinalPrompt profile={role.role} project={project} reveal={reading} />
           ) : null}
         </TabsContent>
       </Tabs>

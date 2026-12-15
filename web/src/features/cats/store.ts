@@ -1,24 +1,30 @@
 import { DEFAULT_CATS, type RosterCat, storedRosterSchema } from "@spare-cycles/cats";
 import { useSyncExternalStore } from "react";
-import { storedSetting } from "@/lib/storedSetting";
+import { createListeners } from "@/lib/listeners";
+import { readStored, writeStored } from "@/lib/storage";
 
 const KEY = "overlord-cats";
 const ROSTER_KEY = "overlord-cats-roster";
+const { notify, subscribe } = createListeners();
 
-// Neither follows another tab: a change there shows here on the next load.
-const cats = storedSetting([KEY], ([raw]) => raw === "on");
+/** A store that refuses the write (private mode, full) leaves the setting as it was. */
+function write(key: string, value: string | null): void {
+  if (writeStored(key, value)) {
+    notify();
+  }
+}
 
 /** Whether the cats walk the bottom of the page; off unless turned on in this browser. */
 export function catsOn(): boolean {
-  return cats.now();
+  return readStored(KEY) === "on";
 }
 
 export function setCats(on: boolean): void {
-  cats.write(KEY, on ? "on" : null);
+  write(KEY, on ? "on" : null);
 }
 
 export function useCats(): boolean {
-  return useSyncExternalStore(cats.subscribe, catsOn, catsOn);
+  return useSyncExternalStore(subscribe, catsOn, catsOn);
 }
 
 const DEFAULT_ROSTER: readonly RosterCat[] = DEFAULT_CATS.map((cat, i) => ({
@@ -26,10 +32,13 @@ const DEFAULT_ROSTER: readonly RosterCat[] = DEFAULT_CATS.map((cat, i) => ({
   id: `default-${i}`,
 }));
 
-function parseRoster(raw: string | null | undefined): readonly RosterCat[] {
-  if (raw == null) {
-    return DEFAULT_ROSTER;
-  }
+/** The last stored string and what it parsed to: one snapshot per value, as `useSyncExternalStore` needs. */
+let cached: { raw: string | null; roster: readonly RosterCat[] } = {
+  raw: null,
+  roster: DEFAULT_ROSTER,
+};
+
+function parseRoster(raw: string): readonly RosterCat[] {
   try {
     const parsed = storedRosterSchema.safeParse(JSON.parse(raw));
     return parsed.success ? parsed.data : DEFAULT_ROSTER;
@@ -38,21 +47,23 @@ function parseRoster(raw: string | null | undefined): readonly RosterCat[] {
   }
 }
 
-const roster = storedSetting([ROSTER_KEY], ([raw]) => parseRoster(raw));
-
 /** The cats this browser walks, left to right; the four defaults until edited, or when the stored roster is invalid. */
 export function catsRoster(): readonly RosterCat[] {
-  return roster.now();
+  const raw = readStored(ROSTER_KEY);
+  if (raw !== cached.raw) {
+    cached = { raw, roster: raw === null ? DEFAULT_ROSTER : parseRoster(raw) };
+  }
+  return cached.roster;
 }
 
 export function setCatsRoster(next: readonly RosterCat[]): void {
-  roster.write(ROSTER_KEY, JSON.stringify(next));
+  write(ROSTER_KEY, JSON.stringify(next));
 }
 
 export function resetCatsRoster(): void {
-  roster.write(ROSTER_KEY, null);
+  write(ROSTER_KEY, null);
 }
 
 export function useCatsRoster(): readonly RosterCat[] {
-  return useSyncExternalStore(roster.subscribe, catsRoster, catsRoster);
+  return useSyncExternalStore(subscribe, catsRoster, catsRoster);
 }

@@ -26,9 +26,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { isSendChord, SEND_SHORTCUT } from "@/lib/keys";
 import { useReducedMotion } from "@/lib/motion";
 import { AskPartView } from "./AskControl";
+
+/** The send shortcut as this keyboard spells it. */
+const SHORTCUT =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad/u.test(navigator.platform)
+    ? { aria: "Meta+Enter", shown: "⌘↵" }
+    : { aria: "Control+Enter", shown: "Ctrl↵" };
 
 /** Busy controls keep focus (so it never falls to the page) and look disabled. */
 const BUSY = "data-disabled:opacity-50 data-disabled:cursor-not-allowed";
@@ -166,7 +171,7 @@ function AskFooter({
       </Button>
       {progress}
       <Button
-        aria-keyshortcuts={SEND_SHORTCUT.aria}
+        aria-keyshortcuts={SHORTCUT.aria}
         className={`min-w-24 ${BUSY}`}
         disabled={busy}
         focusableWhenDisabled
@@ -178,7 +183,7 @@ function AskFooter({
           <>
             Send
             <span aria-hidden="true" className="hidden pointer-fine:inline">
-              <kbd className="font-sans font-normal">{SEND_SHORTCUT.shown}</kbd>
+              <kbd className="font-sans font-normal">{SHORTCUT.shown}</kbd>
             </span>
           </>
         )}
@@ -565,7 +570,7 @@ function AskForm({
       className="flex min-h-0 min-w-0 flex-col gap-3"
       noValidate
       onKeyDown={(event) => {
-        if (isSendChord(event)) {
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
           event.preventDefault();
           event.currentTarget.requestSubmit();
         }

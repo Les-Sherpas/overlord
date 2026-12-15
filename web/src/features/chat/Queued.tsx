@@ -10,8 +10,8 @@ import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { AnimatedItem, AnimatedList } from "@/components/ui/animated-list";
 import { Button } from "@/components/ui/button";
+import { postFailure } from "@/features/notify/notify";
 import { useReducedMotion } from "@/lib/motion";
-import { postFailure } from "@/lib/notify";
 
 /** Which of the agent's two queues a message sits in. */
 type QueuedKind = keyof Queue;

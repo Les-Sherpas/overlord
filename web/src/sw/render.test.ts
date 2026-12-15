@@ -1,13 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  type BundleFile,
-  CACHE_PREFIX,
-  precacheOf,
-  renderWorker,
-  SW_ACTIVATED,
-  stampIndex,
-} from "./render";
-import template from "./worker.js?raw";
+import { type BundleFile, precacheOf, renderWorker, stampIndex } from "./render";
 
 /** A chunk importing `imports` statically and `lazy` dynamically. */
 const chunk = (
@@ -59,15 +51,6 @@ describe("the worker's source", () => {
       version: "0a1b",
     });
     expect(source).toBe('const V = "0a1b"; const P = new Set(["/index.html"]);');
-  });
-
-  it("carries the cache prefix and activation message type the page shares, so the two sides never drift", () => {
-    const source = renderWorker(template, { precache: [], version: "0a1b" });
-    expect(source).toContain(`const PREFIX = ${JSON.stringify(CACHE_PREFIX)};`);
-    expect(source).toContain(`const ACTIVATED = ${JSON.stringify(SW_ACTIVATED)};`);
-    expect(source).toContain('const PREFIX = "overlord-shell-";');
-    expect(source).toContain('const ACTIVATED = "overlord-sw-activated";');
-    expect(source).not.toMatch(/__[A-Z_]+__/u);
   });
 
   it("refuses a version that is not hex", () => {

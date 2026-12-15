@@ -26,7 +26,6 @@ import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { EllipsisIcon, Trash2Icon } from "lucide-react";
 import { useId, useState } from "react";
-import { Callout } from "@/components/panel/Callout";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -54,6 +53,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { ConsentDialog } from "@/features/plugins/ConsentDialog";
+import { Callout } from "./Callout";
 import { ManageMarketplaces } from "./MarketplacesPane";
 import { PART_HEADING, ROW_LIST } from "./Row";
 

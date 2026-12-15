@@ -50,7 +50,7 @@ const DATE_TIME = new Intl.DateTimeFormat(LOCALE, { dateStyle: "medium", timeSty
 
 export function TodoPanel({
   row,
-  sessionChatLink,
+  taskLink,
   panelRef,
   now,
   onClose,
@@ -59,7 +59,7 @@ export function TodoPanel({
 }: RowHooks & {
   readonly row: TodoRow;
   /** The carrying ticket's session chat; null when it has no session, or the todo no ticket. */
-  readonly sessionChatLink: InAppLink | null;
+  readonly taskLink: InAppLink | null;
   readonly panelRef: Ref<HTMLElement>;
   readonly now: number;
   readonly onClose: () => void;
@@ -130,10 +130,7 @@ export function TodoPanel({
           {todo.recorded_by === null ? null : <Fact label="Recorded by">{todo.recorded_by}</Fact>}
           {task === null || taskStatus === null ? null : (
             <Fact label={word(vocab, "ticket", { sentence: true })}>
-              <Carried
-                link={sessionChatLink}
-                status={<StatusBadge status={taskStatus} vocab={vocab} />}
-              >
+              <Carried link={taskLink} status={<StatusBadge status={taskStatus} vocab={vocab} />}>
                 <span className="font-mono text-xs text-subtle-foreground">{task.id}</span>{" "}
                 {task.title}
               </Carried>

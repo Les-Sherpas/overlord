@@ -3,7 +3,6 @@ import { messageOf } from "@overlord/api/errors";
 import { useWriteSetting } from "@overlord/api/settings/writes";
 import { useContext, useMemo, useState } from "react";
 import { Announce } from "../settings/announce";
-import { MINUTE_MS } from "../time";
 import { checkSchedule, describeSchedule, nextRuns } from "./cron";
 import {
   buildExpression,
@@ -19,6 +18,8 @@ import {
 
 /** How many fire times the editor previews. */
 export const PREVIEW_RUNS = 5;
+
+const MINUTE_MS = 60_000;
 
 export type EditorTab = "builder" | "advanced";
 

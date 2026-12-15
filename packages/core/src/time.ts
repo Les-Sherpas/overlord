@@ -102,13 +102,8 @@ export function agoPast(at: string | number | null | undefined, now: number): st
   return ms === null ? "" : ago(Math.min(ms, now), now);
 }
 
-/** Units of time in the page's milliseconds: wire timestamps are epoch seconds, the page's clock epoch milliseconds. */
-export const SECOND_MS = 1000;
-export const MINUTE_MS = 60 * SECOND_MS;
-export const HOUR_MS = 60 * MINUTE_MS;
-export const DAY_MS = 24 * HOUR_MS;
-/** Past a week an age reads as a day, not a count of days (`agoOrDay`). */
-export const WEEK_MS = 7 * DAY_MS;
+/** A week, in the page's milliseconds: past it an age reads as a day, not a count of days. */
+const WEEK_MS = 7 * 86_400_000;
 
 /** How long ago `ms` was under a week (`2h ago`), past it the day (`30 Oct`, the year too when not this one's). */
 export function agoOrDay(ms: number, now: number): string {
@@ -122,6 +117,9 @@ export function agoOrDay(ms: number, now: number): string {
     ...(at.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }),
   });
 }
+
+/** Wire timestamps are epoch seconds; the page's clock and its formatters read epoch milliseconds. */
+const SECOND_MS = 1000;
 
 /** Epoch milliseconds of `seconds`, a wire timestamp. */
 export function msOf(seconds: number): number {

@@ -10,8 +10,11 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { AskPartView } from "@/features/asks/AskControl";
 import { controlIn } from "@/features/asks/AskDialog";
-import { isSendChord, SEND_SHORTCUT } from "@/lib/keys";
 import { CHAT_TEXT } from "./text";
+
+/** The send shortcut as this keyboard spells it. */
+const SHORTCUT =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad/u.test(navigator.platform) ? "⌘↵" : "Ctrl↵";
 
 /** The form's title when it opens with a heading, and the parts after it. */
 function titled(parts: readonly AskPart[]): { title: string | null; rest: readonly AskPart[] } {
@@ -147,7 +150,7 @@ function Open({
         className="flex min-w-0 flex-col gap-3"
         noValidate
         onKeyDown={(event) => {
-          if (isSendChord(event)) {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
             event.currentTarget.requestSubmit();
           }
@@ -194,9 +197,7 @@ function Open({
           <Button className="max-sm:h-11 max-sm:flex-1" disabled={frozen} size="sm" type="submit">
             {form.sending === "answer" ? "Sending…" : "Send"}
             {/* No opacity: at 70 % "Ctrl↵" fell to 4.1:1 (light) and 3.4:1 (dark) on the primary button. */}
-            <kbd className="ml-1 font-sans text-xs font-normal max-sm:hidden">
-              {SEND_SHORTCUT.shown}
-            </kbd>
+            <kbd className="ml-1 font-sans text-xs font-normal max-sm:hidden">{SHORTCUT}</kbd>
           </Button>
           <Button
             className="max-sm:h-11"

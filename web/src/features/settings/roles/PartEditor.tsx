@@ -43,12 +43,12 @@ import {
 import { isGeneratedPart } from "@overlord/core/prompts/sharedParts";
 import { cn } from "cn";
 import { type ReactNode, useId, useState } from "react";
-import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NATIVE_SELECT } from "@/components/ui/native-select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { Callout } from "../Callout";
 import { ConfirmChange } from "./ConfirmChange";
 import { PartHistoryBar, RuleHistory } from "./PartHistory";
 import { sessionsWord } from "./sessionsWord";

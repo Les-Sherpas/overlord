@@ -12,9 +12,9 @@ import {
   useMarketplacesPage,
 } from "@overlord/core/settings/marketplaces";
 import { useState } from "react";
-import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Callout } from "./Callout";
 import { MarketplaceRow } from "./MarketplaceRow";
 import { MarketplaceTokenControls, TokenSelect } from "./MarketplaceToken";
 import { PART_HEADING, ROW_LIST } from "./Row";

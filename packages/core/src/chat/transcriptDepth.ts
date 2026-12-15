@@ -12,8 +12,6 @@ export type TranscriptDepths = {
   readonly keep: (project: string, session: string, above: number) => void;
   /** The conversation was replaced (a new one started): its depth no longer means anything. */
   readonly forget: (project: string, session: string) => void;
-  /** Forgets this visit's depths, leaving what the string store holds: a test starts from a fresh page. */
-  readonly clearVisit: () => void;
 };
 
 const KEY_PREFIX = "overlord.transcript-depth:";
@@ -33,7 +31,6 @@ export function createTranscriptDepths(store: StringStore): TranscriptDepths {
     return visit.get(key) ?? null;
   };
   return {
-    clearVisit: () => visit.clear(),
     depth: (project, session) => depthOf(depthKey(project, session)),
     forget: (project, session) => {
       const key = depthKey(project, session);

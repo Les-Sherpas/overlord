@@ -11,28 +11,40 @@ import {
   storedReadingAfter,
 } from "@overlord/core/reading/reading";
 import { useSyncExternalStore } from "react";
-import { storedSetting } from "@/lib/storedSetting";
+import { createListeners } from "@/lib/listeners";
+import { readStored, writeStored } from "@/lib/storage";
 import { loadReadingFont } from "./fonts";
 import { osTextScale } from "./osText";
 
-const readingStore = storedSetting([READING_KEY], ([raw]) => parseReading(raw ?? null));
+const { notify, subscribe } = createListeners();
+
+/** The last stored string and what it parsed to: one snapshot per value, as `useSyncExternalStore` needs. */
+let cached: { raw: string | null; reading: Reading } = { raw: null, reading: DEFAULT_READING };
 
 export function readingNow(): Reading {
-  return readingStore.now();
+  const raw = readStored(READING_KEY);
+  if (raw !== cached.raw) {
+    cached = { raw, reading: parseReading(raw) };
+  }
+  return cached.reading;
 }
 
 /** Change some fields; a store that refuses the write (private mode, full) leaves the setting as it was. */
 export function setReading(change: Partial<Reading>): void {
   const next = storedReadingAfter(readingNow(), change);
-  readingStore.write(READING_KEY, next === null ? null : JSON.stringify(next));
+  if (writeStored(READING_KEY, next === null ? null : JSON.stringify(next))) {
+    notify();
+  }
 }
 
 export function resetReading(): void {
-  readingStore.write(READING_KEY, null);
+  if (writeStored(READING_KEY, null)) {
+    notify();
+  }
 }
 
 export function useReading(): Reading {
-  return useSyncExternalStore(readingStore.subscribe, readingNow, readingNow);
+  return useSyncExternalStore(subscribe, readingNow, readingNow);
 }
 
 /** Draw `reading` on `root`: an attribute per field that differs from its default, the chosen face registered. */
@@ -73,8 +85,12 @@ export function startReading(root: HTMLElement = document.documentElement): void
   started = true;
   applyReading(readingNow(), root);
   applyOsText(root);
-  readingStore.subscribe(() => applyReading(readingNow(), root));
-  readingStore.followOtherTabs();
+  subscribe(() => applyReading(readingNow(), root));
+  window.addEventListener("storage", (event) => {
+    if (event.key === READING_KEY || event.key === null) {
+      notify();
+    }
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       applyOsText(root);

@@ -1,5 +1,4 @@
 import type { PendingAsk } from "@overlord/core/asks/reply";
-import type { AskOutcomes } from "@overlord/core/chat/answers";
 import type { ChatState, Spoken, ToolGroup, Turn } from "@overlord/core/chat/fold";
 import { type IrcNames, IrcNamesContext, useIrcNames } from "@overlord/core/chat/ircNames";
 import { type OpenRows, OpenRowsContext, openRows } from "@overlord/core/chat/openRows";
@@ -191,87 +190,6 @@ function RowContexts({
   );
 }
 
-/** A row the navigator can jump to, tinted a moment when it does. */
-function Anchored({
-  children,
-  className,
-  navKey,
-}: {
-  readonly children: ReactNode;
-  readonly className?: string | undefined;
-  readonly navKey: string;
-}) {
-  return (
-    <div className={cn(FLASH, className)} data-nav-key={navKey}>
-      {children}
-    </div>
-  );
-}
-
-/**
- * One row of the session's turn: a folded group, an ask's card, a ticket card, or what it said. The turn's first row
- * `opens` it: a group's line or a reply carries the turn's start.
- */
-function SessionRow({
-  act,
-  opens,
-  outcomes,
-  pendingByCall,
-  project,
-  row,
-  session,
-  streaming,
-}: {
-  readonly act: (a: Act) => void;
-  readonly opens: boolean;
-  readonly outcomes: AskOutcomes;
-  readonly pendingByCall: ReadonlyMap<string, PendingAsk>;
-  readonly project: string;
-  readonly row: Spoken | ToolGroup;
-  readonly session: string;
-  /** The keys of the messages still streaming. */
-  readonly streaming: ReadonlySet<string>;
-}) {
-  if (row.kind === "group") {
-    return <Group group={row} opens={opens} />;
-  }
-  const { entry } = row;
-  if (entry.role === "ask") {
-    const call = entry.call?.id ?? "";
-    return (
-      <Anchored navKey={row.key}>
-        <AskCard
-          act={act}
-          session={session}
-          answer={outcomes.answers.get(call)}
-          followed={outcomes.followed.has(call)}
-          superseded={outcomes.superseded.has(call)}
-          html={entry.text}
-          pending={pendingByCall.get(call)}
-          project={project}
-        />
-      </Anchored>
-    );
-  }
-  if (entry.role === "card" && entry.card !== undefined) {
-    return (
-      <Anchored navKey={row.key}>
-        <TicketCard card={entry.card} project={project} />
-      </Anchored>
-    );
-  }
-  return (
-    <Anchored navKey={row.key}>
-      <Message
-        session={session}
-        entry={entry}
-        opens={opens}
-        streaming={entry.key != null && streaming.has(entry.key)}
-      />
-    </Anchored>
-  );
-}
-
 /**
  * The conversation: persisted entries, then the messages streaming live. A tool line and its result are one folded
  * call; a result whose call is out of view is drawn alone. Each run of thinking and calls between two messages folds
@@ -305,6 +223,50 @@ export function Transcript({
   const open = useMemo(() => openRows(details), [details]);
   // IRC lines name this session and the workspace's others, never "me" or a pid.
   const irc = useIrcNames(session, project);
+  /** A row the navigator can jump to, tinted a moment when it does. */
+  const anchored = (key: string, node: ReactNode, className?: string) => (
+    <div className={cn(FLASH, className)} data-nav-key={key} key={key}>
+      {node}
+    </div>
+  );
+  /**
+   * One row of the session's turn: a folded group, an ask's card, a ticket card, or what it said. The turn's first row
+   * `opens` it: a group's line or a reply carries the turn's start.
+   */
+  const sessionRow = (row: Spoken | ToolGroup, i: number) => {
+    if (row.kind === "group") {
+      return <Group group={row} key={row.key} opens={i === 0} />;
+    }
+    const { entry } = row;
+    if (entry.role === "ask") {
+      const call = entry.call?.id ?? "";
+      return anchored(
+        row.key,
+        <AskCard
+          act={act}
+          session={session}
+          answer={outcomes.answers.get(call)}
+          followed={outcomes.followed.has(call)}
+          superseded={outcomes.superseded.has(call)}
+          html={entry.text}
+          pending={pendingByCall.get(call)}
+          project={project}
+        />,
+      );
+    }
+    if (entry.role === "card" && entry.card !== undefined) {
+      return anchored(row.key, <TicketCard card={entry.card} project={project} />);
+    }
+    return anchored(
+      row.key,
+      <Message
+        session={session}
+        entry={entry}
+        opens={i === 0}
+        streaming={entry.key != null && streaming.has(entry.key)}
+      />,
+    );
+  };
   const { minimapLook, navigator, width } = useReading();
 
   const view = useRef<HTMLDivElement>(null);
@@ -431,28 +393,18 @@ export function Transcript({
               turns.map((turn, i) =>
                 turn.kind === "one" ? (
                   hidden(turn.row.entry) ? null : (
-                    <Anchored className={pullUp(turns, i)} key={turn.row.key} navKey={turn.row.key}>
-                      <Message session={session} entry={turn.row.entry} />
-                    </Anchored>
+                    anchored(
+                      turn.row.key,
+                      <Message session={session} entry={turn.row.entry} />,
+                      pullUp(turns, i),
+                    )
                   )
                 ) : (
                   <section
                     className={cn("flex min-w-0 flex-col gap-3", pullUp(turns, i))}
                     key={turn.key}
                   >
-                    {turn.rows.map((row, j) => (
-                      <SessionRow
-                        act={act}
-                        key={row.key}
-                        opens={j === 0}
-                        outcomes={outcomes}
-                        pendingByCall={pendingByCall}
-                        project={project}
-                        row={row}
-                        session={session}
-                        streaming={streaming}
-                      />
-                    ))}
+                    {turn.rows.map(sessionRow)}
                   </section>
                 ),
               )

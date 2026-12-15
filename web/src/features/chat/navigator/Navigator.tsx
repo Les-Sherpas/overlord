@@ -1,6 +1,6 @@
 import type { TranscriptEntry } from "@overlord/api/events";
 import type { Turn } from "@overlord/core/chat/fold";
-import { type NavLine, outlineOf, titleRefs } from "@overlord/core/chat/navigator/entries";
+import { outlineOf, titleRefs } from "@overlord/core/chat/navigator/entries";
 import { currentIndex } from "@overlord/core/chat/navigator/layout";
 import { useTitles } from "@overlord/core/chat/navigator/useTitles";
 import type { MinimapLook } from "@overlord/core/reading/reading";
@@ -13,7 +13,6 @@ import {
 import { TableOfContentsIcon } from "lucide-react";
 import { m } from "motion/react";
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { PAGE_MARGIN } from "@/components/page/PageHeader";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -22,6 +21,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { PAGE_MARGIN } from "@/features/shell/PageHeader";
 import { Contents, lineTitle } from "./Contents";
 import { Legend } from "./kinds";
 import { MINIMAP_MAX, MINIMAP_MIN, Minimap } from "./Minimap";
@@ -139,23 +139,6 @@ function useBelow(frame: RefObject<HTMLElement | null> | undefined): number {
 }
 
 /**
- * The room the navigator's column takes left of the reading column, `reserve` px, as `--nav-reserve` on the page's own
- * `.reading` root: the log (Fluid) and the message box below it start past the column.
- */
-function useNavReserve(log: RefObject<HTMLDivElement | null>, reserve: number): void {
-  useEffect(() => {
-    const root = log.current?.closest<HTMLElement>(".reading");
-    if (root == null || reserve === 0) {
-      return;
-    }
-    root.style.setProperty("--nav-reserve", `${reserve}px`);
-    return () => {
-      root.style.removeProperty("--nav-reserve");
-    };
-  }, [log, reserve]);
-}
-
-/**
  * The conversation's navigator, drawn beside `log`: in the empty gutter left of the reading column when it is wide
  * enough (a table of contents, or a minimap), else a button that opens the contents in a sheet from the bottom, as on
  * a phone. Titles are a model's once overlordd has kept them, else a cut of the message's own words.
@@ -253,7 +236,17 @@ export function Navigator({
     }
   }, [blankMap, loadEarlier]);
   const reserve = shown ? reserveOf(mode, layout.gutter, fit) : 0;
-  useNavReserve(log, reserve);
+  // The page's own `.reading` root carries it, so the log (Fluid) and the message box below it start past the column.
+  useEffect(() => {
+    const root = log.current?.closest<HTMLElement>(".reading");
+    if (root == null || reserve === 0) {
+      return;
+    }
+    root.style.setProperty("--nav-reserve", `${reserve}px`);
+    return () => {
+      root.style.removeProperty("--nav-reserve");
+    };
+  }, [log, reserve]);
   if (!shown) {
     return null;
   }
@@ -303,38 +296,6 @@ export function Navigator({
     );
   }
   return (
-    <ContentsSheet
-      current={current}
-      jump={jump}
-      lines={outline.lines}
-      open={open}
-      setOpen={setOpen}
-      titles={titles}
-    />
-  );
-}
-
-/**
- * The navigator where the pane is too narrow for its column: a button, bottom left, that opens the contents in a sheet
- * from the bottom, as on a phone. A line jumps to its row and closes the sheet. `open` is the navigator's, so a pane
- * that widens and narrows again finds the sheet as it left it.
- */
-function ContentsSheet({
-  current,
-  jump,
-  lines,
-  open,
-  setOpen,
-  titles,
-}: {
-  readonly current: number;
-  readonly jump: (key: string) => void;
-  readonly lines: readonly NavLine[];
-  readonly open: boolean;
-  readonly setOpen: (open: boolean) => void;
-  readonly titles: ReadonlyMap<string, string>;
-}) {
-  return (
     <>
       <Button
         aria-label="Contents of the conversation"
@@ -358,7 +319,7 @@ function ContentsSheet({
               setOpen(false);
               jump(key);
             }}
-            lines={lines}
+            lines={outline.lines}
             titles={titles}
           />
           <Legend className="px-4 sm:grid sm:grid-cols-2" />

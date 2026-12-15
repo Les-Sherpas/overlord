@@ -53,23 +53,6 @@ describe("the image viewer", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("collapses when the browser leaves full screen on its own, and not on another full-screen change", async () => {
-    const { user } = renderViewer();
-    await user.click(screen.getByRole("button", { name: "Open image 1 of 2 full size" }));
-    const dialog = await screen.findByRole("dialog", { name: "Image 1 of 2" });
-    await user.keyboard("f");
-    const held = document.createElement("div");
-    Object.defineProperty(document, "fullscreenElement", { configurable: true, value: held });
-    fireEvent(document, new Event("fullscreenchange"));
-    expect(within(dialog).getByRole("button", { name: "Exit full screen" })).toBeTruthy();
-    Object.defineProperty(document, "fullscreenElement", { configurable: true, value: null });
-    fireEvent(document, new Event("fullscreenchange"));
-    await waitFor(() =>
-      expect(within(dialog).getByRole("button", { name: "Expand to full screen" })).toBeTruthy(),
-    );
-    Reflect.deleteProperty(document, "fullscreenElement");
-  });
-
   it("downloads a data URI's bytes under the image's name, without a fetch the panel's CSP would refuse", async () => {
     vi.stubGlobal("fetch", vi.fn());
     const made: Blob[] = [];

@@ -4,6 +4,7 @@ import {
   useUserApprovalCards,
 } from "@overlord/core/approvals/approvals";
 import { CircleAlertIcon, LoaderCircleIcon, ShieldCheckIcon } from "lucide-react";
+import { memo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CHAT_TEXT } from "./text";
@@ -19,7 +20,7 @@ const BADGE: Readonly<Record<UserApprovalTone, "info" | "ok" | "outline" | "warn
  * A verb acting for the user that a session or a token asked to run, in its chat: the exact call, who asked, why it
  * needs the user, and Approve or Deny while it waits; once answered, what came of it.
  */
-export function UserApprovalCardView({
+export const UserApprovalCardView = memo(function UserApprovalCardView({
   card,
   deciding,
   failure,
@@ -92,7 +93,7 @@ export function UserApprovalCardView({
       ) : null}
     </section>
   );
-}
+});
 
 /** The approvals a chat shows over its composer: nothing while it has none. */
 export function UserApprovals({

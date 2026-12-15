@@ -1,9 +1,10 @@
-import { MAC_BY_AGENT } from "@/lib/keys";
+/** A Mac's keyboard (an iPad's reads as one), whose modifier keys are spelled ⌃, ⌥ and ⇧. */
+const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/u.test(navigator.userAgent);
 
 /** The Alt key as a hint spells it before another key: `⌥Enter` on a Mac, `Alt+Enter` elsewhere. */
-export const ALT = MAC_BY_AGENT ? "⌥" : "Alt+";
-export const SHIFT = MAC_BY_AGENT ? "⇧" : "Shift+";
+export const ALT = MAC ? "⌥" : "Alt+";
+export const SHIFT = MAC ? "⇧" : "Shift+";
 /** The Control key as a hint spells it before another key: `⌃Enter` on a Mac, `Ctrl+Enter` elsewhere. */
-export const CTRL = MAC_BY_AGENT ? "⌃" : "Ctrl+";
+export const CTRL = MAC ? "⌃" : "Ctrl+";
 /** The Alt key as a screen reader says it. */
-export const ALT_NAME = MAC_BY_AGENT ? "Option" : "Alt";
+export const ALT_NAME = MAC ? "Option" : "Alt";

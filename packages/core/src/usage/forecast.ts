@@ -1,5 +1,5 @@
 import type { UsageStatus } from "@overlord/api/client/types.gen";
-import { HOUR_MS, LOCALE, WEEK_MS } from "../time";
+import { LOCALE } from "../time";
 
 /**
  * The pool's share left over the coming week, from Mimic's menu bar projection (`UsageForecast.project`, contract
@@ -9,6 +9,8 @@ import { HOUR_MS, LOCALE, WEEK_MS } from "../time";
  * does not draw them.
  */
 
+const HOUR_MS = 3_600_000;
+const WEEK_MS = 7 * 24 * HOUR_MS;
 /** How far ahead the graphic looks: `now` to `now + HORIZON_MS`. */
 export const FORECAST_HORIZON_MS = WEEK_MS;
 

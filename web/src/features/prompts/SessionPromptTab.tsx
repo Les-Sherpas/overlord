@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { DockFullScreen } from "@/features/dock/DockFullScreen";
 import { useDock } from "@/features/dock/DockProvider";
-import { isOneOf } from "@/lib/oneOf";
 import {
   CopyButton,
   META,
@@ -22,8 +21,7 @@ import {
 } from "./PromptPieces";
 import { RoleFinalPrompt } from "./RoleFinalPrompt";
 
-const SHOWN = ["exact", "role"] as const;
-type Shown = (typeof SHOWN)[number];
+type Shown = "exact" | "role";
 
 /** The exact prompt `session`'s agent holds, every piece under T0's label. */
 function ExactPrompt({ project, session }: { readonly project: string; readonly session: string }) {
@@ -105,7 +103,7 @@ export function SessionPromptTab({ session }: { readonly session: string }) {
         {role === null ? null : (
           <ToggleGroup
             aria-label="Prompt to show"
-            onValueChange={(next) => setShowing(isOneOf(SHOWN, next[0]) ? next[0] : showing)}
+            onValueChange={(next) => setShowing((next[0] as Shown | undefined) ?? showing)}
             size="sm"
             spacing={1}
             value={[showing]}
@@ -124,7 +122,7 @@ export function SessionPromptTab({ session }: { readonly session: string }) {
         </span>
       </div>
       {showing === "role" && role !== null ? (
-        <RoleFinalPrompt roleId={role} project={project} />
+        <RoleFinalPrompt profile={role} project={project} />
       ) : (
         <ExactPrompt project={project} session={session} />
       )}

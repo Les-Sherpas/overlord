@@ -10,7 +10,7 @@ import type {
 import { isReviewer, standingSessions } from "@overlord/api/snapshot";
 import type { Vocab } from "@overlord/api/vocab";
 import { type SessionStatusKey, sessionState } from "../sessions/status";
-import { clockTime, DAY_MS, instant, spanShort } from "../time";
+import { clockTime, instant, spanShort } from "../time";
 import { stateWord, word } from "../vocab";
 
 /**
@@ -70,6 +70,8 @@ export type WatchersFacts = {
   /** Worst state first, then by title. */
   readonly lines: readonly WatcherLine[];
 };
+
+const DAY_MS = 86_400_000;
 
 /** Since when they all fail, as far as overlordd knows: the newest success among them, ` since 19:08` or ` for 2d`. */
 function failingSince(lines: readonly WatcherLine[], now: number): string {

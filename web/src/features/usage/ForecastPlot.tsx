@@ -27,11 +27,11 @@ const SLIDE_MS = 600;
 const num = (value: number): string => value.toFixed(2);
 
 /** A chip's text anchor: at the plot's left and right edges it hangs inward so it stays inside the chart. */
-function chipAnchor(x: number, chart: Geometry): "start" | "middle" | "end" {
-  if (x < chart.left + 14) {
+function chipAnchor(x: number, g: Geometry): "start" | "middle" | "end" {
+  if (x < g.left + 14) {
     return "start";
   }
-  return x > chart.right - 14 ? "end" : "middle";
+  return x > g.right - 14 ? "end" : "middle";
 }
 const weekday = new Intl.DateTimeFormat(LOCALE, { weekday: "short" });
 
@@ -59,10 +59,8 @@ export function geometry(forecast: Forecast, width: number): Geometry {
   };
 }
 
-const line = (chart: Geometry, points: Forecast["points"]): string =>
-  points
-    .map((p, i) => `${i === 0 ? "M" : "L"}${num(chart.x(p.at))} ${num(chart.y(p.leftPct))}`)
-    .join(" ");
+const line = (g: Geometry, points: Forecast["points"]): string =>
+  points.map((p, i) => `${i === 0 ? "M" : "L"}${num(g.x(p.at))} ${num(g.y(p.leftPct))}`).join(" ");
 
 /** Slides the plot in from the left when the chart opens, on its transform alone; reduced motion draws it in place. */
 function useSlideIn() {
@@ -89,25 +87,21 @@ function useSlideIn() {
 }
 
 /** The 100 / 50 / 0 scale, the gridlines, and the day ticks and names under the floor. */
-function Axes({ forecast, chart }: { readonly forecast: Forecast; readonly chart: Geometry }) {
-  const every = (chart.right - chart.left) / 7 < 34 ? 2 : 1;
+function Axes({ forecast, g }: { readonly forecast: Forecast; readonly g: Geometry }) {
+  const every = (g.right - g.left) / 7 < 34 ? 2 : 1;
   const days = forecastDays(forecast).map((at, i) => {
-    const x = chart.x(at);
-    return {
-      at,
-      x,
-      named: i % every === 0 && x - chart.x(forecast.start) >= 28 && x <= chart.right - 18,
-    };
+    const x = g.x(at);
+    return { at, x, named: i % every === 0 && x - g.x(forecast.start) >= 28 && x <= g.right - 18 };
   });
   return (
     <>
       <g className="fill-muted-foreground" fontSize={10}>
         {[100, 50, 0].map((pct) => (
-          <text key={pct} textAnchor="end" x={GUTTER - 6} y={chart.y(pct) + 3.5}>
+          <text key={pct} textAnchor="end" x={GUTTER - 6} y={g.y(pct) + 3.5}>
             {pct}
           </text>
         ))}
-        <text x={chart.left} y={chart.floor + 15}>
+        <text x={g.left} y={g.floor + 15}>
           now
         </text>
         {days.map((day) => (
@@ -117,11 +111,11 @@ function Axes({ forecast, chart }: { readonly forecast: Forecast; readonly chart
               strokeWidth={1}
               x1={day.x}
               x2={day.x}
-              y1={chart.floor}
-              y2={chart.floor + 4}
+              y1={g.floor}
+              y2={g.floor + 4}
             />
             {day.named ? (
-              <text x={day.x + 3} y={chart.floor + 15}>
+              <text x={day.x + 3} y={g.floor + 15}>
                 {weekday.format(day.at)}
               </text>
             ) : null}
@@ -129,21 +123,9 @@ function Axes({ forecast, chart }: { readonly forecast: Forecast; readonly chart
         ))}
       </g>
       <g className="stroke-border" strokeWidth={1}>
-        <line
-          strokeOpacity={0.5}
-          x1={chart.left}
-          x2={chart.right}
-          y1={chart.y(100)}
-          y2={chart.y(100)}
-        />
-        <line
-          strokeDasharray="1 4"
-          x1={chart.left}
-          x2={chart.right}
-          y1={chart.y(50)}
-          y2={chart.y(50)}
-        />
-        <line x1={chart.left} x2={chart.right} y1={chart.floor} y2={chart.floor} />
+        <line strokeOpacity={0.5} x1={g.left} x2={g.right} y1={g.y(100)} y2={g.y(100)} />
+        <line strokeDasharray="1 4" x1={g.left} x2={g.right} y1={g.y(50)} y2={g.y(50)} />
+        <line x1={g.left} x2={g.right} y1={g.floor} y2={g.floor} />
       </g>
     </>
   );
@@ -152,20 +134,20 @@ function Axes({ forecast, chart }: { readonly forecast: Forecast; readonly chart
 /** Each stretch with the pool spent, hatched, with how long it lasts when it is wide enough to say. */
 function Lockouts({
   forecast,
-  chart,
+  g,
   hatch,
 }: {
   readonly forecast: Forecast;
-  readonly chart: Geometry;
+  readonly g: Geometry;
   readonly hatch: string;
 }) {
   return forecast.lockouts.map((lockout) => {
-    const x = chart.x(lockout.from);
-    const span = chart.x(lockout.to) - x;
+    const x = g.x(lockout.from);
+    const span = g.x(lockout.to) - x;
     return (
       <g className="text-destructive" data-testid="usage-forecast-lockout" key={lockout.from}>
         <rect fill={`url(#${hatch})`} height={PLOT_H} width={span} x={x} y={TOP} />
-        <line stroke="currentColor" strokeOpacity={0.6} x1={x} x2={x} y1={TOP} y2={chart.floor} />
+        <line stroke="currentColor" strokeOpacity={0.6} x1={x} x2={x} y1={TOP} y2={g.floor} />
         {span >= LOCK_LABEL_PX ? (
           <text
             className="fill-current"
@@ -183,24 +165,24 @@ function Lockouts({
 }
 
 /** The range between the two paces: the shaded area and the second curve, dashed. */
-function Range({ forecast, chart }: { readonly forecast: Forecast; readonly chart: Geometry }) {
+function Range({ forecast, g }: { readonly forecast: Forecast; readonly g: Geometry }) {
   if (forecast.alt === null) {
     return null;
   }
   const back = [...forecast.points]
     .reverse()
-    .map((p) => `L${num(chart.x(p.at))} ${num(chart.y(p.leftPct))}`)
+    .map((p) => `L${num(g.x(p.at))} ${num(g.y(p.leftPct))}`)
     .join(" ");
   return (
     <>
       <path
-        d={`${line(chart, forecast.alt.points)} ${back} Z`}
+        d={`${line(g, forecast.alt.points)} ${back} Z`}
         data-testid="usage-forecast-band"
         fill="currentColor"
         fillOpacity={0.12}
       />
       <path
-        d={line(chart, forecast.alt.points)}
+        d={line(g, forecast.alt.points)}
         fill="none"
         stroke="currentColor"
         strokeDasharray="3 3"
@@ -215,17 +197,17 @@ function Range({ forecast, chart }: { readonly forecast: Forecast; readonly char
 /** A chip over each run of refills: how much it gives back, lit under the cursor or for the hovered account. */
 function Chips({
   forecast,
-  chart,
+  g,
   hot,
   activeAt,
 }: {
   readonly forecast: Forecast;
-  readonly chart: Geometry;
+  readonly g: Geometry;
   readonly hot: number | null;
   readonly activeAt: number | null;
 }) {
-  return groupRefills(forecast.refills, CHIP_GAP_PX * chart.msPerPx).map((chip) => {
-    const x = chart.x(chip.at);
+  return groupRefills(forecast.refills, CHIP_GAP_PX * g.msPerPx).map((chip) => {
+    const x = g.x(chip.at);
     const gain = Math.round(chip.gainPct);
     const lit =
       chip.refills.some((r) => r.at === activeAt) ||
@@ -247,12 +229,12 @@ function Chips({
           x1={x}
           x2={x}
           y1={TOP - 3}
-          y2={chart.floor}
+          y2={g.floor}
         />
         <text
           className={cn("fill-current", lit && "font-semibold")}
           fontSize={10}
-          textAnchor={chipAnchor(x, chart)}
+          textAnchor={chipAnchor(x, g)}
           x={x}
           y={TOP - 8}
         >
@@ -280,10 +262,10 @@ export const Plot = memo(function Plot({
   /** The instant of the refill the cursor stands on. */
   readonly activeAt: number | null;
 }) {
-  const chart = geometry(forecast, width);
+  const g = geometry(forecast, width);
   const id = useId();
   const plot = useSlideIn();
-  const curve = line(chart, forecast.points);
+  const curve = line(g, forecast.points);
   const first = forecast.points[0];
   return (
     <>
@@ -310,18 +292,18 @@ export const Plot = memo(function Plot({
           />
         </pattern>
       </defs>
-      <Axes forecast={forecast} chart={chart} />
+      <Axes forecast={forecast} g={g} />
       <g ref={plot}>
-        <Lockouts forecast={forecast} chart={chart} hatch={`${id}-hatch`} />
-        <Range forecast={forecast} chart={chart} />
+        <Lockouts forecast={forecast} g={g} hatch={`${id}-hatch`} />
+        <Range forecast={forecast} g={g} />
         <path
-          d={`${curve} L${num(chart.right)} ${num(chart.floor)} L${num(chart.left)} ${num(chart.floor)} Z`}
+          d={`${curve} L${num(g.right)} ${num(g.floor)} L${num(g.left)} ${num(g.floor)} Z`}
           fill={`url(#${id}-fade)`}
         />
-        <Chips activeAt={activeAt} forecast={forecast} chart={chart} hot={hot} />
+        <Chips activeAt={activeAt} forecast={forecast} g={g} hot={hot} />
         <path d={curve} fill="none" stroke="currentColor" strokeLinejoin="round" strokeWidth={2} />
         {first === undefined ? null : (
-          <circle cx={chart.x(first.at)} cy={chart.y(first.leftPct)} fill="currentColor" r={3} />
+          <circle cx={g.x(first.at)} cy={g.y(first.leftPct)} fill="currentColor" r={3} />
         )}
       </g>
     </>
@@ -338,16 +320,16 @@ export function Cursor({
   readonly width: number;
   readonly reading: ForecastReading;
 }) {
-  const chart = geometry(forecast, width);
-  const x = chart.x(reading.at);
+  const g = geometry(forecast, width);
+  const x = g.x(reading.at);
   return (
     <g data-testid="usage-forecast-cursor" pointerEvents="none">
-      <line stroke="currentColor" strokeOpacity={0.5} x1={x} x2={x} y1={TOP - 3} y2={chart.floor} />
+      <line stroke="currentColor" strokeOpacity={0.5} x1={x} x2={x} y1={TOP - 3} y2={g.floor} />
       {reading.altLeftPct === null ? null : (
         <circle
           className="fill-popover"
           cx={x}
-          cy={chart.y(reading.altLeftPct)}
+          cy={g.y(reading.altLeftPct)}
           r={2.5}
           stroke="currentColor"
           strokeOpacity={0.6}
@@ -357,7 +339,7 @@ export function Cursor({
       <circle
         className="fill-popover"
         cx={x}
-        cy={chart.y(reading.leftPct)}
+        cy={g.y(reading.leftPct)}
         r={4}
         stroke="currentColor"
         strokeWidth={1.75}

@@ -5,14 +5,6 @@ import { postNotice } from "@/lib/notify";
 const COPIED_MS = 1500;
 
 /**
- * Writes `text` to the clipboard, for a caller whose failure notice also covers a page that is not a secure context:
- * there is no clipboard there, and the promise rejects as a refused write does.
- */
-export function copyText(text: string): Promise<void> {
-  return navigator.clipboard?.writeText(text) ?? Promise.reject(new Error("no clipboard"));
-}
-
-/**
  * The page's one copy to the clipboard: `copy(text)` writes it, `copied` holds true for `COPIED_MS` after, and a failed
  * write says `failed` in a pop-up.
  */

@@ -3,7 +3,7 @@
  * and precache list in place) evaluated against a fake worker scope, a fake Cache Storage and a fake network.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CACHE_PREFIX, renderWorker, SW_ACTIVATED } from "./render";
+import { renderWorker } from "./render";
 import template from "./worker.js?raw";
 
 const ORIGIN = "https://overlord.example";
@@ -146,7 +146,7 @@ describe("the service worker", () => {
   it("precaches this build's shell on install and takes over at once", async () => {
     const worker = boot();
     await worker.lifecycle("install");
-    expect([...(worker.caches.stores.get(`${CACHE_PREFIX}abc123`)?.keys() ?? [])].sort()).toEqual(
+    expect([...(worker.caches.stores.get("overlord-shell-abc123")?.keys() ?? [])].sort()).toEqual(
       PRECACHE,
     );
     expect(worker.scope.skipWaiting).toHaveBeenCalledOnce();
@@ -194,7 +194,7 @@ describe("the service worker", () => {
     const offline = await worker.request("/inbox", { mode: "navigate" });
     expect(offline?.status).toBe(200);
     expect(
-      await worker.caches.stores.get(`${CACHE_PREFIX}abc123`)?.get("/index.html")?.text(),
+      await worker.caches.stores.get("overlord-shell-abc123")?.get("/index.html")?.text(),
     ).toBe("<html>network</html>");
     expect(await offline?.text()).toBe("<html>network</html>");
   });
@@ -218,35 +218,35 @@ describe("the service worker", () => {
     );
     expect(fetched).toEqual([]);
     await worker.request("/assets/page-c3.js");
-    expect(worker.caches.stores.get(`${CACHE_PREFIX}abc123`)?.has("/assets/page-c3.js")).toBe(true);
+    expect(worker.caches.stores.get("overlord-shell-abc123")?.has("/assets/page-c3.js")).toBe(true);
   });
 
   it("never keeps the SPA's index.html answering for a missing asset", async () => {
     const worker = boot();
     await worker.request("/assets/gone");
-    expect(worker.caches.stores.get(`${CACHE_PREFIX}abc123`)?.has("/assets/gone")).toBe(false);
+    expect(worker.caches.stores.get("overlord-shell-abc123")?.has("/assets/gone")).toBe(false);
   });
 
   it("on activation keeps its own cache and the one before, drops older ones, and tells the pages its build", async () => {
     const caches = new FakeCaches();
-    for (const name of [`${CACHE_PREFIX}a1a1`, `${CACHE_PREFIX}b2b2`, "someone-else"]) {
+    for (const name of ["overlord-shell-a1a1", "overlord-shell-b2b2", "someone-else"]) {
       await caches.open(name);
     }
     const worker = boot("c3c3", caches);
     await worker.lifecycle("install");
     await worker.lifecycle("activate");
     expect([...caches.stores.keys()]).toEqual([
-      `${CACHE_PREFIX}b2b2`,
+      "overlord-shell-b2b2",
       "someone-else",
-      `${CACHE_PREFIX}c3c3`,
+      "overlord-shell-c3c3",
     ]);
     expect(worker.scope.clients.claim).toHaveBeenCalledOnce();
-    expect(worker.posted).toEqual([{ type: SW_ACTIVATED, version: "c3c3" }]);
+    expect(worker.posted).toEqual([{ type: "overlord-sw-activated", version: "c3c3" }]);
   });
 
   it("serves a page still on the previous build its hashed chunk from that build's cache", async () => {
     const caches = new FakeCaches();
-    await (await caches.open(`${CACHE_PREFIX}a1a1`)).put(
+    await (await caches.open("overlord-shell-a1a1")).put(
       new Request(`${ORIGIN}/assets/old-page.js`),
       new Response("old chunk"),
     );

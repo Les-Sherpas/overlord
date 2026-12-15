@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Toggle } from "@/components/ui/toggle";
-import { COMPACT_ICON } from "@/features/table/compact";
+import { COMPACT_ICON } from "@/features/table/DataTable";
 
 /**
  * Every kind of control a header bar holds, side by side in one: a search field, buttons of each variant, a link drawn

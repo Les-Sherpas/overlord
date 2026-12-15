@@ -26,7 +26,7 @@ function draw(look: "blocks" | "code", marks: NavMark[], boxes: [string, Box][],
   drawLook(look, {
     boxes: new Map(boxes),
     column: 200,
-    context: pen as unknown as CanvasRenderingContext2D,
+    g: pen as unknown as CanvasRenderingContext2D,
     marks,
     offset: 0,
     palette: PALETTE,

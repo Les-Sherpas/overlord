@@ -1,4 +1,3 @@
-import { DAY_MS, HOUR_MS } from "@overlord/core/time";
 import { type Forecast, forecastSummary } from "@overlord/core/usage/forecast";
 import { forecastReadout } from "@overlord/core/usage/forecastReading";
 import { useForecastScrub } from "@overlord/core/usage/useForecastScrub";
@@ -13,6 +12,8 @@ const MIN_WIDTH = 240;
 const SNAP_PX = 10;
 /** A press that moves less than this is a click. */
 const CLICK_PX = 4;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 
 /**
  * The chart's width in px, so a unit of the drawing is a pixel and the labels keep their size at any popover width. A box
@@ -58,7 +59,7 @@ function Week({
   const scrub = useForecastScrub(forecast);
   const { reading } = scrub;
   const press = useRef<{ readonly px: number; readonly wasPinned: boolean } | null>(null);
-  const chart = geometry(forecast, width);
+  const g = geometry(forecast, width);
   const readout = forecastReadout(forecast, reading);
 
   // The accounts refilling under the cursor, for the list to light up.
@@ -73,9 +74,8 @@ function Week({
     const rect = event.currentTarget.getBoundingClientRect();
     const px = (event.clientX - rect.left) * (rect.width > 0 ? width / rect.width : 1);
     const at =
-      forecast.start +
-      ((px - chart.left) / (chart.right - chart.left)) * (forecast.end - forecast.start);
-    scrub.place(at, SNAP_PX * chart.msPerPx);
+      forecast.start + ((px - g.left) / (g.right - g.left)) * (forecast.end - forecast.start);
+    scrub.place(at, SNAP_PX * g.msPerPx);
     return px;
   };
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {

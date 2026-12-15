@@ -13,8 +13,7 @@
  * reload. The cache of the build before stays one more version, so a page still open on it keeps its lazy chunks.
  */
 const VERSION = "__VERSION__";
-const PREFIX = "__CACHE_PREFIX__";
-const ACTIVATED = "__ACTIVATED__";
+const PREFIX = "overlord-shell-";
 const CACHE = `${PREFIX}${VERSION}`;
 const PRECACHE = new Set(__PRECACHE__);
 const NAVIGATION_TIMEOUT_MS = 4000;
@@ -70,7 +69,7 @@ self.addEventListener("activate", (event) => {
       await self.clients.claim();
       const pages = await self.clients.matchAll({ type: "window" });
       for (const page of pages) {
-        page.postMessage({ type: ACTIVATED, version: VERSION });
+        page.postMessage({ type: "overlord-sw-activated", version: VERSION });
       }
     })(),
   );

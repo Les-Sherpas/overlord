@@ -45,14 +45,4 @@ describe("how far back a conversation was loaded", () => {
     refusing.keep("perso", "ann", 10);
     expect(refusing.depth("perso", "ann")).toBe(10);
   });
-
-  it("reads the store again once the visit is cleared", () => {
-    const store = memoryStore();
-    const depths = createTranscriptDepths(store);
-    depths.keep("perso", "ann", 10);
-    store.write('overlord.transcript-depth:["perso","ann"]', null);
-    expect(depths.depth("perso", "ann")).toBe(10);
-    depths.clearVisit();
-    expect(depths.depth("perso", "ann")).toBeNull();
-  });
 });

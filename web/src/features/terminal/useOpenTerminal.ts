@@ -1,8 +1,9 @@
 import { messageOf } from "@overlord/api/errors";
 import { openTerminal, type TerminalPlace } from "@overlord/api/terminal/terminal";
+import { reasonParts } from "@overlord/core/notify/words";
 import { useCallback } from "react";
-import { useDockTerminalsOrNull } from "@/features/dock/DockProvider";
-import { postFailure } from "@/lib/notify";
+import { useDockOrNull } from "@/features/dock/DockProvider";
+import { postNotice } from "@/lib/notify";
 
 /** A first window for the shell; the tab fits it to its size as soon as it attaches. */
 const FIRST_SIZE = { cols: 100, rows: 30 } as const;
@@ -13,7 +14,7 @@ const FIRST_SIZE = { cols: 100, rows: 30 } as const;
  */
 export function useOpenTerminal(project: string): (place: TerminalPlace) => Promise<void> {
   // Outside the shell (a story, a test of one control) there is no dock to show a terminal in.
-  const terminals = useDockTerminalsOrNull() ?? undefined;
+  const terminals = useDockOrNull()?.terminals;
   return useCallback(
     async (place: TerminalPlace) => {
       if (terminals === undefined) {
@@ -23,7 +24,12 @@ export function useOpenTerminal(project: string): (place: TerminalPlace) => Prom
         const opened = await openTerminal(project, place, FIRST_SIZE);
         terminals.open(opened.id, opened.title);
       } catch (error) {
-        postFailure("Couldn't open a terminal", messageOf(error), { area: "Actions" });
+        postNotice({
+          ...reasonParts(messageOf(error)),
+          area: "Actions",
+          kind: "error",
+          title: "Couldn't open a terminal",
+        });
       }
     },
     [project, terminals],

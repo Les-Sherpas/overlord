@@ -1,6 +1,6 @@
 import { useMimicCard } from "@overlord/core/settings/mimic";
-import { Callout } from "@/components/panel/Callout";
 import { Badge } from "@/components/ui/badge";
+import { Callout } from "./Callout";
 
 /**
  * The Models page's Mimic card: where Mimic is, whether it answers with its key, the models it lists and when it was

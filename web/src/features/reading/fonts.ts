@@ -32,7 +32,7 @@ type Face = {
 };
 
 /** The family names `index.css` stacks for each choice. */
-const FACES: Readonly<Record<"atkinson" | "literata", Face>> = {
+export const FACES: Readonly<Record<"atkinson" | "literata", Face>> = {
   atkinson: {
     family: "Atkinson Hyperlegible Next Variable",
     files: [

@@ -13,11 +13,8 @@ import { AnimatedItem, AnimatedList, useListMotion } from "@/components/ui/anima
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useDock } from "@/features/dock/DockProvider";
-import { isOneOf } from "@/lib/oneOf";
 import { EMPTY, LIST, MarkDone } from "./MarkDone";
 import { NoteRow } from "./Note";
-
-const SHOWN_KINDS: readonly ShownKind[] = ["all", "note", "doc"];
 
 /** A pin's kind as its row shows it: the icon heading the row, and the word it is read as. */
 const KINDS: Readonly<
@@ -203,7 +200,7 @@ export function Pinned({
         <ToggleGroup
           aria-label="Show"
           className="py-1"
-          onValueChange={(next) => pick(isOneOf(SHOWN_KINDS, next[0]) ? next[0] : "all")}
+          onValueChange={(next) => pick((next[0] as ShownKind | undefined) ?? "all")}
           size="sm"
           spacing={1}
           value={[shown]}

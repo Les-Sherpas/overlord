@@ -38,7 +38,7 @@ export type Palette = {
 };
 
 type Scene = {
-  readonly context: CanvasRenderingContext2D;
+  readonly g: CanvasRenderingContext2D;
   readonly width: number;
   readonly column: number;
   readonly scale: number;
@@ -54,22 +54,14 @@ type Scene = {
 
 const isUser = (kind: NavKind) => kind === "user" || kind === "question";
 
-/** FNV-1a's 32-bit offset basis and prime: `noise` hashes the row key with it. */
-const FNV_OFFSET = 2166136261;
-const FNV_PRIME = 16777619;
-/** A final avalanche multiplier, so neighbouring `i` give unrelated values. */
-const MIX = 1274126177;
-/** 2^32: an unsigned 32-bit hash divided by it lands in [0, 1). */
-const UINT32_RANGE = 4294967296;
-
 /** A number in [0, 1) for line `i` of the row `key`: the same row draws the same lines on every redraw. */
 function noise(key: string, i: number): number {
-  let h = FNV_OFFSET ^ i;
+  let h = 2166136261 ^ i;
   for (let c = 0; c < key.length; c++) {
-    h = Math.imul(h ^ key.charCodeAt(c), FNV_PRIME);
+    h = Math.imul(h ^ key.charCodeAt(c), 16777619);
   }
-  h = Math.imul(h ^ (h >>> 13), MIX);
-  return ((h ^ (h >>> 16)) >>> 0) / UINT32_RANGE;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
 /** A place on the canvas, in CSS pixels. */
@@ -81,7 +73,7 @@ function rect(scene: Scene, { x, y, w, h }: Area) {
   const top = Math.round(y * r);
   const bottom = Math.max(top + 1, Math.round((y + h) * r));
   const left = Math.round(x * r);
-  scene.context.fillRect(left / r, top / r, Math.max(1, Math.round(w * r)) / r, (bottom - top) / r);
+  scene.g.fillRect(left / r, top / r, Math.max(1, Math.round(w * r)) / r, (bottom - top) / r);
 }
 
 function each(scene: Scene, draw: (mark: NavMark, y: number, h: number) => void) {
@@ -95,13 +87,13 @@ function each(scene: Scene, draw: (mark: NavMark, y: number, h: number) => void)
 
 /** The ink, as an rgba-free fill: colour with the alpha applied through the context. */
 function ink(scene: Scene, alpha: number) {
-  scene.context.fillStyle = scene.palette.ink;
-  scene.context.globalAlpha = alpha;
+  scene.g.fillStyle = scene.palette.ink;
+  scene.g.globalAlpha = alpha;
 }
 
 function paint(scene: Scene, kind: NavKind, alpha: number) {
-  scene.context.fillStyle = scene.palette.kinds[kind];
-  scene.context.globalAlpha = alpha;
+  scene.g.fillStyle = scene.palette.kinds[kind];
+  scene.g.globalAlpha = alpha;
 }
 
 /** A line every three pixels, two of ink and one of gap: a one-pixel line blurs to grey at 1x. */
@@ -110,12 +102,6 @@ const LINE = 2;
 /** The widest and narrowest a word is drawn, in pixels, and the gap between two. */
 const WORD = [3, 9] as const;
 const GAP = 2;
-/**
- * Seed offsets that keep `noise`'s streams apart: word `w` of line `i` draws from `i * WORD_STRIDE + w`, a line's
- * length from `i + LINE_SALT`, so word widths and line lengths do not repeat each other.
- */
-const WORD_STRIDE = 31;
-const LINE_SALT = 977;
 
 /**
  * Line `i` of the row `key`, from `x`, `lane` wide at most: words of seeded widths with gaps, the last line of a
@@ -130,10 +116,7 @@ function text(
   const end = x + lane * lineFill(key, i, short);
   let at = x;
   for (let w = 0; at < end; w++) {
-    const width = Math.min(
-      end - at,
-      WORD[0] + (WORD[1] - WORD[0]) * noise(key, i * WORD_STRIDE + w),
-    );
+    const width = Math.min(end - at, WORD[0] + (WORD[1] - WORD[0]) * noise(key, i * 31 + w));
     rect(scene, { h: LINE, w: width, x: at, y });
     at += width + GAP;
   }
@@ -141,7 +124,7 @@ function text(
 
 /** How much of its lane line `i` of the row `key` fills: most of it, or a short last line of a paragraph. */
 function lineFill(key: string, i: number, short: boolean): number {
-  return short ? 0.25 + 0.4 * noise(key, i + LINE_SALT) : 0.8 + 0.2 * noise(key, i + LINE_SALT);
+  return short ? 0.25 + 0.4 * noise(key, i + 977) : 0.8 + 0.2 * noise(key, i + 977);
 }
 
 /**
@@ -157,7 +140,7 @@ function paragraph(
   const { x, y, w: lane, h } = area;
   const lines = Math.max(1, Math.floor(h / PITCH));
   for (let i = 0; i < lines; i++) {
-    scene.context.globalAlpha = i === 0 ? look.alpha[0] : look.alpha[1];
+    scene.g.globalAlpha = i === 0 ? look.alpha[0] : look.alpha[1];
     const short = lines > 1 && i === lines - 1;
     // Right aligned, as the bubble is: the line ends at the lane's edge.
     const from = look.right ? x + lane - lane * lineFill(mark.key, i, short) : x;
@@ -176,25 +159,25 @@ const bodyOf = (width: number) => Math.max(1, width - BODY_LEFT - BODY_GAP - LAN
 
 /** Each moment's shape in the lane, in its colour, at the top of its row: drawn after the body, over any wash. */
 function glyphs(scene: Scene) {
-  const { context, palette } = scene;
-  context.globalAlpha = 1;
-  context.lineWidth = 1.5;
+  const { g, palette } = scene;
+  g.globalAlpha = 1;
+  g.lineWidth = 1.5;
   each(scene, (mark, y) => {
     const glyph = MARK_GLYPH[mark.kind];
     if (glyph === undefined) {
       return;
     }
     const shape = new Path2D(glyph.d);
-    context.fillStyle = palette.kinds[mark.kind];
-    context.strokeStyle = palette.kinds[mark.kind];
-    context.save();
-    context.translate(scene.width - LANE, Math.round(y * scene.ratio) / scene.ratio);
+    g.fillStyle = palette.kinds[mark.kind];
+    g.strokeStyle = palette.kinds[mark.kind];
+    g.save();
+    g.translate(scene.width - LANE, Math.round(y * scene.ratio) / scene.ratio);
     if (glyph.ring) {
-      context.stroke(shape);
+      g.stroke(shape);
     } else {
-      context.fill(shape);
+      g.fill(shape);
     }
-    context.restore();
+    g.restore();
   });
 }
 
@@ -238,11 +221,11 @@ function blocks(scene: Scene) {
   const gap = 1;
   each(scene, (mark, y, h) => {
     const height = Math.max(2, h - gap);
-    scene.context.beginPath();
+    scene.g.beginPath();
     const r = Math.min(2, height / 2);
     const place = (x: number, w: number) => {
       const top = Math.round(y * ratio) / ratio;
-      scene.context.roundRect(Math.round(x * ratio) / ratio, top, w, height, r);
+      scene.g.roundRect(Math.round(x * ratio) / ratio, top, w, height, r);
     };
     if (isUser(mark.kind)) {
       const indent = body * 0.3;
@@ -255,7 +238,7 @@ function blocks(scene: Scene) {
       paint(scene, mark.kind, 0.65);
       place(BODY_LEFT, body);
     }
-    scene.context.fill();
+    scene.g.fill();
   });
 }
 
@@ -263,8 +246,8 @@ const DRAW: Record<MinimapLook, (scene: Scene) => void> = { blocks, code };
 
 /** Draws `scene` in `look` on a cleared canvas. */
 export function drawLook(look: MinimapLook, scene: Scene): void {
-  scene.context.clearRect(0, 0, scene.width, scene.column);
+  scene.g.clearRect(0, 0, scene.width, scene.column);
   DRAW[look](scene);
   glyphs(scene);
-  scene.context.globalAlpha = 1;
+  scene.g.globalAlpha = 1;
 }

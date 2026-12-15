@@ -7,6 +7,7 @@ import {
   excerpt,
   filterWords,
   RANGES,
+  type RangeId,
   rowSourceLabel,
   SOURCE_ORDER,
   scoreDetail,
@@ -39,7 +40,6 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TableEmpty } from "@/features/table/TableEmpty";
 import { WorkspacePage } from "@/features/workspace/Page";
 import { followInApp } from "@/lib/links";
-import { isOneOf } from "@/lib/oneOf";
 
 /** A text control drawn at its text, hit at 44px on touch by an invisible `after` (the row above and below are never reached). */
 const TAP =
@@ -269,16 +269,7 @@ function FilterChips({
       <ToggleGroup
         aria-label="Time range"
         className="shrink-0"
-        onValueChange={(next) =>
-          model.setRange(
-            isOneOf(
-              RANGES.map((range) => range.id),
-              next[0],
-            )
-              ? next[0]
-              : "any",
-          )
-        }
+        onValueChange={(next) => model.setRange((next[0] as RangeId | undefined) ?? "any")}
         size="sm"
         spacing={1}
         value={[model.range]}

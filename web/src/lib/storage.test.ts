@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { browserStore, tabStore, usePersistedFlag, useStoredList, useStoredSizes } from "./storage";
+import { beforeEach, describe, expect, it } from "vitest";
+import { usePersistedFlag, useStoredList, useStoredSizes } from "./storage";
 
 beforeEach(() => {
   localStorage.clear();
@@ -57,35 +57,5 @@ describe("the stored hooks", () => {
     expect(flag.result.current[0]).toBe(false);
     expect(localStorage.getItem("flag")).toBe("0");
     expect(flag.result.current[1]).toBe(setter);
-  });
-});
-
-describe("the string stores", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    sessionStorage.clear();
-  });
-
-  it("keep each store in its own browser storage", () => {
-    expect(tabStore.write("k", "tab")).toBe(true);
-    expect(browserStore.write("k", "kept")).toBe(true);
-    expect(sessionStorage.getItem("k")).toBe("tab");
-    expect(localStorage.getItem("k")).toBe("kept");
-    expect(tabStore.write("k", null)).toBe(true);
-    expect(tabStore.read("k")).toBeNull();
-    expect(browserStore.read("k")).toBe("kept");
-  });
-
-  it("answer null and false when the storage refuses", () => {
-    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
-      throw new Error("refused");
-    });
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new Error("full");
-    });
-    expect(tabStore.read("k")).toBeNull();
-    expect(tabStore.write("k", "v")).toBe(false);
-    expect(browserStore.read("k")).toBeNull();
-    expect(browserStore.write("k", "v")).toBe(false);
   });
 });

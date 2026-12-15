@@ -36,7 +36,7 @@ import { AnimatedItem } from "@/components/ui/animated-list";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useDock } from "@/features/dock/DockProvider";
-import { copyText, useCopy } from "@/lib/copy";
+import { useCopy } from "@/lib/copy";
 import { postNotice } from "@/lib/notify";
 import { MarkDone } from "./MarkDone";
 
@@ -220,7 +220,10 @@ function CiteNote({ pin }: { readonly pin: PinView }) {
       return;
     }
     if (main === null) {
-      void copyText(pin.id).then(
+      // No clipboard on a page that is not a secure context: the failure says so as a refused copy does.
+      void (
+        navigator.clipboard?.writeText(pin.id) ?? Promise.reject(new Error("no clipboard"))
+      ).then(
         () =>
           postNotice({
             area: "Brief",

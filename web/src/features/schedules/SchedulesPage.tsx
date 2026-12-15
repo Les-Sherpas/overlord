@@ -5,7 +5,7 @@ import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { CalendarClockIcon } from "lucide-react";
 import { PageHeader } from "@/components/page/PageHeader";
-import { useDataTable } from "@/features/table/useDataTable";
+import { useDataTable } from "@/features/table/DataTable";
 import { WorkspacePage } from "@/features/workspace/Page";
 import { cronColumns } from "./columns";
 

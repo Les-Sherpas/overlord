@@ -25,105 +25,6 @@ const LOAD_VARIANT = {
 } as const;
 
 /**
- * A row's place: its queue number, or what it is (Service, Uncounted, Running) unless `said`, grouped by state, where
- * the group row already says so.
- */
-function PlaceCell({ entry, said }: { readonly entry: ProcessEntry; readonly said: boolean }) {
-  if (entry.service) {
-    return said ? null : (
-      <Badge className={BRACKET_TAG} variant="info">
-        Service
-      </Badge>
-    );
-  }
-  if (entry.untrackedBy !== null) {
-    return said ? null : (
-      <Badge className={BRACKET_TAG} variant="outline">
-        Uncounted
-      </Badge>
-    );
-  }
-  if (entry.running) {
-    return said ? null : (
-      <Badge className={BRACKET_TAG} variant="ok">
-        Running
-      </Badge>
-    );
-  }
-  return <span className="text-xs text-muted-foreground tabular-nums">#{entry.position}</span>;
-}
-
-/** Who asked: the session (with its workspace when another's), its fallback model if any, and on a phone the command. */
-function WhoCell({
-  entry,
-  fallback,
-  project,
-}: {
-  readonly entry: ProcessEntry;
-  readonly fallback: ModelOverrideView | undefined;
-  readonly project: string;
-}) {
-  let who = <span className="text-muted-foreground">Unknown</span>;
-  if (entry.session !== null && entry.workspace === project) {
-    who = <span className="max-w-full truncate font-medium">{entry.session}</span>;
-  } else if (entry.session !== null) {
-    who = (
-      <span className="max-w-full truncate">
-        <span className="font-medium">{entry.session}</span>{" "}
-        <span className="font-mono text-xs text-muted-foreground">{entry.workspace}</span>
-      </span>
-    );
-  }
-  return (
-    <span className="flex min-w-0 flex-col items-start gap-0.5">
-      {who}
-      {/* A phone wraps it whole (two lines from 360px, three at 320); a desk keeps it to one, the rest on hover. */}
-      {fallback === undefined ? null : (
-        <span
-          className="max-w-full text-2xs [overflow-wrap:anywhere] text-warn sm:line-clamp-1"
-          title={fallbackWhy(fallback)}
-        >
-          on fallback <span className="font-mono">{fallback.model}</span>: {fallback.reason}
-        </span>
-      )}
-      <span className="line-clamp-2 max-w-full font-mono text-xs break-all text-muted-foreground sm:hidden">
-        {entry.command}
-      </span>
-      {loadIsEstimate(entry) ? (
-        <span className="text-2xs text-muted-foreground md:hidden">estimate</span>
-      ) : null}
-    </span>
-  );
-}
-
-/** A row's load in the pool, said as an estimate when it is one; a service is exempt. */
-function LoadCell({ entry }: { readonly entry: ProcessEntry }) {
-  if (entry.service) {
-    return (
-      <Badge
-        className={BRACKET_TAG}
-        title="A long-lived process, exempt from the pool"
-        variant="secondary"
-      >
-        Service
-      </Badge>
-    );
-  }
-  return (
-    <span className="inline-flex items-baseline gap-1.5">
-      <Badge className={BRACKET_TAG} title={loadWhy(entry)} variant={LOAD_VARIANT[entry.load]}>
-        {LOAD_WORD[entry.load]}
-      </Badge>
-      {loadIsEstimate(entry) ? (
-        <span className="text-2xs text-muted-foreground" title={loadWhy(entry)}>
-          estimate
-        </span>
-      ) : null}
-    </span>
-  );
-}
-
-/**
  * The Processes table's columns: state (grouping only), place, who asked, the command, the ticket, the load, how long,
  * and a cancel. `project` is the page's workspace: a session of another one is named, never linked (its chat lives under
  * its own workspace); one of this workspace is the row's link (the page's `rowLink`), so its name is plain text here. On
@@ -157,9 +58,33 @@ export function processColumns(
     },
     {
       accessorFn: (r) => r.position,
-      cell: ({ row, table }) => (
-        <PlaceCell entry={row.original} said={table.getColumn("state")?.getIsGrouped() === true} />
-      ),
+      cell: ({ row, table }) => {
+        const r = row.original;
+        // Grouped by state, the group row already says Running, Services or Uncounted: only a queue place is drawn.
+        const said = table.getColumn("state")?.getIsGrouped() === true;
+        if (r.service) {
+          return said ? null : (
+            <Badge className={BRACKET_TAG} variant="info">
+              Service
+            </Badge>
+          );
+        }
+        if (r.untrackedBy !== null) {
+          return said ? null : (
+            <Badge className={BRACKET_TAG} variant="outline">
+              Uncounted
+            </Badge>
+          );
+        }
+        if (r.running) {
+          return said ? null : (
+            <Badge className={BRACKET_TAG} variant="ok">
+              Running
+            </Badge>
+          );
+        }
+        return <span className="text-xs text-muted-foreground tabular-nums">#{r.position}</span>;
+      },
       id: "place",
       meta: {
         aside: true,
@@ -173,15 +98,41 @@ export function processColumns(
     },
     {
       accessorFn: (r) => r.session ?? "",
-      cell: ({ row }) => (
-        <WhoCell
-          entry={row.original}
-          fallback={
-            row.original.session === null ? undefined : actions.fallbacks.get(row.original.session)
-          }
-          project={project}
-        />
-      ),
+      cell: ({ row }) => {
+        const r = row.original;
+        let who = <span className="text-muted-foreground">Unknown</span>;
+        if (r.session !== null && r.workspace === project) {
+          who = <span className="max-w-full truncate font-medium">{r.session}</span>;
+        } else if (r.session !== null) {
+          who = (
+            <span className="max-w-full truncate">
+              <span className="font-medium">{r.session}</span>{" "}
+              <span className="font-mono text-xs text-muted-foreground">{r.workspace}</span>
+            </span>
+          );
+        }
+        const fallback = r.session === null ? undefined : actions.fallbacks.get(r.session);
+        return (
+          <span className="flex min-w-0 flex-col items-start gap-0.5">
+            {who}
+            {/* A phone wraps it whole (two lines from 360px, three at 320); a desk keeps it to one, the rest on hover. */}
+            {fallback === undefined ? null : (
+              <span
+                className="max-w-full text-2xs [overflow-wrap:anywhere] text-warn sm:line-clamp-1"
+                title={fallbackWhy(fallback)}
+              >
+                on fallback <span className="font-mono">{fallback.model}</span>: {fallback.reason}
+              </span>
+            )}
+            <span className="line-clamp-2 max-w-full font-mono text-xs break-all text-muted-foreground sm:hidden">
+              {r.command}
+            </span>
+            {loadIsEstimate(r) ? (
+              <span className="text-2xs text-muted-foreground md:hidden">estimate</span>
+            ) : null}
+          </span>
+        );
+      },
       filterFn: oneOf,
       id: "who",
       meta: {
@@ -228,7 +179,32 @@ export function processColumns(
     },
     {
       accessorFn: (r) => r.load,
-      cell: ({ row }) => <LoadCell entry={row.original} />,
+      cell: ({ row }) => {
+        const r = row.original;
+        if (r.service) {
+          return (
+            <Badge
+              className={BRACKET_TAG}
+              title="A long-lived process, exempt from the pool"
+              variant="secondary"
+            >
+              Service
+            </Badge>
+          );
+        }
+        return (
+          <span className="inline-flex items-baseline gap-1.5">
+            <Badge className={BRACKET_TAG} title={loadWhy(r)} variant={LOAD_VARIANT[r.load]}>
+              {LOAD_WORD[r.load]}
+            </Badge>
+            {loadIsEstimate(r) ? (
+              <span className="text-2xs text-muted-foreground" title={loadWhy(r)}>
+                estimate
+              </span>
+            ) : null}
+          </span>
+        );
+      },
       filterFn: oneOf,
       id: "load",
       size: 96,

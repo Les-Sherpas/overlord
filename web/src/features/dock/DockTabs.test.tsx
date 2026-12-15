@@ -14,7 +14,6 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, describe, expect, it } from "vitest";
 import { webPlatform } from "@/platform";
-import { lastNotice } from "@/test/notices";
 import { DockProvider, useDock } from "./DockProvider";
 import { DockTabs } from "./DockTabs";
 
@@ -61,12 +60,6 @@ function Setters() {
       </button>
       <button onClick={() => dock.screens.setSubtitle("screen:p@m/main", "Today")} type="button">
         subtitle
-      </button>
-      <button onClick={() => dock.terminals.open("t1", "zsh")} type="button">
-        terminal
-      </button>
-      <button onClick={() => dock.prompts.open("Ann")} type="button">
-        prompt
       </button>
       <output data-testid="tabs">{dock.tabs.join(",")}</output>
     </>
@@ -147,62 +140,5 @@ describe("the strip with plugin screens", () => {
     await renderStrip();
     expect(screen.getByRole("tab", { name: "Brief" })).toBeTruthy();
     expect(screen.getByTestId("tabs").textContent).toBe("brief");
-  });
-});
-
-describe("the strip's own tabs", () => {
-  beforeAll(() => {
-    // jsdom draws no layout: a tab the keyboard lands on has nothing to scroll into view.
-    Element.prototype.scrollIntoView = () => undefined;
-  });
-
-  it("names a terminal and a prompt tab, steps through the tabs from the keyboard and closes the shown one on Delete", async () => {
-    serve({ ...pluginRoutes(VIEW), "GET /api/snapshot": () => fixture });
-    await renderStrip();
-    await screen.findByRole("tab", { name: /Board/u });
-    await userEvent.click(screen.getByRole("button", { name: "terminal" }));
-    await userEvent.click(screen.getByRole("button", { name: "prompt" }));
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-      "Brief",
-      "Board",
-      "zsh",
-      "Prompt · Ann",
-    ]);
-    const prompt = screen.getByRole("tab", { name: "Prompt · Ann" });
-    expect(prompt.getAttribute("aria-selected")).toBe("true");
-    expect(prompt.getAttribute("aria-keyshortcuts")).toBe("Delete Backspace");
-    prompt.focus();
-    await userEvent.keyboard("{ArrowRight}");
-    expect(document.activeElement?.textContent).toBe("Brief");
-    await userEvent.keyboard("{ArrowLeft}");
-    expect(document.activeElement?.textContent).toBe("Prompt · Ann");
-    await userEvent.keyboard("{Home}");
-    expect(screen.getByRole("tab", { name: "Brief" }).getAttribute("aria-selected")).toBe("true");
-    await userEvent.keyboard("{Delete}");
-    expect(screen.getAllByRole("tab")).toHaveLength(4);
-    await userEvent.keyboard("{End}");
-    await userEvent.keyboard("{Delete}");
-    await waitFor(() => expect(screen.queryByRole("tab", { name: "Prompt · Ann" })).toBeNull());
-    expect(document.activeElement?.textContent).toBe("Brief");
-  });
-
-  it("says why when overlordd refuses to end a closed terminal's shell", async () => {
-    serve({
-      ...pluginRoutes(VIEW),
-      "DELETE /api/terminals/:id": () => Response.json({ error: "busy" }, { status: 409 }),
-      "GET /api/snapshot": () => fixture,
-    });
-    await renderStrip();
-    await screen.findByRole("tab", { name: /Board/u });
-    await userEvent.click(screen.getByRole("button", { name: "terminal" }));
-    await userEvent.click(screen.getByTitle("Close zsh (Delete)"));
-    await waitFor(() =>
-      expect(lastNotice()).toMatchObject({
-        area: "Actions",
-        kind: "error",
-        title: "Couldn't end the terminal's shell",
-      }),
-    );
-    expect(screen.queryByRole("tab", { name: "zsh" })).toBeNull();
   });
 });

@@ -3,32 +3,6 @@ import { useSyncExternalStore } from "react";
 import { type Keys, useHotkeys } from "react-hotkeys-hook";
 import { browserStore } from "./storage";
 
-/**
- * Whether `navigator.platform` names an Apple device: what the send and dock hints spell their keys by. The composer's
- * modifier hints read `MAC_BY_AGENT` instead, and the two can disagree on one device (an iPad's platform and user agent
- * have changed between iPadOS versions), so each hint keeps the check it was written with.
- */
-export const MAC_BY_PLATFORM =
-  typeof navigator !== "undefined" && /Mac|iPhone|iPad/u.test(navigator.platform);
-
-/** Whether `navigator.userAgent` names an Apple device (an iPad's reads as a Mac): what the composer's hints read. */
-export const MAC_BY_AGENT =
-  typeof navigator !== "undefined" && /Mac|iPhone|iPad/u.test(navigator.userAgent);
-
-/** The send shortcut (`isSendChord`) as this keyboard spells it: `aria` for `aria-keyshortcuts`, `shown` in a `<kbd>`. */
-export const SEND_SHORTCUT = MAC_BY_PLATFORM
-  ? { aria: "Meta+Enter", shown: "⌘↵" }
-  : { aria: "Control+Enter", shown: "Ctrl↵" };
-
-/** Whether a key press is the send chord: Enter with ⌘ or Ctrl held, either on any keyboard. */
-export function isSendChord(event: {
-  readonly key: string;
-  readonly metaKey: boolean;
-  readonly ctrlKey: boolean;
-}): boolean {
-  return event.key === "Enter" && (event.metaKey || event.ctrlKey);
-}
-
 const OVERLAY = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
 const singleKeys = createSingleKeysSwitch(browserStore);

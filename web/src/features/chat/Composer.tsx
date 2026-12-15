@@ -1,9 +1,13 @@
 import type { PromptBody } from "@overlord/api/client/types.gen";
+import { messageOf } from "@overlord/api/errors";
 import { chipHint, chipSpoken, fromWire } from "@overlord/core/chat/chips";
 import type { PendingCitation } from "@overlord/core/chat/cite";
 import { completionEdit } from "@overlord/core/chat/completionEdit";
+import { type Delivery, deliveryOf, streamingOf } from "@overlord/core/chat/delivery";
+import { type Draft, draftKey } from "@overlord/core/chat/draft";
 import type { ChatState } from "@overlord/core/chat/fold";
 import type { Suggestion } from "@overlord/core/chat/suggestion";
+import { useArmedStop } from "@overlord/core/chat/useArmedStop";
 import { useBuiltins } from "@overlord/core/chat/useBuiltins";
 import { useCatalog } from "@overlord/core/chat/useCatalog";
 import { useCompletions } from "@overlord/core/chat/useCompletions";
@@ -13,6 +17,7 @@ import { useGhost } from "@overlord/core/chat/useGhost";
 import { useSend } from "@overlord/core/chat/useSend";
 import { useTicketWord } from "@overlord/core/chat/useTicketWord";
 import { cn } from "cn";
+import { CornerDownRightIcon } from "lucide-react";
 import {
   type Dispatch,
   memo,
@@ -26,28 +31,31 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { CatFloor } from "@/features/cats/CatStripGate";
+import { postNotice } from "@/features/notify/notify";
 import { WorkSlot } from "@/features/notify/WorkSlot";
 import { ContextGauge } from "@/features/usage/ContextMeter";
-import { postNotice } from "@/lib/notify";
+import { ActionButton } from "./ActionButton";
 import { FileChips, ImageChips } from "./AttachmentChips";
+import { CompactDialog } from "./CompactDialog";
 import { CitedList } from "./ComposerButtons";
 import { Keys } from "./ComposerHint";
 import { type AttachKind, AttachMenu, MoreMenu } from "./ComposerMenus";
-import { ChipTip, ComposerDialogs, PromptSigil, SendControls } from "./ComposerParts";
 import { onComposerKey } from "./composerKeys";
+import { composerDrafts } from "./drafts";
 import { GhostText } from "./GhostText";
 import { ModelPicker } from "./ModelPicker";
+import { NewConversationDialog } from "./NewConversationDialog";
 import { RefCards } from "./RefCards";
+import { RouteChooser, RouteControl } from "./RouteControl";
 import { Suggestions, SuggestionsNotice } from "./Suggestions";
 import { TargetLine } from "./TargetLine";
+import { TreeDialog } from "./TreeDialog";
 import { COMPOSER_TEXT } from "./text";
 import { turnOf } from "./turn";
 import { Underline } from "./Underline";
 import { useAttachments } from "./useAttachments";
 import { useChipEditor } from "./useChipEditor";
 import { useChipHint } from "./useChipHint";
-import { useComposerDraft, useSavedDraft } from "./useComposerDraft";
-import { useComposerRoute } from "./useComposerRoute";
 import { useGrowingBox } from "./useGrowingBox";
 import { useSuggestionAnchor } from "./useSuggestionAnchor";
 
@@ -123,12 +131,24 @@ export const Composer = memo(function Composer({
   view,
 }: Props) {
   const [error, setError] = useState<string | null>(null);
+  // The destination chosen by clicking the route control; Stop & send lasts one message, so a send clears it back.
+  const [chosen, setChosen] = useState<Delivery | null>(null);
+  const route = deliveryOf(chosen, busy);
   // A phone has no footer strip: the context it would show sits in this row instead.
   const phone = useIsMobile();
-  const draft = useComposerDraft(project, session, setCited);
-  const { kept } = draft;
+  // The draft this chat was left with, read once: the box, attachments and excerpts start from it.
+  const draftAt = draftKey(project, session);
+  const [kept] = useState(() => composerDrafts.load(draftAt));
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const attachments = useAttachments(session, project, setError, kept);
   const { files, images } = attachments;
+  const { armed, armOrStop, disarm } = useArmedStop(abort, setError);
   const builtins = useBuiltins({
     busy,
     compact,
@@ -169,7 +189,10 @@ export const Composer = memo(function Composer({
     // A prompt that lands after the user left the page clears the draft the box no longer shows.
     clear: () => {
       write("", 0);
-      draft.forgetSent();
+      // Only the draft this instance left: The user may have come back and written another since.
+      if (!mounted.current && composerDrafts.load(draftAt) === lastSaved.current) {
+        composerDrafts.forget(draftAt);
+      }
     },
     cited,
     disabled,
@@ -182,15 +205,6 @@ export const Composer = memo(function Composer({
     refs,
     run: builtins.run,
     setCited,
-    setError,
-    text,
-  });
-  const { armLine, armOrStop, armed, deliverTo, press, route, setChosen } = useComposerRoute({
-    abort,
-    busy,
-    deliver,
-    empty,
-    send,
     setError,
     text,
   });
@@ -230,15 +244,38 @@ export const Composer = memo(function Composer({
     }
   }, [cited]);
 
-  useSavedDraft(draft, {
-    caret,
-    cited,
-    files,
-    imageBlobs: attachments.imageBlobs,
-    images,
-    refs,
-    text,
-  });
+  // The excerpts the draft cited come back ahead of any cited since.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, on mount: the draft read then.
+  useEffect(() => {
+    if (kept !== null && kept.cited.length > 0) {
+      setCited((now) => [
+        ...kept.cited,
+        ...now.filter((c) => !kept.cited.some((k) => k.id === c.id)),
+      ]);
+    }
+  }, []);
+  // Every change is the chat's draft at once: leaving the page keeps it, and a send, which empties it, forgets it.
+  const { imageBlobs } = attachments;
+  const lastSaved = useRef<Draft | null>(null);
+  useEffect(() => {
+    const draft: Draft = {
+      caret,
+      cited,
+      files: files.filter((f) => f.path !== null),
+      images: images.length === 0 ? [] : imageBlobs(),
+      refs,
+      text,
+    };
+    composerDrafts.save(draftAt, draft);
+    lastSaved.current = composerDrafts.load(draftAt);
+  }, [draftAt, caret, cited, files, images, imageBlobs, refs, text]);
+
+  // A send chosen through the route goes once: Stop & send is not a mode, so the next message defaults to Steer again.
+  useEffect(() => {
+    if (!busy) {
+      setChosen(null);
+    }
+  }, [busy]);
 
   const choose = (item: Suggestion) => {
     const edit = completionEdit(
@@ -249,6 +286,41 @@ export const Composer = memo(function Composer({
     );
     replace(edit.start, edit.end, edit.insert, edit.chip === undefined ? {} : { chip: edit.chip });
   };
+  /**
+   * Sends `raw` to `delivery`, and goes back to the default destination only once it went (a refusal keeps the user's
+   * choice). Stop & send enters the message as a steer and, once the agent took it, delivers it with the server's atomic
+   * abort-and-prompt: the turn is never stopped for a message that did not go.
+   */
+  const deliverTo = (raw: string, delivery: Delivery | null) => {
+    const admitted =
+      delivery === "stop"
+        ? (message: string) => {
+            deliver(message, "steering").catch((thrown: unknown) => setError(messageOf(thrown)));
+          }
+        : undefined;
+    if (send(raw, streamingOf(delivery), admitted) && raw === text) {
+      setChosen(null);
+    }
+  };
+  // Stop & send with nothing to send is the stop itself: its first press arms, its second stops the turn.
+  const press = () => {
+    if (route === "stop" && empty) {
+      armOrStop("button");
+    } else {
+      deliverTo(text, route);
+    }
+  };
+  useEffect(() => {
+    if (armed !== null && (!busy || (armed === "button" && route !== "stop"))) {
+      disarm();
+    }
+  });
+  const armLine =
+    armed === "key"
+      ? "Press Esc again to stop the turn"
+      : armed === "button"
+        ? "Press again to stop the turn"
+        : null;
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: dropping a file anywhere on the composer attaches it.
@@ -304,7 +376,14 @@ export const Composer = memo(function Composer({
             }
           }}
         >
-          <PromptSigil busy={busy} />
+          <span aria-hidden="true" className="shrink-0 pt-0.5 text-primary">
+            {busy ? (
+              <CornerDownRightIcon className="size-3.75" />
+            ) : (
+              // The shell's prompt, in the mono: the box is where the owner types.
+              <span className="font-mono text-base leading-none font-semibold">❯</span>
+            )}
+          </span>
           <div className="relative min-w-0 flex-1" ref={hinting.frame}>
             {items.length === 0 && notice !== null ? (
               <SuggestionsNotice anchor={anchor} notice={notice} />
@@ -335,9 +414,19 @@ export const Composer = memo(function Composer({
                 : `Chips: ${refs.map((r) => chipSpoken(r.chip, catalog)).join(", ")}`}
             </span>
             {hinting.hinted === undefined || hinting.hintAt === null ? null : (
-              <ChipTip at={hinting.hintAt} id={chipHintId}>
+              <div
+                className="pointer-events-none absolute z-pane-popover w-max max-w-xs -translate-y-full rounded-md bg-foreground px-3 py-1.5 text-xs text-background shadow-md"
+                id={chipHintId}
+                role="tooltip"
+                // The frame may be narrower than the tip: it never reaches past the composer's right edge.
+                style={{
+                  left: hinting.hintAt.left,
+                  top: hinting.hintAt.top - 6,
+                  maxWidth: `max(4rem, calc(100% - ${Math.max(0, hinting.hintAt.left)}px))`,
+                }}
+              >
                 {chipHint(hinting.hinted.chip, catalog)}
-              </ChipTip>
+              </div>
             )}
             <textarea
               aria-activedescendant={items.length === 0 ? undefined : `${menu}-${at}`}
@@ -464,16 +553,18 @@ export const Composer = memo(function Composer({
           <span className="flex-1" />
           {/* A phone's running turn gives the share's room to the destination's word. */}
           {phone && !stopped && !busy ? <ContextGauge project={project} session={session} /> : null}
-          <SendControls
+          {phone ? (
+            <RouteChooser busy={busy} disabled={!live} onChange={setChosen} value={route} />
+          ) : (
+            <RouteControl busy={busy} disabled={!live} onChange={setChosen} value={route} />
+          )}
+          <span className="ml-1.5" />
+          <ActionButton
             armed={armed === "button"}
             blocked={!live || holding !== null || (empty && route !== "stop")}
-            busy={busy}
             holding={holding}
-            live={live}
             onPress={press}
-            phone={phone}
             route={route}
-            setRoute={setChosen}
           />
         </div>
       </div>
@@ -487,16 +578,19 @@ export const Composer = memo(function Composer({
         onDismiss={() => setError(null)}
         route={route}
       />
-      <ComposerDialogs
-        builtins={builtins}
+      <CompactDialog session={session} compact={builtins.compact} />
+      <NewConversationDialog session={session} newConversation={builtins.newConversation} />
+      <TreeDialog
+        session={session}
         onEditorText={(editorText) => {
           // A rewound message comes back as the agent holds it: its chips as wire text, made chips again.
           const back = fromWire(editorText, catalog);
           load(back.text, back.refs);
         }}
+        onOpenChange={builtins.tree.setOpen}
         onRewound={onRewound}
+        open={builtins.tree.open}
         project={project}
-        session={session}
       />
     </div>
   );

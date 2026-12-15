@@ -164,7 +164,7 @@ describe("a role's Final prompt", () => {
       "GET /api/roles/:role/assembly": () =>
         Response.json({ error: "the reviewer role's prompt does not render" }, { status: 409 }),
     });
-    await renderInDock(<RoleFinalPrompt project="/w" roleId="reviewer" />);
+    await renderInDock(<RoleFinalPrompt project="/w" profile="reviewer" />);
     expect(
       await screen.findByText(
         "Couldn't read the reviewer role's prompt: the reviewer role's prompt does not render",
@@ -174,7 +174,7 @@ describe("a role's Final prompt", () => {
 
   it("marks Overlord's own texts generated and folds its tools into one Tools layer", async () => {
     serve(ROUTES);
-    await renderInDock(<RoleFinalPrompt project="/w" roleId="worker" />);
+    await renderInDock(<RoleFinalPrompt project="/w" profile="worker" />);
     const preview = await screen.findByRole("region", { name: "Final prompt of the worker role" });
     expect(within(preview).getByText("overlord · MCP instructions")).toBeTruthy();
     expect(within(preview).getByText("overlord · worker · peers")).toBeTruthy();

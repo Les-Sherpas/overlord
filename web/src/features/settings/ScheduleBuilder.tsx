@@ -28,7 +28,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { isOneOf } from "@/lib/oneOf";
 
 const WEEKDAYS: readonly (readonly [number, string])[] = [
   [1, "Mon"],
@@ -210,14 +209,8 @@ function FieldRow({
         <Select
           items={items}
           onValueChange={(mode) => {
-            if (
-              isOneOf(
-                MODES.map((m) => m.id),
-                mode,
-              ) &&
-              mode !== field.kind
-            ) {
-              onChange(startOf(name, mode, field));
+            if (mode !== null && mode !== field.kind) {
+              onChange(startOf(name, mode as Mode, field));
             }
           }}
           value={field.kind}
@@ -398,14 +391,8 @@ export function ScheduleBuilder({ editor }: { readonly editor: ScheduleEditorSta
         <Select
           items={items}
           onValueChange={(next) => {
-            if (
-              isOneOf(
-                PRESETS.map((p) => p.id),
-                next,
-              ) &&
-              next !== preset
-            ) {
-              editor.setPreset(next);
+            if (next !== null && next !== preset) {
+              editor.setPreset(next as PresetId);
             }
           }}
           value={preset}

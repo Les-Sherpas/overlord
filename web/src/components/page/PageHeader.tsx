@@ -18,7 +18,7 @@ export const HEADER_INSET = "px-4";
 export const PAGE_MARGIN = 16;
 
 /** What the shell draws at a page header's outer edge; the header, a shared component, cannot import features. */
-type HeaderEdge = {
+export type HeaderEdge = {
   /** The notifications' bell, drawn on a phone only. */
   readonly bell: ReactNode;
   /** The dock's button. */

@@ -6,7 +6,6 @@
  */
 import { Cron } from "croner";
 import cronstrue from "cronstrue";
-import { DAY_MS } from "../time";
 import { FIELD_NAMES, type Fields, parseFields, presetOf, single, timeText } from "./cronFields";
 
 /** The clock every schedule runs on (`overlord_core::state::TZ`). */
@@ -174,6 +173,8 @@ function dayKey(ms: number): string {
   const { year, month, day } = zoned(ms);
   return `${year}-${month}-${day}`;
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * A fire time on the schedule's clock: `today 04:17`, `tomorrow 04:17`, else `Wed 9 Dec, 04:17`. A `Europe/Paris`

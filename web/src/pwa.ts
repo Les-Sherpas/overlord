@@ -14,9 +14,8 @@ import {
 import type { QueryClient } from "@tanstack/react-query";
 import { composerDrafts } from "@/features/chat/drafts";
 import { createListeners } from "@/lib/listeners";
-import { postNotice } from "@/lib/notify";
-import { tabStore } from "@/lib/storage";
-import { BUILD_META, CACHE_PREFIX, SW_ACTIVATED } from "./sw/render";
+import { postNotice, tabStore } from "@/lib/notify";
+import { BUILD_META, CACHE_PREFIX } from "./sw/render";
 
 /** The browser's install prompt (Chromium's `beforeinstallprompt`), not in the standard TypeScript lib. */
 interface BeforeInstallPromptEvent extends Event {
@@ -110,7 +109,7 @@ export function offerReload(
       typeof data !== "object" ||
       data === null ||
       !("type" in data) ||
-      data.type !== SW_ACTIVATED ||
+      data.type !== "overlord-sw-activated" ||
       !("version" in data) ||
       typeof data.version !== "string" ||
       data.version === build

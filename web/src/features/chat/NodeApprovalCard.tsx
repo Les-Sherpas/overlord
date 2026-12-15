@@ -13,6 +13,7 @@ import {
   type LucideIcon,
   SquareTerminalIcon,
 } from "lucide-react";
+import { memo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CHAT_TEXT } from "./text";
@@ -51,7 +52,7 @@ function DigestLine({ label, digest }: { readonly label: string; readonly digest
  * approval binds, and Approve or Deny while it waits; once decided, what came of it. No field asks for anything: a
  * password is never typed here.
  */
-export function NodeApprovalCardView({
+export const NodeApprovalCardView = memo(function NodeApprovalCardView({
   card,
   deciding,
   failure,
@@ -147,7 +148,7 @@ export function NodeApprovalCardView({
       ) : null}
     </section>
   );
-}
+});
 
 /** Session `session`'s machine-change requests, over its composer: nothing while it has none. */
 export function NodeApprovals({ session }: { readonly session: string }) {

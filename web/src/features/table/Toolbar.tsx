@@ -79,7 +79,7 @@ function useHeldWidth(
 }
 
 /** The toolbar's count: `shown` of `total` rows named by `noun`, or the page's own words (`text`). */
-type ToolbarCount = {
+export type ToolbarCount = {
   readonly shown: number;
   readonly total: number;
   readonly noun: (count: number) => string;
@@ -88,7 +88,7 @@ type ToolbarCount = {
 };
 
 /** The toolbar's search box. */
-type ToolbarSearch = {
+export type ToolbarSearch = {
   readonly label: string;
   /** The server answers the search: it is sent once typing rests. */
   readonly settle: boolean;
@@ -106,7 +106,7 @@ export type ToolbarColumns<T extends RowData> = {
 };
 
 /** The page's tools beside the toolbar's own controls. */
-type ToolbarTools = {
+export type ToolbarTools = {
   /** The tools that step into the View menu on a phone. */
   readonly secondary: readonly SecondaryTool[];
   /**

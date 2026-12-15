@@ -15,14 +15,12 @@ import { usePanelActions } from "@/components/panel/actions";
 import { useListMotion } from "@/components/ui/animated-list";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { useDockLayoutOrNull } from "@/features/dock/DockProvider";
+import { useDockOrNull } from "@/features/dock/DockProvider";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
-import { COMPACT_ICON } from "@/features/table/compact";
+import { type AttentionTone, COMPACT_ICON, useDataTable } from "@/features/table/DataTable";
 import { Pager } from "@/features/table/Pager";
 import { usePanelFocus, usePanelSteps } from "@/features/table/panelParts";
-import type { AttentionTone } from "@/features/table/rows";
 import { Code } from "@/features/table/TableEmpty";
-import { useDataTable } from "@/features/table/useDataTable";
 import { WorkspacePage } from "@/features/workspace/Page";
 import type { InAppLink } from "@/lib/links";
 import { BulkTodoActions } from "./BulkTodoActions";
@@ -145,14 +143,14 @@ export function InboxPage({
   const glance = glanceOf(counts);
   const many = word(vocab, "todo", { many: true });
   const noun = word(vocab, "todo");
-  const dock = useDockLayoutOrNull();
+  const dock = useDockOrNull();
   const heading = useRef<HTMLHeadingElement>(null);
   const peek = usePanelFocus(shownTodo, openRow !== null, hrefOfTodo, heading);
-  const sessionChatLinkOf = (ticket: TableTicket): InAppLink | null => {
-    if (ticket.session === null) {
+  const taskLinkOf = (s: TableTicket): InAppLink | null => {
+    if (s.session === null) {
       return null;
     }
-    const link = sessionLink(ticket.session, project);
+    const link = sessionLink(s.session, project);
     return { follow: () => open(link), href: hrefOf(link) };
   };
   const list = useDataTable({
@@ -164,7 +162,7 @@ export function InboxPage({
         todos={chosen.map((r) => r.todo)}
       />
     ),
-    columns: todoColumns(vocab, now, sessionChatLinkOf, {
+    columns: todoColumns(vocab, now, taskLinkOf, {
       onLeave: leave,
       onStay: stay,
       peek: dock !== null && dock.mode === "column" && dock.visible,
@@ -256,7 +254,7 @@ export function InboxPage({
               onStay={stay}
               panelRef={peek}
               row={openRow}
-              sessionChatLink={openRow.task === null ? null : sessionChatLinkOf(openRow.task)}
+              taskLink={openRow.task === null ? null : taskLinkOf(openRow.task)}
             />
           )}
         </ItemSlot>

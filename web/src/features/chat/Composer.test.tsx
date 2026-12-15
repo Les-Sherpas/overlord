@@ -226,13 +226,13 @@ function setup(props: {
   const onRewound = vi.fn<() => void>();
   const startNew = vi.fn(async () => undefined);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const tree = (busy: boolean) => (
+  render(
     <QueryClientProvider client={client}>
       <Harness
         abort={abort}
         session={props.session ?? "q"}
-        busy={busy}
-        chat={props.chat ?? (busy ? running() : null)}
+        busy={props.busy}
+        chat={props.chat ?? (props.busy ? running() : null)}
         compact={compact}
         deliver={deliver}
         disabled={props.disabled ?? null}
@@ -245,26 +245,13 @@ function setup(props: {
         stopped={false}
         ticket={props.ticket ?? null}
       />
-    </QueryClientProvider>
+    </QueryClientProvider>,
   );
-  const view = render(tree(props.busy));
-  /** The turn starts or ends: the same composer drawn again with `busy`. */
-  const setBusy = (busy: boolean) => view.rerender(tree(busy));
   const input = screen.getByRole("combobox", { name: "Message" });
   if (!(input instanceof HTMLTextAreaElement)) {
     throw new Error("the composer has no textarea");
   }
-  return {
-    abort,
-    compact,
-    deliver,
-    input,
-    onRewound,
-    prompt,
-    setBusy,
-    startNew,
-    user: userEvent.setup(),
-  };
+  return { abort, compact, deliver, input, onRewound, prompt, startNew, user: userEvent.setup() };
 }
 
 describe("Composer", () => {
@@ -776,24 +763,6 @@ describe("Composer", () => {
       await user.click(screen.getByRole("button", { name: "Stop & send" }));
       await user.click(screen.getByRole("button", { name: "Stop now?" }));
       await waitFor(() => expect(abort).toHaveBeenCalledOnce());
-    });
-
-    it("lets go of an armed stop and of the chosen destination once the turn ends", async () => {
-      const { abort, input, setBusy, user } = setup({ busy: true });
-      await user.click(screen.getByRole("radio", { name: /^Queue:/u }));
-      input.focus();
-      await user.keyboard("{Escape}");
-      expect(screen.getByText("Press Esc again to stop the turn")).toBeTruthy();
-      setBusy(false);
-      expect(screen.queryByText("Press Esc again to stop the turn")).toBeNull();
-      setBusy(true);
-      expect(screen.getByRole("radio", { name: /^Steer:/u }).getAttribute("aria-checked")).toBe(
-        "true",
-      );
-      input.focus();
-      await user.keyboard("{Escape}");
-      expect(abort).not.toHaveBeenCalled();
-      expect(screen.getByText("Press Esc again to stop the turn")).toBeTruthy();
     });
 
     it("takes no choice while the session is not ready", () => {

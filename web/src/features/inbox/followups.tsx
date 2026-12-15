@@ -74,7 +74,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { isSendChord, SEND_SHORTCUT } from "@/lib/keys";
 import { postNotice } from "@/lib/notify";
 import { Tip } from "./actionGroups";
 /**
@@ -539,6 +538,10 @@ export function FollowupDialog({
   );
 }
 
+/** The send shortcut as this keyboard spells it. */
+const SEND_KEY =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad/u.test(navigator.platform) ? "⌘↵" : "Ctrl↵";
+
 /** What the owner is told once an answer went out: said as sent, or copied where overlord can't send. */
 function tellSent(sent: AnswerSent): void {
   if ("sent" in sent) {
@@ -619,7 +622,7 @@ function AnswerBody({
             id={bodyId}
             onChange={(e) => setBody(e.target.value)}
             onKeyDown={(e) => {
-              if (isSendChord(e)) {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
                 send();
               }
@@ -648,7 +651,7 @@ function AnswerBody({
             <Button disabled={phase === "sending"} onClick={send}>
               {phase === "sending" ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}
               Send
-              <span className="text-xs opacity-70 max-sm:hidden">{SEND_SHORTCUT.shown}</span>
+              <span className="text-xs opacity-70 max-sm:hidden">{SEND_KEY}</span>
             </Button>
           </>
         ) : null}

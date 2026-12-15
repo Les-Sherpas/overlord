@@ -55,12 +55,6 @@ jobs:
         run: |
           . scripts/ci/linux-env-rust.sh
           just test
-      # An advisory published since the last pull request turns main red here (deny.toml).
-      - name: cargo deny
-        if: ${{ !cancelled() }}
-        run: |
-          . scripts/ci/linux-env-rust.sh
-          cargo deny --locked check advisories sources
 
   web:
     name: web

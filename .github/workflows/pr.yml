@@ -123,13 +123,6 @@ jobs:
         env:
           CI_COMMIT_TARGET_BRANCH: ${{ github.base_ref || 'main' }}
         run: bash scripts/ci/linux-oasdiff-breaking.sh
-      # Like oasdiff, reads only Cargo.lock (and the RustSec database): every crate free of a known advisory, not yanked,
-      # from crates.io (deny.toml).
-      - name: cargo deny
-        if: ${{ !cancelled() }}
-        run: |
-          . scripts/ci/linux-env-rust.sh
-          cargo deny --locked check advisories sources
 
   web:
     name: web

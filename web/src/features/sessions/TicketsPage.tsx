@@ -4,7 +4,7 @@ import { type PanelLink, sessionLink } from "@overlord/core/panel/context";
 import { attentionOf, pulseOf } from "@overlord/core/sessions/attention";
 import { type PanelRow, stateShape } from "@overlord/core/sessions/rows";
 import { shapeTone } from "@overlord/core/sessions/tag";
-import { useTicketsPage } from "@overlord/core/sessions/useTicketsPage";
+import { useSessionsPage } from "@overlord/core/sessions/useSessionsPage";
 import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { ListTodoIcon } from "lucide-react";
@@ -12,8 +12,8 @@ import { useRef } from "react";
 import { PageHeader } from "@/components/page/PageHeader";
 import { Button } from "@/components/ui/button";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
+import { useDataTable } from "@/features/table/DataTable";
 import { usePanelFocus } from "@/features/table/panelParts";
-import { useDataTable } from "@/features/table/useDataTable";
 import { Alerts } from "@/features/workspace/Alerts";
 import { Asks } from "@/features/workspace/Asks";
 import { WorkspacePage } from "@/features/workspace/Page";
@@ -66,7 +66,7 @@ export function TicketsPage({
   readonly show: (slug: string | null) => void;
 }) {
   const { alerts, announcement, asks, changes, main, mainAsks, openRow, rows, vocab } =
-    useTicketsPage(snapshot, shown);
+    useSessionsPage(snapshot, shown);
   // A phone has no use for a key hint.
   const coarse = useMediaQuery("(pointer: coarse)");
   const chatLink = (name: string) => {

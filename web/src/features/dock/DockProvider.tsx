@@ -2,9 +2,7 @@
  * The dock's owner, mounted once by the shell: one `DockState` in a reducer (rules in `state.ts`), remembered per workspace
  * in this browser, the URL's `file`, `line` and `artifact` taken into it, the frame it is measured against, and the
  * three things a page hands the dock: the items its list opens as tabs (`ItemSlot`), a chat's cite function and the
- * opener for a path in a message. Everything the dock draws and everything that drives it reads `useDock()`; a consumer
- * of one concern reads its narrow hook instead (`useDockLayoutOrNull`, `useDockItemsOrNull`, `useDockTerminalsOrNull`,
- * `useDockPromptsOrNull`, `useDockCites`), which changes only when that concern does.
+ * opener for a path in a message. Everything the dock draws and everything that drives it reads `useDock()`.
  */
 
 import type { ResolvedFile } from "@overlord/api/files/resolve";
@@ -153,52 +151,17 @@ export type ItemPage = {
   readonly close: (id: string) => void;
 };
 
-/** The dock's place on the page: column or sheet, shown or folded, its width and the frame it is measured against. */
-export type DockLayout = Pick<
-  DockApi,
-  | "fold"
-  | "frame"
-  | "frameWidth"
-  | "hide"
-  | "mode"
-  | "setFrame"
-  | "setFull"
-  | "setSheetOpen"
-  | "setWidth"
-  | "show"
-  | "visible"
-  | "width"
->;
-export type DockItems = DockApi["items"];
-export type DockTerminals = DockApi["terminals"];
-export type DockPrompts = DockApi["prompts"];
-/** The chats' cite channels and the citations kept for a chat not on screen. */
-export type DockCites = Pick<
-  DockApi,
-  "citeChannels" | "queueCite" | "registerCiteChannel" | "takeQueuedCites"
->;
-type DockFocus = Pick<DockApi, "focus" | "focusAnswered">;
-
 const DockContext = createContext<DockApi | null>(null);
-const DockLayoutContext = createContext<DockLayout | null>(null);
-const DockItemsContext = createContext<DockItems | null>(null);
-const DockTerminalsContext = createContext<DockTerminals | null>(null);
-const DockPromptsContext = createContext<DockPrompts | null>(null);
-const DockCitesContext = createContext<DockCites | null>(null);
-const DockFocusContext = createContext<DockFocus | null>(null);
-
-function inShell<T>(value: T | null, hook: string): T {
-  if (value === null) {
-    throw new Error(
-      `${hook} was called outside DockProvider: mount it in the shell, above the page`,
-    );
-  }
-  return value;
-}
 
 /** The dock's api; throws outside the shell, where nothing may drive the dock. */
 export function useDock(): DockApi {
-  return inShell(use(DockContext), "useDock");
+  const api = use(DockContext);
+  if (api === null) {
+    throw new Error(
+      "useDock was called outside DockProvider: mount it in the shell, above the page",
+    );
+  }
+  return api;
 }
 
 /** The dock's api, or null outside the shell (a story or a test of one control). */
@@ -206,37 +169,12 @@ export function useDockOrNull(): DockApi | null {
   return use(DockContext);
 }
 
-/** The dock's layout, or null outside the shell. */
-export function useDockLayoutOrNull(): DockLayout | null {
-  return use(DockLayoutContext);
-}
-
-/** The dock's item tabs, or null outside the shell. */
-export function useDockItemsOrNull(): DockItems | null {
-  return use(DockItemsContext);
-}
-
-/** The dock's terminal tabs, or null outside the shell. */
-export function useDockTerminalsOrNull(): DockTerminals | null {
-  return use(DockTerminalsContext);
-}
-
-/** The dock's system-prompt tabs, or null outside the shell. */
-export function useDockPromptsOrNull(): DockPrompts | null {
-  return use(DockPromptsContext);
-}
-
-/** The chats' cite channels; throws outside the shell. */
-export function useDockCites(): DockCites {
-  return inShell(use(DockCitesContext), "useDockCites");
-}
-
 /**
  * Runs `onFocus` when the dock asks for the focus on `target`, once per request: a consumer that mounts later (the
  * column swapped for the sheet on a resize) does not take the focus again for a request already answered.
  */
 export function useFocusRequest(target: FocusTarget, onFocus: () => void): void {
-  const { focus, focusAnswered } = inShell(use(DockFocusContext), "useFocusRequest");
+  const { focus, focusAnswered } = useDock();
   const run = useEffectEvent((request: number) => {
     if (focusAnswered.current !== request) {
       focusAnswered.current = request;
@@ -253,7 +191,7 @@ export function useFocusRequest(target: FocusTarget, onFocus: () => void): void 
 
 /** The cite function of `session`'s chat while it is on screen, null otherwise: Artifacts cites into that chat's composer. */
 export function useCiteSink(session: string): CiteSink | null {
-  return useDockCites().citeChannels.get(session)?.cite ?? null;
+  return useDock().citeChannels.get(session)?.cite ?? null;
 }
 
 export function DockProvider({
@@ -395,32 +333,6 @@ export function DockProvider({
     ],
   );
 
-  const { fold, hide, mode, setFull, setSheetOpen, setWidth, show, visible, width } = dock;
-  const layout = useMemo<DockLayout>(
-    () => ({
-      fold,
-      frame,
-      frameWidth,
-      hide,
-      mode,
-      setFrame,
-      setFull,
-      setSheetOpen,
-      setWidth,
-      show,
-      visible,
-      width,
-    }),
-    [fold, frame, frameWidth, hide, mode, setFull, setSheetOpen, setWidth, show, visible, width],
-  );
-  const { citeChannels, queueCite, registerCiteChannel, takeQueuedCites } = dock;
-  const cites = useMemo<DockCites>(
-    () => ({ citeChannels, queueCite, registerCiteChannel, takeQueuedCites }),
-    [citeChannels, queueCite, registerCiteChannel, takeQueuedCites],
-  );
-  const { focus, focusAnswered } = dock;
-  const focusRequest = useMemo<DockFocus>(() => ({ focus, focusAnswered }), [focus, focusAnswered]);
-
   const { openFile } = dock;
   const opener = useCallback(
     (file: ResolvedFile) => openFile({ file: file.resolved, line: file.line }),
@@ -428,19 +340,7 @@ export function DockProvider({
   );
   return (
     <DockContext value={api}>
-      <DockLayoutContext value={layout}>
-        <DockItemsContext value={api.items}>
-          <DockTerminalsContext value={dock.terminals}>
-            <DockPromptsContext value={dock.prompts}>
-              <DockCitesContext value={cites}>
-                <DockFocusContext value={focusRequest}>
-                  <FileOpener value={opener}>{children}</FileOpener>
-                </DockFocusContext>
-              </DockCitesContext>
-            </DockPromptsContext>
-          </DockTerminalsContext>
-        </DockItemsContext>
-      </DockLayoutContext>
+      <FileOpener value={opener}>{children}</FileOpener>
     </DockContext>
   );
 }

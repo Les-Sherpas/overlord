@@ -61,23 +61,15 @@ export function CatStripGate({ anchor = "h-0 shrink-0" }: { readonly anchor?: st
   );
 }
 
-/**
- * The anchor's top in the viewport, measured again when its parent resizes (a growing composer) or the viewport does;
- * null while there is no anchor. A top is kept with the anchor it measured, as `useWidth` keeps a width.
- */
+/** The anchor's top in the viewport, measured again when its parent resizes (a growing composer) or the viewport does. */
 function useFloorTop(anchor: HTMLDivElement | null): number | null {
-  const [held, setHeld] = useState<{
-    readonly anchor: HTMLDivElement;
-    readonly top: number;
-  } | null>(null);
+  const [top, setTop] = useState<number | null>(null);
   useLayoutEffect(() => {
     if (anchor === null) {
+      setTop(null);
       return;
     }
-    const measure = () => {
-      const top = anchor.getBoundingClientRect().top;
-      setHeld((prev) => (prev?.anchor === anchor && prev.top === top ? prev : { anchor, top }));
-    };
+    const measure = () => setTop(anchor.getBoundingClientRect().top);
     measure();
     const parent = anchor.parentElement;
     // jsdom has no ResizeObserver: there the first measure stands.
@@ -92,7 +84,7 @@ function useFloorTop(anchor: HTMLDivElement | null): number | null {
       window.removeEventListener("resize", measure);
     };
   }, [anchor]);
-  return held !== null && held.anchor === anchor ? held.top : null;
+  return top;
 }
 
 /**
