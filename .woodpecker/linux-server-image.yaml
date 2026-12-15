@@ -1,5 +1,6 @@
 # Superseded by .github/workflows/release.yml job `servers` (scripts/ci/linux-server-image.sh); kept until a release has
-# gone through it, then deleted with the rest of .woodpecker/. Until then both push and sign each tag's images.
+# gone through it, then deleted with the rest of .woodpecker/ (apt is already GitHub's alone). Until then both push and
+# sign each tag's images.
 # The server images of a release (docs/specs/2026-12-15-server-compose-stack.md): overlord-server and overlord-chrome in
 # private ECR (eu-west-3), each pushed under the vX.Y.Z tag and `latest`, signed with the KMS key
 # alias/overlord-release-signing (no transparency log) and attested with its SLSA provenance. Servers pull and verify them
