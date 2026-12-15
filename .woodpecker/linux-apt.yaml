@@ -1,3 +1,5 @@
+# Superseded by .github/workflows/release.yml job `servers` (scripts/ci/linux-apt.sh); kept until a release has gone
+# through it, then deleted with the rest of .woodpecker/. Until then both publish each tag (a re-publish is harmless).
 # Publishes the overlord deb of a release to the apt repository (https://apt.sherpas.com, suite `overlord`). Everything
 # else of a release runs in GitHub Actions (.github/workflows/release.yml); this pipeline is the apt step alone, here
 # because only a tailnet runner reaches the credential broker (sesame), whose signing oracle holds the apt key: no apt

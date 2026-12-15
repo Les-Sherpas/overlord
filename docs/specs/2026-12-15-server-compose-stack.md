@@ -105,7 +105,7 @@ deb's `/opt/overlord` (overlordd's bytes are the apt release's), fetches the pri
 (eu-west-3: `overlord-server`, `overlord-chrome`) under the tag and `latest` as the AWS role `image-push-overlord`,
 signs each digest with `awskms:///alias/overlord-release-signing` (role `overlord-signer`, no transparency log) and
 attests its SLSA provenance. Credentials come from the broker's public listener: the job's GitHub OIDC token proves the
-workload `overlord-release`, federated to `repo:Les-Sherpas/overlord:environment:release`.
+workload `overlord-release`, federated to `repo:Les-Sherpas@80389571/overlord@1494274056:environment:release`.
 
 `overlord-stack upgrade <vX.Y.Z|latest>` on the host: `sesame ecr-login ecr-pull-overlord` as the server's workload (the
 registry is that role's account, read from STS: no account number is configured anywhere),
