@@ -947,6 +947,18 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_error_on_a_started_child_is_not_a_missing_program() {
+        let ran = super::wait_failed(&std::io::Error::from_raw_os_error(10));
+        assert_eq!(ran.code, super::WAIT_FAILED);
+        assert!(!ran.program_missing());
+        assert!(
+            ran.err.starts_with("waiting on the started child failed: "),
+            "{}",
+            ran.err
+        );
+    }
+
+    #[test]
     fn raw_out_keeps_stdout_bytes_a_text_capture_would_lose() {
         let call = Call::new(["printf", r"a\377\000b"]);
         for ran in both(&call) {

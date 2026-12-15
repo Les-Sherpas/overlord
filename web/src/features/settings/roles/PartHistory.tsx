@@ -7,6 +7,7 @@
 import type { PartV1, Profile, RevisionV1, RuleV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { useRevisions } from "@overlord/api/prompts/roles";
+import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import {
   byText,
   type DiffLine,

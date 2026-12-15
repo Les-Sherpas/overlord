@@ -65,4 +65,12 @@ mod tests {
         );
         assert_eq!(segments(""), Vec::<Vec<&str>>::new());
     }
+
+    #[test]
+    fn segments_drop_an_appending_assignment_as_the_guard_does() {
+        assert_eq!(
+            segments("PATH+=:/x cargo test"),
+            vec![vec!["cargo", "test"]]
+        );
+    }
 }
