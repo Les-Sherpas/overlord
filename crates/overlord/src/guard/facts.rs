@@ -38,6 +38,11 @@ pub struct Facts {
     /// worktree of each open ticket. An overlordd that predates it sends none.
     #[serde(default)]
     pub repos: Vec<String>,
+    /// The branches of the repository asked with `--protected` that no direct write may move: GitHub's protected
+    /// branches and its default branch, as overlordd's own gh account reads them ([`protected_of`]). Empty when none
+    /// was asked; an overlordd that predates it sends none.
+    #[serde(default)]
+    pub protected_branches: Vec<String>,
 }
 
 /// The facts as overlordd's db holds them, for `session` (the caller overlordd proved, if any) at `now`.
@@ -77,6 +82,7 @@ pub fn facts_of(
         protected_push,
         renumber_push,
         repos: known_repos(db)?,
+        protected_branches: Vec::new(),
     })
 }
 
@@ -185,7 +191,18 @@ pub fn forget() {
 
 /// The facts from overlordd, as the session's token proves it; `None` when overlordd cannot be reached or refuses.
 pub fn fetch(env: &Env, key: &str, row: Option<&RowRef>) -> Option<Facts> {
-    let argv = facts_argv(key, row);
+    fetch_argv(env, facts_argv(key, row))
+}
+
+/// The protected branches of `repo` (`owner/name`) as overlordd reads them from GitHub (`guard facts --protected`);
+/// `None` when overlordd cannot be reached, refuses, or could not read GitHub.
+pub fn fetch_protected(env: &Env, key: &str, repo: &str) -> Option<Vec<String>> {
+    let mut argv = facts_argv(key, None);
+    argv.extend(["--protected".to_owned(), repo.to_owned()]);
+    fetch_argv(env, argv).map(|facts| facts.protected_branches)
+}
+
+fn fetch_argv(env: &Env, argv: Vec<String>) -> Option<Facts> {
     if let Some(known) = ASKED.with(|asked| asked.borrow().get(&argv).cloned()) {
         return known;
     }
@@ -329,6 +346,7 @@ mod tests {
                 protected_push: false,
                 renumber_push: false,
                 repos: Vec::new(),
+                protected_branches: Vec::new(),
             }
         );
     }

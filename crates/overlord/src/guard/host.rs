@@ -454,6 +454,33 @@ impl Probe for HostProbe<'_> {
         Ok(read_file(path))
     }
 
+    fn file_kind(&self, path: &str) -> Result<FileKind, ProbeError> {
+        Ok(file_kind(path))
+    }
+
+    fn program_path(&self, name: &str) -> Result<Option<String>, ProbeError> {
+        if name.contains('/') {
+            return Ok(None);
+        }
+        Ok(self
+            .env
+            .raw("PATH")
+            .and_then(|path_var| find_program(path_var, name)))
+    }
+
+    fn protected_branches(&self, _dir: &str, repo: &str) -> Result<Vec<String>, ProbeError> {
+        let Some(key) = self.key else {
+            return Err(ProbeError(format!(
+                "{repo}: no workspace to ask overlordd for its protected branches"
+            )));
+        };
+        super::facts::fetch_protected(self.env, key, repo).ok_or_else(|| {
+            ProbeError(format!(
+                "{repo}: overlordd could not tell its protected branches"
+            ))
+        })
+    }
+
     fn env(&self, name: &str) -> Result<Option<String>, ProbeError> {
         Ok(self.env.raw(name).map(str::to_owned))
     }

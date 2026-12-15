@@ -243,6 +243,9 @@ Answer, refs only:
   value is one ref may name it bare: `GH_TOKEN=op://Private/GitHub/token`; a `{{…}}` ref ends at `}}`, a bare one is
   the whole value. Every ref must be of the grant's provider.
 - `command` holding a ref or a value handed out is refused: `refs go in env, file or stdin, never in the command`.
+- `command` running an output transform (`rev`, `xxd`, `od`, `hexdump`, `base64`, `cut`, `tr`, `sed`, `awk`, `fold`,
+  `iconv`, `openssl`, a compressor, `split`, `dd`…), directly, behind a wrapper or inside `bash -c` text, or that does
+  not parse, is refused: the cleaner matches literal forms only, so a command that re-encodes its output is not run.
 - Steps:
   1. Validate; at least one ref.
   2. Send `vault` `resolve {grant, refs}` to the grant's node. It answers `resolved` with each ref's value (`op read
@@ -269,7 +272,11 @@ Answer, refs only:
   least 16 characters.
 - A value shorter than 8 characters is not matched in free text (a PIN must not blank every `1234`); it still counts
   for the refusal that keeps values out of `command`.
+- Also matched: the reversed value, the hex of its bytes (both cases), and the base64 of the value after a 1 or 2 byte
+  prefix (the characters that depend on the value alone).
 - Every match becomes `[secret]`.
+- Masking is defence in depth, never the boundary: it knows literal forms only. The boundary is that a grant needs a
+  Touch ID approval and that `credential run` refuses a command that transforms its output.
 - Active from the first value handed out until overlordd restarts; before that it changes nothing.
 
 Where it runs:
@@ -277,7 +284,7 @@ Where it runs:
 | Sink | Where |
 |---|---|
 | `with_credentials` answer | in the verb, before its output |
-| every tool result of every session (session file, provider request, Mimic) | omp extension `extension/overlord-clean.ts` on `tool_result`: while `GET /api/vault/clean` says cleaning is active, it posts the result's text to `POST /api/vault/clean` (session bearer) and patches `content` with the answer. Unreachable overlordd: the result stays as it is, with a warning (as `overlord-merge-guard.ts` fails open) |
+| every tool result of every session (session file, provider request, Mimic) | omp extension `extension/overlord-clean.ts` on `tool_result`: while `GET /api/vault/clean` says cleaning is active, it posts the result's text to `POST /api/vault/clean` (session bearer) and patches `content` with the answer. Unreachable overlordd, or an answer it cannot read: the text blocks are replaced by a placeholder saying the result was withheld, with one warning per outage (it fails closed) |
 | audit rows, refusal texts | through the cleaner (they carry no value by construction) |
 
 ## 7. Secret scan before a commit or push
@@ -312,6 +319,20 @@ unwrapping:
 The refusal: `Credentials come only from credential_grant, search_credential and with_credentials. <what was caught>
 was refused.`, a set variable shown `NAME=…`, never its value. `op --version`, `op account list`, `bw status`,
 `unset BW_SESSION`, `env -u BW_SESSION …` pass.
+
+For any session but the main one the guard also refuses, before it runs (`overlord-core/src/guard/rules/`):
+
+| Rule | Refuses |
+|---|---|
+| `mcp-action` | an MCP tool (`mcp__<server>_<tool>`, not of `overlord`, `lsp`, `hindsight`, `agent_mail`) whose name holds a merge, deploy, sync, execute, send, delete, publish… word |
+| `gh-admin` | a `gh` subcommand or GitHub API write outside the worker allowlist (rulesets, protection, environments and deployment approvals, secrets, dispatches, releases, `gh auth switch\|login\|refresh\|logout\|setup-git`, unknown extensions) |
+| `git-control-write` | a write (redirection, `tee`, `cp`, `write`/`edit`, eval code) to `.git/hooks`, `core.hooksPath`, `.git/config`, `~/.gitconfig`, `~/.config/{git,gh}`, `~/.ssh`; a `git config`/`git -c` key that names a command |
+| `opaque-script` | a script the guard cannot read (missing, over 64 KiB, written by the same line from unknown text), `bash <(…)` of a program's output, a pipe into a shell, an unknown wrapper |
+| `guard-unavailable` | a call naming `git`, `gh`, `hub`, `curl`, `wget`, an HTTP client or `overlord` while the checker cannot answer, a `bash` call with no command, a commit or push whose secret scan could not run |
+
+For every session: `git-config-injected` also covers `HOME`, `XDG_CONFIG_HOME`, `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`,
+`GH_CONFIG_DIR` and `GH_HOST` set by a command (not the session's inherited value), and the API classifiers protect the
+repository's real protected branches and default branch, as overlordd reads them from GitHub (`guard facts --protected`).
 
 `worker.md` and `lead-system.md` gain:
 

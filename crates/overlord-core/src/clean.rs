@@ -2,14 +2,24 @@
 //! (`with_credentials`) joins one [`Cleaner`], and from then on every form of it in a tool result, an answer, an audit
 //! row or a refusal becomes `[secret]`, until overlordd restarts.
 //!
-//! The forms of a value `v`, matched longest first: `v`; its standard and URL-safe base64, padded and unpadded; its
-//! percent-encoding; its JSON-escaped body; for a value with line breaks, its `\n`-escaped text and each of its lines of
-//! at least [`LINE_MIN_CHARS`] characters. A value shorter than [`FREE_TEXT_MIN_CHARS`] is matched in no free text (a
-//! PIN must not blank every `1234`); it still counts for [`Cleaner::holds_value`].
+//! The forms of a value `v`, matched longest first: `v`; its standard and URL-safe base64, padded and unpadded; the
+//! same base64 shifted by one or two bytes (the characters that depend only on `v`, when the value sits after a
+//! prefix of one or two bytes, at least [`FREE_TEXT_MIN_CHARS`] of them); its percent-encoding; its JSON-escaped body;
+//! `v` reversed; the lowercase and uppercase hex of its bytes; for a value with line breaks, its `\n`-escaped text and
+//! each of its lines of at least [`LINE_MIN_CHARS`] characters. A value shorter than [`FREE_TEXT_MIN_CHARS`] is
+//! matched in no free text (a PIN must not blank every `1234`); it still counts for [`Cleaner::holds_value`].
+//!
+//! Masking is defence in depth, not a boundary: it matches literal forms only, and any transform this list does not
+//! name (a split, a cipher, a character-by-character echo) defeats it. The boundary is that a grant needs the user's
+//! Touch ID, and that [`output_transform`] lets `with_credentials` refuse a command that re-encodes its own output.
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use crate::guard::path::basename;
+use crate::guard::rules::programs::unwrap;
+use crate::guard::shell::{Command, ParseLimits, Script, Segment, literal, parse};
 
 /// What every match becomes.
 pub const MASK: &str = "[secret]";
@@ -116,7 +126,15 @@ fn forms_of(value: &str) -> Vec<String> {
         base64(bytes, URL_SAFE, false),
         percent_encoded(bytes),
         json_body(value),
+        value.chars().rev().collect(),
+        hex(bytes, false),
+        hex(bytes, true),
     ];
+    for alphabet in [STANDARD, URL_SAFE] {
+        for prefix in 1..=2 {
+            forms.extend(shifted_base64(bytes, alphabet, prefix));
+        }
+    }
     if value.contains(['\n', '\r']) {
         forms.push(value.replace('\r', "\\r").replace('\n', "\\n"));
         forms.extend(
@@ -160,6 +178,33 @@ fn base64(bytes: &[u8], alphabet: &[u8; 64], padded: bool) -> String {
     out
 }
 
+/// `bytes` as hex digits, upper or lower case.
+fn hex(bytes: &[u8], upper: bool) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        let _ = if upper {
+            write!(out, "{byte:02X}")
+        } else {
+            write!(out, "{byte:02x}")
+        };
+    }
+    out
+}
+
+/// The unpadded base64 characters of `bytes` that stay the same whatever `prefix` bytes (1 or 2) come before them and
+/// whatever follows: those whose six bits lie wholly inside `bytes`. `None` when fewer than [`FREE_TEXT_MIN_CHARS`]
+/// remain.
+fn shifted_base64(bytes: &[u8], alphabet: &[u8; 64], prefix: usize) -> Option<String> {
+    let mut shifted = vec![0_u8; prefix];
+    shifted.extend_from_slice(bytes);
+    let encoded = base64(&shifted, alphabet, false);
+    let first = (8 * prefix).div_ceil(6);
+    let end = 8 * (prefix + bytes.len()) / 6;
+    let core = encoded.get(first..end.min(encoded.len()))?;
+    (core.chars().count() >= FREE_TEXT_MIN_CHARS).then(|| core.to_owned())
+}
+
 /// `bytes` percent-encoded: every byte but the unreserved ones (RFC 3986: letters, digits, `-`, `.`, `_`, `~`) as
 /// `%XX`.
 fn percent_encoded(bytes: &[u8]) -> String {
@@ -184,10 +229,200 @@ fn json_body(value: &str) -> String {
         .map_or(quoted.clone(), str::to_owned)
 }
 
+/// Programs that re-encode, split or reshape what they read, so their output no longer holds a value in a literal
+/// form: encoders and decoders, byte and character slicers, stream editors, compressors. Line-order tools (`tac`,
+/// `sort`, `head`) and `jq` keep literal text and are not listed.
+const TRANSFORMS: &[&str] = &[
+    "rev",
+    "xxd",
+    "od",
+    "hexdump",
+    "hd",
+    "base64",
+    "base32",
+    "basenc",
+    "uuencode",
+    "uudecode",
+    "cut",
+    "tr",
+    "sed",
+    "awk",
+    "gawk",
+    "mawk",
+    "nawk",
+    "fold",
+    "iconv",
+    "openssl",
+    "gzip",
+    "gunzip",
+    "zcat",
+    "xz",
+    "unxz",
+    "xzcat",
+    "zstd",
+    "unzstd",
+    "bzip2",
+    "bunzip2",
+    "bzcat",
+    "compress",
+    "uncompress",
+    "split",
+    "csplit",
+    "dd",
+    "rot13",
+    "colrm",
+];
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "ash"];
+/// How many wrappers, shells and substitutions deep the walk goes before it refuses.
+const TRANSFORM_DEPTH: usize = 16;
+
+/// Why `command` re-encodes or reshapes output (the program that does, or why it cannot be told), `None` for a
+/// command that only runs programs whose output stays literal. Every pipeline and list is walked, substitutions,
+/// function bodies, wrappers (`env`, `sudo`, `xargs`, `timeout`, ...), `eval` and `sh -c` text included; a word in
+/// quotes is text, not a program. A command that does not parse, one whose program is not a literal word, and one
+/// nested deeper than [`TRANSFORM_DEPTH`] are refused.
+pub fn output_transform(command: &str) -> Option<String> {
+    transform_in_text(command, 0)
+}
+
+fn transform_in_text(text: &str, depth: usize) -> Option<String> {
+    if depth > TRANSFORM_DEPTH {
+        return Some("a command nested too deep to read".to_owned());
+    }
+    match parse(text, ParseLimits::default()) {
+        Ok(script) => transform_in_script(&script, depth),
+        Err(_) => Some("a command that does not parse".to_owned()),
+    }
+}
+
+fn transform_in_script(script: &Script, depth: usize) -> Option<String> {
+    script
+        .commands
+        .iter()
+        .chain(script.functions.iter().flat_map(|(_, body)| body))
+        .find_map(|cmd| transform_in_command(cmd, depth))
+}
+
+fn transform_in_command(cmd: &Command, depth: usize) -> Option<String> {
+    let nested = cmd
+        .words
+        .iter()
+        .chain(&cmd.herestring)
+        .chain(&cmd.reads)
+        .chain(&cmd.writes)
+        .find_map(|word| transform_in_word(word, depth));
+    if nested.is_some() {
+        return nested;
+    }
+    let mut words = Vec::with_capacity(cmd.words.len());
+    let mut program_seen = false;
+    for word in &cmd.words {
+        let text = literal(word);
+        let shown = text.clone().unwrap_or_else(|| lossy(word));
+        if text.is_none() && !program_seen && !is_assignment(&shown) {
+            return Some("a program named by a variable or a substitution".to_owned());
+        }
+        program_seen |= !is_assignment(&shown);
+        words.push(shown);
+    }
+    transform_in_words(&words, cmd, depth)
+}
+
+fn transform_in_word(word: &[Segment], depth: usize) -> Option<String> {
+    word.iter().find_map(|segment| match segment {
+        Segment::Sub { script, .. } => transform_in_script(script, depth + 1),
+        Segment::Param { arg: Some(arg), .. } => transform_in_script(arg, depth + 1),
+        Segment::Param { .. } | Segment::Lit { .. } => None,
+    })
+}
+
+/// A word's literal parts joined, a parameter or substitution left out: enough to read an option or a path.
+fn lossy(word: &[Segment]) -> String {
+    word.iter()
+        .filter_map(|segment| match segment {
+            Segment::Lit { text, .. } => Some(text.as_str()),
+            Segment::Param { .. } | Segment::Sub { .. } => None,
+        })
+        .collect()
+}
+
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+fn transform_in_words(words: &[String], cmd: &Command, depth: usize) -> Option<String> {
+    let start = words.iter().take_while(|w| is_assignment(w)).count();
+    let (head, rest) = words.get(start..)?.split_first()?;
+    let name = basename(head);
+    let name = name.as_str();
+    if let Some(unwrapped) = unwrap(name, rest) {
+        return unwrapped.and_then(|inner| transform_in_words(&inner, cmd, depth + 1));
+    }
+    if TRANSFORMS.contains(&name) {
+        return Some(name.to_owned());
+    }
+    if name == "eval" {
+        return transform_in_text(&rest.join(" "), depth + 1);
+    }
+    if SHELLS.contains(&name) {
+        return transform_in_shell(rest, cmd, depth);
+    }
+    if name == "find" {
+        return transform_in_find(rest, cmd, depth);
+    }
+    None
+}
+
+/// `sh -c TEXT` (any option cluster holding `c`) runs TEXT; with no `-c`, a here-document or here-string is the script.
+fn transform_in_shell(args: &[String], cmd: &Command, depth: usize) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--" || !arg.starts_with('-') {
+            break;
+        }
+        if !arg.starts_with("--") && arg.contains('c') {
+            return iter
+                .next()
+                .and_then(|text| transform_in_text(text, depth + 1));
+        }
+    }
+    let mut piped = cmd
+        .stdin
+        .iter()
+        .cloned()
+        .chain(cmd.herestring.as_deref().and_then(literal));
+    piped.find_map(|text| transform_in_text(&text, depth + 1))
+}
+
+/// `find ... -exec PROGRAM ARGS ;` (also `-execdir`, `-ok`, `-okdir`) runs PROGRAM.
+fn transform_in_find(args: &[String], cmd: &Command, depth: usize) -> Option<String> {
+    let mut at = 0;
+    while let Some(arg) = args.get(at) {
+        at += 1;
+        if matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+            let inner: Vec<String> = args
+                .get(at..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|a| !matches!(a.as_str(), ";" | "+"))
+                .cloned()
+                .collect();
+            if let found @ Some(_) = transform_in_words(&inner, cmd, depth + 1) {
+                return found;
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{Cleaner, MASK, STANDARD, URL_SAFE, base64};
+    use super::{Cleaner, MASK, STANDARD, URL_SAFE, base64, hex, output_transform};
 
     const VALUE: &str = "s3cr3t/value+with?odd&chars";
 
@@ -316,6 +551,81 @@ mod tests {
         let cleaner = cleaner_of(VALUE);
         assert!(cleaner.holds_value(&base64(VALUE.as_bytes(), URL_SAFE, false)));
         assert!(!cleaner.holds_value("nothing here"));
+    }
+
+    #[test]
+    fn the_reversed_value_and_its_hex_are_masked() {
+        let cleaner = cleaner_of(VALUE);
+        let reversed: String = VALUE.chars().rev().collect();
+        for form in [
+            reversed,
+            hex(VALUE.as_bytes(), false),
+            hex(VALUE.as_bytes(), true),
+        ] {
+            let masked = cleaner.clean(&format!("out: {form}\n"));
+            assert_eq!(masked, format!("out: {MASK}\n"), "{form}");
+            assert!(cleaner.hits(&form));
+        }
+    }
+
+    #[test]
+    fn base64_shifted_by_one_or_two_bytes_is_masked() {
+        let cleaner = cleaner_of(VALUE);
+        for alphabet in [STANDARD, URL_SAFE] {
+            for prefix in ["x", "xy"] {
+                let mut bytes = prefix.as_bytes().to_vec();
+                bytes.extend_from_slice(VALUE.as_bytes());
+                bytes.extend_from_slice(b"\n");
+                let encoded = base64(&bytes, alphabet, true);
+                let masked = cleaner.clean(&format!("see {encoded} end"));
+                let middle = encoded.get(4..encoded.len() - 4).unwrap();
+                assert!(cleaner.hits(&encoded), "{encoded}");
+                assert!(!masked.contains(middle), "{encoded} -> {masked}");
+                assert!(masked.contains(MASK));
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_too_short_for_a_shifted_core_has_no_shifted_form() {
+        let cleaner = cleaner_of("abcdefgh");
+        let encoded = base64(b"xabcdefgh", STANDARD, false);
+        assert!(!cleaner.hits(&encoded[..4]));
+    }
+
+    #[test]
+    fn output_transforms_are_found_in_programs_not_in_quoted_words() {
+        for command in [
+            "printf %s \"$T\" | rev",
+            "echo \"$T\" | xxd -p",
+            "printf x%s \"$T\" | base64",
+            "echo \"$T\" | cut -c1-10",
+            "echo \"$T\" | tr a-z A-Z",
+            "echo \"$T\" | sed 's/./& /g'",
+            "bash -c 'echo $T | rev'",
+            "env FOO=1 base64 <<< \"$T\"",
+            "echo $T | sudo -n /usr/bin/awk '{print}'",
+            "echo $(echo $T | rev)",
+            "echo $T | xargs -n1 od -c",
+            "find . -exec tr a b {} +",
+            "eval 'echo $T | fold -w1'",
+            "echo $T | (cat; rev)",
+            "echo $T; if true; then rev; fi",
+            "$PROG $T",
+            "echo 'unterminated",
+        ] {
+            assert!(output_transform(command).is_some(), "{command}");
+        }
+        for command in [
+            "gh api user -H \"Authorization: token $T\" | jq .login",
+            "curl -sH \"Authorization: Bearer $GH_TOKEN\" x",
+            "gh issue comment 1 --body 'use cut and tr'",
+            "echo \"rev\" > notes.txt",
+            "FOO=bar ./deploy.sh --env prod",
+            "bash -c 'gh pr view 1'",
+        ] {
+            assert_eq!(output_transform(command), None, "{command}");
+        }
     }
 
     #[test]

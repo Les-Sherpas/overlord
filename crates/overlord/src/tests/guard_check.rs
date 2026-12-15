@@ -348,6 +348,8 @@ fn a_documentalist_is_refused_the_delivery_cycle_with_what_to_do_instead_and_a_w
         text.contains("worker ticket that follows this one"),
         "{text}"
     );
+    // No overlordd answers the secret scan in this world, so a worker's commit waits on it (`guard-unavailable`):
+    // never on the documentalist's rule.
     let worker = session("Ann", "worker");
     let (_, out, _) = world.run(&worker, &["guard", "check"], &shell("git commit -m x"));
     assert_eq!(reply(&out)["block"], json!(false), "{out}");

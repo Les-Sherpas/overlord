@@ -10,7 +10,9 @@ use crate::guard::{Hit, Probe, ProbeError, Rule, Who};
 use crate::json::js_trim;
 
 use super::channels::{host_barred, host_files, names_host_file};
-use super::context::PROTECTED;
+use super::git::github_slug;
+use super::http::protected_set;
+use super::writes::{controls_git, outside_main};
 
 /// The session tools the rules read when typed as bash commands, each with the fields its bare operands bind to:
 /// omp's tool-command CLI binds a tool's required scalar fields in schema order. An `mcp__*` command binds none.
@@ -95,8 +97,10 @@ pub fn tool_verdict(
         };
         let protected_branch = match &branch {
             Some(branch) => {
-                PROTECTED.contains(&branch.as_str())
-                    || probe.default_branch(cwd, "origin")?.as_ref() == Some(branch)
+                let repo = probe
+                    .config(cwd, "remote.origin.url")?
+                    .and_then(|url| github_slug(&url));
+                protected_set(probe, cwd, repo.as_deref())?.contains(branch)
             }
             None => false,
         };

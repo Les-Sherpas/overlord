@@ -436,23 +436,31 @@ fn run_process_is_read_as_bash() {
 }
 
 #[test]
-fn a_command_that_is_not_text_is_not_checked() {
-    let id = ident(ANN, Some(worker()));
+fn a_command_that_is_not_text_is_refused_to_a_worker_and_left_to_the_main_session() {
     let defs = RefCell::new(Defs::empty());
-    let role = RefCell::new(None);
     let exec = FakeExec::new();
-    assert_eq!(
-        check_as(
-            &id,
-            &Fixed,
-            &defs,
-            &role,
-            "bash",
-            json!({"command": 5}),
-            &exec
-        ),
-        Ok(None)
+    let worker_id = ident(ANN, Some(worker()));
+    let got = check_as(
+        &worker_id,
+        &Fixed,
+        &defs,
+        &RefCell::new(None),
+        "bash",
+        json!({"command": 5}),
+        &exec,
     );
+    assert_eq!(got.unwrap().map(|h| h.rule), Some(Rule::ParseLimit));
+    let main_id = ident(Some("Lead"), Some(main_session()));
+    let got = check_as(
+        &main_id,
+        &Fixed,
+        &defs,
+        &RefCell::new(None),
+        "bash",
+        json!({"command": 5}),
+        &exec,
+    );
+    assert_eq!(got, Ok(None));
 }
 
 #[test]
@@ -537,7 +545,7 @@ fn a_probe_read_that_fails_is_the_error_and_the_fallback_answers() {
         &exec,
     );
     assert!(failed.is_err());
-    let fallback = Guard::fallback("bash", &json!({"command": "echo x\ngh pr merge 5"}));
+    let fallback = Guard::fallback("bash", &json!({"command": "echo x\ngh pr merge 5"}), None);
     assert_eq!(
         fallback,
         Some(Hit {
@@ -550,7 +558,7 @@ fn a_probe_read_that_fails_is_the_error_and_the_fallback_answers() {
         Guard::fallback("bash", &json!({"command": "gh pr view 1"})),
         None
     );
-    assert_eq!(Guard::fallback("read", &json!({"path": "x"})), None);
+    assert_eq!(Guard::fallback("read", &json!({"path": "x"}), None), None);
 }
 
 /// `fixtures/guard_fallback_vectors.json`: the cases and refusal sentences `Guard::fallback` is tested against.
@@ -562,7 +570,7 @@ fn the_fallback_answers_every_shared_vector_in_the_guards_words() {
     let heading = vectors["heading"].as_str().unwrap();
     for case in vectors["cases"].as_array().unwrap() {
         let tool = case["tool"].as_str().unwrap();
-        let got = Guard::fallback(tool, &case["input"]);
+        let got = Guard::fallback(tool, &case["input"], Some(&main_session()));
         let want = case["matched"]
             .as_str()
             .map(|m| hit(Rule::UnparsedMerge, m));
@@ -750,9 +758,16 @@ fn a_secret_scan_refusal_names_the_lines_and_how_to_clear_them() {
 
 /// A worker's `git commit` checked against a fake overlordd that answers `POST /api/vault/scan` with `answer`.
 fn commit_checked_against(answer: HttpRoute) -> Value {
+    commit_checked_as(answer, false)
+}
+
+/// `git commit -m x` checked for a worker, or for the main session when `main`, against overlordd's scan `answer`.
+fn commit_checked_as(answer: HttpRoute, main: bool) -> Value {
+    let (profile, main_flag) = if main { ("lead", "1") } else { ("worker", "0") };
     let env = env_with(&[
         ("OVERLORD_SESSION", "Ann"),
-        ("OVERLORD_PROFILE", "worker"),
+        ("OVERLORD_PROFILE", profile),
+        ("OVERLORD_MAIN", main_flag),
         ("OVERLORD_STATE_DIR", "/nonexistent/state"),
         ("OVERLORD_URL", "http://127.0.0.1:9"),
         ("OVERLORD_TOKEN", "ovl_a_test"),

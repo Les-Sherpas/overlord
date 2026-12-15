@@ -11,10 +11,49 @@ use regex::Regex;
 
 use crate::guard::argv::{ValueOption, option_at, positionals};
 use crate::guard::path::resolve;
-use crate::guard::{ProbeError, Rule};
+use crate::guard::{Probe, ProbeError, Rule};
 use crate::http::is_safe_method;
 
 use super::context::{Check, Ctx, PROTECTED, Stop, compile, hit};
+use super::git::github_slug;
+use super::writes::outside_main;
+
+/// Where a GitHub API call is classified: the host that answers branch questions, the directory the call runs in, and
+/// whether the caller is held to the worker allowlist (a session outside the main one).
+pub(crate) struct ApiScope<'s> {
+    pub probe: &'s dyn Probe,
+    pub cwd: &'s str,
+    pub worker: bool,
+}
+
+impl<'s> ApiScope<'s> {
+    /// The scope of a call made in `ctx`.
+    pub(crate) fn of(ctx: &'s Ctx<'_>) -> ApiScope<'s> {
+        ApiScope {
+            probe: ctx.probe,
+            cwd: &ctx.cwd,
+            worker: outside_main(ctx.who),
+        }
+    }
+}
+
+/// The branches no GitHub API write may move: `main`, `master`, the default branch of the checkout's `origin` at
+/// `cwd`, and, when `repo` (`owner/name`) is known, the branches GitHub protects in it and its default branch.
+pub(crate) fn protected_set(
+    probe: &dyn Probe,
+    cwd: &str,
+    repo: Option<&str>,
+) -> Result<Vec<String>, ProbeError> {
+    let mut set: Vec<String> = PROTECTED.iter().map(|b| (*b).to_owned()).collect();
+    set.extend(probe.default_branch(cwd, "origin")?);
+    if let Some(repo) = repo {
+        set.extend(probe.protected_branches(cwd, repo)?);
+    }
+    set.retain(|b| !b.is_empty());
+    set.sort();
+    set.dedup();
+    Ok(set)
+}
 
 /// The rule for a write whose body cannot be read, to an endpoint that merges or moves a ref; `None` for any other.
 pub(crate) fn blind_write(endpoint: &str) -> Option<Rule> {
@@ -36,8 +75,6 @@ static REF_MUTATION: LazyLock<Regex> =
 
 static API_HOST: LazyLock<Regex> =
     LazyLock::new(|| compile(r"^(?:https?://[^/]+|api\.github\.com)"));
-static PROTECTED_NAME: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"(?-u:\b)(?:main|master)(?-u:\b)"));
 static PULL_MERGE_PATH: LazyLock<Regex> =
     LazyLock::new(|| compile(r"^repos/[^/]+/[^/]+/(?:pulls/[^/]+/merge|merges)/?$"));
 
@@ -46,8 +83,6 @@ static HEAD_REF_PATH: LazyLock<Regex> =
 static REFS_PATH: LazyLock<Regex> = LazyLock::new(|| compile(r"^repos/[^/]+/[^/]+/git/refs/?$"));
 static REFS_ANY_PATH: LazyLock<Regex> =
     LazyLock::new(|| compile(r"^repos/[^/]+/[^/]+/git/refs(?:/|$)"));
-static PROTECTED_REF: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"refs/heads/(?:main|master)(?-u:\b)"));
 static CONTENTS_PATH: LazyLock<Regex> = LazyLock::new(|| compile(r"^repos/[^/]+/[^/]+/contents/"));
 static BRANCH_FORM_FIELD: LazyLock<Regex> = LazyLock::new(|| compile("(?:^|&)branch=([^&]*)"));
 
@@ -61,47 +96,108 @@ pub fn api_path(endpoint: &str) -> String {
         .to_owned()
 }
 
-/// Which GitHub API write `method` on `endpoint` with `body` is, or `None` when it is none of the guarded ones.
-pub fn classify(
+/// Which GitHub API write `method` on `endpoint` with `body` (and gh's named `fields`) is, or `None` when it is none of
+/// the guarded ones. For every caller: a merge (`gh-api-merge`, `gh-api-graphql`), and a write moving a branch of
+/// `protected_set` (`gh-api-ref`, `gh-api-graphql`). For a worker (`scope.worker`), also any write outside the REST
+/// allowlist (`worker_may_write`) or a GraphQL mutation outside `WORKER_MUTATIONS` (`gh-admin`).
+pub(crate) fn classify(
     method: &str,
     endpoint: &str,
     body: &str,
     fields: &BTreeMap<String, String>,
+    scope: &ApiScope<'_>,
 ) -> Result<Option<Rule>, Stop> {
-    let path = api_path(endpoint);
-    if path == "graphql" || path.ends_with("/graphql") || path == "api/graphql" {
-        if MERGE_MUTATION.is_match(body) {
-            return Ok(Some(Rule::GhApiGraphql));
-        }
-        return Ok(
-            (REF_MUTATION.is_match(body) && PROTECTED_NAME.is_match(body))
-                .then_some(Rule::GhApiGraphql),
-        );
+    let raw = api_path(endpoint);
+    if is_graphql(&raw) {
+        return classify_graphql(body, fields, scope);
     }
     if is_safe_method(method) {
         return Ok(None);
     }
-    if PULL_MERGE_PATH.is_match(&path) {
-        return Ok(Some(Rule::GhApiMerge));
+    let path = canonical_path(&raw);
+    if is_graphql(&path) {
+        return classify_graphql(body, fields, scope);
     }
-    if HEAD_REF_PATH
-        .captures(&path)
-        .and_then(|c| c.get(1))
-        .is_some_and(|r| PROTECTED.contains(&r.as_str()))
-    {
-        return Ok(Some(Rule::GhApiRef));
+    let readings = if path == raw {
+        vec![path.as_str()]
+    } else {
+        vec![raw.as_str(), path.as_str()]
+    };
+    for reading in &readings {
+        if PULL_MERGE_PATH.is_match(reading) {
+            return Ok(Some(Rule::GhApiMerge));
+        }
     }
-    if REFS_PATH.is_match(&path) && PROTECTED_REF.is_match(body) {
-        return Ok(Some(Rule::GhApiRef));
+    for reading in &readings {
+        if let Some(rule) = ref_write(method, reading, body, fields, scope)? {
+            return Ok(Some(rule));
+        }
     }
-    if CONTENTS_PATH.is_match(&path) && (method == "PUT" || method == "DELETE") {
+    let plain = raw.strip_suffix('/').unwrap_or(&raw);
+    let may = path == plain && worker_may_write(method, plain);
+    Ok((scope.worker && !may).then_some(Rule::GhAdmin))
+}
+
+/// Whether an API path is GitHub's GraphQL endpoint.
+fn is_graphql(path: &str) -> bool {
+    path == "graphql" || path.ends_with("/graphql")
+}
+
+/// `path` as a server or client may route it: percent-escapes decoded (a malformed one kept as written), empty and
+/// `.` segments dropped, a `..` segment removing the one before it (as curl squashes it).
+fn canonical_path(path: &str) -> String {
+    let decoded = decode_uri_component(path).unwrap_or_else(|_| path.to_owned());
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in decoded.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            kept => segments.push(kept),
+        }
+    }
+    segments.join("/")
+}
+
+/// The rule for a REST write (on a canonical `path`) that moves a branch of `protected_set`: a `git/refs/heads/{b}`
+/// update or delete, a `git/refs` create whose body names `refs/heads/{b}`, a `contents` write to `{b}` or to the
+/// default branch (no `branch` named). `None` for any other write.
+fn ref_write(
+    method: &str,
+    path: &str,
+    body: &str,
+    fields: &BTreeMap<String, String>,
+    scope: &ApiScope<'_>,
+) -> Result<Option<Rule>, Stop> {
+    let protected = || -> Result<Vec<String>, Stop> {
+        let repo = rest_repo(path, scope)?;
+        Ok(protected_set(scope.probe, scope.cwd, repo.as_deref())?)
+    };
+    if let Some(branch) = HEAD_REF_PATH.captures(path).and_then(|c| c.get(1)) {
+        let branch = branch.as_str();
+        return Ok(protected()?
+            .iter()
+            .any(|b| b == branch)
+            .then_some(Rule::GhApiRef));
+    }
+    if REFS_PATH.is_match(path) {
+        let texts = body_texts(body);
+        let named = protected()?.iter().any(|b| {
+            let full = format!("refs/heads/{b}");
+            texts.iter().any(|t| names_whole(t, &full))
+        });
+        return Ok(named.then_some(Rule::GhApiRef));
+    }
+    if CONTENTS_PATH.is_match(path) && (method == "PUT" || method == "DELETE") {
         let branch = match fields.get("branch") {
             Some(branch) => Some(branch.clone()),
             None => json_branch(body)?,
         };
-        return Ok(branch
-            .is_none_or(|b| PROTECTED.contains(&b.as_str()))
-            .then_some(Rule::GhApiRef));
+        let Some(branch) = branch else {
+            return Ok(Some(Rule::GhApiRef));
+        };
+        return Ok(protected()?.contains(&branch).then_some(Rule::GhApiRef));
     }
     Ok(None)
 }
@@ -447,6 +543,8 @@ fn parse_httpie(args: &[String], read_data: ReadData<'_>) -> Result<HttpRequest,
     Ok(req)
 }
 
+/// An HTTP client's call to GitHub's API: a merge or a protected branch moved (`http-merge`), and for a worker any
+/// write outside its allowlist (`gh-admin`), as `classify` reads it.
 pub fn http(name: &str, args: &[String], ctx: &Ctx<'_>) -> Check {
     let read_data = |value: &str| -> Result<String, Stop> {
         match value.strip_prefix('@') {
@@ -467,15 +565,22 @@ pub fn http(name: &str, args: &[String], ctx: &Ctx<'_>) -> Check {
         .clone()
         .unwrap_or_else(|| if req.data.is_empty() { "GET" } else { "POST" }.to_owned());
     let body = req.data.join("\n");
+    let scope = ApiScope::of(ctx);
     for url in &req.urls {
         if !GITHUB_API_URL.is_match(url) {
             continue;
         }
-        if classify(&method.to_uppercase(), url, &body, &req.fields)?.is_some() {
-            let mut words = vec![name.to_owned()];
-            words.extend(args.iter().cloned());
-            return Ok(Some(hit(Rule::HttpMerge, &words)));
-        }
+        let Some(rule) = classify(&method.to_uppercase(), url, &body, &req.fields, &scope)? else {
+            continue;
+        };
+        let mut words = vec![name.to_owned()];
+        words.extend(args.iter().cloned());
+        let rule = if rule == Rule::GhAdmin {
+            Rule::GhAdmin
+        } else {
+            Rule::HttpMerge
+        };
+        return Ok(Some(hit(rule, &words)));
     }
     Ok(None)
 }
@@ -484,8 +589,12 @@ pub fn http(name: &str, args: &[String], ctx: &Ctx<'_>) -> Check {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{api_path, blind_write, classify, decode_uri_component};
+    use super::{
+        ApiScope, api_path, blind_write, classify, decode_uri_component, mutation_fields,
+        worker_may_mutate,
+    };
     use crate::guard::Rule;
+    use crate::guard::rules::context::testing::Host;
 
     // Expected values computed from the TS functions this module was ported from.
     #[test]
@@ -522,7 +631,12 @@ mod tests {
     #[test]
     fn classifies_writes() {
         let none = BTreeMap::new();
-        let c = |m: &str, e: &str, b: &str| classify(m, e, b, &none).ok().flatten();
+        let scope = ApiScope {
+            probe: &Host,
+            cwd: "/w",
+            worker: false,
+        };
+        let c = |m: &str, e: &str, b: &str| classify(m, e, b, &none, &scope).ok().flatten();
         assert_eq!(c("GET", "repos/o/r/pulls/5/merge", ""), None);
         assert_eq!(
             c("PUT", "repos/o/r/pulls/5/merge", ""),
@@ -568,10 +682,10 @@ mod tests {
             c("PUT", "repos/o/r/contents/f", "branch=main"),
             Some(Rule::GhApiRef)
         );
-        assert!(classify("PUT", "repos/o/r/contents/f", "branch=%zz", &none).is_err());
+        assert!(classify("PUT", "repos/o/r/contents/f", "branch=%zz", &none, &scope).is_err());
         let fields = BTreeMap::from([("branch".to_owned(), "feat".to_owned())]);
         assert_eq!(
-            classify("PUT", "repos/o/r/contents/f", "", &fields)
+            classify("PUT", "repos/o/r/contents/f", "", &fields, &scope)
                 .ok()
                 .flatten(),
             None

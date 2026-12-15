@@ -12,7 +12,7 @@ use overlord_core::Env;
 use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::guard::builds::launches as builds_launch;
-use overlord_core::guard::{Defs, Probe, ProbeError, Standing, Who};
+use overlord_core::guard::{Defs, Hit, Probe, ProbeError, Rule, Standing, Who};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -120,8 +120,9 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
                 format!("overlord-merge-guard: checker failed ({msg}); plain-text check only")
             });
             let failing = msg.clone();
-            let text =
-                Guard::fallback(tool, &input).map(|hit| reason(&hit, guard.standing().as_ref()));
+            let standing = guard.standing();
+            let text = Guard::fallback(tool, &input, standing.as_ref())
+                .map(|hit| reason(&hit, standing.as_ref()));
             let state = cells.state(failing);
             let mut out = match text {
                 Some(text) => block_reply(&text, state),
