@@ -545,6 +545,48 @@ fn no_two_rows_carry_the_same_id() {
 }
 
 #[test]
+fn every_stored_setting_is_listed_so_its_write_answers_its_row() {
+    let ws = editable_ws();
+    let listed: Vec<String> = ws.rows().into_iter().map(|r| r.id).collect();
+    let unlisted: Vec<&str> = crate::config::stored::STORED
+        .iter()
+        .map(|spec| spec.id)
+        .filter(|id| !listed.iter().any(|l| l == id))
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "stored settings `config set` writes but `config get` does not list (their write answers `vanished`): {unlisted:?}"
+    );
+}
+
+#[test]
+fn github_user_is_listed_under_merge_set_reads_back_and_empty_forgets_it() {
+    use crate::merge::policy::{GITHUB_USER, github_user};
+    let ws = Ws::new();
+    let unset = ws.row(GITHUB_USER);
+    assert_eq!(unset.section, Section::Merge);
+    assert_eq!(unset.label, "Your GitHub login");
+    assert_eq!(unset.value.as_deref(), Some(""));
+    let set = ws.set(GITHUB_USER, "loup-peluso").unwrap();
+    assert_eq!(set.value.as_deref(), Some("loup-peluso"));
+    assert_eq!(set.source, "settings table");
+    assert_eq!(set.label, "Your GitHub login");
+    assert_eq!(ws.row(GITHUB_USER).value.as_deref(), Some("loup-peluso"));
+    assert_eq!(
+        github_user(&ws.db, KEY).unwrap().as_deref(),
+        Some("loup-peluso")
+    );
+    let e = ws.set(GITHUB_USER, "two words").unwrap_err();
+    assert!(e.message().contains("GitHub login"), "{e}");
+    assert_eq!(ws.row(GITHUB_USER).value.as_deref(), Some("loup-peluso"));
+    assert_eq!(ws.set(GITHUB_USER, "").unwrap().value.as_deref(), Some(""));
+    assert_eq!(github_user(&ws.db, KEY).unwrap(), None);
+    ws.set(GITHUB_USER, "loup-peluso").unwrap();
+    assert_eq!(ws.unset(GITHUB_USER).unwrap().value.as_deref(), Some(""));
+    assert_eq!(github_user(&ws.db, KEY).unwrap(), None);
+}
+
+#[test]
 fn every_setting_has_an_editor() {
     let ws = editable_ws();
     let rows = ws.rows();
