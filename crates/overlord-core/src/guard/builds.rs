@@ -6,7 +6,7 @@
 //! `launches` to the word scan, as TS's `catch` did for anything `checkBash` threw.
 
 use super::rules::programs::PYTHON;
-use super::{Defs, Hit, Probe, Rule, Run, Trace, Who, check_bash};
+use super::{Defs, Hit, Probe, Rule, Run, Trace, Who, classify_bash};
 use crate::processes::load::segments;
 
 const BUILDS: &[&str] = &[
@@ -132,7 +132,7 @@ fn launch<S: AsRef<str>>(name: &str, args: &[S]) -> bool {
 /// Whether a bash command starts a build, a test, a formatter or a dev server: any executable the guard's interpreter
 /// reaches (through `timeout`, `env`, `nice`, `bunx`, an alias of the session's rc) is one. When a probe read fails,
 /// the plain word scan of each segment, its leading assignments and wrappers dropped (`bunx` and `npx` are builds by
-/// themselves).
+/// themselves). Nothing is recorded: the command has not been let through, the guard's own check does that.
 pub fn launches(
     command: &str,
     cwd: &str,
@@ -159,7 +159,7 @@ pub fn launches(
         runs: Vec::new(),
         policy: Some(&policy),
     };
-    match check_bash(command, cwd, probe, defs, who, Some(&mut trace)) {
+    match classify_bash(command, cwd, probe, defs, who, Some(&mut trace)) {
         Ok(hit) => hit.is_some_and(|hit| hit.rule == LAUNCH_RULE),
         Err(_) => segments(command).iter().any(|words| {
             let first = words.first().copied().unwrap_or("");

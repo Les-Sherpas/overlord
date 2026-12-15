@@ -173,7 +173,8 @@ fn state_value(state: SessionState) -> Value {
 }
 
 /// Whether `command` starts a build, a test or a dev server (`overlord guard launches`, for overlord-processes): the
-/// checker's build detector, with the session's rc definitions. No rules run.
+/// checker's build detector, with the session's rc definitions. No rules run, and nothing is recorded: a protected
+/// push it reads spends no `ask-every-time` yes (`guard check` does, once).
 pub fn launches(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error> {
     let Some(Identity {
         session,
