@@ -28,7 +28,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/verb":
             answer = {"code": 0, "stdout": json.dumps(FACTS), "stderr": ""}
         elif self.path == "/api/vault/scan":
-            answer = {"hits": []}
+            answer = {"scanned": "change", "hits": []}
         else:
             self.send_response(404)
             self.end_headers()

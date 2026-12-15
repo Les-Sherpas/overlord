@@ -833,7 +833,7 @@ fn a_commit_holding_a_handed_out_value_is_refused_naming_file_and_line() {
 #[test]
 fn a_commit_with_no_hit_runs_without_a_warning() {
     let reply = commit_checked_against(HttpRoute::from_fn(|_| {
-        json_reply(200, &json!({"hits": []}))
+        json_reply(200, &json!({"scanned": "change", "hits": []}))
     }));
     assert_eq!(
         (&reply["block"], &reply["notify"]),
@@ -843,12 +843,33 @@ fn a_commit_with_no_hit_runs_without_a_warning() {
 }
 
 #[test]
+fn a_commit_where_no_checkout_is_yet_runs_without_a_warning() {
+    for scanned in ["no_checkout", "no_commit"] {
+        let reply = commit_checked_against(HttpRoute::from_fn(move |_| {
+            json_reply(200, &json!({"scanned": scanned, "hits": []}))
+        }));
+        assert_eq!(
+            (&reply["block"], &reply["notify"]),
+            (&json!(false), &Value::Null),
+            "{scanned}: {reply}"
+        );
+    }
+}
+
+#[test]
 fn a_scan_overlordd_cannot_answer_refuses_a_worker_s_commit_and_lets_the_main_session_s_run_with_a_warning()
  {
     let answers = || {
         [
             HttpRoute::Refused,
             HttpRoute::from_fn(|_| json_reply(500, &json!({"error": "boom"}))),
+            HttpRoute::from_fn(|_| json_reply(504, &json!({"error": "timed out"}))),
+            HttpRoute::from_fn(|_| {
+                json_reply(
+                    409,
+                    &json!({"error": "/w is a git checkout git cannot read"}),
+                )
+            }),
             HttpRoute::from_fn(|_| json_reply(200, &json!({"nothing": true}))),
         ]
     };
@@ -858,7 +879,8 @@ fn a_scan_overlordd_cannot_answer_refuses_a_worker_s_commit_and_lets_the_main_se
         assert!(
             reply["reason"]
                 .as_str()
-                .is_some_and(|r| r.contains("(rule `guard-unavailable`)")),
+                .is_some_and(|r| r.contains("(rule `guard-unavailable`)")
+                    && r.contains("only a `git commit` or `git push` waits for it")),
             "{reply}"
         );
         assert!(
