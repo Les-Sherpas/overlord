@@ -14,8 +14,9 @@ use utoipa::ToSchema;
 pub enum ScanKind {
     /// What `git commit` would commit: `git diff --cached`.
     Commit,
-    /// What `git push` would push: `git log -p @{upstream}..HEAD`, else `origin/HEAD..HEAD`, else the commits no remote
-    /// holds.
+    /// What `git push` would push: the commits no remote-tracking ref holds, `git log -p HEAD --not --remotes`. What
+    /// the remote's default branch or the branch's own remote head already has (lines a rebase onto main carries) is
+    /// never scanned again.
     Push,
 }
 

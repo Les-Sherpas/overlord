@@ -156,7 +156,8 @@ pub struct RowRef {
     pub branch: Option<String>,
 }
 
-/// The change a secret scan reads: what `git commit` is about to record, or what `git push` is about to send.
+/// The change a secret scan reads: what `git commit` is about to record, or what `git push` is about to send that no
+/// remote already holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScanKind {
     Commit,
