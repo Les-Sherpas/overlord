@@ -14,6 +14,67 @@ use super::git::github_slug;
 use super::http::protected_set;
 use super::writes::{controls_git, outside_main};
 
+/// MCP servers (the `<server>` of `mcp__<server>_<tool>`) whose tools every session may call: overlord's own verbs
+/// (their access is the role's), code intelligence, memory and agent mail.
+const OPEN_MCP_SERVERS: [&str; 5] = [
+    "overlord",
+    "lsp",
+    "hindsight",
+    "agent_mail",
+    "agent_mail_perso",
+];
+
+/// The words of an MCP tool's name that make it act outside the ticket's work.
+const MCP_ACTION_WORDS: [&str; 32] = [
+    "merge",
+    "deploy",
+    "sync",
+    "execute",
+    "exec",
+    "send",
+    "delete",
+    "remove",
+    "destroy",
+    "publish",
+    "approve",
+    "apply",
+    "run",
+    "start",
+    "stop",
+    "restart",
+    "kill",
+    "revoke",
+    "transfer",
+    "force",
+    "release",
+    "dispatch",
+    "enqueue",
+    "schedule",
+    "submit",
+    "invoke",
+    "call",
+    "promote",
+    "rollback",
+    "uninstall",
+    "actuate",
+    "write",
+];
+
+/// Whether the MCP tool `tool` (`mcp__<server>_<tool>`) is one a non-main session may not call: not of an
+/// [`OPEN_MCP_SERVERS`] server, and a word of its name is one of [`MCP_ACTION_WORDS`].
+pub(crate) fn mcp_acts(tool: &str) -> bool {
+    let Some(rest) = tool.strip_prefix("mcp__") else {
+        return false;
+    };
+    if OPEN_MCP_SERVERS.iter().any(|server| {
+        rest.strip_prefix(server)
+            .is_some_and(|r| r.starts_with('_'))
+    }) {
+        return false;
+    }
+    rest.split('_').any(|word| MCP_ACTION_WORDS.contains(&word))
+}
+
 /// The session tools the rules read when typed as bash commands, each with the fields its bare operands bind to:
 /// omp's tool-command CLI binds a tool's required scalar fields in schema order. An `mcp__*` command binds none.
 pub(crate) const TOOL_COMMANDS: [(&str, &[&str]); 4] = [
@@ -89,6 +150,35 @@ pub fn tool_verdict(
     who: &Who<'_>,
 ) -> Result<Option<Hit>, ProbeError> {
     let op = input.get("op").and_then(Value::as_str);
+    if outside_main(who) && mcp_acts(tool) {
+        return Ok(Some(Hit {
+            rule: Rule::McpAction,
+            matched: tool.to_owned(),
+            in_text: false,
+        }));
+    }
+    if outside_main(who) && matches!(tool, "write" | "edit" | "ast_edit") {
+        let opened = input
+            .get("input")
+            .and_then(Value::as_str)
+            .into_iter()
+            .flat_map(str::lines)
+            .filter_map(|line| line.strip_prefix("@@:open "));
+        let given = input
+            .get("path")
+            .and_then(Value::as_str)
+            .into_iter()
+            .flat_map(|p| p.split(';'));
+        for named in given.chain(opened).map(js_trim) {
+            if controls_git(named, cwd, probe)? {
+                return Ok(Some(Hit {
+                    rule: Rule::GitControlWrite,
+                    matched: format!("{tool} {named}"),
+                    in_text: false,
+                }));
+            }
+        }
+    }
     if tool == "github" && (op == Some("pr_push") || op == Some("pr_create")) {
         let present = |key: &str| input.get(key).filter(|v| !v.is_null());
         let branch = match present("branch").or_else(|| present("head")) {

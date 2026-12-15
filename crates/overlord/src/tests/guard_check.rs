@@ -352,5 +352,10 @@ fn a_documentalist_is_refused_the_delivery_cycle_with_what_to_do_instead_and_a_w
     // never on the documentalist's rule.
     let worker = session("Ann", "worker");
     let (_, out, _) = world.run(&worker, &["guard", "check"], &shell("git commit -m x"));
-    assert_eq!(reply(&out)["block"], json!(false), "{out}");
+    let text = reply(&out)["reason"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!text.contains("documentalist-delivery"), "{out}");
+    assert!(text.contains("(rule `guard-unavailable`)"), "{out}");
 }

@@ -195,7 +195,64 @@ fn gh_command(args: &[String], ctx: &Ctx<'_>, words: &[String], command_path: bo
     Ok(None)
 }
 
-/// hub: its own `merge` and `api`; everything else it hands to git.
+/// Whether `sub` is a gh alias, of the host's config or written earlier on this line: gh runs its expansion, which
+/// `aliased` already checked.
+fn names_gh_alias(sub: &str, ctx: &Ctx<'_>) -> Result<bool, Stop> {
+    if ctx
+        .aliases_written
+        .borrow()
+        .contains_key(&format!("gh:{sub}"))
+    {
+        return Ok(true);
+    }
+    Ok(ctx.probe.gh_aliases()?.contains_key(sub))
+}
+
+/// The verbs that only read, wherever a built-in gh command has them.
+const READ_VERBS: &[&str] = &[
+    "view", "list", "diff", "checks", "status", "watch", "download",
+];
+
+/// Whether a worker may run the built-in gh command `sub` `verb` (`verb` `None`: the command's help). Any command not
+/// named here (`codespace` included), an extension's above all (an executable nobody read), is the main session's.
+/// `api` and `alias set` are read by their own rules first.
+fn worker_may_run(sub: &str, verb: Option<&str>) -> bool {
+    let only = |verbs: &[&str]| verb.is_none_or(|v| READ_VERBS.contains(&v) || verbs.contains(&v));
+    match sub {
+        "help" | "version" | "status" | "search" | "browse" | "completion" | "accessibility"
+        | "a11y" => true,
+        "pr" => only(&[
+            "create", "new", "comment", "edit", "ready", "close", "reopen", "checkout", "co",
+        ]),
+        "issue" => verb.is_none_or(|v| !matches!(v, "delete" | "transfer" | "lock" | "unlock")),
+        "run" => only(&["rerun", "cancel"]),
+        "workflow" | "gist" | "cache" | "secret" | "ssh-key" | "gpg-key" | "org" | "alias" => {
+            only(&[])
+        }
+        "repo" => only(&["clone", "fork", "set-default"]),
+        "release" => only(&["verify", "verify-asset"]),
+        "ruleset" | "rs" => only(&["check"]),
+        "variable" | "config" => only(&["get"]),
+        "label" => only(&["create", "edit", "clone"]),
+        "project" => only(&[
+            "field-list",
+            "field-create",
+            "item-list",
+            "item-add",
+            "item-archive",
+            "item-create",
+            "item-delete",
+            "item-edit",
+        ]),
+        "auth" => only(&["token", "git-credential"]),
+        "extension" | "extensions" | "ext" => only(&["search", "browse"]),
+        "attestation" | "at" => only(&["verify", "trusted-root"]),
+        _ => false,
+    }
+}
+
+/// hub: its own `merge` and `api`, and for a worker the repository, release and gist writes of its own; everything
+/// else it hands to git.
 pub fn hub(args: &[String], ctx: &mut Ctx<'_>) -> Check {
     let sub = args
         .iter()

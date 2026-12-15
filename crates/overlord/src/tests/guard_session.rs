@@ -555,7 +555,11 @@ fn a_probe_read_that_fails_is_the_error_and_the_fallback_answers() {
         })
     );
     assert_eq!(
-        Guard::fallback("bash", &json!({"command": "gh pr view 1"})),
+        Guard::fallback(
+            "bash",
+            &json!({"command": "gh pr view 1"}),
+            Some(&main_session())
+        ),
         None
     );
     assert_eq!(Guard::fallback("read", &json!({"path": "x"}), None), None);
@@ -575,7 +579,25 @@ fn the_fallback_answers_every_shared_vector_in_the_guards_words() {
             .as_str()
             .map(|m| hit(Rule::UnparsedMerge, m));
         assert_eq!(got, want, "{case}");
-        let Some(got) = got else { continue };
+        let Some(got) = got else {
+            let line = case["worker"].as_str();
+            let refused = Guard::fallback(tool, &case["input"], Some(&worker()));
+            assert_eq!(
+                refused,
+                line.map(|m| hit(Rule::GuardUnavailable, m)),
+                "{case}"
+            );
+            if let Some(refused) = refused {
+                let text = reason(&refused, Some(&worker()));
+                let lines: Vec<&str> = text.split('\n').collect();
+                assert!(
+                    lines[0].starts_with(vectors["unavailable_heading"].as_str().unwrap()),
+                    "{text}"
+                );
+                assert_eq!(lines[1..], [vectors["unavailable_own"].as_str().unwrap()]);
+            }
+            continue;
+        };
         for standing in [worker(), main_session()] {
             let text = reason(&got, Some(&standing));
             let lines: Vec<&str> = text.split('\n').collect();
@@ -821,13 +843,33 @@ fn a_commit_with_no_hit_runs_without_a_warning() {
 }
 
 #[test]
-fn a_scan_overlordd_cannot_answer_lets_the_commit_run_with_a_warning() {
-    for answer in [
-        HttpRoute::Refused,
-        HttpRoute::from_fn(|_| json_reply(500, &json!({"error": "boom"}))),
-        HttpRoute::from_fn(|_| json_reply(200, &json!({"nothing": true}))),
-    ] {
-        let reply = commit_checked_against(answer);
+fn a_scan_overlordd_cannot_answer_refuses_a_worker_s_commit_and_lets_the_main_session_s_run_with_a_warning()
+ {
+    let answers = || {
+        [
+            HttpRoute::Refused,
+            HttpRoute::from_fn(|_| json_reply(500, &json!({"error": "boom"}))),
+            HttpRoute::from_fn(|_| json_reply(200, &json!({"nothing": true}))),
+        ]
+    };
+    for answer in answers() {
+        let reply = commit_checked_as(answer, false);
+        assert_eq!(reply["block"], true, "{reply}");
+        assert!(
+            reply["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("(rule `guard-unavailable`)")),
+            "{reply}"
+        );
+        assert!(
+            reply["notify"]
+                .as_str()
+                .is_some_and(|n| n.contains("secret scan unavailable")),
+            "{reply}"
+        );
+    }
+    for answer in answers() {
+        let reply = commit_checked_as(answer, true);
         assert_eq!(reply["block"], false, "{reply}");
         assert!(
             reply["notify"]

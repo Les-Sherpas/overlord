@@ -193,8 +193,19 @@ describe("overlord-clean", () => {
     servers.pop()?.stop(true);
     const loaded = load(url);
     const { ctx, said } = notices();
-    expect(await loaded.handler?.(result("token=hunter2hunter2"), ctx)).toBeUndefined();
-    expect(await loaded.handler?.(result("token=hunter2hunter2"), ctx)).toBeUndefined();
+    const image: Block = { data: "AAAA", mimeType: "image/png", type: "image" };
+    const event = result("token=hunter2hunter2", "more");
+    event.content.push(image);
+    const patch = await loaded.handler?.(event, ctx);
+    expect(patch?.content).toHaveLength(3);
+    for (const block of [patch?.content?.[0], patch?.content?.[1]]) {
+      expect(block?.type === "text" && block.text).toContain(
+        "overlordd could not clean this result",
+      );
+      expect(block?.type === "text" && block.text).not.toContain("hunter2");
+    }
+    expect(patch?.content?.[2]).toEqual(image);
+    expect(await loaded.handler?.(result("token=hunter2hunter2"), ctx)).toBeDefined();
     expect(said).toHaveLength(1);
     expect(said[0]?.level).toBe("warning");
     expect(said[0]?.text).toContain("results are withheld");
