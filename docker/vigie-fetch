@@ -1,6 +1,6 @@
 #!/bin/bash
-# Download Vigie's Linux release into docker/vigie/ for docker/vigie.Dockerfile (a private repo: gh must be logged in
-# to an account that reads Les-Sherpas/vigie). Usage: docker/vigie-fetch [tag]   (default v0.1.0)
+# Download Vigie's Linux release into docker/vigie/ for docker/vigie.Dockerfile (Les-Sherpas/vigie is public: any gh
+# login reads it). Usage: docker/vigie-fetch [tag]   (default v0.1.0)
 set -euo pipefail
 tag=${1:-v0.1.0}
 cd "$(dirname "$0")/vigie"

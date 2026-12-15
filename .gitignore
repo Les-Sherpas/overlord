@@ -14,7 +14,7 @@ node_modules/
 credentials.json
 *.credentials.json
 /target
-# The private Vigie release docker/vigie-fetch downloads; the image needs it, the repo does not.
+# The Vigie release docker/vigie-fetch downloads; the image needs it, the repo does not.
 /docker/vigie/
 *.profraw
 # `just coverage-extension`: the extensions' lcov report.
