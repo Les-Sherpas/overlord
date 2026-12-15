@@ -511,11 +511,13 @@ pub async fn ci_main(deps: &CiDeps<'_>) -> Result<CiOutcome, Error> {
     }
     // Seeing the restarted run pending is what makes its next same-run verdict the restart's: `gh run rerun` resets
     // the failed jobs to pending first, and the rounds before that flip must not read the old red as the restart's.
+    // Saved at once: a running head decides Idle, which returns before the pass's save.
     if let Some(run) = head.as_ref()
         && run.verdict == Verdict::Running
-        && state.restarted(&run.sha).is_some()
+        && state.restarted(&run.sha).is_some_and(|r| !r.pending_seen)
     {
         state.set_restarted_pending(&run.sha);
+        state.save(deps.state_file)?;
     }
     let outcome = match decide(head.as_ref(), &state) {
         Decision::Idle => return Ok(CiOutcome::Idle),
