@@ -13,7 +13,7 @@
 #            stops before it
 # Credentials come from the credential broker's public listener (SESAME_URL, SESAME_AUTH=github-actions): the job's
 # GitHub OIDC token proves the sesame workload overlord-release, whose registry entry federates exactly the subject
-# repo:Les-Sherpas/overlord:environment:release, so only a job Loup approved in the `release` environment gets them.
+# repo:Les-Sherpas@80389571/overlord@1494274056:environment:release, so only a job Loup approved in the `release` environment gets them.
 # No fetched credential is printed or written to the workspace (the registry login lives in a DOCKER_CONFIG under
 # RUNNER_TEMP).
 set -euo pipefail
