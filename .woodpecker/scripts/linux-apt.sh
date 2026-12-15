@@ -17,11 +17,12 @@
 # Debs are immutable: a deb's name carries its package, version and architecture, so a publish never replaces one, and a
 # deb of that name already in the pool with other content fails the run (a packaging change needs a new version). Only
 # /dists is invalidated: no pool object changes under a cached index, and the pruned debs are removed only after it.
-#   tag event  the pushed vX.Y.Z tag; publishes. The tag lands before release.yml has built and attached the deb, so
-#              the script waits for it on the release (DEB_WAIT_SECONDS, default 2700) and fails if it never comes.
-#   manual     the TAG variable; publishes unless DRY_RUN is set (1): the pool is read and the indexes built, signed and
-#              printed, nothing is uploaded. The deb must already be on the release.
-# The credential broker (SESAME_URL, SESAME_HANDLE: the sesame_client secret) mints a 1 h installation token (Contents
+# It runs on the pushed vX.Y.Z tag alone: the broker signs only for a tag pipeline, and only a tag that points at a
+# commit of main (CI_COMMIT_TAG and CI_COMMIT_SHA, which `sesame apt-sign` sends). The tag lands before release.yml has
+# built and attached the deb, so the script waits for it on the release (DEB_WAIT_SECONDS, default 2700) and fails if it
+# never comes. A release that missed its publish is published by restarting its tag pipeline.
+# The credential broker (SESAME_URL, SESAME_HANDLE: the sesame_client_publish secret, client overlord:publish, exposed
+# on tag events only) mints a 1 h installation token (Contents
 # read on this repository) for the wait and the download of the release's deb, which reaches gh alone; then ≤ 1 h
 # credentials of the AWS role apt-publisher; and its signing oracle (`sesame apt-sign`) signs Release with the apt key
 # (fingerprint below), which never leaves the broker. The handle leaves the environment before anything runs and is
@@ -29,23 +30,13 @@
 # public key .woodpecker/sherpas-apt.asc (the one the servers trust) before anything is uploaded, and InRelease must
 # carry exactly the Release built here.
 # APT_DISTRIBUTION_ID (apt_cloudfront_distribution_id) is the CloudFront distribution in front of the bucket; held at the
-# placeholder UNSET it stops a publish before it uploads. A dry run still reads the pool, so it needs the AWS role.
+# placeholder UNSET it stops a publish before it uploads.
 set -euo pipefail
 
-publish=1
-wait_seconds=0
-case ${CI_PIPELINE_EVENT:?} in
-  tag)
-    tag=${CI_COMMIT_TAG:?}
-    wait_seconds=${DEB_WAIT_SECONDS:-2700}
-    ;;
-  manual)
-    tag=${TAG:-}
-    case ${DRY_RUN:-} in '' | 0 | false) ;; *) publish=0 ;; esac
-    [ -n "$tag" ] || { echo "FATAL: a manual run needs TAG=vX.Y.Z" >&2; exit 1; }
-    ;;
-  *) echo "FATAL: $CI_PIPELINE_EVENT is no event this ships on" >&2; exit 1 ;;
-esac
+[ "${CI_PIPELINE_EVENT:?}" = tag ] || { echo "FATAL: $CI_PIPELINE_EVENT is no event this ships on: only a tag pipeline publishes (restart the tag's pipeline)" >&2; exit 1; }
+tag=${CI_COMMIT_TAG:?}
+: "${CI_COMMIT_SHA:?}"
+wait_seconds=${DEB_WAIT_SECONDS:-2700}
 version="${tag#v}"
 [[ $tag == v* && $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FATAL: $tag is not a vX.Y.Z tag" >&2; exit 1; }
 [[ $wait_seconds =~ ^[0-9]+$ ]] || { echo "FATAL: DEB_WAIT_SECONDS=$wait_seconds is not a number of seconds" >&2; exit 1; }
@@ -56,12 +47,10 @@ arches="amd64"
 signing_fpr=A6D2F762384B4A56BE2A6CD5AE031DE1B9198EFD
 repo=${CI_REPO:?}
 sesame=${CI_WORKSPACE:?}/.sesame/sesame
-: "${SESAME_HANDLE:?the sesame_client secret is empty}"
+: "${SESAME_HANDLE:?the sesame_client_publish secret is empty}"
 : "${APT_DISTRIBUTION_ID:?the apt_cloudfront_distribution_id secret is empty}"
 : "${APT_BUCKET:?APT_BUCKET is empty}"
-if [ "$publish" = 1 ]; then
-  [ "$APT_DISTRIBUTION_ID" != UNSET ] || { echo "FATAL: the apt_cloudfront_distribution_id secret is the placeholder UNSET: nothing was published" >&2; exit 1; }
-fi
+[ "$APT_DISTRIBUTION_ID" != UNSET ] || { echo "FATAL: the apt_cloudfront_distribution_id secret is the placeholder UNSET: nothing was published" >&2; exit 1; }
 
 # The handle leaves the environment now: each broker call gets it alone, so gh, dpkg-deb, apt-ftparchive and the
 # uploads never see it.
@@ -83,7 +72,7 @@ for arch in $arches; do
   until assets=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name') \
     && grep -qxF "$name" <<<"$assets"; do
     [ "$SECONDS" -lt "$deadline" ] \
-      || { echo "FATAL: release $tag lacks $name after ${wait_seconds}s: .github/workflows/release.yml did not attach it; once it has, re-run this pipeline (manual, TAG=$tag)" >&2; exit 1; }
+      || { echo "FATAL: release $tag lacks $name after ${wait_seconds}s: .github/workflows/release.yml did not attach it; once it has, restart this tag pipeline" >&2; exit 1; }
     echo "waiting for $name on release $tag"
     sleep 30
   done
@@ -94,7 +83,7 @@ unset -f gh
 unset app_token
 for arch in $arches; do
   deb="$work/debs/${package}_${version}_${arch}.deb"
-  [ -s "$deb" ] || { echo "FATAL: release $tag lacks ${package}_${version}_${arch}.deb: .github/workflows/release.yml did not attach it; once it has, re-run this pipeline (manual, TAG=$tag)" >&2; exit 1; }
+  [ -s "$deb" ] || { echo "FATAL: release $tag lacks ${package}_${version}_${arch}.deb: .github/workflows/release.yml did not attach it; once it has, restart this tag pipeline" >&2; exit 1; }
   [ "$(dpkg-deb -f "$deb" Package)" = "$package" ] || { echo "FATAL: $deb is not $package" >&2; exit 1; }
   [ "$(dpkg-deb -f "$deb" Version)" = "$version" ] || { echo "FATAL: $deb is not version $version" >&2; exit 1; }
   [ "$(dpkg-deb -f "$deb" Architecture)" = "$arch" ] || { echo "FATAL: $deb is not $arch" >&2; exit 1; }
@@ -186,7 +175,8 @@ done
     release . > "$work/Release"
 )
 mv "$work/Release" "dists/$suite/Release"
-# The broker signs; the private key never reaches this step. A dry run signs too, so it proves the grant.
+# The broker signs, only once it has checked on GitHub that the tag points at CI_COMMIT_SHA on main; the private key
+# never reaches this step.
 SESAME_HANDLE=$handle "$sesame" apt-sign apt-signing-key --release "dists/$suite/Release" \
   --inrelease "dists/$suite/InRelease" --release-gpg "dists/$suite/Release.gpg"
 unset handle
@@ -201,10 +191,6 @@ cat "dists/$suite/Release"
 echo "== pool/$suite"
 ls -l "pool/$suite"
 
-if [ "$publish" = 0 ]; then
-  echo "dry run: the indexes of $tag are built and signed, nothing uploaded"
-  exit 0
-fi
 # The pool first, without --delete: a client that reads the new indexes finds their debs already there, and the old
 # indexes still cached by CloudFront keep finding theirs.
 aws s3 sync --no-progress "pool/$suite/" "s3://$APT_BUCKET/pool/$suite/"
