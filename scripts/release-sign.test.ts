@@ -1,5 +1,5 @@
 // `bun test scripts/`: the release signer's refusals, the signature format the node's verifier reads
-// (crates/overlord/src/upgrade/signature.rs, against the same fixture), and the rule every pipeline keeps: the signing
+// (crates/overlord-release-signature, against the same fixture), and the rule every pipeline keeps: the signing
 // key only in a step that runs the checked copy of this script.
 import { afterEach, describe, expect, test as it } from "bun:test";
 import {
@@ -24,7 +24,7 @@ import {
 } from "./release-sign.ts";
 
 const ROOT = join(import.meta.dir, "..");
-const FIXTURE = join(ROOT, "crates/overlord/src/upgrade/testdata/release-signature");
+const FIXTURE = join(ROOT, "crates/overlord-release-signature/testdata/test-key");
 /** The tests' throwaway key, seed bytes 1..=32: the Rust tests' `test_signer`. */
 const TEST_KEY = createPrivateKey({
   format: "der",

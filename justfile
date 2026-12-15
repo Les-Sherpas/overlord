@@ -306,7 +306,12 @@ web-storybook-build:
 [group('mac')]
 [doc("Install the newest release when none is installed (--latest: even when one is), then load the LaunchAgents")]
 install *args:
-    packaging/macos/install {{ args }}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The release's signature is checked by Overlord.app's executable (`Overlord verify-release`), built here.
+    cargo build --locked --release -p overlord-app
+    OVERLORD_RELEASE_VERIFIER="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)/release/overlord-app" \
+      packaging/macos/install {{ args }}
 
 [group('mac')]
 [doc("Hand release <version> (default latest) to the upgrade job: it downloads, restarts, and rolls back on failure")]

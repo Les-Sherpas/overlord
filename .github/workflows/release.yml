@@ -354,8 +354,9 @@ jobs:
           (cd dist && shasum -a 256 "$zip" >>SHA256SUMS && shasum -a 256 -c SHA256SUMS --ignore-missing)
           cat dist/SHA256SUMS
       # The only step holding the release signing key: it runs nothing but the copy of release-sign.ts checked against
-      # the sha256 it pins, with nothing else in its environment, from a temporary directory. Nodes follow a release
-      # only when SHA256SUMS.sig verifies against the key their binary pins (crates/overlord/src/upgrade/signature.rs).
+      # the sha256 it pins, with nothing else in its environment, from a temporary directory. Nodes, upgrades and
+      # Overlord.app's first install take a release only when SHA256SUMS.sig verifies against the key their binary pins
+      # (crates/overlord-release-signature).
       - name: sign SHA256SUMS
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}

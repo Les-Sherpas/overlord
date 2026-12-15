@@ -1,9 +1,15 @@
 #!/bin/bash
 # Install or reload overlord's two LaunchAgents (core, upgrade) from the runtime at $OVERLORD_ROOT/current. The
 # runtime is a GitHub Release of Les-Sherpas/overlord, never a checkout: when there is no `current` (a new Mac), or on
-# --latest (the cutover from a hand-built tree), the newest release's tarball is downloaded with `gh`, checked against
-# its SHA256SUMS and installed as <root>/versions/<X.Y.Z> by its own `overlord upgrade --install --activate`, which
-# points `previous` at the version `current` named. Every step is idempotent: a rerun is the fix for a failed one.
+# --latest (the cutover from a hand-built tree), the newest release's tarball is downloaded with `gh`, its SHA256SUMS
+# verified against its SHA256SUMS.sig with the pinned release key, the tarball checked against SHA256SUMS, and only then
+# installed as <root>/versions/<X.Y.Z> by its own `overlord upgrade --install --activate`, which points `previous` at
+# the version `current` named. Every step is idempotent: a rerun is the fix for a failed one.
+#
+# The signature is checked by `Overlord verify-release` (crates/overlord-app), the executable of the Overlord.app this
+# copy of the script ships in (Contents/MacOS/Overlord, beside Contents/Resources/install): an unsigned, mis-signed or
+# forged release is refused before any of its code runs. Outside the app (a checkout: `just install` builds it),
+# OVERLORD_RELEASE_VERIFIER names that executable; without one, no release is downloaded.
 #
 #   install                  the live install: ~/.local/share/overlord, ~/.local/state/overlord, port 7380
 #                            (OVERLORD_ROOT, OVERLORD_STATE_DIR, OVERLORD_API_PORT override them),
@@ -210,6 +216,11 @@ install_tarball() {
 if [ -n "$tarball" ]; then
   install_tarball "$tarball" "${sums:-$(dirname "$tarball")/SHA256SUMS}"
 elif [ "$latest" = 1 ] || [ ! -e "$root/current" ]; then
+  verifier=${OVERLORD_RELEASE_VERIFIER:-$here/../MacOS/Overlord}
+  if [ ! -x "$verifier" ]; then
+    echo "install: no $verifier to verify the release's signature with: run Overlord.app, or from a checkout \`just install\`" >&2
+    exit 1
+  fi
   bootstrap_gh
   command -v gh >/dev/null 2>&1 || {
     echo "install: gh could not be installed from $pins" >&2
@@ -223,8 +234,19 @@ elif [ "$latest" = 1 ] || [ ! -e "$root/current" ]; then
   name=overlord-$version-darwin-arm64.tar.gz
   download=$(mktemp -d)
   echo "install: downloading $repo v$version"
-  gh_any release download "v$version" --repo "$repo" --pattern "$name" --pattern SHA256SUMS --dir "$download"
-  (cd "$download" && grep " \*\{0,1\}$name\$" SHA256SUMS | shasum -a 256 -c -)
+  gh_any release download "v$version" --repo "$repo" --pattern "$name" --pattern SHA256SUMS --pattern SHA256SUMS.sig \
+    --dir "$download"
+  # Before anything of the release runs: SHA256SUMS signed by the release key, then the tarball its line names.
+  if ! "$verifier" verify-release "$download/SHA256SUMS" "$download/SHA256SUMS.sig"; then
+    echo "install: $repo v$version is not signed by the release key Overlord.app pins: nothing of it was run or installed" >&2
+    rm -rf "$download"
+    exit 1
+  fi
+  if ! (cd "$download" && grep " \*\{0,1\}$name\$" SHA256SUMS | shasum -a 256 -c -); then
+    echo "install: $name does not match the signed SHA256SUMS of v$version: nothing of it was run or installed" >&2
+    rm -rf "$download"
+    exit 1
+  fi
   install_tarball "$download/$name" "$download/SHA256SUMS"
   rm -rf "$download"
 fi
