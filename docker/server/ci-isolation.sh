@@ -18,6 +18,9 @@ fail=0
 ok() { printf 'ok   %s\n' "$1"; }
 bad() { printf 'FAIL %s\n' "$1"; fail=1; }
 
+# --- the pins and the account ids, in seconds, before a build that would take minutes to fail on them
+"$here/check-pins"
+
 # --- the image, around this build's binary (the release's comes from its deb); no private releases (vendor/ empty)
 install -d "$here/dist/bin" "$here/dist/web/dist"
 install -m 0755 "$bin" "$here/dist/bin/overlord"

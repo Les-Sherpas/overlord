@@ -139,17 +139,8 @@ RUN apt-get update \
       zsh fzf zsh-autosuggestions zsh-syntax-highlighting htop tmux \
  && ln -s /usr/bin/fdfind /usr/local/bin/fd \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=tools /out/ /
-COPY --from=caddy /caddy /usr/local/bin/caddy
-RUN apt-get update && apt-get install -y --no-install-recommends /deb/1password-cli.deb && rm -rf /deb /var/lib/apt/lists/* \
- && echo /opt/overlord/lib > /etc/ld.so.conf.d/overlord.conf && ldconfig \
- && PATH=/usr/local/node/bin:$PATH npm install --global --no-fund --no-audit --no-update-notifier --loglevel=error \
-      "@bitwarden/cli@${BW_VERSION}" \
- && git clone --quiet --filter=blob:none https://github.com/ohmyzsh/ohmyzsh.git /usr/local/share/oh-my-zsh \
- && git -C /usr/local/share/oh-my-zsh checkout --quiet "$OHMYZSH_COMMIT" \
- && rm -rf /usr/local/share/oh-my-zsh/.git /root/.npm
-
-# The accounts (spec §3): fixed ids, so the host's files and these agree. 32 pool users; OVERLORD_SESSION_POOL_SIZE
+# The accounts (spec §3): fixed ids, so the host's files and these agree; docker/server/check-pins checks them
+# (its plan lists them too: change both) against each other and the base image before any build. 32 pool users; OVERLORD_SESSION_POOL_SIZE
 # picks how many overlordd leases.
 RUN account() { groupadd -g "$2" "$1"; useradd -r -u "$2" -g "$1" -G overlord-agents -d "$3" -M -s /usr/sbin/nologin "$1"; }; \
     groupadd -g 1000 overlord && groupadd -g 2000 overlord-agents && groupadd -g 2201 overlord-cdp \
@@ -162,6 +153,19 @@ RUN account() { groupadd -g "$2" "$1"; useradd -r -u "$2" -g "$1" -G overlord-ag
  && groupadd -g 2400 caddy && useradd -r -u 2400 -g caddy -d /var/lib/caddy -M -s /usr/sbin/nologin caddy \
  && usermod -aG "overlord-agents,overlord-cdp,overlord-main,$(seq -f 'overlord-s%02g' -s, 1 32)" overlord \
  && passwd -l overlord >/dev/null
+
+COPY --from=tools /out/ /
+COPY --from=caddy /caddy /usr/local/bin/caddy
+# 1password-cli's postinst makes group onepassword-cli (op is setgid to it) with a bare `groupadd`, at the first free gid
+# from 1000: made here first at a fixed one (2500), so its gid never depends on what else the image holds.
+RUN groupadd -g 2500 onepassword-cli \
+ && apt-get update && apt-get install -y --no-install-recommends /deb/1password-cli.deb && rm -rf /deb /var/lib/apt/lists/* \
+ && echo /opt/overlord/lib > /etc/ld.so.conf.d/overlord.conf && ldconfig \
+ && PATH=/usr/local/node/bin:$PATH npm install --global --no-fund --no-audit --no-update-notifier --loglevel=error \
+      "@bitwarden/cli@${BW_VERSION}" \
+ && git clone --quiet --filter=blob:none https://github.com/ohmyzsh/ohmyzsh.git /usr/local/share/oh-my-zsh \
+ && git -C /usr/local/share/oh-my-zsh checkout --quiet "$OHMYZSH_COMMIT" \
+ && rm -rf /usr/local/share/oh-my-zsh/.git /root/.npm
 
 # The private releases, those present (vendor/: docker/server/fetch-vendor).
 COPY vendor/ /tmp/vendor/
