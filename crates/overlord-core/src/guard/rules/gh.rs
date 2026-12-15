@@ -19,12 +19,13 @@ use crate::guard::path::resolve;
 use crate::guard::{Hit, Rule, Run};
 
 use super::context::{
-    Check, Ctx, Stop, compile, deeper, documentalist, hit, isolated, record, shell_line,
+    Check, Ctx, OPAQUE, Stop, compile, deeper, documentalist, hit, isolated, record, shell_line,
     shell_words,
 };
 use super::expand::split_words;
 use super::git::git;
-use super::http::{blind_write, classify};
+use super::http::{ApiScope, blind_write, classify};
+use super::writes::outside_main;
 
 /// `POSITIONAL_REF`, `\$\d`.
 static POSITIONAL_REF: LazyLock<Regex> = LazyLock::new(|| compile(r"\$[0-9]"));
@@ -68,7 +69,7 @@ pub fn gh(args: &[String], ctx: &Ctx<'_>) -> Check {
         if refused_gh.is_some() {
             return Ok(refused_gh);
         }
-        gh_command(args, ctx, &words)?
+        gh_command(args, ctx, &words, leading.is_none())?
     };
     let Some(leading) = leading else {
         return Ok(typed);
@@ -84,7 +85,7 @@ pub fn gh(args: &[String], ctx: &Ctx<'_>) -> Check {
     )? {
         return Ok(Some(verdict));
     }
-    gh_command(&leading, ctx, &words)
+    gh_command(&leading, ctx, &words, true)
 }
 
 /// What gh does when `sub`, then `after`, names one of its aliases; `None` (TS `undefined`) when it names none.
@@ -157,7 +158,9 @@ fn define_alias(args: &[String], pos: &[String], ctx: &Ctx<'_>) -> Check {
 const READ_PR_VERBS: &[&str] = &["view", "list", "diff", "checks", "status"];
 
 /// What the gh command `args` name does, its verb read past gh's value flags; `words` is the command as typed.
-fn gh_command(args: &[String], ctx: &Ctx<'_>, words: &[String]) -> Check {
+/// `command_path` says `args` lead with the command cobra runs (`gh_command_args`), which alone the worker allowlist
+/// judges: a word the typed reading takes for the command may be a flag's value.
+fn gh_command(args: &[String], ctx: &Ctx<'_>, words: &[String], command_path: bool) -> Check {
     let pos = positionals(args, &GH_VALUES);
     let sub = pos.first().map(String::as_str);
     let verb = pos.get(1).map(String::as_str);
@@ -179,10 +182,77 @@ fn gh_command(args: &[String], ctx: &Ctx<'_>, words: &[String]) -> Check {
         let at = args.iter().position(|a| a == sub).map_or(0, |at| at + 1);
         return api(args.get(at..).unwrap_or_default(), ctx, words);
     }
+    if let Some(sub) = sub
+        && command_path
+        && !sub.contains(OPAQUE)
+        && !verb.is_some_and(|v| v.contains(OPAQUE))
+        && outside_main(ctx.who)
+        && !worker_may_run(sub, verb)
+        && !names_gh_alias(sub, ctx)?
+    {
+        return Ok(Some(hit(Rule::GhAdmin, words)));
+    }
     Ok(None)
 }
 
-/// hub: its own `merge` and `api`; everything else it hands to git.
+/// Whether `sub` is a gh alias, of the host's config or written earlier on this line: gh runs its expansion, which
+/// `aliased` already checked.
+fn names_gh_alias(sub: &str, ctx: &Ctx<'_>) -> Result<bool, Stop> {
+    if ctx
+        .aliases_written
+        .borrow()
+        .contains_key(&format!("gh:{sub}"))
+    {
+        return Ok(true);
+    }
+    Ok(ctx.probe.gh_aliases()?.contains_key(sub))
+}
+
+/// The verbs that only read, wherever a built-in gh command has them.
+const READ_VERBS: &[&str] = &[
+    "view", "list", "diff", "checks", "status", "watch", "download",
+];
+
+/// Whether a worker may run the built-in gh command `sub` `verb` (`verb` `None`: the command's help). Any command not
+/// named here (`codespace` included), an extension's above all (an executable nobody read), is the main session's.
+/// `api` and `alias set` are read by their own rules first.
+fn worker_may_run(sub: &str, verb: Option<&str>) -> bool {
+    let only = |verbs: &[&str]| verb.is_none_or(|v| READ_VERBS.contains(&v) || verbs.contains(&v));
+    match sub {
+        "help" | "version" | "status" | "search" | "browse" | "completion" | "accessibility"
+        | "a11y" => true,
+        "pr" => only(&[
+            "create", "new", "comment", "edit", "ready", "close", "reopen", "checkout", "co",
+        ]),
+        "issue" => verb.is_none_or(|v| !matches!(v, "delete" | "transfer" | "lock" | "unlock")),
+        "run" => only(&["rerun", "cancel"]),
+        "workflow" | "gist" | "cache" | "secret" | "ssh-key" | "gpg-key" | "org" | "alias" => {
+            only(&[])
+        }
+        "repo" => only(&["clone", "fork", "set-default"]),
+        "release" => only(&["verify", "verify-asset"]),
+        "ruleset" | "rs" => only(&["check"]),
+        "variable" | "config" => only(&["get"]),
+        "label" => only(&["create", "edit", "clone"]),
+        "project" => only(&[
+            "field-list",
+            "field-create",
+            "item-list",
+            "item-add",
+            "item-archive",
+            "item-create",
+            "item-delete",
+            "item-edit",
+        ]),
+        "auth" => only(&["token", "git-credential"]),
+        "extension" | "extensions" | "ext" => only(&["search", "browse"]),
+        "attestation" | "at" => only(&["verify", "trusted-root"]),
+        _ => false,
+    }
+}
+
+/// hub: its own `merge` and `api`, and for a worker the repository, release and gist writes of its own; everything
+/// else it hands to git.
 pub fn hub(args: &[String], ctx: &mut Ctx<'_>) -> Check {
     let sub = args
         .iter()
@@ -190,6 +260,9 @@ pub fn hub(args: &[String], ctx: &mut Ctx<'_>) -> Check {
         .map(String::as_str);
     if sub == Some("merge") && !args.iter().any(|a| a == "--help") {
         return Ok(Some(hit(Rule::HubMerge, &prefixed("hub", args))));
+    }
+    if outside_main(ctx.who) && hub_admin(args) {
+        return Ok(Some(hit(Rule::GhAdmin, &prefixed("hub", args))));
     }
     if sub == Some("api") {
         let at = args.iter().position(|a| a == "api").map_or(0, |at| at + 1);
@@ -200,6 +273,23 @@ pub fn hub(args: &[String], ctx: &mut Ctx<'_>) -> Check {
         );
     }
     git(args, ctx)
+}
+
+/// Whether hub `args` create or delete a repository, write a release or a gist, or transfer an issue.
+fn hub_admin(args: &[String]) -> bool {
+    let pos: Vec<&str> = args
+        .iter()
+        .filter(|a| !a.starts_with('-'))
+        .map(String::as_str)
+        .collect();
+    let verb = pos.get(1).copied();
+    match pos.first().copied() {
+        Some("create" | "delete") => true,
+        Some("release") => verb.is_some_and(|v| v != "show"),
+        Some("gist") => verb.is_some_and(|v| v != "show"),
+        Some("issue") => verb == Some("transfer"),
+        _ => false,
+    }
 }
 
 /// `$1`…`$9` and `$@` of a gh alias or shell alias replaced by `args`; leftover args appended for `!` aliases.
@@ -309,7 +399,8 @@ fn api(args: &[String], ctx: &Ctx<'_>, words: &[String]) -> Check {
     if documentalist(ctx.who) && verb != "GET" && !graphql_read {
         return Ok(Some(hit(Rule::DocumentalistDelivery, words)));
     }
-    let rule = match classify(&verb, endpoint, &bodies.join("\n"), &field_map)? {
+    let scope = ApiScope::of(ctx);
+    let rule = match classify(&verb, endpoint, &bodies.join("\n"), &field_map, &scope)? {
         Some(rule) => Some(rule),
         None if unknown => blind_write(endpoint),
         None => None,

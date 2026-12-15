@@ -6,7 +6,15 @@ import { word } from "@overlord/core/vocab";
 import type { Alert, Remedy } from "@overlord/core/workspace/alerts";
 import { cn } from "cn";
 import { ChevronDownIcon, XIcon } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { SUMMARY } from "@/components/panel/Section";
 import { SessionLink } from "@/components/panel/SessionLink";
 import { Button } from "@/components/ui/button";
@@ -170,8 +178,8 @@ export function Alerts({
   const heard = useRef(new Set(alerts.flatMap((a) => a.keys)));
   const [announcement, announce] = useState("");
   const keys = alerts.map((a) => a.keys.join(" ")).join("\n");
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `keys` stands for `alerts`, which is rebuilt every render.
-  useEffect(() => {
+  // The latest alerts, read when their keys change: `alerts` itself is rebuilt every render.
+  const hear = useEffectEvent(() => {
     const fresh = alerts.filter((a) => a.keys.some((k) => !heard.current.has(k)));
     for (const a of alerts) {
       for (const k of a.keys) {
@@ -182,6 +190,12 @@ export function Alerts({
       announce(
         `New ${fresh.length === 1 ? "alert" : "alerts"}: ${fresh.map((a) => a.short).join(", ")}`,
       );
+    }
+  });
+  useEffect(() => {
+    // No key, nothing to hear.
+    if (keys !== "") {
+      hear();
     }
   }, [keys]);
   return (

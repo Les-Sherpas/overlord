@@ -28,7 +28,7 @@ const ALLOWED: Record<string, string> = {
   "components/ui/sidebar.tsx": "the left navigation and its mobile sheet",
   "features/chat/navigator/Navigator.tsx": "the chat's contents list, a bottom sheet on a phone",
   "features/dock/Dock.tsx": "the right dock: its column and its sheet, the host of every tab",
-  "features/table/panelParts.tsx": "the slot the dock column slides in",
+  "features/dock/DockSlot.tsx": "the slot the dock column slides in",
 };
 
 function offenders(sources: Readonly<Record<string, string>>): string[] {

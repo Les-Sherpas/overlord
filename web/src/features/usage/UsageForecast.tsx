@@ -2,6 +2,7 @@ import { type Forecast, forecastSummary } from "@overlord/core/usage/forecast";
 import { forecastReadout } from "@overlord/core/usage/forecastReading";
 import { useForecastScrub } from "@overlord/core/usage/useForecastScrub";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
+import { useWidth } from "@/lib/useWidth";
 import { Cursor, geometry, HEIGHT, Plot } from "./ForecastPlot";
 import { gaugeTone } from "./UsageLine";
 
@@ -14,28 +15,18 @@ const CLICK_PX = 4;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 
-/** The chart's width in px, so a unit of the drawing is a pixel and the labels keep their size at any popover width. */
-function useWidth(box: HTMLElement | null): number {
+/**
+ * The chart's width in px, so a unit of the drawing is a pixel and the labels keep their size at any popover width. A box
+ * not measured yet, or measuring 0 (hidden), keeps the last width drawn.
+ */
+function useChartWidth(box: HTMLElement | null): number {
+  const measured = Math.round(useWidth(box) ?? 0);
   const [width, setWidth] = useState(DEFAULT_WIDTH);
-  useEffect(() => {
-    if (box === null) {
-      return;
-    }
-    const measure = () => {
-      const measured = Math.round(box.getBoundingClientRect().width);
-      if (measured > 0) {
-        setWidth(Math.max(MIN_WIDTH, measured));
-      }
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") {
-      return;
-    }
-    const observer = new ResizeObserver(measure);
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, [box]);
-  return width;
+  const next = measured > 0 ? Math.max(MIN_WIDTH, measured) : width;
+  if (next !== width) {
+    setWidth(next);
+  }
+  return next;
 }
 
 /** One keyboard step of the cursor, in ms; null for a key the chart does not use. */
@@ -64,7 +55,7 @@ function Week({
   readonly onHot: ((accounts: readonly number[]) => void) | undefined;
 }) {
   const [box, setBox] = useState<HTMLDivElement | null>(null);
-  const width = useWidth(box);
+  const width = useChartWidth(box);
   const scrub = useForecastScrub(forecast);
   const { reading } = scrub;
   const press = useRef<{ readonly px: number; readonly wasPinned: boolean } | null>(null);

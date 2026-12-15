@@ -2,7 +2,7 @@ import { messageOf } from "@overlord/api/errors";
 import { usePanelActionMutation } from "@overlord/api/panel/actions";
 import { reasonParts, titleAndBody } from "@overlord/core/notify/words";
 import { type Act, doneOf, pendingText } from "@overlord/core/panel/actions";
-import { notifications, postNotice } from "@/features/notify/notify";
+import { notifications, postNotice } from "@/lib/notify";
 
 /**
  * Every panel action goes through here: its outcome in one notice that turns from work in flight into its done

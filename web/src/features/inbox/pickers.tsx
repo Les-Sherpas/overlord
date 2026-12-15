@@ -39,7 +39,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { MARK_ICONS } from "./actionGroups";
-import { LevelBadge, TodoStateBadge } from "./columns";
+import { LevelBadge, TodoStateBadge } from "./badges";
 
 /** Where a picker sits: a table cell (the chevron on hover only) or the side panel's chips (the chevron always). */
 type Variant = "cell" | "chip";

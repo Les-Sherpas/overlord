@@ -30,6 +30,7 @@ import { Stopped } from "./Stopped";
 import { TaskLabel, TaskLink } from "./TaskLink";
 import { Transcript } from "./Transcript";
 import { transcriptDepths } from "./transcriptDepths";
+import { UserApprovals } from "./UserApprovalCard";
 
 /**
  * A chat with any session of the workspace: its history, its live stream, and a composer to prompt, steer or abort it.
@@ -283,6 +284,7 @@ export function SessionChat({
             <OwnerAsks all={panel.asks} asks={ownerAsks} project={project} vocab={words} />
           )}
           {needs}
+          <UserApprovals main={isMain} project={project} session={session} />
           <NodeApprovals session={session} />
           <Queued
             deliver={deliver}

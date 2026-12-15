@@ -16,6 +16,7 @@ use crate::api::extract::Json;
 use crate::api::gate::{BodyCap, audited};
 use crate::api::http::ApiError;
 use crate::api::{Call, Principal, Reply, Shared, Target, ok, schema};
+use crate::approvals::Hand;
 use crate::caller;
 use crate::cli::{Inputs, Invocation};
 use crate::client::{CLI_HEADER, CLI_PROTOCOL};
@@ -45,10 +46,16 @@ pub fn router() -> OpenApiRouter<Shared> {
 async fn run_verb(call: Call, Json(body): Json<schema::VerbBody>) -> Result<Reply, ApiError> {
     refuse_other_protocol(call.header(CLI_HEADER))?;
     let principal = principal_of(call.principal.as_ref())?;
+    let hand = if call.from_web_session() {
+        Hand::Panel
+    } else {
+        Hand::Token
+    };
     let invocation = Invocation {
         principal: Some(principal),
         inputs: inputs_of(&body)?,
         rpc: None,
+        hand,
     };
     let argv = body.argv;
     let verbs = Arc::clone(&call.deps.verbs);

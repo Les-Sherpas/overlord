@@ -428,7 +428,7 @@ const fn mcp_servers_spec(profile: Profile) -> StoredSpec {
         crate::session_access::mcp_setting_id(profile),
         Section::Roles,
         StoredKind::Text {
-            fallback: "",
+            fallback: crate::session_access::mcp_default(profile),
             check: Some(crate::session_access::check),
             empty: Empty::Value,
         },

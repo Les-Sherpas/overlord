@@ -139,9 +139,16 @@ async fn as_nobody(api: &Router, path: &str) -> api_support::Answer {
     send(api, Method::GET, path, &As::Nobody, None).await
 }
 
-/// A bearer POST of a raw body.
-async fn post_raw(api: &Router, path: &str, body: &str) -> api_support::Answer {
-    send(api, Method::POST, path, &As::Bearer, Some(body)).await
+/// The API over `deps` with the user's web panel signed in, and that panel: the one caller that speaks to a session as
+/// the user (prompt, steer, deliver a queued message, answer an ask).
+fn with_panel(f: &Fixture, mut deps: ApiDeps) -> (Router, As) {
+    deps.web = Some(Fixture::web(true));
+    (app(deps), As::Session(sign_in(&f.open_db(), T0)))
+}
+
+/// A POST of `body`'s JSON as `who`.
+async fn post_as(api: &Router, who: &As, path: &str, body: &Value) -> api_support::Answer {
+    send(api, Method::POST, path, who, Some(&body.to_string())).await
 }
 
 /// The deps over the fixture with a clock the test moves.
@@ -673,9 +680,10 @@ fn pair(verb: &str, outcome: &str) -> (String, String) {
 async fn steer_steers_an_rpc_child_with_one_audit_row() {
     let f = Fixture::new();
     worker(&f.open_db(), KEY, "Cid");
-    let api = app(f.deps());
-    let res = post(
+    let (api, panel) = with_panel(&f, f.deps());
+    let res = post_as(
         &api,
+        &panel,
         "/api/sessions/Cid/steer",
         &json!({ "text": "take the left branch" }),
     )
@@ -692,7 +700,7 @@ async fn steer_steers_an_rpc_child_with_one_audit_row() {
             outcome: "ok".into(),
             detail: Some("take the left branch".into()),
             ip: Some("127.0.0.1".into()),
-            subject: Some("api".into()),
+            subject: Some("web:user".into()),
             target: Some("Cid".into()),
         }]
     );
@@ -701,22 +709,33 @@ async fn steer_steers_an_rpc_child_with_one_audit_row() {
 #[tokio::test]
 async fn steers_any_known_session_refuses_empty_text_400_unknown_session_404_no_token_401() {
     let f = Fixture::new();
-    let api = app(f.deps());
+    let (api, panel) = with_panel(&f, f.deps());
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
     assert_eq!(
-        post(&api, "/api/sessions/Ann/steer", &json!({ "text": "go" }))
-            .await
-            .status,
+        post_as(
+            &api,
+            &panel,
+            "/api/sessions/Ann/steer",
+            &json!({ "text": "go" })
+        )
+        .await
+        .status,
         StatusCode::OK
     );
     let image_only = json!({ "images": [{ "data": png, "mimeType": "image/png", "type": "image" }], "text": "" });
     assert_eq!(
-        post(&api, "/api/sessions/Ann/steer", &image_only)
+        post_as(&api, &panel, "/api/sessions/Ann/steer", &image_only)
             .await
             .status,
         StatusCode::OK
     );
-    let empty = post(&api, "/api/sessions/Ann/steer", &json!({ "text": "  " })).await;
+    let empty = post_as(
+        &api,
+        &panel,
+        "/api/sessions/Ann/steer",
+        &json!({ "text": "  " }),
+    )
+    .await;
     assert_eq!(empty.status, StatusCode::BAD_REQUEST);
     assert!(
         empty
@@ -726,9 +745,15 @@ async fn steers_any_known_session_refuses_empty_text_400_unknown_session_404_no_
         empty.text
     );
     assert_eq!(
-        post_raw(&api, "/api/sessions/Ann/steer", "not json")
-            .await
-            .status,
+        send(
+            &api,
+            Method::POST,
+            "/api/sessions/Ann/steer",
+            &panel,
+            Some("not json")
+        )
+        .await
+        .status,
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
@@ -815,9 +840,10 @@ async fn deliver_queued_takes_the_message_out_then_aborts_and_prompts_it() {
             .commands
             .insert("abort_and_prompt".to_owned(), json!({}));
     }
-    let api = app(f.deps());
-    let sent = post(
+    let (api, panel) = with_panel(&f, f.deps());
+    let sent = post_as(
         &api,
+        &panel,
         "/api/sessions/Cid/queued/deliver",
         &json!({ "message": "use the https remote", "queue": "steering" }),
     )
@@ -869,9 +895,10 @@ async fn deliver_queued_refuses_a_message_the_turn_already_took_and_leaves_the_t
         "remove_queued_message".to_owned(),
         json!({ "removed": false }),
     );
-    let api = app(f.deps());
-    let refused = post(
+    let (api, panel) = with_panel(&f, f.deps());
+    let refused = post_as(
         &api,
+        &panel,
         "/api/sessions/Cid/queued/deliver",
         &json!({ "message": "use the https remote", "queue": "followUp" }),
     )
@@ -951,7 +978,7 @@ async fn remove_queued_takes_the_message_out_of_either_queue_and_says_whether_it
     assert_eq!(
         post(
             &api,
-            "/api/sessions/Nobody/queued/deliver",
+            "/api/sessions/Nobody/queued/remove",
             &json!({ "message": "x", "queue": "steering" })
         )
         .await
@@ -964,10 +991,11 @@ async fn remove_queued_takes_the_message_out_of_either_queue_and_says_whether_it
 async fn prompt_passes_the_message_and_its_streaming_behaviour_one_audit_row_each() {
     let f = Fixture::new();
     worker(&f.open_db(), KEY, "Cid");
-    let api = app(f.deps());
+    let (api, panel) = with_panel(&f, f.deps());
     assert_eq!(
-        post(
+        post_as(
             &api,
+            &panel,
             "/api/sessions/Cid/prompt",
             &json!({ "message": "look at the tests" })
         )
@@ -975,8 +1003,9 @@ async fn prompt_passes_the_message_and_its_streaming_behaviour_one_audit_row_eac
         .status,
         StatusCode::OK
     );
-    let queued = post(
+    let queued = post_as(
         &api,
+        &panel,
         "/api/sessions/Cid/prompt",
         &json!({ "message": "and the docs", "streamingBehavior": "followUp" }),
     )
@@ -984,8 +1013,9 @@ async fn prompt_passes_the_message_and_its_streaming_behaviour_one_audit_row_eac
     assert_eq!(queued.status, StatusCode::OK);
     assert_eq!(queued.json(), json!({ "session": "Cid", "prompted": true }));
     assert_eq!(
-        post(
+        post_as(
             &api,
+            &panel,
             "/api/sessions/Cid/prompt",
             &json!({ "message": "x", "streamingBehavior": "later" })
         )
@@ -1050,7 +1080,7 @@ async fn a_session_write_names_its_workspace_with_project_without_it_a_shared_na
     .unwrap();
     worker(&db, KEY, "Cid");
     worker(&db, other, "Cid");
-    let api = app(f.deps());
+    let (api, panel) = with_panel(&f, f.deps());
     let there = format!("project={}", enc(other));
     let model = json!({ "modelId": "one", "provider": "fake" });
     let writes = [
@@ -1060,7 +1090,13 @@ async fn a_session_write_names_its_workspace_with_project_without_it_a_shared_na
         ("model", model),
     ];
     for (path, body) in &writes {
-        let res = post(&api, &format!("/api/sessions/Cid/{path}?{there}"), body).await;
+        let res = post_as(
+            &api,
+            &panel,
+            &format!("/api/sessions/Cid/{path}?{there}"),
+            body,
+        )
+        .await;
         assert_eq!(res.status, StatusCode::OK, "{path}: {}", res.text);
     }
     assert_eq!(
@@ -1075,7 +1111,7 @@ async fn a_session_write_names_its_workspace_with_project_without_it_a_shared_na
         Some("fake/one")
     );
     for (path, body) in &writes {
-        let refused = post(&api, &format!("/api/sessions/Cid/{path}"), body).await;
+        let refused = post_as(&api, &panel, &format!("/api/sessions/Cid/{path}"), body).await;
         assert_eq!(refused.status, StatusCode::CONFLICT, "{path}");
         assert!(
             refused.text.contains("name the project"),
@@ -1141,9 +1177,10 @@ async fn a_model_given_as_a_whole_selector_sets_it_and_ends_the_provider_fallbac
 #[tokio::test]
 async fn prompts_any_known_session_events_need_the_token_and_a_valid_cursor() {
     let f = Fixture::new();
-    let api = app(f.deps());
-    let prompt = post(
+    let (api, panel) = with_panel(&f, f.deps());
+    let prompt = post_as(
         &api,
+        &panel,
         "/api/sessions/Ann/prompt",
         &json!({ "message": "go" }),
     )
@@ -1151,8 +1188,9 @@ async fn prompts_any_known_session_events_need_the_token_and_a_valid_cursor() {
     assert_eq!(prompt.status, StatusCode::OK);
     assert_eq!(prompt.json(), json!({ "session": "Ann", "prompted": true }));
     assert_eq!(
-        post(
+        post_as(
             &api,
+            &panel,
             "/api/sessions/Nobody/prompt",
             &json!({ "message": "go" })
         )
@@ -1187,8 +1225,10 @@ async fn prompts_any_known_session_events_need_the_token_and_a_valid_cursor() {
     );
 }
 
+/// The bearer's writes to a workspace's main session reach nothing: speaking to it as the user (prompt, steer, deliver,
+/// answer) is the user's signed-in panel's alone (409); the others are the main session's gate's (403).
 #[tokio::test]
-async fn refuses_the_bearers_writes_aimed_at_a_workspaces_main_session_403_before_any_reaches_it() {
+async fn refuses_the_bearers_writes_aimed_at_a_workspaces_main_session_before_any_reaches_it() {
     let f = Fixture::new();
     let id = ask(&f.open_db(), "Lead", 7, "ui-q", "<form></form>");
     let api = app(f.deps());
@@ -1231,13 +1271,23 @@ async fn refuses_the_bearers_writes_aimed_at_a_workspaces_main_session_403_befor
         )
         .await,
     ];
-    assert!(
-        refused.iter().all(|r| r.status == StatusCode::FORBIDDEN),
+    let statuses: Vec<StatusCode> = refused.iter().map(|r| r.status).collect();
+    assert_eq!(
+        statuses,
+        [
+            StatusCode::CONFLICT,
+            StatusCode::CONFLICT,
+            StatusCode::FORBIDDEN,
+            StatusCode::CONFLICT,
+            StatusCode::FORBIDDEN,
+            StatusCode::CONFLICT,
+            StatusCode::FORBIDDEN,
+        ],
         "{refused:?}"
     );
     assert_eq!(
         refused[0].json(),
-        json!({ "error": "the main session takes prompts from the user's web session only" })
+        json!({ "error": "only the user's signed-in panel speaks to a session as the user: the session's chat" })
     );
     assert_eq!(f.rpc.calls(), Vec::<Value>::new());
     assert_eq!(
@@ -1255,6 +1305,70 @@ async fn refuses_the_bearers_writes_aimed_at_a_workspaces_main_session_403_befor
             pair("ask.answer", "refused"),
             pair("session.model", "refused"),
         ]
+    );
+}
+
+/// A worker that reads the bearer or a client token off the host would speak to any session as the user: prompting,
+/// steering, delivering a queued message and answering an ask are refused them (409) before anything reaches the
+/// session; the user's signed-in panel does each.
+#[tokio::test]
+async fn only_the_users_signed_in_panel_prompts_steers_delivers_or_answers_as_the_user() {
+    let f = Fixture::new();
+    worker(&f.open_db(), KEY, "Cid");
+    f.rpc.0.lock().unwrap().commands.insert(
+        "remove_queued_message".to_owned(),
+        json!({ "removed": true }),
+    );
+    f.rpc
+        .0
+        .lock()
+        .unwrap()
+        .commands
+        .insert("abort_and_prompt".to_owned(), json!({}));
+    let id = ask(&f.open_db(), "Cid", 7, "ui-1", "<form></form>");
+    let (api, panel) = with_panel(&f, f.deps());
+    let user = crate::store::tokens::mint_user_token(&f.open_db(), "laptop", T0).unwrap();
+    let writes = [
+        (
+            "/api/sessions/Cid/prompt".to_owned(),
+            json!({ "message": "go" }),
+        ),
+        (
+            "/api/sessions/Cid/steer".to_owned(),
+            json!({ "text": "left" }),
+        ),
+        (
+            "/api/sessions/Cid/queued/deliver".to_owned(),
+            json!({ "message": "now", "queue": "steering" }),
+        ),
+        (
+            format!("/api/asks/{id}/answer"),
+            json!({ "data": { "a": "yes" } }),
+        ),
+    ];
+    for who in [As::Bearer, As::Header(format!("Bearer {user}"))] {
+        for (path, body) in &writes {
+            let refused = post_as(&api, &who, path, body).await;
+            assert_eq!(
+                refused.status,
+                StatusCode::CONFLICT,
+                "{path}: {}",
+                refused.text
+            );
+        }
+    }
+    assert_eq!(f.rpc.calls(), Vec::<Value>::new());
+    assert_eq!(
+        ask_of(&f.open_db(), id).unwrap().unwrap().state,
+        AskState::Pending
+    );
+    for (path, body) in &writes {
+        let done = post_as(&api, &panel, path, body).await;
+        assert_eq!(done.status, StatusCode::OK, "{path}: {}", done.text);
+    }
+    assert_eq!(
+        ask_of(&f.open_db(), id).unwrap().unwrap().state,
+        AskState::Answered
     );
 }
 
@@ -1656,14 +1770,15 @@ impl Backend for Hooked {
     }
 }
 
-fn hooked_app(f: &Fixture, hook: AnswerHook) -> Router {
+/// The API over the fake host with its `answer` replaced, with the user's web panel signed in, and that panel.
+fn hooked_app(f: &Fixture, hook: AnswerHook) -> (Router, As) {
     let rpc = Arc::new(Hooked {
         inner: f.rpc.clone(),
         hook,
     });
     let swarm = f.swarm(T0);
     let nodes = crate::node::link::Links::on_testdb(Arc::clone(&swarm.clock));
-    app(ApiDeps::new(swarm, rpc, TOKEN, nodes))
+    with_panel(f, ApiDeps::new(swarm, rpc, TOKEN, nodes))
 }
 
 #[tokio::test]
@@ -1671,14 +1786,14 @@ async fn answer_answers_the_child_once_a_child_that_is_gone_leaves_the_ask_gone(
     let f = Fixture::new();
     let first = ask(&f.open_db(), "Cid", 7, "ui-1", "<form></form>");
     knows(&f, "Ann", home());
-    let api = app(f.deps());
+    let (api, panel) = with_panel(&f, f.deps());
     assert_eq!(
         get(&api, "/api/sessions/Ann/status").await.json()["asks"],
         json!([])
     );
     let path = format!("/api/asks/{first}/answer");
     assert_eq!(
-        post(&api, &path, &json!({ "data": { "a": "yes" } }))
+        post_as(&api, &panel, &path, &json!({ "data": { "a": "yes" } }))
             .await
             .status,
         StatusCode::OK
@@ -1692,32 +1807,39 @@ async fn answer_answers_the_child_once_a_child_that_is_gone_leaves_the_ask_gone(
         AskState::Answered
     );
     assert_eq!(
-        post(&api, &path, &json!({ "cancelled": true }))
+        post_as(&api, &panel, &path, &json!({ "cancelled": true }))
             .await
             .status,
         StatusCode::CONFLICT
     );
     assert_eq!(
-        post(&api, "/api/asks/999/answer", &json!({ "cancelled": true }))
-            .await
-            .status,
+        post_as(
+            &api,
+            &panel,
+            "/api/asks/999/answer",
+            &json!({ "cancelled": true })
+        )
+        .await
+        .status,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        post(&api, &path, &json!({ "data": 3 })).await.status,
+        post_as(&api, &panel, &path, &json!({ "data": 3 }))
+            .await
+            .status,
         StatusCode::BAD_REQUEST
     );
 
     // A child that hears nothing until released: the second answer arrives while the first is still on its way. A
     // second delivery releases it too, so the old double-send shows as two 200s rather than a hang.
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
-    let api = hooked_app(&f, AnswerHook::Held(Arc::clone(&gate)));
+    let (api, panel) = hooked_app(&f, AnswerHook::Held(Arc::clone(&gate)));
     let raced = ask(&f.open_db(), "Cid", 7, "ui-3", "<form></form>");
     let path = format!("/api/asks/{raced}/answer");
     let answer = |a: &'static str| {
-        let (api, path) = (api.clone(), path.clone());
+        let (api, panel, path) = (api.clone(), panel.clone(), path.clone());
         tokio::spawn(async move {
-            post(&api, &path, &json!({ "data": { "a": a } }))
+            post_as(&api, &panel, &path, &json!({ "data": { "a": a } }))
                 .await
                 .status
         })
@@ -1736,10 +1858,11 @@ async fn answer_answers_the_child_once_a_child_that_is_gone_leaves_the_ask_gone(
 
     let second = ask(&f.open_db(), "Cid", 7, "ui-2", "<form></form>");
     f.rpc.0.lock().unwrap().gone_child = true;
-    let api = app(f.deps());
+    let (api, panel) = with_panel(&f, f.deps());
     assert_eq!(
-        post(
+        post_as(
             &api,
+            &panel,
             &format!("/api/asks/{second}/answer"),
             &json!({ "cancelled": true })
         )
@@ -1758,16 +1881,16 @@ async fn an_answer_whose_write_fails_leaves_the_ask_gone_even_when_the_child_wit
     let f = Fixture::new();
     let id = ask(&f.open_db(), "Cid", 7, "ui-1", "<form></form>");
     // The child withdraws the form while the answer is on its way (the settled row skips it), then the pipe breaks.
-    let api = hooked_app(&f, AnswerHook::Broken(Arc::new(Mutex::new(f.open_db()))));
+    let (api, panel) = hooked_app(&f, AnswerHook::Broken(Arc::new(Mutex::new(f.open_db()))));
     let path = format!("/api/asks/{id}/answer");
-    let res = post(&api, &path, &json!({ "data": { "a": "yes" } })).await;
+    let res = post_as(&api, &panel, &path, &json!({ "data": { "a": "yes" } })).await;
     assert!(!res.status.is_success(), "{}", res.text);
     assert_eq!(
         ask_of(&f.open_db(), id).unwrap().unwrap().state,
         AskState::Gone
     );
     assert_eq!(
-        post(&api, &path, &json!({ "cancelled": true }))
+        post_as(&api, &panel, &path, &json!({ "cancelled": true }))
             .await
             .status,
         StatusCode::CONFLICT

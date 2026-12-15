@@ -88,7 +88,7 @@ async fn skills_read(call: Call) -> Result<Reply, ApiError> {
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "omp lists no skill of one of the names", body = schema::Error),
-        (status = 409, description = "Refused: no name, or omp cannot be run", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), or refused: no name, or omp cannot be run", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -97,6 +97,7 @@ async fn skills_enabled(
     call: Call,
     Json(body): Json<schema::SkillsEnabled>,
 ) -> Result<Reply, ApiError> {
+    call.user_only("only the user's signed-in panel turns skills on or off: Settings → Skills")?;
     let env = call.deps.env.clone();
     let exec = call.deps.seams.skills.exec(&env);
     let schema::SkillsEnabled { names, enabled } = body;

@@ -13,6 +13,15 @@ fn push(s: &Suite, session: Option<&str>, verb: &str, args: &[&str]) -> Ran {
     s.run_as(session, &full)
 }
 
+/// [`push`], approved in the panel when it waits for the user.
+fn push_approved(s: &Suite, session: Option<&str>, verb: &str, args: &[&str]) -> Ran {
+    let full: Vec<&str> = ["merge", "push", verb, "--project", KEY]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    s.run_approved(session, &full)
+}
+
 /// The workspace's push ladder at `level`.
 fn level(s: &Suite, level: &str) {
     let db = s.db();
@@ -46,7 +55,7 @@ fn the_main_session_gives_a_branch_and_a_session_never_gives_itself_one() {
         "{}",
         refused.error()
     );
-    let given = push(
+    let given = push_approved(
         &s,
         Some(MAIN),
         "ask",
@@ -79,7 +88,7 @@ fn a_request_gives_nothing_and_is_refused_where_the_level_has_nothing_to_ask() {
             "{}",
             refused.error()
         );
-        let given = push(
+        let given = push_approved(
             &s,
             Some(MAIN),
             "ask",
@@ -105,7 +114,7 @@ fn a_session_drops_only_its_own_yes_and_the_main_session_any() {
     let s = Suite::new();
     level(&s, "ask-once");
     for (branch, session) in [("main", ANN), ("master", MAIN)] {
-        let given = push(
+        let given = push_approved(
             &s,
             Some(MAIN),
             "ask",

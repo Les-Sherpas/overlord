@@ -298,6 +298,7 @@ async fn call_tool(
             ..Inputs::default()
         },
         rpc: None,
+        hand: crate::approvals::Hand::Token,
     };
     let verbs = Arc::clone(&call.deps.verbs);
     let words = built.argv;

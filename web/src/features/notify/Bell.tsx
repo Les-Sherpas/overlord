@@ -5,10 +5,10 @@ import { BellIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { type DockApi, useDockOrNull } from "@/features/dock/DockProvider";
-import { useNotifications } from "./notify";
+import { useNotifications } from "@/lib/notify";
 
 /** The shortcut that opens and closes the centre. */
-export const CENTRE_SHORTCUT = "Alt+N";
+const CENTRE_SHORTCUT = "Alt+N";
 
 /** Opens the centre as the dock's tab, or closes the tab when it is the one showing. */
 export function toggleCentre(dock: DockApi): void {

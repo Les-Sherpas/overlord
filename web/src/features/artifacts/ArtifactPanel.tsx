@@ -23,7 +23,7 @@ import { focusComposer, focusSend } from "@/features/chat/composerFocus";
 import { DockFullScreen } from "@/features/dock/DockFullScreen";
 import { useCiteSink, useDock, useFocusRequest } from "@/features/dock/DockProvider";
 import { DockRow } from "@/features/dock/DockRow";
-import { postFailure } from "@/features/notify/notify";
+import { postFailure } from "@/lib/notify";
 import { ArtifactCite } from "./ArtifactCite";
 import { ArtifactFrameView } from "./ArtifactFrameView";
 import { EndReviewButton } from "./EndReviewButton";

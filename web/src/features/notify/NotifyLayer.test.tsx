@@ -1,9 +1,9 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { notifications, postFailure, postNotice } from "@/lib/notify";
 import { posted } from "@/test/notices";
 import { NotifyLayer } from "./NotifyLayer";
-import { notifications, postFailure, postNotice } from "./notify";
 
 const signOutFailed = () =>
   postFailure("Couldn't sign out", "The network dropped the request.", { area: "Account" });

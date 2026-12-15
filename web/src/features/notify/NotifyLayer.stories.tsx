@@ -1,8 +1,8 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { type ReactNode, useEffect } from "react";
 import { expect, within } from "storybook/test";
+import { notifications, postFailure, postNotice } from "@/lib/notify";
 import { NotifyLayer } from "./NotifyLayer";
-import { notifications, postFailure, postNotice } from "./notify";
 
 const LONG_COMMAND =
   "sh -c 'cargo test -p overlord-db --test schema 2>&1 | grep \"test result\"; cargo test -p overlord --test config_settings the_dropped_rows 2>&1 | tail -30'";

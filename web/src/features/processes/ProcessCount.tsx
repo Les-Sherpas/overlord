@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { CpuIcon } from "lucide-react";
-import { SHEET_ROW, STRIP_CELL } from "@/features/shell/strip";
+import { SHEET_ROW, STRIP_CELL } from "@/components/page/strip";
 
 /**
  * The processing queue: `2 running · 3 queued`, or `no process running`, a link to the Processes page. A cell of the

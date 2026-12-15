@@ -7,11 +7,11 @@ import type { RailLink } from "@overlord/core/shell/useShell";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { fn } from "storybook/test";
+import { PAGE_MARGIN } from "@/components/page/PageHeader";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { DockFrame } from "@/features/dock/Dock";
-import { SESSIONS_VIEW, SessionsPage } from "@/features/sessions/SessionsPage";
+import { TICKETS_VIEW, TicketsPage } from "@/features/sessions/TicketsPage";
 import { withDock } from "../../../.storybook/dock";
-import { PAGE_MARGIN } from "./PageHeader";
 import { SidebarRailPanel } from "./SidebarRailPanel";
 import { StatusStrip } from "./StatusStrip";
 
@@ -41,7 +41,7 @@ function Window({
   readonly workspace?: string;
 }) {
   const [shown, setShown] = useState<string | null>(null);
-  const [view, setView] = useState(SESSIONS_VIEW);
+  const [view, setView] = useState(TICKETS_VIEW);
   return (
     <StreamStateContext.Provider value={{ lostSince: null }}>
       <SidebarProvider className="h-svh flex-col bg-card">
@@ -61,7 +61,7 @@ function Window({
           <SidebarInset className="min-w-0 overflow-clip">
             <DockFrame>
               <div className="min-h-0 flex-1 overflow-y-auto" style={{ padding: PAGE_MARGIN }}>
-                <SessionsPage
+                <TicketsPage
                   hrefOf={() => "#"}
                   hrefOfTicket={() => "#"}
                   now={NOW}
