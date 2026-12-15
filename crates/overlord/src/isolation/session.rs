@@ -400,7 +400,77 @@ impl Isolation {
         })
     }
 
-    /// The area's home: `.gitconfig` (overlordd's own included, GitHub credentials through `overlord git-credential`,
+    /// The files `argv` hands omp (its `--config` overlays, `-e` extensions with the directory they import from,
+    /// `--append-system-prompt` files) copied under `omp` (`2750`, overlordd's, the session's group; files `0640`) and
+    /// `argv` pointed at the copies: overlordd writes the originals for itself alone (its umask is `0007`), and a session
+    /// reads its copies without being able to change them.
+    fn publish_launch_files(&self, argv: &mut [String], omp: &Path, gid: u32) -> Result<(), Error> {
+        let _ = std::fs::remove_dir_all(omp);
+        self.shared_dir(omp, gid, 0o2750)?;
+        let mut extensions: Option<(PathBuf, PathBuf)> = None;
+        let mut i = 1;
+        let mut n = 0;
+        while i < argv.len() {
+            let flag = argv.get(i - 1).cloned().unwrap_or_default();
+            let Some(original) = argv.get(i).map(PathBuf::from) else {
+                break;
+            };
+            let published = match flag.as_str() {
+                "--config" | "--append-system-prompt" => {
+                    n += 1;
+                    let dir = omp.join(n.to_string());
+                    self.shared_dir(&dir, gid, 0o2750)?;
+                    let name = original.file_name().unwrap_or_default();
+                    let copy = dir.join(name);
+                    let bytes = std::fs::read(&original).map_err(|e| Error::io(&original, &e))?;
+                    shared_file(&copy, &bytes, gid)?;
+                    Some(copy)
+                }
+                "-e" => {
+                    let Some(source) = original.parent().map(Path::to_path_buf) else {
+                        return Ok(());
+                    };
+                    let target = omp.join("extensions");
+                    if extensions.as_ref().is_none_or(|(from, _)| *from != source) {
+                        self.copy_tree(&source, &target, gid)?;
+                        extensions = Some((source.clone(), target.clone()));
+                    }
+                    original
+                        .strip_prefix(&source)
+                        .ok()
+                        .map(|rel| target.join(rel))
+                }
+                _ => None,
+            };
+            if let (Some(copy), Some(slot)) = (published, argv.get_mut(i)) {
+                *slot = copy.to_string_lossy().into_owned();
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// `from`'s regular files and directories copied under `to`, read-only to `gid`.
+    fn copy_tree(&self, from: &Path, to: &Path, gid: u32) -> Result<(), Error> {
+        self.shared_dir(to, gid, 0o2750)?;
+        for entry in std::fs::read_dir(from).map_err(|e| Error::io(from, &e))? {
+            let entry = entry.map_err(|e| Error::io(from, &e))?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|e| Error::io(&path, &e))?;
+            let dest = to.join(entry.file_name());
+            if kind.is_dir() {
+                self.copy_tree(&path, &dest, gid)?;
+            } else if kind.is_file() {
+                let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, &e))?;
+                shared_file(&dest, &bytes, gid)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The area's home: `.gitconfig` (a copy of overlordd's own first, then GitHub credentials through `overlord git-credential`,
     /// every repository trusted and shared with the group), `~/.local/bin/gh` (`overlord gh-shim`, first on the
     /// session's `PATH`), and links to overlordd's toolchains and omp's shared parts.
     fn seed_home(&self, home: &Path, gid: u32) -> Result<(), Error> {
@@ -734,6 +804,47 @@ mod tests {
             .unwrap();
         assert_eq!(main.user, "overlord-main");
         assert!(!env.contains_key("PI_CODING_AGENT_DIR"));
+    }
+
+    #[test]
+    fn the_files_omp_is_handed_are_published_read_only_in_the_area_and_the_argv_points_at_them() {
+        let (dir, iso, _user) = setup();
+        let ext = dir.path().join("ext");
+        std::fs::create_dir_all(ext.join("lib")).unwrap();
+        std::fs::write(ext.join("guard.ts"), "import './lib/o.ts'").unwrap();
+        std::fs::write(ext.join("lib/o.ts"), "export {}").unwrap();
+        let overlay = dir.path().join("config.yml");
+        std::fs::write(&overlay, "a: 1\n").unwrap();
+        let prompt = dir.path().join("brief.md");
+        std::fs::write(&prompt, "be good\n").unwrap();
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        let mut argv = vec![
+            "omp".to_owned(),
+            "--config".to_owned(),
+            text(&overlay),
+            "-e".to_owned(),
+            text(&ext.join("guard.ts")),
+            "--mode".to_owned(),
+            "rpc-ui".to_owned(),
+            "--append-system-prompt".to_owned(),
+            text(&prompt),
+        ];
+        let prepared = iso
+            .prepare("P", false, &mut BTreeMap::new(), &mut argv, "/")
+            .unwrap();
+        let omp = prepared.area.join("omp");
+        assert_eq!(argv[2], text(&omp.join("1/config.yml")));
+        assert_eq!(argv[4], text(&omp.join("extensions/guard.ts")));
+        assert_eq!(argv[5..7], ["--mode", "rpc-ui"]);
+        assert_eq!(argv[8], text(&omp.join("2/brief.md")));
+        assert_eq!(
+            std::fs::read_to_string(omp.join("extensions/lib/o.ts")).unwrap(),
+            "export {}"
+        );
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o7777;
+        assert_eq!(mode(&omp), 0o2750);
+        assert_eq!(mode(&omp.join("extensions/lib")), 0o2750);
+        assert_eq!(mode(&omp.join("1/config.yml")), 0o640);
     }
 
     #[test]
