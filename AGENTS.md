@@ -1,5 +1,5 @@
-CI runs on GitHub Actions (`.github/workflows/`): `pr.yml` gates every pull request (`pr / rust`, `pr / web`,
-`pr / leaks`, `pr / macos`, `pr / test-macos`), `main.yml` gates main (`main / rust`, `main / web`, `main / macos`), and `release.yml`
+CI runs on GitHub-hosted runners (`.github/workflows/`): `pr.yml` gates every pull request (`pr / rust`,
+`pr / isolation`, `pr / web`, `pr / leaks`), `main.yml` gates main (`main / rust`, `main / web`), and `release.yml`
 cuts a release from main and ships it (`release / please` finds a merged release pull request, `release / cut` tags
 it and `release / release-pr` opens the next one, then the builds `release / macos` and `release / deb` in parallel,
 attaching nothing; `release / publish` attaches their files only once both passed, then `release / tap`).
@@ -8,9 +8,9 @@ pull request) waits for the release's deb and publishes it through the credentia
 `overlord:publish`, Woodpecker secret `sesame_client_publish`), whose signing oracle holds the apt key and signs only a
 tag that points at a commit of main; its signatures are checked against the pinned `.woodpecker/sherpas-apt.asc`. No
 apt, AWS or tailnet key is a GitHub secret. A pull request whose every changed file matches one gate's paths skips that gate (the `changes` job
-computes them from the diff); `pr / macos`, the release packaging's dry run, is informational (`merge.ignored-checks`
-ignores it by default), while `pr / test-macos` runs `main / macos`'s build and tests (`scripts/ci/macos-test.sh`)
-and gates.
+computes them from the diff). `release / macos` is the only macOS job (it builds and signs what Macs install): no
+pull request or push to main runs on macOS. A new push cancels the `pr` or `main` run on the previous head
+(`concurrency`); a cancelled main run is no verdict for overlordd's main-CI watch.
 
 A step that runs repository or third-party code (install, build, test, release-please) never holds the GitHub App's key
 (`gh_app_id`, `gh_app_pem`). Only a mint step holds it: it runs nothing but a copy of `scripts/gh-app-token.ts` checked

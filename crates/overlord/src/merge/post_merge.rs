@@ -309,6 +309,26 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_whose_push_run_a_newer_merge_cancelled_answers_for_nothing() {
+        let history = [
+            commit(
+                "c2",
+                vec![check("main / rust", CheckState::Pending)],
+                vec![],
+            ),
+            commit(
+                "c1",
+                vec![
+                    check("main / rust", CheckState::Cancelled),
+                    check("main / web", CheckState::Success),
+                ],
+                vec![],
+            ),
+        ];
+        assert_eq!(reds_of(&history, "c1"), Vec::<Red<'_>>::new());
+    }
+
+    #[test]
     fn ci_main_watches_only_its_repositorys_main() {
         assert!(ci_main_watches("o/app", "o/app", "main"));
         assert!(

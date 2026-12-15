@@ -102,9 +102,8 @@ struct PrJson {
 /// `merge.ignored-checks`: patterns of check names (a status context or a check run's name) that never gate a call,
 /// comma separated, matched as [`super::facts::glob_match`] matches paths and in any case: `*` within a `/` segment.
 pub const IGNORED_CHECKS: &str = "merge.ignored-checks";
-/// The pull request's macOS release dry run: an informational build of the release packaging, never a gate. The
-/// check run's name, spaces and all: `glob_match` matches the name as GitHub shows it.
-pub const IGNORED_CHECKS_DEFAULT: &str = "pr / macos";
+/// None: every check gates until the workspace names one.
+pub const IGNORED_CHECKS_DEFAULT: &str = "";
 
 /// The workspace's `merge.ignored-checks` patterns, lowercased; empty when the setting was emptied.
 pub fn ignored_checks(db: &Db, key: &str) -> Result<Vec<String>, Error> {
@@ -635,39 +634,43 @@ mod tests {
             state: Some(state.to_owned()),
             ..RollupItem::default()
         };
-        let default = vec![IGNORED_CHECKS_DEFAULT.to_owned()];
+        let ignored = vec!["pr / docs-*".to_owned()];
         let linux = check("pr / rust", "SUCCESS");
-        let mac_red = check("pr / macos", "FAILURE");
-        let mac_pending = check("pr / macos", "PENDING");
+        let docs_red = check("PR / Docs-Preview", "FAILURE");
+        let docs_pending = check("pr / docs-preview", "PENDING");
         assert_eq!(
-            call_checks(&[linux.clone(), mac_red.clone(), mac_pending], &default),
+            call_checks(&[linux.clone(), docs_red.clone(), docs_pending], &ignored),
             PrChecks::Pass,
-            "the default ignores the macOS dry run alone, in any case"
+            "the pattern ignores the docs preview alone, in any case"
         );
         assert_eq!(
-            call_checks(&[linux.clone(), check("pr / web", "PENDING")], &default),
+            call_checks(&[linux.clone(), check("pr / web", "PENDING")], &ignored),
             PrChecks::Pending
         );
         assert_eq!(
-            call_checks(&[linux.clone(), check("pr / web", "FAILURE")], &default),
+            call_checks(&[linux.clone(), check("pr / web", "FAILURE")], &ignored),
             PrChecks::Fail
         );
         assert_eq!(
-            call_checks(&[check("main / macos", "FAILURE")], &default),
+            call_checks(&[check("main / docs-preview", "FAILURE")], &ignored),
             PrChecks::Fail,
-            "a check outside the pattern gates, macOS in its name or not"
+            "a check outside the pattern gates, docs in its name or not"
         );
         assert_eq!(
-            call_checks(&[linux, mac_red], &[]),
+            call_checks(&[linux, docs_red], &[]),
             PrChecks::Fail,
-            "nothing ignored: the dry run gates again"
+            "nothing ignored: the docs preview gates again"
         );
     }
 
     #[test]
     fn ignored_checks_are_the_default_until_set_and_none_once_emptied() {
         let db = fresh();
-        assert_eq!(ignored_checks(&db, KEY).unwrap(), [IGNORED_CHECKS_DEFAULT]);
+        assert_eq!(
+            ignored_checks(&db, KEY).unwrap(),
+            Vec::<String>::new(),
+            "nothing ignored by default"
+        );
         crate::store::stored::store_value(&db, KEY, IGNORED_CHECKS, "CI/*/Win-*, lint", T0)
             .unwrap();
         assert_eq!(ignored_checks(&db, KEY).unwrap(), ["ci/*/win-*", "lint"]);

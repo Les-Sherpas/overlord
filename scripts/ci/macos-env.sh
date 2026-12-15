@@ -1,7 +1,6 @@
-# Sourced by every step of .github/workflows/release.yml, main.yml and pr.yml (macos-15 runners). The rustup toolchain,
-# cargo's registry, the pinned tools and target/ live under $HOME/cache, carried between runs by the workflow's
-# actions/cache step and checked against rust-toolchain.toml's pin, the pinned checksums and Cargo.lock; a run still
-# rebuilds whatever the cache does not carry, and one workflow never reads another's cache.
+# Sourced by every step of .github/workflows/release.yml's macos job (a macos-15 runner). The rustup toolchain,
+# cargo's registry, the pinned tools and target/ live under $HOME/cache, which the release builds from nothing: no
+# cache step restores it.
 export MACOS_CACHE="$HOME/cache"
 export RUSTUP_HOME="$MACOS_CACHE/rustup"
 export CARGO_HOME="$MACOS_CACHE/cargo"
