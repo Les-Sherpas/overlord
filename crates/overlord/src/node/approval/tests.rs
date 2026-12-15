@@ -114,6 +114,11 @@ fn node() -> Node {
 
 /// [`node`], its own confirm `confirm`.
 fn node_confirming(confirm: Arc<FakeConfirm>) -> Node {
+    node_on(confirm, &Env::empty())
+}
+
+/// [`node_confirming`], its daemon's environment `env`.
+fn node_on(confirm: Arc<FakeConfirm>, env: &Env) -> Node {
     let rpc = Arc::new(Mutex::new(FakeRpc::new()));
     rpc.lock().unwrap().child("S").cwd = Some(CWD.to_owned());
     let sent = Arc::new(Sent::default());
@@ -129,7 +134,7 @@ fn node_confirming(confirm: Arc<FakeConfirm>) -> Node {
         Arc::new(FakeClock::new(1_000.0)),
         None,
         Arc::new(LocalApprover::new(Arc::<FakeConfirm>::clone(&confirm))),
-        &Env::empty(),
+        env,
     );
     Node {
         approvals,
@@ -351,6 +356,8 @@ async fn an_approved_command_the_node_does_not_confirm_never_runs_and_both_ends_
     }
 }
 
+/// A node whose own `nodes.exec` is `unattended` runs a machine change the user approved in the central's panel with no
+/// second confirm on the node; back on `approve`, it asks again.
 #[tokio::test]
 async fn a_changed_command_with_the_same_request_id_is_refused_and_runs_nothing() {
     let node = node();
@@ -914,6 +921,7 @@ impl Probe for LaptopProbe {
                 session_move: 2,
                 transcript_tail: 0,
                 mesh_bridge: 0,
+                exec_mode: 0,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -937,6 +945,7 @@ impl Probe for LaptopProbe {
             capabilities: Vec::new(),
             grants: Vec::new(),
             peers: Vec::new(),
+            exec_mode: None,
         }
     }
 }

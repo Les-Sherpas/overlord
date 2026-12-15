@@ -322,6 +322,19 @@ impl NodeSessions {
                 });
                 Ok(())
             }
+            Body::ExecMode(change) => {
+                let (execs, uplink) = (Arc::clone(&self.execs), Arc::clone(&self.uplink));
+                tokio::spawn(async move {
+                    let result = execs.set_mode(&change).await;
+                    if let Err(full) = uplink.send(Body::ExecModeResult(result)) {
+                        tracing::warn!(
+                            "node: the result of exec_mode {} is dropped: {full}",
+                            change.request
+                        );
+                    }
+                });
+                Ok(())
+            }
             Body::Vault(vault) => {
                 if let Some(node_vault) = &self.vault {
                     node_vault.handle(vault);

@@ -596,6 +596,7 @@ mod tests {
                 capabilities: Vec::new(),
                 grants: Vec::new(),
                 peers: Vec::new(),
+                exec_mode: None,
             }),
             load_ts: load.map(|(ts, _)| ts),
             on_central_release: true,

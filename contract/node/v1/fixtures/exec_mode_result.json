@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E27",
+  "seq": 27,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "exec_mode_result",
+  "body": {
+    "request": "01JF7Q8M2X3Y4Z5A6B7C8D9EM1",
+    "mode": "approve",
+    "not_set": "the user denied this change on the node: nodes.exec stays approve"
+  }
+}

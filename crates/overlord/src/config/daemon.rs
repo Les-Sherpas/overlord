@@ -10,6 +10,7 @@ use std::sync::Mutex;
 
 use overlord_core::json::{dumps, repr};
 use overlord_core::{Env, Error};
+use overlord_node_proto::ExecMode;
 use serde_json::{Map, Value};
 
 use super::row::{
@@ -93,20 +94,17 @@ pub const APPROVAL_REQUEST_TTL_DEFAULT: i64 = 3600;
 /// `nodes.approval-run-seconds`: An approved command may run on a node this long.
 pub const APPROVAL_RUN: &str = "nodes.approval-run-seconds";
 pub const APPROVAL_RUN_DEFAULT: i64 = 3600;
-/// `nodes.exec`: what a node does with the central's `node exec`, set in the node's own `overlordd.json` (a file-only
-/// setting of the node; the central's panel does not show it). `approve` (the default) runs the read-only allowlist
-/// unattended and asks the node's own confirm for anything else; `off` refuses every `node exec`. No value turns the
-/// node's confirm off.
+/// `nodes.exec`: what a node does with the central's commands ([`ExecMode`]), set in the node's own `overlordd.json`:
+/// `approve` (the default) runs `node exec`'s read-only allowlist unattended and asks the node's own confirm for any
+/// other `node exec` and for an approved machine change; `unattended` asks it for none of them; `off` refuses every
+/// `node exec`. The central's panel shows it per node (`nodes.exec.<node>`) and asks for a change with an `exec_mode`
+/// frame, which the node applies only once its user approved it there when it lets more run unattended.
 pub const NODE_EXEC: &str = "nodes.exec";
-/// [`NODE_EXEC`]'s value that refuses every `node exec`.
-pub const NODE_EXEC_OFF: &str = "off";
-/// [`NODE_EXEC`]'s default: the allowlist unattended, anything else after the node's own confirm.
-pub const NODE_EXEC_APPROVE: &str = "approve";
 
-/// Whether this node takes the central's `node exec` at all ([`NODE_EXEC`], read at each call so `off` holds at once):
-/// true with `approve` or unset, false with `off`. Any other value, or an `overlordd.json` that cannot be read, is
-/// refused naming the rule and the fix: a kill switch that cannot be read is taken as set.
-pub fn node_exec_enabled(env: &Env) -> Result<bool, Error> {
+/// This node's [`NODE_EXEC`], read at each call so a change holds at once; unset is [`ExecMode::Approve`]. Any other
+/// value, or an `overlordd.json` that cannot be read, is refused naming the rule and the fix: a mode that cannot be
+/// read is taken as `off`.
+pub fn node_exec_mode(env: &Env) -> Result<ExecMode, Error> {
     let file = DaemonFile::of(env);
     let set = daemon_setting(env, NODE_EXEC).map_err(|e| {
         Error::refused(format!(
@@ -116,15 +114,27 @@ pub fn node_exec_enabled(env: &Env) -> Result<bool, Error> {
         ))
     })?;
     match set.as_deref() {
-        None | Some(NODE_EXEC_APPROVE) => Ok(true),
-        Some(NODE_EXEC_OFF) => Ok(false),
-        Some(other) => Err(Error::refused(format!(
-            "this node's {NODE_EXEC} is {}, which is neither {NODE_EXEC_APPROVE} nor {NODE_EXEC_OFF}, so it runs no \
-             `node exec`: set it to one of them in {}",
-            repr(other),
-            file.shown()
-        ))),
+        None => Ok(ExecMode::Approve),
+        Some(text) => ExecMode::parse(text).ok_or_else(|| {
+            Error::refused(format!(
+                "this node's {NODE_EXEC} is {}, which is not one of {}, so it runs no `node exec`: set it to one of \
+                 them in {}",
+                repr(text),
+                exec_modes(),
+                file.shown()
+            ))
+        }),
     }
+}
+
+/// Write this node's [`NODE_EXEC`].
+pub fn write_node_exec_mode(env: &Env, mode: ExecMode) -> Result<(), Error> {
+    DaemonFile::of(env).write(NODE_EXEC, mode.as_str())
+}
+
+/// Every [`ExecMode`]'s value, comma separated.
+pub fn exec_modes() -> String {
+    ExecMode::ALL.map(ExecMode::as_str).join(", ")
 }
 
 /// `doctor.step-timeout-seconds`: One doctor fix step (download/unpack) may take this long.

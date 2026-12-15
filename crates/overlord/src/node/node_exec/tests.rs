@@ -16,10 +16,13 @@ use std::time::{Duration, Instant};
 use overlord_core::Env;
 use overlord_core::clock::FakeClock;
 use overlord_db::testdb;
-use overlord_node_proto::{EXEC_OUTPUT_MAX_BYTES, ExecBody, ExecResultBody, NodeId};
+use overlord_node_proto::{
+    EXEC_OUTPUT_MAX_BYTES, ExecBody, ExecMode, ExecModeBody, ExecModeResultBody, ExecResultBody,
+    NodeId,
+};
 use serde_json::Value;
 
-use super::{EXEC_AUDIT, Execs, NodeExecs, exec_problem, read_only, run};
+use super::{Answers, EXEC_AUDIT, NodeExecs, exec_problem, read_only, run};
 use crate::node::link::Links;
 use crate::node::local_approval::{Confirmed, FakeConfirm, LocalConfirm, NoConfirm, NodeLocal};
 use crate::rpc::remote::fake_node::{FakeCaps, link_fake_node, link_fake_node_on};
@@ -80,6 +83,21 @@ impl Node {
             format!("{{\"nodes.exec\": \"{value}\"}}\n"),
         )
         .unwrap();
+    }
+
+    /// This node's `nodes.exec` as its `overlordd.json` holds it.
+    fn mode(&self) -> ExecMode {
+        crate::config::daemon::node_exec_mode(&self.execs.env).unwrap()
+    }
+
+    /// The central asks this node for `mode`.
+    async fn ask_mode(&self, mode: ExecMode) -> ExecModeResultBody {
+        self.execs
+            .set_mode(&ExecModeBody {
+                request: "m1".to_owned(),
+                mode,
+            })
+            .await
     }
 
     fn audit_path(&self) -> std::path::PathBuf {
@@ -333,7 +351,7 @@ async fn nodes_exec_off_refuses_every_command_the_allowlist_included() {
             .not_run
             .as_deref()
             .unwrap()
-            .contains("neither approve nor off"),
+            .contains("is not one of approve, unattended, off"),
         "an unknown value refuses: {result:?}"
     );
     node.set_exec("approve");
@@ -528,7 +546,7 @@ async fn a_node_runs_at_most_its_limit_of_commands_at_once() {
 
 #[test]
 fn an_answer_is_taken_only_from_the_node_its_exec_went_to() {
-    let execs = Execs::default();
+    let execs = Answers::<ExecResultBody>::default();
     let laptop = NodeId("nd_laptop".to_owned());
     let other = NodeId("nd_other".to_owned());
     let mut answer = execs.wait(&laptop, "r1");

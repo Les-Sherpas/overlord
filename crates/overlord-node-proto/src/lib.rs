@@ -152,6 +152,12 @@ pub enum Body {
     Exec(ExecBody),
     /// Node to central: how an `exec` ended, by its `request`.
     ExecResult(ExecResultBody),
+    /// Central to node: change the node's own `nodes.exec` ([`ExecMode`]) and answer `exec_mode_result`. The node
+    /// applies a change that lets more run without asking only once its user approved it on the node itself. Sent
+    /// only to a node whose `hello` names `caps.exec_mode`.
+    ExecMode(ExecModeBody),
+    /// Node to central: the node's `nodes.exec` after an `exec_mode`, by its `request`.
+    ExecModeResult(ExecModeResultBody),
     /// Central to node: the central's release, which the node installs and restarts into. Sent only to a node whose
     /// `hello` names `caps.self_upgrade`.
     Upgrade(UpgradeBody),
@@ -235,6 +241,8 @@ frame_types! {
     AskApproval => "ask_approval" (AskApprovalBody),
     Exec => "exec" (ExecBody),
     ExecResult => "exec_result" (ExecResultBody),
+    ExecMode => "exec_mode" (ExecModeBody),
+    ExecModeResult => "exec_mode_result" (ExecModeResultBody),
     Approval => "approval" (ApprovalBody),
     Approve => "approve" (ApproveBody),
     Deny => "deny" (DenyBody),
@@ -266,6 +274,8 @@ impl Body {
             Body::AskApproval(_) => FrameType::AskApproval,
             Body::Exec(_) => FrameType::Exec,
             Body::ExecResult(_) => FrameType::ExecResult,
+            Body::ExecMode(_) => FrameType::ExecMode,
+            Body::ExecModeResult(_) => FrameType::ExecModeResult,
             Body::Approval(_) => FrameType::Approval,
             Body::Approve(_) => FrameType::Approve,
             Body::Deny(_) => FrameType::Deny,
@@ -339,6 +349,10 @@ pub struct NodeCaps {
     /// node older than it, which the central sends none and whose sessions it reaches by no message.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub mesh_bridge: u32,
+    /// The exec mode's level: 1 when the node takes `exec_mode` frames and its `load` names its `exec_mode`; 0, or
+    /// absent, from a node older than it, which the central sends none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub exec_mode: u32,
 }
 
 #[allow(
@@ -389,6 +403,10 @@ pub struct LoadBody {
     /// of them, so its sessions message them. Absent from a node older than the mesh bridge.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<MeshPeer>,
+    /// The node's own `nodes.exec` as it reads it now: `off` also when it cannot read it. Absent from a node older
+    /// than the exec mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_mode: Option<ExecMode>,
 }
 
 /// A session on one host's omp mesh, as another host's overlordd publishes it on its own: the name it goes by (its

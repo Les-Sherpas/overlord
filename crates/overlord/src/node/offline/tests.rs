@@ -227,6 +227,7 @@ fn load() -> Body {
         capabilities: Vec::new(),
         grants: Vec::new(),
         peers: Vec::new(),
+        exec_mode: None,
     })
 }
 
@@ -863,6 +864,7 @@ fn hello_body() -> HelloBody {
             session_move: 2,
             transcript_tail: 0,
             mesh_bridge: 0,
+            exec_mode: 0,
         },
         host: HostFacts {
             os: "macos".to_owned(),

@@ -37,8 +37,9 @@ use overlord_node_proto::enroll::{
 };
 use overlord_node_proto::vault::{Provider, VaultAnswer, VaultBody, VaultCall};
 use overlord_node_proto::{
-    AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecResultBody, Frame, FrameId, HelloBody,
-    LoadBody, MAJOR, NodeId, NodeUpgrade, NodeUpgradeState, SessionBody, UpgradeBody, decode,
+    AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecMode, ExecModeBody, ExecModeResultBody,
+    ExecResultBody, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, NodeUpgrade,
+    NodeUpgradeState, SessionBody, UpgradeBody, decode,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
@@ -48,7 +49,7 @@ use super::approval::Approvals;
 use super::channel::{CentralKey, Ephemeral, Side, sealed};
 use super::mesh_relay::CentralMeshRelay;
 use super::mirror::{TranscriptMirrors, Why};
-use super::node_exec::{EXEC_ANSWER_GRACE, Execs, exec_problem};
+use super::node_exec::{Answers, EXEC_ANSWER_GRACE, exec_problem};
 use super::offline::ParkReason;
 use super::placed::{EventTaken, PlacedSessions};
 use super::wire::Wire;
@@ -174,6 +175,14 @@ pub struct UpgradeFailure {
     pub upgrade: NodeUpgrade,
 }
 
+/// A change of a node's `nodes.exec` the settings asked for ([`Links::ask_exec_mode`]), and how it went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecModeAsk {
+    pub mode: ExecMode,
+    /// None while the node has not answered; else its answer, or why none came.
+    pub outcome: Option<Result<ExecModeResultBody, String>>,
+}
+
 /// A node as [`Links::live`] reports it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveNode {
@@ -200,6 +209,11 @@ impl LiveNode {
     pub fn upgrade(&self) -> Option<&NodeUpgrade> {
         self.load.as_ref().and_then(|l| l.upgrade.as_ref())
     }
+
+    /// Its own `nodes.exec`, as its last `load` or `exec_mode_result` said; none from a node older than the exec mode.
+    pub fn exec_mode(&self) -> Option<ExecMode> {
+        self.load.as_ref().and_then(|l| l.exec_mode)
+    }
 }
 
 /// The nodes' uplinks, shared by the API that accepts them and what sends them work.
@@ -214,7 +228,11 @@ pub struct Links {
     /// The machine changes the nodes' sessions asked for, as cards for the user.
     pub approvals: Approvals,
     /// The direct commands sent to the nodes, each waiting for its `exec_result` ([`Links::exec`]).
-    execs: Execs,
+    execs: Answers<ExecResultBody>,
+    /// The changes of a node's `nodes.exec`, each waiting for its `exec_mode_result` ([`Links::set_exec_mode`]).
+    exec_modes: Answers<ExecModeResultBody>,
+    /// The last change of each node's `nodes.exec` asked from the settings, by node name ([`Links::ask_exec_mode`]).
+    exec_mode_asks: Mutex<BTreeMap<String, ExecModeAsk>>,
     /// The vault grants the nodes hold, the calls waiting for their `vault_result` ([`Links::vault_call`]), and the
     /// cleaner every value handed out joins.
     pub vault: CentralVault,
@@ -328,7 +346,9 @@ impl Links {
             placed,
             mirrors: TranscriptMirrors::new(transcripts),
             approvals: Approvals::default(),
-            execs: Execs::default(),
+            execs: Answers::default(),
+            exec_modes: Answers::default(),
+            exec_mode_asks: Mutex::new(BTreeMap::new()),
             vault: CentralVault::new(),
             moves: Mutex::new(BTreeSet::new()),
             transfers: Mutex::new(BTreeMap::new()),
@@ -560,6 +580,7 @@ impl Links {
             .park_node(node, ParkReason::Revoked, self.clock.now());
         self.approvals.forget_node(node);
         self.execs.forget_node(node);
+        self.exec_modes.forget_node(node);
         self.vault.forget_node(node);
         if link.is_some() || !parked.is_empty() {
             tracing::info!("node {} unlinked: revoked", node.0);
@@ -1325,6 +1346,18 @@ impl Links {
                     );
                 }
             }
+            Body::ExecModeResult(result) => {
+                if let Some((load, _)) = link.load.as_mut() {
+                    load.exec_mode = Some(result.mode);
+                }
+                let request = result.request.clone();
+                if let Err(why) = self.exec_modes.answered(node, result) {
+                    tracing::warn!(
+                        "node {}: its exec_mode_result {request} is dropped: {why}",
+                        link.name
+                    );
+                }
+            }
             Body::Session(session) => {
                 let name = session.session.clone();
                 let sent = crate::locks::lock(&self.transfers)
@@ -1376,6 +1409,7 @@ impl Links {
             | Body::Op(_)
             | Body::AskApproval(_)
             | Body::Exec(_)
+            | Body::ExecMode(_)
             | Body::Upgrade(_)
             | Body::Vault(_)
             | Body::Approve(_)

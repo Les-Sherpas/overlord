@@ -59,6 +59,7 @@ impl Probe for BridgeProbe {
                 transcript_tail: 1,
                 self_upgrade: 0,
                 mesh_bridge: 1,
+                exec_mode: 0,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -82,6 +83,7 @@ impl Probe for BridgeProbe {
             grants: Vec::new(),
             upgrade: None,
             peers: self.0.local(),
+            exec_mode: None,
         }
     }
 }

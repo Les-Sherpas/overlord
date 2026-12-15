@@ -9,13 +9,18 @@
 //!
 //! The node decides, never the central (security finding NODE-1), before anything spawns ([`NodeExecs::answer`]):
 //!
-//! 1. `nodes.exec` in the node's own `overlordd.json` ([`crate::config::daemon::NODE_EXEC`]): `off` refuses every
-//!    `exec`; `approve`, the default, goes on. A value it cannot read refuses too.
+//! 1. `nodes.exec` in the node's own `overlordd.json` ([`crate::config::daemon::NODE_EXEC`], [`ExecMode`]): `off`
+//!    refuses every `exec`; `unattended` runs every `exec` with no confirm; `approve`, the default, goes on. A value it
+//!    cannot read refuses.
 //! 2. The read-only allowlist ([`READ_ONLY`]) runs unattended: the argv form only, a bare program name it lists, only
 //!    the flags it lists for it, no stdin; the program is taken from [`SYSTEM_BIN`] only.
 //! 3. Anything else runs only once the user approved it on the node itself ([`super::local_approval`]): a dialog
 //!    showing the full argv, its directory, its stdin and that the central asked for it, then Touch ID or the Mac
 //!    password. A node with no such confirm (not macOS, no helper) runs the allowlist alone.
+//!
+//! The central changes `nodes.exec` only by asking the node (`exec_mode`, [`NodeExecs::set_mode`]): a change up
+//! [`ExecMode`]'s order (more runs unattended) is written only once the user approved it in the same confirm; a change
+//! down is written at once. Either way the node's audit log records it.
 //!
 //! Each `exec` leaves its lines in the node's own audit log ([`EXEC_AUDIT`] in its state directory, `0600`), out of
 //! the central's reach: a `refused` line, or a `started` line before the command spawns and an `ended` line after. A
@@ -46,7 +51,7 @@ use std::time::{Duration, Instant};
 use overlord_core::Env;
 use overlord_node_proto::{
     EXEC_ARGV_MAX_BYTES, EXEC_OUTPUT_MAX_BYTES, EXEC_STDIN_MAX_BYTES, EXEC_TIMEOUT_MAX_S, ExecBody,
-    ExecResultBody, NodeId,
+    ExecMode, ExecModeBody, ExecModeResultBody, ExecResultBody, NodeId,
 };
 use rustix::process::{Pid, Signal};
 use serde_json::{Value, json};
@@ -68,6 +73,8 @@ pub const EXEC_ANSWER_GRACE: Duration =
 pub const EXEC_AUDIT: &str = "node-exec-audit.jsonl";
 /// The dialog's title for an `exec`.
 const EXEC_CONFIRM_TITLE: &str = "Overlord: run a command on this computer?";
+/// The dialog's title for an `exec_mode` that lets more run unattended.
+const MODE_CONFIRM_TITLE: &str = "Overlord: let the central run commands here without asking?";
 
 /// The only directories an allowlisted program is taken from: the system's, never a directory of the daemon's `PATH`
 /// a process of the node's user could write to.
@@ -241,53 +248,82 @@ pub fn exec_problem(exec: &ExecBody) -> Option<String> {
     None
 }
 
-/// The central's `exec`s waiting for their `exec_result`, by request id, each with the node it was sent to.
-#[derive(Debug, Default)]
-pub struct Execs {
-    waiting: Mutex<BTreeMap<String, (NodeId, oneshot::Sender<ExecResultBody>)>>,
+/// A node's answer to one of the central's calls (`exec`, `exec_mode`), taken by the call's `request`.
+pub trait Answer: Send + 'static {
+    /// The answer frame's `t`.
+    const FRAME: &'static str;
+    fn request(&self) -> &str;
 }
 
-impl Execs {
-    fn waiting(
-        &self,
-    ) -> MutexGuard<'_, BTreeMap<String, (NodeId, oneshot::Sender<ExecResultBody>)>> {
+impl Answer for ExecResultBody {
+    const FRAME: &'static str = "exec_result";
+    fn request(&self) -> &str {
+        &self.request
+    }
+}
+
+impl Answer for ExecModeResultBody {
+    const FRAME: &'static str = "exec_mode_result";
+    fn request(&self) -> &str {
+        &self.request
+    }
+}
+
+/// The central's calls waiting for their answer `T`, by request id, each with the node it was sent to.
+#[derive(Debug)]
+pub struct Answers<T> {
+    waiting: Mutex<BTreeMap<String, (NodeId, oneshot::Sender<T>)>>,
+}
+
+impl<T> Default for Answers<T> {
+    fn default() -> Answers<T> {
+        Answers {
+            waiting: Mutex::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl<T: Answer> Answers<T> {
+    fn waiting(&self) -> MutexGuard<'_, BTreeMap<String, (NodeId, oneshot::Sender<T>)>> {
         crate::locks::lock(&self.waiting)
     }
 
-    /// Wait for `node`'s answer to `request`: taken before the `exec` leaves, so no answer can come before anyone
+    /// Wait for `node`'s answer to `request`: taken before the call leaves, so no answer can come before anyone
     /// listens for it.
-    pub fn wait(&self, node: &NodeId, request: &str) -> oneshot::Receiver<ExecResultBody> {
+    pub fn wait(&self, node: &NodeId, request: &str) -> oneshot::Receiver<T> {
         let (tx, rx) = oneshot::channel();
         self.waiting()
             .insert(request.to_owned(), (node.clone(), tx));
         rx
     }
 
-    /// Nobody waits for `request` any more: its `exec` was refused, or its answer is late.
+    /// Nobody waits for `request` any more: its call was refused, or its answer is late.
     pub fn forget(&self, request: &str) {
         self.waiting().remove(request);
     }
 
-    /// `node` is gone (revoked): every run waiting on it fails now, rather than at its timeout.
+    /// `node` is gone (revoked): every call waiting on it fails now, rather than at its timeout.
     pub fn forget_node(&self, node: &NodeId) {
         self.waiting().retain(|_, (of, _)| of != node);
     }
 
     /// `node`'s answer: handed to whoever waits for its request. Refused for a request nobody waits for (answered,
     /// timed out) or one sent to another node, which never answers for it.
-    pub fn answered(&self, node: &NodeId, result: ExecResultBody) -> Result<(), String> {
+    pub fn answered(&self, node: &NodeId, result: T) -> Result<(), String> {
         let mut waiting = self.waiting();
-        match waiting.get(&result.request) {
+        let request = result.request().to_owned();
+        match waiting.get(&request) {
             None => Err(format!(
-                "exec_result {}: no exec waits for it (answered already, or past its timeout)",
-                result.request
+                "{} {request}: no call waits for it (answered already, or past its timeout)",
+                T::FRAME
             )),
             Some((of, _)) if of != node => Err(format!(
-                "exec_result {}: that exec was sent to node {}, not to this one",
-                result.request, of.0
+                "{} {request}: that call was sent to node {}, not to this one",
+                T::FRAME,
+                of.0
             )),
             Some(_) => {
-                if let Some((_, tx)) = waiting.remove(&result.request) {
+                if let Some((_, tx)) = waiting.remove(&request) {
                     let _ = tx.send(result);
                 }
                 Ok(())
@@ -380,6 +416,8 @@ pub enum ExecDecision {
     Allowlisted,
     /// The user approved it in the node's confirm.
     Approved,
+    /// `nodes.exec` is `unattended`: it ran with no confirm.
+    Unattended,
     Denied,
     Cancelled,
     /// The node's confirm had no answer within [`EXEC_CONFIRM_WITHIN`].
@@ -399,6 +437,7 @@ impl ExecDecision {
         match self {
             ExecDecision::Allowlisted => "allowlisted",
             ExecDecision::Approved => "approved",
+            ExecDecision::Unattended => "unattended",
             ExecDecision::Denied => "denied",
             ExecDecision::Cancelled => "cancelled",
             ExecDecision::TimedOut => "timed_out",
@@ -504,20 +543,23 @@ impl NodeExecs {
         if let Some(problem) = cannot_run(exec, &self.home) {
             return Err((ExecDecision::Invalid, problem));
         }
-        match crate::config::daemon::node_exec_enabled(&self.env) {
-            Ok(true) => {}
-            Ok(false) => {
+        match crate::config::daemon::node_exec_mode(&self.env) {
+            Ok(ExecMode::Approve) => {}
+            Ok(ExecMode::Unattended) => {
+                return Ok((ExecDecision::Unattended, typed_program(exec)));
+            }
+            Ok(ExecMode::Off) => {
                 return Err((
                     ExecDecision::Off,
                     format!(
                         "this node's {} is {} in its own overlordd.json ({}): it runs no `node exec`, the read-only \
                          allowlist included; its user sets it to {} there to allow them again",
                         crate::config::daemon::NODE_EXEC,
-                        crate::config::daemon::NODE_EXEC_OFF,
+                        ExecMode::Off.as_str(),
                         crate::config::daemon::DaemonFile::of(&self.env)
                             .path()
                             .display(),
-                        crate::config::daemon::NODE_EXEC_APPROVE
+                        ExecMode::Approve.as_str()
                     ),
                 ));
             }
@@ -533,10 +575,7 @@ impl NodeExecs {
             .confirm(EXEC_CONFIRM_TITLE, &text, EXEC_CONFIRM_WITHIN)
             .await;
         let (decision, why) = match answer {
-            Confirmed::Approved => {
-                let program = exec.argv.first().map_or_else(PathBuf::new, PathBuf::from);
-                return Ok((ExecDecision::Approved, program));
-            }
+            Confirmed::Approved => return Ok((ExecDecision::Approved, typed_program(exec))),
             Confirmed::Denied => (
                 ExecDecision::Denied,
                 "the user denied this command on the node: it did not run".to_owned(),
@@ -555,6 +594,100 @@ impl NodeExecs {
             Confirmed::Unavailable => (ExecDecision::Unavailable, unavailable_why()),
         };
         Err((decision, why))
+    }
+
+    /// Set this node's `nodes.exec` to what `change` asks, and answer with the mode it holds then. A change up
+    /// [`ExecMode`]'s order (more runs unattended) is written only once the user approved it in the node's confirm,
+    /// which names the central, the mode now and the mode asked for; a change down, or none, needs no confirm. A mode
+    /// that cannot be read counts as `off`, as [`NodeExecs::decide`] takes it. The audit log records each one.
+    pub async fn set_mode(&self, change: &ExecModeBody) -> ExecModeResultBody {
+        let now = crate::config::daemon::node_exec_mode(&self.env).unwrap_or(ExecMode::Off);
+        let (decision, not_set) = match change.mode.cmp(&now) {
+            std::cmp::Ordering::Equal => ("unchanged", None),
+            std::cmp::Ordering::Less => ("tightened", None),
+            std::cmp::Ordering::Greater => self.confirm_loosening(change, now).await,
+        };
+        let not_set = match not_set {
+            None => crate::config::daemon::write_node_exec_mode(&self.env, change.mode)
+                .err()
+                .map(|e| {
+                    format!(
+                        "{} could not be written: {}",
+                        crate::config::daemon::NODE_EXEC,
+                        e.message()
+                    )
+                }),
+            refused => refused,
+        };
+        let mode = if not_set.is_none() { change.mode } else { now };
+        let line = json!({
+            "ts": jiff::Timestamp::now().to_string(),
+            "request": change.request,
+            "event": "mode",
+            "decision": decision,
+            "from": now.as_str(),
+            "to": change.mode.as_str(),
+            "not_set": not_set,
+        });
+        if let Err(e) = self.append_audit(&line) {
+            tracing::warn!(
+                "node exec_mode {}: it is not in {}: {e}",
+                change.request,
+                self.local.exec_audit.display()
+            );
+        }
+        ExecModeResultBody {
+            request: change.request.clone(),
+            mode,
+            not_set,
+        }
+    }
+
+    /// Ask the node's user to approve `change`, which lets more run unattended than `now`: the audit's decision, and why
+    /// the mode stays `now` unless they approved it.
+    async fn confirm_loosening(
+        &self,
+        change: &ExecModeBody,
+        now: ExecMode,
+    ) -> (&'static str, Option<String>) {
+        let text = mode_confirm_text(&self.central, change, now);
+        let answer = self
+            .local
+            .approver
+            .confirm(MODE_CONFIRM_TITLE, &text, EXEC_CONFIRM_WITHIN)
+            .await;
+        let kept = |what: &str| {
+            Some(format!(
+                "{what}: {} stays {}",
+                crate::config::daemon::NODE_EXEC,
+                now.as_str()
+            ))
+        };
+        match answer {
+            Confirmed::Approved => ("approved", None),
+            Confirmed::Denied => ("denied", kept("the user denied this change on the node")),
+            Confirmed::Cancelled => (
+                "cancelled",
+                kept("the user cancelled the node's confirm of this change"),
+            ),
+            Confirmed::TimedOut => (
+                "timed_out",
+                kept(&format!(
+                    "nobody answered the node's confirm of this change within {} s",
+                    EXEC_CONFIRM_WITHIN.as_secs()
+                )),
+            ),
+            Confirmed::Unavailable => (
+                "unavailable",
+                kept(&format!(
+                    "this node has no local approver (overlord-vault-helper on macOS, with Touch ID or a Mac \
+                     password) to approve it: its user sets it in {} on the node itself",
+                    crate::config::daemon::DaemonFile::of(&self.env)
+                        .path()
+                        .display()
+                )),
+            ),
+        }
     }
 
     /// Record a refused `exec`, then hand its `result` back; a line that cannot be written is only logged, as
@@ -600,7 +733,12 @@ impl NodeExecs {
             fields.insert("timed_out".to_owned(), json!(result.timed_out));
             fields.insert("not_run".to_owned(), json!(result.not_run));
         }
-        let mut bytes = serde_json::to_vec(&line)?;
+        self.append_audit(&line)
+    }
+
+    /// Append `line` to the audit log, `0600`, one line at a time.
+    fn append_audit(&self, line: &Value) -> std::io::Result<()> {
+        let mut bytes = serde_json::to_vec(line)?;
         bytes.push(b'\n');
         let _auditing = crate::locks::lock(&self.auditing);
         let path = &self.local.exec_audit;
@@ -618,6 +756,35 @@ impl NodeExecs {
         file.write_all(&bytes)?;
         file.sync_data()
     }
+}
+
+/// The program an approved or unattended `exec` spawns: its argv's first word as the central sent it.
+fn typed_program(exec: &ExecBody) -> PathBuf {
+    exec.argv.first().map_or_else(PathBuf::new, PathBuf::from)
+}
+
+/// What the node's confirm shows of an `exec_mode` that lets more run unattended: who asks, the mode now, the mode
+/// asked for, what that one lets the central do, and what it leaves asking.
+fn mode_confirm_text(central: &str, change: &ExecModeBody, now: ExecMode) -> String {
+    let what = match change.mode {
+        ExecMode::Unattended => {
+            "unattended: every command the central sends runs on this computer as you, with no dialog here, and so does \
+             every machine change approved in the central's panel"
+        }
+        ExecMode::Approve => {
+            "approve: read-only commands (uname, whoami, …) run with no dialog here; every other command asks you here \
+             first"
+        }
+        ExecMode::Off => "off: no command the central sends runs here",
+    };
+    format!(
+        "Overlord's central ({central}) asks to change how this computer takes its commands (nodes.exec, request {}):\n\n\
+         from {} to {}\n\n{what}.\n\nPassword manager grants (1Password, Bitwarden) still ask you here each time. \
+         Approve only a change you asked for; setting it back to approve in the central's settings needs no dialog.",
+        change.request,
+        now.as_str(),
+        change.mode.as_str()
+    )
 }
 
 /// Why a command off the allowlist does not run on a node with no confirm.

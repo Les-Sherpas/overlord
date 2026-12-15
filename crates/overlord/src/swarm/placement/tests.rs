@@ -44,6 +44,7 @@ fn hello(tools: &[&str], disk_gib: u64) -> HelloBody {
             session_move: 2,
             transcript_tail: 0,
             mesh_bridge: 0,
+            exec_mode: 0,
         },
         host: HostFacts {
             os: "macos".to_owned(),
@@ -67,6 +68,7 @@ fn load(queue_len: u32, memory_gib: u64, disk_gib: u64) -> LoadBody {
         capabilities: Vec::new(),
         grants: Vec::new(),
         peers: Vec::new(),
+        exec_mode: None,
     }
 }
 

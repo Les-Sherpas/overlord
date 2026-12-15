@@ -22,6 +22,7 @@
 pub mod approval;
 pub mod channel;
 pub mod enroll;
+pub mod exec_setting;
 pub mod follow;
 pub mod host;
 pub mod http;

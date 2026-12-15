@@ -441,6 +441,8 @@ async fn a_refused_cancelled_or_unanswered_approval_opens_nothing() {
     }
 }
 
+/// `nodes.exec` turns off the node's confirm of the central's commands, never a vault grant's: with it `unattended`, a
+/// grant still asks the user's approval on the node, and a refused one opens nothing.
 #[tokio::test]
 async fn a_grant_out_of_range_without_session_or_items_is_refused_before_any_approval() {
     let rig = holding().await;

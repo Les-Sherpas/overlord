@@ -21,9 +21,10 @@
 //!    screen showing the full command, its directory, the session that asked and its why (quoted as the session's
 //!    claim), then Touch ID or the Mac password ([`NodeApprovals::execute`]). Denied, cancelled or unanswered within
 //!    [`LOCAL_CONFIRM_WITHIN`], nothing runs: the central gets a `prompt_cancelled` `error` frame naming the `run`, and
-//!    the session a notice. A node with no confirm (not macOS, no helper) runs no machine change: `op_failed`. Once
-//!    approved there, the command runs in the session's directory with no stdin and its output and exit code go back
-//!    to the session as a notice.
+//!    the session a notice. A node with no confirm (not macOS, no helper) runs no machine change: `op_failed`. A node
+//!    whose own `nodes.exec` is `unattended` (its user approved that on the node, [`super::node_exec`]) draws no
+//!    confirm: the card's approval in the central's panel is the user's yes. Once approved there, the command runs in
+//!    the session's directory with no stdin and its output and exit code go back to the session as a notice.
 //! 6. A `sudo` in it asks for the password on the node itself, in the OS's own dialog ([`PasswordPrompt`]: `sudo`'s
 //!    askpass, macOS's dialog through `osascript`); the user types it there. A cancelled prompt is answered to the
 //!    central with a `prompt_cancelled` `error` frame naming the `run`, and its card says so.
@@ -49,8 +50,8 @@ use std::time::Duration;
 use overlord_core::exec::{Call, Exec};
 use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::{
-    ApprovalBody, ApproveBody, AskApprovalBody, Body, DenyBody, ErrorBody, ErrorCode, FrameId,
-    NodeId, Op, OpBody, Sha256,
+    ApprovalBody, ApproveBody, AskApprovalBody, Body, DenyBody, ErrorBody, ErrorCode, ExecMode,
+    FrameId, NodeId, Op, OpBody, Sha256,
 };
 use sha2::Digest as _;
 
@@ -782,6 +783,8 @@ pub struct NodeApprovals {
     /// `nodes.approval-request-ttl-seconds`: a request unanswered past it is forgotten and never runs.
     request_ttl: Duration,
     requests: Mutex<BTreeMap<String, NodeRequest>>,
+    /// The node daemon's environment: its `nodes.exec` is read at each run ([`NodeApprovals::confirmed`]).
+    env: Env,
 }
 
 impl NodeApprovals {
@@ -804,6 +807,7 @@ impl NodeApprovals {
             run_for: run_for(env),
             request_ttl: request_ttl(env),
             requests: Mutex::new(BTreeMap::new()),
+            env: env.clone(),
         }
     }
 
@@ -1107,9 +1111,10 @@ impl NodeApprovals {
         self.tell(&run.session, &text).await;
     }
 
-    /// Draw the node's own confirm of `run`: true when the user approved it. Otherwise nothing runs: the central hears
-    /// why (`prompt_cancelled` for an answer of the user's or none in time, `op_failed` for a node with no confirm),
-    /// and so does the session.
+    /// Draw the node's own confirm of `run`: true when the user approved it, or with no dialog when this node's
+    /// `nodes.exec` is `unattended` (the user approved the card in the central's panel). Otherwise nothing runs: the
+    /// central hears why (`prompt_cancelled` for an answer of the user's or none in time, `op_failed` for a node with
+    /// no confirm), and so does the session.
     async fn confirmed(&self, run: &ApprovedRun) -> bool {
         let answer = self
             .approver
