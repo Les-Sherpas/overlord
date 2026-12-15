@@ -26,6 +26,7 @@ use super::run::{
 use super::source::UpgradeSource;
 use super::store::{Upgrade, last_for, latest as newest_upgrade, open_upgrade};
 use crate::config::stored::{AUTO_CHOICES, AUTO_DEFAULT, UPGRADE_AUTO};
+use crate::github_app::daemon::GhAuth;
 use crate::store::stored::stored_choice;
 use crate::store::workspaces::host_workspace;
 
@@ -369,10 +370,11 @@ pub async fn upgrade_now(
 /// Check now: ask `channel` for the newest release as the advise pass does, the answer (or its failure) kept in
 /// `<state>/upgrade/latest.json` for every reader. Nothing is handed off. Blocks on `gh`: run it off the async workers
 /// and without the db.
-pub fn check_now(deps: &PanelDeps, channel: Channel) -> Latest {
+pub fn check_now(deps: &PanelDeps, app: Option<&GhAuth>, channel: Channel) -> Latest {
     check(
         deps.exec.as_ref(),
         &deps.env,
+        app,
         channel,
         &deps.state,
         deps.clock.now(),

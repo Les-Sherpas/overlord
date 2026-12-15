@@ -386,6 +386,7 @@ impl Fx {
             tickets: TicketHooks::baseline(),
             pause_cron: Arc::new(SetEnabled),
             hooks: Arc::new(NoHooks),
+            github: Arc::new(crate::github_app::daemon::DaemonGithub::none()),
         };
         Fx {
             world,
@@ -1859,16 +1860,16 @@ fn slot_place(fx: &Fx, slot_no: i64) -> String {
 }
 
 async fn adopt_o_r(fx: &Fx) -> Result<(), Error> {
-    crate::merge::attach::adopt_repo_name(
-        &fx.swarm.db,
-        &fx.exec(),
-        fx.told.as_ref(),
-        KEY,
-        "o/r",
-        1234,
-        T0,
-    )
-    .await
+    let exec = fx.exec();
+    let c = crate::merge::attach::AttachCtx {
+        db: &fx.swarm.db,
+        exec: &exec,
+        github: &fx.swarm.github,
+        notify: fx.told.as_ref(),
+        key: KEY,
+        now: T0,
+    };
+    crate::merge::attach::adopt_repo_name(&c, "o/r", 1234).await
 }
 
 /// Old ticket's slot 5 rides o/r#7 of repository 777, which GitHub now names `o/r-old`, where slot 6 already holds

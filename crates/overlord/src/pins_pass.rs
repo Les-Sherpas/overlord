@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use overlord_core::Error;
 use overlord_core::exec::Exec;
-use overlord_core::github::{PrState, url_pr};
+use overlord_core::github::PrState;
 
 use crate::daemon::boot::Pass;
+use crate::github_app::daemon::DaemonGithub;
 use crate::pins::{PrRead, TodoReads, end_due_with, pr_reads_due, todo_reads_due};
 use crate::rpc::backend::BoxFuture;
 use crate::store::workspaces::list_workspaces;
@@ -20,14 +21,14 @@ use crate::vigie::client::Caller;
 use crate::vigie::verbs::CLOSED_STATES;
 
 /// Whether `read`'s pull request is merged or closed; None when GitHub could not say, logged.
-async fn finished(exec: &Arc<dyn Exec>, key: &str, read: &PrRead) -> Option<bool> {
-    let reader = Arc::clone(exec);
+async fn finished(
+    github: &DaemonGithub,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    read: &PrRead,
+) -> Option<bool> {
     let url = format!("https://github.com/{}/pull/{}", read.repo, read.number);
-    let pr = tokio::task::spawn_blocking(move || url_pr(reader.as_ref(), &url))
-        .await
-        .map_err(Error::internal)
-        .and_then(|r| r);
-    match pr {
+    match github.url_pr(exec, &url).await {
         Ok(pr) => Some(pr.state != PrState::Open),
         Err(e) => {
             tracing::info!(
@@ -78,7 +79,10 @@ impl Pass for PinsPass {
                 let due = pr_reads_due(&s.db(), &w.key, now)?;
                 let mut reads = HashMap::new();
                 for read in &due {
-                    reads.insert(read.id.clone(), finished(&self.exec, &w.key, read).await);
+                    reads.insert(
+                        read.id.clone(),
+                        finished(&s.github, &self.exec, &w.key, read).await,
+                    );
                 }
                 if vigie {
                     let waiting = todo_reads_due(&s.db(), &w.key, now)?;

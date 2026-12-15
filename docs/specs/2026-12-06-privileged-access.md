@@ -158,14 +158,16 @@ On `vault` `grant {provider, duration_s, reason, session, items}`:
    reason: `refused` `invalid`, before any prompt.
 2. A grant of the provider already open for the same session, covering every item asked, with refs left: answered
    `granted` with it, `reused: true`.
-3. The helper's `approve`, at most 120 s, with a text the node writes: `Session <session> asks for <provider> access
-   for <duration> to: <items>. Overlord says: “<reason>”`. The session, items and reason come from the central: each
-   control or bidirectional formatting character (a newline included) becomes a space, curly double quotes become
-   straight, and the reason is cut to 200 characters. It draws Touch ID (the Mac password where Touch ID is off) and,
+3. The helper's `approve`, at most 120 s, with three lines the node writes: `unlock <Provider> for <duration>` (macOS
+   puts the helper's name before it; `1Password`/`Bitwarden`, `1 hour 30 minutes`), `Requested by <session>:
+   “<reason>”` and `Items: <items>`. The session, items and reason come from the central: each control or
+   bidirectional formatting character (a newline included) becomes a space, so none adds a line, curly double quotes
+   become straight, and the shown reason is cut at a word to 60 characters with `…` (the grant keeps it whole, up to
+   200). It draws Touch ID (the Mac password where Touch ID is off) and,
    approved, reads the master password item. Denied, cancelled or timed out: `refused` (`denied`, `cancelled`,
    `timed_out`). A grant of the same provider already open lends its signed-in vault session: no sign-in, and the
    session signs out when the last grant sharing it closes.
-4. No item yet: the helper's `ask` draws a native password prompt (`Overlord: <provider> account password for <node>`);
+4. No item yet: the helper's `ask` draws a native password prompt (`Your <Provider> password`);
    cancelled is `refused` `cancelled`.
 5. Sign in (below). A stored password that fails is asked once through `ask` and retried once. A password that signs
    in is stored (`store`) when it did not come from the item.
@@ -324,7 +326,19 @@ The guard (`overlord guard check`, run by `overlord-merge-guard.ts` on every `to
 overlordd reads the change in that `cwd` (commit: `git diff --cached`; push: `git log -p HEAD --not --remotes`, the
 commits no remote-tracking ref holds, so lines the remote's default branch or the branch's own remote head already has,
 such as those a rebase onto main carries, are never scanned again) and checks every added line against the cleaner.
-Every value a grant resolved counts, whatever its vault field type. A hit refuses the command under rule
+Every value a grant resolved counts, whatever its vault field type. An added line whose every matching form already
+occurs in the base version of the same file is no hit (`git show <base>:<file>`). The base, for a commit and a push
+alike, is the tip of `origin`'s default branch as the remote reports it (`git ls-remote --symref origin HEAD`), used
+only when the checkout already holds that commit; never a local ref (`origin/HEAD`, `origin/main`, `HEAD`), which the
+session can move. No `origin`, an unreachable remote or an unfetched tip: no base, every hit stands. A value absent
+from that file, present only in another file of the base, or only on a branch the session pushed, still hits.
+Accepted risk: a value already in a file on the default branch is silently re-pushable inside that same file, and a
+value an earlier unscanned commit planted there (before cleaning was active, or pushed outside the guard) is no longer
+flagged in that file (a public login a grant once handed out as a username field, repeated across
+`machine-credentials.yaml`, was refused on every new entry). `origin`'s URL is the checkout's own config: a session that
+repoints it to a repository it controls chooses the base, as it already chooses the push target; this exemption is
+therefore only as strong as the guard's refusal to plant a value in such a repository first (this scan on every push,
+and the rules on writes outside `git`, such as `gh api .../contents`). A hit refuses the command under rule
 `secret-scan`, naming `file:line`, never the value; it writes a `vault.scan` audit row.
 
 ## 8. Agent environment

@@ -47,6 +47,7 @@ fn version(ctx: &Ctx) -> Result<Output, Error> {
         Some(state) if !ctx.args.flag("no-fetch") => Some(release::check(
             ctx.exec.as_ref(),
             &ctx.env,
+            None,
             channel,
             state,
             ctx.clock.now(),

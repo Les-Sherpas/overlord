@@ -164,8 +164,8 @@ func ask(_ options: [String: String]) -> Never {
     let alert = NSAlert()
     alert.messageText = title
     alert.informativeText = kind == "code"
-        ? "Type the two-step login code. Overlord uses it once to sign in."
-        : "Type the account's master password. Overlord keeps it in your login keychain, read only after you approve."
+        ? "Overlord uses it once to sign in."
+        : "Overlord keeps it in your login keychain and reads it only after Touch ID."
     alert.alertStyle = .informational
     alert.addButton(withTitle: "OK")
     alert.addButton(withTitle: "Cancel")
@@ -244,7 +244,7 @@ func confirm(_ options: [String: String]) -> Never {
     app.setActivationPolicy(.accessory)
     let alert = NSAlert()
     alert.messageText = title
-    alert.informativeText = "Read all of it before you approve. Approve asks for Touch ID or your Mac password next."
+    alert.informativeText = "Read it all, then approve with Touch ID or your Mac password."
     alert.alertStyle = .warning
     alert.addButton(withTitle: "Deny")
     alert.addButton(withTitle: "Approve")

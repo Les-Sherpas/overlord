@@ -219,6 +219,7 @@ fn download(url: &str, file: &Path, env: &Env, exec: &dyn Exec) -> Result<(), St
     gh_download(
         exec,
         env,
+        None,
         repo,
         &[
             "release",
@@ -335,6 +336,7 @@ fn install_app(pin: &Pin, env: &Env, exec: &dyn Exec) -> Result<String, String> 
     gh_download(
         exec,
         env,
+        None,
         repo,
         &[
             "release",

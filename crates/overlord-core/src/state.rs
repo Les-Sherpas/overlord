@@ -92,16 +92,21 @@ pub(crate) const VIGIE_WEBHOOK_KEY_FILE: &str = "vigie-webhook-key";
 pub const GITHUB_APP_FILE: &str = "github-app.json";
 /// The GitHub App's RSA private key, in the state dir, 0600: what mints every session's GitHub token.
 pub const GITHUB_APP_KEY_FILE: &str = "github-app.pem";
+/// overlordd's own GitHub App's (`overlord`) id and slug (`{"app_id", "slug"}`), in the state dir, 0600.
+pub const GITHUB_DAEMON_APP_FILE: &str = "github-app-overlordd.json";
+/// overlordd's own GitHub App's RSA private key, in the state dir, 0600: what mints the token overlordd reads, lands
+/// and reruns CI with.
+pub const GITHUB_DAEMON_APP_KEY_FILE: &str = "github-app-overlordd.pem";
 /// A node's identity, its Ed25519 private key with it, in the state dir, 0600.
 pub(crate) const NODE_IDENTITY_FILE: &str = "node-identity.json";
 /// The central's long-term Ed25519 key, which its nodes pin and its uplink handshakes sign with, in the state dir, 0600.
 pub(crate) const CENTRAL_KEY_FILE: &str = "central-key";
 
 /// The state dir's secrets: what reaches overlordd or another session as someone else (the previous release's
-/// session-host socket, the API token, the enroll token, Mimic's key, Vigie's token and webhook key, the GitHub App's
-/// key), the central as this machine (a node's identity), or a node as its central (the central's key). The guard bars
+/// session-host socket, the API token, the enroll token, Mimic's key, Vigie's token and webhook key, the GitHub Apps'
+/// keys), the central as this machine (a node's identity), or a node as its central (the central's key). The guard bars
 /// a session from them; the file API never serves them.
-pub const SECRET_FILES: [&str; 10] = [
+pub const SECRET_FILES: [&str; 12] = [
     SESSION_HOST_SOCKET,
     API_TOKEN_FILE,
     WEB_ENROLL_TOKEN_FILE,
@@ -112,6 +117,8 @@ pub const SECRET_FILES: [&str; 10] = [
     GITHUB_APP_FILE,
     GITHUB_APP_KEY_FILE,
     CENTRAL_KEY_FILE,
+    GITHUB_DAEMON_APP_FILE,
+    GITHUB_DAEMON_APP_KEY_FILE,
 ];
 
 /// The `state` volume (db, bind files, filled briefs and Slack pacing files).
@@ -396,9 +403,9 @@ pub fn open_lock_file(path: &Path) -> Result<File, Error> {
 )]
 mod tests {
     use super::{
-        GITHUB_APP_FILE, GITHUB_APP_KEY_FILE, SECRET_FILES, SESSION_HOST_SOCKET, StateDir,
-        TEST_MARK, api_port, env_path, hhmm, iso, iso_millis, open_lock_file, parse_ts,
-        refuse_live,
+        GITHUB_APP_FILE, GITHUB_APP_KEY_FILE, GITHUB_DAEMON_APP_FILE, GITHUB_DAEMON_APP_KEY_FILE,
+        SECRET_FILES, SESSION_HOST_SOCKET, StateDir, TEST_MARK, api_port, env_path, hhmm, iso,
+        iso_millis, open_lock_file, parse_ts, refuse_live,
     };
     use crate::{Env, Error};
     use std::fs::TryLockError;
@@ -446,6 +453,8 @@ mod tests {
             dir.path().join(GITHUB_APP_FILE),
             dir.path().join(GITHUB_APP_KEY_FILE),
             dir.central_key_file(),
+            dir.path().join(GITHUB_DAEMON_APP_FILE),
+            dir.path().join(GITHUB_DAEMON_APP_KEY_FILE),
         ] {
             let name = path.file_name().unwrap().to_str().unwrap();
             assert!(SECRET_FILES.contains(&name), "{name}");

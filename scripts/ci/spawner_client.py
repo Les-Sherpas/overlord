@@ -115,8 +115,12 @@ def main():
         assert os.path.exists(f"/proc/{pid}"), "the detached sleeper runs"
         assert ask(path, {"op": "reap", "user": user}) == {"done": {"ok": True}}
         for _ in range(50):
-            if not os.path.exists(f"/proc/{pid}") or open(f"/proc/{pid}/stat").read().split()[2] == "Z":
-                sys.exit(0)
+            try:
+                with open(f"/proc/{pid}/stat") as stat:
+                    if stat.read().split()[2] == "Z":
+                        sys.exit(0)
+            except (FileNotFoundError, ProcessLookupError):
+                sys.exit(0)  # the sleeper is gone between two reads: reaped, which is what this verb asserts
             time.sleep(0.1)
         sys.exit(1)
     sys.exit(f"unknown verb {verb}")

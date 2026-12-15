@@ -2,6 +2,37 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.21.0](https://github.com/Les-Sherpas/overlord/compare/v10.20.0...v10.21.0) (2026-12-15)
+
+
+### Features
+
+* **github:** sessions get GitHub tokens from overlordd (`POST /api/github/token`, `overlord git-credential`, a `gh` shim) ([#149](https://github.com/Les-Sherpas/overlord/issues/149)) ([2b5eb64](https://github.com/Les-Sherpas/overlord/commit/2b5eb6471382515a8890d70bc554116f9dcc2558))
+* **github:** sessions get per-repository GitHub App tokens ([#160](https://github.com/Les-Sherpas/overlord/issues/160)) ([6876fa0](https://github.com/Les-Sherpas/overlord/commit/6876fa027018df2aa75134a4f520a026e0b83563))
+* **isolation:** sessions run as their own Unix users ([#149](https://github.com/Les-Sherpas/overlord/issues/149)) ([2b5eb64](https://github.com/Les-Sherpas/overlord/commit/2b5eb6471382515a8890d70bc554116f9dcc2558))
+* **isolation:** with_credentials runs as the calling session's Unix user under isolation ([#149](https://github.com/Les-Sherpas/overlord/issues/149)) ([2b5eb64](https://github.com/Les-Sherpas/overlord/commit/2b5eb6471382515a8890d70bc554116f9dcc2558))
+* **merge:** merge.ignored-checks is empty by default (it was `pr / macos`) ([#163](https://github.com/Les-Sherpas/overlord/issues/163)) ([f684fba](https://github.com/Les-Sherpas/overlord/commit/f684fba574a9800bf8a2e423a0bccf4bd1fa11de))
+* **node:** harden node exec, approvals, vault grants, node releases and the uplink ([#148](https://github.com/Les-Sherpas/overlord/issues/148)) ([888c0a6](https://github.com/Les-Sherpas/overlord/commit/888c0a6d19f01c06febce42629fffb961cbef508))
+* **security:** API scopes, per-role MCP defaults, user approvals, untrusted notices ([#150](https://github.com/Les-Sherpas/overlord/issues/150)) ([5e6cb80](https://github.com/Les-Sherpas/overlord/commit/5e6cb8059fd3ea4ab027a495f31d35a5cb9104f5))
+* **server:** run an Overlord server as an uncapped compose stack ([#165](https://github.com/Les-Sherpas/overlord/issues/165)) ([cc5ec55](https://github.com/Les-Sherpas/overlord/commit/cc5ec55c407e81cfc1c7fd5fb8f83ca37c1e7863))
+
+
+### Bug Fixes
+
+* **ci-main:** a main run that a newer push cancelled is no longer reported red ([#163](https://github.com/Les-Sherpas/overlord/issues/163)) ([f684fba](https://github.com/Les-Sherpas/overlord/commit/f684fba574a9800bf8a2e423a0bccf4bd1fa11de))
+* **credentials:** refuse output transforms behind shell options and += assignments ([#157](https://github.com/Les-Sherpas/overlord/issues/157)) ([76e980a](https://github.com/Les-Sherpas/overlord/commit/76e980ac960277b1374193952aea6db62fc00131))
+* **guard:** close the security study's guard gaps for non-main sessions ([#147](https://github.com/Les-Sherpas/overlord/issues/147)) ([061a0d4](https://github.com/Les-Sherpas/overlord/commit/061a0d4aa298824c74f6328facd7f362608860b1))
+* **guard:** guard launches never spends a push yes ([#156](https://github.com/Les-Sherpas/overlord/issues/156)) ([2de1ea6](https://github.com/Les-Sherpas/overlord/commit/2de1ea688f0234c276588594a79b240d4d77edab))
+* **guard:** refuse a scratch push after a nested shell repointed the remote ([#155](https://github.com/Les-Sherpas/overlord/issues/155)) ([c4ae00e](https://github.com/Les-Sherpas/overlord/commit/c4ae00e47150b1084691288c01f82498dd74acca))
+* **guard:** secret scan of a push skips what a remote already holds ([#161](https://github.com/Les-Sherpas/overlord/issues/161)) ([4d077d3](https://github.com/Les-Sherpas/overlord/commit/4d077d3819986f467b07281f8032d83dff5d07b6))
+* **guard:** workers can no longer reach GitHub admin endpoints, MCP delivery tools, git hooks/config, opaque scripts, or run when the guard checker is down ([#147](https://github.com/Les-Sherpas/overlord/issues/147)) ([061a0d4](https://github.com/Les-Sherpas/overlord/commit/061a0d4aa298824c74f6328facd7f362608860b1))
+* **lavish:** override cross-spawn to 7.1.2 (ReDoS) ([#146](https://github.com/Les-Sherpas/overlord/issues/146)) ([602a69e](https://github.com/Les-Sherpas/overlord/commit/602a69e3db5a6b4c25a1d66f37fe3afc7b471b5c))
+* **node:** a session moved back to the central keeps its overlord MCP tools ([#141](https://github.com/Les-Sherpas/overlord/issues/141)) ([8c57735](https://github.com/Les-Sherpas/overlord/commit/8c5773560aacdf48be5b7278866cc9cf66b1d2e6))
+* **quality:** six minor behaviour bugs from round 3 ([#169](https://github.com/Les-Sherpas/overlord/issues/169)) ([99c868d](https://github.com/Les-Sherpas/overlord/commit/99c868dcc550b02c54f4c451b3d949e667ad5860))
+* **release:** Developer ID sign Overlord.app, attest provenance, audit Rust deps, confine release secrets ([#142](https://github.com/Les-Sherpas/overlord/issues/142)) ([c48228d](https://github.com/Les-Sherpas/overlord/commit/c48228d52e8e2232054a334868269c1764df930e))
+* **release:** Overlord.app is Developer ID signed (notarised once the notary key is set); release files carry build provenance ([#142](https://github.com/Les-Sherpas/overlord/issues/142)) ([c48228d](https://github.com/Les-Sherpas/overlord/commit/c48228d52e8e2232054a334868269c1764df930e))
+* **sweeper:** a resolved note on an unassigned ticket no longer stops the broadcast ([#154](https://github.com/Les-Sherpas/overlord/issues/154)) ([cff76ef](https://github.com/Les-Sherpas/overlord/commit/cff76efccfeac7c74724e690c88ffc4f037a62be))
+
 ## [10.20.0](https://github.com/Les-Sherpas/overlord/compare/v10.19.0...v10.20.0) (2026-12-14)
 
 

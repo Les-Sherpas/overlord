@@ -132,6 +132,7 @@ impl Fx {
             tickets: TicketHooks::baseline(),
             pause_cron: Arc::new(SetEnabled),
             hooks: Arc::new(NoHooks),
+            github: Arc::new(crate::github_app::daemon::DaemonGithub::none()),
         };
         Fx {
             _world: world,

@@ -750,7 +750,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::string("provider").help("1password or bitwarden; default: either"),
                 Opt::strings("items").required().help("1 to 16 items the grant covers, each an item's title or id (GitHub), or vault/item for 1Password (Private/GitHub); shown on the approval"),
                 Opt::string("duration").help("5m to 360m, or 1h to 6h; default 15m"),
-                Opt::string("reason").required().help("why, shown on the approval (1 to 200 characters)"),
+                Opt::string("reason").required().help("why, short and plain, e.g. \"AWS admin for the sesame rollout\": Touch ID shows its first 60 characters (1 to 200)"),
             ])),
             ("search", keyed_verb("Find items of your grant by title, among the items it covers: their fields' refs, never a value. Prints {grant, items: [{provider, vault, item, id, fields: [{label, type, ref}]}]}.", vec![
                 Opt::positional("query").help("words of the item's title"),

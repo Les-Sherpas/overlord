@@ -3,7 +3,8 @@
 use std::fmt::Debug;
 use std::time::Duration;
 
-use overlord_core::Error;
+use overlord_core::http::HttpClient;
+use overlord_core::{Env, Error};
 use serde_json::Value;
 
 use crate::rpc::backend::BoxFuture;
@@ -31,6 +32,53 @@ pub struct GithubResponse {
 
 pub trait GithubHttp: Send + Sync + Debug {
     fn send(&self, request: GithubRequest) -> BoxFuture<'_, GithubResponse>;
+}
+
+/// api.github.com through overlord's [`HttpClient`]: the environment's routes answer it in a test (a fake GitHub on
+/// `https://api.github.com`), and a sealed test environment never reaches the network.
+#[derive(Debug)]
+pub struct EnvGithub {
+    client: HttpClient,
+}
+
+impl EnvGithub {
+    pub fn new(env: &Env) -> Result<EnvGithub, Error> {
+        Ok(EnvGithub {
+            client: HttpClient::new(env)?,
+        })
+    }
+}
+
+impl GithubHttp for EnvGithub {
+    fn send(&self, request: GithubRequest) -> BoxFuture<'_, GithubResponse> {
+        Box::pin(async move {
+            let url = format!("{API_ROOT}{}", request.path);
+            let authorization = format!("Bearer {}", request.bearer);
+            let headers = [
+                ("authorization", authorization.as_str()),
+                ("accept", "application/vnd.github+json"),
+                ("x-github-api-version", "2022-11-28"),
+                ("content-type", "application/json"),
+            ];
+            let reply = self
+                .client
+                .raw(
+                    if request.post { "POST" } else { "GET" },
+                    &url,
+                    &headers,
+                    request.body.as_ref().map(Value::to_string),
+                    Some(TIMEOUT),
+                )
+                .await
+                .map_err(|e| {
+                    Error::Unanswered(format!("GitHub did not answer {}: {e}", request.path))
+                })?;
+            Ok(GithubResponse {
+                status: reply.status,
+                body: serde_json::from_str(&reply.body).unwrap_or(Value::Null),
+            })
+        })
+    }
 }
 
 /// api.github.com over TLS.

@@ -1411,6 +1411,41 @@ fn a_plain_push_to_a_protected_branch_follows_the_ladder_and_is_recorded() {
     assert_eq!(on_main.pushed.borrow().as_slice(), ["o/r@main"]);
 }
 
+/// Defining an alias runs nothing: a push the alias would make is not recorded, so under `ask-every-time` the yes is
+/// still there for the push that calls it.
+#[test]
+fn defining_an_alias_that_pushes_records_no_push_and_leaves_the_yes() {
+    for definition in [
+        "git config alias.p 'push origin main'",
+        "git config alias.p 'push origin HEAD:main'",
+        "gh alias set p --shell 'git push origin main'",
+    ] {
+        let world = pusher();
+        assert_eq!(check(definition, &world, &ann()), None, "{definition}");
+        assert!(
+            world.pushed.borrow().is_empty(),
+            "{definition} recorded {:?}: a definition must spend no yes",
+            world.pushed.borrow()
+        );
+        assert_eq!(check("git push origin main", &world, &ann()), None);
+        assert_eq!(
+            world.pushed.borrow().as_slice(),
+            ["o/r@main"],
+            "{definition}"
+        );
+    }
+    let world = pusher();
+    assert_eq!(
+        check(
+            "git config alias.p 'push origin main'; git p",
+            &world,
+            &ann()
+        ),
+        None
+    );
+    assert_eq!(world.pushed.borrow().as_slice(), ["o/r@main"]);
+}
+
 fn the_orchestrator() -> Who<'static> {
     Who::new(
         Some("Orch"),

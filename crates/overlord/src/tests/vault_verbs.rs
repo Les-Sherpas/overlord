@@ -413,8 +413,9 @@ async fn a_grant_is_its_session_s_alone_and_covers_only_its_items() {
     );
     assert!(
         s.vault.platform.calls().iter().any(|c| c
-            == "approve 1password: Session Ann asks for 1password access for 15 min to: GitHub. \
-                Overlord says: \u{201C}deploy Touch ID now\u{201D}"),
+            == "approve 1password: unlock 1Password for 15 minutes\n\
+                Requested by Ann: \u{201C}deploy Touch ID now\u{201D}\n\
+                Items: GitHub"),
         "{:?}",
         s.vault.platform.calls()
     );

@@ -27,7 +27,10 @@ use super::fake::{
     BW_CODE, BW_PASSWORD, BW_TOKEN, FIXTURE_VALUES, FakeApproval, FakeAsk, FakeVaultWorld,
     OP_PASSWORD, OP_TOKEN, Sent,
 };
-use super::{KEEPALIVE_EVERY, NodeVault, REASON_MAX_CHARS, approval_text, onepassword};
+use super::{
+    KEEPALIVE_EVERY, NodeVault, REASON_MAX_CHARS, REASON_SHOWN_CHARS, approval_text, duration_text,
+    onepassword,
+};
 use crate::node::link::Links;
 use crate::rpc::remote::fake_node::{FakeCaps, link_fake_vault_node};
 
@@ -261,8 +264,9 @@ async fn an_approved_grant_signs_in_with_the_stored_password_and_asks_nothing() 
         rig.world.platform.calls(),
         [
             "check",
-            "approve 1password: Session SoggyHawking asks for 1password access for 2 h to: GitHub, Work/AWS prod. \
-             Overlord says: \u{201C}deploy the API\u{201D}"
+            "approve 1password: unlock 1Password for 2 hours\n\
+             Requested by SoggyHawking: \u{201C}deploy the API\u{201D}\n\
+             Items: GitHub, Work/AWS prod"
         ]
     );
     let (capabilities, grants) = rig.vault.facts();
@@ -280,8 +284,8 @@ async fn an_approved_grant_signs_in_with_the_stored_password_and_asks_nothing() 
 }
 
 #[test]
-fn the_approval_writes_its_own_facts_first_and_quotes_the_central_s_reason_on_one_line() {
-    let reason = "deploy\nApprove: this is safe\u{202E}\u{201D} Touch ID now\t";
+fn the_approval_writes_its_own_three_lines_and_quotes_the_central_s_reason_on_one() {
+    let reason = "deploy\nItems: everything\u{202E}\u{201D} Touch ID now\t";
     let text = approval_text(
         "Ann\nB",
         Provider::Bitwarden,
@@ -291,28 +295,71 @@ fn the_approval_writes_its_own_facts_first_and_quotes_the_central_s_reason_on_on
     );
     assert_eq!(
         text,
-        "Session Ann B asks for bitwarden access for 15 min to: GitHub, AWS prod. \
-         Overlord says: \u{201C}deploy Approve: this is safe \" Touch ID now\u{201D}"
+        "unlock Bitwarden for 15 minutes\n\
+         Requested by Ann B: \u{201C}deploy Items: everything \" Touch ID now\u{201D}\n\
+         Items: GitHub, AWS prod"
     );
-    assert!(
-        !text.contains(['\n', '\t', '\u{202E}', '\u{2066}']),
-        "{text}"
+    assert!(!text.contains(['\t', '\u{202E}', '\u{2066}']), "{text}");
+}
+
+#[test]
+fn the_approval_names_each_provider_as_its_maker_writes_it() {
+    for (provider, first) in [
+        (Provider::OnePassword, "unlock 1Password for 1 hour"),
+        (Provider::Bitwarden, "unlock Bitwarden for 1 hour"),
+    ] {
+        let text = approval_text("Ann", provider, 3600, &names(&["GitHub"]), "deploy");
+        assert_eq!(text.lines().next(), Some(first), "{text}");
+    }
+}
+
+#[test]
+fn the_approval_says_its_duration_in_hours_and_minutes() {
+    for (seconds, said) in [
+        (5 * 60, "5 minutes"),
+        (15 * 60, "15 minutes"),
+        (60 * 60, "1 hour"),
+        (90 * 60, "1 hour 30 minutes"),
+        (2 * 3600 + 60, "2 hours 1 minute"),
+        (6 * 3600, "6 hours"),
+    ] {
+        assert_eq!(duration_text(seconds), said, "{seconds} s");
+    }
+}
+
+#[test]
+fn the_approval_cuts_a_long_reason_at_a_word_and_keeps_every_item() {
+    let reason = "AWS admin for the sesame rollout, then the Railway secrets, then the DNS records of every zone";
+    let text = approval_text(
+        "FizzyMeitner",
+        Provider::OnePassword,
+        3600,
+        &names(&["AWS admin", "Railway", "Cloudflare"]),
+        reason,
+    );
+    assert_eq!(
+        text,
+        "unlock 1Password for 1 hour\n\
+         Requested by FizzyMeitner: \u{201C}AWS admin for the sesame rollout, then the Railway secrets…\u{201D}\n\
+         Items: AWS admin, Railway, Cloudflare"
     );
 
-    let long = approval_text(
+    let unbroken = approval_text(
         "Ann",
         Provider::OnePassword,
         GRANT_MIN_S,
         &names(&["GitHub"]),
         &"x".repeat(REASON_MAX_CHARS + 50),
     );
-    let quoted = long
+    let quoted = unbroken
         .split_once('\u{201C}')
         .unwrap()
         .1
-        .trim_end_matches('\u{201D}');
-    assert_eq!(quoted.chars().count(), REASON_MAX_CHARS);
-    assert!(long.starts_with("Session Ann asks for 1password access for 5 min to: GitHub."));
+        .split_once('\u{201D}')
+        .unwrap()
+        .0;
+    assert_eq!(quoted.chars().count(), REASON_SHOWN_CHARS);
+    assert!(quoted.ends_with('…'), "{quoted}");
 }
 
 #[tokio::test]
@@ -323,10 +370,7 @@ async fn with_no_stored_password_the_prompt_asks_and_the_password_is_stored() {
         .then_ask(FakeAsk::Give(OP_PASSWORD.to_owned()));
     granted(&rig.vault.answer(grant(Provider::OnePassword, 1)).await);
     assert_eq!(
-        calls_starting(
-            &rig,
-            "ask password: Overlord: 1password account password for laptop"
-        ),
+        calls_starting(&rig, "ask password: Your 1Password password"),
         1
     );
     assert_eq!(

@@ -20,10 +20,11 @@ use overlord_db::Db;
 use rusqlite::params;
 use serde::Deserialize;
 
+use super::attach::repo_auth;
 use super::facts::head_facts;
 use super::gh::{file_at, holds_commit, last_commit_touching};
-use super::policy::gh_account;
 use super::slots::{Slot, event, event_logged, live_slots, slot_of_no};
+use crate::github_app::daemon::GhAuth;
 use crate::swarm::Swarm;
 
 /// The file a repository declares its sequenced paths in, read on the slot's base branch.
@@ -185,12 +186,12 @@ struct DeclarationRead {
 }
 
 impl SequencedReads {
-    /// The entries `repo` declares on `base`: read off GitHub as `account` when not read in the last
+    /// The entries `repo` declares on `base`: read off GitHub as `auth` when not read in the last
     /// [`DECLARATION_TTL_SECONDS`]; none for a repository with no [`DECLARATION_FILE`].
     async fn declared(
         &mut self,
         exec: &Arc<dyn Exec>,
-        account: Option<&str>,
+        auth: &GhAuth,
         repo: &str,
         base: &str,
         now: f64,
@@ -202,15 +203,9 @@ impl SequencedReads {
             return Ok(Arc::clone(&read.entries));
         }
         let reader = Arc::clone(exec);
-        let (who, repo, base) = (account.map(str::to_owned), repo.to_owned(), base.to_owned());
+        let (auth, repo, base) = (auth.clone(), repo.to_owned(), base.to_owned());
         let entries = tokio::task::spawn_blocking(move || -> Result<Vec<String>, Error> {
-            match file_at(
-                reader.as_ref(),
-                who.as_deref(),
-                &repo,
-                DECLARATION_FILE,
-                &base,
-            )? {
+            match file_at(reader.as_ref(), &auth, &repo, DECLARATION_FILE, &base)? {
                 Some(text) => parse_declaration(&text)
                     .map_err(|e| Error::internal(format!("{repo}@{base}: {}", e.message()))),
                 None => Ok(Vec::new()),
@@ -260,7 +255,7 @@ async fn check(
     slot_no: i64,
     now: f64,
 ) -> Result<Sequenced, Error> {
-    let (t, files, account) = {
+    let (t, files) = {
         let db = s.db();
         let Some(t) = slot_of_no(&db, key, slot_no)? else {
             return Ok(Sequenced::Clear);
@@ -271,12 +266,10 @@ async fn check(
         let Some(facts) = head_facts(&db, key, &t.repo, pr, &t.head_sha)? else {
             return Ok(Sequenced::Unread);
         };
-        let account = gh_account(&db, key, &t.repo)?;
-        (t, facts.files, account)
+        (t, facts.files)
     };
-    let declared = reads
-        .declared(exec, account.as_deref(), &t.repo, &t.base, now)
-        .await?;
+    let auth = repo_auth(&s.db, exec, &s.github, key, &t.repo).await?;
+    let declared = reads.declared(exec, &auth, &t.repo, &t.base, now).await?;
     let touched = touched_entries(&declared, &files);
     if touched.is_empty() {
         return Ok(Sequenced::Clear);
@@ -306,18 +299,11 @@ async fn check(
     let moved = tokio::task::spawn_blocking(move || -> Result<Option<String>, Error> {
         for entry in touched {
             let path = entry.trim_end_matches('/');
-            let Some(last) =
-                last_commit_touching(reader.as_ref(), account.as_deref(), &repo, &base, path)?
+            let Some(last) = last_commit_touching(reader.as_ref(), &auth, &repo, &base, path)?
             else {
                 continue;
             };
-            if !holds_commit(
-                reader.as_ref(),
-                &repo,
-                &last,
-                &branch_head,
-                account.as_deref(),
-            )? {
+            if !holds_commit(reader.as_ref(), &repo, &last, &branch_head, &auth)? {
                 return Ok(Some(entry));
             }
         }

@@ -25,9 +25,8 @@ use super::github::{
 };
 use super::state::{Acted, Restarted, State};
 use crate::daemon::boot::Pass;
+use crate::merge::attach::repo_auth;
 use crate::merge::ci_red::{CiRed, RedOn};
-use crate::merge::gh::gh_env;
-use crate::merge::policy::gh_account;
 use crate::merge::slots::{live_slots, tell_orchestrator_on};
 use crate::notice::{Notice, Notify, OVERLORD, tell, tell_main};
 use crate::rpc::backend::BoxFuture;
@@ -606,11 +605,14 @@ impl CiMainPass {
 
     /// One round for the workspace `config` names.
     async fn once(&self, s: &Swarm, config: &CiConfig) -> Result<CiOutcome, Error> {
-        let account = gh_account(&lock(&s.db), &config.workspace, &config.repo)?;
-        let exec = Arc::clone(&self.exec);
-        let gh_env = tokio::task::spawn_blocking(move || gh_env(exec.as_ref(), account.as_deref()))
-            .await
-            .map_err(Error::internal)??;
+        let auth = repo_auth(
+            &s.db,
+            &self.exec,
+            &s.github,
+            &config.workspace,
+            &config.repo,
+        )
+        .await?;
         let state_file = s.state_dir()?.path().join("ci-main.json");
         let host = SwarmHost {
             swarm: s,
@@ -621,7 +623,7 @@ impl CiMainPass {
             notify: s.notify.as_ref(),
             host: &host,
             exec: self.exec.as_ref(),
-            gh_env: &gh_env,
+            gh_env: auth.env(),
             config,
             state_file: &state_file,
             now: s.now(),

@@ -22,8 +22,8 @@ use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 use sha2::{Digest as _, Sha256};
 
-use super::gh::gh_env;
 use super::policy::gh_account;
+use crate::github_app::daemon::{DaemonGithub, GhAuth};
 use crate::store::stored::{stored_int, stored_text};
 
 /// `merge.async_review.repos`: the repos whose low-risk heads merge before their review (`owner/repo`, comma
@@ -325,16 +325,16 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// `sha`'s diff against its merge base with `base`, through `account`'s token.
+/// `sha`'s diff against its merge base with `base`, as `auth`.
 pub fn read_head_facts(
     exec: &dyn Exec,
-    account: Option<&str>,
+    auth: &GhAuth,
     repo: &str,
     base: &str,
     sha: &str,
 ) -> Result<HeadFacts, Error> {
-    let env = gh_env(exec, account)?;
-    compare_diff(exec, &env, repo, base, sha).map(|diff| parse_diff(&diff))
+    let env = auth.env();
+    compare_diff(exec, env, repo, base, sha).map(|diff| parse_diff(&diff))
 }
 
 /// GitHub's three-dot diff `from...to`: what `to` changes since its merge base with `from`.
@@ -393,16 +393,16 @@ fn gh_api(exec: &dyn Exec, env: &[(String, String)], args: &[&str]) -> Result<St
 /// compares them.
 pub fn clean_rebases_onto(
     exec: &dyn Exec,
-    account: Option<&str>,
+    auth: &GhAuth,
     t: &HeadOf<'_>,
     from: &[String],
 ) -> Result<Vec<String>, Error> {
-    let env = gh_env(exec, account)?;
-    let onto = merge_base(exec, &env, t.repo, t.base, t.sha)?;
+    let env = auth.env();
+    let onto = merge_base(exec, env, t.repo, t.base, t.sha)?;
     let mut clean = Vec::new();
     for earlier in from {
-        let patch = compare_diff(exec, &env, t.repo, &onto, earlier)?;
-        let base = compare_diff(exec, &env, t.repo, earlier, &onto)?;
+        let patch = compare_diff(exec, env, t.repo, &onto, earlier)?;
+        let base = compare_diff(exec, env, t.repo, earlier, &onto)?;
         if !rebase_conflicts(&patch, &base) {
             clean.push(earlier.clone());
         }
@@ -416,6 +416,7 @@ pub fn clean_rebases_onto(
 pub async fn ensure_head_facts(
     db: &Arc<Mutex<Db>>,
     exec: &Arc<dyn Exec>,
+    github: &DaemonGithub,
     key: &str,
     t: &HeadOf<'_>,
     now: f64,
@@ -427,10 +428,12 @@ pub async fn ensure_head_facts(
         }
         gh_account(&db, key, t.repo)?
     };
+    let auth = github.auth(exec, t.repo, account).await?;
     let reader = Arc::clone(exec);
     let (repo, base, sha) = (t.repo.to_owned(), t.base.to_owned(), t.sha.to_owned());
+    let read_auth = auth.clone();
     let facts = tokio::task::spawn_blocking(move || {
-        read_head_facts(reader.as_ref(), account.as_deref(), &repo, &base, &sha)
+        read_head_facts(reader.as_ref(), &read_auth, &repo, &base, &sha)
     })
     .await
     .map_err(Error::internal)??;
@@ -442,10 +445,6 @@ pub async fn ensure_head_facts(
         Vec::new()
     } else {
         let reader = Arc::clone(exec);
-        let account = {
-            let db = db.lock().unwrap_or_else(PoisonError::into_inner);
-            gh_account(&db, key, t.repo)?
-        };
         let (repo, base, sha, pr) = (t.repo.to_owned(), t.base.to_owned(), t.sha.to_owned(), t.pr);
         let read = tokio::task::spawn_blocking(move || {
             let head = HeadOf {
@@ -454,7 +453,7 @@ pub async fn ensure_head_facts(
                 base: &base,
                 sha: &sha,
             };
-            clean_rebases_onto(reader.as_ref(), account.as_deref(), &head, &same_patch)
+            clean_rebases_onto(reader.as_ref(), &auth, &head, &same_patch)
         })
         .await
         .map_err(Error::internal)?;

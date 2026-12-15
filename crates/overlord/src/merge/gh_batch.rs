@@ -14,7 +14,8 @@ use overlord_core::json::js_trim;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::gh::{PrView, call_with, gh_env, names_dependency};
+use super::gh::{PrView, call_with, names_dependency};
+use crate::github_app::daemon::GhAuth;
 use crate::store::task_links::ticket_marker;
 
 /// The open pull requests one read lists: GitHub's page size, newest first. A repository with more open than this has
@@ -286,7 +287,7 @@ pub fn read_repo_prs(
     exec: &dyn Exec,
     repo: &str,
     ask: &RepoAsk<'_>,
-    account: Option<&str>,
+    auth: &GhAuth,
 ) -> Result<RepoRead, Error> {
     if ask.is_empty() {
         return Ok(RepoRead::default());
@@ -294,7 +295,7 @@ pub fn read_repo_prs(
     let (owner, name) = repo
         .split_once('/')
         .ok_or_else(|| Error::refused(format!("{repo}: the repository is owner/name")))?;
-    let env = gh_env(exec, account)?;
+    let env = auth.env();
     let mut words: Vec<String> = vec![
         "gh".into(),
         "api".into(),
@@ -313,7 +314,7 @@ pub fn read_repo_prs(
         }
     }
     let argv: Vec<&str> = words.iter().map(String::as_str).collect();
-    let ran = exec.run(&call_with(&argv, &env));
+    let ran = exec.run(&call_with(&argv, env));
     // GitHub answers an unknown pull request with an error beside the others' data, and `gh` then exits non-zero: the
     // data still stands.
     if ran.code != 0 && !ran.out.contains("\"data\"") {
@@ -379,7 +380,13 @@ mod tests {
             open_on: &branches,
             ..RepoAsk::default()
         };
-        let read = read_repo_prs(&exec, "o/r", &ask, Some("octocat")).unwrap();
+        let read = read_repo_prs(
+            &exec,
+            "o/r",
+            &ask,
+            &GhAuth::account("octocat", "tok".to_owned()),
+        )
+        .unwrap();
         let view = &read.prs[&7];
         assert_eq!(
             (
@@ -434,10 +441,10 @@ mod tests {
             prs: &[7],
             ..RepoAsk::default()
         };
-        let err = read_repo_prs(&exec, "o/r", &prs, None).unwrap_err();
+        let err = read_repo_prs(&exec, "o/r", &prs, &GhAuth::active()).unwrap_err();
         assert!(err.message().contains("HTTP 502"), "{}", err.message());
         assert_eq!(
-            read_repo_prs(&exec, "o/r", &RepoAsk::default(), None).unwrap(),
+            read_repo_prs(&exec, "o/r", &RepoAsk::default(), &GhAuth::active()).unwrap(),
             RepoRead::default()
         );
         assert_eq!(exec.calls().len(), 1);
@@ -492,7 +499,7 @@ mod tests {
             open_list: true,
             ..RepoAsk::default()
         };
-        let read = read_repo_prs(&exec, "o/r", &ask, None).unwrap();
+        let read = read_repo_prs(&exec, "o/r", &ask, &GhAuth::active()).unwrap();
         let (number, view) = read.newest["feat/s"].clone().unwrap();
         assert_eq!(
             (number, view.state, view.merge_sha.as_deref()),
