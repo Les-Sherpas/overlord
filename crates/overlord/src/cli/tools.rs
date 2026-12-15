@@ -114,6 +114,8 @@ const TRAIN_EDITORS: &[Role] = &[Role::Builder, Role::Orchestrator, Role::Main];
 /// One row of the table: a leaf, who gets it, and how it reads to the model.
 struct Entry {
     path: &'static str,
+    /// The tool's name when not the path's words ([`tool_name`]): `credential search` is `search_credential`.
+    name: Option<&'static str>,
     roles: &'static [Role],
     /// A tool only a session placed on a node holds: `/api/mcp` lists it to that session alone, and refuses it to
     /// every other (a session of the central, the user's shell).
@@ -130,6 +132,7 @@ struct Entry {
 const fn entry(path: &'static str, roles: &'static [Role]) -> Entry {
     Entry {
         path,
+        name: None,
         roles,
         node_only: false,
         about: None,
@@ -142,6 +145,7 @@ const fn entry(path: &'static str, roles: &'static [Role]) -> Entry {
 const fn node_tool(path: &'static str, roles: &'static [Role]) -> Entry {
     Entry {
         path,
+        name: None,
         roles,
         node_only: true,
         about: None,
@@ -154,9 +158,23 @@ const fn node_tool(path: &'static str, roles: &'static [Role]) -> Entry {
 const fn vigie(path: &'static str, roles: &'static [Role], text: &'static str) -> Entry {
     Entry {
         path,
+        name: None,
         roles,
         node_only: false,
         about: Some(text),
+        drop: &[],
+        require: &[],
+    }
+}
+
+/// A row whose tool is named `name`, not after its path.
+const fn named(path: &'static str, name: &'static str, roles: &'static [Role]) -> Entry {
+    Entry {
+        path,
+        name: Some(name),
+        roles,
+        node_only: false,
+        about: None,
         drop: &[],
         require: &[],
     }
@@ -171,6 +189,7 @@ const fn shaped(
 ) -> Entry {
     Entry {
         path,
+        name: None,
         roles,
         node_only: false,
         about: None,
@@ -242,6 +261,7 @@ const TABLE: &[Entry] = &[
     // `source` is `panel` alone without a message, and `panel` is the user's own hand: a session always cites.
     Entry {
         path: "todo add",
+        name: None,
         roles: MAIN,
         node_only: false,
         about: Some(
@@ -307,6 +327,10 @@ const TABLE: &[Entry] = &[
     entry("node move", MAIN),
     entry("node sessions", MAIN),
     entry("node exec", MAIN),
+    // The user's password manager, through a grant a node holds: builders and the main session alone (the spec's D11).
+    named("credential grant", "credential_grant", BUILDER_MAIN),
+    named("credential search", "search_credential", BUILDER_MAIN),
+    named("credential run", "with_credentials", BUILDER_MAIN),
     // A node session's own ask: every role holds it, and only a session placed on a node does.
     node_tool("node ask-approval", ALL),
     // Settings, schedules, the user's notifications. `stdin` is the CLI's way to keep a secret out of argv.
@@ -345,9 +369,13 @@ struct Shown {
     file: bool,
 }
 
-/// A tool's name: the path's words joined by `_`, `-` as `_`.
+/// A tool's name: its row's own name, else the path's words joined by `_`, `-` as `_`.
 pub fn tool_name(path: &str) -> String {
-    path.replace([' ', '-'], "_")
+    TABLE
+        .iter()
+        .find(|row| row.path == path)
+        .and_then(|row| row.name)
+        .map_or_else(|| path.replace([' ', '-'], "_"), str::to_owned)
 }
 
 /// The property an option goes under: its key in `snake_case` (`eta-minutes` → `eta_minutes`, `mcpOnly` → `mcp_only`),
@@ -1045,7 +1073,10 @@ mod tests {
                     .map(str::to_lowercase)
                     .collect();
                 for removed in REMOVED_WORDS {
-                    if words.iter().any(|w| w == removed) {
+                    // A vault grant is the credential tools' own word, not the merge grant it once named.
+                    let vault_grant =
+                        t.path.starts_with("credential ") && removed.starts_with("grant");
+                    if !vault_grant && words.iter().any(|w| w == removed) {
                         wrong.push(format!(
                             "{}: {what} names `{removed}`, which is gone",
                             t.name
@@ -1208,7 +1239,7 @@ mod tests {
             .map(Tool::listed)
             .collect();
         let size = serde_json::to_string(&listed).unwrap().len();
-        assert!(size < 62_000, "the main session's tools are {size} bytes");
+        assert!(size < 64_000, "the main session's tools are {size} bytes");
     }
 
     #[test]
@@ -1344,6 +1375,7 @@ mod tests {
         }
         let written_here = super::Entry {
             path: "pin add",
+            name: None,
             roles: super::MAIN,
             node_only: false,
             about: Some("Pin a thing, worded here instead of in the verb's help."),

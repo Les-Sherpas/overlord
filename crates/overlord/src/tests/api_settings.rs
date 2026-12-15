@@ -482,19 +482,28 @@ async fn every_kind_of_setting_written_from_the_page_reads_back_the_same_after_a
     }
 }
 
-/// A fresh config shows "every server" (the empty list) for each role, and every skill but the two only the documentalist
-/// loads for the others, unchanged; a narrowed list reads back changed, and its reset gives that back.
+/// A fresh config shows, unchanged, each role's default: every server for the Lead, `lsp` alone for a reviewer and an
+/// orchestrator, every server but those acting in the user's name for a worker and a documentalist; every skill but the
+/// two only the documentalist loads for the others. A narrowed list reads back changed, and its reset gives that back.
 fn fresh(id: &str) -> &'static str {
-    let keeps = matches!(id.rsplit('.').next(), Some("lead" | "documentalist"));
-    if id.starts_with("sessions.skills.") && !keeps {
-        "-research,-cite-or-refuse"
-    } else {
+    let role = id.rsplit('.').next();
+    if id.starts_with("sessions.mcp.") {
+        return match role {
+            Some("lead") => "",
+            Some("reviewer" | "orchestrator") => "lsp",
+            _ => crate::session_access::MCP_DENIED_TO_TICKET_SESSIONS,
+        };
+    }
+    if matches!(role, Some("lead" | "documentalist")) {
         ""
+    } else {
+        "-research,-cite-or-refuse"
     }
 }
 
 #[tokio::test]
-async fn every_role_starts_with_every_server_and_every_skill_and_a_narrowed_list_resets_to_that() {
+async fn every_role_starts_with_its_default_servers_and_skills_and_a_narrowed_list_resets_to_that()
+{
     let a = api(Setup::default());
     let list = a.list().await;
     for role in [
@@ -570,7 +579,7 @@ async fn a_main_only_setting_is_the_main_sessions_to_the_bearer_and_the_users_se
     let unset = a
         .call(
             Method::DELETE,
-            &format!("/settings/upgrade.auto?{}", p()),
+            &format!("/settings/panel.section.todos?{}", p()),
             None,
             false,
         )
@@ -578,7 +587,7 @@ async fn a_main_only_setting_is_the_main_sessions_to_the_bearer_and_the_users_se
     assert_eq!(unset.status, StatusCode::CONFLICT);
     assert_eq!(
         unset.error(),
-        "only Lead, this workspace's main session, changes how overlord upgrades itself: message it what should change"
+        "only Lead, this workspace's main session, changes which panel sections show, and whether the scouts run: message it what should change"
     );
     let (_, verb, _, outcome, _) = a.last_audit();
     assert_eq!(
@@ -719,13 +728,15 @@ async fn each_own_verb_row_runs_its_verb_for_the_users_session_and_its_reset_too
         let bearer = a
             .call(Method::PUT, &path, Some(json!({ "value": value })), false)
             .await;
-        assert_eq!(
-            (r.id.as_str(), bearer.error()),
-            (
-                r.id.as_str(),
-                format!("{} has its own verb: overlord {}", r.id, argv.join(" "))
+        let refusal = if crate::config::user_decides(&r.id) {
+            format!(
+                "only the user's signed-in panel changes {}: its row in Settings",
+                r.id
             )
-        );
+        } else {
+            format!("{} has its own verb: overlord {}", r.id, argv.join(" "))
+        };
+        assert_eq!((r.id.as_str(), bearer.error()), (r.id.as_str(), refusal));
         let user = a
             .call(Method::PUT, &path, Some(json!({ "value": value })), true)
             .await;
@@ -939,7 +950,7 @@ async fn stores_a_secret_that_no_listing_answer_or_audit_row_ever_shows() {
             Method::PUT,
             "/secrets/perso/TEST_TOKEN",
             Some(json!({"value": SECRET})),
-            false,
+            true,
         )
         .await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.text);
@@ -984,11 +995,11 @@ async fn deletes_a_stored_secret_and_one_not_stored_is_404() {
         Method::PUT,
         "/secrets/work/TEST_TOKEN",
         Some(json!({"value": SECRET})),
-        false,
+        true,
     )
     .await;
     let gone = a
-        .call(Method::DELETE, "/secrets/work/TEST_TOKEN", None, false)
+        .call(Method::DELETE, "/secrets/work/TEST_TOKEN", None, true)
         .await;
     assert_eq!(gone.status, StatusCode::OK, "{}", gone.text);
     assert_eq!(
@@ -1001,7 +1012,7 @@ async fn deletes_a_stored_secret_and_one_not_stored_is_404() {
         ("secret.delete", Some("work/TEST_TOKEN"))
     );
     let again = a
-        .call(Method::DELETE, "/secrets/work/TEST_TOKEN", None, false)
+        .call(Method::DELETE, "/secrets/work/TEST_TOKEN", None, true)
         .await;
     assert_eq!(again.status, StatusCode::NOT_FOUND);
 }
@@ -1014,7 +1025,7 @@ async fn takes_a_body_past_64_kib_refuses_a_value_past_the_stores_and_a_body_pas
             Method::PUT,
             "/secrets/perso/BIG",
             Some(json!({"value": "x".repeat(100 * 1024)})),
-            false,
+            true,
         )
         .await;
     assert_eq!(big.status, StatusCode::CONFLICT);
@@ -1024,7 +1035,7 @@ async fn takes_a_body_past_64_kib_refuses_a_value_past_the_stores_and_a_body_pas
             Method::PUT,
             "/secrets/perso/BIG",
             Some(json!({"value": "x".repeat(200 * 1024)})),
-            false,
+            true,
         )
         .await;
     assert_eq!(huge.status, StatusCode::PAYLOAD_TOO_LARGE);
@@ -1033,10 +1044,113 @@ async fn takes_a_body_past_64_kib_refuses_a_value_past_the_stores_and_a_body_pas
             Method::PUT,
             &format!("/settings/upgrade.auto?{}", p()),
             Some(json!({"value": "x".repeat(70 * 1024)})),
-            false,
+            true,
         )
         .await;
     assert_eq!(elsewhere.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+impl Api {
+    /// The callers that hold only a token a session can read off the host: the bearer and a user's client token.
+    fn token_holders(&self) -> [As; 2] {
+        let user = crate::store::tokens::mint_user_token(&self.f.open_db(), "laptop", T0).unwrap();
+        [As::Bearer, As::Header(format!("Bearer {user}"))]
+    }
+
+    async fn send_as(
+        &self,
+        who: &As,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> api_support::Answer {
+        let text = body.map(|b| b.to_string());
+        send(
+            &self.app,
+            method,
+            &format!("/api{path}"),
+            who,
+            text.as_deref(),
+        )
+        .await
+    }
+}
+
+/// The bearer and the client tokens sit in files every session reads: neither stores nor deletes a secret, the
+/// user's signed-in panel does both.
+#[tokio::test]
+async fn only_the_users_signed_in_panel_stores_or_deletes_a_secret() {
+    let a = api(Setup {
+        env: vec![("OVERLORD_BACKUP_RECIPIENT", throwaway_recipient())],
+        ..Setup::default()
+    });
+    let path = "/secrets/work/TEST_TOKEN";
+    let value = json!({ "value": SECRET });
+    for who in a.token_holders() {
+        let put = a
+            .send_as(&who, Method::PUT, path, Some(value.clone()))
+            .await;
+        assert_eq!(put.status, StatusCode::CONFLICT, "{}", put.text);
+        assert_eq!(
+            put.error(),
+            "only the user's signed-in panel stores a secret: Settings → Security"
+        );
+    }
+    let stored = a.call(Method::PUT, path, Some(value), true).await;
+    assert_eq!(stored.status, StatusCode::OK, "{}", stored.text);
+    for who in a.token_holders() {
+        let delete = a.send_as(&who, Method::DELETE, path, None).await;
+        assert_eq!(delete.status, StatusCode::CONFLICT, "{}", delete.text);
+    }
+    let gone = a.call(Method::DELETE, path, None, true).await;
+    assert_eq!(gone.status, StatusCode::OK, "{}", gone.text);
+}
+
+/// A setting only the user decides (here `merge.`) is the user's signed-in panel's to write or reset: the bearer and a
+/// client token are refused. Any other setting stays theirs, as before (`supervisor.`; `user.name` keeps its main
+/// session's gate).
+#[tokio::test]
+async fn a_setting_only_the_user_decides_is_the_signed_in_panels_and_the_others_stay_open_to_tokens()
+ {
+    let a = api(Setup::default());
+    let decided = format!("/settings/merge.ticket-ttl-minutes?{}", p());
+    let open = format!("/settings/supervisor.stuck-minutes?{}", p());
+    for who in a.token_holders() {
+        let set = a
+            .send_as(&who, Method::PUT, &decided, Some(json!({"value": "30"})))
+            .await;
+        assert_eq!(set.status, StatusCode::CONFLICT, "{}", set.text);
+        assert_eq!(
+            set.error(),
+            "only the user's signed-in panel changes merge.ticket-ttl-minutes: its row in Settings"
+        );
+        let unset = a.send_as(&who, Method::DELETE, &decided, None).await;
+        assert_eq!(unset.status, StatusCode::CONFLICT, "{}", unset.text);
+        let other = a
+            .send_as(&who, Method::PUT, &open, Some(json!({"value": "30"})))
+            .await;
+        assert_eq!(other.status, StatusCode::OK, "{}", other.text);
+        let name = a
+            .send_as(
+                &who,
+                Method::PUT,
+                &format!("/settings/user.name?{}", p()),
+                Some(json!({"value": "Loup"})),
+            )
+            .await;
+        assert!(
+            name.error()
+                .starts_with("only Lead, this workspace's main session"),
+            "{}",
+            name.text
+        );
+    }
+    let set = a
+        .call(Method::PUT, &decided, Some(json!({"value": "30"})), true)
+        .await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.text);
+    let unset = a.call(Method::DELETE, &decided, None, true).await;
+    assert_eq!(unset.status, StatusCode::OK, "{}", unset.text);
 }
 
 #[tokio::test]
@@ -1047,7 +1161,7 @@ async fn a_bad_scope_is_400_and_a_bad_name_409_neither_echoing_the_value() {
             Method::PUT,
             "/secrets/home/TEST_TOKEN",
             Some(json!({"value": SECRET})),
-            false,
+            true,
         )
         .await;
     assert_eq!(scope.status, StatusCode::BAD_REQUEST);
@@ -1056,7 +1170,7 @@ async fn a_bad_scope_is_400_and_a_bad_name_409_neither_echoing_the_value() {
             Method::PUT,
             "/secrets/perso/lower",
             Some(json!({"value": SECRET})),
-            false,
+            true,
         )
         .await;
     assert_eq!(name.status, StatusCode::CONFLICT);
@@ -1278,7 +1392,7 @@ async fn role_access_lists_the_installed_names_and_says_which_running_session_aw
     );
 
     a.set("sessions.mcp.lead", "exa").await;
-    a.set("sessions.mcp.worker", "-slack").await;
+    a.set("sessions.mcp.worker", "-exa").await;
     let read = a.role_access().await;
     assert_eq!(
         read["sessions"],

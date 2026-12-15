@@ -13,6 +13,15 @@ fn admin(s: &Suite, session: Option<&str>, verb: &str, args: &[&str]) -> Ran {
     s.run_as(session, &full)
 }
 
+/// [`admin`], approved in the panel when it waits for the user.
+fn admin_approved(s: &Suite, session: Option<&str>, verb: &str, args: &[&str]) -> Ran {
+    let full: Vec<&str> = ["merge", "admin", verb, "--project", KEY]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    s.run_approved(session, &full)
+}
+
 /// The workspace's ladder at `level`.
 fn level(s: &Suite, level: &str) {
     let db = s.db();
@@ -34,7 +43,21 @@ fn the_status_reads_the_level_its_window_and_no_yes_on_by_default() {
 fn the_main_session_gives_one_pull_request_under_ask_every_time() {
     let s = Suite::new();
     level(&s, "ask-every-time");
-    let ran = admin(
+    let waiting = admin(
+        &s,
+        Some(MAIN),
+        "ask",
+        &["--repo", REPO, "--pr", "971", "--session", ANN],
+    );
+    assert_eq!(waiting.code, 2, "{}", waiting.err);
+    assert!(waiting.json()["approval"].is_i64(), "{}", waiting.out);
+    let status = admin(&s, Some(ANN), "status", &[]);
+    assert_eq!(
+        status.json()["grants"],
+        json!([]),
+        "nothing before the user approves"
+    );
+    let ran = admin_approved(
         &s,
         Some(MAIN),
         "ask",
@@ -86,7 +109,7 @@ fn a_request_gives_nothing_and_is_refused_where_the_level_has_nothing_to_ask() {
             "{}",
             refused.error()
         );
-        let given = admin(
+        let given = admin_approved(
             &s,
             Some(MAIN),
             "ask",
@@ -106,7 +129,7 @@ fn a_request_gives_nothing_and_is_refused_where_the_level_has_nothing_to_ask() {
 fn ask_once_covers_the_repository_and_a_session_drops_only_its_own_yes() {
     let s = Suite::new();
     level(&s, "ask-once");
-    let given = admin(
+    let given = admin_approved(
         &s,
         Some(MAIN),
         "ask",
@@ -114,7 +137,7 @@ fn ask_once_covers_the_repository_and_a_session_drops_only_its_own_yes() {
     );
     assert_eq!(given.code, 0, "{}", given.err);
     assert_eq!(given.json()["pr"], json!(0), "the repository's, not 971");
-    let other = admin(
+    let other = admin_approved(
         &s,
         Some(MAIN),
         "ask",

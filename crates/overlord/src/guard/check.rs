@@ -12,7 +12,7 @@ use overlord_core::Env;
 use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::guard::builds::launches as builds_launch;
-use overlord_core::guard::{Defs, Probe, ProbeError, Standing, Who};
+use overlord_core::guard::{Defs, Hit, Probe, ProbeError, Rule, Standing, Who};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -106,16 +106,34 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
     match guard.check(tool, &input, cwd) {
         Ok(Some(hit)) => {
             let text = reason(&hit, guard.standing().as_ref());
-            Ok(block_reply(&text, cells.state(String::new())))
+            let warning = probe.take_scan_warning();
+            let reply = block_reply(&text, cells.state(String::new()));
+            Ok(with_scan_warning(reply, warning))
         }
-        Ok(None) => Ok(pass_reply(cells.state(String::new()))),
+        Ok(None) => {
+            let warning = probe.take_scan_warning();
+            let standing = guard.standing();
+            if warning.is_some() && !standing.as_ref().is_some_and(|s| s.main) {
+                let hit = Hit {
+                    rule: Rule::GuardUnavailable,
+                    matched: "the secret scan of this commit or push".to_owned(),
+                    in_text: false,
+                };
+                let reply =
+                    block_reply(&reason(&hit, standing.as_ref()), cells.state(String::new()));
+                return Ok(with_scan_warning(reply, warning));
+            }
+            let reply = pass_reply(cells.state(String::new()));
+            Ok(with_scan_warning(reply, warning))
+        }
         Err(ProbeError(msg)) => {
             let notify = (msg != cells.failing).then(|| {
                 format!("overlord-merge-guard: checker failed ({msg}); plain-text check only")
             });
             let failing = msg.clone();
-            let text =
-                Guard::fallback(tool, &input).map(|hit| reason(&hit, guard.standing().as_ref()));
+            let standing = guard.standing();
+            let text = Guard::fallback(tool, &input, standing.as_ref())
+                .map(|hit| reason(&hit, standing.as_ref()));
             let state = cells.state(failing);
             let mut out = match text {
                 Some(text) => block_reply(&text, state),
@@ -127,6 +145,19 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
             Ok(out)
         }
     }
+}
+
+/// `reply` with the warning a secret scan that could not run leaves: the command was let through unscanned.
+fn with_scan_warning(mut reply: Value, warning: Option<String>) -> Value {
+    if let (Some(why), Some(object)) = (warning, reply.as_object_mut()) {
+        object.insert(
+            "notify".to_owned(),
+            Value::from(format!(
+                "overlord-merge-guard: secret scan unavailable ({why}); the commit or push was not scanned"
+            )),
+        );
+    }
+    reply
 }
 
 fn block_reply(text: &str, state: SessionState) -> Value {

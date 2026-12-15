@@ -1,6 +1,4 @@
-//! `src/state/**`: the fact log, its pure fold and the projector, for the `upgrade` entity. The subject entity,
-//! `ticket.removed` and `ticket_view_shadow` are gone (the plan's Decision 15), and the queue entity with the merge
-//! queue.
+//! The fact log, its pure fold and the projector, for the `upgrade` entity.
 
 pub mod facts;
 pub mod fold;

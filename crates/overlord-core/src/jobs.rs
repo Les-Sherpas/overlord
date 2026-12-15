@@ -1,6 +1,6 @@
 //! The workspace's scheduled job, overlordd code a cron row fires with no session behind it, and the
 //! name the user's notices come from. A job runs in a workspace while its cron row exists and is enabled;
-//! its state is one `job_state` row. TS's second job, the janitor, is not ported (design "Out of scope").
+//! its state is one `job_state` row.
 
 /// The `from` of the user's notices.
 pub const USER_SENDER: &str = "the user";
@@ -9,7 +9,7 @@ pub const USER_SENDER: &str = "the user";
 /// subject, an audit row's subject, an upgrade's or an untracked process's `by`).
 pub const USER_PRINCIPAL: &str = "user";
 
-/// A scheduled job (`JOB_NAMES`).
+/// A scheduled job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum JobName {
     Supervisor,
@@ -17,7 +17,7 @@ pub enum JobName {
 }
 
 impl JobName {
-    /// Its name in TS's `JOB_NAMES`.
+    /// Its name: the `job` column of its `job_state` row.
     pub const fn name(self) -> &'static str {
         match self {
             JobName::Supervisor => "supervisor",
@@ -57,7 +57,7 @@ const SWEEPER: JobSpec = JobSpec {
     schedule: "*/5 * * * *",
 };
 
-/// Every job and its spec, in `JOB_NAMES` order.
+/// Every job and its spec, in `JobName` order.
 pub const JOBS: [(JobName, JobSpec); 2] = [
     (JobName::Supervisor, SUPERVISOR),
     (JobName::Sweeper, SWEEPER),

@@ -586,13 +586,18 @@ mod tests {
             online,
             hello: None,
             load: load.map(|(_, load_average)| LoadBody {
+                upgrade: None,
                 sessions: Vec::new(),
                 load_average,
                 memory_free_bytes: 0,
                 disk_free_bytes: 0,
                 queue_len: 0,
+                capabilities: Vec::new(),
+                grants: Vec::new(),
+                peers: Vec::new(),
             }),
             load_ts: load.map(|(ts, _)| ts),
+            on_central_release: true,
         }
     }
 

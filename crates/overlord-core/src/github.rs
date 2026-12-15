@@ -119,7 +119,8 @@ pub struct PullRequest {
 }
 
 /// One check on a pull request's head, as `gh pr view --json statusCheckRollup` lists it: a check run (`name`,
-/// `status`, `conclusion`, `detailsUrl`) or a commit status context (`context`, `state`, `targetUrl`).
+/// `status`, `conclusion`, `detailsUrl`, `startedAt`, `completedAt`) or a commit status context (`context`, `state`,
+/// `targetUrl`, and `startedAt`: when the status now shown was posted, `createdAt` in GraphQL).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct RollupItem {
     pub name: Option<String>,
@@ -131,6 +132,11 @@ pub struct RollupItem {
     pub details_url: Option<String>,
     #[serde(rename = "targetUrl")]
     pub target_url: Option<String>,
+    /// RFC 3339; `gh` writes an unset time as `0001-01-01T00:00:00Z`.
+    #[serde(default, rename = "startedAt")]
+    pub started_at: Option<String>,
+    #[serde(default, rename = "completedAt")]
+    pub completed_at: Option<String>,
 }
 
 impl RollupItem {
@@ -247,10 +253,35 @@ impl CheckState {
 }
 
 /// One check of a `statusCheckRollup` and what it says.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CheckRead {
     pub check: CiCheck,
     pub state: CheckState,
+    /// A pending check that has not started: a check run `QUEUED`, `WAITING`, `REQUESTED` or `PENDING`, a required
+    /// status not yet posted (`EXPECTED`). False for every other state.
+    pub queued: bool,
+    /// When it started (epoch seconds): a check run's `startedAt`; a commit status's only while it is pending, since a
+    /// finished status's time is when it finished. None when GitHub gave none.
+    pub started: Option<f64>,
+    /// When a check run completed (epoch seconds); None while it runs, and for a commit status.
+    pub finished: Option<f64>,
+}
+
+/// Epoch seconds of `at`, a GitHub RFC 3339 time; None for none, an unreadable one, or `gh`'s zero time (year 1).
+fn epoch_seconds(at: Option<&str>) -> Option<f64> {
+    let ts: jiff::Timestamp = at?.parse().ok()?;
+    let seconds = ts.as_duration().as_secs_f64();
+    (seconds > 0.0).then_some(seconds)
+}
+
+/// Whether a pending `item` has not started yet.
+fn is_queued(item: &RollupItem) -> bool {
+    match item.status.as_deref() {
+        Some(status) if !status.is_empty() => {
+            matches!(status, "QUEUED" | "WAITING" | "REQUESTED" | "PENDING")
+        }
+        _ => item.state.as_deref() == Some("EXPECTED"),
+    }
 }
 
 /// Every check of a `statusCheckRollup`, by name, with what it says.
@@ -266,7 +297,20 @@ pub fn check_reads(rollup: &[RollupItem]) -> Vec<CheckRead> {
             } else {
                 CheckState::Pending
             };
+            let check_run = item.status.as_deref().is_some_and(|s| !s.is_empty());
+            let queued = state == CheckState::Pending && is_queued(item);
             CheckRead {
+                queued,
+                started: if queued || (!check_run && state != CheckState::Pending) {
+                    None
+                } else {
+                    epoch_seconds(item.started_at.as_deref())
+                },
+                finished: if check_run && state != CheckState::Pending {
+                    epoch_seconds(item.completed_at.as_deref())
+                } else {
+                    None
+                },
                 check: CiCheck {
                     name: check_name(item),
                     url: item

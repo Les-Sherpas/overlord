@@ -24,22 +24,24 @@ import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useHotkeys } from "react-hotkeys-hook";
+import { PageHeader } from "@/components/page/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { PasskeysSection } from "@/features/auth/PasskeysSection";
 import { CatsSection } from "@/features/cats/CatsSection";
 import { ReadingSection } from "@/features/reading/ReadingSection";
-import { PageHeader } from "@/features/shell/PageHeader";
 import { ThemeSection } from "@/features/theme/ThemeSection";
 import { useAnnouncer } from "@/lib/announce";
 import { singleKey } from "@/lib/keys";
 import { Callout } from "./Callout";
 import { InstallApp } from "./InstallApp";
+import { PartList } from "./PartList";
 import { FOCUSABLE } from "./Row";
 import type { Reveal } from "./roles/RolesPane";
-import { PartList, SectionPane } from "./SectionPane";
+import { SectionPane } from "./SectionPane";
 import { SettingsNav, sectionIcon } from "./SettingsNav";
+import { VaultPane } from "./VaultPane";
 
 function shownOf(rows: readonly SettingRow[]): Shown[] {
   return rows.map((row) => ({ row: plainRow(row) }));
@@ -138,7 +140,7 @@ function Body({
   // tab before `openRow` looks for it.
   const [revealed, setRevealed] = useState<Reveal | null>(null);
   const reveal = useCallback((at: string, row: string) => {
-    flushSync(() => setRevealed((last) => ({ n: (last?.n ?? 0) + 1, row })));
+    flushSync(() => setRevealed((last) => ({ row, seq: (last?.seq ?? 0) + 1 })));
     openRow(at, row);
   }, []);
   const page = useSettingsPage({
@@ -348,6 +350,12 @@ function Panes({
       <section aria-label="Passkeys" hidden={!shown("passkeys")}>
         <PasskeysSection />
       </section>
+      {/* Mounted only while shown: it reads the vault every 15 s. */}
+      {shown("vault") ? (
+        <section aria-label="Vault">
+          <VaultPane />
+        </section>
+      ) : null}
       <section aria-label="Appearance" hidden={!shown("appearance")}>
         <ThemeSection />
         <div className="mt-4 border-t pt-4">

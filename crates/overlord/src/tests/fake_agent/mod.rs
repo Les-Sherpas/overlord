@@ -39,7 +39,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -50,6 +50,7 @@ use rustix::process::Signal;
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
+use crate::locks::lock;
 use crate::rpc::supervisor::process::{Launch, Processes, Spawned};
 use crate::rpc::supervisor::store::ProcessReader;
 use script::{On, Script, now_ms, update};
@@ -63,10 +64,6 @@ const MAX_REASSEMBLED_BYTES: usize = 64 * 1024 * 1024;
 const CHUNK_PAYLOAD_BYTES: usize = 256 * 1024;
 /// The first pid [`FakeProcesses`] hands out.
 const FIRST_PID: u32 = 41_000;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// The processes of a test: one fake agent per spawn, none else.
 #[derive(Debug)]

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CURSOR_MIN,
   MAP_SCALE,
+  mapFillsColumn,
   mapView,
   scrollForCursor,
   scrollForPoint,
@@ -127,5 +128,18 @@ describe("the map's scale and scroll", () => {
     expect(scrollForPoint(view(10_500), 100, 0)).toBe(750);
     expect(scrollForPoint(view(10_500), 100, 200)).toBe(2_750);
     expect(scrollForPoint(view(10_500), 0, 0)).toBe(0);
+  });
+});
+
+describe("mapFillsColumn", () => {
+  it("counts the scroll range at the map's scale and the cursor, so a map as tall as the column fills it", () => {
+    // 7 000 px of scroll range is 700 map px, a 700 px view a 70 px cursor: 770 px.
+    expect(mapFillsColumn({ height: 7_700, view: 700 }, 770)).toBe(true);
+    expect(mapFillsColumn({ height: 7_699, view: 700 }, 770)).toBe(false);
+  });
+
+  it("counts the cursor at its least height for a log that fits its view", () => {
+    expect(mapFillsColumn({ height: 100, view: 100 }, CURSOR_MIN)).toBe(true);
+    expect(mapFillsColumn({ height: 100, view: 100 }, CURSOR_MIN + 1)).toBe(false);
   });
 });

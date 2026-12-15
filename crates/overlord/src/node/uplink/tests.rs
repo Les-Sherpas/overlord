@@ -55,14 +55,17 @@ struct FixedProbe;
 impl Probe for FixedProbe {
     fn hello(&self) -> HelloBody {
         HelloBody {
+            version: None,
             majors: vec![MAJOR],
             caps: NodeCaps {
+                self_upgrade: 0,
                 nodes: 1,
                 session_layer: 1,
                 ask_approval: 1,
                 exec: 1,
                 session_move: 2,
                 transcript_tail: 0,
+                mesh_bridge: 0,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -77,11 +80,15 @@ impl Probe for FixedProbe {
 
     fn load(&self) -> LoadBody {
         LoadBody {
+            upgrade: None,
             sessions: Vec::new(),
             load_average: 0.5,
             memory_free_bytes: 8 << 30,
             disk_free_bytes: 100 << 30,
             queue_len: 0,
+            capabilities: Vec::new(),
+            grants: Vec::new(),
+            peers: Vec::new(),
         }
     }
 }

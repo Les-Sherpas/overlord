@@ -18,6 +18,13 @@
     },
     "host": {
       "$ref": "#/$defs/HostFacts"
+    },
+    "version": {
+      "description": "The Overlord release the node runs (`X.Y.Z`); absent from a node older than the self-upgrade.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
@@ -62,6 +69,18 @@
         },
         "transcript_tail": {
           "description": "The transcript tail's level: 1 when the node takes `tail` frames and answers them with `transcript` events;\n0, or absent, from a node older than it, which the central sends none and whose sessions it reads no\ntranscript of.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "self_upgrade": {
+          "description": "The self-upgrade's level: 1 when the node takes `upgrade` frames (it installs the central's release and\nrestarts into it) and reports how that goes in its `load`'s `upgrade`; 0, or absent, from a node older than it,\nwhich the central sends none.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "mesh_bridge": {
+          "description": "The mesh bridge's level: 1 when the node takes `peers`, `irc` and `irc_result` frames (its sessions and the\ncentral's message each other over omp's IRC, `agent://<pid>`, each host's overlordd joining its own omp mesh as\nthe sessions that run elsewhere) and its `load` names its sessions on its mesh (`peers`); 0, or absent, from a\nnode older than it, which the central sends none and whose sessions it reaches by no message.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0

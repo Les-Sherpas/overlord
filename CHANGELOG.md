@@ -2,6 +2,53 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.20.0](https://github.com/Les-Sherpas/overlord/compare/v10.19.0...v10.20.0) (2026-12-14)
+
+
+### Features
+
+* **node:** node_exec goes through the session guard ([#138](https://github.com/Les-Sherpas/overlord/issues/138)) ([89a0c2a](https://github.com/Les-Sherpas/overlord/commit/89a0c2a8513b54d4322cf7657847d3a7027ebfd8))
+* **tasks:** the Status column leads with the fact that matters now ([#137](https://github.com/Les-Sherpas/overlord/issues/137)) ([eaa628d](https://github.com/Les-Sherpas/overlord/commit/eaa628dd62bb755c6e876ad164fe835e5bf19889))
+
+
+### Bug Fixes
+
+* **chat:** the transcript keeps following its end until the user scrolls away ([#132](https://github.com/Les-Sherpas/overlord/issues/132)) ([db740be](https://github.com/Les-Sherpas/overlord/commit/db740be43d4f5d5f76ad5f8fc5a1248c0c3c3ab4))
+* **guard:** vault-habit refuses setting a vault session variable ([#139](https://github.com/Les-Sherpas/overlord/issues/139)) ([8f6d9ae](https://github.com/Les-Sherpas/overlord/commit/8f6d9ae4940b91a2dab1198833516a45ced07241))
+* **node:** a node session's messages reach the main session ([#140](https://github.com/Les-Sherpas/overlord/issues/140)) ([9830378](https://github.com/Les-Sherpas/overlord/commit/983037809db54d7516762db192f63c98aa2d479d))
+* **vault:** portable base64 in binary-value test, macOS gate on shell-running code ([#133](https://github.com/Les-Sherpas/overlord/issues/133)) ([08d4584](https://github.com/Les-Sherpas/overlord/commit/08d45844ab2b8432671f9021ecef0bf62e120a23))
+
+## [10.19.0](https://github.com/Les-Sherpas/overlord/compare/v10.18.0...v10.19.0) (2026-12-14)
+
+
+### Features
+
+* **chat:** minimap fills its column on long conversations ([#121](https://github.com/Les-Sherpas/overlord/issues/121)) ([75adb06](https://github.com/Les-Sherpas/overlord/commit/75adb06d2d5c55552a5c7c8dec7a5c160fff6083))
+* **db:** migration 106 stores check times and recent passed durations (check_durations) ([#122](https://github.com/Les-Sherpas/overlord/issues/122)) ([50a4a53](https://github.com/Les-Sherpas/overlord/commit/50a4a53f00e5d2adcca840aaecb552583e24c234))
+* **nodes:** every node follows its central's release ([#128](https://github.com/Les-Sherpas/overlord/issues/128)) ([c485af4](https://github.com/Les-Sherpas/overlord/commit/c485af44c4c26d485e11d847dba85465d5a685e2))
+* **release:** sign the vault helper with the Les Sherpas Developer ID ([#125](https://github.com/Les-Sherpas/overlord/issues/125)) ([3edd080](https://github.com/Les-Sherpas/overlord/commit/3edd0808b0a2c2af926227a40f43e2b90923cfba))
+* **tasks:** animated CI progress in the task row and ticket panel ([#122](https://github.com/Les-Sherpas/overlord/issues/122)) ([50a4a53](https://github.com/Les-Sherpas/overlord/commit/50a4a53f00e5d2adcca840aaecb552583e24c234))
+
+
+### Bug Fixes
+
+* **ci:** release-gates runs when cut is skipped ([#130](https://github.com/Les-Sherpas/overlord/issues/130)) ([c45e3c7](https://github.com/Les-Sherpas/overlord/commit/c45e3c7afe4fc54b0dcfdeb653dbade9384df5a7))
+* **vault:** refs with spaces, OTP codes, binary values and the default cwd of with_credentials ([#126](https://github.com/Les-Sherpas/overlord/issues/126)) ([f75a008](https://github.com/Les-Sherpas/overlord/commit/f75a00829d999b2a0ec4f19329a22aa67762836d))
+
+## [10.18.0](https://github.com/Les-Sherpas/overlord/compare/v10.17.0...v10.18.0) (2026-12-14)
+
+
+### Features
+
+* **nodes:** overlord-node/1 gains the `vault` and `vault_result` frames and `load.capabilities`/`load.grants` ([#117](https://github.com/Les-Sherpas/overlord/issues/117)) ([20b1328](https://github.com/Les-Sherpas/overlord/commit/20b1328b3e4b87ce9d7463fb2bac4f96547fb61f))
+* **vault:** agents get node-held 1Password and Bitwarden grants approved with Touch ID ([#117](https://github.com/Les-Sherpas/overlord/issues/117)) ([20b1328](https://github.com/Les-Sherpas/overlord/commit/20b1328b3e4b87ce9d7463fb2bac4f96547fb61f))
+
+
+### Bug Fixes
+
+* **asks:** a newer ask supersedes the session's open ones ([#118](https://github.com/Les-Sherpas/overlord/issues/118)) ([c08a25c](https://github.com/Les-Sherpas/overlord/commit/c08a25c5c70b2537524c2e50851e15a59bba1f76))
+* **db:** migration 105 admits the `superseded` ask state ([#118](https://github.com/Les-Sherpas/overlord/issues/118)) ([c08a25c](https://github.com/Les-Sherpas/overlord/commit/c08a25c5c70b2537524c2e50851e15a59bba1f76))
+
 ## [10.17.0](https://github.com/Les-Sherpas/overlord/compare/v10.16.0...v10.17.0) (2026-12-14)
 
 

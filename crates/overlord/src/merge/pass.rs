@@ -398,6 +398,254 @@ async fn read_slots(
     Ok(reads)
 }
 
+/// What one workspace's round read for all its slots: each repository's read with the `gh` account it was read with,
+/// by lowercased `owner/name` ([`read_slots`]), and the checks the workspace ignores.
+struct RoundReads {
+    repos: BTreeMap<String, (RepoRead, Option<String>)>,
+    ignored: Vec<String>,
+}
+
+impl SlotsPass {
+    /// One live slot of workspace `key`'s round. An ordered slot attaches its pull request; a slot riding a train is
+    /// the train pass's; any other is settled on its read and told, then checked, landed and asked its review. Its head
+    /// as read joins `heads`, which the round's callable check reads.
+    async fn run_slot(
+        &mut self,
+        s: &Swarm,
+        key: &str,
+        t: Slot,
+        round: &RoundReads,
+        heads: &mut BTreeMap<i64, HeadRead>,
+        now: f64,
+    ) -> Result<(), Error> {
+        let repo_read = round.repos.get(&t.repo.to_lowercase());
+        // An ordered slot has no pull request to read: the open one on its pending link's branch attaches itself, and
+        // the next round settles it. A slot a train carried from before its pull request existed attaches here too:
+        // the train's `Carries` line names that pull request only once it has a slot.
+        if t.pr.is_none() {
+            attach_ordered(s, &self.exec, key, &t, repo_read, now).await;
+            return Ok(());
+        }
+        // A slot riding a train is the train pass's: its head, its merge and its close settle there.
+        if super::train::carrying_slot(&s.db(), key, t.slot_no)?.is_some() {
+            return Ok(());
+        }
+        let read = t.pr.and_then(|pr| {
+            repo_read.and_then(|(read, account)| {
+                read.prs
+                    .get(&pr)
+                    .map(|view| (view.clone(), account.clone()))
+            })
+        });
+        // A slot marked ready over red checks stays ready while those alone are red on that head.
+        let covered = slot_ci(&s.db(), key, t.slot_no)?
+            .map_or_default(|c| c.covered_on(&t.head_sha).to_vec());
+        let ci_read = read
+            .as_ref()
+            .map(|(view, _)| ci_gating(&view.rollup, &round.ignored));
+        let ci_now = ci_read.as_ref().map(|ci| Ci {
+            red: uncovered(&ci.red, &covered),
+            ..ci.clone()
+        });
+        let pr = read.as_ref().map(|(view, _)| PrNow {
+            state: view.state,
+            head: Some(view.head.as_str()),
+            ci: ci_now.as_ref(),
+        });
+        // The GitHub view was read against `read_from`: a row that changed meanwhile (a new head, a call, an
+        // extension) is settled next round, against a view read after it.
+        let read_from = t;
+        let Some(t) = slot_of_no(&s.db(), key, read_from.slot_no)? else {
+            return Ok(());
+        };
+        // Exact: both values are the stored column's, as `settle`'s `updated_ts=?` compares them.
+        if t.updated_ts.to_bits() != read_from.updated_ts.to_bits() {
+            return Ok(());
+        }
+        let view = read.as_ref().map(|(view, _)| view);
+        let Some(t) = adopt_landing_head(s, &self.exec, key, t, view, now).await? else {
+            return Ok(());
+        };
+        if let Some(view) = view {
+            heads.insert(
+                t.slot_no,
+                HeadRead {
+                    head: view.head.clone(),
+                    checks: call_checks(&view.rollup, &round.ignored),
+                },
+            );
+            if let Err(e) = record_ci(&s.db(), key, t.slot_no, &view.head, &view.rollup, now) {
+                tracing::info!(
+                    "overlordd: slots {key}: {}: record CI: {}",
+                    t.label(),
+                    e.message()
+                );
+            }
+        }
+        if let Some(settled) = settlement(&t, pr, now)
+            && !settle_and_tell(s, &self.exec, key, &t, &settled, read.as_ref(), now).await?
+        {
+            return Ok(());
+        }
+        if let (Some(view), Some(ci)) = (view, &ci_now)
+            && view.state == PrState::Open
+            && let Err(e) =
+                super::ci_red::tell_red_checks(s, &self.exec, &t, &view.head, &ci.red, now).await
+        {
+            tracing::info!(
+                "overlordd: slots {key}: {}: CI red: {}",
+                t.label(),
+                e.message()
+            );
+        }
+        read_facts(s, &self.exec, key, t.slot_no, now).await;
+        let sequenced = check_slot(s, &self.exec, &mut self.sequenced, key, t.slot_no, now).await;
+        super::land::land_slot(s, &self.exec, key, t.slot_no, &sequenced, now).await;
+        ask_review_now(s, key, &t, now).await;
+        Ok(())
+    }
+}
+
+/// Attaches ordered slot `t` to the open pull request its round's read finds on its pending link's branch, if any;
+/// a failure is logged.
+async fn attach_ordered(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    t: &Slot,
+    repo_read: Option<&(RepoRead, Option<String>)>,
+    now: f64,
+) {
+    let c = super::attach::AttachCtx {
+        db: &s.db,
+        exec,
+        notify: s.notify.as_ref(),
+        key,
+        now,
+    };
+    let open_on =
+        |branch: &str| repo_read.and_then(|(read, _)| read.branches.get(branch).copied().flatten());
+    match super::attach::attach_found(&c, t, &open_on).await {
+        Ok(Some(attached)) => {
+            tracing::info!(
+                "overlordd: slots {key}: {} attached {}",
+                attached.label(),
+                attached.name()
+            );
+        }
+        Ok(None) => {}
+        Err(e) => tracing::info!(
+            "overlordd: slots {key}: {}: attach: {}",
+            t.label(),
+            e.message()
+        ),
+    }
+}
+
+/// Slot `t` as the settle reads it: a called slot whose read head is the merge commit its land's own update made (or
+/// the orchestrator's renumber) has that head adopted first, since it is the landing head, never a push. `None` when
+/// the adopted slot is gone or the adoption failed (logged): the round leaves the slot.
+async fn adopt_landing_head(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    t: Slot,
+    view: Option<&PrView>,
+    now: f64,
+) -> Result<Option<Slot>, Error> {
+    let Some(view) = view.filter(|view| t.state == SlotState::Called && view.head != t.head_sha)
+    else {
+        return Ok(Some(t));
+    };
+    let adopted = match super::land::adopt_update(s, exec, &t, &view.head, now).await {
+        Ok(false) => super::land::adopt_renumber(&s.db(), &t, &view.head, now),
+        other => other,
+    };
+    match adopted {
+        Ok(true) => slot_of_no(&s.db(), key, t.slot_no),
+        Ok(false) => Ok(Some(t)),
+        Err(e) => {
+            tracing::info!(
+                "overlordd: slots {key}: {}: adopt its update: {}",
+                t.label(),
+                e.message()
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// Records slot `t`'s settlement and tells whom it concerns: a moved head has its facts read and says whether its
+/// verdict carries over; a merged pull request records its merge commit and pins its reports. False, logged, when the
+/// row changed as it settled: the next round reads it again.
+async fn settle_and_tell(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    t: &Slot,
+    settled: &Settled,
+    read: Option<&(PrView, Option<String>)>,
+    now: f64,
+) -> Result<bool, Error> {
+    let train = match t.pr {
+        Some(pr) => carried_prs(&s.db(), key, &t.repo, pr)?,
+        None => Vec::new(),
+    };
+    if !settle(&s.db(), key, t, settled, now)? {
+        tracing::info!(
+            "overlordd: slots {key}: {} changed as it settled: next round reads it again",
+            t.label()
+        );
+        return Ok(false);
+    }
+    tracing::info!("overlordd: slots {key}: {} {settled:?}", t.label());
+    let carried = if matches!(settled, Settled::HeadMoved { .. }) {
+        read_facts(s, exec, key, t.slot_no, now).await;
+        carries_verdict(s, key, t.slot_no)
+    } else {
+        false
+    };
+    tell(s, t, settled, carried, &train).await;
+    if let (Settled::Merged { .. }, Some((view, account))) = (settled, read) {
+        if let Some(sha) = view.merge_sha.as_deref()
+            && let Err(e) = crate::store::task_links::record_merge_sha(&s.db(), key, t.slot_no, sha)
+        {
+            tracing::info!(
+                "overlordd: slots {key}: {}: merge sha: {}",
+                t.label(),
+                e.message()
+            );
+        }
+        pin_merged(s, exec, t, view, account.as_deref(), now).await;
+    }
+    Ok(true)
+}
+
+/// Asks slot `t`'s pending review again; one asked now is handed out at once, not on the pool's next tick, so an idle
+/// reviewer starts on it. Failures are logged.
+async fn ask_review_now(s: &Swarm, key: &str, t: &Slot, now: f64) {
+    match ask_pending_review(s, key, t.slot_no, now) {
+        Ok(false) => {}
+        Ok(true) => {
+            if let Err(e) =
+                crate::reviewer::dispatch::dispatch_reviews(&s.db, key, s.notify.as_ref(), now)
+                    .await
+            {
+                tracing::info!(
+                    "overlordd: slots {key}: {}: review dispatch: {}",
+                    t.label(),
+                    e.message()
+                );
+            }
+        }
+        Err(e) => tracing::info!(
+            "overlordd: slots {key}: {}: review ask: {}",
+            t.label(),
+            e.message()
+        ),
+    }
+}
+
 impl Pass for SlotsPass {
     fn run<'a>(&'a mut self, s: &'a Swarm) -> BoxFuture<'a, ()> {
         Box::pin(async move {
@@ -408,213 +656,13 @@ impl Pass for SlotsPass {
                 .collect();
             for key in keys {
                 let slots = live_slots(&s.db(), &key)?;
-                let reads = read_slots(s, &self.exec, &key, &slots).await?;
+                let round = RoundReads {
+                    repos: read_slots(s, &self.exec, &key, &slots).await?,
+                    ignored: ignored_checks(&s.db(), &key)?,
+                };
                 let mut heads: BTreeMap<i64, HeadRead> = BTreeMap::new();
-                let ignored = ignored_checks(&s.db(), &key)?;
                 for t in slots {
-                    let repo_read = reads.get(&t.repo.to_lowercase());
-                    // An ordered slot has no pull request to read: the open one on its pending link's branch attaches
-                    // itself, and the next round settles it. A slot a train carried from before its pull request
-                    // existed attaches here too: the train's `Carries` line names that pull request only once it has
-                    // a slot.
-                    if t.pr.is_none() {
-                        let c = super::attach::AttachCtx {
-                            db: &s.db,
-                            exec: &self.exec,
-                            notify: s.notify.as_ref(),
-                            key: &key,
-                            now,
-                        };
-                        let open_on = |branch: &str| {
-                            repo_read
-                                .and_then(|(read, _)| read.branches.get(branch).copied().flatten())
-                        };
-                        match super::attach::attach_found(&c, &t, &open_on).await {
-                            Ok(Some(attached)) => {
-                                tracing::info!(
-                                    "overlordd: slots {key}: {} attached {}",
-                                    attached.label(),
-                                    attached.name()
-                                );
-                            }
-                            Ok(None) => {}
-                            Err(e) => tracing::info!(
-                                "overlordd: slots {key}: {}: attach: {}",
-                                t.label(),
-                                e.message()
-                            ),
-                        }
-                        continue;
-                    }
-                    // A slot riding a train is the train pass's: its head, its merge and its close settle there.
-                    if super::train::carrying_slot(&s.db(), &key, t.slot_no)?.is_some() {
-                        continue;
-                    }
-                    let read = t.pr.and_then(|pr| {
-                        repo_read.and_then(|(read, account)| {
-                            read.prs
-                                .get(&pr)
-                                .map(|view| (view.clone(), account.clone()))
-                        })
-                    });
-                    // A slot marked ready over red checks stays ready while those alone are red on that head.
-                    let covered = slot_ci(&s.db(), &key, t.slot_no)?
-                        .map_or_default(|c| c.covered_on(&t.head_sha).to_vec());
-                    let ci_read = read
-                        .as_ref()
-                        .map(|(view, _)| ci_gating(&view.rollup, &ignored));
-                    let ci_now = ci_read.as_ref().map(|ci| Ci {
-                        red: uncovered(&ci.red, &covered),
-                        ..ci.clone()
-                    });
-                    let pr = read.as_ref().map(|(view, _)| PrNow {
-                        state: view.state,
-                        head: Some(view.head.as_str()),
-                        ci: ci_now.as_ref(),
-                    });
-                    // The GitHub view was read against `read_from`: a row that changed meanwhile (a new head, a call,
-                    // an extension) is settled next round, against a view read after it.
-                    let read_from = t;
-                    let Some(t) = slot_of_no(&s.db(), &key, read_from.slot_no)? else {
-                        continue;
-                    };
-                    // Exact: both values are the stored column's, as `settle`'s `updated_ts=?` compares them.
-                    if t.updated_ts.to_bits() != read_from.updated_ts.to_bits() {
-                        continue;
-                    }
-                    // The merge commit the land's own update made is the landing head, never a push.
-                    let t = match &read {
-                        Some((view, _))
-                            if t.state == SlotState::Called && view.head != t.head_sha =>
-                        {
-                            let adopted =
-                                match super::land::adopt_update(s, &self.exec, &t, &view.head, now)
-                                    .await
-                                {
-                                    Ok(false) => {
-                                        super::land::adopt_renumber(&s.db(), &t, &view.head, now)
-                                    }
-                                    other => other,
-                                };
-                            match adopted {
-                                Ok(true) => {
-                                    let Some(adopted) = slot_of_no(&s.db(), &key, t.slot_no)?
-                                    else {
-                                        continue;
-                                    };
-                                    adopted
-                                }
-                                Ok(false) => t,
-                                Err(e) => {
-                                    tracing::info!(
-                                        "overlordd: slots {key}: {}: adopt its update: {}",
-                                        t.label(),
-                                        e.message()
-                                    );
-                                    continue;
-                                }
-                            }
-                        }
-                        _ => t,
-                    };
-                    if let Some((view, _)) = &read {
-                        heads.insert(
-                            t.slot_no,
-                            HeadRead {
-                                head: view.head.clone(),
-                                checks: call_checks(&view.rollup, &ignored),
-                            },
-                        );
-                        if let Err(e) =
-                            record_ci(&s.db(), &key, t.slot_no, &view.head, &view.rollup, now)
-                        {
-                            tracing::info!(
-                                "overlordd: slots {key}: {}: record CI: {}",
-                                t.label(),
-                                e.message()
-                            );
-                        }
-                    }
-                    if let Some(settled) = settlement(&t, pr, now) {
-                        let train = match t.pr {
-                            Some(pr) => carried_prs(&s.db(), &key, &t.repo, pr)?,
-                            None => Vec::new(),
-                        };
-                        if !settle(&s.db(), &key, &t, &settled, now)? {
-                            tracing::info!(
-                                "overlordd: slots {key}: {} changed as it settled: next round reads it again",
-                                t.label()
-                            );
-                            continue;
-                        }
-                        tracing::info!("overlordd: slots {key}: {} {settled:?}", t.label());
-                        let carried = if matches!(settled, Settled::HeadMoved { .. }) {
-                            read_facts(s, &self.exec, &key, t.slot_no, now).await;
-                            carries_verdict(s, &key, t.slot_no)
-                        } else {
-                            false
-                        };
-                        tell(s, &t, &settled, carried, &train).await;
-                        if let (Settled::Merged { .. }, Some((view, account))) = (&settled, &read) {
-                            if let Some(sha) = view.merge_sha.as_deref()
-                                && let Err(e) = crate::store::task_links::record_merge_sha(
-                                    &s.db(),
-                                    &key,
-                                    t.slot_no,
-                                    sha,
-                                )
-                            {
-                                tracing::info!(
-                                    "overlordd: slots {key}: {}: merge sha: {}",
-                                    t.label(),
-                                    e.message()
-                                );
-                            }
-                            pin_merged(s, &self.exec, &t, view, account.as_deref(), now).await;
-                        }
-                    }
-                    if let (Some((view, _)), Some(ci)) = (&read, &ci_now)
-                        && view.state == PrState::Open
-                        && let Err(e) = super::ci_red::tell_red_checks(
-                            s, &self.exec, &t, &view.head, &ci.red, now,
-                        )
-                        .await
-                    {
-                        tracing::info!(
-                            "overlordd: slots {key}: {}: CI red: {}",
-                            t.label(),
-                            e.message()
-                        );
-                    }
-                    read_facts(s, &self.exec, &key, t.slot_no, now).await;
-                    let sequenced =
-                        check_slot(s, &self.exec, &mut self.sequenced, &key, t.slot_no, now).await;
-                    super::land::land_slot(s, &self.exec, &key, t.slot_no, &sequenced, now).await;
-                    match ask_pending_review(s, &key, t.slot_no, now) {
-                        Ok(false) => {}
-                        // Handed out now, not on the pool's next tick: an idle reviewer starts on it at once.
-                        Ok(true) => {
-                            if let Err(e) = crate::reviewer::dispatch::dispatch_reviews(
-                                &s.db,
-                                &key,
-                                s.notify.as_ref(),
-                                now,
-                            )
-                            .await
-                            {
-                                tracing::info!(
-                                    "overlordd: slots {key}: {}: review dispatch: {}",
-                                    t.label(),
-                                    e.message()
-                                );
-                            }
-                        }
-                        Err(e) => tracing::info!(
-                            "overlordd: slots {key}: {}: review ask: {}",
-                            t.label(),
-                            e.message()
-                        ),
-                    }
+                    self.run_slot(s, &key, t, &round, &mut heads, now).await?;
                 }
                 settle_trains(s, &self.exec, &key, now).await;
                 if let Err(e) = super::link_notice::tell_settled(s, &key, now).await {

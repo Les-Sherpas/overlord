@@ -2,7 +2,7 @@ import type { LinkChecks, TaskLink } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
 import { ciOf, linkChip, linkDetail, linksSortValue, repoName } from "./links";
 
-const NO_CHECKS: LinkChecks = { fail: [], head: null, ignored: 0, pass: 0, pending: 0 };
+const NO_CHECKS: LinkChecks = { fail: [], head: null, ignored: 0, pass: 0, pending: 0, runs: [] };
 
 function link(over: Partial<TaskLink> = {}): TaskLink {
   return {

@@ -3,7 +3,7 @@
  * Settings' Install app pane. The worker itself is `sw/worker.js`. A page drawn by an older build than the one overlordd
  * serves reloads onto it (`@overlord/core/update/reload` decides when).
  */
-import { getApiUpgrade } from "@overlord/api/client/sdk.gen";
+import { upgradeQuery } from "@overlord/api/upgrade/query";
 import { carryAskDrafts } from "@overlord/core/asks/drafts";
 import {
   type PageState,
@@ -11,8 +11,10 @@ import {
   reloadDecision,
   upgradedByHandSince,
 } from "@overlord/core/update/reload";
+import type { QueryClient } from "@tanstack/react-query";
 import { composerDrafts } from "@/features/chat/drafts";
-import { postNotice, tabStore } from "@/features/notify/notify";
+import { createListeners } from "@/lib/listeners";
+import { postNotice, tabStore } from "@/lib/notify";
 import { BUILD_META, CACHE_PREFIX } from "./sw/render";
 
 /** The browser's install prompt (Chromium's `beforeinstallprompt`), not in the standard TypeScript lib. */
@@ -25,13 +27,7 @@ interface BeforeInstallPromptEvent extends Event {
 const UPDATE_CHECK_MS = 30 * 60 * 1000;
 
 let deferred: BeforeInstallPromptEvent | null = null;
-const listeners = new Set<() => void>();
-
-function changed(): void {
-  for (const listener of listeners) {
-    listener();
-  }
-}
+const { notify: changed, subscribe } = createListeners();
 
 /**
  * Hold the browser's install prompt for the Install app pane instead of letting it show its own banner, and forget it
@@ -56,10 +52,7 @@ export function canPromptInstall(): boolean {
 
 /** Subscribe to the install prompt coming or going; returns the unsubscribe. */
 export function subscribeInstallPrompt(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
+  return subscribe(listener);
 }
 
 /** Show the browser's install dialog; true once the owner accepted. A prompt shows once, so it is spent either way. */
@@ -103,9 +96,13 @@ export function checkForNewBuild(): void {
 
 /**
  * A listener for the worker's messages: a worker that just took over says its build; a page drawn by another build
- * (`build`, from its `index.html`) reloads onto it, or offers the reload when it must not yet.
+ * (`build`, from its `index.html`) reloads onto it, or offers the reload when it must not yet. The upgrade's status is
+ * read through `queryClient`, under the key every other reader of it shares.
  */
-export function offerReload(build: string): (event: MessageEvent) => void {
+export function offerReload(
+  build: string,
+  queryClient: QueryClient,
+): (event: MessageEvent) => void {
   return (event) => {
     const data: unknown = event.data;
     if (
@@ -119,7 +116,7 @@ export function offerReload(build: string): (event: MessageEvent) => void {
     ) {
       return;
     }
-    void answerNewBuild(build, data.version);
+    void answerNewBuild(build, data.version, queryClient);
   };
 }
 
@@ -136,11 +133,15 @@ function pageState(): PageState {
   };
 }
 
-async function answerNewBuild(pageBuild: string, servedBuild: string): Promise<void> {
+async function answerNewBuild(
+  pageBuild: string,
+  servedBuild: string,
+  queryClient: QueryClient,
+): Promise<void> {
   if (deferring) {
     return;
   }
-  const byHand = await upgradedByHand();
+  const byHand = await upgradedByHand(queryClient);
   const attempt = async (): Promise<void> => {
     const decision = reloadDecision({
       busy: pageBusy(pageState()),
@@ -174,9 +175,10 @@ async function answerNewBuild(pageBuild: string, servedBuild: string): Promise<v
 }
 
 /** Whether the newest upgrade was a person's request made since this page loaded (an automatic one is not). */
-async function upgradedByHand(): Promise<boolean> {
+async function upgradedByHand(queryClient: QueryClient): Promise<boolean> {
   try {
-    const status = (await getApiUpgrade({ throwOnError: true })).data;
+    // Fresh and asked once: the reload decision must not run on a cached status, nor wait out a retry.
+    const status = await queryClient.fetchQuery({ ...upgradeQuery, retry: false, staleTime: 0 });
     return upgradedByHandSince(status.requested_by_hand_ts, performance.timeOrigin);
   } catch {
     return false;
@@ -199,14 +201,14 @@ async function reloadOnto(servedBuild: string): Promise<boolean> {
  * `index.html` names no build, so HMR and the fake overlordd see every request. The page then asks for a new build
  * when it comes back to view and every half hour, which is how an installed app that stays open hears of an upgrade.
  */
-export function registerServiceWorker(): void {
+export function registerServiceWorker(queryClient: QueryClient): void {
   const build = document.querySelector(`meta[name="${BUILD_META}"]`)?.getAttribute("content");
   const resetting = window.location.pathname === "/sw-reset";
   if (import.meta.env.DEV || build == null || resetting || !("serviceWorker" in navigator)) {
     return;
   }
   const workers = navigator.serviceWorker;
-  workers.addEventListener("message", offerReload(build));
+  workers.addEventListener("message", offerReload(build, queryClient));
   workers.startMessages();
   workers
     .register("/sw.js", { scope: "/" })

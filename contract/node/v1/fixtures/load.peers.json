@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E46",
+  "seq": 46,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "load",
+  "body": {
+    "sessions": [
+      "QuietWolf"
+    ],
+    "load_average": 0.5,
+    "memory_free_bytes": 8589934592,
+    "disk_free_bytes": 214748364800,
+    "queue_len": 0,
+    "peers": [
+      {
+        "name": "QuietWolf",
+        "cwd": "/Users/ada/.overlord/home/worktrees/retries",
+        "status": "running"
+      }
+    ]
+  }
+}

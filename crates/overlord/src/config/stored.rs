@@ -428,7 +428,7 @@ const fn mcp_servers_spec(profile: Profile) -> StoredSpec {
         crate::session_access::mcp_setting_id(profile),
         Section::Roles,
         StoredKind::Text {
-            fallback: "",
+            fallback: crate::session_access::mcp_default(profile),
             check: Some(crate::session_access::check),
             empty: Empty::Value,
         },
@@ -643,6 +643,22 @@ pub const STORED: &[StoredSpec] = &[
                 fallback: crate::node::replica::GENERATED_DEFAULT,
                 check: Some(crate::node::replica::check_generated),
                 empty: Empty::Value,
+            },
+        )
+    },
+    StoredSpec {
+        label: |_| "Nodes: where a vault grant goes first".to_owned(),
+        note: |_| {
+            "Node names, comma-separated: a credential grant goes to the first of them that is online and can grant the password manager asked for, then to any other such node by id. Empty: by node id alone."
+                .to_owned()
+        },
+        ..plain(
+            crate::vault::route::NODE_PREFERENCE_SETTING,
+            Section::Capacity,
+            StoredKind::Text {
+                fallback: "",
+                check: Some(crate::vault::route::check_preference),
+                empty: Empty::Default,
             },
         )
     },

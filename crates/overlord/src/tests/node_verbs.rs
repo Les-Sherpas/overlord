@@ -379,6 +379,55 @@ async fn the_main_session_runs_a_command_on_a_node_and_no_other_session_does() {
     assert_eq!(rows[1].2, "refused", "{rows:?}");
 }
 
+/// `overlord node exec` goes through the guard a session's own `bash` does: a command it refuses never reaches the node,
+/// its result `not_run` with the guard's text, and its audit row says `refused`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_guard_refuses_on_the_central_what_it_refuses_any_session() {
+    let s = NodeSuite::new().await;
+    for args in [
+        &[
+            "node",
+            "exec",
+            LAPTOP,
+            "--cmd",
+            "op --session abc item get x",
+        ][..],
+        &[
+            "node", "exec", LAPTOP, "--argv", "gh", "--argv", "pr", "--argv", "merge", "--argv",
+            "7",
+        ][..],
+    ] {
+        let (code, ran) = s.as_session("Lead", args);
+        assert_eq!(code, 0, "{ran}");
+        let not_run = ran["not_run"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{args:?} ran: {ran}"));
+        assert!(not_run.contains("refused before it ran"), "{not_run}");
+        assert_eq!(ran["exit_code"], json!(null));
+    }
+    assert!(
+        s.node.execs.lock().unwrap().is_empty(),
+        "nothing reached the node"
+    );
+
+    let (code, ran) = s.as_session("Lead", &["node", "exec", LAPTOP, "--argv", "true"]);
+    assert_eq!(code, 0, "{ran}");
+    assert_eq!(ran["exit_code"], json!(0), "{ran}");
+    assert_eq!(s.node.execs.lock().unwrap().len(), 1);
+
+    let db =
+        overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env).unwrap();
+    let outcomes: Vec<String> = db
+        .conn()
+        .prepare("SELECT outcome FROM web_audit WHERE verb = 'node.exec' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(outcomes, ["refused", "refused", "ok"]);
+}
+
 #[test]
 fn node_stop_ends_only_a_node_session_of_the_caller_s_workspace() {
     let s = Suite::new();

@@ -86,11 +86,15 @@ pub async fn gate(State(deps): State<Shared>, req: Request, next: Next) -> Respo
         // its `GET` and `DELETE`: the route answers 405, as Streamable HTTP's clients (omp's GET listener) expect,
         // rather than this gate refusing, and auditing, a read no session may make. Any other method stays refused.
         // `/api/artifacts` is open to publishing, listing its own and ending its own (the routes check ownership).
+        // `/api/vault/clean` and `/api/vault/scan` are every session's extensions' cleaning and secret scan, unaudited
+        // (the scan writes its own row on a hit). `/api/github/token` is a session's GitHub token, audited by its route.
         Principal::Child { .. }
             if (path == "/api/verb" && parts.method == Method::POST)
                 || (path == "/api/mcp"
                     && matches!(parts.method, Method::POST | Method::GET | Method::DELETE))
-                || super::routes::artifacts::child_may(&parts.method, &path) =>
+                || super::routes::artifacts::child_may(&parts.method, &path)
+                || super::routes::vault::child_may(&parts.method, &path)
+                || super::routes::github::child_may(&parts.method, &path) =>
         {
             parts.extensions.insert(call);
             next.run(Request::from_parts(parts, body)).await

@@ -1267,7 +1267,76 @@ END;",
     // that head was first read (`task_links.checks_head`, `checks_head_ts`), so a head read with no check at all is told
     // apart from a head never read: its review is held until its checks are green.
     &|c: &Connection| c.execute_batch(DELTA_REVIEW_AND_GREEN_GATE),
+    // 105: a session holds at most one open `tool` ask: a newer one closes the older as `superseded`
+    // (`overlord::store::asks::raise_tool_ask`), so `asks.state` admits it. Every open `tool` ask a newer `tool` ask
+    // of its session follows is superseded now, as it would have been when that newer one was raised.
+    &|c: &Connection| {
+        edit_table_sql(
+            c,
+            "asks",
+            "CHECK (state IN ('pending','answered','cancelled','gone'))",
+            "CHECK (state IN ('pending','answered','cancelled','gone','superseded'))",
+            105,
+        )?;
+        c.execute_batch(&format!(
+            "UPDATE asks SET state = 'superseded', answered_ts = {NOW_SQL}
+              WHERE kind = 'tool' AND state = 'pending'
+                AND EXISTS (SELECT 1 FROM asks n WHERE n.session = asks.session AND n.kind = 'tool' AND n.id > asks.id);"
+        ))
+    },
+    // 106: CI progress. A link's check keeps whether it waits to start (`task_link_checks.queued`) and GitHub's own
+    // start and finish times (`started`, `finished`, epoch seconds); `check_durations` keeps how long each check took to
+    // pass on a repository's recent heads, so the panel can tell a running check's usual time
+    // (`overlord::store::task_link_checks::usual_seconds`).
+    &|c: &Connection| c.execute_batch(CI_PROGRESS),
+    // 107: each profile's MCP servers have a default of their own (`overlord::session_access::mcp_default`): a worker
+    // and a documentalist start without the servers acting in the user's name, a reviewer, an orchestrator and a
+    // sweeper with `lsp` alone. Until now a stored empty `sessions.mcp.<profile>` and an unset one both meant every
+    // server, so the empty rows of those five profiles are deleted ([`MCP_DEFAULTS_AND_USER_APPROVALS`]): nothing changed by it before,
+    // and they start on their default now. The Lead's empty row stays: its default is every server anyway.
+    // `user_approvals` holds the user's approvals of the verbs that act for them (`overlord::approvals`): a call of one
+    // by a token (the main session's, a client token, the bearer) is recorded here pending and refused; the user's
+    // click in the panel approves or denies it, and an approved one runs once for the same requester and `digest`.
+    &|c: &Connection| c.execute_batch(MCP_DEFAULTS_AND_USER_APPROVALS),
 ];
+
+/// Step 107's deletion and table.
+const MCP_DEFAULTS_AND_USER_APPROVALS: &str = "
+    DELETE FROM settings
+     WHERE value = ''
+       AND id IN ('sessions.mcp.worker', 'sessions.mcp.documentalist', 'sessions.mcp.reviewer',
+                  'sessions.mcp.orchestrator', 'sessions.mcp.sweeper');
+    CREATE TABLE user_approvals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace TEXT NOT NULL,
+        requester_kind TEXT NOT NULL CHECK (requester_kind IN ('session','user','overlordd')),
+        requester TEXT NOT NULL,
+        verb TEXT NOT NULL,
+        argv TEXT NOT NULL CHECK (json_valid(argv)),
+        digest TEXT NOT NULL,
+        why TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('pending','approved','denied','used','expired')),
+        requested_ts REAL NOT NULL,
+        decided_ts REAL,
+        used_ts REAL
+    );
+    CREATE INDEX user_approvals_by_call ON user_approvals (requester_kind, requester, digest, state);";
+
+/// Step 106's columns and table.
+const CI_PROGRESS: &str = "
+    ALTER TABLE task_link_checks ADD COLUMN queued INTEGER NOT NULL DEFAULT 0 CHECK (queued IN (0,1));
+    ALTER TABLE task_link_checks ADD COLUMN started REAL;
+    ALTER TABLE task_link_checks ADD COLUMN finished REAL;
+    CREATE TABLE check_durations (
+        workspace TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        name TEXT NOT NULL,
+        head TEXT NOT NULL,
+        seconds REAL NOT NULL CHECK (seconds >= 0),
+        finished REAL NOT NULL,
+        PRIMARY KEY (workspace, repo, name, head)
+    );
+    CREATE INDEX check_durations_recent ON check_durations (workspace, repo, name, finished);";
 
 /// Step 103's column.
 const HEAD_FACTS_CLEAN_REBASE: &str =

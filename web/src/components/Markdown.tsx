@@ -20,9 +20,9 @@ import {
 } from "react";
 import remarkGfm from "remark-gfm";
 import { type Components, Streamdown } from "streamdown";
-import { Tokens } from "@/features/files/highlight/Tokens";
-import { useHighlight } from "@/features/files/highlight/useHighlight";
-import { FileLink, FileOpener, useFileLinks } from "@/features/files/links";
+import { FileLink, FileOpener, useFileLinks } from "@/components/fileLinks";
+import { Tokens } from "@/components/highlight/Tokens";
+import { useHighlight } from "@/components/highlight/useHighlight";
 import { useCopy } from "@/lib/copy";
 import { Button } from "./ui/button";
 

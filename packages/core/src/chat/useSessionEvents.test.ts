@@ -210,14 +210,18 @@ describe("useSessionEvents", () => {
     act(() =>
       streams.all[0]?.emit("overlord", JSON.stringify({ reason: "lagged", type: "reset" })),
     );
-    await waitFor(() => expect(streams.all).toHaveLength(2), { timeout: 3_000 });
+    // The join opens the next stream before React commits what it read: wait for the drawn entries, not the stream.
+    await waitFor(
+      () =>
+        expect(texts(result.current.state.entries)).toEqual([
+          "message 1",
+          "message 2",
+          "message 3",
+          "message 4",
+        ]),
+      { timeout: 3_000 },
+    );
     expect(calls.map((c) => c.query["after"])).toEqual([undefined, "30:3:e3"]);
-    expect(texts(result.current.state.entries)).toEqual([
-      "message 1",
-      "message 2",
-      "message 3",
-      "message 4",
-    ]);
     expect(streams.all[1]?.url).toContain("after=40%3A4%3Ae4");
     expect(result.current.history.lines).toBe(4);
     expect(result.current.history.dropped).toBeNull();
@@ -228,7 +232,7 @@ describe("useSessionEvents", () => {
       "GET /api/sessions/:id/transcript": ({ query }) =>
         query["after"] === undefined
           ? { ...PAGE, entries: [said(1)], next: "10:1:e1" }
-          : { ...PAGE, entries: [said(2), said(2)], next: "20:2:e2" },
+          : { ...PAGE, entries: [said(2), said(2)], lines: 2, next: "20:2:e2" },
     });
     const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
     await waitFor(() => expect(streams.all).toHaveLength(1));
@@ -237,7 +241,8 @@ describe("useSessionEvents", () => {
     act(() =>
       streams.all[0]?.emit("overlord", JSON.stringify({ reason: "lagged", type: "reset" })),
     );
-    await waitFor(() => expect(streams.all).toHaveLength(2), { timeout: 3_000 });
+    // Only the read's line count tells the join was drawn: the stream alone already drew both messages.
+    await waitFor(() => expect(result.current.history.lines).toBe(2), { timeout: 3_000 });
     expect(texts(result.current.state.entries)).toEqual(["message 1", "message 2"]);
     expect(result.current.state.busy).toBe(true);
   });
@@ -254,8 +259,10 @@ describe("useSessionEvents", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     act(() => streams.all[0]?.fail(true));
     await act(() => vi.advanceTimersByTimeAsync(3_100));
-    await vi.waitFor(() => expect(streams.all).toHaveLength(2));
-    expect(texts(result.current.state.entries)).toEqual(["message 1", "message 2"]);
+    await vi.waitFor(() =>
+      expect(texts(result.current.state.entries)).toEqual(["message 1", "message 2"]),
+    );
+    expect(streams.all).toHaveLength(2);
   });
 
   it("reads the latest page again when the session file was rewritten under its cursor, and says why", async () => {
@@ -398,8 +405,7 @@ describe("useSessionEvents", () => {
       depths.keep("workspace", "Ann", 0);
       depths.forget("workspace", "Ann");
       const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
-      await waitFor(() => expect(streams.all).toHaveLength(1));
-      expect(texts(result.current.state.entries)).toEqual(["message 3"]);
+      await waitFor(() => expect(texts(result.current.state.entries)).toEqual(["message 3"]));
       expect(calls).toHaveLength(1);
       expect(result.current.history.loading).toBe(false);
     });

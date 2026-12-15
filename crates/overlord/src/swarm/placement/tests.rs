@@ -33,14 +33,17 @@ fn enroll(db: &Db, name: &str, at: f64) -> NodeId {
 
 fn hello(tools: &[&str], disk_gib: u64) -> HelloBody {
     HelloBody {
+        version: None,
         majors: vec![MAJOR],
         caps: NodeCaps {
+            self_upgrade: 0,
             nodes: 1,
             session_layer: 1,
             ask_approval: 1,
             exec: 1,
             session_move: 2,
             transcript_tail: 0,
+            mesh_bridge: 0,
         },
         host: HostFacts {
             os: "macos".to_owned(),
@@ -55,11 +58,15 @@ fn hello(tools: &[&str], disk_gib: u64) -> HelloBody {
 
 fn load(queue_len: u32, memory_gib: u64, disk_gib: u64) -> LoadBody {
     LoadBody {
+        upgrade: None,
         sessions: Vec::new(),
         load_average: 0.5,
         memory_free_bytes: memory_gib * GIB,
         disk_free_bytes: disk_gib * GIB,
         queue_len,
+        capabilities: Vec::new(),
+        grants: Vec::new(),
+        peers: Vec::new(),
     }
 }
 
@@ -83,6 +90,7 @@ fn registry() -> (Db, Vec<LiveNode>) {
             online,
             hello: Some(hello),
             load_ts: load.as_ref().map(|_| 1_000.0),
+            on_central_release: true,
             load,
         };
     let links = vec![

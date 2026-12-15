@@ -55,6 +55,12 @@ jobs:
         run: |
           . scripts/ci/linux-env-rust.sh
           just test
+      # An advisory published since the last pull request turns main red here (deny.toml).
+      - name: cargo deny
+        if: ${{ !cancelled() }}
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          cargo deny --locked check advisories sources
 
   web:
     name: web
@@ -88,21 +94,8 @@ jobs:
           restore-keys: macos-rust-${{ runner.os }}-
       - name: tools
         run: bash scripts/ci/macos-tools.sh rust nextest
-      # Fail fast: the test run starts only when the build passed. The `overlord` lib test
-      # binary's __eh_frame passes the 16 MB limit of Apple's compact unwind table, so ld prints `__eh_frame section
-      # too large`, which rustc reports as the linker_messages lint. Unwinding still works (the `-no_compact_unwind`
-      # flag broke it: SIGABRT in tests that panic on purpose). The lint has no finer switch, so this allows every
-      # linker warning on macOS; Linux keeps denying them.
+      # The same steps as pr.yml's `test-macos`: scripts/ci/macos-test.sh holds the commands and their flags.
       - name: cargo build
-        env:
-          CARGO_BUILD_WARNINGS: deny
-          RUSTFLAGS: -A linker_messages
-        run: |
-          . scripts/ci/macos-env.sh
-          cargo build --locked --workspace --all-targets
+        run: bash scripts/ci/macos-test.sh build
       - name: cargo nextest
-        env:
-          RUSTFLAGS: -A linker_messages
-        run: |
-          . scripts/ci/macos-env.sh
-          cargo nextest run --locked --workspace --no-fail-fast
+        run: bash scripts/ci/macos-test.sh test

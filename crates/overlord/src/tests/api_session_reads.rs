@@ -89,8 +89,13 @@ async fn is_refused_on_every_route_the_allowlist_leaves_out_writes_first() {
         // `/auth/*` answers before any token; `POST /verb` and `POST /mcp` are a session's verbs, its access classes (and its role's tools)
         // deciding; `/artifacts` is a session's own to publish, list and end (`lavish_service` and `api_artifacts`
         // test who may).
+        // `/vault/clean` and `POST /vault/scan` are every session's extensions' cleaning and secret scan.
+        // `POST /github/token` is a session's GitHub token (`api_github` tests who may).
         if path.starts_with("/auth/")
+            || (method == "POST" && path == "/github/token")
             || path.starts_with("/artifacts")
+            || path == "/vault/clean"
+            || (method == "POST" && path == "/vault/scan")
             || (method == "POST" && (path == "/verb" || path == "/mcp"))
             // Vigie's webhooks answer before any token too: their signature authenticates them.
             || (method == "POST" && path == "/vigie/events")
@@ -284,4 +289,24 @@ fn fill_puts_the_session_for_id_and_a_placeholder_for_the_rest() {
         "/sessions/Ann/files/x"
     );
     assert_eq!(fill("/tickets/{slug}", SESSION), "/tickets/x");
+}
+
+#[tokio::test]
+async fn a_session_s_token_reaches_the_vault_cleaning_and_scan_but_not_the_pane_or_a_revoke() {
+    let a = api();
+    assert_eq!(a.as_session("GET", "/vault/clean").await, StatusCode::OK);
+    // `{}` names no texts: the route answers it, the gate let it through.
+    assert_eq!(
+        a.as_session("POST", "/vault/clean").await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        a.as_session("POST", "/vault/scan").await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(a.as_session("GET", "/vault").await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        a.as_session("POST", "/vault/grants/g1/revoke").await,
+        StatusCode::FORBIDDEN
+    );
 }

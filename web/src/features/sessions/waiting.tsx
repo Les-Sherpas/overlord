@@ -17,18 +17,25 @@ export function WaitingLine({
   waiting,
   ticketLink,
   withNote = true,
+  lead = false,
 }: {
   readonly waiting: WaitingOn;
   readonly ticketLink: (slug: string) => InAppLink;
   readonly withNote?: boolean;
+  /** The fact is the row's first line (the Status column): a plain wait reads in the text colour, medium weight. */
+  readonly lead?: boolean;
 }) {
   const unknown = waiting.kind === "unknown";
   const link = waiting.ticket === undefined ? null : ticketLink(waiting.ticket);
-  const tone = unknown ? "text-warn" : link === null ? "text-muted-foreground" : "text-primary";
+  const plain = lead ? "text-foreground font-medium" : "text-muted-foreground";
+  const tone = unknown ? "text-warn" : link === null ? plain : "text-primary";
   const words = (
     <>
       {unknown ? <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
-      <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]">
+      <span
+        className={lead ? "min-w-0 truncate" : "line-clamp-2 min-w-0 [overflow-wrap:anywhere]"}
+        title={lead ? waitingLine(waiting) : undefined}
+      >
         {withNote ? waitingLine(waiting) : waiting.text}
       </span>
     </>

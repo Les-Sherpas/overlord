@@ -31,6 +31,38 @@
       "type": "integer",
       "format": "uint32",
       "minimum": 0
+    },
+    "capabilities": {
+      "description": "What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`.\nAbsent from a node older than it.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "grants": {
+      "description": "The vault grants open on the node, no secret in them: a central that restarted learns them again here.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GrantInfo"
+      }
+    },
+    "upgrade": {
+      "description": "Where the node's move to the central's release stands; absent when none is under way and the last did not\nfail, and from a node older than the self-upgrade.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NodeUpgrade"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "peers": {
+      "description": "The sessions on the node's omp mesh, as they publish themselves there: the central joins its own mesh as each\nof them, so its sessions message them. Absent from a node older than the mesh bridge.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MeshPeer"
+      }
     }
   },
   "required": [
@@ -39,5 +71,127 @@
     "memory_free_bytes",
     "disk_free_bytes",
     "queue_len"
-  ]
+  ],
+  "$defs": {
+    "GrantInfo": {
+      "description": "An open grant, as the node reports it in `load` and `granted`: no secret in it.",
+      "type": "object",
+      "properties": {
+        "grant": {
+          "description": "The node's id for the grant (a ULID).",
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/Provider"
+        },
+        "session": {
+          "description": "The session that asked for it.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why, as the session said it.",
+          "type": "string"
+        },
+        "opened_ts": {
+          "description": "When the user approved it (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        },
+        "until_ts": {
+          "description": "When it closes (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "grant",
+        "provider",
+        "session",
+        "reason",
+        "opened_ts",
+        "until_ts"
+      ]
+    },
+    "Provider": {
+      "description": "A password manager a node can grant access to.",
+      "type": "string",
+      "enum": [
+        "1password",
+        "bitwarden"
+      ]
+    },
+    "NodeUpgrade": {
+      "description": "A node's move to the central's release, as its `load` reports it.",
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/NodeUpgradeState"
+        },
+        "version": {
+          "description": "The release it moves to.",
+          "type": "string"
+        },
+        "detail": {
+          "description": "Why it failed, for a person; absent while it goes on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "description": "When this state began (epoch seconds): a new failure of the same release has a new `at`.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "state",
+        "version",
+        "at"
+      ]
+    },
+    "NodeUpgradeState": {
+      "description": "Where a node's move to the central's release stands.",
+      "oneOf": [
+        {
+          "description": "Downloading, checking and unpacking the release beside the running one: its sessions run on.",
+          "type": "string",
+          "const": "installing"
+        },
+        {
+          "description": "Installed: waiting for its sessions' turns to end, then restarting into it.",
+          "type": "string",
+          "const": "restarting"
+        },
+        {
+          "description": "The move failed: the node runs its own release still, and tries again on its next connection or on the\ncentral's next release.",
+          "type": "string",
+          "const": "failed"
+        }
+      ]
+    },
+    "MeshPeer": {
+      "description": "A session on one host's omp mesh, as another host's overlordd publishes it on its own: the name it goes by (its\nsession's), where it runs and its state.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The session's name: the title its omp publishes, unique across every host.",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "Its working directory on its own host.",
+          "type": "string"
+        },
+        "status": {
+          "description": "The state its omp publishes (`idle`, `running`, …), as omp spells it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "cwd",
+        "status"
+      ]
+    }
+  }
 }

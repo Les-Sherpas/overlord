@@ -18,7 +18,13 @@
 //     or a terminal, `osascript`'s shell, `at`, `batch`, `crontab`, `screen -dm`, tmux);
 //   - for any session but the main session, naming the session host's socket or overlordd's API token, or a bearer call to overlordd's
 //     API (`session-host-reach`): how one session would prompt another, the main session included, in the user's place;
-//   - an `overlord` verb that is one of its role's MCP tools (`overlord-tool`): the tool is the one path.
+//   - an `overlord` verb that is one of its role's MCP tools (`overlord-tool`): the tool is the one path;
+//   - a password manager read outside the grant tools (`vault-habit`: `op read`, `bw get`, a `--session` token, an
+//     expanded `$BW_SESSION`, ...): credentials come only from `credential_grant`, `search_credential` and
+//     `with_credentials`;
+//   - a `git commit` or `git push` whose change holds a value a grant handed out (`secret-scan`): the binary asks
+//     overlordd's `POST /api/vault/scan` (with the session's own token) and names `file:line`, never the value; an
+//     overlordd that cannot answer lets the command through, with a warning.
 // The same tools typed as commands in bash (`github …`) are read as those tool calls. Any other session — the user's own,
 // overlordd — registers nothing.
 //
@@ -36,7 +42,9 @@
 // Each tool call is one `overlord guard check` (stdin `{tool, input, cwd, state}`, stdout `{block, reason,
 // notify, state}`): the reply's `state` (the shell's definitions, the resolved role, the rc snapshot) goes back with
 // the next call, so one session's definitions carry from one call to the next. When the binary itself cannot answer,
-// every plain merge form (any `gh pr merge`, the merge API, a `git push` naming main or master) is refused here.
+// every plain merge form (any `gh pr merge`, the merge API, a `git push` naming main or master) is refused here, and
+// for any session but the main one every command or code naming a guarded program (`guard-unavailable`): it fails
+// closed.
 import process from "node:process";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { identity, type JsonVerb, overlordJson } from "./lib/overlord.ts";
@@ -51,14 +59,31 @@ const FALLBACK_FIELD: Readonly<Record<string, string>> = {
 const PLAIN_MERGE =
   /\bgh\s+pr\s+merge\b|\bpulls\/\S*\/merge\b|\bgit\b.*\bpush\b.*\b(?:main|master)\b/u;
 
-/** Whether the plain-text fallback refuses this call: a line of its command or code in a plain merge form. */
-function plainMerge(tool: string, input: unknown): boolean {
+/** A word naming a program the guard reads (`guard/session.rs` `GUARDED_WORD`). */
+const GUARDED_WORD = /\b(?:git|gh|hub|curl|wget|http|https|xh|xhs|overlord)\b/u;
+
+/** The text the fallback reads: the call's command or code, or null for a tool without one. */
+function fallbackText(tool: string, input: unknown): string | null {
   const name = FALLBACK_FIELD[tool];
   const text =
     name !== undefined && typeof input === "object" && input !== null
       ? Reflect.get(input, name)
       : null;
-  return typeof text === "string" && text.split("\n").some((l) => PLAIN_MERGE.test(l));
+  return typeof text === "string" ? text : null;
+}
+
+/** The fallback's refusal for this call, or null: a plain merge form for every session; for any session but the main
+ * one, also any line naming a guarded program, which waits for the checker. */
+function fallbackRefusal(tool: string, input: unknown, main: boolean): string | null {
+  const text = fallbackText(tool, input);
+  if (text === null) {
+    return null;
+  }
+  const lines = text.split("\n");
+  if (lines.some((l) => PLAIN_MERGE.test(l))) {
+    return FALLBACK_REASON;
+  }
+  return !main && lines.some((l) => GUARDED_WORD.test(l)) ? UNAVAILABLE_REASON : null;
 }
 
 /** The refusal the fallback gives every session, worded as the binary's (`guard/session.rs` `MERGE_TOLD`); the line
@@ -66,6 +91,13 @@ function plainMerge(tool: string, input: unknown): boolean {
 const FALLBACK_REASON = [
   "merge guard: refused before it ran (rule `unparsed-merge`)",
   "No session merges a pull request: overlord lands it. A worker marks its merge slot ready (`merge_update` with `ready: true`) and ends its turn; once the orchestrator calls the slot, overlord lands it itself: it brings it up to date with its base, waits for its checks and merges it through the GitHub API. The orchestrator calls a ready slot with `merge_call` and never merges by hand.",
+].join("\n");
+
+/** The refusal a non-main session reads when the checker cannot answer a call naming a guarded program, worded as the
+ * binary's (`guard/session.rs`, rule `guard-unavailable`). */
+const UNAVAILABLE_REASON = [
+  "overlord guard: refused before it ran (rule `guard-unavailable`)",
+  "The guard's checker could not answer, and this call names a program it guards (`git`, `gh`, `hub`, `curl`, `wget`, an HTTP client or `overlord`): outside the main session such a call waits for the checker. Retry in a moment; if it keeps failing, tell the main session.",
 ].join("\n");
 
 /** `json` runs `overlord guard check`: the `overlord` binary unless a test hands in its own. */
@@ -107,9 +139,8 @@ export default function (pi: ExtensionAPI, json: JsonVerb = overlordJson): void 
         );
       }
       failing = msg;
-      return plainMerge(event.toolName, event.input)
-        ? { block: true, reason: FALLBACK_REASON }
-        : undefined;
+      const refusal = fallbackRefusal(event.toolName, event.input, id.main);
+      return refusal === null ? undefined : { block: true, reason: refusal };
     }
     state = reply["state"] ?? null;
     if (typeof reply["notify"] === "string") {

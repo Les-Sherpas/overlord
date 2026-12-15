@@ -86,7 +86,7 @@ function slot(n: number, over: object) {
     areas: ["crates/overlord/src/merge"],
     carried_by: null,
     carries: [],
-    checks: { fail: [], head: null, ignored: 0, pass: 0, pending: 0 },
+    checks: { fail: [], head: null, ignored: 0, pass: 0, pending: 0, runs: [] },
     depends: [],
     eta_minutes: null,
     expires: null,

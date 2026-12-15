@@ -1,13 +1,16 @@
 CI runs on GitHub Actions (`.github/workflows/`): `pr.yml` gates every pull request (`pr / rust`, `pr / web`,
-`pr / leaks`, `pr / macos`), `main.yml` gates main (`main / rust`, `main / web`, `main / macos`), and `release.yml`
-cuts a release from main and ships it (`release / please`, then the builds `release / macos` and `release / deb` in
-parallel, attaching nothing; `release / publish` attaches their files only once both passed, then `release / tap`).
-The apt repository is the one step on Woodpecker: `.woodpecker/linux-apt.yaml` (events tag and manual, never a pull
-request) waits for the release's deb and publishes it through the credential broker (sesame), whose signing oracle
-holds the apt key; its signatures are checked against the pinned `.woodpecker/sherpas-apt.asc`. No apt, AWS or tailnet
-key is a GitHub secret. A pull request whose every changed file matches one gate's paths skips that gate (the `changes` job
+`pr / leaks`, `pr / macos`, `pr / test-macos`), `main.yml` gates main (`main / rust`, `main / web`, `main / macos`), and `release.yml`
+cuts a release from main and ships it (`release / please` finds a merged release pull request, `release / cut` tags
+it and `release / release-pr` opens the next one, then the builds `release / macos` and `release / deb` in parallel,
+attaching nothing; `release / publish` attaches their files only once both passed, then `release / tap`).
+The apt repository is the one step on Woodpecker: `.woodpecker/linux-apt.yaml` (v* tag events only, never manual or a
+pull request) waits for the release's deb and publishes it through the credential broker (sesame, client
+`overlord:publish`, Woodpecker secret `sesame_client_publish`), whose signing oracle holds the apt key and signs only a
+tag that points at a commit of main; its signatures are checked against the pinned `.woodpecker/sherpas-apt.asc`. No
+apt, AWS or tailnet key is a GitHub secret. A pull request whose every changed file matches one gate's paths skips that gate (the `changes` job
 computes them from the diff); `pr / macos`, the release packaging's dry run, is informational (`merge.ignored-checks`
-ignores it by default).
+ignores it by default), while `pr / test-macos` runs `main / macos`'s build and tests (`scripts/ci/macos-test.sh`)
+and gates.
 
 A step that runs repository or third-party code (install, build, test, release-please) never holds the GitHub App's key
 (`gh_app_id`, `gh_app_pem`). Only a mint step holds it: it runs nothing but a copy of `scripts/gh-app-token.ts` checked
@@ -16,3 +19,16 @@ permissions (`--repo`, `--permission contents=read`, the least the consumer need
 the consumer takes it with `scripts/ci/ci-token.sh`, which deletes the file. The script refuses a token without
 repositories or permissions, and any write permission on a `pull_request` event. `scripts/gh-app-token.test.ts` fails
 the gate when a step holds the key otherwise or pins a stale hash: after editing the script, update every pin it names.
+
+Every secret lives in the GitHub environment `release`, never in the repository's secrets: it deploys from `main` and
+`v*` tags only, after Loup approves each job, so the workflow of a pushed branch gets none. Only the jobs that need a
+secret runs in it (`release / cut`, `release / macos` for the Developer ID and the notary key,
+`release / tap`), and a secret sits in the `env` of the one step that spends it, never a job's.
+`scripts/gha-trust.test.ts` fails the gate when a job references a secret outside it or in its job `env`, when the
+release signs ad hoc or builds Overlord.app without its Developer ID and notarising scripts (notarisation runs once the
+`MACOS_NOTARY_*` secrets exist), and when a release job attaches files without attesting their
+build provenance. The rust gates run `cargo deny check advisories sources` (`deny.toml`). Everything else uses the workflow's own token, read-only by default, with a
+job-level `permissions` where a job writes (`release / release-pr` opens the release pull request with it, so the
+repository setting "Allow GitHub Actions to create and approve pull requests" stays on; `release / release-gates`
+dispatches `pr.yml` on its branch, since a pull request that token opens starts no workflow; `release / publish`
+attaches the release's files).

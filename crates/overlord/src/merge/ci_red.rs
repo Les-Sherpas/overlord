@@ -20,6 +20,7 @@
 use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::github::CiCheck;
+use overlord_db::Db;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -176,20 +177,7 @@ pub async fn tell_red_checks(
         return Ok(());
     };
     let key = t.workspace.as_str();
-    // Per check: whether the orchestrator, then the holder, is still to be told.
-    let untold: Vec<(&CiCheck, bool, bool)> = {
-        let db = s.db();
-        let mut untold = Vec::new();
-        for check in red {
-            let detail = told_detail(head, check);
-            let orchestrator = !event_logged(&db, key, t.slot_no, TOLD, &detail)?;
-            let holder = !event_logged(&db, key, t.slot_no, HOLDER_TOLD, &detail)?;
-            if orchestrator || holder {
-                untold.push((check, orchestrator, holder));
-            }
-        }
-        untold
-    };
+    let untold = untold_checks(&s.db(), t, head, red)?;
     if untold.is_empty() {
         return Ok(());
     }
@@ -199,11 +187,6 @@ pub async fn tell_red_checks(
         tokio::task::spawn_blocking(move || gh_env(reader.as_ref(), account.as_deref()))
             .await
             .map_err(Error::internal)??
-    };
-    let holder = if t.session.is_empty() {
-        String::new()
-    } else {
-        format!(", held by {}", t.session)
     };
     for (check, tell_orchestrator, tell_holder) in untold {
         let step = failed_step(exec.as_ref(), &env, &t.repo, check).await;
@@ -247,12 +230,6 @@ pub async fn tell_red_checks(
         if !tell_orchestrator {
             continue;
         }
-        let ask = if holder_told {
-            "Its holder was told the failure below; make sure fixing it comes before anything else."
-        } else {
-            "Its holder could not be told: message it at once with the failure below and that fixing it comes \
-             before anything else."
-        };
         let red = CiRed::new(
             RedOn::Pr {
                 slot: t.slot_no,
@@ -262,17 +239,7 @@ pub async fn tell_red_checks(
             head,
             check,
         );
-        let prose = format!(
-            "{} failed on the head {} of slot {} (`{}`{holder}). {ask} If it still idles on this red head at your next \
-             turn, or the failure is out of any session's reach (a missing secret, a dead agent, an infrastructure \
-             error), tell the main session (`BLOCKED:`) with the link and the error. This is said once for this head \
-             and check.\n\n{}",
-            check.name,
-            short(head),
-            t.label(),
-            t.name(),
-            step.text(),
-        );
+        let prose = orchestrator_prose(t, head, check, &step, holder_told);
         match tell_orchestrator_on(
             &s.db,
             s.notify.as_ref(),
@@ -300,6 +267,60 @@ pub async fn tell_red_checks(
         }
     }
     Ok(())
+}
+
+/// Per check of `red` on `head`: whether the orchestrator, then the holder, is still to be told; checks both were
+/// told of are left out.
+fn untold_checks<'a>(
+    db: &Db,
+    t: &Slot,
+    head: &str,
+    red: &'a [CiCheck],
+) -> Result<Vec<(&'a CiCheck, bool, bool)>, Error> {
+    let key = t.workspace.as_str();
+    let mut untold = Vec::new();
+    for check in red {
+        let detail = told_detail(head, check);
+        let orchestrator = !event_logged(db, key, t.slot_no, TOLD, &detail)?;
+        let holder = !event_logged(db, key, t.slot_no, HOLDER_TOLD, &detail)?;
+        if orchestrator || holder {
+            untold.push((check, orchestrator, holder));
+        }
+    }
+    Ok(untold)
+}
+
+/// What the orchestrator is told of `check` failing on slot `t`'s `head`, with its failed `step`; `holder_told` says
+/// whether the slot's holder heard of it.
+fn orchestrator_prose(
+    t: &Slot,
+    head: &str,
+    check: &CiCheck,
+    step: &FailedStep,
+    holder_told: bool,
+) -> String {
+    let holder = if t.session.is_empty() {
+        String::new()
+    } else {
+        format!(", held by {}", t.session)
+    };
+    let ask = if holder_told {
+        "Its holder was told the failure below; make sure fixing it comes before anything else."
+    } else {
+        "Its holder could not be told: message it at once with the failure below and that fixing it comes \
+         before anything else."
+    };
+    format!(
+        "{} failed on the head {} of slot {} (`{}`{holder}). {ask} If it still idles on this red head at your next \
+         turn, or the failure is out of any session's reach (a missing secret, a dead agent, an infrastructure \
+         error), tell the main session (`BLOCKED:`) with the link and the error. This is said once for this head \
+         and check.\n\n{}",
+        check.name,
+        short(head),
+        t.label(),
+        t.name(),
+        step.text(),
+    )
 }
 
 #[cfg(test)]

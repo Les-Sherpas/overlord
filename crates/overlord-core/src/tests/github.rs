@@ -12,7 +12,8 @@ use std::path::Path;
 
 use crate::exec::{CallEnv, Ran};
 use crate::github::{
-    GithubRepo, PrChecks, PrState, branch_pr, logins, origin_repo_of, repo_name, repo_of, url_pr,
+    CheckState, GithubRepo, PrChecks, PrState, RollupItem, branch_pr, check_reads, logins,
+    origin_repo_of, repo_name, repo_of, url_pr,
 };
 use crate::{Error, FakeExec};
 use serde_json::{Value, json};
@@ -278,4 +279,47 @@ fn a_malformed_reply_is_an_internal_error_and_url_pr_reads_one() {
     );
     let pr = url_pr(&one, "https://github.com/Les-Sherpas/overlord/pull/215").unwrap();
     assert_eq!((pr.number, pr.checks), (215, PrChecks::Pass));
+}
+
+/// What a test reads of a `CheckRead`: its name, state, whether queued, its start and its finish.
+type Seen<'a> = (&'a str, CheckState, bool, Option<f64>, Option<f64>);
+
+#[test]
+fn a_check_read_tells_queued_from_running_and_keeps_githubs_times_only_where_they_mean_start_and_finish()
+ {
+    let rollup: Vec<RollupItem> = serde_json::from_value(json!([
+        {"name": "rust", "status": "IN_PROGRESS", "startedAt": "2026-12-14T10:00:00Z", "completedAt": "0001-01-01T00:00:00Z"},
+        {"name": "web", "status": "QUEUED", "startedAt": "0001-01-01T00:00:00Z"},
+        {"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS",
+         "startedAt": "2026-12-14T10:00:00Z", "completedAt": "2026-12-14T10:02:30Z"},
+        {"context": "ci/woodpecker/pr/linux", "state": "PENDING", "startedAt": "2026-12-14T10:01:00Z"},
+        {"context": "deploy", "state": "SUCCESS", "startedAt": "2026-12-14T10:05:00Z"},
+        {"context": "required", "state": "EXPECTED"}
+    ]))
+    .unwrap();
+    let t0 = 1_797_242_400.0;
+    let reads = check_reads(&rollup);
+    let seen: Vec<Seen<'_>> = reads
+        .iter()
+        .map(|r| {
+            (
+                r.check.name.as_str(),
+                r.state,
+                r.queued,
+                r.started,
+                r.finished,
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("rust", CheckState::Pending, false, Some(t0), None),
+            ("web", CheckState::Pending, true, None, None),
+            ("lint", CheckState::Pass, false, Some(t0), Some(t0 + 150.0)),
+            ("linux", CheckState::Pending, false, Some(t0 + 60.0), None),
+            ("deploy", CheckState::Pass, false, None, None),
+            ("required", CheckState::Pending, true, None, None),
+        ]
+    );
 }

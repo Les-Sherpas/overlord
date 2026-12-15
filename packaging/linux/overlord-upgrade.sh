@@ -20,6 +20,11 @@
 # explicit `pkg=version` overrides a -1 priority). apt refuses a downgrade under -y, and an older or unpublished version
 # fails here with apt's own words in the log. The package's postinst restarts overlord.service on the new version.
 #
+# A node (overlord-ansible's overlord_node role) runs its central's release, older or newer, and holds the package at
+# it: its node daemon asks here for the central's release (crates/overlord/src/node/follow.rs) and restarts itself once
+# this run ends. Root marks such a host with the file `follow-central` in this directory, which the unprivileged user
+# cannot write: there, and only there, the install may go down and may change the held package.
+#
 # One brace group, read whole before any of it runs: the install replaces the file this is read from.
 {
   set -euo pipefail
@@ -76,6 +81,11 @@
 
   export DEBIAN_FRONTEND=noninteractive
   only_sherpas=(-o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$parts")
+  follow=()
+  if [ -f "$dir/follow-central" ] && [ ! -L "$dir/follow-central" ]; then
+    follow=(--allow-downgrades --allow-change-held-packages)
+    echo "overlord-upgrade: a node following its central: $target may be older, and the package may be held"
+  fi
   rc=0
   echo "overlord-upgrade: apt-get update, apt.sherpas.com alone"
   apt-get -q -o DPkg::Lock::Timeout=600 "${only_sherpas[@]}" -o APT::Get::List-Cleanup=0 update || rc=$?
@@ -83,7 +93,7 @@
     echo "overlord-upgrade: apt-get install overlord=$target, from apt.sherpas.com alone"
     apt-get -q -y -o DPkg::Lock::Timeout=600 "${only_sherpas[@]}" \
       -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
-      install --no-install-recommends "overlord=$target" || rc=$?
+      install --no-install-recommends "${follow[@]}" "overlord=$target" || rc=$?
   fi
   record "$rc"
   echo "overlord-upgrade: end $(date -u +%Y-%m-%dT%H:%M:%SZ), exit $rc"

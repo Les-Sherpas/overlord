@@ -1,13 +1,12 @@
 //! The job types, registry and db wiring, and the handlers' startup check: what a job handler is, what it is given
 //! ([`JobDeps`]), and the table the queue dispatches through ([`JobTables`]). The queue is [`queue`], the declared
-//! actions [`actions`], every domain's table gathered in [`handlers`].
+//! actions [`actions`]; the domains' tables are gathered by the daemon's composition root (`daemon::compose`).
 //!
 //! TS's global `HANDLERS` registry is a value here: the daemon composes it once at startup ([`JobTables::compose`],
 //! TS's load-time check) and hands it to each consumer; a test builds its own ([`JobTables::unchecked`]). TS's
 //! `withDb` is the consumer's own handle in [`JobDeps::db`] (plan Decision 1).
 
 pub mod actions;
-pub mod handlers;
 pub mod queue;
 
 use std::collections::BTreeMap;

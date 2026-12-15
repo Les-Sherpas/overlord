@@ -23,6 +23,10 @@
 //!   approved run goes on beside the frames, which it never holds.
 //! - `exec`: one command the central runs here directly, with no session ([`NodeExecs`]): it runs beside the frames
 //!   and its `exec_result` goes back on the uplink.
+//! - `vault`: a vault grant's call, answered by the node's vault ([`NodeVault::handle`]) in a task of its own; a node
+//!   given no vault ([`NodeSessions::set_vault`]) refuses it `unavailable`.
+//! - `peers`, `irc` and `irc_result`: the mesh bridge's ([`NodeMeshRelay`]): the sessions elsewhere this node's mesh
+//!   shows, and the messages between them and this node's sessions.
 //! - `tail`: the central's copy of a session's session file, fed as `transcript` events ([`NodeTails`]) on each of
 //!   the session's agent events, on each poll and before its last status. A spawn's `restore` relative to the sessions
 //!   root (how the central names a file it holds a copy of) is read under it.
@@ -32,21 +36,25 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use overlord_core::exec::Exec;
 use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::replica::GeneratedEntry;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
+use overlord_node_proto::vault::{VaultAnswer, VaultRefusal, VaultResultBody};
 use overlord_node_proto::{
     Body, ErrorCode, EventBody, Frame, FrameId, Op, OpBody, Refusal, SendBody, SendMessage,
     SessionEvent, SpawnBody, StopBody, StopMode,
 };
 
 use super::approval::{NodeApprovals, PasswordPrompt};
+use super::follow::Follow;
 use super::lease::EpochFloor;
+use super::mesh_relay::NodeMeshRelay;
 use super::node_exec::NodeExecs;
+use super::node_vault::NodeVault;
 use super::replica;
 use super::tail::NodeTails;
 use super::transcript;
@@ -139,6 +147,12 @@ pub struct NodeSessions {
     approvals: NodeApprovals,
     /// The central's direct commands running here.
     execs: Arc<NodeExecs>,
+    /// The vault grants this node holds, once given ([`NodeSessions::set_vault`]).
+    vault: OnceLock<Arc<NodeVault>>,
+    /// How the node moves to the central's release, once given ([`NodeSessions::set_follow`]).
+    follow: OnceLock<Arc<Follow>>,
+    /// The node's end of the mesh bridge, once given ([`NodeSessions::set_mesh_relay`]).
+    mesh_relay: OnceLock<Arc<NodeMeshRelay>>,
 }
 
 impl NodeSessions {
@@ -184,7 +198,27 @@ impl NodeSessions {
             state: Mutex::new(State::default()),
             approvals,
             execs: Arc::new(NodeExecs::new(env.clone())),
+            vault: OnceLock::new(),
+            follow: OnceLock::new(),
+            mesh_relay: OnceLock::new(),
         })
+    }
+
+    /// Give the node its end of the mesh bridge: the `peers`, `irc` and `irc_result` frames go to it from now on. Set
+    /// once; a second is ignored.
+    pub fn set_mesh_relay(&self, relay: Arc<NodeMeshRelay>) {
+        let _ = self.mesh_relay.set(relay);
+    }
+
+    /// Give the node its vault: the `vault` frames go to it from now on. Set once; a second is ignored.
+    pub fn set_vault(&self, vault: Arc<NodeVault>) {
+        let _ = self.vault.set(vault);
+    }
+
+    /// Give the node its follower: the `upgrade` frames go to it from now on, and no spawn starts while it moves. Set
+    /// once; a second is ignored.
+    pub fn set_follow(&self, follow: Arc<Follow>) {
+        let _ = self.follow.set(follow);
     }
 
     /// The sessions' machine-change requests.
@@ -273,6 +307,23 @@ impl NodeSessions {
                 });
                 Ok(())
             }
+            Body::Vault(vault) => {
+                if let Some(node_vault) = self.vault.get() {
+                    node_vault.handle(vault);
+                } else {
+                    let answer = Body::VaultResult(VaultResultBody {
+                        request: Some(vault.request),
+                        answer: VaultAnswer::Refused {
+                            code: VaultRefusal::Unavailable,
+                            detail: "this node holds no vault".to_owned(),
+                        },
+                    });
+                    if let Err(full) = self.uplink.send(answer) {
+                        tracing::warn!("node: a vault refusal is dropped: {full}");
+                    }
+                }
+                Ok(())
+            }
             Body::Session(session) => {
                 // Synchronous: a piece of a large transcript is written where the frame is handled, so the
                 // uplink's order is kept and a second frame never races the first.
@@ -286,6 +337,17 @@ impl NodeSessions {
                     .ask(&self.sessions_root, tail)
                     .map(|()| self.push_tails(Some(&session)))
             }
+            Body::Upgrade(upgrade) => {
+                if let Some(follow) = self.follow.get() {
+                    follow.want(&upgrade.version);
+                } else {
+                    tracing::warn!(
+                        "node: the central runs {}: this node does not follow it",
+                        upgrade.version
+                    );
+                }
+                Ok(())
+            }
             Body::Approve(approve) => {
                 self.approvals.approve(&frame.id, &approve);
                 Ok(())
@@ -293,6 +355,15 @@ impl NodeSessions {
             Body::Deny(deny) => {
                 self.approvals.deny(&deny).await;
                 Ok(())
+            }
+            body @ (Body::Peers(_) | Body::Irc(_) | Body::IrcResult(_)) => {
+                match self.mesh_relay.get() {
+                    Some(relay) => {
+                        relay.take(body);
+                        Ok(())
+                    }
+                    None => Err(Error::refused("this node bridges no mesh")),
+                }
             }
             _ => Err(Error::refused(format!(
                 "a node does not run {t} frames yet"
@@ -415,6 +486,23 @@ impl NodeSessions {
         if self.state().stopping.contains(&session) {
             return Err(Error::refused(format!(
                 "{session} is stopping on this node: spawn it again once it stopped"
+            )));
+        }
+        if let Some(to) = self
+            .follow
+            .get()
+            .filter(|f| f.moving())
+            .and_then(|f| f.upgrade())
+        {
+            self.emit(
+                &session,
+                SessionEvent::Status {
+                    status: SessionStatus::not_running(None),
+                },
+            );
+            return Err(Error::refused(format!(
+                "{session} not started: this node is moving to the central's release {}",
+                to.version
             )));
         }
         let cwd = match self.replica_dir(&spawn.replica, true) {

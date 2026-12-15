@@ -15,6 +15,18 @@
  *   shape; a pull request must reach neither.
  * - The release workflow (`release.yml`) restores no cache: its bytes ship to Macs and servers, so nothing a pull
  *   request's runs wrote may reach a release build.
+ * - A job that references a secret, or passes secrets to a reusable workflow (`secrets:`), runs in the `release`
+ *   environment, the only place the secrets live. That environment deploys from `main` and `v*` tags only, and only
+ *   once Loup approves the job. A repository secret would reach the workflow of any branch, which any member with
+ *   write access can push.
+ * - No job puts a secret in its own `env`: every step would get it, the ones running third-party code (apt-get, a
+ *   build) included. A secret goes in the `env` of the one step that spends it.
+ * - The release workflow signs nothing ad hoc (`--sign -`), and the job that builds Overlord.app (`build-app.sh`)
+ *   signs it with the Developer ID (`developer-id-sign.sh`) and runs the notarising script (`notarize.sh`, which the
+ *   workflow skips with a notice until the notary secrets exist): Macs install what it ships, and an ad hoc app is one
+ *   anybody could have built.
+ * - The release workflow attests the build provenance (`actions/attest-build-provenance`) in every job that attaches
+ *   files to the release (`gh release upload`, `gh-release-asset.ts`).
  *
  * `trustViolations` names each break with its file, job or step, rule and fix; gha-trust.test.ts runs it over made-up
  * workflows and over the repository's own in the gate.
@@ -56,6 +68,24 @@ const SECRET_TEXT = /secrets\.\w/u;
 const SHA_CHECK = /sha256sum -c|shasum -a 256 -c/u;
 const CACHE_USES = /^actions\/cache(?:\/restore)?@|^hirose-takuya\/cache@|rust-cache@/u;
 const RELEASE_WORKFLOW_FILE = /^release\.ya?ml$/u;
+const RELEASE_ENVIRONMENT = "release";
+const AD_HOC_SIGN = /--sign\s+-(?:\s|$)/mu;
+const APP_BUILD = "build-app.sh";
+const APP_SIGN = "developer-id-sign.sh";
+const APP_NOTARIZE = "notarize.sh";
+const RELEASE_ATTACH = /gh release upload|gh-release-asset\.ts/u;
+const ATTEST_USES = /^actions\/attest-build-provenance@/u;
+
+/** The environment a job deploys to: `environment: <name>` or `environment: { name: <name> }`. */
+function environmentOf(job: unknown): unknown {
+  const environment = field(job, "environment");
+  return typeof environment === "object" ? field(environment, "name") : environment;
+}
+
+/** Whether `job` references a secret or hands secrets to a reusable workflow (`secrets: inherit` names none). */
+function usesSecrets(job: unknown): boolean {
+  return SECRET_TEXT.test(JSON.stringify(job ?? {})) || field(job, "secrets") !== undefined;
+}
 
 /** What `job` holds that a fork pull request must not get: a secret, a token, or nothing. */
 function heldOf(job: unknown): string | null {
@@ -82,6 +112,16 @@ export function trustViolations(workflows: ReadonlyMap<string, unknown>): string
           );
         }
       }
+      if (usesSecrets(job) && environmentOf(job) !== RELEASE_ENVIRONMENT) {
+        violations.push(
+          `${where} references a secret outside the \`${RELEASE_ENVIRONMENT}\` environment: a repository secret reaches any branch's workflow, which any member with write access can push. Run the job in \`environment: ${RELEASE_ENVIRONMENT}\` (main and v* tags only, after Loup approves), where the secrets live.`,
+        );
+      }
+      if (SECRET_TEXT.test(JSON.stringify(field(job, "env") ?? {}))) {
+        violations.push(
+          `${where} puts a secret in the job's \`env\`: every step of the job gets it, third-party code included. Move it to the \`env\` of the one step that spends it.`,
+        );
+      }
       if (RELEASE_WORKFLOW_FILE.test(file)) {
         const caches = stepsOf(job)
           .map((step) => String(field(step, "uses") ?? ""))
@@ -89,6 +129,33 @@ export function trustViolations(workflows: ReadonlyMap<string, unknown>): string
         if (caches.length > 0) {
           violations.push(
             `${where} restores a cache (${caches.join(", ")}): a release builds from nothing, so a cache a pull request wrote can never reach the bytes it ships. Delete the cache step.`,
+          );
+        }
+        const runs = stepsOf(job).map((step) => String(field(step, "run") ?? ""));
+        const adHoc = stepsOf(job).filter((step) =>
+          AD_HOC_SIGN.test(String(field(step, "run") ?? "")),
+        );
+        for (const step of adHoc) {
+          violations.push(
+            `${where}, step "${String(field(step, "name") ?? "")}" signs ad hoc (\`--sign -\`): a release ships only what the Les Sherpas Developer ID signed. Sign with packaging/release/developer-id-sign.sh.`,
+          );
+        }
+        if (runs.some((run) => run.includes(APP_BUILD))) {
+          for (const needed of [APP_SIGN, APP_NOTARIZE]) {
+            if (!runs.some((run) => run.includes(needed))) {
+              violations.push(
+                `${where} builds Overlord.app but never runs ${needed}: a release app is Developer ID signed and notarised, or the release fails. Run packaging/release/${needed} on it.`,
+              );
+            }
+          }
+        }
+        const attaches = runs.some((run) => RELEASE_ATTACH.test(run));
+        const attests = stepsOf(job).some((step) =>
+          ATTEST_USES.test(String(field(step, "uses") ?? "")),
+        );
+        if (attaches && !attests) {
+          violations.push(
+            `${where} attaches files to the release without attesting their build provenance: nobody could prove they came out of this workflow. Add an actions/attest-build-provenance step on them before the upload.`,
           );
         }
       }

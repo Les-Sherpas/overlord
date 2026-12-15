@@ -23,6 +23,7 @@ is `<workflow> / <job>`, and overlordd reads those names.
 | `web` | ubuntu-24.04 | changes | `always() && changes.outputs.web == 'true'` | `pr / web` |
 | `leaks` | ubuntu-24.04 | — | always | `pr / leaks` |
 | `macos` | macos-15 | changes | `always() && changes.outputs.macos == 'true'` | `pr / macos` |
+| `test-macos` | macos-15 | changes | `changes.outputs.macos == 'true'` | `pr / test-macos` |
 
 - **`changes`** computes the Woodpecker path semantics GHA's `paths:` cannot express (skip only when
   EVERY changed file matches, default-deny, empty diff runs everything). It checks out with
@@ -34,7 +35,10 @@ is `<workflow> / <job>`, and overlordd reads those names.
     and the same empty-diff rule.
   - `macos=true` when any changed file matches the release-build include list: `packaging/release/**`,
     `packaging/macos/**`, `packaging/pins.lock`, `rust-toolchain.toml`, `Cargo.toml`, `Cargo.lock`,
-    `crates/overlord-app/**`, `.github/workflows/release.yml`, `scripts/ci/macos-*`.
+    `crates/overlord-app/**`, `.github/workflows/release.yml`, `scripts/ci/macos-*`, and the Rust code that runs a
+    shell or subprocess (`crates/overlord/src/vault/**`, `crates/overlord/src/processes/**`,
+    `crates/overlord/src/models_file.rs`), whose tests meet BSD userland only on macOS, and
+    `.github/workflows/pr.yml`, which defines the macOS jobs.
 - **`rust`** = the Linux Rust gate (`linux-rust.yaml`'s steps, see §3.1). The oasdiff steps move out
   of it into their own job (§1.2 note).
 - **`oasdiff`** = the API/plugin contract diff, as its own job. It needs no Rust build: on a green
@@ -51,6 +55,9 @@ is `<workflow> / <job>`, and overlordd reads those names.
 - **`macos`** = the release-build dry run (`macos-release.yaml`'s pull_request event): the same build
   and checks, nothing minted, nothing uploaded (`macos-release-source.sh`'s default branch already
   gives `publish=0`; no step references a secret). 40–60 min on the hosted macOS runner; accepted.
+- **`test-macos`** = `main.yml`'s `macos` on the pull request, gating (unlike `pr / macos`, which
+  `merge.ignored-checks` ignores): the same cache key, tools and `scripts/ci/macos-test.sh build` then
+  `test` steps, run in parallel with the dry run.
 - `concurrency`: group `pr-${{ github.event.number || github.ref }}`, `cancel-in-progress: true` —
   superseded PR pushes stop the old run.
 
@@ -66,7 +73,8 @@ is `<workflow> / <job>`, and overlordd reads those names.
   job (a contract break on main is caught by the PR that made it; main re-runs the gates only).
 - `macos` = `macos-rust.yaml`: full workspace `cargo build --all-targets` + `cargo nextest` with
   `CARGO_BUILD_WARNINGS=deny` and `RUSTFLAGS: -A linker_messages` (the `__eh_frame` compact-unwind
-  workaround, documented in the workflow). No coverage, no lints beyond rustc — same as today.
+  workaround, documented in `scripts/ci/macos-test.sh`, which `pr / test-macos` runs too). No coverage, no
+  lints beyond rustc — same as today.
   `workflow_dispatch` keeps Woodpecker's "prove a branch on macOS by hand" (dispatch runs on any ref).
 
 ### 1.3 `release.yml` (`name: release`) — push to main, push of `v*.*.*` tags, workflow_dispatch
@@ -107,7 +115,7 @@ Woodpecker's `TAG=`/`DRY_RUN=1` pipeline variables.
 
 | surface | names |
 |---|---|
-| PR heads | `pr / rust`, `pr / oasdiff`, `pr / web`, `pr / leaks`, `pr / macos` |
+| PR heads | `pr / rust`, `pr / oasdiff`, `pr / web`, `pr / leaks`, `pr / macos`, `pr / test-macos` |
 | main heads | `main / rust`, `main / web`, `main / macos` |
 | release | `release / please`, `release / macos`, `release / deb`, `release / apt`, `release / tap` |
 

@@ -1505,6 +1505,66 @@ pub struct NodeApprovalDecisionBody {
     pub command_sha256: Option<String>,
 }
 
+/// Where a user approval stands (`crate::approvals`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UserApprovalState {
+    /// Waiting for the user.
+    Pending,
+    /// The user approved it: the same call runs once, within 30 minutes.
+    Approved,
+    /// The user denied it: it never runs.
+    Denied,
+    /// Approved, and the call ran.
+    Used,
+    /// Nobody answered within a day, or the approved call was not made within 30 minutes.
+    Expired,
+}
+
+/// A verb acting for the user that a session, a client token or the bearer asked to run: it runs only once the user
+/// approves it here.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UserApproval {
+    pub id: i64,
+    /// The workspace it acts in; empty when it names none.
+    pub workspace: String,
+    /// The session's name, `the user` (a client token of theirs) or `overlordd` (the bearer).
+    pub requester: String,
+    /// `session`, `user` or `overlordd`.
+    pub requester_kind: String,
+    /// The verb (`merge admin ask`).
+    pub verb: String,
+    /// The words as typed after `overlord`; a secret setting's value reads `[secret]`.
+    pub argv: Vec<String>,
+    /// Why it needs the user.
+    pub why: String,
+    pub state: UserApprovalState,
+    pub requested: String,
+    #[schema(required = true)]
+    pub decided: Option<String>,
+}
+
+/// The approvals of the last day, newest first.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UserApprovals {
+    pub approvals: Vec<UserApproval>,
+}
+
+/// The user's answer to an approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UserApprovalDecision {
+    Approve,
+    Deny,
+}
+
+/// The body of `POST /approvals/{id}`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UserApprovalDecisionBody {
+    pub decision: UserApprovalDecision,
+}
+
 /// The queue: the pool, then running processes and the queue in admission order.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ProcessesView {
@@ -3810,4 +3870,130 @@ pub struct AssemblyV1 {
     pub role: Profile,
     pub text: String,
     pub parts: Vec<PartTextV1>,
+}
+
+/// A password manager a node grants access to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub enum VaultProvider {
+    #[serde(rename = "1password")]
+    OnePassword,
+    #[serde(rename = "bitwarden")]
+    Bitwarden,
+}
+
+/// An enrolled node as the vault pane shows it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultNode {
+    /// The node's id (`nd_…`).
+    pub node: String,
+    /// The node's name, as it enrolled.
+    pub name: String,
+    /// Connected, with a heartbeat within 45 s.
+    pub online: bool,
+    /// What its last heartbeat advertised: `vault:1password`, `vault:bitwarden`.
+    pub capabilities: Vec<String>,
+    /// The Overlord release it runs, as its last `hello` named it; null when it has not linked since the central
+    /// started or predates the self-upgrade.
+    #[schema(required = true)]
+    pub version: Option<String>,
+    /// It runs the central's release, or has not said which: a node on another one takes no session until it moved.
+    pub on_central_release: bool,
+    /// Its move to the central's release, while one runs or once one failed.
+    #[schema(required = true)]
+    pub upgrade: Option<NodeUpgradeView>,
+}
+
+/// A node's move to the central's release.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NodeUpgradeView {
+    pub state: NodeUpgradeStateView,
+    /// The release it moves to.
+    pub version: String,
+    /// Why it failed.
+    #[schema(required = true)]
+    pub detail: Option<String>,
+    /// When this state began (epoch seconds).
+    pub at: f64,
+}
+
+/// Where a node's move stands: downloading and checking the release, waiting for its sessions' turns to end before
+/// it restarts into it, or failed (it runs its own release still).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeUpgradeStateView {
+    Installing,
+    Restarting,
+    Failed,
+}
+
+impl From<&overlord_node_proto::NodeUpgrade> for NodeUpgradeView {
+    fn from(u: &overlord_node_proto::NodeUpgrade) -> NodeUpgradeView {
+        use overlord_node_proto::NodeUpgradeState as S;
+        NodeUpgradeView {
+            state: match u.state {
+                S::Installing => NodeUpgradeStateView::Installing,
+                S::Restarting => NodeUpgradeStateView::Restarting,
+                S::Failed => NodeUpgradeStateView::Failed,
+            },
+            version: u.version.clone(),
+            detail: u.detail.clone(),
+            at: u.at,
+        }
+    }
+}
+
+/// A grant a node holds open: no secret in it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultGrant {
+    /// The node's id for the grant.
+    pub grant: String,
+    /// The id of the node that holds it.
+    pub node: String,
+    pub node_name: String,
+    pub provider: VaultProvider,
+    /// The session that asked for it (`user` for the user).
+    pub session: String,
+    /// Why, as the session said it.
+    pub reason: String,
+    /// When the user approved it (epoch seconds).
+    pub opened_ts: f64,
+    /// When it closes (epoch seconds).
+    pub until_ts: f64,
+}
+
+/// The nodes and the grants they hold open.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultView {
+    pub nodes: Vec<VaultNode>,
+    pub grants: Vec<VaultGrant>,
+}
+
+/// Whether output cleaning is on: from the first credential value handed out until overlordd restarts.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultCleanState {
+    pub active: bool,
+}
+
+/// Texts to clean, or cleaned, in the same order.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VaultTexts {
+    pub texts: Vec<String>,
+}
+
+/// The body of `POST /vault/scan`: the checkout, and which change of it.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VaultScanBody {
+    /// The checkout's absolute directory.
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub cwd: String,
+    pub kind: crate::vault::scan::ScanKind,
+}
+
+/// The added lines holding a value handed out: where, never the value.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultScan {
+    pub hits: Vec<crate::vault::scan::Hit>,
 }

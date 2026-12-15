@@ -34,6 +34,8 @@ pub const SDK_MESSAGES_USED: [&str; 6] = [
 ];
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long `GET /health` may take: a loopback server that answers nothing within it is not ready.
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The arguments after `node`: lavish's cli, then `server --port <port>`.
 pub fn server_args(cli: &Path, port: u16) -> Vec<String> {
@@ -245,7 +247,7 @@ pub async fn health_of_any_version(http: &HttpClient, port: u16) -> Result<Healt
 async fn health_body(http: &HttpClient, port: u16) -> Result<String, String> {
     let url = format!("{}/health", origin_of(port));
     let reply = http
-        .raw("GET", &url, &[], None, Some(Duration::from_secs(1)))
+        .raw("GET", &url, &[], None, Some(HEALTH_TIMEOUT))
         .await
         .map_err(|e| e.to_string())?;
     if !(200..300).contains(&reply.status) {

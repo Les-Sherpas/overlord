@@ -132,6 +132,11 @@ impl World {
                 ..Inputs::default()
             },
             rpc: Some(Arc::new(self.f.rpc.clone())),
+            hand: if matches!(who, Who::User) {
+                crate::approvals::Hand::Panel
+            } else {
+                crate::approvals::Hand::Token
+            },
         };
         tokio::task::spawn_blocking(move || {
             let (mut out, mut err) = (Vec::new(), Vec::new());

@@ -9,6 +9,8 @@ use overlord_db::Db;
 use overlord_db::ids::{IdTable, NearTable, near_ids};
 use serde::Serialize;
 
+use crate::store::tickets::{IdColumn, by_new_then_old_id};
+
 /// What kind of row an id names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -76,16 +78,17 @@ fn db_hits(db: &Db, key: &str, column: &str, given: &str) -> Result<Vec<IdHit>, 
 
 /// Every row `given` names in workspace `key`; no hit refuses, naming any id equal to it but for case.
 pub fn which_id(db: &Db, key: &str, given: &str) -> Result<Vec<IdHit>, Error> {
-    let fresh = db_hits(db, key, "id", given)?;
-    if !fresh.is_empty() {
-        return Ok(fresh);
-    }
-    let old = db_hits(db, key, "old_id", given)?;
-    if !old.is_empty() {
-        for hit in &old {
-            tracing::info!("{given} is the old id of {} {}", hit.kind.name(), hit.id);
+    let found = by_new_then_old_id(|column| {
+        let hits = db_hits(db, key, column.name(), given)?;
+        Ok((!hits.is_empty()).then_some(hits))
+    })?;
+    if let Some((hits, column)) = found {
+        if column == IdColumn::OldId {
+            for hit in &hits {
+                tracing::info!("{given} is the old id of {} {}", hit.kind.name(), hit.id);
+            }
         }
-        return Ok(old);
+        return Ok(hits);
     }
     let mut near: Vec<String> = Vec::new();
     for (_, table, _) in TABLES {

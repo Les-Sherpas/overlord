@@ -44,12 +44,12 @@ async fn told_orchestrator(s: &Swarm, train: &Slot, what: &str, body: &str) {
     }
 }
 
-async fn told_worker(s: &Swarm, t: &Slot, what: &str, body: &str) {
-    if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), t, None, body).await {
+async fn told_worker(s: &Swarm, slot: &Slot, what: &str, body: &str) {
+    if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), slot, None, body).await {
         tracing::warn!(
             "overlordd: trains {}: {}: {what}: its session not told: {}",
-            t.workspace,
-            t.label(),
+            slot.workspace,
+            slot.label(),
             e.message()
         );
     }
@@ -238,6 +238,16 @@ async fn settle_outside(s: &Swarm, key: &str, train: &Slot, m: &Member, merged: 
     told_orchestrator(s, train, "carried outside", &body).await;
 }
 
+/// One carried slot as a train round settles it: the train's slot it rides and the round's clock.
+struct Carriage<'a> {
+    s: &'a Swarm,
+    exec: &'a Arc<dyn Exec>,
+    key: &'a str,
+    m: &'a Member,
+    train: &'a Slot,
+    now: f64,
+}
+
 /// Settle one carried slot against its train's slot and the train's pull request as read this round.
 async fn settle_member(
     s: &Swarm,
@@ -263,12 +273,48 @@ async fn settle_member(
     let Some((view, account)) = pr_now(s, exec, &carried).await else {
         return;
     };
-    let name = m.name();
-    let train_name = m.train_name();
+    let carriage = Carriage {
+        s,
+        exec,
+        key,
+        m,
+        train,
+        now,
+    };
     let ended = matches!(train.state, SlotState::Expired);
     let train_merged = train.state == SlotState::Merged
         || (ended && train_view.is_some_and(|v| v.state == PrState::Merged));
     if train_merged {
+        carriage
+            .in_merged_train(train_view, &view, account.as_deref(), pr)
+            .await;
+        return;
+    }
+    match view.state {
+        PrState::Merged | PrState::Closed => {
+            settle_outside(s, key, train, m, view.state == PrState::Merged, now).await;
+        }
+        PrState::Open => {
+            carriage
+                .follow_open_head(train_view, &view, account.as_deref())
+                .await;
+        }
+    }
+}
+
+impl Carriage<'_> {
+    /// Its train merged: counted merged in it once the train's commit holds its changes and its own pull request is
+    /// closed; left behind, or settled outside, when the commit does not hold them.
+    async fn in_merged_train(
+        &self,
+        train_view: Option<&PrView>,
+        view: &PrView,
+        account: Option<&str>,
+        pr: i64,
+    ) {
+        let key = self.key;
+        let name = self.m.name();
+        let train_name = self.m.train_name();
         let Some((train_head, sha)) = train_view
             .filter(|v| v.state == PrState::Merged)
             .and_then(|v| Some((v.head.as_str(), v.merge_sha.as_deref()?)))
@@ -277,86 +323,108 @@ async fn settle_member(
         };
         // The train's row is `merged` once its pull request is: what a carriage's `landed_sha` hangs off, and what makes
         // the panel draw one whose own pull request stays open as landed.
-        if let Err(e) = merged_in(&s.db(), key, train, now) {
+        if let Err(e) = merged_in(&self.s.db(), self.key, self.train, self.now) {
             tracing::warn!("overlordd: trains {key}: {train_name}: {}", e.message());
             return;
         }
         // Whatever the slot's state and however many rounds the close took: a carried pull request is closed or counted
         // merged only while the merged train's commit holds its changes.
         if view.state != PrState::Merged {
-            match train_holds(exec, m, sha, &view.head, train_head, account.as_deref(), pr).await {
+            match train_holds(self.exec, self.m, sha, &view.head, train_head, account, pr).await {
                 Some(true) => {}
                 Some(false) if view.state == PrState::Open => {
-                    leave_behind(s, key, train, m, &view.head, now).await;
+                    leave_behind(self.s, self.key, self.train, self.m, &view.head, self.now).await;
                     return;
                 }
                 Some(false) => {
-                    settle_outside(s, key, train, m, false, now).await;
+                    settle_outside(self.s, self.key, self.train, self.m, false, self.now).await;
                     return;
                 }
                 None => return,
             }
         }
-        if !close_carried(s, exec, key, m, train, &view, account.as_deref()).await {
+        if !close_carried(
+            self.s, self.exec, self.key, self.m, self.train, view, account,
+        )
+        .await
+        {
             return;
         }
-        if let Err(e) = carried_merged(&s.db(), key, m, sha, now) {
+        if let Err(e) = carried_merged(&self.s.db(), self.key, self.m, sha, self.now) {
             tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
             return;
         }
         tracing::info!("overlordd: trains {key}: {name} merged in {train_name}");
-        if let Err(e) = end_member(&s.db(), key, m, "merged", now) {
+        if let Err(e) = end_member(&self.s.db(), self.key, self.m, "merged", self.now) {
             tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
         }
-        return;
     }
-    match view.state {
-        PrState::Merged | PrState::Closed => {
-            settle_outside(s, key, train, m, view.state == PrState::Merged, now).await;
-        }
-        PrState::Open => {
-            if view.head == m.head_sha
-                || event_logged(&s.db(), key, m.slot_no, "carried-head-moved", &view.head)
-                    .unwrap_or(true)
-            {
-                return;
-            }
-            if let Some(train_view) = train_view
-                && holds_commit(
-                    exec.as_ref(),
-                    &m.repo,
-                    &view.head,
-                    &train_view.head,
-                    account.as_deref(),
-                )
-                .unwrap_or(false)
-            {
-                // The train's session already merged the new commits in: the row follows.
-                if let Err(e) = refresh_head(&s.db(), key, train, m.slot_no, &view.head, now) {
-                    tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
-                }
-                return;
-            }
-            if let Err(e) = event(
-                &s.db(),
-                key,
-                m.slot_no,
-                now,
+
+    /// Its own pull request is open and its train has not merged: a new head the train branch already holds moves the
+    /// row; one it does not is told once to the train's session and the orchestrator.
+    async fn follow_open_head(
+        &self,
+        train_view: Option<&PrView>,
+        view: &PrView,
+        account: Option<&str>,
+    ) {
+        let key = self.key;
+        let name = self.m.name();
+        let train_name = self.m.train_name();
+        if view.head == self.m.head_sha
+            || event_logged(
+                &self.s.db(),
+                self.key,
+                self.m.slot_no,
                 "carried-head-moved",
                 &view.head,
+            )
+            .unwrap_or(true)
+        {
+            return;
+        }
+        if let Some(train_view) = train_view
+            && holds_commit(
+                self.exec.as_ref(),
+                &self.m.repo,
+                &view.head,
+                &train_view.head,
+                account,
+            )
+            .unwrap_or(false)
+        {
+            // The train's session already merged the new commits in: the row follows.
+            if let Err(e) = refresh_head(
+                &self.s.db(),
+                self.key,
+                self.train,
+                self.m.slot_no,
+                &view.head,
+                self.now,
             ) {
                 tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
-                return;
             }
-            let head = short(&view.head);
-            let body = format!(
-                "`{name}`, carried by `{train_name}`, has new commits ({head}) the train branch does not hold. Merge \
-                 them into the train branch and push; or `merge_train_drop` it. If the train merges without them, \
-                 `{name}` stays open on its own slot."
-            );
-            told_worker(s, train, "carried head moved", &body).await;
-            told_orchestrator(s, train, "carried head moved", &body).await;
+            return;
         }
+        if let Err(e) = event(
+            &self.s.db(),
+            self.key,
+            self.m.slot_no,
+            self.now,
+            "carried-head-moved",
+            &view.head,
+        ) {
+            tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
+            return;
+        }
+        let head = short(&view.head);
+        let body = format!(
+            "`{name}`, carried by `{train_name}`, has new commits ({head}) the train branch does not hold. Merge \
+             them into the train branch and push; or `merge_train_drop` it. If the train merges without them, \
+             `{name}` stays open on its own slot."
+        );
+        told_worker(self.s, self.train, "carried head moved", &body).await;
+        told_orchestrator(self.s, self.train, "carried head moved", &body).await;
     }
 }
 
@@ -388,7 +456,7 @@ async fn dissolve_closed(s: &Swarm, key: &str, train: &Slot, members: &[Member],
     .await;
     for m in members {
         let back = slot_of_no(&s.db(), key, m.slot_no).ok().flatten();
-        if let Some(back) = back.filter(|t| t.state == SlotState::Ready) {
+        if let Some(back) = back.filter(|slot| slot.state == SlotState::Ready) {
             let body = format!(
                 "slot {} (`{}`) was carried by slot {}, which closed unmerged: your slot is ready again on its own \
                  head and merges on its own call.",
@@ -414,7 +482,7 @@ async fn end_abandoned(s: &Swarm, key: &str, now: f64) {
     };
     for train in trains
         .into_iter()
-        .filter(|t| t.state == TrainState::Assembling)
+        .filter(|train| train.state == TrainState::Assembling)
     {
         match driver_retired(&s.db(), key, &train.driver) {
             Ok(true) => {}
@@ -436,7 +504,7 @@ async fn end_abandoned(s: &Swarm, key: &str, now: f64) {
             }
         };
         tracing::info!("overlordd: trains {key}: {} ended: {note}", ended.name());
-        let slots: Vec<i64> = back.iter().map(|s| s.slot_no).collect();
+        let slots: Vec<i64> = back.iter().map(|slot| slot.slot_no).collect();
         let carried = if slots.is_empty() {
             "nothing".to_owned()
         } else {
@@ -455,15 +523,15 @@ async fn end_abandoned(s: &Swarm, key: &str, now: f64) {
             ),
         )
         .await;
-        for t in &back {
+        for slot in &back {
             let body = format!(
                 "slot {} (`{}`) was carried by the merge train `{}`, which overlord ended: {note}. Your slot is ready \
                  again on its own head and merges on its own call.",
-                t.label(),
-                t.name(),
+                slot.label(),
+                slot.name(),
                 ended.name()
             );
-            told_worker(s, t, "abandoned", &body).await;
+            told_worker(s, slot, "abandoned", &body).await;
         }
     }
 }
@@ -504,8 +572,8 @@ pub(super) async fn settle_trains(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, no
         // The train's own slot by its id, whatever its state: a merged one is exactly what its carriages settle on.
         let train = {
             let db = s.db();
-            super::train::train_of_id(&db, key, first.train_id).and_then(|t| match t {
-                Some(t) => super::train::train_slot(&db, key, &t),
+            super::train::train_of_id(&db, key, first.train_id).and_then(|found| match found {
+                Some(found) => super::train::train_slot(&db, key, &found),
                 None => Ok(None),
             })
         };

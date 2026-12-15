@@ -27,7 +27,8 @@ use overlord_node_proto::session::{
     AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior,
 };
 use overlord_node_proto::{
-    AskApprovalBody, Body, NodeId, SendBody, SendMessage, SpawnBody, StopBody, StopMode,
+    AskApprovalBody, Body, NodeId, NodeUpgradeState, SendBody, SendMessage, SpawnBody, StopBody,
+    StopMode,
 };
 use serde_json::Value;
 
@@ -222,7 +223,33 @@ impl Backend for RemoteBackend {
                     status.pid.unwrap_or_default()
                 )));
             }
-            let older = self.links.live().into_iter().any(|n| {
+            let live = self.links.live();
+            if let Some(node) = live
+                .iter()
+                .find(|n| n.id == placed.node && !n.on_central_release)
+            {
+                return Err(Error::refused(format!(
+                    "node {} runs {} and the central {}: it takes no session until it moved to the central's \
+                     release ({})",
+                    placed.node_name,
+                    node.version().unwrap_or("another release"),
+                    self.links.release(),
+                    node.upgrade().map_or_else(
+                        || "it moves on its next connection".to_owned(),
+                        |u| match u.state {
+                            NodeUpgradeState::Failed => format!(
+                                "its move to {} failed: {}",
+                                u.version,
+                                u.detail.as_deref().unwrap_or("no detail")
+                            ),
+                            NodeUpgradeState::Installing => format!("installing {}", u.version),
+                            NodeUpgradeState::Restarting =>
+                                format!("restarting into {}", u.version),
+                        }
+                    )
+                )));
+            }
+            let older = live.into_iter().any(|n| {
                 n.id == placed.node && n.hello.as_ref().is_some_and(|h| h.caps.session_layer < 1)
             });
             if older {

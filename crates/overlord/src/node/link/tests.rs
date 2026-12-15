@@ -34,14 +34,17 @@ const LAPTOP: &str = "laptop-work-fpwffdbk";
 
 fn hello(majors: Vec<u32>) -> HelloBody {
     HelloBody {
+        version: None,
         majors,
         caps: NodeCaps {
+            self_upgrade: 0,
             nodes: 1,
             session_layer: 1,
             ask_approval: 1,
             exec: 1,
             session_move: 2,
             transcript_tail: 0,
+            mesh_bridge: 0,
         },
         host: HostFacts {
             os: "macos".to_owned(),
@@ -56,11 +59,15 @@ fn hello(majors: Vec<u32>) -> HelloBody {
 
 fn load() -> LoadBody {
     LoadBody {
+        upgrade: None,
         sessions: vec!["A".to_owned()],
         load_average: 1.5,
         memory_free_bytes: 2,
         disk_free_bytes: 3,
         queue_len: 0,
+        capabilities: Vec::new(),
+        grants: Vec::new(),
+        peers: Vec::new(),
     }
 }
 
@@ -617,4 +624,236 @@ async fn a_node_s_uplink_links_to_the_central_and_its_outbox_drains() {
     assert!(live[0].online);
     assert_eq!(live[0].hello, Some(hello(vec![MAJOR])));
     assert_eq!(uplink.pending(), 0, "the central acknowledged everything");
+}
+
+// ── vault calls ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+mod vault {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use overlord_core::Error;
+    use overlord_node_proto::vault::{
+        ClosedWhy, GrantInfo, Provider, VaultAnswer, VaultCall, VaultResultBody,
+    };
+    use overlord_node_proto::{AckBody, Body, MAJOR};
+
+    use super::{Central, LAPTOP, NodeEnd, central, hello, load};
+
+    fn grant_info(id: &str) -> GrantInfo {
+        GrantInfo {
+            grant: id.to_owned(),
+            provider: Provider::OnePassword,
+            session: "Ann".to_owned(),
+            reason: "deploy".to_owned(),
+            opened_ts: 1_000.0,
+            until_ts: 1_000.0 + 3600.0,
+        }
+    }
+
+    /// The node linked with a hello and a load advertising `capabilities` and holding `grants`.
+    async fn linked(
+        central: &Central,
+        identity: &crate::node::identity::NodeIdentity,
+        capabilities: &[&str],
+        grants: Vec<GrantInfo>,
+    ) -> NodeEnd {
+        let (mut node, _) = NodeEnd::answer(central.connect(), identity).await;
+        node.send("n1", 1, Body::Hello(hello(vec![MAJOR])));
+        assert_eq!(node.ack().await, 1);
+        let mut heartbeat = load();
+        heartbeat.capabilities = capabilities.iter().map(|c| (*c).to_owned()).collect();
+        heartbeat.grants = grants;
+        node.send("n2", 2, Body::Load(heartbeat));
+        assert_eq!(node.ack().await, 2);
+        node
+    }
+
+    fn grant_call() -> VaultCall {
+        VaultCall::Grant {
+            provider: Provider::OnePassword,
+            duration_s: 3600,
+            reason: "deploy".to_owned(),
+            session: "Ann".to_owned(),
+        }
+    }
+
+    fn call_on(
+        central: &Central,
+        node: &overlord_node_proto::NodeId,
+        call: VaultCall,
+    ) -> tokio::task::JoinHandle<Result<VaultAnswer, Error>> {
+        let (links, node) = (Arc::clone(&central.links), node.clone());
+        tokio::spawn(async move {
+            links
+                .vault_call(&node, call, Duration::from_secs(180))
+                .await
+        })
+    }
+
+    /// The node takes the central's `vault` frame: its request id.
+    async fn take_vault(node: &mut NodeEnd, seq: u64) -> String {
+        let frame = node.frame().await;
+        let Body::Vault(vault) = frame.body else {
+            panic!("not a vault: {frame:?}");
+        };
+        node.send(
+            &format!("n{seq}"),
+            seq,
+            Body::Ack(AckBody { through: frame.seq }),
+        );
+        assert_eq!(node.ack().await, seq);
+        vault.request
+    }
+
+    #[tokio::test]
+    async fn a_vault_call_is_answered_by_its_vault_result_and_the_grant_is_kept() {
+        let (central, identity) = central();
+        let mut node = linked(&central, &identity, &["vault:1password"], Vec::new()).await;
+        let waiting = call_on(&central, identity.node(), grant_call());
+        let request = take_vault(&mut node, 3).await;
+        node.send(
+            "n4",
+            4,
+            Body::VaultResult(VaultResultBody {
+                request: Some(request),
+                answer: VaultAnswer::Granted {
+                    grant: grant_info("g1"),
+                    reused: false,
+                },
+            }),
+        );
+        let answer = waiting.await.unwrap().unwrap();
+        assert!(
+            matches!(answer, VaultAnswer::Granted { reused: false, .. }),
+            "{answer:?}"
+        );
+        let grants = central.links.vault_grants();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(
+            (grants[0].info.grant.as_str(), grants[0].node_name.as_str()),
+            ("g1", LAPTOP)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vault_call_with_no_answer_in_time_is_unanswered_naming_the_node_and_the_seconds() {
+        let (central, identity) = central();
+        let mut node = linked(&central, &identity, &["vault:1password"], Vec::new()).await;
+        let waiting = call_on(&central, identity.node(), grant_call());
+        let request = take_vault(&mut node, 3).await;
+        central.clock.advance(Duration::from_secs(180));
+        let lost = waiting.await.unwrap().unwrap_err();
+        assert!(matches!(lost, Error::Unanswered(_)), "{lost:?}");
+        assert!(
+            lost.message()
+                .contains(&format!("no answer from node {LAPTOP}"))
+                && lost.message().contains("within 180 s"),
+            "{lost:?}"
+        );
+        node.send(
+            "n4",
+            4,
+            Body::VaultResult(VaultResultBody {
+                request: Some(request),
+                answer: VaultAnswer::Revoked {
+                    grant: "g1".to_owned(),
+                },
+            }),
+        );
+        assert_eq!(node.ack().await, 4, "a late answer is taken and dropped");
+    }
+
+    #[tokio::test]
+    async fn a_node_offline_or_without_the_capability_is_refused_before_anything_is_sent() {
+        let (central, identity) = central();
+        let refused = central
+            .links
+            .vault_call(identity.node(), grant_call(), Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, Error::Unavailable(_)), "{refused:?}");
+
+        let mut node = linked(&central, &identity, &["vault:bitwarden"], Vec::new()).await;
+        let refused = central
+            .links
+            .vault_call(identity.node(), grant_call(), Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(
+            refused
+                .message()
+                .contains("does not advertise vault:1password"),
+            "{refused:?}"
+        );
+        let search = VaultCall::Search {
+            grant: "g9".to_owned(),
+            query: "x".to_owned(),
+        };
+        let refused = central
+            .links
+            .vault_call(identity.node(), search, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message().contains("no vault grant g9 is open"),
+            "{refused:?}"
+        );
+
+        central
+            .clock
+            .advance(super::LOAD_STALE + Duration::from_secs(1));
+        let refused = central
+            .links
+            .vault_call(identity.node(), grant_call(), Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(refused.message().contains("is not online"), "{refused:?}");
+        node.send("n3", 3, Body::Load(load()));
+        assert_eq!(node.ack().await, 3, "nothing else was sent to the node");
+    }
+
+    #[tokio::test]
+    async fn the_grants_follow_each_load_and_a_closed_grant_is_forgotten() {
+        let (central, identity) = central();
+        let mut node = linked(
+            &central,
+            &identity,
+            &["vault:1password"],
+            vec![grant_info("g1"), grant_info("g2")],
+        )
+        .await;
+        let ids = |c: &Central| -> Vec<String> {
+            c.links
+                .vault_grants()
+                .into_iter()
+                .map(|g| g.info.grant)
+                .collect()
+        };
+        assert_eq!(ids(&central), ["g1", "g2"]);
+        node.send(
+            "n3",
+            3,
+            Body::VaultResult(VaultResultBody {
+                request: None,
+                answer: VaultAnswer::Closed {
+                    grant: "g1".to_owned(),
+                    why: ClosedWhy::Expired,
+                },
+            }),
+        );
+        assert_eq!(node.ack().await, 3);
+        assert_eq!(ids(&central), ["g2"]);
+        let mut heartbeat = load();
+        heartbeat.grants = vec![grant_info("g3")];
+        node.send("n4", 4, Body::Load(heartbeat));
+        assert_eq!(node.ack().await, 4);
+        assert_eq!(ids(&central), ["g3"]);
+        central.links.unlink(identity.node());
+        assert_eq!(
+            ids(&central),
+            Vec::<String>::new(),
+            "an unlinked node's grants are dropped"
+        );
+    }
 }

@@ -1,7 +1,7 @@
 //! Hand the pool's waiting review requests out and tell each assignee. The db is taken
 //! behind its lock, held only around each read or write, never across a notice.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -11,13 +11,10 @@ use super::requests::{
     mark_dropped, mark_escalated, settle, take_back,
 };
 use crate::config::stored::{QUEUE_MINUTES, QUEUE_SETTING};
+use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell, tell_main};
 use crate::store::stored::stored_int;
 use crate::store::workspaces::workspace_keys;
-
-fn locked(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// One workspace's dispatch: `<what> → <reviewer>` per ask told, then `<what>: waited N min` per request the main
 /// session was told has waited past `reviewers.queue-minutes`. An ask whose notice is refused goes back to the head of
@@ -29,7 +26,7 @@ pub async fn dispatch_reviews(
     now: f64,
 ) -> Result<Vec<String>, Error> {
     let assignments = {
-        let db = locked(db);
+        let db = lock(db);
         settle(&db, key, now)?;
         assign(&db, key, now)?
     };
@@ -55,7 +52,7 @@ pub async fn dispatch_reviews(
                     describe_request(&a.request),
                     a.reviewer
                 );
-                take_back(&locked(db), key, a.request.id, now, &why)?;
+                take_back(&lock(db), key, a.request.id, now, &why)?;
             }
         }
     }
@@ -69,14 +66,14 @@ pub async fn dispatch_reviews(
 /// request of the same pull request is not told apart: that ask says it replaces the old one. Told once, best effort:
 /// a reviewer that cannot be reached has nothing to drop.
 async fn tell_drops(db: &Mutex<Db>, key: &str, notify: &dyn Notify) -> Result<Vec<String>, Error> {
-    let due = drops_due(&locked(db), key)?;
+    let due = drops_due(&lock(db), key)?;
     let mut told = Vec::new();
     for r in due {
         let Some(reviewer) = r.reviewer.clone() else {
-            mark_dropped(&locked(db), r.id)?;
+            mark_dropped(&lock(db), r.id)?;
             continue;
         };
-        let replaced = held_requests(&locked(db), key, &reviewer)?
+        let replaced = held_requests(&lock(db), key, &reviewer)?
             .iter()
             .any(|h| h.repo == r.repo && h.pr == r.pr);
         if !replaced {
@@ -101,7 +98,7 @@ async fn tell_drops(db: &Mutex<Db>, key: &str, notify: &dyn Notify) -> Result<Ve
                 ),
             }
         }
-        mark_dropped(&locked(db), r.id)?;
+        mark_dropped(&lock(db), r.id)?;
     }
     Ok(told)
 }
@@ -115,7 +112,7 @@ async fn escalate_waiting(
     now: f64,
 ) -> Result<Vec<String>, Error> {
     let (queue_minutes, due) = {
-        let db = locked(db);
+        let db = lock(db);
         let minutes = stored_int(&db, key, QUEUE_SETTING, QUEUE_MINUTES)?.max(1);
         (minutes, due_for_escalation(&db, key, minutes, now)?)
     };
@@ -135,7 +132,7 @@ async fn escalate_waiting(
         };
         match tell_main(notify, db, key, &notice).await {
             Ok(()) => {
-                mark_escalated(&locked(db), r.id, now)?;
+                mark_escalated(&lock(db), r.id, now)?;
                 told.push(format!("{}: waited {waited} min", describe_request(&r)));
             }
             Err(e) => tracing::info!(
@@ -162,7 +159,7 @@ fn escalation_body(r: &ReviewRequest, waited: i64, queue_minutes: i64) -> String
 
 /// Every workspace's dispatch, in creation order; one workspace's failure never stops the next.
 pub async fn dispatch_all(db: &Mutex<Db>, notify: &dyn Notify, now: f64) -> Vec<String> {
-    let keys = workspace_keys(&locked(db));
+    let keys = workspace_keys(&lock(db));
     let keys = match keys {
         Ok(k) => k,
         Err(e) => {

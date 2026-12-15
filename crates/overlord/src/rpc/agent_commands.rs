@@ -111,13 +111,21 @@ fn strict(fields: &Fields, kind: &str, allowed: &[&str]) -> Result<(), String> {
     }
 }
 
-/// An optional string field; `non_empty` refuses `""`.
+/// Whether a string field may be `""`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmptyString {
+    Allowed,
+    Refused,
+}
+
+/// An optional string field; [`EmptyString::Refused`] refuses `""`.
 fn optional_string(
     fields: &Fields,
     kind: &str,
     name: &str,
-    non_empty: bool,
+    empty: EmptyString,
 ) -> Result<Option<String>, String> {
+    let non_empty = empty == EmptyString::Refused;
     match fields.get(name) {
         None => Ok(None),
         Some(Value::String(text)) if !(non_empty && text.is_empty()) => Ok(Some(text.clone())),
@@ -128,7 +136,8 @@ fn optional_string(
 
 /// A required non-empty string field.
 fn required_string(fields: &Fields, kind: &str, name: &str) -> Result<String, String> {
-    optional_string(fields, kind, name, true)?.ok_or_else(|| format!("{kind}: {name} is missing"))
+    optional_string(fields, kind, name, EmptyString::Refused)?
+        .ok_or_else(|| format!("{kind}: {name} is missing"))
 }
 
 /// An optional `images`, each checked as [`ImageContent`].
@@ -167,7 +176,7 @@ impl AgentCommand {
                     ),
                 };
                 Ok(AgentCommand::GetModelPicker {
-                    query: optional_string(fields, kind, "query", false)?,
+                    query: optional_string(fields, kind, "query", EmptyString::Allowed)?,
                     limit,
                 })
             }
@@ -196,7 +205,7 @@ impl AgentCommand {
                         fields,
                         kind,
                         "customInstructions",
-                        false,
+                        EmptyString::Allowed,
                     )?,
                 })
             }
@@ -207,7 +216,7 @@ impl AgentCommand {
             "get_entries" => {
                 strict(fields, kind, &["since"])?;
                 Ok(AgentCommand::GetEntries {
-                    since: optional_string(fields, kind, "since", true)?,
+                    since: optional_string(fields, kind, "since", EmptyString::Refused)?,
                 })
             }
             "navigate_tree" => {
@@ -445,6 +454,25 @@ mod tests {
             assert!(parsed.is_ok(), "{command}: {parsed:?}");
             assert_eq!(parsed.unwrap().to_json(), command);
         }
+    }
+
+    #[test]
+    fn takes_an_empty_query_and_empty_compact_instructions_but_no_empty_since() {
+        for command in [
+            json!({ "query": "", "type": "get_model_picker" }),
+            json!({ "customInstructions": "", "type": "compact" }),
+        ] {
+            let parsed = AgentCommand::parse(&command);
+            assert!(parsed.is_ok(), "{command}: {parsed:?}");
+        }
+        assert_eq!(
+            AgentCommand::parse(&json!({ "since": "", "type": "get_entries" })).unwrap_err(),
+            "get_entries: since is not a non-empty string"
+        );
+        assert_eq!(
+            AgentCommand::parse(&json!({ "query": 1, "type": "get_model_picker" })).unwrap_err(),
+            "get_model_picker: query is not a string"
+        );
     }
 
     #[test]

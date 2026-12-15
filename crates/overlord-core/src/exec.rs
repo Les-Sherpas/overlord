@@ -18,6 +18,10 @@ use std::pin::Pin;
 
 use crate::Env;
 
+/// Set in overlordd's environment when sessions run as their own users: the overlord executable a `git` call runs
+/// through (`overlord __code-git <args>`), which runs it as the code user.
+pub const CODE_GIT_VAR: &str = "OVERLORD_CODE_GIT";
+
 /// `RUN_TIMEOUT_MS`: the timeout of a call that names none.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -268,11 +272,24 @@ impl RealExec {
     /// leads a process group of its own (see [`own_group`]).
     fn command(&self, call: &Call, group: bool) -> Option<Command> {
         let (program, args) = call.argv.split_first()?;
-        let mut command = Command::new(program);
+        let environ = self.environ(call);
+        // Sessions write the code tree's `.git` (config, hooks): overlordd's own `git` runs as the code user, through
+        // `overlord __code-git`, never as overlordd's user, which holds every secret.
+        let code_git = (program == "git")
+            .then(|| environ.get(CODE_GIT_VAR).filter(|exe| !exe.is_empty()))
+            .flatten();
+        let mut command = match code_git {
+            Some(exe) => {
+                let mut command = Command::new(exe);
+                command.arg("__code-git");
+                command
+            }
+            None => Command::new(program),
+        };
         command
             .args(args)
             .env_clear()
-            .envs(self.environ(call))
+            .envs(environ)
             .stdin(if call.stdin.is_some() {
                 Stdio::piped()
             } else {

@@ -119,6 +119,30 @@ impl Env {
     }
 }
 
+/// The variables that open a password manager or name its credentials, never handed to an agent or to a command
+/// `with_credentials` runs (docs/specs/2026-12-06-privileged-access.md section 8).
+pub const VAULT_VARS: [&str; 7] = [
+    "OP_SERVICE_ACCOUNT_TOKEN",
+    "OP_CONNECT_TOKEN",
+    "BW_SESSION",
+    "BW_PASSWORD",
+    "BW_CLIENTID",
+    "BW_CLIENTSECRET",
+    "BITWARDENCLI_APPDATA_DIR",
+];
+
+/// Every vault variable to strip from a child of `env`: [`VAULT_VARS`], and each `OP_SESSION_<account>` `env` sets.
+pub fn vault_names(env: &Env) -> Vec<String> {
+    let mut names: Vec<String> = VAULT_VARS.iter().map(|name| (*name).to_owned()).collect();
+    names.extend(
+        env.vars()
+            .map(|(name, _)| name)
+            .filter(|name| name.starts_with("OP_SESSION_"))
+            .map(str::to_owned),
+    );
+    names
+}
+
 impl<K: Into<String>, V: Into<String>> FromIterator<(K, V)> for Env {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Env {
         Env {
@@ -155,6 +179,20 @@ mod tests {
     #[test]
     fn home_is_home() {
         assert_eq!(Env::empty().with("HOME", "/h").home(), PathBuf::from("/h"));
+    }
+
+    #[test]
+    fn vault_names_hold_the_fixed_names_and_each_op_session_set() {
+        let env = Env::empty()
+            .with("OP_SESSION_abc", "x")
+            .with("OP_SESSIONS", "y")
+            .with("PATH", "/bin");
+        let names = super::vault_names(&env);
+        assert!(names.contains(&"OP_SESSION_abc".to_owned()));
+        assert!(names.contains(&"BW_SESSION".to_owned()));
+        assert!(names.contains(&"BITWARDENCLI_APPDATA_DIR".to_owned()));
+        assert!(!names.contains(&"OP_SESSIONS".to_owned()));
+        assert!(!names.contains(&"PATH".to_owned()));
     }
 
     #[test]

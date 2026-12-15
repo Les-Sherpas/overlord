@@ -1,11 +1,12 @@
 //! The `overlord` binary's library: the verb registry (`cli`), workspace resolution (`resolve`), the records of who
-//! exists (`store`, `roles`, `pins`, `bind`), the settings library (`config`, with `channels`' scout.json
-//! and `telemetry`'s settings), the secrets store (`secrets`), the workspace's words (`vocab`), the swarm context and
-//! its reads (`swarm`), the identity and main gates (`caller`), what overlordd and the verbs tell a session
-//! (`notice`), the daemon runtime (`daemon`) and its HTTP surface (`api`), the session host (`rpc`, `session_host`) and the session files
-//! (`session_files`). Modules mirror `src/`.
+//! exists (`store`, `pins`, `bind`), the settings library (`config`, with `telemetry`'s settings), the secrets store
+//! (`secrets`), the workspace's words (`vocab`), the swarm context and its reads (`swarm`), the identity and main
+//! gates (`caller`), what overlordd and the verbs tell a session (`notice`), the daemon runtime (`daemon`) and its
+//! HTTP surface (`api`), the session host (`rpc`, `session_host`) and the session files (`session_files`). Modules
+//! mirror `src/`.
 
 pub mod api;
+pub mod approvals;
 pub mod backup;
 pub mod bind;
 pub mod caller;
@@ -20,16 +21,20 @@ pub mod date_parse;
 pub mod digest;
 pub mod doctor;
 pub mod footprint;
+pub mod github_broker;
 pub mod guard;
 pub mod hindsight;
+pub mod isolation;
 pub mod jobs;
 pub mod lavish;
+pub mod locks;
 pub mod mcp;
 pub mod mcp_auth;
 pub mod mcp_servers;
 pub mod memory;
 pub mod merge;
 pub mod mesh;
+pub mod mesh_bridge;
 pub mod mimic;
 pub mod model;
 pub mod models_file;
@@ -66,6 +71,7 @@ pub mod titles;
 pub mod tool_pins;
 pub mod upgrade;
 pub mod usage;
+pub mod vault;
 pub mod vigie;
 pub mod vocab;
 pub mod watch429;

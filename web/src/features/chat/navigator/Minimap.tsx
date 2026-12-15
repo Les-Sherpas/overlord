@@ -3,6 +3,7 @@ import type { LogLayout } from "@overlord/core/chat/navigator/layout";
 import type { MinimapLook } from "@overlord/core/reading/reading";
 import { cn } from "cn";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
+import { userScrolls } from "../useStickToBottom";
 import { KIND_STYLE } from "./kinds";
 import { drawLook, type Palette } from "./looks";
 
@@ -50,6 +51,14 @@ function extentOf(layout: Pick<LogLayout, "height" | "view">) {
   const max = Math.max(0, layout.height - layout.view);
   const height = Math.max(CURSOR_MIN, layout.view * MAP_SCALE);
   return { extent: max * MAP_SCALE + height, height, max };
+}
+
+/** The map of `layout` is at least as tall as a column `column` high: no empty space below it. */
+export function mapFillsColumn(
+  layout: Pick<LogLayout, "height" | "view">,
+  column: number,
+): boolean {
+  return extentOf(layout).extent >= column;
 }
 
 /**
@@ -177,7 +186,8 @@ const VIEW_BOX =
  * is what the log shows. A map taller than the column scrolls with the log (`mapView`); older rows the log loads extend
  * it at the top. Drag the cursor to scroll, or press the map to centre the log on what is drawn there; the wheel scrolls
  * the log. From the keyboard the cursor is a slider: the arrows move a tenth of the view, Page Up and Page Down a view,
- * Home and End the ends.
+ * Home and End the ends. A map shorter than its column while the log holds only the conversation's latest pages asks
+ * for the page above (`loadEarlier`) until it fills the column or holds the conversation's start.
  */
 export function Minimap({
   log,
@@ -190,6 +200,7 @@ export function Minimap({
   look = "code",
   className,
   width,
+  loadEarlier,
 }: {
   readonly log: HTMLElement | null;
   readonly layout: LogLayout;
@@ -205,6 +216,8 @@ export function Minimap({
   readonly className?: string;
   /** The column's width, `MINIMAP_MIN` to `MINIMAP_MAX`. */
   readonly width: number;
+  /** Reads the page above what the log holds; given only while there is one and none is being read. */
+  readonly loadEarlier?: (() => void) | undefined;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -225,6 +238,19 @@ export function Minimap({
     setColumn(el.clientHeight);
     return () => sizes.disconnect();
   }, []);
+
+  // The log's heights are read live, not from `layout`: a page that just landed is in the DOM, measured into `layout`
+  // only a frame later, and a stale `layout` would ask for one page too many. `loadEarlier` comes back once the page
+  // landed, so this asks again until the map fills the column (a taller column asks again too).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `layout` changing is the log's rows moving, when the map may have shrunk below the column.
+  useEffect(() => {
+    if (loadEarlier === undefined || log === null || column === 0) {
+      return;
+    }
+    if (!mapFillsColumn({ height: log.scrollHeight, view: log.clientHeight }, column)) {
+      loadEarlier();
+    }
+  }, [loadEarlier, log, column, layout]);
 
   // The marks: redrawn when the rows move, the column or the theme change, and when the map scrolls (`shift`); a map
   // that fits never scrolls, so the log's scroll moves only the cursor. `boxes` is the same map until a row moves
@@ -275,6 +301,7 @@ export function Minimap({
     } else {
       // On the map: the log centres on what is drawn there, and a drag goes on from where the cursor lands.
       const scroll = scrollForPoint(layout, y, shift);
+      userScrolls(log);
       log.scrollTop = scroll;
       drag.current = y - mapView(layout, scroll, column).top;
     }
@@ -283,6 +310,7 @@ export function Minimap({
   const moveTo = (event: PointerEvent<HTMLDivElement>) => {
     const y = event.clientY - event.currentTarget.getBoundingClientRect().top;
     if (drag.current !== null && log !== null) {
+      userScrolls(log);
       log.scrollTop = scrollForCursor(layout, y - drag.current, column);
     }
     const i = sectionAt(tops, y + shift);
@@ -294,6 +322,7 @@ export function Minimap({
       return;
     }
     event.preventDefault();
+    userScrolls(log);
     log.scrollTop = withinLog(log.scrollTop + step, max);
   };
 
@@ -311,7 +340,10 @@ export function Minimap({
         drag.current = null;
       }}
       onWheel={(event) => {
-        log?.scrollBy({ top: wheelPixels(event.deltaY, event.deltaMode, layout.view) });
+        if (log !== null) {
+          userScrolls(log);
+          log.scrollBy({ top: wheelPixels(event.deltaY, event.deltaMode, layout.view) });
+        }
       }}
       ref={box}
       style={{ width }}

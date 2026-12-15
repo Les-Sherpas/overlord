@@ -14,6 +14,7 @@
 pub mod enroll;
 pub mod replica;
 pub mod session;
+pub mod vault;
 
 use std::borrow::Cow;
 use std::fmt;
@@ -25,6 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use session::{Ask, AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior};
+use vault::{GrantInfo, VaultBody, VaultResultBody};
 
 /// The protocol's major, the envelope's `v`. A breaking change is a new major and a new `contract/node/v<N>/`.
 pub const MAJOR: u32 = 1;
@@ -150,6 +152,14 @@ pub enum Body {
     Exec(ExecBody),
     /// Node to central: how an `exec` ended, by its `request`.
     ExecResult(ExecResultBody),
+    /// Central to node: the central's release, which the node installs and restarts into. Sent only to a node whose
+    /// `hello` names `caps.self_upgrade`.
+    Upgrade(UpgradeBody),
+    /// Central to node: a vault grant's call (open, search, resolve, revoke). Sent only to a node whose `load`
+    /// advertises the provider's `vault:<provider>` capability.
+    Vault(VaultBody),
+    /// Node to central: the answer to a `vault`, by its `request`, or a grant closing by itself.
+    VaultResult(VaultResultBody),
     /// Node to central: a machine change waits for the user's answer.
     Approval(ApprovalBody),
     /// Central to node.
@@ -169,6 +179,14 @@ pub enum Body {
     /// `transcript`: the central's copy of it, which its panel reads. Sent only to a node whose `hello` names
     /// `caps.transcript_tail`.
     Tail(TailBody),
+    /// Central to node: the sessions that run elsewhere, which the node joins its omp mesh as. Sent only to a node
+    /// whose `hello` names `caps.mesh_bridge`.
+    Peers(PeersBody),
+    /// Both directions: a session's IRC message to a session on the other end's side. Sent only to a node whose
+    /// `hello` names `caps.mesh_bridge`.
+    Irc(IrcBody),
+    /// Both directions: the receipt for an `irc`, by its `request`.
+    IrcResult(IrcResultBody),
     /// Both directions.
     Ack(AckBody),
     /// Both directions.
@@ -196,12 +214,18 @@ pub enum FrameType {
     Ask,
     Session,
     Tail,
+    Upgrade,
+    Vault,
+    VaultResult,
+    Peers,
+    Irc,
+    IrcResult,
     Ack,
     Error,
 }
 
 impl FrameType {
-    pub const ALL: [FrameType; 19] = [
+    pub const ALL: [FrameType; 25] = [
         FrameType::Hello,
         FrameType::Load,
         FrameType::Spawn,
@@ -219,6 +243,12 @@ impl FrameType {
         FrameType::Ask,
         FrameType::Session,
         FrameType::Tail,
+        FrameType::Upgrade,
+        FrameType::Vault,
+        FrameType::VaultResult,
+        FrameType::Peers,
+        FrameType::Irc,
+        FrameType::IrcResult,
         FrameType::Ack,
         FrameType::Error,
     ];
@@ -243,6 +273,12 @@ impl FrameType {
             FrameType::Ask => "ask",
             FrameType::Session => "session",
             FrameType::Tail => "tail",
+            FrameType::Upgrade => "upgrade",
+            FrameType::Vault => "vault",
+            FrameType::VaultResult => "vault_result",
+            FrameType::Peers => "peers",
+            FrameType::Irc => "irc",
+            FrameType::IrcResult => "irc_result",
             FrameType::Ack => "ack",
             FrameType::Error => "error",
         }
@@ -270,6 +306,12 @@ impl Body {
             Body::Ask(_) => FrameType::Ask,
             Body::Session(_) => FrameType::Session,
             Body::Tail(_) => FrameType::Tail,
+            Body::Upgrade(_) => FrameType::Upgrade,
+            Body::Vault(_) => FrameType::Vault,
+            Body::VaultResult(_) => FrameType::VaultResult,
+            Body::Peers(_) => FrameType::Peers,
+            Body::Irc(_) => FrameType::Irc,
+            Body::IrcResult(_) => FrameType::IrcResult,
             Body::Ack(_) => FrameType::Ack,
             Body::Error(_) => FrameType::Error,
         }
@@ -283,6 +325,9 @@ pub struct HelloBody {
     pub majors: Vec<u32>,
     pub caps: NodeCaps,
     pub host: HostFacts,
+    /// The Overlord release the node runs (`X.Y.Z`); absent from a node older than the self-upgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// Feature levels of the node's overlordd.
@@ -315,6 +360,17 @@ pub struct NodeCaps {
     /// transcript of.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub transcript_tail: u32,
+    /// The self-upgrade's level: 1 when the node takes `upgrade` frames (it installs the central's release and
+    /// restarts into it) and reports how that goes in its `load`'s `upgrade`; 0, or absent, from a node older than it,
+    /// which the central sends none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub self_upgrade: u32,
+    /// The mesh bridge's level: 1 when the node takes `peers`, `irc` and `irc_result` frames (its sessions and the
+    /// central's message each other over omp's IRC, `agent://<pid>`, each host's overlordd joining its own omp mesh as
+    /// the sessions that run elsewhere) and its `load` names its sessions on its mesh (`peers`); 0, or absent, from a
+    /// node older than it, which the central sends none and whose sessions it reaches by no message.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub mesh_bridge: u32,
 }
 
 #[allow(
@@ -350,6 +406,106 @@ pub struct LoadBody {
     pub disk_free_bytes: u64,
     /// Spawns waiting to start.
     pub queue_len: u32,
+    /// What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`.
+    /// Absent from a node older than it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    /// The vault grants open on the node, no secret in them: a central that restarted learns them again here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<GrantInfo>,
+    /// Where the node's move to the central's release stands; absent when none is under way and the last did not
+    /// fail, and from a node older than the self-upgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<NodeUpgrade>,
+    /// The sessions on the node's omp mesh, as they publish themselves there: the central joins its own mesh as each
+    /// of them, so its sessions message them. Absent from a node older than the mesh bridge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<MeshPeer>,
+}
+
+/// A session on one host's omp mesh, as another host's overlordd publishes it on its own: the name it goes by (its
+/// session's), where it runs and its state.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+pub struct MeshPeer {
+    /// The session's name: the title its omp publishes, unique across every host.
+    pub name: String,
+    /// Its working directory on its own host.
+    pub cwd: String,
+    /// The state its omp publishes (`idle`, `running`, …), as omp spells it.
+    pub status: String,
+}
+
+/// `peers`: every session the node's sessions may message that runs elsewhere (on the central or another node). The
+/// node joins its omp mesh as each of them and leaves for one the list no longer names. Sent on each connection and
+/// whenever the list changes, only to a node whose `hello` names `caps.mesh_bridge`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PeersBody {
+    pub peers: Vec<MeshPeer>,
+}
+
+/// `irc`: one IRC message from a session to a session on another host, as omp's agent mesh carries it (`write
+/// agent://<pid>`): the receiving host's overlordd delivers it on its own mesh from its peer named `from`, and answers
+/// `irc_result` naming `request` with the mesh's receipt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct IrcBody {
+    /// The sender's id for this message, unique per message: the `irc_result` names it.
+    pub request: String,
+    /// The sending session's name.
+    pub from: String,
+    /// The sending agent within its session, as omp names it (`Main`, or a subagent's id).
+    pub from_agent: String,
+    /// The receiving session's name.
+    pub to: String,
+    /// The receiving agent within its session, as omp names it (`Main`, or a subagent's id).
+    pub to_agent: String,
+    pub body: String,
+    /// omp's progress note (`agent://<id>?progress`): the receiver's per-peer budget does not count it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub progress: bool,
+}
+
+/// `irc_result`: the receiving mesh's receipt for an `irc`, by its `request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct IrcResultBody {
+    pub request: String,
+    /// omp's receipt outcome: `injected`, `woken` or `revived` once the agent has the message; `failed` otherwise.
+    pub outcome: String,
+    /// Why it was not delivered, for the sender.
+    pub error: Option<String>,
+}
+
+/// `upgrade`: the central's release, which the node must run. The central sends it after a `hello` whose `version`
+/// differs, only to a node whose `hello` names `caps.self_upgrade`; older or newer, the node moves to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UpgradeBody {
+    /// `X.Y.Z`.
+    pub version: String,
+}
+
+/// A node's move to the central's release, as its `load` reports it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeUpgrade {
+    pub state: NodeUpgradeState,
+    /// The release it moves to.
+    pub version: String,
+    /// Why it failed, for a person; absent while it goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// When this state began (epoch seconds): a new failure of the same release has a new `at`.
+    pub at: f64,
+}
+
+/// Where a node's move to the central's release stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeUpgradeState {
+    /// Downloading, checking and unpacking the release beside the running one: its sessions run on.
+    Installing,
+    /// Installed: waiting for its sessions' turns to end, then restarting into it.
+    Restarting,
+    /// The move failed: the node runs its own release still, and tries again on its next connection or on the
+    /// central's next release.
+    Failed,
 }
 
 /// `spawn`: start an omp session in one of the node's replicas. `spec` is the session host's own spec, unchanged:
@@ -851,6 +1007,12 @@ pub fn schemas() -> Vec<(String, Value)> {
             FrameType::Ask => schemars::schema_for!(Ask),
             FrameType::Session => schemars::schema_for!(SessionBody),
             FrameType::Tail => schemars::schema_for!(TailBody),
+            FrameType::Upgrade => schemars::schema_for!(UpgradeBody),
+            FrameType::Vault => schemars::schema_for!(VaultBody),
+            FrameType::VaultResult => schemars::schema_for!(VaultResultBody),
+            FrameType::Peers => schemars::schema_for!(PeersBody),
+            FrameType::Irc => schemars::schema_for!(IrcBody),
+            FrameType::IrcResult => schemars::schema_for!(IrcResultBody),
             FrameType::Ack => schemars::schema_for!(AckBody),
             FrameType::Error => schemars::schema_for!(ErrorBody),
         };

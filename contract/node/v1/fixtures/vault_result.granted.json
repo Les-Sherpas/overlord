@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E42",
+  "seq": 42,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "vault_result",
+  "body": {
+    "request": "01JF7Q8M2X3Y4Z5A6B7C8D9EV1",
+    "answer": {
+      "kind": "granted",
+      "grant": {
+        "grant": "01JF7Q8M2X3Y4Z5A6B7C8D9EG1",
+        "provider": "1password",
+        "session": "BrewInstaller",
+        "reason": "publish the release to the registry",
+        "opened_ts": 1797250000.5,
+        "until_ts": 1797257200.5
+      },
+      "reused": false
+    }
+  }
+}

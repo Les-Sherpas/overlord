@@ -328,6 +328,92 @@ fn an_undelivered_answer_goes_gone_and_a_reopened_tool_ask_waits_again() {
     );
 }
 
+/// A session holds one open `tool` ask, its newest: a second ask supersedes the first, which no answer settles any more;
+/// a retried call supersedes nothing, and another session's asks and a native form are untouched.
+#[test]
+fn a_newer_tool_ask_supersedes_the_open_one_of_its_session_alone() {
+    let db = world();
+    init_workspace(&db, "/test/other", "Other", T0, &WorkspaceFields::default()).unwrap();
+    let theirs = raise_tool_ask(&db, "Other", "call-o", "<p>q</p>", T0).unwrap();
+    keep_ask(&db, &form("Lead", 7, "native"), T0).unwrap();
+    let first = raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", T0).unwrap();
+    let second = raise_tool_ask(&db, "Lead", "call-2", "<p>q</p>", T0 + 5.0).unwrap();
+    assert_eq!(
+        raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", T0 + 6.0).unwrap(),
+        first,
+        "a retry keeps its row"
+    );
+    let row = ask_of(&db, first).unwrap().unwrap();
+    assert_eq!(
+        (row.state, row.answered_ts, row.outcome()),
+        (AskState::Superseded, Some(T0 + 5.0), "superseded")
+    );
+    assert_eq!(
+        ask_of(&db, second).unwrap().unwrap().state,
+        AskState::Pending
+    );
+    assert!(
+        !settle_ask(
+            &db,
+            first,
+            AskState::Answered,
+            Some("{}"),
+            Some("user"),
+            T0 + 7.0
+        )
+        .unwrap(),
+        "a superseded ask takes no answer"
+    );
+    assert_eq!(
+        ask_of(&db, first).unwrap().unwrap().state,
+        AskState::Superseded
+    );
+    assert_eq!(
+        ask_of(&db, theirs).unwrap().unwrap().state,
+        AskState::Pending
+    );
+    assert_eq!(
+        asks_by_request(&db, "native").unwrap()[0].state,
+        AskState::Pending
+    );
+    assert_eq!(
+        AskLine::from(&ask_of(&db, first).unwrap().unwrap()).state,
+        "superseded"
+    );
+}
+
+/// An answer that never reached the main session reopens its ask, unless a newer ask came meanwhile: then it is
+/// superseded, so the session still holds one open ask.
+#[test]
+fn a_lost_answer_to_an_ask_a_newer_one_followed_leaves_it_superseded() {
+    let db = world();
+    let first = raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", T0).unwrap();
+    settle_ask(
+        &db,
+        first,
+        AskState::Answered,
+        Some("{}"),
+        Some("user"),
+        T0 + 1.0,
+    )
+    .unwrap();
+    let second = raise_tool_ask(&db, "Lead", "call-2", "<p>q</p>", T0 + 2.0).unwrap();
+    reopen_ask(&db, first).unwrap();
+    let row = ask_of(&db, first).unwrap().unwrap();
+    assert_eq!(
+        (row.state, row.answer, row.answered_by),
+        (AskState::Superseded, None, None)
+    );
+    assert_eq!(
+        pending_asks(&db, &["Lead".to_owned()])
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>(),
+        [second]
+    );
+}
+
 #[test]
 fn a_moved_main_session_leaves_its_tool_asks_gone_and_a_restart_every_form_but_not_tool_asks() {
     let db = world();

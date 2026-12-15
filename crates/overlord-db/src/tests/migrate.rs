@@ -4772,3 +4772,111 @@ fn step_102_rebuilds_every_table_on_an_empty_db_too_and_a_second_run_changes_not
         ]
     );
 }
+
+/// Step 105: `asks.state` admits `superseded`, and every open `tool` ask a newer `tool` ask of its session follows is
+/// superseded, whatever that newer one's state; the newest open one, another session's, and a native form stay open.
+#[test]
+fn step_105_admits_superseded_and_supersedes_the_open_tool_asks_a_newer_one_follows() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..104]).unwrap();
+    c.execute_batch(
+        "INSERT INTO asks (id, session, pid, request, html, created_ts, state, kind) VALUES
+           (1, 'Lead', 0, 'a', '', 1, 'pending', 'tool'),
+           (2, 'Lead', 0, 'b', '', 2, 'pending', 'tool'),
+           (3, 'Lead', 7, 'n', '', 3, 'pending', 'form'),
+           (4, 'Lead', 0, 'c', '', 4, 'pending', 'tool'),
+           (5, 'Q', 0, 'd', '', 5, 'pending', 'tool'),
+           (6, 'Q', 0, 'e', '', 6, 'answered', 'tool'),
+           (7, 'R', 0, 'f', '', 7, 'pending', 'tool');",
+    )
+    .unwrap();
+    assert!(
+        c.execute("UPDATE asks SET state = 'superseded' WHERE id = 7", [])
+            .is_err(),
+        "the state is the step's"
+    );
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT id || ' ' || state || ' ' || (answered_ts IS NOT NULL) FROM asks ORDER BY id"
+        ),
+        [
+            "1 superseded 1",
+            "2 superseded 1",
+            "3 pending 0",
+            "4 pending 0",
+            "5 superseded 1",
+            "6 answered 0",
+            "7 pending 0"
+        ]
+    );
+    c.execute("UPDATE asks SET state = 'superseded' WHERE id = 7", [])
+        .unwrap();
+    assert!(
+        c.execute("UPDATE asks SET state = 'stale' WHERE id = 7", [])
+            .is_err()
+    );
+}
+
+/// Step 106: a link's stored check keeps its row, not queued and with no GitHub times until the next read writes them,
+/// and `check_durations` refuses a negative duration.
+#[test]
+fn step_106_keeps_a_stored_check_and_adds_its_times_and_the_duration_history() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..105]).unwrap();
+    c.execute_batch(
+        "INSERT INTO task_link_checks (workspace, link_id, head, name, state, since)
+           VALUES ('w', 1, 'h1', 'rust', 'pending', 10.0);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT name || ' ' || state || ' ' || queued || ' ' || (started IS NULL) || ' ' || (finished IS NULL)
+               FROM task_link_checks"
+        ),
+        ["rust pending 0 1 1"]
+    );
+    c.execute(
+        "INSERT INTO check_durations (workspace, repo, name, head, seconds, finished)
+           VALUES ('w', 'o/r', 'rust', 'h1', 300.0, 20.0)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        c.execute(
+            "INSERT INTO check_durations (workspace, repo, name, head, seconds, finished)
+               VALUES ('w', 'o/r', 'rust', 'h2', -1.0, 20.0)",
+            [],
+        )
+        .is_err()
+    );
+}
+
+/// Step 107: an empty stored MCP list of a worker, a documentalist, a reviewer, an orchestrator or a sweeper is deleted,
+/// so the profile starts on its default; the Lead's empty list, a non-empty list and an empty skills list stay.
+#[test]
+fn step_107_deletes_the_empty_mcp_lists_of_every_profile_but_the_lead() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..106]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'sessions.mcp.lead', '', 1), ('/w', 'sessions.mcp.worker', '', 1),
+           ('/w', 'sessions.mcp.documentalist', '', 1), ('/w', 'sessions.mcp.reviewer', '', 1),
+           ('/w', 'sessions.mcp.orchestrator', '', 1), ('/w', 'sessions.mcp.sweeper', 'exa', 1),
+           ('/w', 'sessions.skills.worker', '', 1);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(
+        rows_of(&c, "SELECT id || '=' || value FROM settings ORDER BY id"),
+        [
+            "sessions.mcp.lead=",
+            "sessions.mcp.sweeper=exa",
+            "sessions.skills.worker="
+        ]
+    );
+}

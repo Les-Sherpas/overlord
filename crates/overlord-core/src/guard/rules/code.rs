@@ -2,9 +2,9 @@
 //! sends over HTTP itself.
 //!
 //! Offsets are bytes where TS's were UTF-16 units; they meet only on slices at character boundaries. A pattern with
-//! a lookahead (`IDENTITY_WRITE`, `IDENTITY_KEY`, `GIT_CONFIG_WRITE`) runs on `fancy_regex`, whose match can fail at
-//! run time (its backtrack limit): that is a `Stop::Probe`, so the caller falls back as it does for any failed read,
-//! never a pass.
+//! a lookahead (`IDENTITY_WRITE`, `IDENTITY_KEY`, `GIT_CONFIG_WRITE`, `VAULT_SESSION_WRITE`) runs on `fancy_regex`,
+//! whose match can fail at run time (its backtrack limit): that is a `Stop::Probe`, so the caller falls back as it
+//! does for any failed read, never a pass.
 
 use std::sync::LazyLock;
 
@@ -16,10 +16,12 @@ use crate::redact::SPACE;
 
 use super::channels::{code_reaches_host, host_barred};
 use super::context::{
-    Check, Ctx, GIT_CONFIG_ENV, GIT_CONFIG_ENV_PREFIXES, IDENTITY, OPAQUE, Stop, compile, isolated,
-    shell_words,
+    Check, Ctx, GIT_CONFIG_ENV, GIT_CONFIG_ENV_PREFIXES, GIT_RELOCATE_ENV, IDENTITY, OPAQUE, Stop,
+    compile, isolated, shell_words,
 };
 use super::http::MERGE_MUTATION;
+use super::vault::code_sets_vault_session;
+use super::writes::outside_main;
 
 /// A `fancy_regex` pattern, compiled once.
 #[expect(
@@ -66,13 +68,41 @@ static IDENTITY_KEY: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
     let s = format!("[{SPACE}]");
     compile_fancy(&format!(r#"{NOT_AFTER_WORD}{n}["'`]?{s}*[:=](?!=)"#))
 });
-/// Code setting a git config variable anywhere a git it spawns reads it from: assigned on any mapping
+/// `OP_SESSION_<account>` or `BW_SESSION`, an account read up to the end of the name, a literal
+/// (`f"OP_SESSION_{account}"`) included.
+fn vault_session_name() -> String {
+    format!(r#"(?:BW_SESSION{NOT_BEFORE_WORD}|OP_SESSION_[^"'`{SPACE}:=,)\]]*)"#)
+}
+
+/// Code setting a git config variable anywhere a git it spawns reads it from (`env_write`). Reading or removing one
+/// passes: removal only takes git back to the config on disk.
+static GIT_CONFIG_WRITE: LazyLock<fancy_regex::Regex> =
+    LazyLock::new(|| env_write(&git_config_name()));
+/// Code setting a variable that moves git's or gh's config, hooks or programs ([`GIT_RELOCATE_ENV`]) anywhere a git or
+/// gh it spawns reads it from (`env_write`).
+static GIT_RELOCATE_WRITE: LazyLock<fancy_regex::Regex> =
+    LazyLock::new(|| env_write(&format!("(?:{})", GIT_RELOCATE_ENV.join("|"))));
+/// A path of git hooks, git, gh or ssh config named in a string.
+static CONTROL_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    compile(r"\.git/(?:hooks|config)|\.gitconfig|\.config/(?:git|gh)|\.ssh/|/etc/(?:gitconfig|ssh)")
+});
+/// A call that writes, copies, links or renames a file: Python `open(…, 'w'|'a'|'x')`, `write_text`, `shutil`, `os`;
+/// JS `writeFile*`, `Bun.write`, `appendFile*`, `fs.cp*`, `copyFile*`, `symlink*`, `rename*`.
+static FILE_WRITE: LazyLock<Regex> = LazyLock::new(|| {
+    compile(
+        r#"\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?[rRbBuU]*["'][^"']*[wax+][^"']*["']|\b(?:write_text|write_bytes|copyfile|copy2|copytree|symlink_to|hardlink_to|rename|os\.replace|symlink|link|copy|move)\s*\(|\bBun\.write\s*\(|\.(?:cp|rename)[A-Za-z]*\s*\(|\b(?:writeFile|appendFile|copyFile|cpSync|symlink|createWriteStream|rename)[A-Za-z]*\s*\("#,
+    )
+});
+/// Code setting a vault session variable anywhere an `op` or `bw` it spawns reads it from (`env_write`): a raw session
+/// key handed to the vault. Reading or removing one passes.
+static VAULT_SESSION_WRITE: LazyLock<fancy_regex::Regex> =
+    LazyLock::new(|| env_write(&vault_session_name()));
+
+/// Code setting a variable of the name pattern `n` for a process it spawns: assigned on any mapping
 /// (`os.environ["GIT_DIR"] =`, `env["GIT_DIR"] =`, `process.env.GIT_DIR =`), a key of a dict or object literal
 /// (`{"GIT_CONFIG_COUNT": "1"}`, `{...process.env, GIT_DIR: …}`), a keyword or entry handed to `dict`, `update`,
-/// `setdefault`, `Object.assign`, or `putenv`/`setenv`. Reading or removing one passes: removal only takes git back
-/// to the config on disk.
-static GIT_CONFIG_WRITE: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
-    let n = git_config_name();
+/// `setdefault`, `Object.assign`, or `putenv`/`setenv`.
+fn env_write(n: &str) -> fancy_regex::Regex {
     let s = format!("[{SPACE}]");
     let (pre, post) = (NOT_AFTER_WORD, NOT_BEFORE_WORD);
     let quote = r#"[rRbBuUfF]{0,2}["'`]"#;
@@ -84,7 +114,7 @@ static GIT_CONFIG_WRITE: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
     );
     let set_call = format!(r"{pre}(?:putenv|setenv){s}*\({s}*{quote}{n}");
     compile_fancy(&format!("(?:{assigned}|{literal_key}|{handed}|{set_call})"))
-});
+}
 
 /// A process call whose first argument is a command line or an argv array.
 static PROCESS_CALL: LazyLock<Regex> = LazyLock::new(|| {
@@ -139,11 +169,26 @@ pub(crate) fn code_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
             line_at(code, write.start()).to_owned(),
         )));
     }
-    if let Some(write) = fancy_find(&GIT_CONFIG_WRITE, code)? {
+    for pattern in [&GIT_CONFIG_WRITE, &GIT_RELOCATE_WRITE] {
+        if let Some(write) = fancy_find(pattern, code)? {
+            return Ok(Some(hit(
+                Rule::GitConfigInjected,
+                line_at(code, write.start()).to_owned(),
+            )));
+        }
+    }
+    if outside_main(ctx.who)
+        && let Some(path) = CONTROL_PATH.find(code)
+        && FILE_WRITE.is_match(code)
+    {
         return Ok(Some(hit(
-            Rule::GitConfigInjected,
-            line_at(code, write.start()).to_owned(),
+            Rule::GitControlWrite,
+            line_at(code, path.start()).to_owned(),
         )));
+    }
+    // The write, never its line: the line may hold the key.
+    if let Some(write) = fancy_find(&VAULT_SESSION_WRITE, code)? {
+        return Ok(Some(code_sets_vault_session(write.as_str())));
     }
     if let Some(verdict) = process_call_verdict(code, ctx)? {
         return Ok(Some(verdict));

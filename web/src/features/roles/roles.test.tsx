@@ -98,7 +98,7 @@ function slot(n: number, state: string, over: object = {}) {
     base: "main",
     carried_by: null,
     carries: [],
-    checks: { fail: [], head: null, ignored: 0, pass: 0, pending: 0 },
+    checks: { fail: [], head: null, ignored: 0, pass: 0, pending: 0, runs: [] },
     default_base: "main",
     depends: [],
     eta_minutes: null,

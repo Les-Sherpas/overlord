@@ -11,22 +11,23 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use overlord_core::Error;
 use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_core::state::StateDir;
+use overlord_core::{Env, Error};
 use overlord_db::Db;
 use overlord_node_proto::session::{SpawnSpec, StreamingBehavior};
 use overlord_node_proto::{
-    AskApprovalBody, EXEC_TIMEOUT_DEFAULT_S, EXEC_TIMEOUT_MAX_S, ExecBody, Sha256,
+    AskApprovalBody, EXEC_TIMEOUT_DEFAULT_S, EXEC_TIMEOUT_MAX_S, ExecBody, ExecResultBody, Sha256,
 };
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Keyed, Output, Registry};
 use crate::api::auth::audit::{AuditEntry, audit};
-use crate::caller::{Gate, require_session};
+use crate::caller::{Gate, Principal, require_session};
 use crate::mimic::{node_keys, sync};
 use crate::node::approval::command_sha256;
 use crate::node::identity::join;
+use crate::node::link::LiveNode;
 use crate::node::r#move::{Launches, MoveDeps, Place, Target, move_session};
 use crate::node::offline::{OfflineChoice, drop_waits};
 use crate::node::run::{mimic_config, node_home};
@@ -102,17 +103,23 @@ async fn ask_approval_verb(mut ctx: Ctx) -> Result<Output, Error> {
 }
 
 /// Run one command on `node` directly, with no session ([`crate::node::node_exec`]): its exit code, the start of its
-/// stdout and stderr, and how long it ran. Every call leaves a `web_audit` row `node.exec` on the node: the command,
-/// its directory and timeout, how it ended; never its output or its stdin.
+/// stdout and stderr, and how long it ran. A session's command first goes through the guard a session's own `bash`
+/// goes through ([`guard_refusal`]): a refused one is never sent, its result `not_run` with the guard's text. Every
+/// call leaves a `web_audit` row `node.exec` on the node: the command, its directory and timeout, how it ended; never
+/// its output or its stdin.
 async fn exec_verb(ctx: Ctx) -> Result<Output, Error> {
     let node = ctx.required("node")?;
     let built = exec_body(&ctx);
     let ran = match &built {
-        Ok(exec) => match ctx.rpc()?.links() {
-            Some(links) => links.exec(node, exec.clone()).await,
-            None => Err(Error::Unavailable(
-                "no node uplinks in this process: the verb runs on overlordd, through POST /api/verb".to_owned(),
-            )),
+        Ok(exec) => match guard_refusal(&ctx, exec) {
+            Ok(Some(why)) => Ok(refused_on_central(why)),
+            Ok(None) => match ctx.rpc()?.links() {
+                Some(links) => links.exec(node, exec.clone()).await,
+                None => Err(Error::Unavailable(
+                    "no node uplinks in this process: the verb runs on overlordd, through POST /api/verb".to_owned(),
+                )),
+            },
+            Err(e) => Err(e),
         },
         Err(e) => Err(e.clone()),
     };
@@ -170,6 +177,42 @@ async fn exec_verb(ctx: Ctx) -> Result<Output, Error> {
         "stderr_truncated": result.stderr_truncated,
         "not_run": result.not_run,
     })))
+}
+
+/// The guard's text when a session asked for `exec` and the guard refuses it ([`crate::guard::node_exec`]), with the
+/// session's standing in its workspace (its principal's, else `OVERLORD_KEY`); `None` lets it run. The user and
+/// overlordd are not guarded, as their own shells are not.
+fn guard_refusal(ctx: &Ctx, exec: &ExecBody) -> Result<Option<String>, Error> {
+    let caller = ctx.caller();
+    let Some(session) = caller.claimed_session() else {
+        return Ok(None);
+    };
+    let key = match &caller.principal {
+        Some(Principal::Session { workspace, .. }) => Some(workspace.clone()),
+        _ => ctx.env.get("OVERLORD_KEY").map(str::to_owned),
+    };
+    let Some(key) = key else {
+        return Err(Error::refused(format!(
+            "{session} names no workspace (no token, no OVERLORD_KEY): the guard cannot judge its command"
+        )));
+    };
+    crate::guard::node_exec::refusal(ctx.db()?, &ctx.env, &key, &session, exec, ctx.now)
+}
+
+/// The result of a command the central did not send: it never ran, and `why` says so.
+fn refused_on_central(why: String) -> ExecResultBody {
+    ExecResultBody {
+        request: String::new(),
+        exit_code: None,
+        signal: None,
+        timed_out: false,
+        stdout: String::new(),
+        stdout_truncated: false,
+        stderr: String::new(),
+        stderr_truncated: false,
+        duration_ms: 0,
+        not_run: Some(why),
+    }
 }
 
 /// The `exec` the verb's options describe: `--cmd` as `/bin/sh -c <cmd>`, or `--argv` as it is, exactly one of them;
@@ -388,6 +431,7 @@ async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
     let launches = Arc::new(RowLaunches {
         db: Mutex::new(db),
         key: key.clone(),
+        env: ctx.env.clone(),
         now: ctx.now,
         tokens: Mutex::new(Vec::new()),
     });
@@ -473,12 +517,16 @@ fn movable(db: &Db, key: &str, session: &str) -> Result<(), Error> {
     }
 }
 
-/// What a moved session starts with: its row's profile and model, its session layer with a token issued for that start
-/// (the node completes it with the central's URL), and its row saying where it runs now. On a node a session runs with
-/// its session layer only, as `node spawn` starts one: the central's system prompt files are paths on the central.
+/// What a moved session starts with: its row's profile and model, its session layer with a token issued for that start,
+/// and its row saying where it runs now. On a node a session runs with its session layer only, as `node spawn` starts
+/// one: the node completes it with the central's URL as the node reaches it, and the central's system prompt files are
+/// paths on the central. Here it also gets `OVERLORD_URL` (`bind::session_env`): without it the `overlord` MCP entry
+/// (`${OVERLORD_URL}/api/mcp`) is no URL, and the session has no `mcp__overlord_*` tool.
 struct RowLaunches {
     db: Mutex<Db>,
     key: String,
+    /// overlordd's environment, which names the URL a session on this machine reaches it at.
+    env: Env,
     now: f64,
     /// Every token issued, the last the one the session runs on.
     tokens: Mutex<Vec<String>>,
@@ -503,7 +551,19 @@ impl Launches for RowLaunches {
         let mut spec = SpawnSpec::blank(session);
         spec.label = Some(session.to_owned());
         spec.model = model;
-        spec.env = crate::bind::session_layer(session, Some(profile), false, &self.key, &token);
+        spec.env = match on {
+            Place::Central => crate::bind::session_env(
+                session,
+                Some(profile),
+                false,
+                &self.key,
+                &self.env,
+                &token,
+            ),
+            Place::Node { .. } => {
+                crate::bind::session_layer(session, Some(profile), false, &self.key, &token)
+            }
+        };
         self.tokens
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -565,7 +625,9 @@ fn enroll_verb(ctx: &Ctx) -> Result<Output, Error> {
     })))
 }
 
-/// Every node of the registry, with what its uplink said since overlordd started: `online`, its last `load` and when.
+/// Every node of the registry, with what its uplink said since overlordd started: `online`, its last `load` and when,
+/// the release it runs (`version`), whether that is the central's (`on_central_release`), and its move to the
+/// central's release (`upgrade`).
 fn list_verb(ctx: &Ctx) -> Result<Output, Error> {
     let live = ctx.rpc.as_ref().map_or_else(Vec::new, |rpc| rpc.nodes());
     let rows = registry::list(ctx.db()?)?
@@ -577,6 +639,25 @@ fn list_verb(ctx: &Ctx) -> Result<Output, Error> {
                 fields.insert("online".to_owned(), json!(link.is_some_and(|n| n.online)));
                 fields.insert("load".to_owned(), json!(link.and_then(|n| n.load.clone())));
                 fields.insert("load_ts".to_owned(), json!(link.and_then(|n| n.load_ts)));
+                fields.insert(
+                    "version".to_owned(),
+                    json!(link.and_then(LiveNode::version)),
+                );
+                fields.insert(
+                    "on_central_release".to_owned(),
+                    json!(link.is_none_or(|n| n.on_central_release)),
+                );
+                fields.insert(
+                    "upgrade".to_owned(),
+                    json!(link.and_then(LiveNode::upgrade)),
+                );
+                fields.insert(
+                    "capabilities".to_owned(),
+                    json!(
+                        link.and_then(|n| n.load.as_ref())
+                            .map(|load| load.capabilities.clone())
+                    ),
+                );
                 fields.insert(
                     "tools".to_owned(),
                     json!(
@@ -615,6 +696,7 @@ async fn revoke_verb(mut ctx: Ctx) -> Result<Output, Error> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use overlord_core::Env;
     use overlord_db::testdb;
 
     use std::sync::Mutex;
@@ -742,6 +824,7 @@ mod tests {
         let launches = RowLaunches {
             db: Mutex::new(db),
             key: KEY.to_owned(),
+            env: Env::empty(),
             now: 5.0,
             tokens: Mutex::new(Vec::new()),
         };
@@ -856,6 +939,7 @@ mod tests {
         let launches = RowLaunches {
             db: Mutex::new(db),
             key: KEY.to_owned(),
+            env: Env::empty().with("OVERLORD_URL", "http://127.0.0.1:7380"),
             now: 2.0,
             tokens: Mutex::new(Vec::new()),
         };
@@ -863,9 +947,15 @@ mod tests {
         let spec = launches.launch("Remote", &Place::Central).unwrap();
         let token = launches.tokens.lock().unwrap().last().unwrap().clone();
         assert_eq!(spec.model.as_deref(), Some("p/m"));
+        let mut want =
+            crate::bind::session_layer("Remote", Some(Profile::Worker), false, KEY, &token);
+        want.insert(
+            "OVERLORD_URL".to_owned(),
+            "http://127.0.0.1:7380".to_owned(),
+        );
         assert_eq!(
-            spec.env,
-            crate::bind::session_layer("Remote", Some(Profile::Worker), false, KEY, &token)
+            spec.env, want,
+            "a session moved back here reaches overlordd's `/api/mcp` at this machine's URL"
         );
         let db = launches.db.lock().unwrap();
         assert!(
@@ -879,7 +969,12 @@ mod tests {
             id: overlord_node_proto::NodeId("n-desk".to_owned()),
             name: "desk".to_owned(),
         };
-        launches.launch("Remote", &node).unwrap();
+        let on_node = launches.launch("Remote", &node).unwrap();
+        assert!(
+            !on_node.env.contains_key("OVERLORD_URL"),
+            "the node binds the URL it reaches the central at: {:?}",
+            on_node.env.keys()
+        );
         assert_eq!(
             node_sessions(&launches.db.lock().unwrap(), KEY).unwrap(),
             [("Remote".to_owned(), "desk".to_owned())].into()

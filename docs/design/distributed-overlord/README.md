@@ -94,8 +94,9 @@ Message types (all typed; failures are typed `error` frames with a code from a c
 
 | Direction | `t` | Purpose |
 |---|---|---|
-| node to central | `hello` | version, node id, capabilities, host facts (os, arch, cpu, memory, disk free, installed tools) |
-| node to central | `load` | heartbeat every 15 s: running sessions, load average, free disk, free memory, queue length |
+| node to central | `hello` | protocol majors, the Overlord release it runs (`version`), node id, capabilities, host facts (os, arch, cpu, memory, disk free, installed tools) |
+| node to central | `load` | heartbeat every 15 s: running sessions, load average, free disk, free memory, queue length; the node's `capabilities` (`vault:1password`, `vault:bitwarden`) and its open vault `grants` (no secret in them); its move to the central's release (`upgrade`: `installing`, `restarting`, `failed` with why) |
+| central to node | `upgrade` | the central's release, after each `hello` naming another: the node installs it beside its own in the node role's layout (release tarball checked against `SHA256SUMS`; on Debian, the package's root upgrade unit), waits for its sessions' quiet point (bounded as the central's own upgrade), repoints its link and exits for its service manager to start the new binary. Older or newer, the node follows. A node on another release takes no session; a failed move leaves it on its release, is reported in its `load`s and to the main session once, and is tried again on its next connection or the central's next release. Sent only to a node whose `hello` names `caps.self_upgrade` (`crates/overlord/src/node/follow.rs`) |
 | central to node | `spawn` | start an omp session in a named replica, with its session file (or a new one), model role, owner ticket |
 | central to node | `send` | deliver an IRC notice or a user message to a session, by session name, through the node's mesh |
 | central to node | `stop` | stop a session at its quiet point or kill it, with a deadline |
@@ -103,10 +104,15 @@ Message types (all typed; failures are typed `error` frames with a code from a c
 | central to node | `ask_approval` | a node's session asks for a machine change through its overlord MCP tool (`node_ask_approval`): session, exact command, script digest, why; the node makes it a request of its own and answers with its `approval` |
 | central to node | `exec` | one command the main session runs on the node directly, with no session (`node exec` / `node_exec`): request id, argv, cwd, timeout (≤ 600 s), stdin; run as the node daemon's user, never root, in its own process group, no terminal. Sent only to a node whose `hello` names `caps.exec` |
 | node to central | `exec_result` | how an `exec` ended, by request id: exit code or signal, timed out, the first 256 KiB of stdout and of stderr with a truncation flag each, duration, or why it did not run |
+| central to node | `vault` | a vault grant's call: `grant` (the user approves with Touch ID on the node, which signs in itself), `search` (refs only), `resolve` (refs to values), `revoke` (docs/specs/2026-12-06-privileged-access.md) |
+| node to central | `vault_result` | the answer to a `vault` by request id, or a grant closing by itself; `resolved` is the only frame that carries a credential value. The master password and the vault session never leave the node |
 | node to central | `approval` | a machine change a node's session wants to make: request id, session, exact command, script digest, why |
 | central to node | `approve` / `deny` | the answer to an `approval`, bound to the exact command's SHA-256 |
 | node to central | `event` | session events (state, progress, tool calls, asks, and `transcript` pieces of a tailed session file: file, offset, base64 bytes), in order per session, with `seq` |
 | central to node | `tail` | send a session's session file from byte `from` (the length of the central's copy) and then what it grows by, as `transcript` events: the central's copy under `<state>/node-transcripts/<node>/<bucket>/`, which its panel (conversation, watcher state and progress) reads. Asked when the node links, when a status names another file, and on a gap; the node refuses a file outside its sessions root and stays the file's only writer. Sent only to a node whose `hello` names `caps.transcript_tail` |
+| central to node | `peers` | every session the node's sessions may message that runs elsewhere (the central's, the other nodes'): name, cwd, status. The node joins its own omp mesh as each of them (`crate::mesh_bridge`). Sent on each connection and when the list changes, only to a node whose `hello` names `caps.mesh_bridge`; the node's own sessions travel in its `load`'s `peers` |
+| both | `irc` | one session's IRC message (`write agent://<pid>`) to a session on the other end's side, by session name: `request`, `from`, `from_agent`, `to`, `to_agent`, `body`, `progress`. The receiver delivers it on its own mesh from the sender's proxy; the central carries a node's `irc` on to another node when that node runs its target |
+| both | `irc_result` | the receiving mesh's receipt for an `irc`, by `request`: `injected`, `woken`, `revived`, or `failed` with why |
 | node to central | `artifact` | a bundle or file the central asked for, by digest |
 | node to central | `ask` | a form the node's session raises, delivered as the existing ask |
 | both | `session` | a session's transcript for a move (section 7): central `read`, node `manifest` + `piece`s; central `put` + `piece`s; node `done { have, file, digest }`. Paths relative to the holder's own sessions root; a node whose `hello` lacks `caps.session_move` is sent none |
@@ -129,6 +135,13 @@ Rules:
   model.
 - The existing mesh notice (`mesh.rs`, `Irc::tell`) is carried by `send`. The node's overlordd delivers it on its
   local daemon exactly as the central does today.
+- Each host's omp mesh is a Unix socket of its own, so sessions on two hosts never meet on one. Each overlordd
+  bridges them (`crates/overlord/src/mesh_bridge.rs`, `crates/overlord/src/node/mesh_relay.rs`): it joins its own mesh
+  as one proxy peer per session running elsewhere, titled with that session's name, on a pid at or above
+  4 200 000 000 (no host hands out such a pid, and the daemon keys peers by pid). `agent://peers?all` lists the
+  proxies beside the host's own sessions; a `write agent://<proxy pid>` becomes an `irc`, and its `irc_result` the
+  sender's receipt, so the sender's session file records a delivered send to the receiver's name and the receiver
+  reads it from the sender's name, as between two sessions of one host.
 - `load` replaces a "who is alive" poll; the central never polls a node.
 - Ordering: the envelope `seq` counts the sender's frames, strictly increasing per node and direction and kept across
   reconnects; `ack { through }` names the highest contiguous one taken and a reconnect replays the outbox after it; a
@@ -141,6 +154,11 @@ Rules:
 - `exec` is not a machine change: it runs nothing as root and sets up no password prompt, so a `sudo` asking for a
   password gets no answer. What needs a privilege still goes through an approval (section 9.1). Each `node exec` leaves
   a `web_audit` row `node.exec` on the central (node, argv, cwd, timeout, exit code, duration), never the output.
+- A session's `node exec` goes through the guard a session's own shell commands do (`crates/overlord/src/guard/node_exec.rs`),
+  on the central before the `exec` is sent: its argv as a quoted command line, its stdin as a heredoc, the session's
+  standing and the workspace's `guard.push` ladder from the db. A refused command is never sent; its result is
+  `not_run` with the guard's text. What the central cannot read of the node (its checkout's branch, git aliases, links)
+  refuses a command that depends on it.
 
 ## 5. Where work runs (placement)
 

@@ -161,6 +161,12 @@ export const NoticeFromOverlord: Story = {
   },
 };
 
+/** The user scrolls `log` to `top` with the wheel: only the user's own input takes the log off its end. */
+function scrollAsUser(log: HTMLElement, top: number) {
+  log.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: top - log.scrollTop }));
+  log.scrollTop = top;
+}
+
 /** A view shorter than the long reply, whatever the viewport. */
 const SHORT_VIEW: Story["decorators"] = [
   (Story) => (
@@ -200,7 +206,7 @@ export const Streaming: Story = {
     const before = log.scrollHeight;
     await waitFor(() => expect(log.scrollHeight).toBeGreaterThan(before));
     await waitFor(() => expect(atEnd()).toBe(true));
-    log.scrollTop = 0;
+    scrollAsUser(log, 0);
     const latest = await canvas.findByRole("button", { name: "Latest" });
     const grown = log.scrollHeight;
     await waitFor(() => expect(log.scrollHeight).toBeGreaterThan(grown));
@@ -210,6 +216,130 @@ export const Streaming: Story = {
     await waitFor(() => expect(canvas.queryByRole("button", { name: "Latest" })).toBeNull());
   },
   render: (args) => <StreamingThread {...args} />,
+};
+
+/** Pages of the session above the latest one, each a question and its reply. */
+const PAGES = 3;
+
+function olderPage(page: number): TranscriptEntry[] {
+  const at = START - (page + 1) * 600_000;
+  return [
+    entry({ at, role: "user", text: `Older question ${page}` }),
+    entry({ at: at + 1_000, role: "assistant", text: `${LONG}\n\nOlder reply ${page}` }),
+  ];
+}
+
+/**
+ * A running turn whose tool card prints a line a tick while replies stream in, and whose pages above land by themselves
+ * (as a rejoin reads back the depth the user had loaded), each prepended over the rows the view follows.
+ */
+function FollowThroughThread(args: React.ComponentProps<typeof Transcript>) {
+  const [ticks, setTicks] = useState(0);
+  const [pages, setPages] = useState(0);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    const tick = setInterval(() => setTicks((n) => n + 1), 120);
+    return () => clearInterval(tick);
+  }, []);
+  useEffect(() => {
+    if (pages < PAGES && ticks > 0 && ticks % 12 === 0) {
+      setPages((n) => Math.min(PAGES, n + 1));
+    }
+  }, [pages, ticks]);
+  const loadEarlier = () => {
+    if (loading || pages >= PAGES) {
+      return;
+    }
+    setLoading(true);
+    setTimeout(() => {
+      setPages((n) => Math.min(PAGES, n + 1));
+      setLoading(false);
+    }, 200);
+  };
+  const above = Array.from({ length: pages }, (_, i) => olderPage(pages - 1 - i)).flat();
+  const replies = Array.from({ length: Math.floor(ticks / 8) }, (_, i) =>
+    entry({
+      at: NOW + 10_000 + i * 1_000,
+      role: "assistant",
+      text: `Reply ${i}: ${LONG.slice(0, 240)}`,
+    }),
+  );
+  const call = entry({
+    at: NOW + 5_000,
+    call: { id: "live", name: "bash" },
+    role: "tool",
+    text: "bash: bun test --watch",
+  });
+  const output = Array.from({ length: Math.min(ticks, 60) }, (_, i) => `test ${i + 1} passed`).join(
+    "\n",
+  );
+  const state = {
+    ...initial([...above, ...RUNNING.slice(0, 2), call, ...replies]),
+    busy: true,
+    startedAt: NOW,
+    tools: new Map([
+      [
+        "live",
+        {
+          args: { command: "bun test --watch" },
+          background: false,
+          done: false,
+          images: [],
+          isError: false,
+          name: "bash",
+          result: output,
+        },
+      ],
+    ]),
+  };
+  return (
+    <Transcript
+      {...args}
+      details={true}
+      history={{
+        ...HELD_WHOLE,
+        above: (PAGES - pages) * 100,
+        lines: (PAGES + 1) * 100,
+        loading,
+        more: pages < PAGES,
+      }}
+      loadEarlier={loadEarlier}
+      state={state}
+    />
+  );
+}
+
+/**
+ * While the turn runs, its tool card grows, replies stream in and pages of history land above: the view keeps following
+ * its end through all of it, never showing "Latest", until the user scrolls up.
+ */
+export const FollowsThroughHistoryAndGrowth: Story = {
+  decorators: SHORT_VIEW,
+  play: async ({ canvas, canvasElement }) => {
+    const log = canvasElement.querySelector<HTMLElement>('[role="log"]');
+    if (log === null) {
+      throw new Error("no log");
+    }
+    const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight <= 1;
+    let lost = 0;
+    const watch = () => {
+      if (canvas.queryByRole("button", { name: "Latest" }) !== null) {
+        lost += 1;
+      }
+      frame = requestAnimationFrame(watch);
+    };
+    let frame = requestAnimationFrame(watch);
+    await canvas.findByText("Older question 0", {}, { timeout: 8_000 });
+    await canvas.findByText(/^Reply 6:/u, {}, { timeout: 8_000 });
+    cancelAnimationFrame(frame);
+    await expect(lost).toBe(0);
+    await waitFor(() => expect(atEnd()).toBe(true));
+    scrollAsUser(log, log.scrollTop - 400);
+    const latest = await canvas.findByRole("button", { name: "Latest" });
+    await userEvent.click(latest);
+    await waitFor(() => expect(atEnd()).toBe(true));
+  },
+  render: (args) => <FollowThroughThread {...args} />,
 };
 
 /**
@@ -268,7 +398,7 @@ export const ButtonsLeaveTheScrollBe: Story = {
       { timeout: 5000 },
     );
     // Mid-reply: past its start, far from the end, so both buttons come in.
-    log.scrollTop = log.scrollHeight / 2;
+    scrollAsUser(log, (log.scrollHeight - log.clientHeight) / 2);
     await new Promise((resolve) => setTimeout(resolve, 100));
     const before = log.scrollTop;
     const focused = document.activeElement;
@@ -322,7 +452,7 @@ export const ScrollUpNearTheEnd: Story = {
     );
     await settle();
     // The user scrolls up 40 px, well within a screen.
-    log.scrollTop -= 40;
+    scrollAsUser(log, log.scrollTop - 40);
     await settle();
     const reading = log.scrollTop;
     // The panel loses a few lines of room: a view that has been left reads on from the same place.
@@ -372,7 +502,7 @@ export const CommentScrolledAway: Story = {
       },
       { timeout: 5000 },
     );
-    log.scrollTop = 0;
+    scrollAsUser(log, 0);
     await new Promise((resolve) => setTimeout(resolve, 300));
     await expect(log.scrollTop).toBe(0);
     await expect(step.getBoundingClientRect().bottom).toBeLessThan(

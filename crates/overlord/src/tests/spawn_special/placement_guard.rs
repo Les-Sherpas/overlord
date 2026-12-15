@@ -151,18 +151,22 @@ fn enroll(db: &Db, name: &str) -> NodeId {
 /// need, were it enrolled and online.
 fn uplink(id: &NodeId, name: &str, online: bool) -> LiveNode {
     LiveNode {
+        on_central_release: true,
         id: id.clone(),
         name: name.to_owned(),
         online,
         hello: Some(HelloBody {
+            version: None,
             majors: vec![1],
             caps: NodeCaps {
+                self_upgrade: 0,
                 nodes: 1,
                 session_layer: 1,
                 ask_approval: 1,
                 exec: 1,
                 session_move: 2,
                 transcript_tail: 0,
+                mesh_bridge: 0,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -174,11 +178,15 @@ fn uplink(id: &NodeId, name: &str, online: bool) -> LiveNode {
             },
         }),
         load: Some(LoadBody {
+            upgrade: None,
             sessions: Vec::new(),
             load_average: 0.1,
             memory_free_bytes: 32 << 30,
             disk_free_bytes: 1 << 40,
             queue_len: 0,
+            capabilities: Vec::new(),
+            grants: Vec::new(),
+            peers: Vec::new(),
         }),
         load_ts: Some(T),
     }

@@ -268,6 +268,15 @@ fn rewrite_main_prompt(s: &Swarm, key: &str, m: &Session) -> Result<Option<Rebri
     }))
 }
 
+/// How [`deliver_brief`] delivers one session's changed prompt.
+#[derive(Debug, Clone, Copy)]
+struct Delivery {
+    /// An agent running in the pane is told its notice now; otherwise the re-read stays owed.
+    tell_now: bool,
+    /// A plain shell in the pane gets the agent started on the new prompt; otherwise its re-read stays owed.
+    start_shells: bool,
+}
+
 /// Get a changed prompt read without starting a turn for anyone who has no use for it yet. A session holding a ticket,
 /// a standing session and the main session are told their notice at once (their rules bind now, and no dispatch would
 /// carry it); an idle ticket session owes a re-read its next dispatch or nudge carries. A plain shell gets the agent
@@ -277,8 +286,7 @@ async fn deliver_brief(
     key: &str,
     target: RebriefTarget,
     out: &mut RebriefOut,
-    tell_now: bool,
-    start_shells: bool,
+    delivery: Delivery,
 ) -> Result<(), Error> {
     let status = match &target.pane {
         Some(pane) if !pane.is_empty() => match s.host.status(pane).await {
@@ -309,7 +317,7 @@ async fn deliver_brief(
         let Some(notice) = notice else {
             return Ok(());
         };
-        if !tell_now {
+        if !delivery.tell_now {
             out.pending.push(target.session);
             return Ok(());
         }
@@ -332,7 +340,7 @@ async fn deliver_brief(
         out.rebriefed.push(target.session);
         return Ok(());
     }
-    if !start_shells {
+    if !delivery.start_shells {
         if brief_notice(&s.db(), key, &target.session)?.is_some() {
             out.pending.push(target.session);
         }
@@ -458,18 +466,48 @@ pub async fn rebrief_held(s: &Swarm, key: &str, start_shells: bool) -> Result<Re
     for w in workers {
         let target = rewrite_session_brief(s, key, &r, &main.name, &w.session)?;
         rewritten.insert(w.session.name);
-        deliver_brief(s, key, target, &mut out, !w.idle, start_shells).await?;
+        deliver_brief(
+            s,
+            key,
+            target,
+            &mut out,
+            Delivery {
+                tell_now: !w.idle,
+                start_shells,
+            },
+        )
+        .await?;
     }
     let specials = standing_sessions(&s.db(), key)?;
     for a in specials {
         let target = rewrite_special_brief(s, key, &main.name, &a)?;
         rewritten.insert(a.name);
-        deliver_brief(s, key, target, &mut out, true, start_shells).await?;
+        deliver_brief(
+            s,
+            key,
+            target,
+            &mut out,
+            Delivery {
+                tell_now: true,
+                start_shells,
+            },
+        )
+        .await?;
     }
     // The main session is never started from here: its start is `restart_main`'s.
     if let Some(target) = rewrite_main_prompt(s, key, &main)? {
         rewritten.insert(main.name);
-        deliver_brief(s, key, target, &mut out, true, false).await?;
+        deliver_brief(
+            s,
+            key,
+            target,
+            &mut out,
+            Delivery {
+                tell_now: true,
+                start_shells: false,
+            },
+        )
+        .await?;
     }
     // Every other session's prompt file (a bare one, a main session with none yet) is rewritten for its next start.
     let all = ListOptions {

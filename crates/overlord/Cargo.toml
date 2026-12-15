@@ -114,6 +114,8 @@ ort.workspace = true
 overlord-testkit.workspace = true
 # Its test dbs skip the fsync per commit (`unsynced`): a dev-dependency feature, never in `cargo build`'s binary.
 overlord-db = { workspace = true, features = ["unsynced"] }
+# `FakeClock` for the tests: a dev-dependency feature, never in `cargo build`'s binary.
+overlord-core = { workspace = true, features = ["rt", "fakes"] }
 # The API tests send requests in-process (`ServiceExt::oneshot`); already built for axum.
 tower = { version = "0.5", default-features = false, features = ["util"] }
 # `start_paused`: the shutdown grace elapses on tokio's paused clock, not a real one.

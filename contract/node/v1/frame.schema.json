@@ -185,6 +185,57 @@
       ]
     },
     {
+      "description": "Central to node: the central's release, which the node installs and restarts into. Sent only to a node whose\n`hello` names `caps.self_upgrade`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "upgrade"
+        },
+        "body": {
+          "$ref": "#/$defs/UpgradeBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Central to node: a vault grant's call (open, search, resolve, revoke). Sent only to a node whose `load`\nadvertises the provider's `vault:<provider>` capability.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "vault"
+        },
+        "body": {
+          "$ref": "#/$defs/VaultBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Node to central: the answer to a `vault`, by its `request`, or a grant closing by itself.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "vault_result"
+        },
+        "body": {
+          "$ref": "#/$defs/VaultResultBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
       "description": "Node to central: a machine change waits for the user's answer.",
       "type": "object",
       "properties": {
@@ -321,6 +372,57 @@
       ]
     },
     {
+      "description": "Central to node: the sessions that run elsewhere, which the node joins its omp mesh as. Sent only to a node\nwhose `hello` names `caps.mesh_bridge`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "peers"
+        },
+        "body": {
+          "$ref": "#/$defs/PeersBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Both directions: a session's IRC message to a session on the other end's side. Sent only to a node whose\n`hello` names `caps.mesh_bridge`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "irc"
+        },
+        "body": {
+          "$ref": "#/$defs/IrcBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Both directions: the receipt for an `irc`, by its `request`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "irc_result"
+        },
+        "body": {
+          "$ref": "#/$defs/IrcResultBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
       "description": "Both directions.",
       "type": "object",
       "properties": {
@@ -382,6 +484,13 @@
         },
         "host": {
           "$ref": "#/$defs/HostFacts"
+        },
+        "version": {
+          "description": "The Overlord release the node runs (`X.Y.Z`); absent from a node older than the self-upgrade.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -426,6 +535,18 @@
         },
         "transcript_tail": {
           "description": "The transcript tail's level: 1 when the node takes `tail` frames and answers them with `transcript` events;\n0, or absent, from a node older than it, which the central sends none and whose sessions it reads no\ntranscript of.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "self_upgrade": {
+          "description": "The self-upgrade's level: 1 when the node takes `upgrade` frames (it installs the central's release and\nrestarts into it) and reports how that goes in its `load`'s `upgrade`; 0, or absent, from a node older than it,\nwhich the central sends none.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "mesh_bridge": {
+          "description": "The mesh bridge's level: 1 when the node takes `peers`, `irc` and `irc_result` frames (its sessions and the\ncentral's message each other over omp's IRC, `agent://<pid>`, each host's overlordd joining its own omp mesh as\nthe sessions that run elsewhere) and its `load` names its sessions on its mesh (`peers`); 0, or absent, from a\nnode older than it, which the central sends none and whose sessions it reaches by no message.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -510,6 +631,38 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "capabilities": {
+          "description": "What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`.\nAbsent from a node older than it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "grants": {
+          "description": "The vault grants open on the node, no secret in them: a central that restarted learns them again here.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GrantInfo"
+          }
+        },
+        "upgrade": {
+          "description": "Where the node's move to the central's release stands; absent when none is under way and the last did not\nfail, and from a node older than the self-upgrade.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeUpgrade"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "peers": {
+          "description": "The sessions on the node's omp mesh, as they publish themselves there: the central joins its own mesh as each\nof them, so its sessions message them. Absent from a node older than the mesh bridge.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MeshPeer"
+          }
         }
       },
       "required": [
@@ -518,6 +671,126 @@
         "memory_free_bytes",
         "disk_free_bytes",
         "queue_len"
+      ]
+    },
+    "GrantInfo": {
+      "description": "An open grant, as the node reports it in `load` and `granted`: no secret in it.",
+      "type": "object",
+      "properties": {
+        "grant": {
+          "description": "The node's id for the grant (a ULID).",
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/Provider"
+        },
+        "session": {
+          "description": "The session that asked for it.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why, as the session said it.",
+          "type": "string"
+        },
+        "opened_ts": {
+          "description": "When the user approved it (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        },
+        "until_ts": {
+          "description": "When it closes (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "grant",
+        "provider",
+        "session",
+        "reason",
+        "opened_ts",
+        "until_ts"
+      ]
+    },
+    "Provider": {
+      "description": "A password manager a node can grant access to.",
+      "type": "string",
+      "enum": [
+        "1password",
+        "bitwarden"
+      ]
+    },
+    "NodeUpgrade": {
+      "description": "A node's move to the central's release, as its `load` reports it.",
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/NodeUpgradeState"
+        },
+        "version": {
+          "description": "The release it moves to.",
+          "type": "string"
+        },
+        "detail": {
+          "description": "Why it failed, for a person; absent while it goes on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "description": "When this state began (epoch seconds): a new failure of the same release has a new `at`.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "state",
+        "version",
+        "at"
+      ]
+    },
+    "NodeUpgradeState": {
+      "description": "Where a node's move to the central's release stands.",
+      "oneOf": [
+        {
+          "description": "Downloading, checking and unpacking the release beside the running one: its sessions run on.",
+          "type": "string",
+          "const": "installing"
+        },
+        {
+          "description": "Installed: waiting for its sessions' turns to end, then restarting into it.",
+          "type": "string",
+          "const": "restarting"
+        },
+        {
+          "description": "The move failed: the node runs its own release still, and tries again on its next connection or on the\ncentral's next release.",
+          "type": "string",
+          "const": "failed"
+        }
+      ]
+    },
+    "MeshPeer": {
+      "description": "A session on one host's omp mesh, as another host's overlordd publishes it on its own: the name it goes by (its\nsession's), where it runs and its state.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The session's name: the title its omp publishes, unique across every host.",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "Its working directory on its own host.",
+          "type": "string"
+        },
+        "status": {
+          "description": "The state its omp publishes (`idle`, `running`, …), as omp spells it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "cwd",
+        "status"
       ]
     },
     "SpawnBody": {
@@ -1123,6 +1396,430 @@
         "duration_ms"
       ]
     },
+    "UpgradeBody": {
+      "description": "`upgrade`: the central's release, which the node must run. The central sends it after a `hello` whose `version`\ndiffers, only to a node whose `hello` names `caps.self_upgrade`; older or newer, the node moves to it.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "`X.Y.Z`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ]
+    },
+    "VaultBody": {
+      "description": "`vault`: the central asks the node something of its vault.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "description": "The central's id for this call; the `vault_result` names it.",
+          "type": "string"
+        },
+        "call": {
+          "$ref": "#/$defs/VaultCall"
+        }
+      },
+      "required": [
+        "request",
+        "call"
+      ]
+    },
+    "VaultCall": {
+      "description": "What a `vault` asks.",
+      "oneOf": [
+        {
+          "description": "Open a grant: the user approves on the node, the node signs in. One of the provider already open is answered\nas it is, `reused`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "grant"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            },
+            "duration_s": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 3600,
+              "maximum": 21600
+            },
+            "reason": {
+              "description": "Why, shown to the user: 1 to 200 characters.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "session": {
+              "description": "The session that asks, shown to the user.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "duration_s",
+            "reason",
+            "session"
+          ]
+        },
+        {
+          "description": "Find items whose title matches `query`: refs only, never a value.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "search"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "grant",
+            "query"
+          ]
+        },
+        {
+          "description": "The values `refs` name (`op://…`, `bw://<id>/<field>`), each of the grant's provider.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "resolve"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 32
+            }
+          },
+          "required": [
+            "kind",
+            "grant",
+            "refs"
+          ]
+        },
+        {
+          "description": "Close the grant now.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "revoke"
+            },
+            "grant": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "grant"
+          ]
+        }
+      ]
+    },
+    "VaultResultBody": {
+      "description": "`vault_result`: the node's answer to a `vault`, or a grant closing by itself (`request` none).",
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answer": {
+          "$ref": "#/$defs/VaultAnswer"
+        }
+      },
+      "required": [
+        "answer"
+      ]
+    },
+    "VaultAnswer": {
+      "description": "What a `vault_result` says.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "granted"
+            },
+            "grant": {
+              "$ref": "#/$defs/GrantInfo"
+            },
+            "reused": {
+              "description": "True when the grant was open already: no prompt was shown.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "grant",
+            "reused"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "found"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/FoundItem"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "items"
+          ]
+        },
+        {
+          "description": "The only answer that carries a value: each ref of the `resolve`, in its order.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "resolved"
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ResolvedRef"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "revoked"
+            },
+            "grant": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "grant"
+          ]
+        },
+        {
+          "description": "A grant closed without being asked: at its deadline, or its session failed, or the node stopped.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "closed"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "why": {
+              "$ref": "#/$defs/ClosedWhy"
+            }
+          },
+          "required": [
+            "kind",
+            "grant",
+            "why"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "refused"
+            },
+            "code": {
+              "$ref": "#/$defs/VaultRefusal"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "code",
+            "detail"
+          ]
+        }
+      ]
+    },
+    "FoundItem": {
+      "description": "One item `search` found.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/Provider"
+        },
+        "vault": {
+          "description": "The vault (1Password) or folder (Bitwarden) it is in, when it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "item": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FoundField"
+          }
+        }
+      },
+      "required": [
+        "provider",
+        "item",
+        "id",
+        "fields"
+      ]
+    },
+    "FoundField": {
+      "description": "One field of a found item: its label, type and ref; never its value.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "type": {
+          "description": "The vault's own field type (`concealed`, `string`, `password`…).",
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "type",
+        "ref"
+      ]
+    },
+    "ResolvedRef": {
+      "description": "One resolved ref.",
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "value": {
+          "description": "The value as text: exact when its bytes are UTF-8; else each invalid sequence replaced by U+FFFD, which only a\ncentral predating `value_base64` reads.",
+          "type": "string"
+        },
+        "value_base64": {
+          "description": "The value's exact bytes in standard padded base64, sent only when they are not UTF-8 (a binary file attachment,\na DER certificate): the central takes these over `value`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ref",
+        "value"
+      ]
+    },
+    "ClosedWhy": {
+      "description": "Why a grant closed by itself.",
+      "oneOf": [
+        {
+          "description": "Its deadline came.",
+          "type": "string",
+          "const": "expired"
+        },
+        {
+          "description": "Its vault session stopped working (a keepalive failed).",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "The node daemon stopped.",
+          "type": "string",
+          "const": "stopped"
+        }
+      ]
+    },
+    "VaultRefusal": {
+      "description": "Why the node refused a `vault`. Closed: a central refuses a code it does not know.",
+      "oneOf": [
+        {
+          "description": "The user refused the approval.",
+          "type": "string",
+          "const": "denied"
+        },
+        {
+          "description": "The user cancelled the approval or the password prompt.",
+          "type": "string",
+          "const": "cancelled"
+        },
+        {
+          "description": "No answer from the user within [`APPROVAL_WITHIN_S`].",
+          "type": "string",
+          "const": "timed_out"
+        },
+        {
+          "description": "The node cannot grant this provider now (no CLI, no account, no Touch ID).",
+          "type": "string",
+          "const": "unavailable"
+        },
+        {
+          "description": "The vault refused the sign-in.",
+          "type": "string",
+          "const": "sign_in_failed"
+        },
+        {
+          "description": "The grant named is not open on this node.",
+          "type": "string",
+          "const": "no_grant"
+        },
+        {
+          "description": "A ref is malformed, of another provider, or names nothing the vault holds.",
+          "type": "string",
+          "const": "bad_ref"
+        },
+        {
+          "description": "Another approval waits on the user already.",
+          "type": "string",
+          "const": "busy"
+        },
+        {
+          "description": "The call does not fit (a duration out of range, an empty reason).",
+          "type": "string",
+          "const": "invalid"
+        }
+      ]
+    },
     "ApprovalBody": {
       "description": "`approval`: a machine change a node's session wants to make, shown to the user before anything runs.",
       "type": "object",
@@ -1698,6 +2395,86 @@
         "session",
         "file",
         "from"
+      ]
+    },
+    "PeersBody": {
+      "description": "`peers`: every session the node's sessions may message that runs elsewhere (on the central or another node). The\nnode joins its omp mesh as each of them and leaves for one the list no longer names. Sent on each connection and\nwhenever the list changes, only to a node whose `hello` names `caps.mesh_bridge`.",
+      "type": "object",
+      "properties": {
+        "peers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MeshPeer"
+          }
+        }
+      },
+      "required": [
+        "peers"
+      ]
+    },
+    "IrcBody": {
+      "description": "`irc`: one IRC message from a session to a session on another host, as omp's agent mesh carries it (`write\nagent://<pid>`): the receiving host's overlordd delivers it on its own mesh from its peer named `from`, and answers\n`irc_result` naming `request` with the mesh's receipt.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "description": "The sender's id for this message, unique per message: the `irc_result` names it.",
+          "type": "string"
+        },
+        "from": {
+          "description": "The sending session's name.",
+          "type": "string"
+        },
+        "from_agent": {
+          "description": "The sending agent within its session, as omp names it (`Main`, or a subagent's id).",
+          "type": "string"
+        },
+        "to": {
+          "description": "The receiving session's name.",
+          "type": "string"
+        },
+        "to_agent": {
+          "description": "The receiving agent within its session, as omp names it (`Main`, or a subagent's id).",
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "progress": {
+          "description": "omp's progress note (`agent://<id>?progress`): the receiver's per-peer budget does not count it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "request",
+        "from",
+        "from_agent",
+        "to",
+        "to_agent",
+        "body"
+      ]
+    },
+    "IrcResultBody": {
+      "description": "`irc_result`: the receiving mesh's receipt for an `irc`, by its `request`.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "string"
+        },
+        "outcome": {
+          "description": "omp's receipt outcome: `injected`, `woken` or `revived` once the agent has the message; `failed` otherwise.",
+          "type": "string"
+        },
+        "error": {
+          "description": "Why it was not delivered, for the sender.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "request",
+        "outcome"
       ]
     },
     "AckBody": {

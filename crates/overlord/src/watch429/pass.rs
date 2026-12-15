@@ -7,7 +7,7 @@
 //! Mimic set up is no failure: the source is simply absent.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::exec::Exec;
 use overlord_core::json::{dumps, js_number};
@@ -27,6 +27,7 @@ use super::ticket::{
     tell_main,
 };
 use crate::daemon::boot::Pass;
+use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::rpc::backend::BoxFuture;
 use crate::store::stored::{stored_choice, stored_int};
@@ -40,10 +41,6 @@ use crate::swarm::set_model::{CatalogSource, LiveCatalog};
 pub const MAC_EVERY_S: f64 = 300.0;
 /// Consecutive failed mimic reads after which a ticket says the source is unavailable.
 pub const MAC_FAILURES: f64 = 3.0;
-
-fn lock(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// The workspace the watch dispatches into: `named` (`OVERLORD_429_WORKSPACE`), else the oldest workspace. mimic is
 /// one per machine.

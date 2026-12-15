@@ -13,13 +13,19 @@ use super::session::{role_of, state_dir};
 use super::{DEFS_MARKER, PROBE_TIMEOUT, RC_FILES, RC_TIMEOUT};
 use overlord_core::Env;
 use overlord_core::exec::{Call, Exec, Ran};
-use overlord_core::guard::{Defs, Probe, ProbeError, RepoForm, RowRef, Standing, collect_defs};
+use overlord_core::guard::{
+    Defs, FileKind, Probe, ProbeError, RepoForm, RowRef, ScanHit, ScanKind, Standing, collect_defs,
+};
 use overlord_core::physical_path::physical_path;
+use serde_json::{Value, json};
 
 use crate::cli::tools::{tool_for, tool_name};
 
 /// The largest file the checker reads (TS `FILE_MAX`).
 const FILE_MAX: u64 = 64 * 1024;
+
+/// How long overlordd's secret scan may take: it reads the change of a whole commit or push.
+const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Runs a probe's child with the session's environment (`Exec`'s base), stdin closed, within `timeout`: its stdout when
 /// it exits 0, `None` when it answers no (a key not set, a detached HEAD). A run the timeout stopped answered nothing,
@@ -91,6 +97,46 @@ pub fn read_file(path: &str) -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// What is at `path` for the guard ([`FileKind`]): nothing, a text of at most [`FILE_MAX`], a text past it, or a file
+/// holding a NUL or that cannot be opened (a binary).
+pub fn file_kind(path: &str) -> FileKind {
+    use std::io::Read as _;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return if Path::new(path).symlink_metadata().is_ok() {
+            FileKind::Binary
+        } else {
+            FileKind::Missing
+        };
+    };
+    if !meta.is_file() {
+        return FileKind::Binary;
+    }
+    let mut bytes = Vec::new();
+    let read =
+        std::fs::File::open(path).and_then(|file| file.take(FILE_MAX + 1).read_to_end(&mut bytes));
+    if read.is_err() || bytes.contains(&0) {
+        return FileKind::Binary;
+    }
+    if meta.len() > FILE_MAX {
+        return FileKind::Large;
+    }
+    FileKind::Text(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The first `PATH` directory (of `path_var`) that holds an executable file `name`.
+fn find_program(path_var: &str, name: &str) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    path_var
+        .split(':')
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| Path::new(dir).join(name))
+        .find(|candidate| {
+            std::fs::metadata(candidate)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+        .map(|found| found.to_string_lossy().into_owned())
 }
 
 /// The deepest directory at or above `path` that exists: where git must be asked about a file not written yet
@@ -224,6 +270,8 @@ pub struct HostProbe<'a> {
     exec: &'a dyn Exec,
     key: Option<&'a str>,
     rc: &'a RefCell<Option<RcSnapshot>>,
+    /// Why the last secret scan could not run, until [`HostProbe::take_scan_warning`] reads it.
+    scan_warning: RefCell<Option<String>>,
 }
 
 impl<'a> HostProbe<'a> {
@@ -233,7 +281,48 @@ impl<'a> HostProbe<'a> {
         key: Option<&'a str>,
         rc: &'a RefCell<Option<RcSnapshot>>,
     ) -> HostProbe<'a> {
-        HostProbe { env, exec, key, rc }
+        HostProbe {
+            env,
+            exec,
+            key,
+            rc,
+            scan_warning: RefCell::new(None),
+        }
+    }
+
+    /// Why a secret scan of this check could not run (overlordd unreachable, or it answered no hits), once.
+    pub fn take_scan_warning(&self) -> Option<String> {
+        self.scan_warning.borrow_mut().take()
+    }
+
+    /// `POST /api/vault/scan`: the hits of the change `kind` names at `cwd`, or why overlordd gave none.
+    fn scan(&self, cwd: &str, kind: ScanKind) -> Result<Vec<ScanHit>, String> {
+        let body = json!({"cwd": cwd, "kind": kind.as_str()});
+        let (status, answer) = crate::client::api_request(
+            self.env,
+            "POST",
+            "/api/vault/scan",
+            Some(&body),
+            SCAN_TIMEOUT,
+        )
+        .map_err(|e| e.to_string())?;
+        if !(200..300).contains(&status) {
+            return Err(format!("overlordd answered {status}"));
+        }
+        let hits = answer
+            .get("hits")
+            .and_then(Value::as_array)
+            .ok_or("overlordd's answer holds no `hits`")?;
+        hits.iter()
+            .map(|hit| {
+                Some(ScanHit {
+                    file: hit.get("file")?.as_str()?.to_owned(),
+                    line: hit.get("line")?.as_u64()?,
+                    what: hit.get("what")?.as_str()?.to_owned(),
+                })
+            })
+            .collect::<Option<Vec<ScanHit>>>()
+            .ok_or_else(|| "overlordd's answer holds a hit this guard cannot read".to_owned())
     }
 
     fn home(&self) -> PathBuf {
@@ -405,6 +494,33 @@ impl Probe for HostProbe<'_> {
         Ok(read_file(path))
     }
 
+    fn file_kind(&self, path: &str) -> Result<FileKind, ProbeError> {
+        Ok(file_kind(path))
+    }
+
+    fn program_path(&self, name: &str) -> Result<Option<String>, ProbeError> {
+        if name.contains('/') {
+            return Ok(None);
+        }
+        Ok(self
+            .env
+            .raw("PATH")
+            .and_then(|path_var| find_program(path_var, name)))
+    }
+
+    fn protected_branches(&self, _dir: &str, repo: &str) -> Result<Vec<String>, ProbeError> {
+        let Some(key) = self.key else {
+            return Err(ProbeError(format!(
+                "{repo}: no workspace to ask overlordd for its protected branches"
+            )));
+        };
+        super::facts::fetch_protected(self.env, key, repo).ok_or_else(|| {
+            ProbeError(format!(
+                "{repo}: overlordd could not tell its protected branches"
+            ))
+        })
+    }
+
     fn env(&self, name: &str) -> Result<Option<String>, ProbeError> {
         Ok(self.env.raw(name).map(str::to_owned))
     }
@@ -465,6 +581,16 @@ impl Probe for HostProbe<'_> {
         paths.sort();
         paths.dedup();
         Ok(paths)
+    }
+
+    fn vault_scan(&self, cwd: &str, kind: ScanKind) -> Result<Vec<ScanHit>, ProbeError> {
+        match self.scan(cwd, kind) {
+            Ok(hits) => Ok(hits),
+            Err(why) => {
+                *self.scan_warning.borrow_mut() = Some(why);
+                Ok(Vec::new())
+            }
+        }
     }
 
     fn overlord_tool(&self, standing: Option<&Standing>, words: &[String]) -> Option<String> {

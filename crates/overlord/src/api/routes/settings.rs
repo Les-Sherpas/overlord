@@ -30,7 +30,7 @@ use crate::config::row::{
 use crate::config::stored::UPGRADE_AUTO;
 use crate::config::{
     OwnVerb, Planned, Setting, Writer, control_kind, overlord_writes, plan_set, plan_unset, reread,
-    settings, written_detail,
+    settings, user_decides, written_detail,
 };
 use crate::secrets::store::valid_name;
 use crate::secrets::{PutKind, Scope, SecretStore};
@@ -60,11 +60,21 @@ impl fmt::Debug for SettingsSeams {
 }
 
 /// A row's own `overlord` verb, run in-process for the user's session.
-struct OwnVerbs<'a>(&'a dyn Verbs);
+/// `panel`: the caller is the user's passkey web session; any other caller holds only a token, and a verb acting for
+/// the user then waits for the panel's approval ([`Verbs::run_from_token`]).
+struct OwnVerbs<'a> {
+    verbs: &'a dyn Verbs,
+    panel: bool,
+}
 
 impl OwnVerb for OwnVerbs<'_> {
     fn run(&self, argv: &[String]) -> Result<(), Error> {
-        self.0.run(argv).map(|_| ())
+        let ran = if self.panel {
+            self.verbs.run(argv)
+        } else {
+            self.verbs.run_from_token(argv)
+        };
+        ran.map(|_| ())
     }
 }
 
@@ -101,6 +111,17 @@ fn written(db: &Db, env: &Env, key: &str, row: &Setting) -> Result<SettingRow, E
         .collect();
     rows.push(row.clone());
     api_row(row, &shown_ids(&rows))
+}
+
+/// A setting only the user's own hand changes ([`user_decides`]) is written by the user's signed-in panel alone: the
+/// bearer and the client tokens sit in files every session reads. Every other id stays open to them.
+fn user_decides_gate(call: &Call, id: &str) -> Result<(), ApiError> {
+    if user_decides(id) {
+        call.user_only(&format!(
+            "only the user's signed-in panel changes {id}: its row in Settings"
+        ))?;
+    }
+    Ok(())
 }
 
 /// `overlord config set`'s main gate: a main-only id is refused the bearer, a caller with no workspace identity, in
@@ -154,9 +175,13 @@ where
     F: FnOnce(&Db, &Env, &Writer<'_>) -> Result<Planned, Error> + Send + 'static,
 {
     let session = caller_of(call);
+    let panel = call.from_web_session();
     let deps = Arc::clone(&call.deps);
     tokio::task::spawn_blocking(move || {
-        let own = OwnVerbs(deps.verbs.as_ref());
+        let own = OwnVerbs {
+            verbs: deps.verbs.as_ref(),
+            panel,
+        };
         let writer = match &session {
             Some(caller) => Writer {
                 caller: Some(caller.as_str()),
@@ -388,7 +413,7 @@ fn value_of(id: &str, body: &[u8]) -> Result<String, ApiError> {
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "The setting is Vigie's, and Vigie has no such setting", body = schema::Error),
-        (status = 409, description = "Refused, in the CLI's own words", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token) for a setting only the user decides (guard., merge., sessions., prompt., models., plugins., backup., upgrade., otel., vigie., vault., secret.), or refused, in the CLI's own words", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error),
         (status = 503, description = "The setting is Vigie's and Vigie is off or does not answer", body = schema::Error)
@@ -400,6 +425,7 @@ async fn setting_set(
     Path(SettingId { id }): Path<SettingId>,
     RawBody(body): RawBody,
 ) -> Result<Reply, ApiError> {
+    user_decides_gate(&call, &id)?;
     let value = value_of(&id, &body)?;
     main_gate(&call, &project, &id)?;
     if id == UPGRADE_AUTO && value == "on" {
@@ -448,7 +474,7 @@ async fn setting_set(
         (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
-        (status = 409, description = "Refused, in the CLI's own words", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token) for a setting only the user decides, or refused, in the CLI's own words", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error),
         (status = 503, description = "Vigie is off or does not answer", body = schema::Error)
@@ -459,6 +485,7 @@ async fn setting_remove(
     Query(Project { project }): Query<Project>,
     Path(SettingId { id }): Path<SettingId>,
 ) -> Result<Reply, ApiError> {
+    user_decides_gate(&call, &id)?;
     // A secret's remove has its own route (`DELETE /secrets/...`); only a listed scout is removed here.
     let Some(source) = id.strip_prefix("scout.source.") else {
         return Err(Error::refused(format!(
@@ -492,7 +519,7 @@ async fn setting_remove(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "The setting is Vigie's, and Vigie has no such setting", body = schema::Error),
-        (status = 409, description = "Refused, in the CLI's own words", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token) for a setting only the user decides (guard., merge., sessions., prompt., models., plugins., backup., upgrade., otel., vigie., vault., secret.), or refused, in the CLI's own words", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error),
         (status = 503, description = "The setting is Vigie's and Vigie is off or does not answer", body = schema::Error)
     )
@@ -502,6 +529,7 @@ async fn setting_unset(
     Query(Project { project }): Query<Project>,
     Path(SettingId { id }): Path<SettingId>,
 ) -> Result<Reply, ApiError> {
+    user_decides_gate(&call, &id)?;
     main_gate(&call, &project, &id)?;
     if vigie_owns(&call, &project, &id).await? {
         let path = format!("/settings/{}", encode_uri_component(&id));
@@ -541,7 +569,7 @@ async fn setting_unset(
         (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
-        (status = 409, description = "Refused, in the CLI's own words", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), or refused, in the CLI's own words", body = schema::Error),
         (status = 413, description = "The body is larger than 128 KiB", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -551,6 +579,7 @@ async fn secret_set(
     Path(SecretPath { scope, name }): Path<SecretPath>,
     Json(schema::ValueBody { value }): Json<schema::ValueBody>,
 ) -> Result<Reply, ApiError> {
+    call.user_only("only the user's signed-in panel stores a secret: Settings → Security")?;
     let scope = scope_of(&scope)?;
     let now = call.now();
     let deps = Arc::clone(&call.deps);
@@ -585,7 +614,7 @@ async fn secret_set(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "The secret is not stored", body = schema::Error),
-        (status = 409, description = "Refused, in the CLI's own words", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), or refused, in the CLI's own words", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
 )]
@@ -593,6 +622,7 @@ async fn secret_delete(
     call: Call,
     Path(SecretPath { scope, name }): Path<SecretPath>,
 ) -> Result<Reply, ApiError> {
+    call.user_only("only the user's signed-in panel deletes a secret: Settings → Security")?;
     let scope = scope_of(&scope)?;
     valid_name(&name)?;
     let gone = {

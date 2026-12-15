@@ -306,20 +306,20 @@ impl SendBack {
     }
 
     /// What the slot's session is told to do.
-    fn worker_body(&self, t: &Slot) -> String {
-        let label = t.label();
-        let pr = t.pr.unwrap_or(0);
+    fn worker_body(&self, slot: &Slot) -> String {
+        let label = slot.label();
+        let pr = slot.pr.unwrap_or(0);
         let fix = match self {
             SendBack::Draft => format!(
                 "its pull request is a draft, which overlord never lands. Mark it ready for review (`gh pr ready {pr} \
                  --repo {}`), then mark the slot ready again (`merge_update` with `ready: true`).",
-                t.repo
+                slot.repo
             ),
             SendBack::Conflict(why) => format!(
                 "it conflicts with {base} ({why}). `git fetch origin` and `git rebase origin/{base}`, resolve every \
                  conflict, rerun your gate, `git push --force-with-lease`, give the slot its new `head` (`merge_update`) \
                  and mark it ready again once every check on it is green.",
-                base = t.base
+                base = slot.base
             ),
             SendBack::MassDeletion(refusal) => format!("{refusal} Then mark it ready again."),
             SendBack::NotConventional(why) => {
@@ -330,8 +330,8 @@ impl SendBack {
                  for changes. `git fetch origin` and `git reset --hard origin/<your branch>` onto that head, read the \
                  verdict, fix it, rerun your gate, push, give the slot its new `head` (`merge_update`) and mark it \
                  ready again once every check on it is green.",
-                base = t.base,
-                head = short(&t.head_sha)
+                base = slot.base,
+                head = short(&slot.head_sha)
             ),
         };
         format!("slot {label} came back from its land: {fix}")
@@ -420,7 +420,7 @@ pub fn decide(f: &LandFacts<'_>) -> LandStep {
                 short(&v.head)
             ));
         }
-        Some(ReviewState::Approved | ReviewState::None) | None => {}
+        Some(ReviewState::Approved) | None => {}
     }
     if v.merge_state_status == "BLOCKED" && !f.admin_allowed {
         return LandStep::Blocked;
@@ -457,52 +457,52 @@ fn event_since(
         .flatten())
 }
 
-/// Adopt `github_head` as called slot `t`'s head when the land's own update made it: an update of `t`'s head was asked
+/// Adopt `github_head` as called `slot`'s head when the land's own update made it: an update of `slot`'s head was asked
 /// during this call, and `github_head` is a merge commit whose first parent is that head. The call's deadline restarts,
 /// and an override of red checks on the old head carries over. True when adopted; any other move of a called slot's
 /// head is a push, which `slots::settlement` sends back to `preparing`.
 pub async fn adopt_update(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
-    t: &Slot,
+    slot: &Slot,
     github_head: &str,
     now: f64,
 ) -> Result<bool, Error> {
-    if t.state != SlotState::Called
-        || github_head == t.head_sha
+    if slot.state != SlotState::Called
+        || github_head == slot.head_sha
         || !crate::sha::is_sha40(github_head)
     {
         return Ok(false);
     }
     let account = {
         let db = s.db();
-        let since = t.called_ts.unwrap_or(f64::MAX);
+        let since = slot.called_ts.unwrap_or(f64::MAX);
         if event_since(
             &db,
-            &t.workspace,
-            t.slot_no,
+            &slot.workspace,
+            slot.slot_no,
             UPDATED,
-            Some(&t.head_sha),
+            Some(&slot.head_sha),
             since,
         )?
         .is_none()
         {
             return Ok(false);
         }
-        gh_account(&db, &t.workspace, &t.repo)?
+        gh_account(&db, &slot.workspace, &slot.repo)?
     };
-    let (reader, repo, head) = (Arc::clone(exec), t.repo.clone(), github_head.to_owned());
+    let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), github_head.to_owned());
     let read = tokio::task::spawn_blocking(move || {
         let env = gh_env(reader.as_ref(), account.as_deref())?;
         parents(reader.as_ref(), &env, &repo, &head)
     })
     .await
     .map_err(Error::internal)??;
-    if read.len() != 2 || read.first() != Some(&t.head_sha) {
+    if read.len() != 2 || read.first() != Some(&slot.head_sha) {
         return Ok(false);
     }
     let db = s.db();
-    let ttl = ttl_minutes(&db, &t.workspace)?;
+    let ttl = ttl_minutes(&db, &slot.workspace)?;
     let expires = now + minutes_to_seconds(ttl)?;
     db.tx(|_| -> Result<bool, Error> {
         let written = db.conn().execute(
@@ -514,29 +514,29 @@ pub async fn adopt_update(
                 github_head,
                 expires,
                 now,
-                t.head_sha,
-                t.workspace,
-                t.slot_no,
-                format!("landing: {} is up to date with {}", short(github_head), t.base)
+                slot.head_sha,
+                slot.workspace,
+                slot.slot_no,
+                format!("landing: {} is up to date with {}", short(github_head), slot.base)
             ],
         )?;
         if written == 0 {
             return Ok(false);
         }
-        event(&db, &t.workspace, t.slot_no, now, ADOPTED, github_head)?;
+        event(&db, &slot.workspace, slot.slot_no, now, ADOPTED, github_head)?;
         Ok(true)
     })
 }
 
-/// When the orchestrator was asked during `t`'s current call to renumber `head`; `None` when it was not.
-fn renumber_asked_on(db: &Db, t: &Slot, head: &str) -> Result<Option<f64>, Error> {
-    let since = t.called_ts.unwrap_or(f64::MAX);
+/// When the orchestrator was asked during `slot`'s current call to renumber `head`; `None` when it was not.
+fn renumber_asked_on(db: &Db, slot: &Slot, head: &str) -> Result<Option<f64>, Error> {
+    let since = slot.called_ts.unwrap_or(f64::MAX);
     Ok(db
         .conn()
         .query_row(
             "SELECT MAX(ts) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND ts>=?4
                AND substr(detail, 1, length(?5)) = ?5",
-            params![t.workspace, t.slot_no, RENUMBER_ASKED, since, format!("{head} ")],
+            params![slot.workspace, slot.slot_no, RENUMBER_ASKED, since, format!("{head} ")],
             |r| r.get::<_, Option<f64>>(0),
         )
         .optional()?
@@ -575,32 +575,32 @@ pub fn renumber_push_allowed(
     Ok(found.is_some())
 }
 
-/// Whether called slot `t`'s head is the orchestrator's renumber fix-up, adopted during its current call.
-pub fn renumbered_head(db: &Db, t: &Slot) -> Result<bool, Error> {
-    Ok(t.state == SlotState::Called
+/// Whether called `slot`'s head is the orchestrator's renumber fix-up, adopted during its current call.
+pub fn renumbered_head(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    Ok(slot.state == SlotState::Called
         && event_since(
             db,
-            &t.workspace,
-            t.slot_no,
+            &slot.workspace,
+            slot.slot_no,
             RENUMBERED,
-            Some(&t.head_sha),
-            t.called_ts.unwrap_or(f64::MAX),
+            Some(&slot.head_sha),
+            slot.called_ts.unwrap_or(f64::MAX),
         )?
         .is_some())
 }
 
-/// The head of `t`'s branch as its session or the orchestrator's renumber pushed it: its head with every merge commit
+/// The head of `slot`'s branch as its session or the orchestrator's renumber pushed it: its head with every merge commit
 /// the land's own update made ([`adopt_update`], logged [`ADOPTED`]) walked back to the head that update started from.
 /// Its merge base with the base branch is the branch point a sequenced path is compared from.
-pub fn branch_head(db: &Db, t: &Slot) -> Result<String, Error> {
-    let mut head = t.head_sha.clone();
+pub fn branch_head(db: &Db, slot: &Slot) -> Result<String, Error> {
+    let mut head = slot.head_sha.clone();
     // Each step follows one logged update back; a call holds at most a few, so the bound only ends a corrupt chain.
     for _ in 0..64 {
         let adopted_ts: Option<f64> = db
             .conn()
             .query_row(
                 "SELECT MAX(ts) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND detail=?4",
-                params![t.workspace, t.slot_no, ADOPTED, head],
+                params![slot.workspace, slot.slot_no, ADOPTED, head],
                 |r| r.get(0),
             )
             .optional()?
@@ -613,7 +613,7 @@ pub fn branch_head(db: &Db, t: &Slot) -> Result<String, Error> {
             .query_row(
                 "SELECT detail FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND ts<=?4
                  ORDER BY ts DESC, id DESC LIMIT 1",
-                params![t.workspace, t.slot_no, UPDATED, adopted_ts],
+                params![slot.workspace, slot.slot_no, UPDATED, adopted_ts],
                 |r| r.get(0),
             )
             .optional()?;
@@ -625,19 +625,19 @@ pub fn branch_head(db: &Db, t: &Slot) -> Result<String, Error> {
     Ok(head)
 }
 
-/// Adopt `github_head` as called slot `t`'s head when it is the orchestrator's renumber fix-up: the orchestrator was
-/// asked during this call to renumber `t`'s head, and the branch moved. The call's deadline restarts, the old head's
+/// Adopt `github_head` as called `slot`'s head when it is the orchestrator's renumber fix-up: the orchestrator was
+/// asked during this call to renumber `slot`'s head, and the branch moved. The call's deadline restarts, the old head's
 /// reviewer goes (the fix-up's review is asked anew: a delta review once an earlier head was approved), and the land
 /// waits for that review ([`decide`]). True when adopted.
-pub fn adopt_renumber(db: &Db, t: &Slot, github_head: &str, now: f64) -> Result<bool, Error> {
-    if t.state != SlotState::Called
-        || github_head == t.head_sha
+pub fn adopt_renumber(db: &Db, slot: &Slot, github_head: &str, now: f64) -> Result<bool, Error> {
+    if slot.state != SlotState::Called
+        || github_head == slot.head_sha
         || !crate::sha::is_sha40(github_head)
-        || renumber_asked_on(db, t, &t.head_sha)?.is_none()
+        || renumber_asked_on(db, slot, &slot.head_sha)?.is_none()
     {
         return Ok(false);
     }
-    let ttl = ttl_minutes(db, &t.workspace)?;
+    let ttl = ttl_minutes(db, &slot.workspace)?;
     let expires = now + minutes_to_seconds(ttl)?;
     db.tx(|_| -> Result<bool, Error> {
         let written = db.conn().execute(
@@ -647,12 +647,12 @@ pub fn adopt_renumber(db: &Db, t: &Slot, github_head: &str, now: f64) -> Result<
                 github_head,
                 expires,
                 now,
-                t.workspace,
-                t.slot_no,
-                t.head_sha,
+                slot.workspace,
+                slot.slot_no,
+                slot.head_sha,
                 format!(
                     "landing: renumbered onto {} as {}, waiting for its review",
-                    t.base,
+                    slot.base,
                     short(github_head)
                 )
             ],
@@ -660,16 +660,23 @@ pub fn adopt_renumber(db: &Db, t: &Slot, github_head: &str, now: f64) -> Result<
         if written == 0 {
             return Ok(false);
         }
-        event(db, &t.workspace, t.slot_no, now, RENUMBERED, github_head)?;
+        event(
+            db,
+            &slot.workspace,
+            slot.slot_no,
+            now,
+            RENUMBERED,
+            github_head,
+        )?;
         Ok(true)
     })
 }
 
 /// What the orchestrator is told to do for a renumber: the steps, the one push the guard lets it make, and what
 /// happens next.
-pub fn renumber_body(t: &Slot, branch: &str, c: &Collision) -> String {
-    let base = &t.base;
-    let head = &t.head_sha;
+pub fn renumber_body(slot: &Slot, branch: &str, c: &Collision) -> String {
+    let base = &slot.base;
+    let head = &slot.head_sha;
     format!(
         "slot {label} (`{name}`) is called, but its head {short} changes `{entry}`, a sequenced path, and {base} \
          changed it since the branch point: renumber it before it lands. In a scratch clone under $TMPDIR (`gh repo \
@@ -681,27 +688,27 @@ pub fn renumber_body(t: &Slot, branch: &str, c: &Collision) -> String {
          to `{branch}` of {repo} and nowhere else, never a plain `--force`. Overlord adopts the new head, asks its \
          review and lands it once that review approves it and its checks are green. A renumber you cannot make: \
          `merge_revoke` (`slot` {slot_no}, `reason` what blocks it); its session then fixes it.",
-        label = t.label(),
-        name = t.name(),
+        label = slot.label(),
+        name = slot.name(),
         short = short(head),
         entry = c.entry,
-        repo = t.repo,
-        slot_no = t.slot_no,
+        repo = slot.repo,
+        slot_no = slot.slot_no,
     )
 }
 
-/// Ask the orchestrator to renumber called slot `t`'s head: the call's deadline restarts, the note says what it waits
+/// Ask the orchestrator to renumber called `slot`'s head: the call's deadline restarts, the note says what it waits
 /// for, and [`RENUMBER_ASKED`] is logged once the notice reached it (a notice nobody took is sent again next round).
 async fn ask_renumber(
     s: &Swarm,
-    t: &Slot,
+    slot: &Slot,
     branch: &str,
     c: &Collision,
     now: f64,
 ) -> Result<(), Error> {
     {
         let db = s.db();
-        let ttl = ttl_minutes(&db, &t.workspace)?;
+        let ttl = ttl_minutes(&db, &slot.workspace)?;
         let expires = now + minutes_to_seconds(ttl)?;
         db.conn().execute(
             "UPDATE merge_slot SET expires_ts=?1, note=?2
@@ -710,35 +717,35 @@ async fn ask_renumber(
                 expires,
                 format!(
                     "landing: waiting for the orchestrator to renumber `{}` onto {}",
-                    c.entry, t.base
+                    c.entry, slot.base
                 ),
-                t.workspace,
-                t.slot_no,
-                t.head_sha
+                slot.workspace,
+                slot.slot_no,
+                slot.head_sha
             ],
         )?;
     }
     tell_orchestrator(
         &s.db,
         s.notify.as_ref(),
-        t,
+        slot,
         None,
-        &renumber_body(t, branch, c),
+        &renumber_body(slot, branch, c),
     )
     .await?;
     let db = s.db();
     event(
         &db,
-        &t.workspace,
-        t.slot_no,
+        &slot.workspace,
+        slot.slot_no,
         now,
         RENUMBER_ASKED,
-        &format!("{} {branch} {}", t.head_sha, c.entry),
+        &format!("{} {branch} {}", slot.head_sha, c.entry),
     )?;
     tracing::info!(
         "overlordd: slots {}: {}: renumber of `{}` asked",
-        t.workspace,
-        t.label(),
+        slot.workspace,
+        slot.label(),
         c.entry
     );
     Ok(())
@@ -746,10 +753,10 @@ async fn ask_renumber(
 
 /// Set a called slot's note to `landing: <text>` while it still lands `head`; never touches `updated_ts`, so a settle
 /// that read the row before still applies.
-fn note_step(db: &Db, t: &Slot, text: &str) -> Result<(), Error> {
+fn note_step(db: &Db, slot: &Slot, text: &str) -> Result<(), Error> {
     db.conn().execute(
         "UPDATE merge_slot SET note=?1 WHERE workspace=?2 AND slot_no=?3 AND state='called' AND head_sha=?4",
-        params![format!("landing: {text}"), t.workspace, t.slot_no, t.head_sha],
+        params![format!("landing: {text}"), slot.workspace, slot.slot_no, slot.head_sha],
     )?;
     Ok(())
 }
@@ -769,6 +776,52 @@ pub async fn land_slot(
     }
 }
 
+/// What a land step reads of a called slot before it talks to GitHub.
+struct LandInputs {
+    slot: Slot,
+    pr: i64,
+    account: Option<String>,
+    ignored: Vec<String>,
+    covered: Vec<String>,
+    /// Overlord updated the head during this call.
+    updated_this_call: bool,
+    /// Seconds since a renumber fix-up was adopted as the head during this call.
+    adopted_ago: Option<f64>,
+}
+
+/// The inputs of `land` for called slot `slot_no`; `None` when it is no longer called or has no pull request.
+fn read_land_inputs(
+    s: &Swarm,
+    key: &str,
+    slot_no: i64,
+    now: f64,
+) -> Result<Option<LandInputs>, Error> {
+    let db = s.db();
+    let Some(slot) = slot_of_no(&db, key, slot_no)?.filter(|t| t.state == SlotState::Called) else {
+        return Ok(None);
+    };
+    let Some(pr) = slot.pr else {
+        return Ok(None);
+    };
+    let since = slot.called_ts.unwrap_or(f64::MAX);
+    let updated_this_call = event_since(&db, key, slot_no, UPDATED, None, since)?.is_some();
+    let adopted_ago =
+        event_since(&db, key, slot_no, ADOPTED, Some(&slot.head_sha), since)?.map(|ts| now - ts);
+    let covered =
+        slot_ci(&db, key, slot_no)?.map_or_default(|c| c.covered_on(&slot.head_sha).to_vec());
+    let account = gh_account(&db, key, &slot.repo)?;
+    let ignored = super::gh::ignored_checks(&db, key)?;
+    Ok(Some(LandInputs {
+        slot,
+        pr,
+        account,
+        ignored,
+        covered,
+        updated_this_call,
+        adopted_ago,
+    }))
+}
+
 async fn land(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -777,24 +830,17 @@ async fn land(
     sequenced: &Sequenced,
     now: f64,
 ) -> Result<(), Error> {
-    let (t, pr, account, ignored, covered, updated_this_call, adopted_ago) = {
-        let db = s.db();
-        let Some(t) = slot_of_no(&db, key, slot_no)?.filter(|t| t.state == SlotState::Called)
-        else {
-            return Ok(());
-        };
-        let Some(pr) = t.pr else {
-            return Ok(());
-        };
-        let since = t.called_ts.unwrap_or(f64::MAX);
-        let updated = event_since(&db, key, slot_no, UPDATED, None, since)?.is_some();
-        let adopted =
-            event_since(&db, key, slot_no, ADOPTED, Some(&t.head_sha), since)?.map(|ts| now - ts);
-        let covered =
-            slot_ci(&db, key, slot_no)?.map_or_default(|c| c.covered_on(&t.head_sha).to_vec());
-        let account = gh_account(&db, key, &t.repo)?;
-        let ignored = super::gh::ignored_checks(&db, key)?;
-        (t, pr, account, ignored, covered, updated, adopted)
+    let Some(LandInputs {
+        slot: t,
+        pr,
+        account,
+        ignored,
+        covered,
+        updated_this_call,
+        adopted_ago,
+    }) = read_land_inputs(s, key, slot_no, now)?
+    else {
+        return Ok(());
     };
     let (reader, repo, head, who) = (
         Arc::clone(exec),
@@ -883,12 +929,12 @@ async fn land(
 async fn update(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
-    t: &Slot,
+    slot: &Slot,
     pr: i64,
     account: Option<String>,
     now: f64,
 ) -> Result<(), Error> {
-    let (reader, repo, head) = (Arc::clone(exec), t.repo.clone(), t.head_sha.clone());
+    let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), slot.head_sha.clone());
     let asked = tokio::task::spawn_blocking(move || -> Result<Asked, Error> {
         let env = gh_env(reader.as_ref(), account.as_deref())?;
         Ok(update_branch(reader.as_ref(), &env, &repo, pr, &head))
@@ -898,7 +944,7 @@ async fn update(
     match asked {
         Asked::Done(_) => {
             let db = s.db();
-            let ttl = ttl_minutes(&db, &t.workspace)?;
+            let ttl = ttl_minutes(&db, &slot.workspace)?;
             let expires = now + minutes_to_seconds(ttl)?;
             db.tx(|_| -> Result<(), Error> {
                 db.conn().execute(
@@ -909,43 +955,51 @@ async fn update(
                         now,
                         format!(
                             "landing: bringing {} up to date with {}",
-                            short(&t.head_sha),
-                            t.base
+                            short(&slot.head_sha),
+                            slot.base
                         ),
-                        t.workspace,
-                        t.slot_no,
-                        t.head_sha
+                        slot.workspace,
+                        slot.slot_no,
+                        slot.head_sha
                     ],
                 )?;
-                event(&db, &t.workspace, t.slot_no, now, UPDATED, &t.head_sha)
+                event(
+                    &db,
+                    &slot.workspace,
+                    slot.slot_no,
+                    now,
+                    UPDATED,
+                    &slot.head_sha,
+                )
             })
         }
-        Asked::Conflict(why) => send_back(s, t, &SendBack::Conflict(why), now).await,
-        Asked::Refused(why) => refused(s, t, "update its branch", &why, now).await,
+        Asked::Conflict(why) => send_back(s, slot, &SendBack::Conflict(why), now).await,
+        Asked::Refused(why) => refused(s, slot, "update its branch", &why, now).await,
     }
 }
 
 async fn merge(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
-    t: &Slot,
+    slot: &Slot,
     pr: i64,
     view: &LandView,
     account: Option<String>,
     now: f64,
 ) -> Result<(), Error> {
-    let key = t.workspace.as_str();
+    let key = slot.workspace.as_str();
     if let Some(refusal) =
-        super::mass_deletion::gate(&s.db, exec, key, t, Some(&t.head_sha), "cannot merge").await?
+        super::mass_deletion::gate(&s.db, exec, key, slot, Some(&slot.head_sha), "cannot merge")
+            .await?
     {
-        return send_back(s, t, &SendBack::MassDeletion(refusal), now).await;
+        return send_back(s, slot, &SendBack::MassDeletion(refusal), now).await;
     }
-    let method = read_repo_now(&s.db, exec, key, &t.repo).await?.method;
-    let message = if squash_subject_required(&s.db(), key, &t.repo, method)? {
-        let carried = carried_prs(&s.db(), key, &t.repo, pr)?;
+    let method = read_repo_now(&s.db, exec, key, &slot.repo).await?.method;
+    let message = if squash_subject_required(&s.db(), key, &slot.repo, method)? {
+        let carried = carried_prs(&s.db(), key, &slot.repo, pr)?;
         let mut views = Vec::with_capacity(carried.len());
         for c in carried {
-            views.push((c, read_now(&s.db, exec, key, &t.repo, c).await?));
+            views.push((c, read_now(&s.db, exec, key, &slot.repo, c).await?));
         }
         let carried: Vec<MergedPr<'_>> = views.iter().map(|(c, v)| v.merged_as(*c)).collect();
         let own = MergedPr {
@@ -956,15 +1010,15 @@ async fn merge(
         match squash_message(&own, &carried) {
             Ok(m) => Some(m),
             Err(e) => {
-                let why = SendBack::NotConventional(not_conventional(&t.repo, &e));
-                return send_back(s, t, &why, now).await;
+                let why = SendBack::NotConventional(not_conventional(&slot.repo, &e));
+                return send_back(s, slot, &why, now).await;
             }
         }
     } else {
         None
     };
     let admin = view.merge_state_status == "BLOCKED";
-    let (reader, repo, head) = (Arc::clone(exec), t.repo.clone(), t.head_sha.clone());
+    let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), slot.head_sha.clone());
     let asked = tokio::task::spawn_blocking(move || -> Result<Asked, Error> {
         let env = gh_env(reader.as_ref(), account.as_deref())?;
         Ok(merge_pr(
@@ -982,27 +1036,27 @@ async fn merge(
     match asked {
         Asked::Done(sha) => {
             let db = s.db();
-            note_step(&db, t, &format!("merged as {}", short(&sha)))?;
-            event(&db, key, t.slot_no, now, MERGED, &sha)?;
+            note_step(&db, slot, &format!("merged as {}", short(&sha)))?;
+            event(&db, key, slot.slot_no, now, MERGED, &sha)?;
             if admin {
-                super::admin_grants::record_merge(&db, key, &t.session, &t.repo, pr, now)?;
+                super::admin_grants::record_merge(&db, key, &slot.session, &slot.repo, pr, now)?;
             }
             tracing::info!(
                 "overlordd: slots {key}: {} landed {} as {sha}",
-                t.label(),
-                t.name()
+                slot.label(),
+                slot.name()
             );
             Ok(())
         }
-        Asked::Conflict(why) => send_back(s, t, &SendBack::Conflict(why), now).await,
-        Asked::Refused(why) => refused(s, t, "merge it", &why, now).await,
+        Asked::Conflict(why) => send_back(s, slot, &SendBack::Conflict(why), now).await,
+        Asked::Refused(why) => refused(s, slot, "merge it", &why, now).await,
     }
 }
 
-/// Send called slot `t` back to its session: `preparing` on its head, its session told what to fix, the orchestrator
+/// Send called `slot` back to its session: `preparing` on its head, its session told what to fix, the orchestrator
 /// that it came back. Nothing when the row changed since it was read.
-async fn send_back(s: &Swarm, t: &Slot, why: &SendBack, now: f64) -> Result<(), Error> {
-    let reason = why.reason(&t.base);
+async fn send_back(s: &Swarm, slot: &Slot, why: &SendBack, now: f64) -> Result<(), Error> {
+    let reason = why.reason(&slot.base);
     let written = {
         let db = s.db();
         db.tx(|_| -> Result<bool, Error> {
@@ -1012,19 +1066,19 @@ async fn send_back(s: &Swarm, t: &Slot, why: &SendBack, now: f64) -> Result<(), 
                 params![
                     format!("sent back from its land: {reason}"),
                     now,
-                    t.workspace,
-                    t.slot_no,
-                    t.head_sha
+                    slot.workspace,
+                    slot.slot_no,
+                    slot.head_sha
                 ],
             )?;
             if written > 0 {
                 event(
                     &db,
-                    &t.workspace,
-                    t.slot_no,
+                    &slot.workspace,
+                    slot.slot_no,
                     now,
                     SENT_BACK,
-                    &format!("{} {reason}", t.head_sha),
+                    &format!("{} {reason}", slot.head_sha),
                 )?;
             }
             Ok(written > 0)
@@ -1033,50 +1087,51 @@ async fn send_back(s: &Swarm, t: &Slot, why: &SendBack, now: f64) -> Result<(), 
     if !written {
         return Ok(());
     }
-    if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), t, None, &why.worker_body(t)).await {
+    if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), slot, None, &why.worker_body(slot)).await
+    {
         tracing::warn!(
             "overlordd: slots {}: {}: sent back: its session not told: {}",
-            t.workspace,
-            t.label(),
+            slot.workspace,
+            slot.label(),
             e.message()
         );
     }
     let body = format!(
         "slot {} (`{}`) came back from its land to its session: {reason}. It is preparing until its session fixes it \
          and marks it ready again; call it then.",
-        t.label(),
-        t.name()
+        slot.label(),
+        slot.name()
     );
-    if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), t, None, &body).await {
+    if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), slot, None, &body).await {
         tracing::warn!(
             "overlordd: slots {}: {}: sent back: nobody told: {}",
-            t.workspace,
-            t.label(),
+            slot.workspace,
+            slot.label(),
             e.message()
         );
     }
     Ok(())
 }
 
-/// Called slot `t`'s merge is blocked by its base's branch policy: back to `ready`, the orchestrator told to raise it.
-async fn blocked(s: &Swarm, t: &Slot, now: f64) -> Result<(), Error> {
+/// Called `slot`'s merge is blocked by its base's branch policy: back to `ready`, the orchestrator told to raise it.
+async fn blocked(s: &Swarm, slot: &Slot, now: f64) -> Result<(), Error> {
     let level = {
         let db = s.db();
-        let level = super::admin_grants::level(&db, &t.workspace)?;
+        let level = super::admin_grants::level(&db, &slot.workspace)?;
         let written = db.tx(|_| -> Result<usize, Error> {
             let written = db.conn().execute(
                 "UPDATE merge_slot SET state='ready', called_ts=NULL, expires_ts=NULL, note=?1, phase_ts=?2, updated_ts=?2
                   WHERE workspace=?3 AND slot_no=?4 AND state='called' AND head_sha=?5",
                 params![
-                    format!("blocked by {}'s branch policy", t.base),
+                    format!("blocked by {}'s branch policy", slot.base),
                     now,
-                    t.workspace,
-                    t.slot_no,
-                    t.head_sha
+                    slot.workspace,
+                    slot.slot_no,
+                    slot.head_sha
                 ],
             )?;
             if written > 0 {
-                event(&db, &t.workspace, t.slot_no, now, BLOCKED, &t.head_sha)?;
+                event(&db, &slot.workspace, slot.slot_no, now, BLOCKED, &slot.head_sha)?;
             }
             Ok(written)
         })?;
@@ -1090,17 +1145,17 @@ async fn blocked(s: &Swarm, t: &Slot, now: f64) -> Result<(), Error> {
          check it does not meet), and `merge.admin` (`{level}`) does not let overlord land it past that for {}. Tell \
          the main session (`BLOCKED:`) the slot and its pull request: it lands once the user gives {} that yes \
          (`merge admin ask`) or the policy is met. Call it again then.",
-        t.label(),
-        t.name(),
-        t.base,
-        t.session,
-        t.session
+        slot.label(),
+        slot.name(),
+        slot.base,
+        slot.session,
+        slot.session
     );
-    if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), t, None, &body).await {
+    if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), slot, None, &body).await {
         tracing::warn!(
             "overlordd: slots {}: {}: blocked: nobody told: {}",
-            t.workspace,
-            t.label(),
+            slot.workspace,
+            slot.label(),
             e.message()
         );
     }
@@ -1109,14 +1164,15 @@ async fn blocked(s: &Swarm, t: &Slot, now: f64) -> Result<(), Error> {
 
 /// GitHub refused what the land asked (`doing`): the slot stays called and the next round asks again; the orchestrator
 /// is told once per head and refusal.
-async fn refused(s: &Swarm, t: &Slot, doing: &str, why: &str, now: f64) -> Result<(), Error> {
-    let detail = format!("{} {why}", t.head_sha);
+async fn refused(s: &Swarm, slot: &Slot, doing: &str, why: &str, now: f64) -> Result<(), Error> {
+    let detail = format!("{} {why}", slot.head_sha);
     let first = {
         let db = s.db();
-        note_step(&db, t, &format!("GitHub refused to {doing}: {why}"))?;
-        let first = !super::slots::event_logged(&db, &t.workspace, t.slot_no, REFUSED, &detail)?;
+        note_step(&db, slot, &format!("GitHub refused to {doing}: {why}"))?;
+        let first =
+            !super::slots::event_logged(&db, &slot.workspace, slot.slot_no, REFUSED, &detail)?;
         if first {
-            event(&db, &t.workspace, t.slot_no, now, REFUSED, &detail)?;
+            event(&db, &slot.workspace, slot.slot_no, now, REFUSED, &detail)?;
         }
         first
     };
@@ -1124,15 +1180,15 @@ async fn refused(s: &Swarm, t: &Slot, doing: &str, why: &str, now: f64) -> Resul
         let body = format!(
             "slot {} (`{}`): GitHub refused to {doing} on {}: {why}. Overlord asks again each round until its call runs \
              out; `merge_revoke` it if it cannot land.",
-            t.label(),
-            t.name(),
-            short(&t.head_sha)
+            slot.label(),
+            slot.name(),
+            short(&slot.head_sha)
         );
-        if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), t, None, &body).await {
+        if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), slot, None, &body).await {
             tracing::warn!(
                 "overlordd: slots {}: {}: refused: nobody told: {}",
-                t.workspace,
-                t.label(),
+                slot.workspace,
+                slot.label(),
                 e.message()
             );
         }

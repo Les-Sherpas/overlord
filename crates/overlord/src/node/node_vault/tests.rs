@@ -1,0 +1,681 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+//! The node vault against the fake `op` and `bw` of `testdata/` and a [`FakePlatform`]: what it advertises, how a
+//! grant opens, lives and closes, and that neither a search answer nor any CLI's argv carries a secret.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use overlord_core::clock::FakeClock;
+use overlord_db::testdb;
+
+use overlord_node_proto::Body;
+use overlord_node_proto::vault::{
+    ClosedWhy, Provider, VaultAnswer, VaultCall, VaultRefusal, VaultResultBody,
+};
+use tokio::sync::{Notify, mpsc};
+
+use super::cli::Tool;
+use super::fake::{
+    BW_CODE, BW_PASSWORD, BW_TOKEN, FIXTURE_VALUES, FakeApproval, FakeAsk, FakeVaultWorld,
+    OP_PASSWORD, OP_TOKEN, Sent,
+};
+use super::{KEEPALIVE_EVERY, NodeVault, onepassword};
+use crate::node::link::Links;
+use crate::rpc::remote::fake_node::{FakeCaps, link_fake_vault_node};
+
+struct Rig {
+    world: FakeVaultWorld,
+    vault: Arc<NodeVault>,
+    sent: mpsc::UnboundedReceiver<Body>,
+}
+
+async fn rig(world: FakeVaultWorld) -> Rig {
+    let (tx, sent) = mpsc::unbounded_channel();
+    let vault = world.vault(Arc::new(Sent(tx)));
+    vault.probe().await;
+    Rig { world, vault, sent }
+}
+
+/// A rig whose platform holds both providers' right passwords.
+async fn holding() -> Rig {
+    let world = FakeVaultWorld::new();
+    world.platform.hold(Provider::OnePassword, OP_PASSWORD);
+    world.platform.hold(Provider::Bitwarden, BW_PASSWORD);
+    rig(world).await
+}
+
+fn grant(provider: Provider, hours: u32) -> VaultCall {
+    VaultCall::Grant {
+        provider,
+        duration_s: hours * 3600,
+        reason: "deploy the API".to_owned(),
+        session: "SoggyHawking".to_owned(),
+    }
+}
+
+/// The grant id of a `granted`, panicking on anything else.
+fn granted(answer: &VaultAnswer) -> (String, bool) {
+    match answer {
+        VaultAnswer::Granted { grant, reused } => (grant.grant.clone(), *reused),
+        other => panic!("not granted: {other:?}"),
+    }
+}
+
+fn refusal(answer: &VaultAnswer) -> VaultRefusal {
+    match answer {
+        VaultAnswer::Refused { code, .. } => *code,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+async fn open(rig: &Rig, provider: Provider) -> String {
+    granted(&rig.vault.answer(grant(provider, 1)).await).0
+}
+
+/// Until `ready`, on the real timer (the vault's own timers run on the fake clock).
+async fn until(mut ready: impl FnMut() -> bool) {
+    for _ in 0..5_000 {
+        if ready() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    panic!("never ready");
+}
+
+/// The next unprompted `vault_result` the vault sent.
+async fn next_closed(rig: &mut Rig) -> (String, ClosedWhy) {
+    let body = tokio::time::timeout(Duration::from_secs(10), rig.sent.recv())
+        .await
+        .expect("no frame within 10 s")
+        .expect("the vault's uplink closed");
+    match body {
+        Body::VaultResult(VaultResultBody {
+            request: None,
+            answer: VaultAnswer::Closed { grant, why },
+        }) => (grant, why),
+        other => panic!("not a closed: {other:?}"),
+    }
+}
+
+fn calls_starting(rig: &Rig, prefix: &str) -> usize {
+    rig.world
+        .platform
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with(prefix))
+        .count()
+}
+
+#[tokio::test]
+async fn advertises_a_provider_only_with_its_cli_account_and_approval() {
+    let full = rig(FakeVaultWorld::new()).await;
+    assert_eq!(full.vault.facts().0, ["vault:1password", "vault:bitwarden"]);
+
+    let no_op = rig(FakeVaultWorld::new().without(Tool::Op)).await;
+    assert_eq!(no_op.vault.facts().0, ["vault:bitwarden"]);
+
+    let world = FakeVaultWorld::new();
+    std::fs::write(world.home().join(".fake-bw-no-account"), "").unwrap();
+    let no_bw_account = rig(world).await;
+    assert_eq!(no_bw_account.vault.facts().0, ["vault:1password"]);
+
+    let world = FakeVaultWorld::new();
+    world.platform.set_unavailable();
+    let no_approval = rig(world).await;
+    assert_eq!(no_approval.vault.facts().0, Vec::<String>::new());
+    assert_eq!(
+        refusal(
+            &no_approval
+                .vault
+                .answer(grant(Provider::OnePassword, 1))
+                .await
+        ),
+        VaultRefusal::Unavailable
+    );
+}
+
+#[test]
+fn the_op_account_is_the_only_one_or_the_one_the_setting_names() {
+    let two = r#"[{"user_uuid":"U1","email":"a@x.test"},{"user_uuid":"U2","email":"b@x.test","url":"b.1password.com"}]"#;
+    assert!(onepassword::pick_account(two, None).is_err());
+    assert_eq!(
+        onepassword::pick_account(two, Some("b@x.test")).unwrap(),
+        "U2"
+    );
+    assert_eq!(
+        onepassword::pick_account(two, Some("b.1password.com")).unwrap(),
+        "U2"
+    );
+    assert!(onepassword::pick_account(two, Some("c@x.test")).is_err());
+    assert_eq!(
+        onepassword::pick_account(r#"[{"user_uuid":"U1"}]"#, None).unwrap(),
+        "U1"
+    );
+}
+
+#[tokio::test]
+async fn an_approved_grant_signs_in_with_the_stored_password_and_asks_nothing() {
+    let rig = holding().await;
+    let answer = rig.vault.answer(grant(Provider::OnePassword, 2)).await;
+    let (id, reused) = granted(&answer);
+    assert!(!reused);
+    assert_eq!(
+        rig.world.platform.calls(),
+        [
+            "check",
+            "approve 1password: SoggyHawking asks for 1password access for 2 h: deploy the API"
+        ]
+    );
+    let (capabilities, grants) = rig.vault.facts();
+    assert_eq!(capabilities.len(), 2);
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].grant, id);
+    assert!((grants[0].until_ts - grants[0].opened_ts - 7200.0).abs() < 1e-6);
+    assert!(
+        rig.world
+            .log()
+            .contains("op signin --account USERUUID1 --raw")
+    );
+}
+
+#[tokio::test]
+async fn with_no_stored_password_the_prompt_asks_and_the_password_is_stored() {
+    let rig = rig(FakeVaultWorld::new()).await;
+    rig.world
+        .platform
+        .then_ask(FakeAsk::Give(OP_PASSWORD.to_owned()));
+    granted(&rig.vault.answer(grant(Provider::OnePassword, 1)).await);
+    assert_eq!(
+        calls_starting(
+            &rig,
+            "ask password: Overlord: 1password account password for laptop"
+        ),
+        1
+    );
+    assert_eq!(
+        rig.world.platform.stored(Provider::OnePassword).as_deref(),
+        Some(OP_PASSWORD)
+    );
+}
+
+#[tokio::test]
+async fn a_stored_password_that_fails_is_asked_once_and_replaced() {
+    let world = FakeVaultWorld::new();
+    world
+        .platform
+        .hold(Provider::Bitwarden, "an-old-master-password");
+    world
+        .platform
+        .then_ask(FakeAsk::Give(BW_PASSWORD.to_owned()));
+    let rig = rig(world).await;
+    granted(&rig.vault.answer(grant(Provider::Bitwarden, 1)).await);
+    assert_eq!(calls_starting(&rig, "ask password"), 1);
+    assert_eq!(calls_starting(&rig, "store bitwarden"), 1);
+    assert_eq!(
+        rig.world.platform.stored(Provider::Bitwarden).as_deref(),
+        Some(BW_PASSWORD)
+    );
+}
+
+#[tokio::test]
+async fn a_typed_password_that_fails_is_refused_sign_in_failed() {
+    let rig = rig(FakeVaultWorld::new()).await;
+    rig.world
+        .platform
+        .then_ask(FakeAsk::Give("wrong".to_owned()));
+    let answer = rig.vault.answer(grant(Provider::OnePassword, 1)).await;
+    assert_eq!(refusal(&answer), VaultRefusal::SignInFailed);
+    assert_eq!(calls_starting(&rig, "ask"), 1);
+    assert_eq!(calls_starting(&rig, "store"), 0);
+    assert_eq!(rig.vault.facts().1, Vec::new());
+}
+
+#[tokio::test]
+async fn a_refused_cancelled_or_unanswered_approval_opens_nothing() {
+    for (approval, code) in [
+        (FakeApproval::Deny, VaultRefusal::Denied),
+        (FakeApproval::Cancel, VaultRefusal::Cancelled),
+        (FakeApproval::TimeOut, VaultRefusal::TimedOut),
+        (FakeApproval::Unavailable, VaultRefusal::Unavailable),
+    ] {
+        let rig = holding().await;
+        rig.world.platform.then_approve(approval);
+        assert_eq!(
+            refusal(&rig.vault.answer(grant(Provider::OnePassword, 1)).await),
+            code
+        );
+        assert_eq!(rig.vault.facts().1, Vec::new());
+        assert!(!rig.world.log().contains("signin"));
+    }
+    for (ask, code) in [
+        (FakeAsk::Cancel, VaultRefusal::Cancelled),
+        (FakeAsk::TimeOut, VaultRefusal::TimedOut),
+    ] {
+        let rig = rig(FakeVaultWorld::new()).await;
+        rig.world.platform.then_ask(ask);
+        assert_eq!(
+            refusal(&rig.vault.answer(grant(Provider::OnePassword, 1)).await),
+            code
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_grant_out_of_range_is_refused_before_any_approval() {
+    let rig = holding().await;
+    for call in [
+        VaultCall::Grant {
+            provider: Provider::OnePassword,
+            duration_s: 60,
+            reason: "x".to_owned(),
+            session: "S".to_owned(),
+        },
+        VaultCall::Grant {
+            provider: Provider::OnePassword,
+            duration_s: 3600,
+            reason: "  ".to_owned(),
+            session: "S".to_owned(),
+        },
+    ] {
+        assert_eq!(
+            refusal(&rig.vault.answer(call).await),
+            VaultRefusal::Invalid
+        );
+    }
+    assert_eq!(calls_starting(&rig, "approve"), 0);
+}
+
+#[tokio::test]
+async fn a_second_grant_while_one_waits_on_the_user_is_busy() {
+    let rig = holding().await;
+    let user = Arc::new(Notify::new());
+    rig.world
+        .platform
+        .then_approve(FakeApproval::WaitFor(Arc::clone(&user)));
+    let first = {
+        let vault = Arc::clone(&rig.vault);
+        tokio::spawn(async move { vault.answer(grant(Provider::OnePassword, 1)).await })
+    };
+    until(|| calls_starting(&rig, "approve") == 1).await;
+    let second = rig.vault.answer(grant(Provider::Bitwarden, 1)).await;
+    assert_eq!(refusal(&second), VaultRefusal::Busy);
+    user.notify_one();
+    granted(&first.await.unwrap());
+    granted(&rig.vault.answer(grant(Provider::Bitwarden, 1)).await);
+}
+
+#[tokio::test]
+async fn a_grant_of_a_provider_open_already_is_reused_with_no_prompt() {
+    let rig = holding().await;
+    let (id, _) = granted(&rig.vault.answer(grant(Provider::OnePassword, 1)).await);
+    let (again, reused) = granted(&rig.vault.answer(grant(Provider::OnePassword, 3)).await);
+    assert_eq!((again, reused), (id, true));
+    assert_eq!(calls_starting(&rig, "approve"), 1);
+}
+
+#[tokio::test]
+async fn revoke_signs_out_and_forgets_the_grant() {
+    let rig = holding().await;
+    let id = open(&rig, Provider::OnePassword).await;
+    let answer = rig
+        .vault
+        .answer(VaultCall::Revoke { grant: id.clone() })
+        .await;
+    assert_eq!(answer, VaultAnswer::Revoked { grant: id.clone() });
+    assert!(rig.world.log().contains("op signout --account USERUUID1"));
+    assert_eq!(rig.vault.facts().1, Vec::new());
+    let again = rig.vault.answer(VaultCall::Revoke { grant: id }).await;
+    assert_eq!(refusal(&again), VaultRefusal::NoGrant);
+}
+
+#[tokio::test]
+async fn an_open_1password_grant_runs_whoami_every_ten_minutes() {
+    let rig = holding().await;
+    open(&rig, Provider::OnePassword).await;
+    until(|| rig.world.clock.sleepers() == 2).await;
+    assert!(!rig.world.log().contains("op whoami"));
+    rig.world.clock.advance(KEEPALIVE_EVERY);
+    until(|| rig.world.log().contains("op whoami --account USERUUID1")).await;
+    until(|| rig.world.clock.sleepers() == 2).await;
+    assert_eq!(rig.vault.facts().1.len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_keepalive_closes_the_grant_failed() {
+    let mut rig = holding().await;
+    let id = open(&rig, Provider::OnePassword).await;
+    until(|| rig.world.clock.sleepers() == 2).await;
+    std::fs::remove_file(rig.world.home().join(".fake-op/session")).unwrap();
+    rig.world.clock.advance(KEEPALIVE_EVERY);
+    assert_eq!(next_closed(&mut rig).await, (id, ClosedWhy::Failed));
+    assert_eq!(rig.vault.facts().1, Vec::new());
+}
+
+#[tokio::test]
+async fn at_its_deadline_a_grant_signs_out_and_says_closed_expired() {
+    let mut rig = holding().await;
+    let op = open(&rig, Provider::OnePassword).await;
+    let bw = open(&rig, Provider::Bitwarden).await;
+    until(|| rig.world.clock.sleepers() == 3).await;
+    rig.world.clock.advance(Duration::from_secs(3600));
+    let mut closed = vec![next_closed(&mut rig).await, next_closed(&mut rig).await];
+    closed.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut want = vec![(op, ClosedWhy::Expired), (bw, ClosedWhy::Expired)];
+    want.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(closed, want);
+    let log = rig.world.log();
+    assert!(log.contains("op signout --account USERUUID1"), "{log}");
+    assert!(log.contains("bw lock"), "{log}");
+    assert_eq!(rig.vault.facts().1, Vec::new());
+}
+
+#[tokio::test]
+async fn close_all_signs_every_grant_out_as_stopped() {
+    let mut rig = holding().await;
+    let id = open(&rig, Provider::Bitwarden).await;
+    rig.vault.close_all().await;
+    assert_eq!(next_closed(&mut rig).await, (id, ClosedWhy::Stopped));
+    assert!(rig.world.log().contains("bw lock"));
+}
+
+#[tokio::test]
+async fn a_bitwarden_two_step_demand_asks_for_the_code() {
+    let world = FakeVaultWorld::new();
+    std::fs::write(world.home().join(".fake-bw-two-step"), "").unwrap();
+    world.platform.hold(Provider::Bitwarden, BW_PASSWORD);
+    world.platform.then_ask(FakeAsk::Give(BW_CODE.to_owned()));
+    let rig = rig(world).await;
+    granted(&rig.vault.answer(grant(Provider::Bitwarden, 1)).await);
+    assert_eq!(calls_starting(&rig, "ask code"), 1);
+    assert!(rig.world.log().contains("--method 0 --code 123456"));
+}
+
+#[tokio::test]
+async fn search_answers_refs_and_never_a_value() {
+    let rig = holding().await;
+    let op = open(&rig, Provider::OnePassword).await;
+    let bw = open(&rig, Provider::Bitwarden).await;
+
+    let exact = rig
+        .vault
+        .answer(VaultCall::Search {
+            grant: op.clone(),
+            query: "github".to_owned(),
+        })
+        .await;
+    let VaultAnswer::Found { items } = &exact else {
+        panic!("{exact:?}")
+    };
+    assert_eq!(items.len(), 1);
+    let refs: Vec<&str> = items[0]
+        .fields
+        .iter()
+        .map(|f| f.reference.as_str())
+        .collect();
+    assert_eq!(
+        refs,
+        ["op://Private/GitHub/username", "op://Private/GitHub/token"]
+    );
+
+    let partial = rig
+        .vault
+        .answer(VaultCall::Search {
+            grant: op,
+            query: "git".to_owned(),
+        })
+        .await;
+    let VaultAnswer::Found { items: several } = &partial else {
+        panic!("{partial:?}")
+    };
+    let titles: Vec<&str> = several.iter().map(|i| i.item.as_str()).collect();
+    assert_eq!(titles, ["GitHub", "GitHub Enterprise"]);
+
+    let of_bw = rig
+        .vault
+        .answer(VaultCall::Search {
+            grant: bw,
+            query: "GitHub".to_owned(),
+        })
+        .await;
+    let VaultAnswer::Found { items: bw_items } = &of_bw else {
+        panic!("{of_bw:?}")
+    };
+    let refs: Vec<&str> = bw_items[0]
+        .fields
+        .iter()
+        .map(|f| f.reference.as_str())
+        .collect();
+    assert_eq!(
+        refs,
+        [
+            "bw://bw-gh/username",
+            "bw://bw-gh/password",
+            "bw://bw-gh/totp",
+            "bw://bw-gh/uri",
+            "bw://bw-gh/notes",
+            "bw://bw-gh/api key"
+        ]
+    );
+
+    for answer in [&exact, &partial, &of_bw] {
+        let json = serde_json::to_string(answer).unwrap();
+        for value in FIXTURE_VALUES {
+            assert!(!json.contains(value), "{value} in {json}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn resolve_reads_each_ref_and_names_one_it_cannot() {
+    let rig = holding().await;
+    let op = open(&rig, Provider::OnePassword).await;
+    let bw = open(&rig, Provider::Bitwarden).await;
+    let values = |answer: VaultAnswer| match answer {
+        VaultAnswer::Resolved { values } => values.into_iter().map(|v| v.value).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+
+    let op_refs = vec![
+        "op://Private/GitHub/token".to_owned(),
+        "op://Work/AWS prod/secret".to_owned(),
+        "op://Loup Shared/AWS - Sherpas - Loup/secret key".to_owned(),
+        "op://Loup Shared/AWS - Sherpas - Loup/one-time password".to_owned(),
+        "op://Loup Shared/awsl1/one-time password".to_owned(),
+    ];
+    let got = rig
+        .vault
+        .answer(VaultCall::Resolve {
+            grant: op.clone(),
+            refs: op_refs,
+        })
+        .await;
+    assert_eq!(
+        values(got),
+        [
+            "ghp_FAKEVALUE0000000000000000001",
+            "aws-secret-FAKE-VALUE-42",
+            "aws-loup-secret-FAKE-55",
+            "246810",
+            "246810"
+        ],
+        "a one-time password field gives its code, never its otpauth seed"
+    );
+
+    let bw_refs: Vec<String> = ["password", "username", "totp", "notes", "uri", "api key"]
+        .iter()
+        .map(|f| format!("bw://bw-gh/{f}"))
+        .collect();
+    let got = rig
+        .vault
+        .answer(VaultCall::Resolve {
+            grant: bw.clone(),
+            refs: bw_refs,
+        })
+        .await;
+    assert_eq!(
+        values(got),
+        [
+            "bw-pass-FAKE-VALUE-99",
+            "octocat-bw",
+            "424242",
+            "bw-notes-FAKE-VALUE",
+            "https://github.com/login",
+            "bw-api-FAKE-VALUE-77"
+        ]
+    );
+
+    let attachment = rig
+        .vault
+        .answer(VaultCall::Resolve {
+            grant: op.clone(),
+            refs: vec!["op://Loup Shared/awsl1/cert.p12".to_owned()],
+        })
+        .await;
+    let VaultAnswer::Resolved { values: binary } = attachment else {
+        panic!("{attachment:?}")
+    };
+    let (_, bytes) = crate::vault::value_of(binary.into_iter().next().unwrap()).unwrap();
+    assert_eq!(
+        bytes,
+        (0..=255).collect::<Vec<u8>>(),
+        "a binary attachment travels byte for byte"
+    );
+
+    for (grant, wrong) in [
+        (&op, "op://Private/GitHub/nothing"),
+        (&op, "bw://bw-gh/password"),
+        (&bw, "bw://bw-gh/nothing"),
+        (&bw, "bw://missing/password"),
+    ] {
+        let answer = rig
+            .vault
+            .answer(VaultCall::Resolve {
+                grant: grant.clone(),
+                refs: vec![wrong.to_owned()],
+            })
+            .await;
+        let VaultAnswer::Refused { code, detail } = answer else {
+            panic!("{answer:?}")
+        };
+        assert_eq!(code, VaultRefusal::BadRef);
+        assert!(detail.contains(wrong), "{detail}");
+    }
+    let unknown = rig
+        .vault
+        .answer(VaultCall::Search {
+            grant: "01NOPE".to_owned(),
+            query: "x".to_owned(),
+        })
+        .await;
+    assert_eq!(refusal(&unknown), VaultRefusal::NoGrant);
+}
+
+#[tokio::test]
+async fn no_cli_call_carries_a_master_password_or_a_token() {
+    let world = FakeVaultWorld::new();
+    world
+        .platform
+        .then_ask(FakeAsk::Give(OP_PASSWORD.to_owned()));
+    world.platform.hold(Provider::Bitwarden, BW_PASSWORD);
+    let rig = rig(world).await;
+    let op = open(&rig, Provider::OnePassword).await;
+    let bw = open(&rig, Provider::Bitwarden).await;
+    for (grant, query, reference) in [
+        (&op, "github", "op://Private/GitHub/token"),
+        (&bw, "github", "bw://bw-gh/password"),
+    ] {
+        rig.vault
+            .answer(VaultCall::Search {
+                grant: grant.clone(),
+                query: query.to_owned(),
+            })
+            .await;
+        rig.vault
+            .answer(VaultCall::Resolve {
+                grant: grant.clone(),
+                refs: vec![reference.to_owned()],
+            })
+            .await;
+        rig.vault
+            .answer(VaultCall::Revoke {
+                grant: grant.clone(),
+            })
+            .await;
+    }
+    let log = rig.world.log();
+    assert!(log.lines().count() >= 10, "{log}");
+    for line in log.lines() {
+        for secret in [OP_PASSWORD, BW_PASSWORD, OP_TOKEN, BW_TOKEN]
+            .into_iter()
+            .chain(FIXTURE_VALUES)
+        {
+            assert!(!line.contains(secret), "{secret} in {line}");
+        }
+        let (argv, env) = line.split_once(" | env: ").unwrap();
+        assert!(env.contains("OP_BIOMETRIC_UNLOCK_ENABLED"), "{line}");
+        assert!(
+            !env.contains("FAKE_VAULT_LOG=") && !env.contains('='),
+            "{line}"
+        );
+        if argv.starts_with("bw ") && !argv.starts_with("bw status") {
+            assert!(env.contains("BITWARDENCLI_APPDATA_DIR"), "{line}");
+        }
+        let with_password = argv.starts_with("bw login") || argv.starts_with("bw unlock");
+        assert_eq!(
+            env.contains("OVERLORD_BW_PASSWORD"),
+            with_password,
+            "{line}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_linked_fake_node_advertises_its_vault_and_answers_the_central() {
+    let world = FakeVaultWorld::new();
+    world.platform.hold(Provider::OnePassword, OP_PASSWORD);
+    let links = Links::on_testdb(Arc::new(FakeClock::new(1_000.0)));
+    let node = link_fake_vault_node(
+        Arc::clone(&links),
+        Arc::new(Mutex::new(testdb())),
+        "laptop",
+        FakeCaps::FULL,
+        &world,
+    )
+    .await;
+    let live = links.node_named("laptop").unwrap();
+    assert_eq!(
+        live.load.unwrap().capabilities,
+        ["vault:1password", "vault:bitwarden"]
+    );
+    let within = Duration::from_secs(180);
+    let answer = links
+        .vault_call(&live.id, grant(Provider::OnePassword, 1), within)
+        .await
+        .unwrap();
+    let (id, _) = granted(&answer);
+    assert_eq!(node.vault.as_ref().unwrap().facts().1.len(), 1);
+    let found = links
+        .vault_call(
+            &live.id,
+            VaultCall::Search {
+                grant: id,
+                query: "github".to_owned(),
+            },
+            within,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(found, VaultAnswer::Found { ref items } if items.len() == 1),
+        "{found:?}"
+    );
+    assert!(world.log().contains("op item list --format json"));
+    node.task.abort();
+}

@@ -54,6 +54,18 @@ export type Frame = {
       body: ExecResultBody;
     }
   | {
+      t: "upgrade";
+      body: UpgradeBody;
+    }
+  | {
+      t: "vault";
+      body: VaultBody;
+    }
+  | {
+      t: "vault_result";
+      body: VaultResultBody;
+    }
+  | {
       t: "approval";
       body: ApprovalBody;
     }
@@ -86,6 +98,18 @@ export type Frame = {
       body: TailBody;
     }
   | {
+      t: "peers";
+      body: PeersBody;
+    }
+  | {
+      t: "irc";
+      body: IrcBody;
+    }
+  | {
+      t: "irc_result";
+      body: IrcResultBody;
+    }
+  | {
       t: "ack";
       body: AckBody;
     }
@@ -108,6 +132,20 @@ export type FrameId = string;
  * via the `definition` "NodeId".
  */
 export type NodeId = string;
+/**
+ * A password manager a node can grant access to.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "Provider".
+ */
+export type Provider = "1password" | "bitwarden";
+/**
+ * Where a node's move to the central's release stands.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "NodeUpgradeState".
+ */
+export type NodeUpgradeState = "installing" | "restarting" | "failed";
 /**
  * What `send` delivers.
  *
@@ -202,6 +240,104 @@ export type GeneratedKind = "build_output" | "dependencies" | "cache";
  * via the `definition` "Sha256".
  */
 export type Sha256 = string;
+/**
+ * What a `vault` asks.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "VaultCall".
+ */
+export type VaultCall =
+  | {
+      kind: "grant";
+      provider: Provider;
+      duration_s: number;
+      /**
+       * Why, shown to the user: 1 to 200 characters.
+       */
+      reason: string;
+      /**
+       * The session that asks, shown to the user.
+       */
+      session: string;
+    }
+  | {
+      kind: "search";
+      grant: string;
+      query: string;
+    }
+  | {
+      kind: "resolve";
+      grant: string;
+      /**
+       * @minItems 1
+       * @maxItems 32
+       */
+      refs: [string, ...string[]];
+    }
+  | {
+      kind: "revoke";
+      grant: string;
+    };
+/**
+ * What a `vault_result` says.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "VaultAnswer".
+ */
+export type VaultAnswer =
+  | {
+      kind: "granted";
+      grant: GrantInfo;
+      /**
+       * True when the grant was open already: no prompt was shown.
+       */
+      reused: boolean;
+    }
+  | {
+      kind: "found";
+      items: FoundItem[];
+    }
+  | {
+      kind: "resolved";
+      values: ResolvedRef[];
+    }
+  | {
+      kind: "revoked";
+      grant: string;
+    }
+  | {
+      kind: "closed";
+      grant: string;
+      why: ClosedWhy;
+    }
+  | {
+      kind: "refused";
+      code: VaultRefusal;
+      detail: string;
+    };
+/**
+ * Why a grant closed by itself.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ClosedWhy".
+ */
+export type ClosedWhy = "expired" | "failed" | "stopped";
+/**
+ * Why the node refused a `vault`. Closed: a central refuses a code it does not know.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "VaultRefusal".
+ */
+export type VaultRefusal =
+  | "denied"
+  | "cancelled"
+  | "timed_out"
+  | "unavailable"
+  | "sign_in_failed"
+  | "no_grant"
+  | "bad_ref"
+  | "busy"
+  | "invalid";
 /**
  * What `event` reports.
  *
@@ -307,6 +443,10 @@ export interface HelloBody {
   majors: number[];
   caps: NodeCaps;
   host: HostFacts;
+  /**
+   * The Overlord release the node runs (`X.Y.Z`); absent from a node older than the self-upgrade.
+   */
+  version?: string | null;
 }
 /**
  * Feature levels of the node's overlordd.
@@ -349,6 +489,19 @@ export interface NodeCaps {
    * transcript of.
    */
   transcript_tail?: number;
+  /**
+   * The self-upgrade's level: 1 when the node takes `upgrade` frames (it installs the central's release and
+   * restarts into it) and reports how that goes in its `load`'s `upgrade`; 0, or absent, from a node older than it,
+   * which the central sends none.
+   */
+  self_upgrade?: number;
+  /**
+   * The mesh bridge's level: 1 when the node takes `peers`, `irc` and `irc_result` frames (its sessions and the
+   * central's message each other over omp's IRC, `agent://<pid>`, each host's overlordd joining its own omp mesh as
+   * the sessions that run elsewhere) and its `load` names its sessions on its mesh (`peers`); 0, or absent, from a
+   * node older than it, which the central sends none and whose sessions it reaches by no message.
+   */
+  mesh_bridge?: number;
 }
 /**
  * The node's machine, as placement reads it.
@@ -394,6 +547,96 @@ export interface LoadBody {
    * Spawns waiting to start.
    */
   queue_len: number;
+  /**
+   * What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`.
+   * Absent from a node older than it.
+   */
+  capabilities?: string[];
+  /**
+   * The vault grants open on the node, no secret in them: a central that restarted learns them again here.
+   */
+  grants?: GrantInfo[];
+  /**
+   * Where the node's move to the central's release stands; absent when none is under way and the last did not
+   * fail, and from a node older than the self-upgrade.
+   */
+  upgrade?: NodeUpgrade | null;
+  /**
+   * The sessions on the node's omp mesh, as they publish themselves there: the central joins its own mesh as each
+   * of them, so its sessions message them. Absent from a node older than the mesh bridge.
+   */
+  peers?: MeshPeer[];
+}
+/**
+ * An open grant, as the node reports it in `load` and `granted`: no secret in it.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "GrantInfo".
+ */
+export interface GrantInfo {
+  /**
+   * The node's id for the grant (a ULID).
+   */
+  grant: string;
+  provider: Provider;
+  /**
+   * The session that asked for it.
+   */
+  session: string;
+  /**
+   * Why, as the session said it.
+   */
+  reason: string;
+  /**
+   * When the user approved it (epoch seconds).
+   */
+  opened_ts: number;
+  /**
+   * When it closes (epoch seconds).
+   */
+  until_ts: number;
+}
+/**
+ * A node's move to the central's release, as its `load` reports it.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "NodeUpgrade".
+ */
+export interface NodeUpgrade {
+  state: NodeUpgradeState;
+  /**
+   * The release it moves to.
+   */
+  version: string;
+  /**
+   * Why it failed, for a person; absent while it goes on.
+   */
+  detail?: string | null;
+  /**
+   * When this state began (epoch seconds): a new failure of the same release has a new `at`.
+   */
+  at: number;
+}
+/**
+ * A session on one host's omp mesh, as another host's overlordd publishes it on its own: the name it goes by (its
+ * session's), where it runs and its state.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "MeshPeer".
+ */
+export interface MeshPeer {
+  /**
+   * The session's name: the title its omp publishes, unique across every host.
+   */
+  name: string;
+  /**
+   * Its working directory on its own host.
+   */
+  cwd: string;
+  /**
+   * The state its omp publishes (`idle`, `running`, …), as omp spells it.
+   */
+  status: string;
 }
 /**
  * `spawn`: start an omp session in one of the node's replicas. `spec` is the session host's own spec, unchanged:
@@ -616,6 +859,91 @@ export interface ExecResultBody {
   not_run?: string | null;
 }
 /**
+ * `upgrade`: the central's release, which the node must run. The central sends it after a `hello` whose `version`
+ * differs, only to a node whose `hello` names `caps.self_upgrade`; older or newer, the node moves to it.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "UpgradeBody".
+ */
+export interface UpgradeBody {
+  /**
+   * `X.Y.Z`.
+   */
+  version: string;
+}
+/**
+ * `vault`: the central asks the node something of its vault.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "VaultBody".
+ */
+export interface VaultBody {
+  /**
+   * The central's id for this call; the `vault_result` names it.
+   */
+  request: string;
+  call: VaultCall;
+}
+/**
+ * `vault_result`: the node's answer to a `vault`, or a grant closing by itself (`request` none).
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "VaultResultBody".
+ */
+export interface VaultResultBody {
+  request?: string | null;
+  answer: VaultAnswer;
+}
+/**
+ * One item `search` found.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "FoundItem".
+ */
+export interface FoundItem {
+  provider: Provider;
+  /**
+   * The vault (1Password) or folder (Bitwarden) it is in, when it has one.
+   */
+  vault?: string | null;
+  item: string;
+  id: string;
+  fields: FoundField[];
+}
+/**
+ * One field of a found item: its label, type and ref; never its value.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "FoundField".
+ */
+export interface FoundField {
+  label: string;
+  /**
+   * The vault's own field type (`concealed`, `string`, `password`…).
+   */
+  type: string;
+  ref: string;
+}
+/**
+ * One resolved ref.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ResolvedRef".
+ */
+export interface ResolvedRef {
+  ref: string;
+  /**
+   * The value as text: exact when its bytes are UTF-8; else each invalid sequence replaced by U+FFFD, which only a
+   * central predating `value_base64` reads.
+   */
+  value: string;
+  /**
+   * The value's exact bytes in standard padded base64, sent only when they are not UTF-8 (a binary file attachment,
+   * a DER certificate): the central takes these over `value`.
+   */
+  value_base64?: string | null;
+}
+/**
  * `approval`: a machine change a node's session wants to make, shown to the user before anything runs.
  *
  * This interface was referenced by `Frame`'s JSON-Schema
@@ -810,6 +1138,69 @@ export interface TailBody {
   session: string;
   file: string;
   from: number;
+}
+/**
+ * `peers`: every session the node's sessions may message that runs elsewhere (on the central or another node). The
+ * node joins its omp mesh as each of them and leaves for one the list no longer names. Sent on each connection and
+ * whenever the list changes, only to a node whose `hello` names `caps.mesh_bridge`.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "PeersBody".
+ */
+export interface PeersBody {
+  peers: MeshPeer[];
+}
+/**
+ * `irc`: one IRC message from a session to a session on another host, as omp's agent mesh carries it (`write
+ * agent://<pid>`): the receiving host's overlordd delivers it on its own mesh from its peer named `from`, and answers
+ * `irc_result` naming `request` with the mesh's receipt.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "IrcBody".
+ */
+export interface IrcBody {
+  /**
+   * The sender's id for this message, unique per message: the `irc_result` names it.
+   */
+  request: string;
+  /**
+   * The sending session's name.
+   */
+  from: string;
+  /**
+   * The sending agent within its session, as omp names it (`Main`, or a subagent's id).
+   */
+  from_agent: string;
+  /**
+   * The receiving session's name.
+   */
+  to: string;
+  /**
+   * The receiving agent within its session, as omp names it (`Main`, or a subagent's id).
+   */
+  to_agent: string;
+  body: string;
+  /**
+   * omp's progress note (`agent://<id>?progress`): the receiver's per-peer budget does not count it.
+   */
+  progress?: boolean;
+}
+/**
+ * `irc_result`: the receiving mesh's receipt for an `irc`, by its `request`.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "IrcResultBody".
+ */
+export interface IrcResultBody {
+  request: string;
+  /**
+   * omp's receipt outcome: `injected`, `woken` or `revived` once the agent has the message; `failed` otherwise.
+   */
+  outcome: string;
+  /**
+   * Why it was not delivered, for the sender.
+   */
+  error?: string | null;
 }
 /**
  * `ack`: every frame of the peer up to `through` (its `seq`) is taken; the sender may drop them from its outbox.

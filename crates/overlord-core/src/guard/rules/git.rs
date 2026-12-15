@@ -9,16 +9,17 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use crate::guard::argv::{ValueOption, option_at};
+use crate::guard::argv::{ValueOption, option_at, positionals};
 use crate::guard::path::{basename, resolve, tilde};
 use crate::guard::target::in_scratch_area;
-use crate::guard::{RepoForm, Rule, Run};
+use crate::guard::{RepoForm, Rule, Run, ScanKind};
 
 use super::context::{
     Check, Ctx, HEADS_PREFIX, OPAQUE, SHORT_FLAGS, Stop, copy_defs, current_branch, deeper,
     documentalist, hit, holds_git_config, is_protected, isolated, orchestrator, record, shell_line,
 };
 use super::expand::split_words;
+use super::writes::outside_main;
 
 /// git's own commands: an alias by one of these names is never used.
 const GIT_BUILTINS: &[&str] = &[
@@ -105,6 +106,140 @@ fn git_false(value: &str) -> bool {
     )
 }
 
+/// Whether the pager value `value` is a boolean (`pager.log = false`) rather than a command.
+fn is_boolean_word(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "true" | "false" | "yes" | "no" | "on" | "off" | "0" | "1"
+    )
+}
+
+/// Whether setting the config key `key` to `value` makes git run a command or read config from a file it names: hooks,
+/// fsmonitor, ssh, pager, editor and askpass programs, diff/merge/filter drivers, credential helpers, `gpg.program`,
+/// `!` aliases, includes, templates, `uploadpack`/`receivepack` programs, `protocol.*.allow`, browsers and man viewers,
+/// `sendemail` commands. `value` is `None` when the key is given without one.
+fn key_runs_command(key: &str, value: Option<&str>) -> bool {
+    let key = config_key(key);
+    let Some((section, tail)) = key.split_once('.') else {
+        return false;
+    };
+    let (sub, name) = match tail.rsplit_once('.') {
+        Some((sub, name)) => (Some(sub), name),
+        None => (None, tail),
+    };
+    let plain = |names: &[&str]| sub.is_none() && names.contains(&name);
+    let sub_named = |names: &[&str]| sub.is_some() && names.contains(&name);
+    match section {
+        "core" => plain(&[
+            "hookspath",
+            "fsmonitor",
+            "sshcommand",
+            "pager",
+            "editor",
+            "askpass",
+            "gitproxy",
+            "alternaterefscommand",
+        ]),
+        "sequence" => plain(&["editor"]),
+        "diff" => plain(&["external"]) || sub_named(&["textconv", "command"]),
+        "merge" => sub_named(&["driver"]),
+        "filter" => sub_named(&["clean", "smudge", "process"]),
+        // Clearing the helpers, or gh's own (`!gh auth git-credential`), is how a session scopes a token to one call.
+        "credential" => {
+            (plain(&["helper"]) || sub_named(&["helper"]))
+                && !value.is_some_and(|v| matches!(v.trim(), "" | "!gh auth git-credential"))
+        }
+        "gpg" => plain(&["program"]) || sub_named(&["program"]),
+        "pager" => !value.is_some_and(is_boolean_word),
+        "alias" => value.is_some_and(|v| v.starts_with('!')),
+        "include" => plain(&["path"]),
+        "includeif" => sub_named(&["path"]),
+        "init" => plain(&["templatedir"]),
+        "uploadpack" => plain(&["packobjectshook"]),
+        "remote" => sub_named(&["uploadpack", "receivepack"]),
+        "protocol" => name == "allow",
+        "web" => plain(&["browser"]),
+        "browser" | "man" | "difftool" | "mergetool" => sub_named(&["cmd", "path"]),
+        "sendemail" => plain(&["tocmd", "cccmd", "smtpserver"]),
+        "submodule" => sub_named(&["update"]) && value.is_some_and(|v| v.starts_with('!')),
+        _ => false,
+    }
+}
+
+/// The options of `git config` that take the next word as their value.
+const CONFIG_VALUE_OPTIONS: &[&str] = &[
+    "-f",
+    "--file",
+    "--blob",
+    "-t",
+    "--type",
+    "--default",
+    "--comment",
+];
+
+/// Whether `git config <args>` writes a key that runs a command ([`key_runs_command`], any scope: local, `--global`,
+/// `--system`, `--file`, `--worktree`; the old syntax and `git config set`), or opens the config in an editor.
+fn config_write_runs_command(args: &[String]) -> bool {
+    if args.iter().any(|a| a == "-e" || a == "--edit") {
+        return true;
+    }
+    let no_write = |a: &String| {
+        CONFIG_READS.contains(&a.as_str())
+            || matches!(
+                a.as_str(),
+                "--unset" | "--unset-all" | "--remove-section" | "--rename-section"
+            )
+    };
+    if args.iter().any(no_write) {
+        return false;
+    }
+    let pos = positionals(args, CONFIG_VALUE_OPTIONS);
+    let (key, value) = match pos.first().map(String::as_str) {
+        Some("edit") => return true,
+        Some("set") => (pos.get(1), pos.get(2)),
+        Some("get" | "list" | "unset" | "remove-section" | "rename-section") => return false,
+        _ => (pos.first(), pos.get(1)),
+    };
+    match (key, value) {
+        (Some(key), Some(value)) => key_runs_command(key, Some(value)),
+        _ => false,
+    }
+}
+
+/// Whether the git call `git <sub> <rest>` hands what it runs a command through its own options: `--template` on
+/// `clone` and `init`, a `-c`/`--config` setting on `clone`.
+fn option_runs_command(sub: &str, rest: &[String]) -> bool {
+    if !matches!(sub, "clone" | "init") {
+        return false;
+    }
+    let mut i = 0;
+    while let Some(a) = rest.get(i) {
+        i += 1;
+        if a == "--" {
+            break;
+        }
+        if a == "--template" || a.starts_with("--template=") {
+            return true;
+        }
+        let setting = if a == "-c" || a == "--config" {
+            i += 1;
+            rest.get(i - 1).map(String::as_str)
+        } else if let Some(kv) = a.strip_prefix("--config=") {
+            Some(kv)
+        } else {
+            a.strip_prefix("-c")
+                .filter(|kv| !kv.is_empty() && !a.starts_with("--"))
+        };
+        if let Some(kv) = setting {
+            let (key, value) = kv.split_once('=').map_or((kv, None), |(k, v)| (k, Some(v)));
+            if sub == "clone" && key_runs_command(key, value) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether a config key steers what a push sends or where: `push.*`, `remote.pushDefault`, `remote.<name>.push` and
 /// `.mirror`, `branch.<name>.merge`, `.remote` and `.pushRemote`, `submodule.recurse`.
 fn steers_push(key: &str) -> bool {
@@ -131,6 +266,9 @@ struct GitGlobals {
     /// `alias.*` one, `--config-env`, `--git-dir`, `--work-tree`. A push run with one is refused; git hands them to an
     /// alias too.
     injected: Vec<String>,
+    /// Whether one of them sets a key that runs a command ([`key_runs_command`]) or moves git's programs
+    /// (`--exec-path=`): refused for a session outside main on any subcommand.
+    runs_command: bool,
     at: usize,
 }
 
@@ -140,6 +278,7 @@ fn git_globals(args: &[String], cwd: &str) -> GitGlobals {
         cwd: cwd.to_owned(),
         inline: BTreeMap::new(),
         injected: Vec::new(),
+        runs_command: false,
     };
     while g.at < args.len() {
         let a = args.get(g.at).map_or("", String::as_str);
@@ -155,16 +294,23 @@ fn git_globals(args: &[String], cwd: &str) -> GitGlobals {
             g.cwd = resolve(&g.cwd, args.get(g.at).map_or(".", String::as_str));
         } else if let Some(config) = config {
             let kv = config.value.unwrap_or_default();
-            match inline_alias(&kv) {
-                Some((name, value)) => {
-                    g.inline.insert(name.to_owned(), value.to_owned());
-                }
-                None => g
-                    .injected
-                    .extend_from_slice(args.get(g.at..=config.end).unwrap_or_default()),
+            if let Some((name, value)) = inline_alias(&kv) {
+                g.inline.insert(name.to_owned(), value.to_owned());
+            } else {
+                let (key, value) = kv
+                    .split_once('=')
+                    .map_or((kv.as_str(), None), |(k, v)| (k, Some(v)));
+                g.runs_command |= key_runs_command(key, value);
+                g.injected
+                    .extend_from_slice(args.get(g.at..=config.end).unwrap_or_default());
             }
             g.at = config.end;
         } else if let Some(injecting) = injecting {
+            if a.starts_with("--config-env") {
+                let value = injecting.value.as_deref().unwrap_or_default();
+                let key = value.split_once('=').map_or(value, |(key, _)| key);
+                g.runs_command |= key_runs_command(key, Some("x"));
+            }
             g.injected
                 .extend_from_slice(args.get(g.at..=injecting.end).unwrap_or_default());
             g.at = injecting.end;
@@ -175,6 +321,8 @@ fn git_globals(args: &[String], cwd: &str) -> GitGlobals {
                 .extend_from_slice(args.get(g.at..=tree.end).unwrap_or_default());
             g.cwd = resolve(&g.cwd, tree.value.as_deref().unwrap_or("."));
             g.at = tree.end;
+        } else if a.starts_with("--exec-path=") {
+            g.runs_command = true;
         } else if GIT_GLOBAL_VALUES.contains(&a) {
             g.at += 1;
         } else if !a.starts_with('-') {
@@ -216,6 +364,7 @@ fn git_handed(args: &[String], ctx: &mut Ctx<'_>, mut handed: HandedConfig) -> C
         cwd,
         inline,
         injected,
+        runs_command,
     } = git_globals(args, &ctx.cwd);
     handed.aliases.extend(inline);
     handed.injected.extend(injected);
@@ -232,6 +381,13 @@ fn git_handed(args: &[String], ctx: &mut Ctx<'_>, mut handed: HandedConfig) -> C
             .chain(args.iter().cloned())
             .collect();
         return Ok(Some(hit(Rule::DocumentalistDelivery, &words)));
+    }
+    if outside_main(ctx.who)
+        && (runs_command
+            || option_runs_command(sub, rest)
+            || (sub == "config" && config_write_runs_command(rest)))
+    {
+        return Ok(Some(hit(Rule::GitControlWrite, &git_words(args))));
     }
     let mut c = Ctx {
         cwd: cwd.clone(),
@@ -318,11 +474,46 @@ fn subcommand(sub: &str, args: &[String], rest: &[String], c: &Ctx<'_>, injected
             if injected || holds_git_config(c)? {
                 return Ok(Some(hit(Rule::GitConfigInjected, &words)));
             }
-            push(rest, c, &words)
+            match push(rest, c, &words)? {
+                Some(refused) => Ok(Some(refused)),
+                None => secret_scan(ScanKind::Push, c),
+            }
         }
+        "commit" => secret_scan(ScanKind::Commit, c),
         _ => Ok(None),
     }
 }
+
+/// A session's `git commit` or `git push` whose change holds a value a credential grant handed out: refused under
+/// `secret-scan`, naming each `file:line` and what the value is, never the value. A command that is not a session's
+/// is not scanned.
+fn secret_scan(kind: ScanKind, c: &Ctx<'_>) -> Check {
+    if !c.who.is_session() {
+        return Ok(None);
+    }
+    let found = c.probe.vault_scan(&c.cwd, kind)?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let shown: Vec<String> = found
+        .iter()
+        .take(SCAN_SHOWN)
+        .map(|h| format!("{}:{} ({})", h.file, h.line, h.what))
+        .collect();
+    let more = found.len().saturating_sub(SCAN_SHOWN);
+    let tail = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    Ok(Some(hit(
+        Rule::SecretScan,
+        &[format!("git {}: {}{tail}", kind.as_str(), shown.join(", "))],
+    )))
+}
+
+/// How many hits a `secret-scan` refusal lists.
+const SCAN_SHOWN: usize = 8;
 
 /// `git config` reads that never write: the old-style read flags and the `get`/`list` subcommands.
 const CONFIG_READS: &[&str] = &[
@@ -1055,7 +1246,7 @@ fn github_repo_of(remote: Option<&str>, ctx: &Ctx<'_>) -> Result<Option<String>,
 
 /// `owner/name` of a github.com URL: `https://[user[:token]@]github.com/o/n[.git]`, `ssh://git@github.com[:port]/o/n`,
 /// `git@github.com:o/n[.git]`. Any other host, and any other path shape, is `None`.
-fn github_slug(url: &str) -> Option<String> {
+pub(crate) fn github_slug(url: &str) -> Option<String> {
     let (authority, path) = if let Some((_, rest)) = url.split_once("://") {
         rest.split_once('/')?
     } else {

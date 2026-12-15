@@ -3,7 +3,7 @@
 //! unknown kind, a `seeded` body of table `subject` or `queue` an error, never a silent skip.
 //!
 //! A body is kept as the JSON it was written as (weak schema: unknown fields pass through) and parsed into its typed
-//! [`Body`] when read; zod's `parse` checks become the field reads below.
+//! [`Body`] when read; the checks are the field reads below.
 
 use overlord_core::Error;
 use serde_json::{Map, Value};
@@ -58,7 +58,7 @@ impl Entity {
         }
     }
 
-    /// The entity as TS's `entitySchema` parses it: `{id, table}`.
+    /// The entity as the fact log stores it: `{id, table}`.
     pub fn to_value(&self) -> Value {
         let mut m = Map::new();
         match self {
@@ -254,7 +254,7 @@ impl UpgradeBody {
         }
     }
 
-    /// The body as TS's callers build it (their keys sorted, as the schemas list them).
+    /// The body as the fact log stores it, its keys sorted.
     pub fn to_value(&self) -> Value {
         match self {
             UpgradeBody::Armed {

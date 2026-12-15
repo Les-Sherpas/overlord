@@ -2,7 +2,8 @@
 //! - `tool`: the main session's own `ask` tool, which returns at once. The tool keeps it
 //!   through `overlord ask raise` ([`raise_tool_ask`]); its answer reaches the main session as a message ([`tool_answer_text`]).
 //!   A child's exit leaves it pending: the answer goes to whichever child the main session runs then. Her move to another
-//!   session leaves it `gone` ([`gone_tool_asks`]).
+//!   session leaves it `gone` ([`gone_tool_asks`]). A session holds at most one open `tool` ask: raising a new one
+//!   closes the older as `superseded`, which no answer settles any more.
 //! - `form`: the agent's native, blocking form, which overlordd's supervisor adds when a main session's child raises
 //!   it; a child's exit (or overlordd's own restart, which takes every child with it) leaves it `gone`.
 //!
@@ -40,6 +41,7 @@ pub enum AskState {
     Answered,
     Cancelled,
     Gone,
+    Superseded,
 }
 
 impl AskState {
@@ -49,6 +51,7 @@ impl AskState {
             AskState::Answered => "answered",
             AskState::Cancelled => "cancelled",
             AskState::Gone => "gone",
+            AskState::Superseded => "superseded",
         }
     }
 
@@ -58,6 +61,7 @@ impl AskState {
             "answered" => Some(AskState::Answered),
             "cancelled" => Some(AskState::Cancelled),
             "gone" => Some(AskState::Gone),
+            "superseded" => Some(AskState::Superseded),
             _ => None,
         }
     }
@@ -91,7 +95,8 @@ pub struct AskRow {
 
 impl AskRow {
     /// How it stands for whoever reads it: `open` while it waits, `answered`, `dismissed` (the user declined it; a `tool`
-    /// ask is cancelled no other way), `withdrawn` (its agent took the form back), `gone` (nobody can answer it now).
+    /// ask is cancelled no other way), `withdrawn` (its agent took the form back), `gone` (nobody can answer it now),
+    /// `superseded` (its session asked a newer one).
     pub fn outcome(&self) -> &'static str {
         match self.state {
             AskState::Pending => "open",
@@ -101,6 +106,7 @@ impl AskRow {
             }
             AskState::Cancelled => "withdrawn",
             AskState::Gone => "gone",
+            AskState::Superseded => "superseded",
         }
     }
 }
@@ -360,8 +366,10 @@ pub fn settle_ask(
 /// The longest form a main session's `ask` keeps, in bytes: a form is a few questions with their context, never a document.
 pub const MAX_TOOL_FORM: usize = 64 * 1024;
 
-/// Keep the main session's `ask` tool call `call` until the user answers it; its row id. A call kept already (the tool retried)
-/// keeps its row. Refused for any session but a workspace's main session, and for a form past [`MAX_TOOL_FORM`].
+/// Keep the main session's `ask` tool call `call` until the user answers it; its row id. Its session's `tool` asks still
+/// open are superseded by it: a session holds one open `tool` ask, its newest. A call kept already (the tool retried)
+/// keeps its row and supersedes nothing. Refused for any session but a workspace's main session, and for a form past
+/// [`MAX_TOOL_FORM`].
 pub fn raise_tool_ask(
     db: &Db,
     session: &str,
@@ -393,17 +401,27 @@ pub fn raise_tool_ask(
     if let Some(id) = kept {
         return Ok(id);
     }
-    db.conn().execute(
-        "INSERT INTO asks (session, pid, request, html, created_ts, kind) VALUES (?,0,?,?,?,'tool')",
-        rusqlite::params![session, call, html, now],
-    )?;
-    Ok(db.conn().last_insert_rowid())
+    db.atomically(|| {
+        db.conn().execute(
+            "UPDATE asks SET state='superseded', answered_ts=? WHERE session=? AND kind='tool' AND state='pending'",
+            rusqlite::params![now, session],
+        )?;
+        db.conn().execute(
+            "INSERT INTO asks (session, pid, request, html, created_ts, kind) VALUES (?,0,?,?,?,'tool')",
+            rusqlite::params![session, call, html, now],
+        )?;
+        Ok(db.conn().last_insert_rowid())
+    })
 }
 
-/// A settled `tool` ask whose answer never reached the main session: pending again, so the user can send it once more.
+/// A settled `tool` ask whose answer never reached the main session: pending again, so the user can send it once more;
+/// superseded instead when its session asked a newer `tool` ask meanwhile.
 pub fn reopen_ask(db: &Db, id: i64) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE asks SET state='pending', answer=NULL, answered_by=NULL, answered_ts=NULL WHERE id=?",
+        "UPDATE asks SET answer=NULL, answered_by=NULL, answered_ts=NULL,
+           state = CASE WHEN EXISTS (SELECT 1 FROM asks n WHERE n.session = asks.session AND n.kind = 'tool' AND n.id > asks.id)
+                        THEN 'superseded' ELSE 'pending' END
+         WHERE id=?",
         [id],
     )?;
     Ok(())

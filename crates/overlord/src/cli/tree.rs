@@ -254,7 +254,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             ])),
         ])),
         ("ask", group("the main session's asks to the user, by the id their [ask <id>] message names", vec![
-            ("show", keyed_verb("Read one of your asks to the user by its id: the whole form, its state (open, answered, dismissed, withdrawn, gone), when it was asked and settled and by whom, and the answer's form data.\n\nThe id is your `ask` tool call's `toolu_…` id, the one an `[ask <id>]` message names: when such a message leaves you unsure which question it settles, read the ask here before acting; the id, never which ask is newest, says which one it is. Readable by the session that asked, the main session and the user; refused for anyone else, and for an unknown id.", vec![
+            ("show", keyed_verb("Read one of your asks to the user by its id: the whole form, its state (open, answered, dismissed, withdrawn, gone, superseded: you asked a newer one), when it was asked and settled and by whom, and the answer's form data.\n\nThe id is your `ask` tool call's `toolu_…` id, the one an `[ask <id>]` message names: when such a message leaves you unsure which question it settles, read the ask here before acting; the id, never which ask is newest, says which one it is. Readable by the session that asked, the main session and the user; refused for anyone else, and for an unknown id.", vec![
                 Opt::string("id").required().help("the ask's id: its `ask` tool call's id, as [ask <id>] names it, e.g. toolu_01AbC"),
             ])),
             ("list", keyed_verb("List a session's asks to the user, open first, then newest first: each one's id, state, when it was asked and the start of its form's text.\n\nThe excerpt only helps you spot an ask: `ask_show` with its id says what it asked. Readable by the session that asked, the main session and the user.", vec![
@@ -725,7 +725,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::positional("session").help("the session's name"),
                 Opt::string("to").required().help("a node's name, or central"),
             ])),
-            ("exec", db_verb("Run one command on a node now, with no session: as the node daemon's user (never root), no terminal, no password prompt. Main session only; audited without its output. Prints {node, exit_code, signal, timed_out, duration_ms, stdout, stdout_truncated, stderr, stderr_truncated, not_run}: each stream's first 256 KiB.", vec![
+            ("exec", db_verb("Run one command on a node now, with no session: as the node daemon's user (never root), no terminal, no password prompt. Main session only; audited without its output. Prints {node, exit_code, signal, timed_out, duration_ms, stdout, stdout_truncated, stderr, stderr_truncated, not_run}: each stream's first 256 KiB.\n\nThe guard of a session's own shell commands judges it on the central before it is sent: a command it refuses (a merge, a protected push, a password manager read) never runs, and not_run holds the guard's text.", vec![
                 Opt::positional("node").help("the node's name, as `node list` lists it"),
                 Opt::string("cmd").help("a shell command, run as /bin/sh -c; or give `argv`"),
                 Opt::strings("argv").help("a program and its arguments, no shell; or give `cmd`"),
@@ -743,6 +743,26 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             ("join", bare_verb("On the machine that becomes a node: enroll it with a central, from the one-time code `node enroll` printed there. Generates the node's Ed25519 key pair, redeems the code with its public key at <central>/node/v1/enroll, and writes the node's identity (its id, the central, the key, the central's Mimic hub) to the state dir, 0600, and the node's Mimic hub key to <state>/mimic-key, 0600; the private key never leaves it. Then writes the node's models.yml from that hub, so its omp calls models there alone, and `overlord daemon --node <central>` runs the node. Prints {node, central, identity, mimic, models, run}.", vec![
                 Opt::positional("central").help("the central's URL, as this machine reaches it: https://… (http://… only for a central on this machine's loopback)"),
                 Opt::positional("code").help("the one-time code `overlord node enroll <name>` printed on the central (15 minutes, single use)"),
+            ])),
+        ])),
+        ("credential", group("credentials from the user's password manager, through a grant a node holds (1Password, Bitwarden)", vec![
+            ("grant", keyed_verb("Ask for time-boxed access to the user's password manager and wait: the user approves with Touch ID on a node. An open grant of that provider is returned at once. Prints {grant, node, provider, opened_ts, until_ts, reused, how}.", vec![
+                Opt::string("provider").help("1password or bitwarden; default: either"),
+                Opt::string("duration").required().help("1h to 6h, or 60m to 360m"),
+                Opt::string("reason").required().help("why, shown on the approval (1 to 200 characters)"),
+            ])),
+            ("search", keyed_verb("Find items of the granted vault by title: their fields' refs, never a value. Prints {grant, items: [{provider, vault, item, id, fields: [{label, type, ref}]}]}.", vec![
+                Opt::positional("query").help("words of the item's title"),
+                Opt::string("grant").help("the grant's id; default: the only one open"),
+            ])),
+            ("run", keyed_verb("Run one command with credentials filled from refs into env, files or stdin, never into the command; values in its output read [secret]. Prints {exit_code, signal, timed_out, stdout, stderr, stdout_truncated, stderr_truncated}, 1 MiB per stream.", vec![
+                Opt::string("command").required().help("run by /bin/bash -c; it reads the values from env, files or stdin"),
+                Opt::strings("env").help("NAME=<template>, e.g. GH_TOKEN=op://Private/GitHub/token or AUTH=Bearer {{op://Private/API/token}}"),
+                Opt::strings("file").help("NAME=<template>: filled into a temporary file whose path is $NAME, removed after"),
+                Opt::string("stdin").help("a template fed to stdin, e.g. {{bw://<id>/password}}"),
+                Opt::string("grant").help("the grant's id; default: the only one open"),
+                Opt::string("cwd").help("an absolute directory; default: the session's worktree"),
+                Opt::int("timeout").default_int(300).help("seconds, 1 to 540"),
             ])),
         ])),
         ("config", group("settings: every runtime setting, and how each one changes", vec![

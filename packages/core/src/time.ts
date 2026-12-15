@@ -4,6 +4,23 @@
  */
 export const LOCALE = "en";
 
+const FULL = new Intl.DateTimeFormat(LOCALE, {
+  day: "numeric",
+  hour: "numeric",
+  minute: "numeric",
+  month: "numeric",
+  second: "numeric",
+  year: "numeric",
+});
+
+/**
+ * An instant in full (`12/15/2026, 9:05:03 AM`), as `toLocaleString(LOCALE)` writes it (its default fields, spelled
+ * out), from one formatter built once rather than one per call.
+ */
+export function fullDateTime(ms: number): string {
+  return FULL.format(ms);
+}
+
 /** A time of day in English (`9:05 AM`): every clock time the page shows. */
 export function clockTime(ms: number): string {
   return new Date(ms).toLocaleTimeString(LOCALE, { hour: "numeric", minute: "2-digit" });

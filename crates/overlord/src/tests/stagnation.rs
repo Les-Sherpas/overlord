@@ -177,7 +177,7 @@ impl Fixture {
             &self.processes(),
             "s.r1",
             &Output {
-                at: at * 1000.0,
+                at_ms: at * 1000.0,
                 tail: lines.iter().map(|l| (*l).to_owned()).collect(),
             },
         )

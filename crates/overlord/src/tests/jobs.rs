@@ -16,11 +16,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::cli::registry;
+use crate::daemon::compose::job_tables as tables;
+use crate::hindsight::handlers::queue_retain;
 use crate::jobs::actions::JOB_ACTIONS;
-use crate::jobs::handlers::tables;
 use crate::jobs::queue::{
     CLAIM_IDLE, ClaimFilter, DEAD_MAXLEN, MAX_DELIVERIES, Outcome, WorkOpts, dead, enqueue,
-    queue_retain, release_claims, requeue, stats, work_once,
+    release_claims, requeue, stats, work_once,
 };
 use crate::jobs::{JobDeps, JobHandler, JobPayload, JobTables, handler, payload_key};
 use crate::rpc::fake::FakeHost;

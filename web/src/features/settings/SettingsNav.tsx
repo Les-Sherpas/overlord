@@ -46,6 +46,7 @@ import {
   SquarePenIcon,
   StoreIcon,
   UsersRoundIcon,
+  VaultIcon,
 } from "lucide-react";
 import type { KeyboardEvent, Ref } from "react";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -88,6 +89,7 @@ const PERSONAL_ICONS: Readonly<Record<(typeof PERSONAL_IDS)[number], LucideIcon>
   install: DownloadIcon,
   passkeys: FingerprintIcon,
   reading: BookOpenTextIcon,
+  vault: VaultIcon,
 };
 
 function Entry({

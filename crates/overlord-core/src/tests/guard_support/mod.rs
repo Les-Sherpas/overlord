@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::guard::{
-    Defs, Probe, ProbeError, RepoForm, RowRef, Standing, Who, check_bash, collect_defs,
+    Defs, FileKind, Probe, ProbeError, RepoForm, RowRef, ScanHit, ScanKind, Standing, Who,
+    check_bash, collect_defs,
 };
 
 /// The directory every command runs in.
@@ -58,6 +59,18 @@ pub struct World {
     pub known_remotes: Vec<String>,
     pub repo_root: fn(&str) -> Option<String>,
     pub state_dir: String,
+    /// What overlordd's secret scan answers for every commit and push.
+    pub scan_hits: Vec<ScanHit>,
+    /// The scans asked, as `<kind> <cwd>`.
+    pub scanned: std::cell::RefCell<Vec<String>>,
+    /// Paths with nothing at them (`file_kind` `Missing`); a path in no table is a binary.
+    pub missing: std::collections::BTreeSet<String>,
+    /// Text files past the probe's cap (`file_kind` `Large`).
+    pub large: std::collections::BTreeSet<String>,
+    /// Where `PATH` finds a program, by its name.
+    pub programs: BTreeMap<String, String>,
+    /// GitHub's protected branches of a repository, by `owner/name`, one per line.
+    pub protected: BTreeMap<String, String>,
 }
 
 impl Default for World {
@@ -80,6 +93,12 @@ impl Default for World {
             known_remotes: Vec::new(),
             repo_root: |_| None,
             state_dir: STATE.to_owned(),
+            scan_hits: Vec::new(),
+            scanned: std::cell::RefCell::new(Vec::new()),
+            missing: std::collections::BTreeSet::new(),
+            large: std::collections::BTreeSet::new(),
+            programs: BTreeMap::new(),
+            protected: BTreeMap::new(),
         }
     }
 }
@@ -164,6 +183,18 @@ impl World {
                 "known_remotes" => {
                     w.known_remotes.push(key);
                 }
+                "missing" => {
+                    w.missing.insert(key);
+                }
+                "large" => {
+                    w.large.insert(key);
+                }
+                "programs" => {
+                    w.programs.insert(key, value);
+                }
+                "protected" => {
+                    w.protected.insert(key, value);
+                }
                 other => panic!("no World field {other}"),
             }
         }
@@ -229,6 +260,29 @@ impl Probe for World {
 
     fn read_file(&self, path: &str) -> Result<Option<String>, ProbeError> {
         Ok(self.files.get(path).cloned())
+    }
+
+    fn file_kind(&self, path: &str) -> Result<FileKind, ProbeError> {
+        Ok(if let Some(text) = self.files.get(path) {
+            FileKind::Text(text.clone())
+        } else if self.missing.contains(path) {
+            FileKind::Missing
+        } else if self.large.contains(path) {
+            FileKind::Large
+        } else {
+            FileKind::Binary
+        })
+    }
+
+    fn program_path(&self, name: &str) -> Result<Option<String>, ProbeError> {
+        Ok(self.programs.get(name).cloned())
+    }
+
+    fn protected_branches(&self, _dir: &str, repo: &str) -> Result<Vec<String>, ProbeError> {
+        Ok(self
+            .protected
+            .get(repo)
+            .map_or_else(Vec::new, |lines| lines.lines().map(str::to_owned).collect()))
     }
 
     fn env(&self, name: &str) -> Result<Option<String>, ProbeError> {
@@ -297,6 +351,13 @@ impl Probe for World {
 
     fn known_remote_paths(&self) -> Result<Vec<String>, ProbeError> {
         Ok(self.known_remotes.clone())
+    }
+
+    fn vault_scan(&self, cwd: &str, kind: ScanKind) -> Result<Vec<ScanHit>, ProbeError> {
+        self.scanned
+            .borrow_mut()
+            .push(format!("{} {cwd}", kind.as_str()));
+        Ok(self.scan_hits.clone())
     }
 }
 
@@ -371,6 +432,21 @@ impl Probe for Broken<'_> {
         self.inner.read_file(path)
     }
 
+    fn file_kind(&self, path: &str) -> Result<FileKind, ProbeError> {
+        self.read("read_file")?;
+        self.inner.file_kind(path)
+    }
+
+    fn program_path(&self, name: &str) -> Result<Option<String>, ProbeError> {
+        self.read("program_path")?;
+        self.inner.program_path(name)
+    }
+
+    fn protected_branches(&self, dir: &str, repo: &str) -> Result<Vec<String>, ProbeError> {
+        self.read("protected_branches")?;
+        self.inner.protected_branches(dir, repo)
+    }
+
     fn env(&self, name: &str) -> Result<Option<String>, ProbeError> {
         self.read("env")?;
         self.inner.env(name)
@@ -404,6 +480,11 @@ impl Probe for Broken<'_> {
     fn known_remote_paths(&self) -> Result<Vec<String>, ProbeError> {
         self.read("known_remote_paths")?;
         self.inner.known_remote_paths()
+    }
+
+    fn vault_scan(&self, cwd: &str, kind: ScanKind) -> Result<Vec<ScanHit>, ProbeError> {
+        self.read("vault_scan")?;
+        self.inner.vault_scan(cwd, kind)
     }
 }
 

@@ -39,11 +39,11 @@ static SECRETS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
             "${1}***",
         ),
         // Any assignment whose name says it holds a secret: `*SECRET*=`, `*TOKEN*=`, `*PASSWORD*=`, `*PASSWD*=`,
-        // `*_KEY=`, and a 1Password session (`OP_SESSION_<account>=`), which opens the vault. The value stops before
-        // `;`, `&`, `|`.
+        // `*_KEY=`, and a vault session (1Password's `OP_SESSION_<account>=`, Bitwarden's `BW_SESSION=`), which opens
+        // the vault. The value stops before `;`, `&`, `|`.
         (
             format!(
-                r#"(?i)(?-u:\b)([A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD)[A-Za-z0-9_]*=|[A-Za-z0-9_]+_KEY=|OP_SESSION_[A-Za-z0-9_]+=)(?:'[^']*'|"[^"]*"|[^{SPACE};&|]+)"#
+                r#"(?i)(?-u:\b)([A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD)[A-Za-z0-9_]*=|[A-Za-z0-9_]+_KEY=|OP_SESSION_[A-Za-z0-9_]+=|BW_SESSION=)(?:'[^']*'|"[^"]*"|[^{SPACE};&|]+)"#
             ),
             "${1}***",
         ),
@@ -109,6 +109,10 @@ mod tests {
             (
                 "MY_SECRET=abc; API_KEY=\"x y\" OP_SESSION_me=zzz|cat",
                 "MY_SECRET=***; API_KEY=*** OP_SESSION_me=***|cat",
+            ),
+            (
+                "BW_SESSION=abc123== bw list items",
+                "BW_SESSION=*** bw list items",
             ),
             (
                 "git clone https://bob:pw@github.com/x",

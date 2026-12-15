@@ -100,51 +100,86 @@ pub async fn search(db: Db, req: Request) -> Result<Search, Error> {
     let docs = counts.iter().map(|c| c.1).sum();
     let with_vectors = counts.iter().map(|c| c.2).sum();
 
-    let mut vector_ranking: Vec<(i64, f32)> = Vec::new();
-    let vector_stage = match &req.embedder {
-        Err(why) => skipped(why.clone()),
+    let (vector_stage, vector_ranking) = match &req.embedder {
+        Err(why) => (skipped(why.clone()), Vec::new()),
         Ok(embedder) => {
             let stored = store::vectors(&db, &req.key, embedder.model())?;
-            if stored.is_empty() {
-                skipped("no document is embedded yet (`overlord memory init` embeds them)")
-            } else {
-                match timeout(left(), embedder.embed(vec![req.query.clone()], true)).await {
-                    Err(_) => skipped(format!(
-                        "the query's embedding passed the {:?} deadline",
-                        req.deadline
-                    )),
-                    Ok(Err(e)) => skipped(e.message().to_owned()),
-                    Ok(Ok(vectors)) => match vectors.first() {
-                        None => skipped("the embedder answered no vector"),
-                        Some(query) => {
-                            let mut by_cosine: Vec<(i64, f32)> = stored
-                                .iter()
-                                .filter(|(_, v)| v.len() == query.len())
-                                .map(|(id, v)| (*id, dot(query, v)))
-                                .filter(|(_, cosine)| *cosine >= MIN_COSINE)
-                                .collect();
-                            by_cosine
-                                .sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                            by_cosine.truncate(CANDIDATES);
-                            vector_ranking = by_cosine;
-                            Stage::Used
-                        }
-                    },
-                }
-            }
+            rank_by_meaning(embedder.as_ref(), &stored, &req, left).await
         }
     };
-
-    let lexical_ids: Vec<i64> = lexical.iter().map(|(id, _)| *id).collect();
-    let vector_ids: Vec<i64> = vector_ranking.iter().map(|(id, _)| *id).collect();
     let keep = req.limit.max(RERANK_TOP);
+    let mut hits = fuse_hits(&db, &req.key, &lexical, &vector_ranking, keep)?;
+    drop(db);
+
+    let rerank_stage = rerank(&mut hits, &req, left).await;
+    hits.truncate(req.limit);
+    Ok(Search {
+        query: req.query,
+        lexical_query: expr,
+        vector: vector_stage,
+        rerank: rerank_stage,
+        docs,
+        embedded: with_vectors,
+        hits,
+    })
+}
+
+/// The meaning ranking: the `stored` vectors at [`MIN_COSINE`] or more from the query's, best first, at most
+/// [`CANDIDATES`]; the embedding gets what is `left` of the deadline.
+async fn rank_by_meaning(
+    embedder: &dyn Embedder,
+    stored: &[(i64, Vec<f32>)],
+    req: &Request,
+    left: impl Fn() -> Duration,
+) -> (Stage, Vec<(i64, f32)>) {
+    if stored.is_empty() {
+        return (
+            skipped("no document is embedded yet (`overlord memory init` embeds them)"),
+            Vec::new(),
+        );
+    }
+    let vectors = match timeout(left(), embedder.embed(vec![req.query.clone()], true)).await {
+        Err(_) => {
+            let why = format!(
+                "the query's embedding passed the {:?} deadline",
+                req.deadline
+            );
+            return (skipped(why), Vec::new());
+        }
+        Ok(Err(e)) => return (skipped(e.message().to_owned()), Vec::new()),
+        Ok(Ok(vectors)) => vectors,
+    };
+    let Some(query) = vectors.first() else {
+        return (skipped("the embedder answered no vector"), Vec::new());
+    };
+    let mut by_cosine: Vec<(i64, f32)> = stored
+        .iter()
+        .filter(|(_, v)| v.len() == query.len())
+        .map(|(id, v)| (*id, dot(query, v)))
+        .filter(|(_, cosine)| *cosine >= MIN_COSINE)
+        .collect();
+    by_cosine.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    by_cosine.truncate(CANDIDATES);
+    (Stage::Used, by_cosine)
+}
+
+/// The keyword and meaning rankings fused by RRF, one hit per record (its best-ranked chunk), at most `keep`.
+fn fuse_hits(
+    db: &Db,
+    key: &str,
+    lexical: &[(i64, f64)],
+    vector: &[(i64, f32)],
+    keep: usize,
+) -> Result<Vec<Hit>, Error> {
+    let lexical_ids: Vec<i64> = lexical.iter().map(|(id, _)| *id).collect();
+    let vector_ids: Vec<i64> = vector.iter().map(|(id, _)| *id).collect();
     let mut hits: Vec<Hit> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for (id, fused) in rrf(&lexical_ids, &vector_ids) {
         if hits.len() == keep {
             break;
         }
-        let Some(doc) = store::doc(&db, &req.key, id)? else {
+        let Some(doc) = store::doc(db, key, id)? else {
             continue;
         };
         // One hit per record: its best-ranked chunk stands for it, so a long brief does not crowd out the rest.
@@ -160,63 +195,54 @@ pub async fn search(db: Db, req: Request) -> Result<Search, Error> {
             vector: vector_ids
                 .iter()
                 .position(|x| *x == id)
-                .and_then(|at| vector_ranking.get(at).map(|(_, cos)| (at + 1, *cos))),
+                .and_then(|at| vector.get(at).map(|(_, cos)| (at + 1, *cos))),
             rrf: fused,
             rerank: None,
             score: fused,
         });
     }
-    drop(db);
+    Ok(hits)
+}
 
-    let rerank_stage = match &req.reranker {
-        Err(why) => skipped(why.clone()),
-        Ok(_) if hits.len() < 2 => skipped("fewer than two hits to order"),
-        Ok(reranker) => {
-            let reading = hits.len().min(RERANK_TOP);
-            let texts: Vec<String> = hits
-                .iter()
-                .take(reading)
-                .map(|h| h.doc.text.clone())
-                .collect();
-            match timeout(left(), reranker.rerank(req.query.clone(), texts)).await {
-                Err(_) => skipped(format!("the rerank passed the {:?} deadline", req.deadline)),
-                Ok(Err(e)) => skipped(e.message().to_owned()),
-                Ok(Ok(scores)) if scores.len() != reading => {
-                    skipped("the reranker answered a wrong number of scores")
-                }
-                Ok(Ok(scores)) => {
-                    for (hit, score) in hits.iter_mut().zip(scores) {
-                        hit.rerank = Some(score);
-                    }
-                    // The cross-encoder's order is a third ranking fused like the other two: it lifts what it
-                    // prefers, but cannot bury a hit both other rankings put first on a near-tie of its own.
-                    let mut by_rerank: Vec<usize> = (0..reading).collect();
-                    by_rerank.sort_by(|a, b| {
-                        let score =
-                            |i: &usize| hits.get(*i).and_then(|h| h.rerank).unwrap_or(f32::MIN);
-                        score(b).total_cmp(&score(a))
-                    });
-                    for (rank, at) in (1_u32..).zip(by_rerank) {
-                        if let Some(hit) = hits.get_mut(at) {
-                            hit.score = hit.rrf + 1.0 / (RRF_K + f64::from(rank));
-                        }
-                    }
-                    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
-                    Stage::Used
-                }
-            }
-        }
+/// The cross-encoder's reading of the best [`RERANK_TOP`] hits, fused into their scores and the hits reordered by
+/// them; it gets what is `left` of the deadline.
+async fn rerank(hits: &mut [Hit], req: &Request, left: impl Fn() -> Duration) -> Stage {
+    let reranker = match &req.reranker {
+        Err(why) => return skipped(why.clone()),
+        Ok(_) if hits.len() < 2 => return skipped("fewer than two hits to order"),
+        Ok(reranker) => reranker,
     };
-    hits.truncate(req.limit);
-    Ok(Search {
-        query: req.query,
-        lexical_query: expr,
-        vector: vector_stage,
-        rerank: rerank_stage,
-        docs,
-        embedded: with_vectors,
-        hits,
-    })
+    let reading = hits.len().min(RERANK_TOP);
+    let texts: Vec<String> = hits
+        .iter()
+        .take(reading)
+        .map(|h| h.doc.text.clone())
+        .collect();
+    let scores = match timeout(left(), reranker.rerank(req.query.clone(), texts)).await {
+        Err(_) => return skipped(format!("the rerank passed the {:?} deadline", req.deadline)),
+        Ok(Err(e)) => return skipped(e.message().to_owned()),
+        Ok(Ok(scores)) if scores.len() != reading => {
+            return skipped("the reranker answered a wrong number of scores");
+        }
+        Ok(Ok(scores)) => scores,
+    };
+    for (hit, score) in hits.iter_mut().zip(scores) {
+        hit.rerank = Some(score);
+    }
+    // The cross-encoder's order is a third ranking fused like the other two: it lifts what it prefers, but cannot bury
+    // a hit both other rankings put first on a near-tie of its own.
+    let mut by_rerank: Vec<usize> = (0..reading).collect();
+    by_rerank.sort_by(|a, b| {
+        let score = |i: &usize| hits.get(*i).and_then(|h| h.rerank).unwrap_or(f32::MIN);
+        score(b).total_cmp(&score(a))
+    });
+    for (rank, at) in (1_u32..).zip(by_rerank) {
+        if let Some(hit) = hits.get_mut(at) {
+            hit.score = hit.rrf + 1.0 / (RRF_K + f64::from(rank));
+        }
+    }
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    Stage::Used
 }
 
 /// How deep in each ranking a dispatch's fact must sit.

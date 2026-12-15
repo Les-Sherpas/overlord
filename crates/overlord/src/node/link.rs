@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -24,21 +24,24 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use overlord_core::{Clock, Error};
 use overlord_db::Db;
 use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer};
+use overlord_node_proto::vault::{Provider, VaultAnswer, VaultBody, VaultCall};
 use overlord_node_proto::{
     AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecResultBody, Frame, FrameId, HelloBody,
-    LoadBody, MAJOR, NodeId, SessionBody, decode,
+    LoadBody, MAJOR, NodeId, NodeUpgrade, NodeUpgradeState, SessionBody, UpgradeBody, decode,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio::sync::{Notify, Semaphore};
 
 use super::approval::Approvals;
+use super::mesh_relay::CentralMeshRelay;
 use super::mirror::{TranscriptMirrors, Why};
 use super::node_exec::{EXEC_ANSWER_GRACE, Execs, exec_problem};
 use super::offline::ParkReason;
 use super::placed::{EventTaken, PlacedSessions};
 use super::wire::Wire;
 use super::{enroll, registry};
+use crate::vault::{CentralGrant, CentralVault};
 
 /// A node whose last `load` is older than this is offline: three heartbeats missed.
 pub const LOAD_STALE: Duration = Duration::from_secs(45);
@@ -146,6 +149,17 @@ struct NodeLink {
     sent: u64,
     /// The central's frames waiting for the node's `ack` or `error`, by `seq`; dropped with the connection.
     waiting: BTreeMap<u64, (FrameId, oneshot::Sender<Result<(), ErrorBody>>)>,
+    /// The last failed move to the central's release it reported, as `(version, at)`: told the main session once.
+    told_failure: Option<(String, u64)>,
+}
+
+/// A node's move to the central's release that failed, for the main session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpgradeFailure {
+    pub name: String,
+    /// The release it runs still.
+    pub running: Option<String>,
+    pub upgrade: NodeUpgrade,
 }
 
 /// A node as [`Links::live`] reports it.
@@ -159,6 +173,21 @@ pub struct LiveNode {
     pub load: Option<LoadBody>,
     /// When its last `load` came (epoch seconds).
     pub load_ts: Option<f64>,
+    /// It runs the central's release, or has not said which it runs (not linked since the central started, or older
+    /// than the self-upgrade). A node on another release takes no session until it moved.
+    pub on_central_release: bool,
+}
+
+impl LiveNode {
+    /// The release its last `hello` named.
+    pub fn version(&self) -> Option<&str> {
+        self.hello.as_ref().and_then(|h| h.version.as_deref())
+    }
+
+    /// Where its move to the central's release stands, as its last `load` said.
+    pub fn upgrade(&self) -> Option<&NodeUpgrade> {
+        self.load.as_ref().and_then(|l| l.upgrade.as_ref())
+    }
 }
 
 /// The nodes' uplinks, shared by the API that accepts them and what sends them work.
@@ -174,6 +203,9 @@ pub struct Links {
     pub approvals: Approvals,
     /// The direct commands sent to the nodes, each waiting for its `exec_result` ([`Links::exec`]).
     execs: Execs,
+    /// The vault grants the nodes hold, the calls waiting for their `vault_result` ([`Links::vault_call`]), and the
+    /// cleaner every value handed out joins.
+    pub vault: CentralVault,
     /// The sessions a move is under way for: one move of a session at a time, so two callers cannot both stop it and
     /// both start it again on different holders.
     moves: Mutex<BTreeSet<String>>,
@@ -189,6 +221,12 @@ pub struct Links {
     restored: Mutex<BTreeMap<NodeId, u64>>,
     /// When the central started (epoch seconds): a node it has not heard from since counts from it.
     started: f64,
+    /// The release the central runs, which every node follows ([`super::follow`]).
+    release: String,
+    /// The nodes' failed moves not yet told the main session ([`Links::take_upgrade_failures`]).
+    upgrade_failures: Mutex<Vec<UpgradeFailure>>,
+    /// Where the nodes' `irc` and `irc_result` frames go, once given ([`Links::set_mesh_relay`]).
+    mesh_relay: OnceLock<Arc<CentralMeshRelay>>,
 }
 
 impl fmt::Debug for Links {
@@ -240,6 +278,16 @@ impl Links {
         db: Arc<Mutex<Db>>,
         transcripts: std::path::PathBuf,
     ) -> Result<Arc<Links>, Error> {
+        Links::of_release(clock, db, transcripts, super::follow::RELEASE)
+    }
+
+    /// [`Links::new`] for a central running `release`.
+    pub fn of_release(
+        clock: Arc<dyn Clock>,
+        db: Arc<Mutex<Db>>,
+        transcripts: std::path::PathBuf,
+        release: &str,
+    ) -> Result<Arc<Links>, Error> {
         let placed = PlacedSessions::load(Arc::clone(&db))?;
         let restored = {
             let db = db.lock().unwrap_or_else(PoisonError::into_inner);
@@ -254,13 +302,46 @@ impl Links {
             mirrors: TranscriptMirrors::new(transcripts),
             approvals: Approvals::default(),
             execs: Execs::default(),
+            vault: CentralVault::new(),
             moves: Mutex::new(BTreeSet::new()),
             transfers: Mutex::new(BTreeMap::new()),
             handshakes: Semaphore::new(HANDSHAKES_MAX),
             db,
             restored: Mutex::new(restored),
             started,
+            release: release.to_owned(),
+            upgrade_failures: Mutex::new(Vec::new()),
+            mesh_relay: OnceLock::new(),
         }))
+    }
+
+    /// Give the links the central's end of the mesh bridge: the nodes' `irc` and `irc_result` frames go to it from
+    /// now on. Set once; a second is ignored.
+    pub fn set_mesh_relay(&self, relay: Arc<CentralMeshRelay>) {
+        let _ = self.mesh_relay.set(relay);
+    }
+
+    /// Send `body` to `node` without waiting for it to take it: false when the node is not connected.
+    pub fn send_frame(&self, node: &NodeId, body: Body) -> bool {
+        let mut nodes = self.nodes();
+        nodes
+            .get_mut(node)
+            .is_some_and(|link| self.send_on(link, node, body).is_some())
+    }
+
+    /// The release the central runs.
+    pub fn release(&self) -> &str {
+        &self.release
+    }
+
+    /// The nodes' failed moves to the central's release reported since the last take, each once.
+    pub fn take_upgrade_failures(&self) -> Vec<UpgradeFailure> {
+        std::mem::take(
+            &mut *self
+                .upgrade_failures
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
     }
 
     /// [`Links::new`] on a fresh in-memory db of its own: for a test that does not read the placements back. Its copies
@@ -404,6 +485,11 @@ impl Links {
                     hello: link.hello.clone(),
                     load: link.load.as_ref().map(|(load, _)| load.clone()),
                     load_ts,
+                    on_central_release: link
+                        .hello
+                        .as_ref()
+                        .and_then(|h| h.version.as_deref())
+                        .is_none_or(|v| v == self.release),
                 }
             })
             .collect()
@@ -446,6 +532,7 @@ impl Links {
             .park_node(node, ParkReason::Revoked, self.clock.now());
         self.approvals.forget_node(node);
         self.execs.forget_node(node);
+        self.vault.forget_node(node);
         if link.is_some() || !parked.is_empty() {
             tracing::info!("node {} unlinked: revoked", node.0);
         }
@@ -556,6 +643,91 @@ impl Links {
                 )))
             }
         }
+    }
+
+    /// Every vault grant the nodes hold open now, by grant id.
+    pub fn vault_grants(&self) -> Vec<CentralGrant> {
+        self.vault.grants(self.clock.now())
+    }
+
+    /// Ask `node` `call` and wait for its `vault_result`, at most `within` (the node's taking of the frame included).
+    /// Refused before anything is sent for a node that is not online, a `search`, `resolve` or `revoke` of a grant that
+    /// node does not hold open, and a node whose last `load` does not advertise the provider's capability; refused
+    /// when the node refuses the frame. Unanswered, naming the node and the seconds, when no answer came in time: a
+    /// `grant` may still open (the node's next `load` reports it).
+    pub async fn vault_call(
+        &self,
+        node: &NodeId,
+        call: VaultCall,
+        within: Duration,
+    ) -> Result<VaultAnswer, Error> {
+        let Some(live) = self.live().into_iter().find(|n| n.id == *node) else {
+            return Err(Error::Unavailable(format!(
+                "node_unavailable: node {} is not linked: `overlord node list` shows the nodes and their state",
+                node.0
+            )));
+        };
+        let name = live.name.clone();
+        if !live.online {
+            return Err(Error::Unavailable(format!(
+                "node_unavailable: node {name} is not online: `overlord node list` shows the nodes and their state"
+            )));
+        }
+        let provider = self.vault_provider(node, &name, &call)?;
+        if !crate::vault::route::capable_of(&live).contains(&provider) {
+            return Err(Error::refused(format!(
+                "node {name} does not advertise {}: its vault is not available now",
+                provider.capability()
+            )));
+        }
+        let request = self.new_frame_id().0;
+        let answer = self.vault.wait(node, &request);
+        let exchange = async {
+            self.call(
+                node,
+                Body::Vault(VaultBody {
+                    request: request.clone(),
+                    call,
+                }),
+            )
+            .await?;
+            answer.await.map_err(|_| {
+                Error::Unanswered(format!(
+                    "node_unavailable: node {name} was revoked before it answered vault {request}"
+                ))
+            })
+        };
+        let answered = tokio::select! {
+            answered = exchange => answered,
+            () = self.clock.sleep(within) => Err(Error::Unanswered(format!(
+                "no answer from node {name} to vault {request} within {} s",
+                within.as_secs()
+            ))),
+        };
+        if answered.is_err() {
+            self.vault.forget(&request);
+        }
+        answered
+    }
+
+    /// The provider `call` acts on: a grant's own, or the provider of the grant it names, which `node` must hold.
+    fn vault_provider(
+        &self,
+        node: &NodeId,
+        name: &str,
+        call: &VaultCall,
+    ) -> Result<Provider, Error> {
+        let grant = match call {
+            VaultCall::Grant { provider, .. } => return Ok(*provider),
+            VaultCall::Search { grant, .. }
+            | VaultCall::Resolve { grant, .. }
+            | VaultCall::Revoke { grant } => grant,
+        };
+        self.vault
+            .grant(grant, self.clock.now())
+            .filter(|open| open.node == *node)
+            .map(|open| open.info.provider)
+            .ok_or_else(|| Error::refused(format!("no vault grant {grant} is open on node {name}")))
     }
 
     /// Run a node's end of a transcript transfer: every `session` frame of `session`'s first. The inbox is taken
@@ -925,10 +1097,32 @@ impl Links {
         match frame.body {
             Body::Hello(hello) => {
                 if hello.majors.contains(&MAJOR) {
+                    let behind = hello.caps.self_upgrade >= 1
+                        && hello.version.as_deref() != Some(self.release.as_str());
+                    if hello.version != link.hello.as_ref().and_then(|h| h.version.clone()) {
+                        tracing::info!(
+                            "node {} runs {}; the central {}",
+                            link.name,
+                            hello
+                                .version
+                                .as_deref()
+                                .unwrap_or("a release older than the self-upgrade"),
+                            self.release
+                        );
+                    }
                     link.hello = Some(hello);
+                    // The central's release, once per connection: a node that failed to move to it tries again here.
+                    if behind {
+                        let version = self.release.clone();
+                        self.send_on(link, node, Body::Upgrade(UpgradeBody { version }));
+                    }
                     // A node that links again may have restarted and lost every tail.
                     let files = self.placed.files_on(node);
                     self.ask_tails(link, node, files, Why::Linked);
+                    // And every proxy on its mesh: its next `peers` goes whatever it was sent before.
+                    if let Some(relay) = self.mesh_relay.get() {
+                        relay.relinked(node);
+                    }
                 } else {
                     self.send_on(
                         link,
@@ -946,6 +1140,31 @@ impl Links {
                 }
             }
             Body::Load(load) => {
+                self.vault.loaded(node, &link.name, &load.grants);
+                if let Some(failed) = load
+                    .upgrade
+                    .as_ref()
+                    .filter(|u| u.state == NodeUpgradeState::Failed)
+                {
+                    let key = (failed.version.clone(), failed.at.to_bits());
+                    if link.told_failure.as_ref() != Some(&key) {
+                        tracing::warn!(
+                            "node {}: its move to {} failed: {}",
+                            link.name,
+                            failed.version,
+                            failed.detail.as_deref().unwrap_or("no detail")
+                        );
+                        link.told_failure = Some(key);
+                        self.upgrade_failures
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(UpgradeFailure {
+                                name: link.name.clone(),
+                                running: link.hello.as_ref().and_then(|h| h.version.clone()),
+                                upgrade: failed.clone(),
+                            });
+                    }
+                }
                 link.load = Some((load, self.clock.now()));
                 // The node is alive and says so: a wait on `node:<name>`, an approval TTL and the offline sweep all
                 // weigh that, so they run now instead of at the round's own wait. Published below, under no lock.
@@ -1049,6 +1268,30 @@ impl Links {
                     );
                 }
             }
+            Body::VaultResult(result) => {
+                // Never logged whole: a `resolved` answer carries values.
+                let request = result.request.clone().unwrap_or_default();
+                if let Err(why) = self.vault.answered(node, &link.name, result) {
+                    tracing::warn!(
+                        "node {}: its vault_result {request} is dropped: {why}",
+                        link.name
+                    );
+                }
+            }
+            Body::Irc(irc) => {
+                if let Some(relay) = self.mesh_relay.get() {
+                    relay.from_node(node.clone(), irc);
+                } else {
+                    let result =
+                        crate::mesh_bridge::failed(&irc.request, "the central bridges no mesh");
+                    self.send_on(link, node, Body::IrcResult(result));
+                }
+            }
+            Body::IrcResult(result) => {
+                if let Some(relay) = self.mesh_relay.get() {
+                    relay.answered(node, result);
+                }
+            }
             Body::Artifact(_) | Body::Ask(_) => {
                 tracing::info!(
                     "node {}: its {} frame is not one this central handles yet",
@@ -1060,9 +1303,12 @@ impl Links {
             | Body::Send(_)
             | Body::Stop(_)
             | Body::Tail(_)
+            | Body::Peers(_)
             | Body::Op(_)
             | Body::AskApproval(_)
             | Body::Exec(_)
+            | Body::Upgrade(_)
+            | Body::Vault(_)
             | Body::Approve(_)
             | Body::Deny(_) => {
                 let t = frame.body.frame_type().as_str();

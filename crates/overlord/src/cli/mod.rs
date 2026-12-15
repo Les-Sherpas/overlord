@@ -13,9 +13,11 @@ mod api;
 mod ask;
 mod backup;
 mod config;
+mod credential;
 mod cron;
 mod doctor;
 pub mod enroll;
+pub mod github;
 pub(crate) mod guard;
 mod jobs;
 pub mod lavish;
@@ -604,6 +606,9 @@ pub struct Invocation {
     pub inputs: Inputs,
     /// overlordd's session host, for the verbs that act on sessions; none in-process.
     pub rpc: Option<Arc<dyn Backend>>,
+    /// Whose hand sent it: a verb that acts for the user runs at once only for the user's panel
+    /// ([`crate::approvals`]).
+    pub hand: crate::approvals::Hand,
 }
 
 /// Write `text` and answer `code`; a closed pipe answers 1, as a failed write would crash TS.
@@ -742,6 +747,43 @@ fn prepare(
             None => None,
         };
         access::check_access(&shown, class, principal, db_for_check, key.as_deref())?;
+        let setting = matches!(shown.as_str(), "config set" | "config unset")
+            .then(|| args.str("id"))
+            .flatten();
+        if invocation.hand == crate::approvals::Hand::Token
+            && crate::approvals::needs_approval(&shown, setting).is_some()
+        {
+            let opened;
+            let db = if let Some(db) = &db {
+                db
+            } else {
+                opened = open()?;
+                &opened
+            };
+            // Only the main session among sessions may run these at all: any other is refused by the verb's own gate,
+            // and a card for a call that cannot run would only put a worker's words in front of the user.
+            let main_or_not_a_session = match principal {
+                Principal::Session { name, workspace } => {
+                    crate::caller::profile_in(db, workspace, name)?.is_some_and(|(_, main)| main)
+                }
+                Principal::User | Principal::System => true,
+            };
+            if main_or_not_a_session {
+                crate::approvals::gate(
+                    db,
+                    &crate::approvals::Call {
+                        path: &shown,
+                        setting,
+                        typed,
+                        inputs: &invocation.inputs,
+                        principal,
+                        hand: invocation.hand,
+                        key: key.as_deref(),
+                        now: clock.now(),
+                    },
+                )?;
+            }
+        }
     }
     let shown = shown(path);
     if crate::vigie::verbs::takes_todo_id(&shown)
@@ -850,6 +892,7 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
     doctor::register(&mut registry)?;
     enroll::register(&mut registry)?;
     node::register(&mut registry)?;
+    credential::register(&mut registry)?;
     guard::register(&mut registry)?;
     ask::register(&mut registry)?;
     merge::register(&mut registry)?;

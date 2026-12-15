@@ -3,7 +3,8 @@ import type { Vocab } from "@overlord/api/vocab";
 import { plainLine } from "@overlord/core/markdown/plainLine";
 import { ACTIVITIES, activityWord } from "@overlord/core/sessions/activity";
 import { attentionOf } from "@overlord/core/sessions/attention";
-import { linksSortValue } from "@overlord/core/sessions/links";
+import { ciFailed, ciRunning } from "@overlord/core/sessions/ciProgress";
+import { linkDetail, linksSortValue } from "@overlord/core/sessions/links";
 import { progressText } from "@overlord/core/sessions/progress";
 import { heldMark, type PanelRow, type SubjectRow } from "@overlord/core/sessions/rows";
 import { stalledReason } from "@overlord/core/sessions/stagnation";
@@ -12,6 +13,7 @@ import { waitReason } from "@overlord/core/sessions/tag";
 import { waitingLine, waitingOf } from "@overlord/core/sessions/waiting";
 import { agoPast, instant, spanShort } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
+import { cn } from "cn";
 import { TriangleAlertIcon } from "lucide-react";
 import { CopyText } from "@/components/CopyText";
 import { Badge } from "@/components/ui/badge";
@@ -20,6 +22,7 @@ import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";
 import { AskChip } from "./AskChip";
 import { ActivityDot } from "./activity";
+import { CiProgress } from "./CiProgress";
 import { LinksCell } from "./LinksCell";
 import { NodeBadge } from "./NodeBadge";
 import { ProgressBar } from "./progress";
@@ -178,10 +181,44 @@ function ProgressCell({
  */
 const NO_STATE = "no state yet";
 
+/** `StatusReason` as one plain line, for a surface that cannot draw its link; null while the ticket progresses. */
+function reasonWords(row: PanelRow): string | null {
+  const tag = row.state?.current_status;
+  const waiting = waitingOf(row);
+  const told = plainLine(tag === undefined ? "" : waitReason(tag, row.state?.waiting_on));
+  if (waiting !== null && (waiting.kind !== "unknown" || told === "")) {
+    return waitingLine(waiting);
+  }
+  return told === "" ? null : told;
+}
+
+/** The links of an open ticket whose checks run or failed: what the Status column's first line says. */
+function ciLinks(row: PanelRow) {
+  return isOpen(row.subject)
+    ? row.subject.links.filter((link) => ciRunning(link.checks) || ciFailed(link.checks))
+    : [];
+}
+
 /**
- * Why a ticket does not progress, drawn under its Status chip: what it waits on while nobody works it (`waitingOf`,
- * overlordd's fact, its ticket linked), else the reason a `waiting` or `blocked` state gives (`waitReason`). An unknown
- * fact gives way to the state's own reason when it has one. Null while it progresses.
+ * The CI progress of each of the row's pull requests whose checks run or failed, as the cell's first line: the reason
+ * line moves into the element's list of checks, after the pull request it is about.
+ */
+function CiLines({ row }: { readonly row: PanelRow }) {
+  const reason = reasonWords(row);
+  return ciLinks(row).map((link) => (
+    <CiProgress
+      checks={link.checks}
+      compact
+      key={link.link}
+      reason={[linkDetail(link).title, reason].filter((p) => p !== null).join(" · ")}
+    />
+  ));
+}
+
+/**
+ * Why a ticket does not progress, the cell's first line when there is one: what it waits on while nobody works it
+ * (`waitingOf`, overlordd's fact, its ticket linked), else the reason a `waiting` or `blocked` state gives
+ * (`waitReason`). An unknown fact gives way to the state's own reason when it has one. Null while it progresses.
  */
 function StatusReason({
   row,
@@ -190,35 +227,43 @@ function StatusReason({
   readonly row: PanelRow;
   readonly ticketLink: (slug: string) => InAppLink;
 }) {
-  const tag = row.state?.current_status;
-  const waiting = waitingOf(row);
-  const told = plainLine(tag === undefined ? "" : waitReason(tag, row.state?.waiting_on));
-  if (waiting !== null && (waiting.kind !== "unknown" || told === "")) {
-    return <WaitingLine ticketLink={ticketLink} waiting={waiting} />;
-  }
-  if (told === "") {
+  const reason = statusReason(row);
+  if (reason === null) {
     return null;
   }
+  if (reason.waiting !== null) {
+    return <WaitingLine lead ticketLink={ticketLink} waiting={reason.waiting} />;
+  }
+  const told = reason.told;
   return (
-    <span
-      className="line-clamp-2 max-w-full min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]"
-      title={told}
-    >
-      {/* A non-breaking space keeps the ticket number with its separator, so a wrap never orphans "#12". */}
-      {told.replace(/ (#\d+)/gu, "\u00a0$1")}
+    <span className="max-w-full min-w-0 truncate text-xs font-medium" title={told}>
+      {told}
     </span>
   );
 }
 
+/** The reason a row does not progress: overlordd's fact when it gives one, else the state's own words; null if none. */
+function statusReason(row: PanelRow) {
+  const tag = row.state?.current_status;
+  const waiting = waitingOf(row);
+  const told = plainLine(tag === undefined ? "" : waitReason(tag, row.state?.waiting_on));
+  if (waiting !== null && (waiting.kind !== "unknown" || told === "")) {
+    return { told, waiting };
+  }
+  return told === "" ? null : { told, waiting: null };
+}
+
 /**
- * The Status cell: the row's pending ask first, a chip that opens it (`AskChip`), then the watcher's state tag as a chip
- * (what the work is doing: `implementing`, `testing`, `waiting`), then
- * under it why the ticket does not progress (`StatusReason`). A state stored before the tags may hold a sentence, cut to
- * the column with the whole of it in its title. An open ticket with no state and nothing it waits on says so, muted;
- * one whose watcher never wrote a state because its calls fail says that instead, with the last failure, so a broken
- * model route reads on the row rather than as "no state yet" forever.
- * `staleMark` (the Progress column hidden by its flag) puts the watcher's behind-or-failing mark beside the chip, so it
- * stays in the table when the progress cell that otherwise carries it is gone.
+ * The Status cell, two lines, the first the fact that matters now and no chip: a pending ask first, a chip that opens
+ * it (`AskChip`); then, in order, the CI progress of a pull request whose checks run or failed (`CiLines`, the reason
+ * moved into its list), why the ticket does not progress (`StatusReason`), else the watcher's state tag in its own tone
+ * (what the work is doing: `implementing`, `testing`). The second line is that state tag again, muted, whenever the
+ * first line said something else. A state stored before the tags may hold a sentence, cut to the column with the whole
+ * of it in its title. An open ticket with no state and nothing it waits on says so, muted; one whose watcher never
+ * wrote a state because its calls fail says that instead, with the last failure, so a broken model route reads on the
+ * row rather than as "no state yet" forever.
+ * `staleMark` (the Progress column hidden by its flag) puts the watcher's behind-or-failing mark beside the first line,
+ * so it stays in the table when the progress cell that otherwise carries it is gone.
  */
 function StatusCell({
   row,
@@ -233,12 +278,15 @@ function StatusCell({
   const stale = staleMark && row.subject.watcher?.stale === true;
   const failure =
     tag === undefined && isOpen(row.subject) ? (row.subject.watcher?.error ?? null) : null;
+  const ci = ciLinks(row).length > 0;
+  const reason = ci ? null : statusReason(row);
+  const leadIsTag = !ci && reason === null && tag !== undefined;
+  const ciReason = ci ? reasonWords(row) : null;
   return (
     <span className="flex min-w-0 flex-col items-start gap-0.5">
-      {tag === undefined && !stale && row.asks.length === 0 ? null : (
+      {row.asks.length === 0 && !stale ? null : (
         <span className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
           <AskChip row={row} />
-          {tag === undefined ? null : <StateTag from={row.from} held={row.held} tag={tag} />}
           {stale ? (
             <TriangleAlertIcon
               aria-label="Watcher behind or failing"
@@ -256,12 +304,35 @@ function StatusCell({
           Watcher failing: {failure}
         </span>
       )}
-      {tag === undefined && waitingOf(row) === null && isOpen(row.subject) ? (
-        failure === null ? (
-          <span className="text-xs text-subtle-foreground">{NO_STATE}</span>
-        ) : null
-      ) : (
+      {ci ? (
+        <CiLines row={row} />
+      ) : reason !== null ? (
         <StatusReason row={row} ticketLink={ticketLink} />
+      ) : leadIsTag ? (
+        <StateTag from={row.from} held={row.held} line="lead" tag={tag} />
+      ) : tag === undefined && isOpen(row.subject) && failure === null ? (
+        <span className="text-xs text-subtle-foreground">{NO_STATE}</span>
+      ) : null}
+      {(tag === undefined || leadIsTag) && ciReason === null ? null : (
+        <span className="inline-flex max-w-full min-w-0 items-baseline gap-1">
+          {tag === undefined || leadIsTag ? null : (
+            <span className={cn("min-w-0", ciReason !== null && "max-w-[60%] shrink-0")}>
+              <StateTag from={row.from} held={row.held} line="aside" tag={tag} />
+            </span>
+          )}
+          {ciReason === null ? null : (
+            <>
+              {tag === undefined || leadIsTag ? null : (
+                <span aria-hidden="true" className="text-xs text-subtle-foreground">
+                  ·
+                </span>
+              )}
+              <span className="min-w-0 truncate text-xs text-muted-foreground" title={ciReason}>
+                {ciReason}
+              </span>
+            </>
+          )}
+        </span>
       )}
     </span>
   );
@@ -362,6 +433,7 @@ export function panelColumns({
       // Its tags sort in the alphabet, which says nothing to a reader: the header sorts it, the View menu does not.
       meta: {
         aside: true,
+        className: "align-top pt-2.5",
         filter: true,
         headerSortOnly: true,
         label: "Status",
@@ -385,6 +457,7 @@ export function panelColumns({
             id: "progress",
             meta: {
               aside: true,
+              className: "align-top pt-2.5",
               from: "lg",
               label: "Progress",
               sortWords: ["least done first", "most done first"],

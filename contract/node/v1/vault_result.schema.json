@@ -1,0 +1,340 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VaultResultBody",
+  "description": "`vault_result`: the node's answer to a `vault`, or a grant closing by itself (`request` none).",
+  "type": "object",
+  "properties": {
+    "request": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "answer": {
+      "$ref": "#/$defs/VaultAnswer"
+    }
+  },
+  "required": [
+    "answer"
+  ],
+  "$defs": {
+    "VaultAnswer": {
+      "description": "What a `vault_result` says.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "granted"
+            },
+            "grant": {
+              "$ref": "#/$defs/GrantInfo"
+            },
+            "reused": {
+              "description": "True when the grant was open already: no prompt was shown.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "grant",
+            "reused"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "found"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/FoundItem"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "items"
+          ]
+        },
+        {
+          "description": "The only answer that carries a value: each ref of the `resolve`, in its order.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "resolved"
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ResolvedRef"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "revoked"
+            },
+            "grant": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "grant"
+          ]
+        },
+        {
+          "description": "A grant closed without being asked: at its deadline, or its session failed, or the node stopped.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "closed"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "why": {
+              "$ref": "#/$defs/ClosedWhy"
+            }
+          },
+          "required": [
+            "kind",
+            "grant",
+            "why"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "refused"
+            },
+            "code": {
+              "$ref": "#/$defs/VaultRefusal"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "code",
+            "detail"
+          ]
+        }
+      ]
+    },
+    "GrantInfo": {
+      "description": "An open grant, as the node reports it in `load` and `granted`: no secret in it.",
+      "type": "object",
+      "properties": {
+        "grant": {
+          "description": "The node's id for the grant (a ULID).",
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/Provider"
+        },
+        "session": {
+          "description": "The session that asked for it.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why, as the session said it.",
+          "type": "string"
+        },
+        "opened_ts": {
+          "description": "When the user approved it (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        },
+        "until_ts": {
+          "description": "When it closes (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "grant",
+        "provider",
+        "session",
+        "reason",
+        "opened_ts",
+        "until_ts"
+      ]
+    },
+    "Provider": {
+      "description": "A password manager a node can grant access to.",
+      "type": "string",
+      "enum": [
+        "1password",
+        "bitwarden"
+      ]
+    },
+    "FoundItem": {
+      "description": "One item `search` found.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/Provider"
+        },
+        "vault": {
+          "description": "The vault (1Password) or folder (Bitwarden) it is in, when it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "item": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FoundField"
+          }
+        }
+      },
+      "required": [
+        "provider",
+        "item",
+        "id",
+        "fields"
+      ]
+    },
+    "FoundField": {
+      "description": "One field of a found item: its label, type and ref; never its value.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "type": {
+          "description": "The vault's own field type (`concealed`, `string`, `password`…).",
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "type",
+        "ref"
+      ]
+    },
+    "ResolvedRef": {
+      "description": "One resolved ref.",
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "value": {
+          "description": "The value as text: exact when its bytes are UTF-8; else each invalid sequence replaced by U+FFFD, which only a\ncentral predating `value_base64` reads.",
+          "type": "string"
+        },
+        "value_base64": {
+          "description": "The value's exact bytes in standard padded base64, sent only when they are not UTF-8 (a binary file attachment,\na DER certificate): the central takes these over `value`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ref",
+        "value"
+      ]
+    },
+    "ClosedWhy": {
+      "description": "Why a grant closed by itself.",
+      "oneOf": [
+        {
+          "description": "Its deadline came.",
+          "type": "string",
+          "const": "expired"
+        },
+        {
+          "description": "Its vault session stopped working (a keepalive failed).",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "The node daemon stopped.",
+          "type": "string",
+          "const": "stopped"
+        }
+      ]
+    },
+    "VaultRefusal": {
+      "description": "Why the node refused a `vault`. Closed: a central refuses a code it does not know.",
+      "oneOf": [
+        {
+          "description": "The user refused the approval.",
+          "type": "string",
+          "const": "denied"
+        },
+        {
+          "description": "The user cancelled the approval or the password prompt.",
+          "type": "string",
+          "const": "cancelled"
+        },
+        {
+          "description": "No answer from the user within [`APPROVAL_WITHIN_S`].",
+          "type": "string",
+          "const": "timed_out"
+        },
+        {
+          "description": "The node cannot grant this provider now (no CLI, no account, no Touch ID).",
+          "type": "string",
+          "const": "unavailable"
+        },
+        {
+          "description": "The vault refused the sign-in.",
+          "type": "string",
+          "const": "sign_in_failed"
+        },
+        {
+          "description": "The grant named is not open on this node.",
+          "type": "string",
+          "const": "no_grant"
+        },
+        {
+          "description": "A ref is malformed, of another provider, or names nothing the vault holds.",
+          "type": "string",
+          "const": "bad_ref"
+        },
+        {
+          "description": "Another approval waits on the user already.",
+          "type": "string",
+          "const": "busy"
+        },
+        {
+          "description": "The call does not fit (a duration out of range, an empty reason).",
+          "type": "string",
+          "const": "invalid"
+        }
+      ]
+    }
+  }
+}

@@ -607,6 +607,7 @@ fn take(shared: &Shared, text: &str, taken_in: &mut u64, inbound: &UnboundedSend
         | Body::Load(_)
         | Body::Approval(_)
         | Body::ExecResult(_)
+        | Body::VaultResult(_)
         | Body::Event(_)
         | Body::Artifact(_)
         | Body::Ask(_) => {
@@ -624,10 +625,15 @@ fn take(shared: &Shared, text: &str, taken_in: &mut u64, inbound: &UnboundedSend
         | Body::Op(_)
         | Body::AskApproval(_)
         | Body::Exec(_)
+        | Body::Vault(_)
         | Body::Approve(_)
         | Body::Deny(_)
         | Body::Session(_)
-        | Body::Tail(_) => {
+        | Body::Upgrade(_)
+        | Body::Tail(_)
+        | Body::Peers(_)
+        | Body::Irc(_)
+        | Body::IrcResult(_) => {
             let seq = frame.seq;
             if inbound.send(frame).is_ok() {
                 shared.push_control(Body::Ack(AckBody { through: seq }));

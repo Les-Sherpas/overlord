@@ -16,6 +16,7 @@ use serde::{Serialize, Serializer};
 
 use super::overrides::{ModelOverride, ModelOverrideView, overrides_of};
 use super::stored::stored_int;
+use super::tickets::{TicketLoad, ticket_load_of, ticket_open_slugs_of, ticket_rename_session};
 use super::workspaces::{assert_workspace, list_workspaces};
 use crate::config::stored::CAPACITY_SCALE_IN;
 use crate::merge::slots::Slot;
@@ -316,26 +317,21 @@ pub fn list_sessions(
 ) -> Result<Vec<SessionLoad>, Error> {
     let rows = sessions(db, key, opts)?;
     let scale_in = seconds(stored_int(db, key, CAPACITY_SCALE_IN, SCALE_IN_MINUTES)?);
-    let mut stmt = db.conn().prepare(
-        "SELECT COUNT(*) FILTER (WHERE closed_ts IS NULL),
-                group_concat(slug, ' ' ORDER BY created_ts, slug) FILTER (WHERE closed_ts IS NULL),
-                MAX(COALESCE(closed_ts, created_ts))
-           FROM subjects WHERE workspace=? AND session=?",
-    )?;
     let mut out = Vec::with_capacity(rows.len());
     for session in rows {
-        let (held, open, last): (i64, Option<String>, Option<f64>) = stmt
-            .query_row(rusqlite::params![key, session.name], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?;
+        let TicketLoad {
+            open,
+            open_slugs,
+            last_ts,
+        } = ticket_load_of(db, key, &session.name)?;
         let idle_since = session
             .created_ts
             .max(session.joined_ts.unwrap_or(0.0))
-            .max(last.unwrap_or(0.0));
-        let idle = held == 0 && session.retired_ts.is_none();
+            .max(last_ts.unwrap_or(0.0));
+        let idle = open == 0 && session.retired_ts.is_none();
         out.push(SessionLoad {
             session,
-            open_subjects: open.unwrap_or_default(),
+            open_subjects: open_slugs.unwrap_or_default(),
             idle,
             idle_since: if idle { iso(Some(idle_since)) } else { None },
             scale_in: idle && now - idle_since >= scale_in,
@@ -702,7 +698,7 @@ pub fn add_worker(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<Ses
 /// another name, the main row is renamed in place (same row, new name, `session_file` cleared), as a new main session replaces
 /// the old one, and the old name is no longer a session. A worker holding the new name gives it up. Inside
 /// `init_workspace`'s transaction. Returns the trains the rename ended, each with the slots it carried
-/// ([`crate::merge::train::end_trains_shadowed_in`]).
+/// ([`crate::merge::train::rename_driver_in`]).
 pub fn write_main(
     db: &Db,
     key: &str,
@@ -731,7 +727,7 @@ pub fn write_main(
         rename_session(conn, key, old, main, now)?;
         // One declared train per driver per base: where the new name already declares one, the old name's cannot
         // follow, and no session would drive it under the old name.
-        ended = crate::merge::train::end_trains_shadowed_in(
+        ended = crate::merge::train::rename_driver_in(
             db,
             key,
             old,
@@ -740,11 +736,6 @@ pub fn write_main(
                 "the main session {old} became {main}, who already declares a train on this base"
             ),
             now,
-        )?;
-        conn.execute(
-            "UPDATE merge_train SET driver=?1, updated_ts=?4 WHERE workspace=?2 AND driver=?3
-               AND state IN ('assembling','live')",
-            rusqlite::params![main, key, old, now],
         )?;
     }
     if had.as_deref() != Some(main) {
@@ -792,15 +783,8 @@ pub fn rename_session(
     now: f64,
 ) -> rusqlite::Result<()> {
     conn.pragma_update(None, "defer_foreign_keys", true)?;
-    conn.execute(
-        "UPDATE subjects SET session=?1 WHERE workspace=?2 AND session=?3",
-        rusqlite::params![to, key, from],
-    )?;
-    conn.execute(
-        "UPDATE merge_slot SET session=?1, updated_ts=?4 WHERE workspace=?2 AND session=?3
-           AND state IN ('ordered','preparing','ready','called','expired')",
-        rusqlite::params![to, key, from, now],
-    )?;
+    ticket_rename_session(conn, key, from, to)?;
+    crate::merge::slots::rename_live_slots_session(conn, key, from, to, now)?;
     conn.execute(
         "UPDATE client_tokens SET session=?1 WHERE workspace=?2 AND session=?3",
         rusqlite::params![to, key, from],
@@ -821,7 +805,7 @@ pub fn retire_worker(
     assert_session(db, key, name)?;
     // The tickets it holds are read in the transaction that retires it: a ticket assigned meanwhile waits for it.
     db.tx(|conn| -> Result<usize, Error> {
-        let held = open_tickets_of(conn, key, name)?;
+        let held = ticket_open_slugs_of(conn, key, name)?;
         if !held.is_empty() && !keep_subjects {
             return Err(Error::refused(format!(
                 "{name} still holds {}: reassign or close them first",
@@ -834,19 +818,6 @@ pub fn retire_worker(
         )?)
     })?;
     session_load(db, key, name, now)
-}
-
-/// The slugs of the open tickets `name` holds.
-fn open_tickets_of(
-    conn: &rusqlite::Connection,
-    key: &str,
-    name: &str,
-) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(
-        "SELECT slug FROM subjects WHERE workspace=? AND session=? AND closed_ts IS NULL",
-    )?;
-    stmt.query_map([key, name], |row| row.get::<_, String>(0))?
-        .collect()
 }
 
 /// Record the session a standing profile's spawn started for `instance`: the live row of that instance is renamed in
@@ -1039,4 +1010,39 @@ pub fn main_model(db: &Db, key: &str) -> Result<Option<String>, Error> {
         )
         .optional()?
         .flatten())
+}
+
+/// Whether a session's profile is the orchestrator's: the one name every call check goes through.
+pub fn is_orchestrator(profile: &str) -> bool {
+    Profile::parse(profile) == Some(Profile::Orchestrator)
+}
+
+/// The profile a session of the workspace runs, by its stored name; None for no such session or a bare one.
+pub fn profile_name(db: &Db, key: &str, session: &str) -> Result<Option<String>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT profile FROM sessions WHERE workspace=?1 AND name=?2",
+            rusqlite::params![key, session],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// The workspace's live orchestrator session, if one runs.
+pub fn orchestrator_name(db: &Db, key: &str) -> Result<Option<String>, Error> {
+    let mut stmt = db.conn().prepare(
+        "SELECT name, profile FROM sessions WHERE workspace=?1 AND retired_ts IS NULL AND gone_ts IS NULL
+         ORDER BY created_ts DESC",
+    )?;
+    let rows = stmt
+        .query_map([key], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .find(|(_, profile)| profile.as_deref().is_some_and(is_orchestrator))
+        .map(|(name, _)| name))
 }

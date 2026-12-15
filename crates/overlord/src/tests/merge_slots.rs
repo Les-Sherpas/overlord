@@ -397,8 +397,20 @@ impl Suite {
     }
 
     fn run_as(&self, session: Option<&str>, args: &[&str]) -> Ran {
+        self.run_with(session, args, false)
+    }
+
+    /// [`run_as`](Self::run_as), the user approving in the panel what the run waits for and the same call made again.
+    fn run_approved(&self, session: Option<&str>, args: &[&str]) -> Ran {
+        self.run_with(session, args, true)
+    }
+
+    fn run_with(&self, session: Option<&str>, args: &[&str], approved: bool) -> Ran {
         let mut cli = verb_support::Cli::new(&self.world);
         cli.args(args);
+        if approved {
+            cli.approved();
+        }
         match session {
             Some(session) => cli.env("OVERLORD_SESSION", session),
             None => cli.env_remove("OVERLORD_SESSION"),
@@ -485,6 +497,15 @@ impl Suite {
             .chain(args.iter().copied())
             .collect();
         self.run_as(session, &full)
+    }
+
+    /// [`merge`](Self::merge), approved in the panel when it waits for the user.
+    fn merge_approved(&self, session: Option<&str>, verb: &str, args: &[&str]) -> Ran {
+        let full: Vec<&str> = ["merge", verb, "--project", KEY]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        self.run_approved(session, &full)
     }
 
     /// `overlord merge order --slug <slug> --repo REPO <extra>` as Ann.
@@ -1632,4 +1653,25 @@ fn a_head_recorded_by_update_is_asked_at_once_and_supersedes_the_older_ask() {
             owned("2", "waiting", "")
         ]
     );
+}
+
+#[test]
+fn live_sql_lists_exactly_the_live_states() {
+    use crate::merge::slots::SlotState;
+    let live: Vec<String> = SlotState::ALL
+        .into_iter()
+        .filter(|s| s.is_live())
+        .map(|s| format!("'{}'", s.as_str()))
+        .collect();
+    assert_eq!(SlotState::LIVE_SQL, format!("({})", live.join(",")));
+}
+
+#[test]
+fn live_attached_sql_lists_the_live_states_but_ordered() {
+    use crate::merge::slots::SlotState;
+    let attached: Vec<SlotState> = SlotState::ALL
+        .into_iter()
+        .filter(|s| s.is_live() && *s != SlotState::Ordered)
+        .collect();
+    assert_eq!(SlotState::LIVE_ATTACHED_SQL, SlotState::sql_list(&attached));
 }

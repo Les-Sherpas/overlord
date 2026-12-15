@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VaultBody",
+  "description": "`vault`: the central asks the node something of its vault.",
+  "type": "object",
+  "properties": {
+    "request": {
+      "description": "The central's id for this call; the `vault_result` names it.",
+      "type": "string"
+    },
+    "call": {
+      "$ref": "#/$defs/VaultCall"
+    }
+  },
+  "required": [
+    "request",
+    "call"
+  ],
+  "$defs": {
+    "VaultCall": {
+      "description": "What a `vault` asks.",
+      "oneOf": [
+        {
+          "description": "Open a grant: the user approves on the node, the node signs in. One of the provider already open is answered\nas it is, `reused`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "grant"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            },
+            "duration_s": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 3600,
+              "maximum": 21600
+            },
+            "reason": {
+              "description": "Why, shown to the user: 1 to 200 characters.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "session": {
+              "description": "The session that asks, shown to the user.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "duration_s",
+            "reason",
+            "session"
+          ]
+        },
+        {
+          "description": "Find items whose title matches `query`: refs only, never a value.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "search"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "grant",
+            "query"
+          ]
+        },
+        {
+          "description": "The values `refs` name (`op://…`, `bw://<id>/<field>`), each of the grant's provider.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "resolve"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 32
+            }
+          },
+          "required": [
+            "kind",
+            "grant",
+            "refs"
+          ]
+        },
+        {
+          "description": "Close the grant now.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "revoke"
+            },
+            "grant": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "grant"
+          ]
+        }
+      ]
+    },
+    "Provider": {
+      "description": "A password manager a node can grant access to.",
+      "type": "string",
+      "enum": [
+        "1password",
+        "bitwarden"
+      ]
+    }
+  }
+}

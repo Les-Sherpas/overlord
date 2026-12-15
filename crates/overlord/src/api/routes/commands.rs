@@ -34,7 +34,7 @@ use crate::rpc::agent_commands::AgentCommand;
 use crate::store::overrides::drop_override;
 use crate::store::sessions::{find_session, set_session_file};
 use crate::swarm::brief::session_prompt_path;
-use crate::swarm::panes::{brief_dir, session_dir};
+use crate::swarm::panes::{brief_dir, session_home};
 use crate::swarm::set_model::persist_model;
 
 /// The most files `GET /files` answers.
@@ -711,17 +711,7 @@ async fn session_files(
     Path(name): Path<String>,
 ) -> Result<Reply, ApiError> {
     let session = session_of(&call, &name, project.as_deref())?;
-    let cwd = call
-        .deps
-        .rpc
-        .status(&session)
-        .await?
-        .status
-        .and_then(|s| s.cwd);
-    let home = match cwd {
-        Some(cwd) => PathBuf::from(cwd),
-        None => session_dir(&session, StateDir::resolve(&call.deps.env)?.path())?,
-    };
+    let home = session_home(call.deps.rpc.as_ref(), &session, &call.deps.env).await?;
     let files = home_files(&call.deps.env, home, &q).await;
     ok(schema::Files { files })
 }

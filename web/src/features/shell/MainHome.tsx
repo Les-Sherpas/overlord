@@ -8,6 +8,7 @@ import { homeName, type MainState } from "@overlord/core/shell/mainState";
 import { Link } from "@tanstack/react-router";
 import { MessageSquareIcon } from "lucide-react";
 import { SidebarMenuButton, useSidebar } from "@/components/ui/sidebar";
+import { asksWord } from "./asksWord";
 import { RailDot, RailLinkCounts } from "./railIndicators";
 
 /**
@@ -29,7 +30,7 @@ export function MainHome({
 }) {
   const { isMobile } = useSidebar();
   const who = main.name === null ? mainWord : `${mainWord} (${main.name})`;
-  const asks = main.asks === 0 ? "" : ` · ${main.asks} ${main.asks === 1 ? "ask" : "asks"}`;
+  const asks = main.asks === 0 ? "" : ` · ${asksWord(main.asks)}`;
   return (
     <SidebarMenuButton
       aria-current={active ? "page" : undefined}
