@@ -1229,6 +1229,21 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
+        label: |_| "Your GitHub login".to_owned(),
+        note: |_| {
+            "Your own GitHub login on this host (octocat): the only account overlord merges a pull request as past its base branch policy when Admin merges allows it, and it must be signed in to `gh` here. Never another person's account, never overlord's GitHub App. Empty: such a merge is refused. One login holds in every workspace.".to_owned()
+        },
+        ..plain(
+            crate::merge::policy::GITHUB_USER,
+            Section::Merge,
+            StoredKind::Text {
+                fallback: "",
+                check: Some(crate::merge::policy::check_github_user),
+                empty: Empty::Default,
+            },
+        )
+    },
+    StoredSpec {
         label: |_| "Conventional Commit owners".to_owned(),
         note: |_| {
             "The GitHub owners whose pull request titles must be Conventional Commit headers (`type(scope): description`), comma separated: a squash merge into their repositories is refused otherwise. Unset, squash merges are refused until it is set; set it empty for none.".to_owned()

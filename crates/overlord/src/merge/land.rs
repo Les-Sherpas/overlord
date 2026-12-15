@@ -23,9 +23,9 @@
 //! no Conventional Commit. A red check on the landing head settles as `ci-red` (`slots::settle`), whose notices
 //! `ci_red` sends. A merge GitHub's base branch policy blocks (a required code-owner review) goes back to `ready` and
 //! is the orchestrator's to raise, unless `merge.admin` lets overlord land past it for the slot's session
-//! (`admin_grants::allowed`), when the merge runs as the owner's `github.accounts` account, the ruleset's bypass actor
-//! (`attach::policy_bypass_auth`), never overlordd's App, and is recorded on the ticket. The step a land is at is the
-//! slot's `note` (`landing: …`), what `merge_status` and the board show.
+//! (`admin_grants::allowed`), when the merge runs as the person who runs this Overlord (`github.user`,
+//! `attach::policy_bypass_auth`), never another person's account nor overlordd's App, and is recorded on the ticket.
+//! The step a land is at is the slot's `note` (`landing: …`), what `merge_status` and the board show.
 
 use std::sync::Arc;
 
@@ -664,7 +664,7 @@ async fn merge(
     };
     let admin = view.merge_state_status == "BLOCKED";
     let auth = if admin {
-        match policy_bypass_auth(&s.db, exec, key, &slot.repo).await {
+        match policy_bypass_auth(&s.db, exec, key).await {
             Ok(bypass) => bypass,
             Err(e) => {
                 return refused(
@@ -720,6 +720,10 @@ async fn merge(
             Ok(())
         }
         Asked::Conflict(why) => send_back(s, slot, &SendBack::Conflict(why), now).await,
+        Asked::Refused(why) if admin => {
+            let doing = format!("merge it past its base branch policy as {merged_as}");
+            refused(s, slot, "GitHub", &doing, &why, now).await
+        }
         Asked::Refused(why) => refused(s, slot, "GitHub", "merge it", &why, now).await,
     }
 }

@@ -14,7 +14,9 @@ use overlord_db::Db;
 
 use super::facts::{HeadOf, ensure_head_facts};
 use super::gh::{PrView, RepoFacts, read_pr, read_repo, repo_name_of_id};
-use super::policy::{MergeMethod, conventional_owners, gh_account, merge_account};
+use super::policy::{
+    GITHUB_USER, MergeMethod, conventional_owners, gh_account, github_user, merge_account,
+};
 use super::slots::{
     Slot, ask_review, event, event_logged, live_slots, slot_line, tell_orchestrator, tell_worker,
 };
@@ -62,17 +64,21 @@ pub async fn merge_auth(
     Ok(auth)
 }
 
-/// Who the land merges `repo`'s pull request as when its base branch policy blocks it and `merge.admin` lets the land past
-/// it: the owner's `github.accounts` account, the user's own identity, never overlordd's App. A ruleset lets only its
-/// bypass actors past (an organization admin, as the user is); the App is none, and GitHub refuses its merge (HTTP 405
-/// "At least 1 approving review is required"). Refused naming `github.accounts` when the owner maps to no account.
+/// Who the land merges a pull request as when its base branch policy blocks it and `merge.admin` lets the land past it:
+/// the person who runs this Overlord (`github.user`), and no one else. Never the owner's `github.accounts` account,
+/// which may be another person's, and never overlordd's App, which no ruleset lists as a bypass actor. Refused when
+/// `github.user` is unset or not signed in to `gh` here; GitHub itself refuses that login when it cannot bypass.
 pub async fn policy_bypass_auth(
     db: &Arc<Mutex<Db>>,
     exec: &Arc<dyn Exec>,
     key: &str,
-    repo: &str,
 ) -> Result<GhAuth, Error> {
-    let account = merge_account(&lock(db), key, repo)?;
+    let Some(account) = github_user(&lock(db), key)? else {
+        return Err(Error::refused(format!(
+            "overlord merges past a base branch policy only as the person who runs it, and `{GITHUB_USER}` names no \
+             one: the user sets it to their own GitHub login (Settings → Merge)"
+        )));
+    };
     let exec = Arc::clone(exec);
     tokio::task::spawn_blocking(move || account_auth(exec.as_ref(), &account))
         .await
