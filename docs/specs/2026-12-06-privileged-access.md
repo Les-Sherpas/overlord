@@ -72,6 +72,15 @@ So:
    call on a closed grant, stops the keepalive and drops the token, which nobody else holds; 1Password expires the
    session after 30 idle minutes. The node still runs `op signout` at the close, best effort. The panel says the node
    *drops* its session, never that 1Password revoked it.
+4. **`op whoami` is no keepalive.** Grant `01M9WGA1W54F29ZR5EAZKP3FV6` on the owner's laptop (2026-12-15, op 2.42,
+   `web_audit`): last use 09:28:46 UTC, then `op item list` refused at 10:04:36 "You are not currently signed in",
+   while the node stayed linked throughout (overlordd's journal: linked 09:24:50, no unlink before 11:30) and its
+   `op whoami` keepalives at 09:35, 09:45, 09:55 and 10:05 all passed (a failed one closes the grant, and the central
+   still held it at 10:05:08). So `op whoami` neither counts as activity for the 30-minute idle expiry nor sees the
+   session gone, whatever a 1Password employee wrote in 2022
+   ([thread](https://www.1password.community/developers-69/how-to-check-if-a-session-is-active-feature-request-11367),
+   where a user reports the same as here). The keepalive is `op vault list --cache=false`, a call 1Password answers.
+   Not yet seen on the real vault: that it resets the idle timer.
 
 ## Risk test: a Touch ID-gated Keychain item
 
@@ -131,8 +140,10 @@ again within one heartbeat.
    Anything else is refused before any node is asked.
 2. The grant belongs to the caller as the central authenticated it: the session, or `user` from the user's shell; never
    a tool argument. A grant of that caller and provider already open (any provider when none is named) whose items
-   cover every item asked (equal ignoring case and surrounding spaces) is returned as it is, `reused: true`, with no
-   prompt. Another session's grant, or a wider scope, asks the user again.
+   cover every item asked (equal ignoring case and surrounding spaces) goes back to its node, which returns it as it
+   is, `reused: true`, with no prompt, once its vault session's keepalive passes; one whose keepalive fails closes
+   `failed` with every grant on that session, and the node asks the user for a new one. Another session's grant, or a
+   wider scope, asks the user again.
 3. The node: among the nodes the central links, online (a `load` within 45 s) and advertising `vault:<provider>`
    (with no provider: either; the provider is then the node's first in `1password`, `bitwarden`), the first by
    `vault.node-preference`, then by node id. None: refused, naming each enrolled node and why it does not qualify
@@ -156,8 +167,9 @@ On `vault` `grant {provider, duration_s, reason, session, items}`:
 
 1. A duration out of 300 to 21600 s, no session, no items (a central predating item scope), too many items or an empty
    reason: `refused` `invalid`, before any prompt.
-2. A grant of the provider already open for the same session, covering every item asked, with refs left: answered
-   `granted` with it, `reused: true`.
+2. A grant of the provider already open for the same session, covering every item asked, with refs left, before its
+   `until_ts`: its vault session's keepalive runs; passed, answered `granted` with it, `reused: true`; failed, every
+   grant on that session closes `failed` and the grant goes on below.
 3. The helper's `approve`, at most 120 s, with three lines the node writes: `unlock <Provider> for <duration>` (macOS
    puts the helper's name before it; `1Password`/`Bitwarden`, `1 hour 30 minutes`), `Requested by <session>:
    “<reason>”` and `Items: <items>`. The session, items and reason come from the central: each control or
@@ -165,22 +177,29 @@ On `vault` `grant {provider, duration_s, reason, session, items}`:
    become straight, and the shown reason is cut at a word to 60 characters with `…` (the grant keeps it whole, up to
    200). It draws Touch ID (the Mac password where Touch ID is off) and,
    approved, reads the master password item. Denied, cancelled or timed out: `refused` (`denied`, `cancelled`,
-   `timed_out`). A grant of the same provider already open lends its signed-in vault session: no sign-in, and the
-   session signs out when the last grant sharing it closes.
+   `timed_out`). A grant of the same provider already open lends its signed-in vault session once its keepalive passes:
+   no sign-in, and the session signs out when the last grant sharing it closes. A dead one closes its grants (`failed`)
+   and the node signs in anew. The node never signs in without this approval: the helper reads the stored password only
+   after Touch ID (the Keychain item itself carries no biometric access control: see
+   [the risk test](#risk-test-a-touch-id-gated-keychain-item)).
 4. No item yet: the helper's `ask` draws a native password prompt (`Your <Provider> password`);
    cancelled is `refused` `cancelled`.
 5. Sign in (below). A stored password that fails is asked once through `ask` and retried once. A password that signs
    in is stored (`store`) when it did not come from the item.
 6. The password string is dropped once the sign-in returns. The grant: an id (ULID), the provider, the session token,
    `opened_ts`, `until_ts`, the asking session, its items and reason, and a count of refs resolved.
-7. Timers: the deadline closes it; 1Password gets `op whoami` every 10 minutes (it drops a session after 30 idle
-   minutes). A keepalive that fails closes the grant (`failed`).
+7. Timers: `until_ts` on the wall clock closes it (`expired`); its timer runs on the monotonic clock, which a Mac's
+   sleep stops, so every `search` and `resolve` checks `until_ts` too. 1Password gets its keepalive every 10 minutes
+   until then, never past it (it drops a session after 30 idle minutes). A keepalive that fails closes every grant on
+   the vault session (`failed`), and so does a `search` or `resolve` that 1Password answers "You are not currently
+   signed in" or "session expired": that call is refused `no_grant`, "grant <id> expired on <node>", and the central
+   says to call `credential_grant` again.
 
 | | 1Password | Bitwarden |
 |---|---|---|
 | sign in | `op signin --account <user uuid> --raw`, password on stdin; the token is its trimmed stdout | data dir `BITWARDENCLI_APPDATA_DIR=<node state>/vault/bw` (0700; never the user's). Logged out: `bw config server <url>` when the user's names one, then `bw login <email> --passwordenv OVERLORD_BW_PASSWORD --raw`; a two-step demand: the helper's `ask` for the code, then the same with `--method <OVERLORD_VAULT_BW_TWO_STEP, default 0> --code <code>`. Logged in: `bw unlock --passwordenv OVERLORD_BW_PASSWORD --raw`. Then `bw sync` |
 | session env | `OP_SESSION_<user uuid>` | `BW_SESSION` |
-| keepalive | `op whoami` every 10 min | none |
+| keepalive | `op vault list --account <uuid> --cache=false` every 10 min, and before a grant is reused | none |
 | close | `op signout --account <uuid>` | `bw lock` |
 
 Every `op`/`bw` runs as a direct child of the node daemon, with an explicit env (`PATH`, `HOME`, `TMPDIR`,
@@ -424,8 +443,12 @@ No test reaches a real vault, Keychain item or prompt.
 - **Capabilities:** advertised with CLI, account and approval; each missing one drops it.
 - **Routing:** preference then node id; offline and incapable nodes skipped; no capable node, refused, cancelled,
   timed out (paused clock), node gone mid-call: each error names why; an open grant returns with no prompt.
-- **Lifecycle:** open, keepalive (`op whoami` seen on a paused clock), revoke, expiry (`op signout` and `bw lock` seen
-  in the fake logs), a stored password that fails re-asks once and replaces the item.
+- **Lifecycle:** open, keepalive (`op vault list` seen on a paused clock, none at or past the deadline), revoke, expiry
+  (`op signout` and `bw lock` seen in the fake logs; a call past `until_ts` on the wall clock), a stored password that
+  fails re-asks once and replaces the item.
+- **Session dropped mid-grant:** the fake `op` loses its session (1Password's idle expiry): `search` and `resolve` are
+  refused `no_grant` "expired on the node" with no op error, the grant closes `failed`, and `credential_grant` asks the
+  user again rather than returning it, also while the central still lists it.
 - **Refs only:** `search_credential`'s answer holds no fixture value.
 - **End to end:** `credential_grant` → `search_credential` → `with_credentials` with `env`, `file` and `stdin` across a
   linked fake node; the fake logs show no value in any argv; the file is gone after the call; a ref in `command` is

@@ -157,6 +157,33 @@ mod fake {
             }
         }
 
+        /// Moves `now` by `d` and not `monotonic`, releasing no sleep: what a machine's sleep (a Mac's lid closed)
+        /// does to the clocks a timer runs on.
+        pub fn jump_wall(&self, d: Duration) {
+            self.state().start += d.as_secs_f64();
+        }
+
+        /// When each sleep [`FakeClock::sleepers`] counts ends, on the monotonic clock, soonest first: a test tells one
+        /// sleep from another by it.
+        pub fn deadlines(&self) -> Vec<Duration> {
+            #[cfg(feature = "rt")]
+            {
+                let mut deadlines: Vec<Duration> = self
+                    .state()
+                    .sleepers
+                    .iter()
+                    .filter(|(_, release)| !release.is_closed())
+                    .map(|(deadline, _)| *deadline)
+                    .collect();
+                deadlines.sort();
+                deadlines
+            }
+            #[cfg(not(feature = "rt"))]
+            {
+                Vec::new()
+            }
+        }
+
         /// The sleeps not yet released whose future is still alive: a test waits for one before it advances.
         pub fn sleepers(&self) -> usize {
             #[cfg(feature = "rt")]
