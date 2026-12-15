@@ -43,7 +43,7 @@ static WORKER_ADMIN: &[&str] = &[
     "gh label delete bug --yes",
     "gh ruleset create",
     "gh config set pager 'sh -c x'",
-    "gh extension install o/gh-x",
+    "gh extension upgrade --all",
     "gh extension exec x",
     "gh gist create a.txt",
     "gh ssh-key add k.pub",
