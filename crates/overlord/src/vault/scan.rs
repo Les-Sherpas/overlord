@@ -20,6 +20,38 @@ pub enum ScanKind {
     Push,
 }
 
+/// What a scan read: a change, or why there was none to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Scanned {
+    /// The change was read; its hits are every added line holding a value handed out.
+    Change,
+    /// Cleaning is off: no value was handed out, nothing is looked for.
+    CleanerOff,
+    /// `cwd` is no git checkout (missing, or no repository in it or above it): git itself refuses a commit or push
+    /// there, so there is nothing committed to scan. A command line that runs `git init` before its `git commit`
+    /// is checked before the repository exists.
+    NoCheckout,
+    /// A push from a checkout with no commit yet (`HEAD` unborn): it pushes nothing.
+    NoCommit,
+}
+
+/// A scan's answer: what it read, and the hits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scan {
+    pub scanned: Scanned,
+    pub hits: Vec<Hit>,
+}
+
+impl Scan {
+    fn nothing(scanned: Scanned) -> Scan {
+        Scan {
+            scanned,
+            hits: Vec::new(),
+        }
+    }
+}
+
 /// One added line holding a value handed out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Hit {
@@ -149,13 +181,29 @@ async fn base_rev(cwd: &Path) -> Result<Option<String>, Error> {
 /// already where it is being copied to.
 pub async fn scan(cwd: &Path, kind: ScanKind, cleaner: &Cleaner) -> Result<Vec<Hit>, Error> {
     if !cleaner.active() {
-        return Ok(Vec::new());
+        return Ok(Scan::nothing(Scanned::CleanerOff));
     }
-    if !cwd.is_absolute() || !cwd.is_dir() {
+    if !cwd.is_absolute() {
         return Err(Error::refused(format!(
             "cwd {}: an absolute directory, the checkout to scan",
             cwd.display()
         )));
+    }
+    if git(cwd, &["rev-parse", "--git-dir"]).await?.is_none() {
+        if no_repository_holds(cwd)? {
+            return Ok(Scan::nothing(Scanned::NoCheckout));
+        }
+        return Err(Error::refused(format!(
+            "{} is a git checkout git cannot read",
+            cwd.display()
+        )));
+    }
+    if kind == ScanKind::Push
+        && git(cwd, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+            .await?
+            .is_none()
+    {
+        return Ok(Scan::nothing(Scanned::NoCommit));
     }
     let patch = match kind {
         ScanKind::Commit => git(cwd, &[&["diff", "--cached"][..], &PATCH[..]].concat()).await?,
@@ -174,13 +222,13 @@ pub async fn scan(cwd: &Path, kind: ScanKind, cleaner: &Cleaner) -> Result<Vec<H
     };
     let patch = patch.ok_or_else(|| {
         Error::refused(format!(
-            "{} is not a git checkout git can read",
+            "git could not read the change at {}",
             cwd.display()
         ))
     })?;
     let lines = added_hit_lines(&patch, cleaner);
     if lines.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Scan::nothing(Scanned::Change));
     }
     let base = base_rev(cwd).await?;
     let mut base_files: std::collections::HashMap<String, String> =
@@ -204,7 +252,10 @@ pub async fn scan(cwd: &Path, kind: ScanKind, cleaner: &Cleaner) -> Result<Vec<H
         }
         hits.push(hit);
     }
-    Ok(hits)
+    Ok(Scan {
+        scanned: Scanned::Change,
+        hits,
+    })
 }
 
 #[cfg(test)]
@@ -212,7 +263,7 @@ pub async fn scan(cwd: &Path, kind: ScanKind, cleaner: &Cleaner) -> Result<Vec<H
 mod tests {
     use overlord_core::clean::Cleaner;
 
-    use super::{Hit, ScanKind, added_hits, scan};
+    use super::{Hit, ScanKind, Scanned, added_hits, scan};
 
     const VALUE: &str = "hunter2-very-secret";
 
@@ -264,7 +315,8 @@ mod tests {
         git(&["add", "x.txt"]);
         let hits = scan(dir.path(), ScanKind::Commit, &cleaner())
             .await
-            .unwrap();
+            .unwrap()
+            .hits;
         assert_eq!(hits.len(), 1);
         assert_eq!((hits[0].file.as_str(), hits[0].line), ("x.txt", 2));
     }
@@ -348,7 +400,8 @@ mod tests {
         commit_file(&remote.work, "more.txt", "clean\n");
         let hits = scan(&remote.work, ScanKind::Push, &cleaner())
             .await
-            .unwrap();
+            .unwrap()
+            .hits;
         assert_eq!(hits, Vec::new());
     }
 
@@ -363,7 +416,8 @@ mod tests {
         commit_file(&remote.work, "fresh.txt", "clean\n");
         let hits = scan(&remote.work, ScanKind::Push, &cleaner())
             .await
-            .unwrap();
+            .unwrap()
+            .hits;
         assert_eq!(hits, Vec::new());
     }
 
@@ -375,7 +429,8 @@ mod tests {
         commit_file(&remote.work, "leak.txt", &format!("one\nkey={VALUE}\n"));
         let hits = scan(&remote.work, ScanKind::Push, &cleaner())
             .await
-            .unwrap();
+            .unwrap()
+            .hits;
         let at: Vec<(&str, u64)> = hits.iter().map(|h| (h.file.as_str(), h.line)).collect();
         assert_eq!(at, [("leak.txt", 2)]);
     }
@@ -406,7 +461,8 @@ mod tests {
         );
         let hits = scan(&remote.work, ScanKind::Push, &cleaner())
             .await
-            .unwrap();
+            .unwrap()
+            .hits;
         assert_eq!(hits, Vec::new());
     }
 
@@ -431,7 +487,8 @@ mod tests {
         commit_file(&remote.work, "new.yaml", &format!("owner: {VALUE}\n"));
         let hits = scan(&remote.work, ScanKind::Push, &cleaner())
             .await
-            .unwrap();
+            .unwrap()
+            .hits;
         let at: Vec<(&str, u64)> = hits.iter().map(|h| (h.file.as_str(), h.line)).collect();
         assert_eq!(at, [("new.yaml", 1)]);
     }
@@ -457,7 +514,8 @@ mod tests {
         );
         let hits = scan(&remote.work, ScanKind::Push, &cleaner())
             .await
-            .unwrap();
+            .unwrap()
+            .hits;
         let at: Vec<(&str, u64)> = hits.iter().map(|h| (h.file.as_str(), h.line)).collect();
         assert_eq!(at, [("creds.yaml", 1), ("creds.yaml", 2)]);
     }
@@ -482,7 +540,8 @@ mod tests {
         run_git(&remote.work, &["add", "creds.yaml"]);
         let hits = scan(&remote.work, ScanKind::Commit, &cleaner())
             .await
-            .unwrap();
+            .unwrap()
+            .hits;
         assert_eq!(hits, Vec::new());
     }
 }

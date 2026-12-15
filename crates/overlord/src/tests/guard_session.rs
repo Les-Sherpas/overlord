@@ -833,13 +833,27 @@ fn a_commit_holding_a_handed_out_value_is_refused_naming_file_and_line() {
 #[test]
 fn a_commit_with_no_hit_runs_without_a_warning() {
     let reply = commit_checked_against(HttpRoute::from_fn(|_| {
-        json_reply(200, &json!({"hits": []}))
+        json_reply(200, &json!({"scanned": "change", "hits": []}))
     }));
     assert_eq!(
         (&reply["block"], &reply["notify"]),
         (&json!(false), &Value::Null),
         "{reply}"
     );
+}
+
+#[test]
+fn a_commit_where_no_checkout_is_yet_runs_without_a_warning() {
+    for scanned in ["no_checkout", "no_commit"] {
+        let reply = commit_checked_against(HttpRoute::from_fn(move |_| {
+            json_reply(200, &json!({"scanned": scanned, "hits": []}))
+        }));
+        assert_eq!(
+            (&reply["block"], &reply["notify"]),
+            (&json!(false), &Value::Null),
+            "{scanned}: {reply}"
+        );
+    }
 }
 
 #[test]
