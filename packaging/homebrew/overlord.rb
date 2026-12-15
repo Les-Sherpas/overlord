@@ -58,8 +58,8 @@ cask "overlord" do
       ]
 
   caveats <<~EOS
-    Overlord downloads its runtime from Les-Sherpas/overlord, a private repository.
-    Before you open Overlord, sign gh in with a GitHub account that can read it:
+    Overlord downloads its runtime from the public Les-Sherpas/overlord repository with gh.
+    Before you open Overlord, sign gh in with any GitHub account:
       gh auth login
 
     Opening Overlord installs its background services, then opens its web app.

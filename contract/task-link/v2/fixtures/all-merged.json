@@ -1,0 +1,18 @@
+{
+  "notice": "task-link",
+  "version": 2,
+  "task": "example-task",
+  "event": "all-merged",
+  "slot": 7,
+  "merge_sha": null,
+  "prs": [
+    {
+      "repo": "acme/widgets",
+      "pr": 41
+    },
+    {
+      "repo": "acme/widgets",
+      "pr": 42
+    }
+  ]
+}
