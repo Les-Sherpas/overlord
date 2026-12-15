@@ -71,7 +71,11 @@ describe("approvalOutcomes", () => {
       ["user:3", "approved"],
       ["node:nd_1/ap_1", "approving"],
     ]);
-    const ran = approvalOutcomes(moving.live, [user({ state: "used" })], [node({ state: "approved" })]);
+    const ran = approvalOutcomes(
+      moving.live,
+      [user({ state: "used" })],
+      [node({ state: "approved" })],
+    );
     expect(ran.outcomes.map((o) => o.key)).toEqual(["user:3:used", "node:nd_1/ap_1:approved"]);
   });
 });
