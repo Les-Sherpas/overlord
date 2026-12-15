@@ -149,6 +149,14 @@ code_git() {
     OVERLORD_STATE_DIR="$S" HOME="$H" PATH="$PATH" "$bin" __code-git "$@")
 }
 code_git diff >/dev/null || true
+echo "--- diagnostics"
+ls -lan "$H/code/work/.git" | head -5; ls -lan "$H/code/wt" | head -5
+code_git config --show-origin --show-scope --get-all diff.external || echo "config exit $?"
+code_git diff --stat || echo "diff --stat exit $?"
+(cd "$H/code/wt" && as_me env GIT_TRACE=1 OVERLORD_SESSION_USERS="$OVERLORD_SESSION_USERS" OVERLORD_CODE_USER=overlord-code \
+  OVERLORD_STATE_DIR="$S" HOME="$H" PATH="$PATH" "$bin" __code-git diff 2>&1 | head -30) || true
+as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" env GIT_TRACE=1 git diff 2>&1 | head -20 || true
+ls -la "$marks"
 ran="$(cat "$marks/whoran" 2>/dev/null || true)"
 [ "$ran" = overlord-code ] && ok "a planted hook ran as overlord-code under overlordd's git" || bad "the planted hook ran as '${ran:-nobody}'"
 as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" git config --unset diff.external || true
