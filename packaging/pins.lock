@@ -57,4 +57,4 @@ binary cargo-llvm-cov 0.9.2 5cd0bf7da3ccedd8cfbd7bf4eaad9083d3f1d47e6633e0c5fab2
 toolchain cargo 1.100.1 - rustup components=clippy,rustfmt,rust-analyzer,llvm-tools need=dev check=rustup run {version} cargo --version
 binary vigie 0.2.1 ef970ff7bf756ab619eefbdf21c128a6ae41ba816302d07087fcc007c07033ef gh:Les-Sherpas/vigie@v{version}/vigie-aarch64-apple-darwin.tar.gz bin=vigie,vigied need=vigie
 app mimic 1.12.0 e1e5c190a20403885678502599a0a6072873796c8e77373e578f2f10769c84a9 gh:Les-Sherpas/homebrew-tap@mimic-v{version}/Mimic-{version}.zip dest=/Applications bundle=Mimic.app probe=/Applications/Mimic.app/Contents/MacOS/Mimic check=defaults read /Applications/Mimic.app/Contents/Info CFBundleShortVersionString min=1.8.0 accept=^1.12.0 need=mimic
-npm lavish-axi 0.1.100 82595fa6248c8a0310fbb987d5602fa9628fe87e912fc7eabc889019d65503c7 lavish-axi need=design bin=node_modules/lavish-axi/dist/cli.mjs probe=lavish-axi check=node {path} --version
+npm lavish-axi 0.1.100 dcfd2ae142e0b8a086e44394a1fcd0eea9d0b4f8aacae92168564c55867ef824 lavish-axi need=design bin=node_modules/lavish-axi/dist/cli.mjs probe=lavish-axi check=node {path} --version
