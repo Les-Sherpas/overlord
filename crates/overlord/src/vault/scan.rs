@@ -437,7 +437,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_staged_value_already_in_the_file_at_head_is_not_refused_in_a_commit_scan() {
+    async fn a_value_present_only_in_a_session_pushed_branch_is_refused_whatever_local_refs_say() {
+        let remote = remote_with_feat();
+        commit_file(&remote.work, "creds.yaml", &format!("owner: {VALUE}\n"));
+        run_git(&remote.work, &["push", "-q", "origin", "feat"]);
+        run_git(&remote.work, &["remote", "set-head", "origin", "feat"]);
+        run_git(
+            &remote.work,
+            &["update-ref", "refs/remotes/origin/main", "origin/feat"],
+        );
+        run_git(
+            &remote.work,
+            &["checkout", "-q", "-b", "infra", "--no-track", "main"],
+        );
+        commit_file(
+            &remote.work,
+            "creds.yaml",
+            &format!("owner: {VALUE}\nowner: {VALUE}\n"),
+        );
+        let hits = scan(&remote.work, ScanKind::Push, &cleaner())
+            .await
+            .unwrap();
+        let at: Vec<(&str, u64)> = hits.iter().map(|h| (h.file.as_str(), h.line)).collect();
+        assert_eq!(at, [("creds.yaml", 1), ("creds.yaml", 2)]);
+    }
+
+    #[test]
+    fn the_remote_head_sha_is_read_off_the_symref_listing() {
+        assert_eq!(
+            super::remote_head_sha("ref: refs/heads/main\tHEAD\nabc123\tHEAD\n"),
+            Some("abc123")
+        );
+        assert_eq!(super::remote_head_sha(""), None);
+    }
+
+    #[tokio::test]
+    async fn a_staged_value_already_in_the_default_branch_file_passes_a_commit_scan() {
         let remote = remote_with_creds_on_main();
         std::fs::write(
             remote.work.join("creds.yaml"),
