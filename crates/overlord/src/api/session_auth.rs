@@ -40,7 +40,7 @@ impl Default for WebGuards {
 }
 
 impl WebGuards {
-    /// TS `webOrigins(deps)`, read once: `OVERLORD_WEB_ORIGINS`, the web app's passkey origin first.
+    /// The web origins, read once: `OVERLORD_WEB_ORIGINS`, the web app's passkey origin first.
     pub fn origins(&self, env: &Env, web: Option<&WebDeps>) -> &[String] {
         self.origins.get_or_init(|| {
             let configured = configured_origins(env);

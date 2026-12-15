@@ -443,6 +443,16 @@ macro_rules! merged_kinds_sql {
 }
 pub(crate) use merged_kinds_sql;
 
+/// Record that slot `slot_no` was marked ready on its current head over `checks` (their names): those, and only those,
+/// no longer hold that head back (`merge::ci::slot_ci` reads them).
+pub fn set_ci_override(db: &Db, key: &str, slot_no: i64, checks: &[String]) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE merge_slot SET ci_override_head=head_sha, ci_override_checks=?1 WHERE workspace=?2 AND slot_no=?3",
+        params![serde_json::to_string(checks).map_err(Error::internal)?, key, slot_no],
+    )?;
+    Ok(())
+}
+
 /// The kinds that settle the slot's pull request on GitHub as an SQL list, for `kind IN {SETTLED_KINDS_SQL}`:
 /// [`event_kind::MERGED_KINDS`] and [`event_kind::CLOSED_OUTSIDE`].
 pub const SETTLED_KINDS_SQL: &str =
@@ -483,6 +493,27 @@ pub fn event(
     // while it runs is dropped there, not here (`daemon::events::publish`).
     crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::SlotMoved);
     Ok(())
+}
+
+/// When the newest event `kind` with `detail` was logged on slot `slot_no` at or after `since`; `None` when none was.
+pub fn event_since(
+    db: &Db,
+    key: &str,
+    slot_no: i64,
+    kind: &str,
+    detail: Option<&str>,
+    since: f64,
+) -> Result<Option<f64>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT MAX(ts) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND ts>=?4
+               AND (?5 IS NULL OR detail=?5)",
+            params![key, slot_no, kind, since, detail],
+            |r| r.get::<_, Option<f64>>(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 /// How many events `kind` the slot's log holds.

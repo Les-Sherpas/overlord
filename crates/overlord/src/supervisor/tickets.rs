@@ -40,7 +40,7 @@ use crate::rpc::live::live_sessions;
 use crate::rpc::supervisor::LogFn;
 use crate::session_files::entry::newest_turn;
 use crate::store::sessions::live_session_file_of;
-use crate::store::stored::stored_int;
+use crate::store::stored::stored_minutes;
 use crate::store::task_links::HAS_OPEN_PR_SQL;
 use crate::store::tickets::HELD_OPEN_TICKET_SQL;
 
@@ -693,38 +693,13 @@ fn activity_of(
 
 /// Every open ticket with a session, oldest first, with what is due on it.
 pub fn tickets(db: &Db, key: &str, now: f64, observed: &Observed) -> Result<Tickets, Error> {
-    #[allow(
-        clippy::as_conversions,
-        clippy::cast_precision_loss,
-        reason = "a stored number of minutes, far below f64's exact range"
-    )]
-    let stuck = stored_int(db, key, STUCK_SETTING, STUCK_MINUTES)? as f64 * 60.0;
-    #[allow(
-        clippy::as_conversions,
-        clippy::cast_precision_loss,
-        reason = "a stored number of minutes, far below f64's exact range"
-    )]
-    let ci_red = stored_int(db, key, CI_RED_SETTING, CI_RED_MINUTES)?.max(1) as f64 * 60.0;
-    #[allow(
-        clippy::as_conversions,
-        clippy::cast_precision_loss,
-        reason = "a stored number of minutes, far below f64's exact range"
-    )]
-    let idle_nudge = stored_int(db, key, IDLE_NUDGE_SETTING, IDLE_NUDGE_MINUTES)? as f64 * 60.0;
-    #[allow(
-        clippy::as_conversions,
-        clippy::cast_precision_loss,
-        reason = "a stored number of minutes, far below f64's exact range"
-    )]
-    let nudge_window =
-        stored_int(db, key, NUDGE_WINDOW_SETTING, NUDGE_WINDOW_MINUTES)? as f64 * 60.0;
-    #[allow(
-        clippy::as_conversions,
-        clippy::cast_precision_loss,
-        reason = "a stored number of minutes, far below f64's exact range"
-    )]
+    let stuck = stored_minutes(db, key, STUCK_SETTING, STUCK_MINUTES)?;
+    // At least a minute.
+    let ci_red = stored_minutes(db, key, CI_RED_SETTING, CI_RED_MINUTES)?.max(60.0);
+    let idle_nudge = stored_minutes(db, key, IDLE_NUDGE_SETTING, IDLE_NUDGE_MINUTES)?;
+    let nudge_window = stored_minutes(db, key, NUDGE_WINDOW_SETTING, NUDGE_WINDOW_MINUTES)?;
     let main_wait_remind =
-        stored_int(db, key, MAIN_WAIT_REMIND_SETTING, MAIN_WAIT_REMIND_MINUTES)? as f64 * 60.0;
+        stored_minutes(db, key, MAIN_WAIT_REMIND_SETTING, MAIN_WAIT_REMIND_MINUTES)?;
     let mut ci_reds = ci_red_rows(db, key)?;
     let mut rows = rows(db, key)?;
     for r in &mut rows {

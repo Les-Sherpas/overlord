@@ -19,7 +19,7 @@ use super::panes::session_dir;
 use crate::locks::lock;
 use crate::session_host::SessionHost;
 use crate::store::sessions::{ListOptions, list_sessions};
-use crate::store::tickets::{open_of_session, record_of};
+use crate::store::tickets::{open_of_session, record_of, ticket_session_of};
 
 /// The text that starts a ticket: its line, then the ticket as sent.
 pub fn start_prompt(slug: &str, title: &str, body: &str) -> String {
@@ -65,15 +65,7 @@ pub fn mark_started(db: &Db, key: &str, slug: &str, now: f64) -> Result<(), Erro
             "UPDATE subjects SET pending_brief=NULL, started_ts=? WHERE workspace=? AND slug=?",
             rusqlite::params![now, key, slug],
         )?;
-        let session: Option<String> = db
-            .conn()
-            .query_row(
-                "SELECT session FROM subjects WHERE workspace=? AND slug=?",
-                [key, slug],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
+        let session = ticket_session_of(db, key, slug)?;
         crate::store::history::append(
             db.conn(),
             key,

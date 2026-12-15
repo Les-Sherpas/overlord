@@ -73,7 +73,7 @@ pub enum Refusal {
     TooLarge,
 }
 
-/// Why a file is not served (TS `FileRefused`, and any other failure of the read).
+/// Why a file is not served: a refusal, or any other failure of the read.
 #[derive(Debug)]
 pub enum FileError {
     /// A request refused for `reason`, nothing read past that point.
@@ -168,7 +168,7 @@ const DENIED_DIRS: [&str; 5] = [".ssh", ".gnupg", ".aws", ".kube", ".docker"];
 /// Two-level directories never read from.
 const DENIED_PAIRS: [(&str, &str); 2] = [(".config", "gcloud"), (".config", "sops")];
 
-/// A file name never read, matched on the base name (TS `DENIED_NAMES`).
+/// A file name never read, matched on the base name.
 fn denied_name(name: &str) -> bool {
     let yaml = |rest: &str| matches!(rest.rsplit_once('.'), Some((_, "yml" | "yaml")));
     name == ".env"
@@ -602,7 +602,7 @@ fn extent(mode: Mode, kind: FileKind, size: u64) -> (u64, bool) {
 }
 
 /// `raw` split into a path and a `:line[:col]` suffix, the column dropped; `None` when it names no line
-/// (TS `/^(.*?):(\d+)(?::\d+)?$/u`, an empty path naming none).
+/// (an empty path naming none).
 fn line_of(raw: &str) -> Option<(&str, u64)> {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     for (at, _) in raw.match_indices(':') {

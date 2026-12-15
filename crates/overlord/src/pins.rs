@@ -5,7 +5,7 @@
 //! no condition), a document on its condition, when its file goes, after 7 days, or when another is pinned under the same title or with the same content.
 //! A pin added with no condition gets the one it names ([`Store::add_kept`]): a pull request it links or cites, else a
 //! ticket it links (an artifact's, a task's) or cites by slug, a document the ticket whose worktree holds it.
-//! [`end_due`] ends them; the main session, or the user from the panel, may mark one done sooner. [`Store::open_now`]
+//! [`end_due_with`] ends them; the main session, or the user from the panel, may mark one done sooner. [`Store::open_now`]
 //! reads the open ones from live state, so one whose end holds leaves the panel before the pass marks it. A job's pin
 //! has no condition and no expiry: its job holds it. Done pins keep their row.
 
@@ -373,7 +373,7 @@ pub struct PrRead {
     pub number: i64,
 }
 
-/// A pin [`end_due`] ended, and why.
+/// A pin [`end_due_with`] ended, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Due {
     pub id: String,
@@ -748,7 +748,7 @@ impl PinEnd {
         PinEnd::ALL.into_iter().find(|end| end.as_str() == reason)
     }
 
-    /// The phrase [`Due::why`] gives for an end [`end_due`] found. The ends it never finds (done, swept, artifact,
+    /// The phrase [`Due::why`] gives for an end [`end_due_with`] found. The ends it never finds (done, swept, artifact,
     /// replaced) read as their stored word.
     pub const fn due_why(self) -> &'static str {
         match self {
@@ -1486,17 +1486,8 @@ fn why_due<S: BuildHasher>(
 /// End every open main pin whose condition holds, whose expiry passed or whose document is gone, as `pin done`
 /// would: `done_ts` set, the row kept. `reads` holds the GitHub reads [`pr_reads_due`] asked for, by pin: `Some(true)`
 /// merged or closed, `Some(false)` open, None unread; a pin read and kept is not read again for
-/// [`PR_RECHECK_SECONDS`]. A pin marked done meanwhile keeps its time. Returns the pins ended, in id order.
-pub fn end_due<S: BuildHasher>(
-    db: &Db,
-    key: &str,
-    now: f64,
-    reads: &HashMap<String, Option<bool>, S>,
-) -> Result<Vec<Due>, Error> {
-    end_due_with(db, key, now, reads, &TodoReads::new())
-}
-
-/// [`end_due`] with what Vigie said of the to-dos ([`TodoReads`]).
+/// [`PR_RECHECK_SECONDS`]. `todos` holds what Vigie said of the to-dos pins wait on ([`TodoReads`]). A pin marked done
+/// meanwhile keeps its time. Returns the pins ended, in id order.
 pub fn end_due_with<S: BuildHasher>(
     db: &Db,
     key: &str,
@@ -1529,7 +1520,7 @@ pub fn end_due_with<S: BuildHasher>(
     Ok(ended)
 }
 
-/// End every open main pin `until todo:<todo_id>`, in every workspace, as [`end_due`] ends one whose to-do closed
+/// End every open main pin `until todo:<todo_id>`, in every workspace, as [`end_due_with`] ends one whose to-do closed
 /// (`todo.closed`, §3.3). Returns `(workspace, pin id)` of each, in order.
 pub fn end_todo(
     conn: &rusqlite::Connection,

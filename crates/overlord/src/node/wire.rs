@@ -250,9 +250,7 @@ pub fn fake_node_socket(clock: Arc<dyn Clock>, pong: bool) -> (Wire, Wire, Unbou
 #[cfg(test)]
 pub fn recorded(wire: Wire, into: Arc<std::sync::Mutex<Vec<String>>>) -> Wire {
     let keep = |into: &std::sync::Mutex<Vec<String>>, text: &str| {
-        into.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(text.to_owned());
+        crate::locks::lock(into).push(text.to_owned());
     };
     let (mine, theirs) = Wire::pair();
     let Wire {

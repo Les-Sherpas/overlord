@@ -23,7 +23,8 @@ use serde_json::json;
 
 use crate::config::stored::ADMIN_MERGE;
 use crate::merge::ladder::{
-    ADMIN_MERGE_LADDER, Stance, Yes, named_repo, spent_by_use, stance, yes_holds,
+    ADMIN_MERGE_GRANTS, ADMIN_MERGE_LADDER, GrantRow, Stance, Yes, named_repo, spent_by_use,
+    stance, yes_holds,
 };
 use crate::merge::slots::{SlotState, slot_of_pr};
 use crate::store::history::slug_of_pr;
@@ -53,6 +54,20 @@ impl Grant {
             && self.repo.eq_ignore_ascii_case(repo)
             && (self.pr == pr || (self.pr == 0 && !spent_by_use(&self.level)))
             && yes_holds(&self.level, self.expires_ts, now, current)
+    }
+}
+
+impl From<GrantRow<i64>> for Grant {
+    fn from(row: GrantRow<i64>) -> Grant {
+        Grant {
+            repo: row.repo,
+            pr: row.scope,
+            session: row.session,
+            level: row.level,
+            granted_by: row.granted_by,
+            granted_ts: row.granted_ts,
+            expires_ts: row.expires_ts,
+        }
     }
 }
 
@@ -87,24 +102,11 @@ fn positive(pr: i64) -> Result<(), Error> {
 }
 
 fn read_grants(db: &Db, key: &str, repo: Option<&str>) -> Result<Vec<Grant>, Error> {
-    let mut stmt = db.conn().prepare(
-        "SELECT repo, pr, session, level, granted_by, granted_ts, expires_ts FROM admin_merge_grant
-          WHERE workspace=?1 AND (?2 IS NULL OR repo=lower(?2)) ORDER BY repo, pr, session",
-    )?;
-    let rows = stmt
-        .query_map(params![key, repo], |r| {
-            Ok(Grant {
-                repo: r.get(0)?,
-                pr: r.get(1)?,
-                session: r.get(2)?,
-                level: r.get(3)?,
-                granted_by: r.get(4)?,
-                granted_ts: r.get(5)?,
-                expires_ts: r.get(6)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    Ok(ADMIN_MERGE_GRANTS
+        .read(db, key, repo)?
+        .into_iter()
+        .map(Grant::from)
+        .collect())
 }
 
 /// The yes that lets `session` merge pull request `pr` of `repo` at `now`, when one is live.
@@ -143,6 +145,19 @@ pub fn grants(db: &Db, key: &str, now: f64) -> Result<Vec<Grant>, Error> {
     ADMIN_MERGE_LADDER.holding(db, key, read_grants(db, key, None)?, now)
 }
 
+/// The refusal for a level that has nothing to give or ask: `on` refuses every `--admin` merge, `off` refuses none.
+fn nothing_to(level: &str, what: &str) -> Option<Error> {
+    match stance(level) {
+        Stance::Ask => None,
+        Stance::Allow => Some(Error::refused(format!(
+            "`{ADMIN_MERGE}` is `off`: every merge already runs with `--admin`, nothing to {what}"
+        ))),
+        Stance::Refuse => Some(Error::refused(format!(
+            "`{ADMIN_MERGE}` is `{level}`: `gh pr merge --admin` is always refused; only the user turns it off"
+        ))),
+    }
+}
+
 /// What the main session or the user gives: `session` may merge `pr` of `repo` with `--admin`. `ask-every-time` gives it
 /// for that pull request, `ask-until-revoked` and `ask-once` for the repository; `on` and `off` have nothing to give,
 /// and refuse. Giving again replaces the earlier yes to that session for that pull request.
@@ -161,24 +176,14 @@ pub fn grant(
         return Err(Error::refused("name the session the yes is for: --session"));
     }
     let level = level(db, key)?;
-    match stance(level) {
-        Stance::Ask => {}
-        Stance::Allow => {
-            return Err(Error::refused(format!(
-                "`{ADMIN_MERGE}` is `off`: every merge already runs with `--admin`, nothing to give"
-            )));
-        }
-        Stance::Refuse => {
-            return Err(Error::refused(format!(
-                "`{ADMIN_MERGE}` is `{level}`: `gh pr merge --admin` is always refused; only the user turns it off"
-            )));
-        }
+    if let Some(refused) = nothing_to(level, "give") {
+        return Err(refused);
     }
     let grant_pr = if spent_by_use(level) { pr } else { 0 };
     let expires_ts = ADMIN_MERGE_LADDER.expiry(db, key, level, now)?;
-    let given = Grant {
+    let given = GrantRow {
         repo: repo.to_owned(),
-        pr: grant_pr,
+        scope: grant_pr,
         session: session.to_owned(),
         level: level.to_owned(),
         granted_by: by.to_owned(),
@@ -186,23 +191,7 @@ pub fn grant(
         expires_ts,
     };
     db.atomically(|| -> Result<(), Error> {
-        db.conn().execute(
-            "INSERT INTO admin_merge_grant (workspace, repo, pr, session, level, granted_by, granted_ts, expires_ts)
-             VALUES (?1,lower(?2),?3,?4,?5,?6,?7,?8)
-             ON CONFLICT(workspace, repo, pr, session) DO UPDATE SET
-               level=excluded.level, granted_by=excluded.granted_by, granted_ts=excluded.granted_ts,
-               expires_ts=excluded.expires_ts",
-            params![
-                key,
-                given.repo,
-                given.pr,
-                given.session,
-                given.level,
-                given.granted_by,
-                given.granted_ts,
-                given.expires_ts
-            ],
-        )?;
+        ADMIN_MERGE_GRANTS.upsert(db, key, &given)?;
         let id = event(
             db,
             key,
@@ -217,7 +206,7 @@ pub fn grant(
         )?;
         ticket_line(db, key, repo, pr, by, (now, id), Line::Granted(session))
     })?;
-    Ok(given)
+    Ok(Grant::from(given))
 }
 
 /// A session asks for a yes it cannot give itself: the event and the ticket line say so, and the caller tells the main
@@ -233,18 +222,8 @@ pub fn request(
     named_repo(repo)?;
     positive(pr)?;
     let level = level(db, key)?;
-    match level {
-        "off" => {
-            return Err(Error::refused(format!(
-                "`{ADMIN_MERGE}` is `off`: every merge already runs with `--admin`, nothing to ask"
-            )));
-        }
-        "on" => {
-            return Err(Error::refused(format!(
-                "`{ADMIN_MERGE}` is `on`: `gh pr merge --admin` is always refused; only the user turns it off"
-            )));
-        }
-        _ => {}
+    if let Some(refused) = nothing_to(level, "ask") {
+        return Err(refused);
     }
     db.atomically(|| -> Result<(), Error> {
         let id = event(
@@ -280,11 +259,7 @@ pub fn revoke(
         .collect();
     db.atomically(|| -> Result<(), Error> {
         for g in &ended {
-            db.conn().execute(
-                "DELETE FROM admin_merge_grant
-                  WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND session=?4",
-                params![key, repo, g.pr, g.session],
-            )?;
+            ADMIN_MERGE_GRANTS.delete(db, key, repo, &g.pr, &g.session)?;
             let id = event(
                 db,
                 key,
@@ -340,11 +315,7 @@ pub fn record_merge(
         )));
     }
     db.atomically(|| -> Result<(), Error> {
-        db.conn().execute(
-            "DELETE FROM admin_merge_grant
-              WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND session=?4",
-            params![key, repo, pr, session],
-        )?;
+        ADMIN_MERGE_GRANTS.delete(db, key, repo, &pr, session)?;
         let id = event(
             db,
             key,

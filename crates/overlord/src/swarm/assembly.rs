@@ -13,8 +13,8 @@ use overlord_core::prompt_layer::Origin;
 use overlord_core::template::{Values, render};
 use overlord_db::Db;
 
-use crate::cli::tools::Role as ToolRole;
 use crate::profile::Profile;
+use crate::profile::Role as ToolRole;
 use crate::store::sessions::main_name;
 use crate::store::workspaces::{read_workspace, workspace_label};
 use crate::swarm::brief::{PromptFields, prompt_values};

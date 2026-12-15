@@ -100,13 +100,8 @@ impl Browser {
 
     /// Starts the actor on the current runtime; once, and only when a socket is configured.
     pub fn spawn(&self) {
-        let (Some(socket), Some(rx)) = (
-            self.socket.clone(),
-            self.rx
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take(),
-        ) else {
+        let (Some(socket), Some(rx)) = (self.socket.clone(), crate::locks::lock(&self.rx).take())
+        else {
             return;
         };
         let changed = self.changed.clone();

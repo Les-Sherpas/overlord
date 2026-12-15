@@ -522,7 +522,7 @@ fn read_builtin(rest: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Check {
         OPAQUE
     };
     let mut defs = ctx.defs.borrow_mut();
-    for name in read_names(rest) {
+    for name in read_builtin_targets(rest) {
         defs.vars.insert(name, value.to_owned());
     }
     Ok(None)
@@ -917,7 +917,7 @@ fn read_takes_value(a: &str) -> bool {
 }
 
 /// `read`'s variable names: its arguments past its options and their values.
-fn read_names(args: &[String]) -> Vec<String> {
+fn read_builtin_targets(args: &[String]) -> Vec<String> {
     let mut names = Vec::new();
     let mut i = 0;
     while let Some(a) = args.get(i) {
@@ -1181,7 +1181,8 @@ fn run_script_text(text: &str, ctx: &Ctx<'_>) -> Check {
     run_text(text, ctx)
 }
 
-/// `OVERLORD_MAIN`, `(?:^|/)cli/main\.ts$`.
+/// Whether an interpreter's program is `cli/main.ts`, overlord's CLI entry script before the Rust port: a run of it
+/// (`bun …/src/cli/main.ts merge enqueue`) is an `overlord` call, judged by the same rules.
 fn overlord_main(file: &str) -> bool {
     file == "cli/main.ts" || file.ends_with("/cli/main.ts")
 }
@@ -1328,7 +1329,7 @@ fn interpreter_stdin(cmd: &Command, ctx: &Ctx<'_>) -> Check {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_set_option, read_names, read_takes_value};
+    use super::{is_set_option, read_builtin_targets, read_takes_value};
 
     // TS `/^-[ers]*[adinNptu]$/`: "-p", "-rsa", "-n" take a value; "-r", "-x", "p" do not.
     #[test]
@@ -1343,7 +1344,7 @@ mod tests {
             .iter()
             .map(|a| (*a).to_owned())
             .collect();
-        assert_eq!(read_names(&args), ["a", "b"]);
+        assert_eq!(read_builtin_targets(&args), ["a", "b"]);
     }
 
     // TS SET_OPTION: "-euo", "+x" are options; "-", "--", "-e1", "a" are not.

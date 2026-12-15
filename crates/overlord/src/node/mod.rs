@@ -43,6 +43,7 @@ pub mod session;
 pub mod tail;
 pub mod transcript;
 pub mod transfer;
+pub mod upgrade_failures;
 pub mod uplink;
 pub mod wire;
 

@@ -26,8 +26,8 @@ pub struct EntityState {
 }
 
 impl EntityState {
-    /// `{entity, removed, row, upgrade?}`, as `JSON.stringify` writes TS's state. `removed` is always false:
-    /// `ticket.removed`, the only kind that set it, was the subject entity's; the stored state keeps the key.
+    /// `{entity, removed, row, upgrade?}`, the stored state's shape. `removed` is always false: `ticket.removed`, the
+    /// only kind that set it, was the subject entity's; the stored state keeps the key.
     pub fn to_value(&self) -> Value {
         let mut m = Map::new();
         m.insert("entity".into(), self.entity.to_value());

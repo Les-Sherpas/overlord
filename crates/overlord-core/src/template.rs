@@ -80,7 +80,7 @@ pub fn render(template: &str, values: &Values, what: &str) -> Result<String, Err
 
 /// Every name `body` reads as a variable, in any branch, its attribute paths cut to the name (`KEY.size` → `KEY`); none
 /// when it does not parse.
-fn read_names(body: &str) -> BTreeSet<String> {
+fn placeholder_names(body: &str) -> BTreeSet<String> {
     ENV.template_from_str(body).map_or_else(
         |_| BTreeSet::new(),
         |compiled| compiled.undeclared_variables(false).into_iter().collect(),
@@ -91,7 +91,7 @@ fn read_names(body: &str) -> BTreeSet<String> {
 /// on purpose sits in `{% raw %}…{% endraw %}`, which yields nothing; a body that does not parse holds no placeholder
 /// it could render either, so it has none.
 pub fn known_placeholders(body: &str, names: &BTreeSet<String>) -> Vec<String> {
-    read_names(body)
+    placeholder_names(body)
         .into_iter()
         .filter(|name| names.contains(name))
         .collect()
@@ -100,7 +100,7 @@ pub fn known_placeholders(body: &str, names: &BTreeSet<String>) -> Vec<String> {
 /// The names `body` reads as variables, in any branch, that are not in `names`, sorted: what a render that takes
 /// other branches would refuse. A body that does not parse reads none ([`render`] says why it does not parse).
 pub fn unknown_placeholders(body: &str, names: &BTreeSet<String>) -> Vec<String> {
-    read_names(body)
+    placeholder_names(body)
         .into_iter()
         .filter(|name| !names.contains(name))
         .collect()

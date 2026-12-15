@@ -9,7 +9,7 @@ use crate::guard::path::{basename, resolve};
 use crate::guard::shell::Command;
 use crate::guard::{Probe, ProbeError, Rule, Who};
 use crate::json::SPACE;
-use crate::state::{API_PORT, CLIENT_FILE_TAIL, SECRET_FILES, STATE_TAIL};
+use crate::state::{API_PORT, API_PORT_ENV, CLIENT_FILE_TAIL, SECRET_FILES, STATE_TAIL};
 
 use super::context::{Check, Ctx, compile, guard_path, hit};
 use super::expand::stdin_text;
@@ -107,7 +107,7 @@ static HOST_HELPERS: LazyLock<Regex> = LazyLock::new(|| {
 /// own.
 fn calls_api(text: &str, probe: &dyn Probe) -> Result<bool, ProbeError> {
     let port = probe
-        .env("OVERLORD_API_PORT")?
+        .env(API_PORT_ENV)?
         .unwrap_or_else(|| API_PORT.to_string());
     Ok(BEARER.is_match(text)
         && LOOPBACK

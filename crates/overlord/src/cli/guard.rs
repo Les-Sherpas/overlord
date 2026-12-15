@@ -12,6 +12,7 @@ use std::sync::Arc;
 use overlord_core::Env;
 use overlord_core::Error;
 use overlord_core::cli::argv::Opt;
+use overlord_core::clock::to_ms;
 use overlord_core::exec::Abort;
 use overlord_core::guard::RowRef;
 use overlord_core::state::StateDir;
@@ -19,9 +20,9 @@ use serde_json::{Map, Value, json};
 
 use super::{Ctx, Handler, LeafKind, Output, Registry};
 use crate::caller::{Principal, proven_spawned};
-use crate::github_app::daemon::{DaemonGithub, GhAuth};
+use crate::github_app::daemon::DaemonGithub;
 use crate::guard::check::{check, launches, request_of};
-use crate::guard::facts::{facts_of, protected_cached, protected_of, repo_named};
+use crate::guard::facts::{facts_of, protected_branches};
 use crate::guard::session::identity;
 use crate::processes::files::{self, port_of, processes_dir, valid_id};
 use crate::processes::host::leads_group;
@@ -68,15 +69,12 @@ async fn guard_facts(ctx: Ctx) -> Result<Output, Error> {
     let session = proven_spawned(&ctx.caller());
     let mut facts = facts_of(ctx.db()?, ctx.key()?, asked, session.as_deref(), ctx.now)?;
     if let Some(repo) = ctx.args.str("protected") {
-        repo_named(repo)?;
-        let auth = if protected_cached(repo, ctx.now) {
-            GhAuth::active()
-        } else {
+        facts.protected_branches = protected_branches(ctx.exec.as_ref(), repo, ctx.now, || async {
             DaemonGithub::shared(&ctx.env)
                 .auth(&ctx.exec, repo, None)
-                .await?
-        };
-        facts.protected_branches = protected_of(ctx.exec.as_ref(), &auth, repo, ctx.now)?;
+                .await
+        })
+        .await?;
     }
     Ok(Output::Json(
         serde_json::to_value(facts).map_err(|e| Error::internal(e.to_string()))?,
@@ -249,7 +247,7 @@ pub(crate) async fn run_process_request(
     emit: &(dyn Fn(&Value) + Send + Sync),
 ) -> Result<(), Error> {
     let (id, params) = run_request_of(request, base)?;
-    let now = Arc::new(move || clock.now() * 1000.0);
+    let now = Arc::new(move || to_ms(clock.now()));
     let report = |text: &str| emit(&json!({ "update": text }));
     let outcome = run_remote(env, now, &id, &params, Some(abort), Some(&report)).await;
     emit(&answer_of(&outcome));
@@ -278,7 +276,7 @@ fn file_queue(ctx: &Ctx) -> Result<FileQueue, Error> {
     let clock = Arc::clone(&ctx.clock);
     Ok(FileQueue {
         dir: processes_dir(StateDir::resolve(&ctx.env)?.path()),
-        now_ms: Box::new(move || clock.now() * 1000.0),
+        now_ms: Box::new(move || to_ms(clock.now())),
     })
 }
 
@@ -447,7 +445,7 @@ fn guard_queue_on(ctx: &Ctx) -> Result<Output, Error> {
     ))
 }
 
-/// Add the hidden guard verbs. They are Rust-only: absent from help and from TS's tree.
+/// Add the hidden guard verbs: absent from help and from the verb tree.
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.add_hidden(
         "guard facts",

@@ -1,7 +1,8 @@
 //! The user's ladder: the five levels one main-only setting picks for an act the guard refuses by default, shared by
 //! `gh pr merge --admin` (`merge.admin`, [`super::admin_grants`]) and a plain `git push` to a protected branch
-//! (`guard.push`, [`super::push_grants`]). Each module keeps its own table, its own scope (a pull request, a branch) and
-//! its own texts; the levels, what each does, when a yes lapses and when tightening the ladder voids it live here.
+//! (`guard.push`, [`super::push_grants`]). Each module keeps its own scope (a pull request, a branch), its own event log
+//! and its own texts; the levels, what each does, when a yes lapses, when tightening the ladder voids it and the rows of
+//! the yeses ([`GrantTable`]) live here.
 //!
 //! - `on` (the default): refused, always; a yes changes nothing.
 //! - `ask-every-time`: refused until the user's yes; the act it lets through spends it.
@@ -15,6 +16,8 @@
 
 use overlord_core::Error;
 use overlord_db::Db;
+use rusqlite::params;
+use rusqlite::types::{FromSql, ToSql};
 
 use crate::config::stored::{
     ADMIN_MERGE, ADMIN_MERGE_WINDOW, ADMIN_MERGE_WINDOW_MINUTES, LADDER_LEVEL_DEFAULT,
@@ -176,6 +179,112 @@ impl Ladder {
         } else {
             None
         })
+    }
+}
+
+/// A ladder's table of yeses, one row per workspace, repository (stored lowercased), scope and session: `scope` is the
+/// column that narrows a yes within its repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrantTable {
+    pub table: &'static str,
+    pub scope: &'static str,
+}
+
+/// `merge.admin`'s yeses, scoped to a pull request (`0`: the whole repository).
+pub const ADMIN_MERGE_GRANTS: GrantTable = GrantTable {
+    table: "admin_merge_grant",
+    scope: "pr",
+};
+
+/// `guard.push`'s yeses, scoped to a branch.
+pub const PROTECTED_PUSH_GRANTS: GrantTable = GrantTable {
+    table: "protected_push_grant",
+    scope: "branch",
+};
+
+/// One row of a [`GrantTable`], its scope `S` the ladder's (a pull request number, a branch name).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GrantRow<S> {
+    pub repo: String,
+    pub scope: S,
+    pub session: String,
+    pub level: String,
+    pub granted_by: String,
+    pub granted_ts: f64,
+    pub expires_ts: Option<f64>,
+}
+
+impl GrantTable {
+    /// Every yes of `key` (of `repo` alone when named), by repository, scope and session.
+    pub fn read<S: FromSql>(
+        &self,
+        db: &Db,
+        key: &str,
+        repo: Option<&str>,
+    ) -> Result<Vec<GrantRow<S>>, Error> {
+        let (table, scope) = (self.table, self.scope);
+        let mut stmt = db.conn().prepare(&format!(
+            "SELECT repo, {scope}, session, level, granted_by, granted_ts, expires_ts FROM {table}
+              WHERE workspace=?1 AND (?2 IS NULL OR repo=lower(?2)) ORDER BY repo, {scope}, session"
+        ))?;
+        let rows = stmt
+            .query_map(params![key, repo], |r| {
+                Ok(GrantRow {
+                    repo: r.get(0)?,
+                    scope: r.get(1)?,
+                    session: r.get(2)?,
+                    level: r.get(3)?,
+                    granted_by: r.get(4)?,
+                    granted_ts: r.get(5)?,
+                    expires_ts: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Store `row`, replacing the yes its repository, scope and session already had.
+    pub fn upsert<S: ToSql>(&self, db: &Db, key: &str, row: &GrantRow<S>) -> Result<(), Error> {
+        let (table, scope) = (self.table, self.scope);
+        db.conn().execute(
+            &format!(
+                "INSERT INTO {table} (workspace, repo, {scope}, session, level, granted_by, granted_ts, expires_ts)
+                 VALUES (?1,lower(?2),?3,?4,?5,?6,?7,?8)
+                 ON CONFLICT(workspace, repo, {scope}, session) DO UPDATE SET
+                   level=excluded.level, granted_by=excluded.granted_by, granted_ts=excluded.granted_ts,
+                   expires_ts=excluded.expires_ts"
+            ),
+            params![
+                key,
+                row.repo,
+                row.scope,
+                row.session,
+                row.level,
+                row.granted_by,
+                row.granted_ts,
+                row.expires_ts
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Delete `session`'s yes on `scope` of `repo`.
+    pub fn delete<S: ToSql + ?Sized>(
+        &self,
+        db: &Db,
+        key: &str,
+        repo: &str,
+        scope: &S,
+        session: &str,
+    ) -> Result<(), Error> {
+        let (table, scope_column) = (self.table, self.scope);
+        db.conn().execute(
+            &format!(
+                "DELETE FROM {table} WHERE workspace=?1 AND repo=lower(?2) AND {scope_column}=?3 AND session=?4"
+            ),
+            params![key, repo, scope, session],
+        )?;
+        Ok(())
     }
 }
 

@@ -3,7 +3,7 @@
 //! session's own tabs. A path whose proof does not hold, whose session is gone or retired, or whose role may not use the
 //! browser is a plain 404: nothing says which part failed. Not part of `/api`; bound to loopback only.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -19,8 +19,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use super::gateway::Browser;
-use super::{allowed, proof_holds};
-use crate::api::token::ensure_browser_key;
+use super::{allowed, ensure_browser_key, proof_holds};
 use crate::session_access::access_profile;
 use crate::store::sessions::find_session;
 
@@ -38,7 +37,7 @@ struct Gateway {
 impl Gateway {
     /// The session `session`, when `proof` is its own and it is live and allowed the browser.
     fn authorize(&self, session: &str, proof: &str) -> bool {
-        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        let db = crate::locks::lock(&self.db);
         let Ok(Some(found)) = find_session(&db, session, None) else {
             return false;
         };

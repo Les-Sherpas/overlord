@@ -44,8 +44,8 @@ use crate::vigie::merge::{health, health_row, in_workspace_row, merge};
 /// How long one catalog read answers `GET /models`, in seconds.
 const MODELS_TTL: f64 = 60.0;
 
-/// What this group may be handed instead of its production default: TS's `fetchCatalog`. A row's own verb (TS
-/// `ownVerb`) runs through `ApiDeps::verbs`.
+/// What this group may be handed instead of its production default: the model catalog's reader. A row's own verb
+/// runs through `ApiDeps::verbs`.
 #[derive(Default, Clone)]
 pub struct SettingsSeams {
     pub fetch_catalog: Option<CatalogFn>,

@@ -489,16 +489,16 @@ async fn frames_held_past_a_missing_seq_are_capped_and_the_node_closed_past_the_
 #[test]
 fn taking_a_seq_is_once_and_the_frames_held_ahead_never_pass_the_cap() {
     let mut taken = super::Taken::default();
-    assert_eq!(taken.take(1), super::Took::New);
-    assert_eq!(taken.take(1), super::Took::Again);
+    assert_eq!(taken.admit_seq(1), super::Took::New);
+    assert_eq!(taken.admit_seq(1), super::Took::Again);
     for seq in 0..u64::try_from(TAKEN_AHEAD_MAX).unwrap() {
-        assert_eq!(taken.take(u64::MAX - seq), super::Took::New);
+        assert_eq!(taken.admit_seq(u64::MAX - seq), super::Took::New);
     }
-    assert_eq!(taken.take(1_000), super::Took::TooFarAhead);
+    assert_eq!(taken.admit_seq(1_000), super::Took::TooFarAhead);
     assert_eq!(taken.ahead.len(), TAKEN_AHEAD_MAX);
-    assert_eq!(taken.take(u64::MAX), super::Took::Again);
+    assert_eq!(taken.admit_seq(u64::MAX), super::Took::Again);
     assert_eq!(
-        taken.take(2),
+        taken.admit_seq(2),
         super::Took::New,
         "the next in order is always taken"
     );

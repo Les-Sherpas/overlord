@@ -1,7 +1,10 @@
 //! What a merge slot reads off GitHub through `gh`: a pull request's state, base and head, the checks on its head, and
-//! the repository facts it merges by (its name, default branch and merge method), read at each use and never kept. Sync over [`Exec`]; async callers wrap it once in `spawn_blocking`.
+//! the repository facts it merges by (its name, default branch and merge method), read at each use and never kept; and
+//! what the land ([`super::land`]) reads and asks of a called slot's pull request ([`LandView`], [`update_branch`],
+//! [`merge_pr`]). Sync over [`Exec`]; async callers wrap it once in `spawn_blocking`.
 
 use overlord_core::Error;
+use overlord_core::conventional::SquashMessage;
 use overlord_core::exec::{Call, Exec};
 use overlord_core::github::{PrChecks, PrState, RollupItem, checks_of};
 use overlord_core::json::js_trim;
@@ -134,6 +137,11 @@ pub fn names_dependency(body: &str) -> bool {
 const PR_FIELDS: &str =
     "state,title,headRefOid,headRefName,baseRefName,mergeCommit,files,body,statusCheckRollup";
 
+/// The error of a `gh` call that failed: the call, then `gh`'s words.
+fn gh_failed(call: &str, err: &str) -> Error {
+    Error::internal(format!("{call}: {}", js_trim(err)))
+}
+
 fn read_pr_with(exec: &dyn Exec, env: &Env, repo: &str, pr: u64) -> Result<PrView, Error> {
     let number = pr.to_string();
     let read = exec.run(&call_with(
@@ -143,10 +151,7 @@ fn read_pr_with(exec: &dyn Exec, env: &Env, repo: &str, pr: u64) -> Result<PrVie
         env,
     ));
     if read.code != 0 {
-        return Err(Error::internal(format!(
-            "gh pr view {repo}#{pr}: {}",
-            js_trim(&read.err)
-        )));
+        return Err(gh_failed(&format!("gh pr view {repo}#{pr}"), &read.err));
     }
     let view: PrJson = serde_json::from_str(&read.out)
         .map_err(|e| Error::internal(format!("gh pr view {repo}#{pr}: malformed reply: {e}")))?;
@@ -275,10 +280,7 @@ fn compare_status(
     let path = format!("repos/{repo}/compare/{commit}...{head}");
     let read = exec.run(&call_with(&["gh", "api", &path, "--jq", ".status"], env));
     if read.code != 0 {
-        return Err(Error::internal(format!(
-            "gh api {path}: {}",
-            js_trim(&read.err)
-        )));
+        return Err(gh_failed(&format!("gh api {path}"), &read.err));
     }
     Ok(match js_trim(&read.out) {
         "ahead" | "identical" => CompareStatus::Holds,
@@ -459,6 +461,192 @@ pub fn repo_name_of_id(exec: &dyn Exec, id: i64, auth: &GhAuth) -> Result<Option
             "gh api {path}: {}",
             js_trim(&ran.err)
         ))),
+    }
+}
+
+/// A pull request as the land reads it: `gh pr view --json` with what the merge depends on.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LandView {
+    pub state: PrState,
+    #[serde(rename = "headRefOid")]
+    pub head: String,
+    #[serde(rename = "baseRefName")]
+    pub base: String,
+    /// The pull request's head branch: the one branch a renumber may push to.
+    #[serde(default, rename = "headRefName")]
+    pub branch: String,
+    #[serde(default)]
+    pub is_draft: bool,
+    /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (GitHub still computing).
+    #[serde(default)]
+    pub mergeable: String,
+    /// GitHub's `mergeStateStatus`: `BEHIND`, `BLOCKED`, `CLEAN`, `DIRTY`, `DRAFT`, `HAS_HOOKS`, `UNKNOWN`, `UNSTABLE`.
+    #[serde(default)]
+    pub merge_state_status: String,
+    #[serde(default, rename = "statusCheckRollup")]
+    pub rollup: Vec<RollupItem>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+const LAND_FIELDS: &str = "state,headRefOid,baseRefName,headRefName,isDraft,mergeable,mergeStateStatus,\
+                           statusCheckRollup,title,body";
+
+/// The pull request `repo#pr` as the land reads it.
+pub(crate) fn read_land_view(
+    exec: &dyn Exec,
+    env: &Env,
+    repo: &str,
+    pr: i64,
+) -> Result<LandView, Error> {
+    let number = pr.to_string();
+    let read = exec.run(&call_with(
+        &[
+            "gh",
+            "pr",
+            "view",
+            &number,
+            "--repo",
+            repo,
+            "--json",
+            LAND_FIELDS,
+        ],
+        env,
+    ));
+    if read.code != 0 {
+        return Err(gh_failed(&format!("gh pr view {repo}#{pr}"), &read.err));
+    }
+    serde_json::from_str(&read.out)
+        .map_err(|e| Error::internal(format!("gh pr view {repo}#{pr}: malformed reply: {e}")))
+}
+
+/// How many commits `base` has that `head` lacks.
+pub(crate) fn behind_by(
+    exec: &dyn Exec,
+    env: &Env,
+    repo: &str,
+    base: &str,
+    head: &str,
+) -> Result<i64, Error> {
+    let path = format!("repos/{repo}/compare/{base}...{head}");
+    let read = exec.run(&call_with(&["gh", "api", &path, "--jq", ".behind_by"], env));
+    if read.code != 0 {
+        return Err(gh_failed(&format!("gh api {path}"), &read.err));
+    }
+    js_trim(&read.out).parse().map_err(|_| {
+        Error::internal(format!(
+            "gh api {path}: behind_by is no number: {:?}",
+            read.out
+        ))
+    })
+}
+
+/// The parents of commit `sha`, first parent first.
+pub(crate) fn parents(
+    exec: &dyn Exec,
+    env: &Env,
+    repo: &str,
+    sha: &str,
+) -> Result<Vec<String>, Error> {
+    let path = format!("repos/{repo}/commits/{sha}");
+    let read = exec.run(&call_with(
+        &["gh", "api", &path, "--jq", "[.parents[].sha] | join(\" \")"],
+        env,
+    ));
+    if read.code != 0 {
+        return Err(gh_failed(&format!("gh api {path}"), &read.err));
+    }
+    Ok(js_trim(&read.out)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect())
+}
+
+/// What GitHub answered an update-branch or a merge the land asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// Done: for a merge, the commit it made.
+    Done(String),
+    /// The branch conflicts with its base.
+    Conflict(String),
+    /// Refused for another reason, in GitHub's words.
+    Refused(String),
+}
+
+fn refused_text(err: &str) -> String {
+    let text = js_trim(err);
+    if text.is_empty() {
+        "no reason given".to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// `PUT /repos/<repo>/pulls/<pr>/update-branch`, pinned to `head`: GitHub merges the base into the branch.
+pub(crate) fn update_branch(exec: &dyn Exec, env: &Env, repo: &str, pr: i64, head: &str) -> Asked {
+    let path = format!("repos/{repo}/pulls/{pr}/update-branch");
+    let expected = format!("expected_head_sha={head}");
+    let ran = exec.run(&call_with(
+        &["gh", "api", "-X", "PUT", &path, "-f", &expected],
+        env,
+    ));
+    if ran.code == 0 {
+        return Asked::Done(String::new());
+    }
+    not_done(&ran.err)
+}
+
+/// A refused update-branch or merge: a conflict when GitHub's words say so.
+fn not_done(err: &str) -> Asked {
+    let why = refused_text(err);
+    if why.to_ascii_lowercase().contains("conflict") {
+        Asked::Conflict(why)
+    } else {
+        Asked::Refused(why)
+    }
+}
+
+#[derive(Deserialize)]
+struct MergeReply {
+    sha: String,
+}
+
+/// `PUT /repos/<repo>/pulls/<pr>/merge` by `method`, pinned to `head`, with `message` for a squash.
+pub(crate) fn merge_pr(
+    exec: &dyn Exec,
+    env: &Env,
+    repo: &str,
+    pr: i64,
+    head: &str,
+    method: MergeMethod,
+    message: Option<&SquashMessage>,
+) -> Asked {
+    let path = format!("repos/{repo}/pulls/{pr}/merge");
+    let mut fields = vec![
+        format!("merge_method={}", method.as_str()),
+        format!("sha={head}"),
+    ];
+    if let Some(m) = message {
+        fields.push(format!("commit_title={}", m.subject));
+        if !m.body.is_empty() {
+            fields.push(format!("commit_message={}", m.body));
+        }
+    }
+    let mut argv: Vec<&str> = vec!["gh", "api", "-X", "PUT", &path];
+    for f in &fields {
+        argv.push("-f");
+        argv.push(f);
+    }
+    let ran = exec.run(&call_with(&argv, env));
+    if ran.code != 0 {
+        return not_done(&ran.err);
+    }
+    match serde_json::from_str::<MergeReply>(&ran.out) {
+        Ok(reply) => Asked::Done(reply.sha),
+        Err(e) => Asked::Refused(format!("merged, but its reply is malformed: {e}")),
     }
 }
 

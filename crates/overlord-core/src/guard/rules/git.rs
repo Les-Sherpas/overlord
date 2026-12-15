@@ -13,7 +13,7 @@ use crate::guard::target::in_scratch_area;
 use crate::guard::{RepoForm, Rule, Run, ScanKind};
 
 use super::context::{
-    Check, Ctx, DefKey, HEADS_PREFIX, OPAQUE, SHORT_FLAGS, Stop, copy_defs, current_branch, deeper,
+    Check, Ctx, DefKey, HEADS_PREFIX, OPAQUE, SHORT_FLAGS, Stop, current_branch, deeper,
     documentalist, hit, holds_git_config, is_protected, orchestrator, prefixed, record, scratch,
     shell_line,
 };
@@ -94,6 +94,13 @@ fn config_key(key: &str) -> String {
 /// config handed in on its command line or through the environment is refused before ([`Rule::GitConfigInjected`]).
 fn config_values(key: &str, ctx: &Ctx<'_>) -> Result<Vec<String>, Stop> {
     Ok(ctx.probe.config_all(&ctx.cwd, key)?)
+}
+
+/// Whether git reads `key` at `ctx.cwd` as true: it is set, and its last value is not false ([`git_false`]).
+fn config_true(key: &str, ctx: &Ctx<'_>) -> Result<bool, Stop> {
+    Ok(config_values(key, ctx)?
+        .last()
+        .is_some_and(|v| !git_false(v)))
 }
 
 /// Whether git reads a config value as false. Anything else reads as true here, an empty value too: `[push]
@@ -426,7 +433,7 @@ fn git_handed(args: &[String], ctx: &mut Ctx<'_>, mut handed: HandedConfig) -> C
 /// in it ([`holds_git_config`]), and the handed `alias.*` settings, which a `git` it runs still expands. Both are the
 /// child's own: they never reach the commands after it, nor the session's next call.
 fn shell_alias_child<'a>(inner: &Ctx<'a>, handed: &HandedConfig) -> Ctx<'a> {
-    let mut defs = copy_defs(&inner.defs.borrow());
+    let mut defs = inner.defs.borrow().clone();
     defs.vars
         .insert("GIT_CONFIG_PARAMETERS".to_owned(), OPAQUE.to_owned());
     let mut aliases = inner.aliases_written.borrow().clone();
@@ -949,8 +956,7 @@ fn push_refs(
         }
         return Ok(PushRefs::Specs(specs));
     }
-    let mirror = config_values(&format!("remote.{remote_name}.mirror"), ctx)?;
-    if mirror.last().is_some_and(|v| !git_false(v)) {
+    if config_true(&format!("remote.{remote_name}.mirror"), ctx)? {
         return Ok(PushRefs::Every);
     }
     if !configured.is_empty() {
@@ -1040,9 +1046,23 @@ fn pushes_submodules(spelled: Option<&str>, ctx: &Ctx<'_>) -> Result<bool, Stop>
     if let Some(mode) = config_values("push.recurseSubmodules", ctx)?.pop() {
         return Ok(pushes(&mode));
     }
-    Ok(config_values("submodule.recurse", ctx)?
-        .pop()
-        .is_some_and(|v| !git_false(&v)))
+    config_true("submodule.recurse", ctx)
+}
+
+/// A plain force in a push's arguments, which the orchestrator's push never makes: `--force`, `--prune`, or `f` in a
+/// short-flag cluster before any `o` (whose value the rest of the cluster is). Unlike [`PushArgs`]' `force`, a lease
+/// (`--force-with-lease`) is no plain force: it may replace the history a renumber rebased.
+fn plain_force(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        a == "--force"
+            || a == "--prune"
+            || (SHORT_FLAGS.is_match(a) && {
+                let flags = a
+                    .find('o')
+                    .map_or(a.as_str(), |o| a.get(..o).unwrap_or_default());
+                flags.contains('f')
+            })
+    })
 }
 
 /// The orchestrator's push: refused unless it stays on the machine (a scratch area) or it is the renumber a land asked
@@ -1070,32 +1090,17 @@ fn orchestrator_push(
     if pushes_to_scratch(remote, ctx)? {
         return Ok(None);
     }
-    let plain_force = args.iter().any(|a| {
-        a == "--force"
-            || a == "--prune"
-            || (SHORT_FLAGS.is_match(a) && {
-                let flags = a
-                    .find('o')
-                    .map_or(a.as_str(), |o| a.get(..o).unwrap_or_default());
-                flags.contains('f')
-            })
-    });
-    if *all || *del || plain_force || tags.every || tags.follow == Some(true) {
+    if *all || *del || plain_force(args) || tags.every || tags.follow == Some(true) {
         return refused();
     }
     let remote_name = push_remote_name(remote, ctx)?;
-    if tags.follow.is_none()
-        && config_values("push.followTags", ctx)?
-            .last()
-            .is_some_and(|v| !git_false(v))
-    {
+    if tags.follow.is_none() && config_true("push.followTags", ctx)? {
         return refused();
     }
     if pushes_submodules(recurse_submodules.as_deref(), ctx)? {
         return refused();
     }
-    let mirror = config_values(&format!("remote.{remote_name}.mirror"), ctx)?;
-    if mirror.last().is_some_and(|v| !git_false(v)) {
+    if config_true(&format!("remote.{remote_name}.mirror"), ctx)? {
         return refused();
     }
     let spelled: Vec<String> = if repo.is_none() {

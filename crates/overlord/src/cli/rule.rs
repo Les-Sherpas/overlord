@@ -29,7 +29,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
 }
 
 /// One rule as `list` prints it: whether this workspace amended or added it, whether the repo moved under it, and an
-/// amendment's text. Keys in TS's order.
+/// amendment's text. Keys in their printed order.
 fn rule_row(r: &RuleState) -> Map<String, Value> {
     let mut row = Map::new();
     row.insert("added".to_owned(), r.added().into());

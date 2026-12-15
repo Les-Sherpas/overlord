@@ -176,6 +176,13 @@ pub enum PutOutcome {
     Unreadable,
 }
 
+/// A change's journal entry (`secret_events`): when, in whole seconds, and who made it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Journal<'a> {
+    pub ts: i64,
+    pub by: &'a str,
+}
+
 /// The store on one db handle, in one environment: its recipient, identity file and actor.
 #[derive(Debug, Clone, Copy)]
 pub struct SecretStore<'a> {
@@ -242,16 +249,21 @@ impl<'a> SecretStore<'a> {
 
     fn record(
         conn: &rusqlite::Connection,
-        scope: Scope,
-        name: &str,
+        (scope, name): (Scope, &str),
         kind: EventKind,
-        ts: i64,
-        by: &str,
         hint: Option<&str>,
+        journal: Journal<'_>,
     ) -> rusqlite::Result<()> {
         conn.execute(
             "INSERT INTO secret_events (scope, name, kind, ts, by, hint) VALUES (?, ?, ?, ?, ?, ?)",
-            params![scope.name(), name, kind.name(), ts, by, hint],
+            params![
+                scope.name(),
+                name,
+                kind.name(),
+                journal.ts,
+                journal.by,
+                hint
+            ],
         )?;
         Ok(())
     }
@@ -268,28 +280,30 @@ impl<'a> SecretStore<'a> {
         kind: PutKind,
     ) -> Result<PutOutcome, Error> {
         let by = actor(self.env);
+        let journal = Journal { ts, by: &by };
         self.db.tx(|conn| {
             Ok::<_, Error>(Self::write_on(
-                conn, scope, name, sealed, hint, ts, kind, &by,
+                conn,
+                (scope, name),
+                sealed,
+                hint,
+                kind,
+                journal,
             )?)
         })
     }
 
-    /// [`Self::write`] on a connection already inside a transaction, journalled as `by`.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one row's columns and its journal entry"
-    )]
+    /// [`Self::write`] of `target` on a connection already inside a transaction, journalled as `journal` says.
     pub(super) fn write_on(
         conn: &rusqlite::Connection,
-        scope: Scope,
-        name: &str,
+        target: (Scope, &str),
         sealed: &[u8],
         hint: Option<&str>,
-        ts: i64,
         kind: PutKind,
-        by: &str,
+        journal: Journal<'_>,
     ) -> rusqlite::Result<PutOutcome> {
+        let (scope, name) = target;
+        let ts = journal.ts;
         let had = conn.execute(
             "UPDATE secrets SET sealed=?, hint=?, rotated_ts=? WHERE scope=? AND name=?",
             params![sealed, hint, ts, scope.name(), name],
@@ -305,7 +319,7 @@ impl<'a> SecretStore<'a> {
             (false, PutKind::Set) => EventKind::Set,
             (false, PutKind::Import) => EventKind::Import,
         };
-        Self::record(conn, scope, name, event, ts, by, hint)?;
+        Self::record(conn, target, event, hint, journal)?;
         Ok(if had {
             PutOutcome::Rotated
         } else {
@@ -348,24 +362,27 @@ impl<'a> SecretStore<'a> {
     /// Delete one secret, keeping its events; false when it is not stored.
     pub fn remove(&self, scope: Scope, name: &str, now: f64) -> Result<bool, Error> {
         let by = actor(self.env);
+        let journal = Journal {
+            ts: whole_seconds(now),
+            by: &by,
+        };
         self.db
-            .tx(|conn| Ok::<_, Error>(Self::remove_on(conn, scope, name, whole_seconds(now), &by)?))
+            .tx(|conn| Ok::<_, Error>(Self::remove_on(conn, (scope, name), journal)?))
     }
 
-    /// [`Self::remove`] on a connection already inside a transaction, journalled as `by`.
+    /// [`Self::remove`] of `target` on a connection already inside a transaction, journalled as `journal` says.
     pub(super) fn remove_on(
         conn: &rusqlite::Connection,
-        scope: Scope,
-        name: &str,
-        ts: i64,
-        by: &str,
+        target: (Scope, &str),
+        journal: Journal<'_>,
     ) -> rusqlite::Result<bool> {
+        let (scope, name) = target;
         let gone = conn.execute(
             "DELETE FROM secrets WHERE scope=? AND name=?",
             [scope.name(), name],
         )? > 0;
         if gone {
-            Self::record(conn, scope, name, EventKind::Delete, ts, by, None)?;
+            Self::record(conn, target, EventKind::Delete, None, journal)?;
         }
         Ok(gone)
     }

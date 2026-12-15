@@ -3,7 +3,7 @@
 //! instance admin ([`super::hub::HubAdmin`]). The instance is named after the node's id, which is never reused. The key
 //! goes to the node in its enrollment reply and nowhere else: the central keeps the instance's name, never its key.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::{Env, Error};
 use overlord_db::Db;
@@ -12,15 +12,12 @@ use overlord_node_proto::enroll::{EnrollReply, MimicGrant, NodePublicKey};
 use super::config::{self, URL_ROW};
 use super::error::MimicError;
 use super::hub::{HubAdmin, Removal};
+use crate::locks::lock;
 use crate::node::enroll;
 use crate::node::registry::{self, Revoked};
 
 /// One enrollment at a time in this overlordd: an instance is cleared, minted and recorded before the next one starts.
 static ENROLLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-fn lock(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// Redeem `code` with `public_key` and give the node its own Mimic hub key: the code is checked, the hub instance named
 /// after the node minted (any leftover of that name, from an enrollment cut short, removed first), then the code

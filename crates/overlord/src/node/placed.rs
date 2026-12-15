@@ -27,7 +27,7 @@
 pub(crate) mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -136,7 +136,7 @@ impl PlacedSessions {
     /// The placements and abandoned sessions `db` holds, kept there from now on.
     pub fn load(db: Arc<Mutex<Db>>) -> Result<PlacedSessions, Error> {
         let (rows, abandoned) = {
-            let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+            let db = crate::locks::lock(&db);
             (store::placements(&db)?, store::abandoned(&db)?)
         };
         Ok(PlacedSessions {
@@ -151,21 +151,16 @@ impl PlacedSessions {
     }
 
     fn sessions(&self) -> MutexGuard<'_, BTreeMap<String, Placed>> {
-        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.sessions)
     }
 
     fn abandoned_set(&self) -> MutexGuard<'_, BTreeSet<(String, NodeId)>> {
-        self.abandoned
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.abandoned)
     }
 
     /// `write` in one transaction of the db.
     fn write(&self, write: impl FnOnce(&Connection) -> Result<(), Error>) -> Result<(), Error> {
-        self.db
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .tx(write)
+        crate::locks::lock(&self.db).tx(write)
     }
 
     /// [`PlacedSessions::write`] for a change already made in memory: whether it was saved. A failure is logged, and a
@@ -487,10 +482,7 @@ impl PlacedSessions {
         if behind.is_empty() {
             return;
         }
-        let saved = store::save_events_through(
-            &self.db.lock().unwrap_or_else(PoisonError::into_inner),
-            &behind,
-        );
+        let saved = store::save_events_through(&crate::locks::lock(&self.db), &behind);
         match saved {
             Ok(()) => {
                 for (session, through) in behind {

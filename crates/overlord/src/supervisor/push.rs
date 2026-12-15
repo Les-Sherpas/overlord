@@ -15,6 +15,7 @@ use overlord_db::Db;
 use serde::Serialize;
 
 use super::tickets::{Due, DueKind, Observed, Ticket, js_round, tickets};
+use crate::clip::{clip_chars, one_line};
 use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell as tell_session};
 use crate::store::sessions::main_name;
@@ -47,13 +48,7 @@ fn minutes(seconds: Option<i64>) -> i64 {
 
 /// The text on one line, at most `max` characters (an ellipsis when cut).
 fn cut(text: &str, max: usize) -> String {
-    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() <= max {
-        return one;
-    }
-    let mut out: String = one.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
+    clip_chars(&one_line(text), max)
 }
 
 /// The pull request and sha READY holds on, as far as overlord knows them.

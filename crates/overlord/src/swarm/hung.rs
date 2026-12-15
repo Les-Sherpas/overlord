@@ -8,7 +8,7 @@
 //! nothing here may kill it.
 
 use overlord_core::json::js_number;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -25,11 +25,11 @@ use crate::config::stored::{
     TOOL_CALL_GRACE_SETTING,
 };
 use crate::daemon::boot::Pass;
+use crate::future::BoxFuture;
 use crate::locks::lock;
 use crate::notice::{Notice, OVERLORD};
 use crate::profile::Profile;
-use crate::reviewer::requests::take_back_from;
-use crate::rpc::backend::BoxFuture;
+use crate::reviewer::requests::{held_requests, take_back_from};
 use crate::session_files::entry::{Entry, as_entry, entry_ts, message_of, object_of, tail_lines};
 use crate::session_host::{PROGRAM, SessionPane, pane_session};
 use crate::store::sessions::session_file_of;
@@ -446,6 +446,7 @@ pub async fn hung_idle(
             .filter(|a| a.profile == Some(Profile::Reviewer));
         sessions.chain(reviewers).map(Watched::from).collect()
     };
+    forget_unwatched(&lock(db), key, &watched, episodes);
     for w in watched {
         let Some(pane_id) = w.pane.filter(|p| !p.is_empty()) else {
             continue;
@@ -495,6 +496,20 @@ pub async fn hung_idle(
         }
     }
     Ok(out)
+}
+
+/// Drops the episodes of workspace `key`'s sessions this pass no longer watches (retired or gone), so the map does not
+/// outlive them. A told one stays while its reviewer still holds a review: [`hung_all`] takes it back on every pass
+/// its episode stands (and one whose holdings cannot be read stays until they can).
+fn forget_unwatched(db: &Db, key: &str, watched: &[Watched], episodes: &mut HungEpisodes) {
+    let prefix = format!("{key}:");
+    let names: HashSet<&str> = watched.iter().map(|w| w.name.as_str()).collect();
+    episodes.retain(|id, episode| {
+        let Some(name) = id.strip_prefix(&prefix).filter(|n| !names.contains(n)) else {
+            return true;
+        };
+        episode.told && !held_requests(db, key, name).is_ok_and(|held| held.is_empty())
+    });
 }
 
 /// Every workspace's turn, in `wake_all`'s order: overlordd runs it after its wake pass. A reviewer overlordd could

@@ -33,6 +33,52 @@ pub enum Profile {
     Sweeper,
 }
 
+/// A session's role: what it may do, and the tools it sees. The main session is `Main` whatever its profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Main,
+    Builder,
+    Documentalist,
+    Reviewer,
+    Orchestrator,
+    Sweeper,
+}
+
+impl Role {
+    pub const ALL: [Role; 6] = [
+        Role::Main,
+        Role::Builder,
+        Role::Documentalist,
+        Role::Reviewer,
+        Role::Orchestrator,
+        Role::Sweeper,
+    ];
+
+    /// A session's profile as `caller::profile_in` reads it (and whether it is the main session); a session with no
+    /// row is a builder.
+    pub fn of(profile: Option<(Profile, bool)>) -> Role {
+        match profile {
+            Some((_, true)) => Role::Main,
+            Some((Profile::Reviewer, _)) => Role::Reviewer,
+            Some((Profile::Orchestrator, _)) => Role::Orchestrator,
+            Some((Profile::Sweeper, _)) => Role::Sweeper,
+            Some((Profile::Documentalist, _)) => Role::Documentalist,
+            Some((Profile::Lead | Profile::Worker, false)) | None => Role::Builder,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Role::Main => "main",
+            Role::Builder => "builder",
+            Role::Documentalist => "documentalist",
+            Role::Reviewer => "reviewer",
+            Role::Orchestrator => "orchestrator",
+            Role::Sweeper => "sweeper",
+        }
+    }
+}
+
 /// The prompt id of the Lead Personality: the voice the Lead reads after its System (`Profile::Lead.prompt_id()`).
 pub const LEAD_PERSONALITY_PROMPT_ID: &str = "lead-personality";
 

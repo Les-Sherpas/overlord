@@ -21,7 +21,7 @@ use crate::rpc::backend::BoxFuture;
 use crate::store::tickets::Closed;
 use crate::swarm::Swarm;
 use crate::swarm::hooks::Hooks;
-use crate::swarm::tickets::{CloseHook, HookFuture};
+use crate::swarm::tickets::CloseHook;
 
 /// The swarm's hooks, over whichever backend each workspace has set.
 #[derive(Debug)]
@@ -150,7 +150,7 @@ impl CloseHook for RetainOutcome {
         "memory retain"
     }
 
-    fn run<'a>(&'a self, swarm: &'a Swarm, key: &'a str, closed: &'a Closed) -> HookFuture<'a> {
+    fn run<'a>(&'a self, swarm: &'a Swarm, key: &'a str, closed: &'a Closed) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let db = lock(&swarm.db);
             match backend(&db, key) {

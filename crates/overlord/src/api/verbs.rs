@@ -1,5 +1,5 @@
 //! An `overlord` verb run by overlordd: for a client (`POST /api/verb`, as the principal its token proved) and for
-//! the user's signed-in session (TS's `ownVerb`, a settings row whose editor is another verb, and the panel actions whose
+//! the user's signed-in session (a settings row whose editor is another verb, and the panel actions whose
 //! Rust function lives behind its verb). Both go through the one dispatcher, [`Registry::run_as`](crate::cli::Registry::run_as).
 
 use std::fmt;

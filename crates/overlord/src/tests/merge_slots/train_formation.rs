@@ -458,8 +458,13 @@ fn a_slot_takes_only_a_pull_request_of_its_own_repository() {
     let s = Suite::new();
     let slot = s.order("fix-one", &[]).slot();
     let db = s.db();
-    let wrong_repo =
-        crate::merge::slots::attach(&db, KEY, slot, "Other/repo", "main", 10, SHA, T0).unwrap_err();
+    let other = crate::merge::facts::HeadOf {
+        repo: "Other/repo",
+        pr: 10,
+        base: "main",
+        sha: SHA,
+    };
+    let wrong_repo = crate::merge::slots::attach(&db, KEY, slot, &other, T0).unwrap_err();
     assert!(
         wrong_repo.message().contains("is for"),
         "{}",

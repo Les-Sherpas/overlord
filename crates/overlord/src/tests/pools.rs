@@ -1071,6 +1071,66 @@ async fn a_review_that_could_not_be_taken_back_is_taken_back_on_the_next_pass() 
     );
 }
 
+#[tokio::test]
+async fn the_episode_of_a_retired_session_is_forgotten() {
+    let mut fx = HungFx::new();
+    fx.session("BeeOne", "working");
+    let stuck = fx.session_file(&call(T0 - 700.0, "a", "bash", Some(300.0)));
+    assert_eq!(fx.pass(&stuck, T0).await.restarted, ["BeeOne"]);
+    assert_eq!(fx.episodes.len(), 1);
+    sql(
+        &fx.db,
+        "UPDATE sessions SET retired_ts=? WHERE workspace=? AND name='BeeOne'",
+        rusqlite::params![T0 + 30.0, HUNG_KEY],
+    );
+    assert_eq!(fx.pass(&stuck, T0 + 60.0).await, outcome(&[], &[]));
+    assert!(fx.episodes.is_empty());
+}
+
+#[tokio::test]
+async fn a_retired_reviewer_s_told_episode_stays_until_its_review_is_taken_back() {
+    let mut fx = HungFx::new();
+    fx.reviewer("Rex");
+    {
+        let db = fx.db.lock().unwrap();
+        ticket(&db, HUNG_KEY, "s1", None, "s1");
+        merge_request(&db, HUNG_KEY, "o/r", None);
+        assign(&db, HUNG_KEY, T0).unwrap();
+    }
+    let stuck = fx.session_file(&call(T0 - 700.0, "a", "bash", Some(300.0)));
+    sql(
+        &fx.db,
+        "UPDATE sessions SET session_file=? WHERE profile='reviewer' AND workspace=? AND name='Rex'",
+        rusqlite::params![stuck.to_string_lossy(), HUNG_KEY],
+    );
+    sql(
+        &fx.db,
+        "CREATE TRIGGER locked BEFORE UPDATE ON review_requests BEGIN SELECT RAISE(ABORT, 'database is locked'); END",
+        rusqlite::params![],
+    );
+    *fx.fail_relaunch.lock().unwrap() = true;
+    let now = || T0 + 10.0;
+    let mut episodes = std::mem::take(&mut fx.episodes);
+    hung_all(&fx.db, &now, &fx, &mut episodes).await.unwrap();
+    sql(
+        &fx.db,
+        "UPDATE sessions SET retired_ts=? WHERE workspace=? AND name='Rex'",
+        rusqlite::params![T0 + 5.0, HUNG_KEY],
+    );
+    hung_all(&fx.db, &now, &fx, &mut episodes).await.unwrap();
+    assert!(
+        episodes.contains_key(&format!("{HUNG_KEY}:Rex")),
+        "it still holds its review"
+    );
+
+    sql(&fx.db, "DROP TRIGGER locked", rusqlite::params![]);
+    hung_all(&fx.db, &now, &fx, &mut episodes).await.unwrap();
+    let r = &open_requests(&fx.db.lock().unwrap(), HUNG_KEY).unwrap()[0];
+    assert_eq!(r.state, RequestState::Waiting);
+    hung_all(&fx.db, &now, &fx, &mut episodes).await.unwrap();
+    assert!(episodes.is_empty());
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // provider fallback
 

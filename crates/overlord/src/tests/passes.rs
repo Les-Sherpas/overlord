@@ -1901,7 +1901,7 @@ async fn a_slot_whose_pull_request_is_live_at_the_destination_is_cancelled_there
     assert_eq!(slot_place(&fx, 5), "o/r-old cancelled");
     assert_eq!(slot_place(&fx, 6), "o/r-old ready");
     assert_eq!(
-        crate::store::task_links::merge_slot_prs(&fx.db(), KEY, "old").unwrap(),
+        crate::merge::slots::prs_of_ticket(&fx.db(), KEY, "old").unwrap(),
         [("o/r-old".to_owned(), 7), ("o/r-old".to_owned(), 7)]
     );
     let sent = fx.told.sent();

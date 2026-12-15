@@ -74,9 +74,6 @@ pub fn ensure_train_for_slot(db: &Db, key: &str, slot: &Slot, now: f64) -> Resul
     db.tx(|_| ensure_train_of_slot(db, key, slot, now))
 }
 
-/// The name `cli/merge.rs` calls [`ensure_train_for_slot`] by, until that file is free to edit.
-pub use ensure_train_for_slot as train_for_slot;
-
 /// A train as a slot (for the notices that speak of one): the slot of its own pull request, else its driver's slot.
 pub fn train_slot(db: &Db, key: &str, t: &Train) -> Result<Option<Slot>, Error> {
     match t.slot_no {

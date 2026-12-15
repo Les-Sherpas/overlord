@@ -125,69 +125,7 @@ fn install_npm(pin: &Pin, root: &Path, env: &Env, exec: &dyn Exec) -> Result<Str
     let dir = root.join("tools").join(&rel_dir);
     let fresh = !dir.exists();
     if fresh {
-        let node = find_program(env, "node").ok_or_else(|| {
-            "node: not found in the runtime's bin/ or on PATH: `overlord doctor --host --fix --tool node`".to_owned()
-        })?;
-        let npm = find_program(env, "npm").ok_or_else(|| {
-            "npm: not found in the runtime's bin/ or on PATH: `overlord doctor --host --fix --tool node`".to_owned()
-        })?;
-        let tools = root.join("tools");
-        std::fs::create_dir_all(&tools).map_err(|e| io("tools", &e))?;
-        let work = tempfile::Builder::new()
-            .prefix("overlord-tool-")
-            .tempdir_in(&tools)
-            .map_err(|e| io("tempdir", &e))?;
-        std::fs::write(work.path().join("package.json"), manifest)
-            .map_err(|e| io("package.json", &e))?;
-        std::fs::write(work.path().join("package-lock.json"), lock)
-            .map_err(|e| io("package-lock.json", &e))?;
-        // npm's own shebang is `env node`: node's folder leads the PATH, wherever node is.
-        let node_dir = node.parent().map_or_default(s);
-        let path = format!("{node_dir}:{}", env.get("PATH").unwrap_or_default());
-        run(
-            exec,
-            "npm ci",
-            &Call::new([
-                s(&npm).as_str(),
-                "ci",
-                "--omit=dev",
-                "--ignore-scripts",
-                "--no-audit",
-                "--no-fund",
-            ])
-            .cwd(work.path())
-            .env_add("PATH", path)
-            .timeout(step_timeout(env)),
-        )?;
-        let package = work
-            .path()
-            .join("node_modules")
-            .join(&pin.name)
-            .join("package.json");
-        let installed: serde_json::Value = std::fs::read_to_string(&package)
-            .map_err(|e| io("installed package.json", &e))
-            .and_then(|text| {
-                serde_json::from_str(&text).map_err(|e| format!("installed package.json: {e}"))
-            })?;
-        let held = installed
-            .get("version")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("none");
-        if held != pin.version {
-            return Err(format!(
-                "npm ci: the lockfile holds {} {held}, pins.lock says {}",
-                pin.name, pin.version
-            ));
-        }
-        let cli = work
-            .path()
-            .join(pin.bins().first().map_or("", String::as_str));
-        if !cli.is_file() {
-            return Err(format!("npm ci: {} holds no {}", pin.name, cli.display()));
-        }
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| io("chmod", &e))?;
-        std::fs::rename(work.path(), &dir).map_err(|e| io("install", &e))?;
+        npm_install(pin, root, &dir, env, exec, manifest, lock)?;
     }
     let bin_dir = root.join("bin");
     std::fs::create_dir_all(&bin_dir).map_err(|e| io("bin", &e))?;
@@ -199,6 +137,88 @@ fn install_npm(pin: &Pin, root: &Path, env: &Env, exec: &dyn Exec) -> Result<Str
         if fresh { "installed" } else { "linked" },
         dir.display()
     ))
+}
+
+/// `npm ci` of the row's project in a temporary directory under `tools/`, checked (the installed version is the row's,
+/// its CLI is there and executable), then renamed to `dir`: a failed install leaves no `dir`.
+fn npm_install(
+    pin: &Pin,
+    root: &Path,
+    dir: &Path,
+    env: &Env,
+    exec: &dyn Exec,
+    manifest: &str,
+    lock: &str,
+) -> Result<(), String> {
+    let node = find_program(env, "node").ok_or_else(|| {
+        "node: not found in the runtime's bin/ or on PATH: `overlord doctor --host --fix --tool node`".to_owned()
+    })?;
+    let npm = find_program(env, "npm").ok_or_else(|| {
+        "npm: not found in the runtime's bin/ or on PATH: `overlord doctor --host --fix --tool node`".to_owned()
+    })?;
+    let tools = root.join("tools");
+    std::fs::create_dir_all(&tools).map_err(|e| io("tools", &e))?;
+    let work = tempfile::Builder::new()
+        .prefix("overlord-tool-")
+        .tempdir_in(&tools)
+        .map_err(|e| io("tempdir", &e))?;
+    std::fs::write(work.path().join("package.json"), manifest)
+        .map_err(|e| io("package.json", &e))?;
+    std::fs::write(work.path().join("package-lock.json"), lock)
+        .map_err(|e| io("package-lock.json", &e))?;
+    // npm's own shebang is `env node`: node's folder leads the PATH, wherever node is.
+    let node_dir = node.parent().map_or_default(s);
+    let path = format!("{node_dir}:{}", env.get("PATH").unwrap_or_default());
+    run(
+        exec,
+        "npm ci",
+        &Call::new([
+            s(&npm).as_str(),
+            "ci",
+            "--omit=dev",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+        ])
+        .cwd(work.path())
+        .env_add("PATH", path)
+        .timeout(step_timeout(env)),
+    )?;
+    check_installed_version(pin, work.path())?;
+    let cli = work
+        .path()
+        .join(pin.bins().first().map_or("", String::as_str));
+    if !cli.is_file() {
+        return Err(format!("npm ci: {} holds no {}", pin.name, cli.display()));
+    }
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| io("chmod", &e))?;
+    std::fs::rename(work.path(), dir).map_err(|e| io("install", &e))?;
+    Ok(())
+}
+
+/// The version `npm ci` installed under `work` must be the row's: the lockfile, not the pin, decides what npm fetches.
+fn check_installed_version(pin: &Pin, work: &Path) -> Result<(), String> {
+    let package = work
+        .join("node_modules")
+        .join(&pin.name)
+        .join("package.json");
+    let installed: serde_json::Value = std::fs::read_to_string(&package)
+        .map_err(|e| io("installed package.json", &e))
+        .and_then(|text| {
+            serde_json::from_str(&text).map_err(|e| format!("installed package.json: {e}"))
+        })?;
+    let held = installed
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("none");
+    if held != pin.version {
+        return Err(format!(
+            "npm ci: the lockfile holds {} {held}, pins.lock says {}",
+            pin.name, pin.version
+        ));
+    }
+    Ok(())
 }
 
 /// The row's download into `file`: a `gh:<repo>@<tag>/<asset>` source with gh, as each logged-in account until one can
@@ -774,6 +794,44 @@ mod tests {
                 format!("{} is not installed by overlord doctor", pin.name)
             );
         }
+    }
+
+    #[test]
+    fn an_npm_row_installs_once_into_its_versioned_dir_with_its_cli_executable_then_only_links() {
+        let root = tempfile::tempdir().unwrap();
+        let pin = crate::tool_pins::get(Kind::Npm, "lavish-axi").unwrap();
+        let env = npm_world(root.path(), &pin.version);
+        let dir = root
+            .path()
+            .join(format!("tools/lavish-axi-{}", pin.version));
+        let said = install(pin, &env, &RealExec::new(env.clone())).unwrap();
+        assert_eq!(
+            said,
+            format!("lavish-axi {} installed in {}", pin.version, dir.display())
+        );
+        let cli = dir.join("node_modules/lavish-axi/dist/cli.mjs");
+        assert_eq!(
+            std::fs::metadata(&cli).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("npm-args.txt")).unwrap(),
+            "ci --omit=dev --ignore-scripts --no-audit --no-fund\n"
+        );
+        assert_eq!(
+            std::fs::read_link(root.path().join("bin/lavish-axi")).unwrap(),
+            Path::new(&pin.link_target().unwrap())
+        );
+        let tools: Vec<_> = std::fs::read_dir(root.path().join("tools"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(tools.len(), 1, "no temporary install left: {tools:?}");
+        let again = install(pin, &env, &RealExec::new(env.clone())).unwrap();
+        assert_eq!(
+            again,
+            format!("lavish-axi {} linked in {}", pin.version, dir.display())
+        );
     }
 
     #[test]

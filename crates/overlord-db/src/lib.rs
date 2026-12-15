@@ -1,5 +1,5 @@
-//! overlord's SQLite db, built by `MIGRATIONS`: one schema (`schema.sql`, step 1) instead of TS's
-//! 103 migrations, and the forward migrations after it.
+//! overlord's SQLite db, built by `MIGRATIONS`: one schema (`schema.sql`, step 1), and the forward migrations after
+//! it.
 //!
 //! Every handle runs with WAL, foreign keys and a 10 s busy timeout. A db this code may migrate (`may_migrate`) is
 //! brought to `SCHEMA_VERSION`, and one already past it (an install rolled back over a migration) opens as it is: no
@@ -368,8 +368,8 @@ impl Db {
         };
         let code = code()?;
         if may_migrate(path, &code, &live_db_path(env), env) {
-            // Migrated on a handle of its own, closed before the handle callers get (as TS, whose statement cache
-            // needed it).
+            // Migrated on a handle of its own, closed before the handle callers get: their statements never see a
+            // schema that changed under them.
             let migrating = open()?;
             migrate(&migrating, MIGRATIONS)?;
             drop(migrating);

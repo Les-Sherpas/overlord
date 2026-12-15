@@ -18,7 +18,7 @@ use overlord_node_proto::{Body, EventBody, Frame, FrameId, NodeId, SpawnBody};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::{FrameSource, POLL_EVERY, serve};
-use crate::node::session::{NodeSessions, Outgoing};
+use crate::node::session::{NodeSessions, NodeSessionsConfig, Outgoing};
 use crate::node::uplink::OutboxFull;
 use crate::rpc::fake::{FakeHost, FakeRpc};
 
@@ -94,19 +94,24 @@ async fn a_stop_during_a_spawn_that_never_starts_ends_the_node_at_once_and_the_p
     let home = tempfile::tempdir().unwrap();
     let sent = Arc::new(Sent::default());
     let node = NodeSessions::new(
-        Arc::new(FakeHost::of(Arc::clone(&rpc))),
-        home.path().to_owned(),
-        "https://central.test",
-        Arc::<Sent>::clone(&sent),
-        Arc::new(clock.clone()),
-        Arc::new(FakeExec::new()),
-        home.path().join("snapshots"),
-        home.path().join("sessions"),
-        None,
-        crate::node::local_approval::NodeLocal::with(
-            std::sync::Arc::new(crate::node::local_approval::NoConfirm),
-            &std::env::temp_dir(),
-        ),
+        NodeSessionsConfig {
+            backend: Arc::new(FakeHost::of(Arc::clone(&rpc))),
+            home: home.path().to_owned(),
+            central: "https://central.test".to_owned(),
+            uplink: Arc::<Sent>::clone(&sent),
+            clock: Arc::new(clock.clone()),
+            exec: Arc::new(FakeExec::new()),
+            snapshots: home.path().join("snapshots"),
+            sessions_root: home.path().join("sessions"),
+            prompt: None,
+            local: crate::node::local_approval::NodeLocal::with(
+                std::sync::Arc::new(crate::node::local_approval::NoConfirm),
+                &std::env::temp_dir(),
+            ),
+            vault: None,
+            follow: None,
+            mesh_relay: None,
+        },
         &Env::empty(),
     );
     let (frames, frames_rx) = unbounded_channel();

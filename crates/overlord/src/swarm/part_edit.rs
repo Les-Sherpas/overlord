@@ -119,6 +119,22 @@ impl RuledBlock {
             RuledBlock::Footer => "footer",
         }
     }
+
+    /// This block's text in `doc`.
+    fn text_of(self, doc: &PromptDoc) -> &String {
+        match self {
+            RuledBlock::Header => &doc.header,
+            RuledBlock::Footer => &doc.footer,
+        }
+    }
+
+    /// This block's row in a workspace layer: `None` reads the repository's text.
+    fn row_of(self, layer: &mut Layer) -> &mut Option<BlockLayer> {
+        match self {
+            RuledBlock::Header => &mut layer.header,
+            RuledBlock::Footer => &mut layer.footer,
+        }
+    }
 }
 
 /// A rule a workspace adds to a ruled part.
@@ -459,19 +475,12 @@ fn set_block(
     ruled(p)?;
     check_text(&format!("the {}", block.name()), text, true)?;
     let shipped = p.shipped_doc()?;
-    let repo = match block {
-        RuledBlock::Header => &shipped.header,
-        RuledBlock::Footer => &shipped.footer,
-    };
-    let row = (text != repo).then(|| BlockLayer {
+    let repo = block.text_of(&shipped);
+    *block.row_of(layer) = (text != repo).then(|| BlockLayer {
         text: text.to_owned(),
         base_hash: p.shipped.map(|_| block_hash(repo)),
         set_ts: now,
     });
-    match block {
-        RuledBlock::Header => layer.header = row,
-        RuledBlock::Footer => layer.footer = row,
-    }
     Ok(())
 }
 
@@ -569,10 +578,7 @@ fn next_layer(
         PartOp::SetBlock { block, text } => set_block(p, &mut layer, *block, text, now)?,
         PartOp::ResetBlock { block } => {
             ruled(p)?;
-            match block {
-                RuledBlock::Header => layer.header = None,
-                RuledBlock::Footer => layer.footer = None,
-            }
+            *block.row_of(&mut layer) = None;
         }
         PartOp::SetBody { text } => {
             if p.kind != Kind::Prose {
@@ -765,26 +771,7 @@ fn promote_rules(
             return Err(Error::NotFound(format!("part `{}` has no rule `{id}`", p.id)).into());
         }
     }
-    let effective = effective_doc(db, key, p)?;
-    let block_text = |b: RuledBlock| match b {
-        RuledBlock::Header => effective.header.clone(),
-        RuledBlock::Footer => effective.footer.clone(),
-    };
-    let doc = PromptDoc {
-        header: match promote.block {
-            Some(RuledBlock::Header) => block_text(RuledBlock::Header),
-            _ => String::new(),
-        },
-        rules: views
-            .iter()
-            .filter(|v| promote.rules.contains(&v.rule.id))
-            .map(|v| v.rule.clone())
-            .collect(),
-        footer: match promote.block {
-            Some(RuledBlock::Footer) => block_text(RuledBlock::Footer),
-            _ => String::new(),
-        },
-    };
+    let doc = promotion_doc(db, key, p, promote, &views)?;
     insert_part(
         db,
         key,
@@ -809,38 +796,7 @@ fn promote_rules(
         Some(&note),
         by.now,
     )?;
-    for v in views.iter().filter(|v| promote.rules.contains(&v.rule.id)) {
-        match v.origin {
-            Origin::Workspace => source.rules.retain(|r| r.id != v.rule.id),
-            Origin::Repo => patch_rule(
-                p,
-                &mut source,
-                &views,
-                &v.rule.id,
-                &RulePatch {
-                    active: Some(false),
-                    ..RulePatch::default()
-                },
-                by.now,
-            )?,
-        }
-    }
-    if let Some(block) = promote.block {
-        let shipped = p.shipped_doc()?;
-        let repo = match block {
-            RuledBlock::Header => &shipped.header,
-            RuledBlock::Footer => &shipped.footer,
-        };
-        let emptied = (!repo.is_empty()).then(|| BlockLayer {
-            text: String::new(),
-            base_hash: p.shipped.map(|_| block_hash(repo)),
-            set_ts: by.now,
-        });
-        match block {
-            RuledBlock::Header => source.header = emptied,
-            RuledBlock::Footer => source.footer = emptied,
-        }
-    }
+    retire_promoted_from_source(p, promote, &views, &mut source, by.now)?;
     let note = by
         .note
         .map_or_else(|| format!("promoted to {}", promote.id), str::to_owned);
@@ -852,6 +808,70 @@ fn promote_rules(
         part: promote.id.clone(),
         revision,
     })
+}
+
+/// The promoted part's document: the promoted rules as `p` reads them, and the promoted block's effective text.
+fn promotion_doc(
+    db: &Db,
+    key: &str,
+    p: &Part,
+    promote: &Promote,
+    views: &[RuleView],
+) -> Result<PromptDoc, Error> {
+    let effective = effective_doc(db, key, p)?;
+    let promoted_block = |b: RuledBlock| {
+        if promote.block == Some(b) {
+            b.text_of(&effective).clone()
+        } else {
+            String::new()
+        }
+    };
+    Ok(PromptDoc {
+        header: promoted_block(RuledBlock::Header),
+        rules: views
+            .iter()
+            .filter(|v| promote.rules.contains(&v.rule.id))
+            .map(|v| v.rule.clone())
+            .collect(),
+        footer: promoted_block(RuledBlock::Footer),
+    })
+}
+
+/// Takes what was promoted out of `p`'s workspace layer `source`: a workspace rule is dropped, a repository rule is
+/// turned off, and the promoted block reads empty (no row when the repository's text is already empty).
+fn retire_promoted_from_source(
+    p: &Part,
+    promote: &Promote,
+    views: &[RuleView],
+    source: &mut Layer,
+    now: f64,
+) -> Result<(), EditError> {
+    for v in views.iter().filter(|v| promote.rules.contains(&v.rule.id)) {
+        match v.origin {
+            Origin::Workspace => source.rules.retain(|r| r.id != v.rule.id),
+            Origin::Repo => patch_rule(
+                p,
+                source,
+                views,
+                &v.rule.id,
+                &RulePatch {
+                    active: Some(false),
+                    ..RulePatch::default()
+                },
+                now,
+            )?,
+        }
+    }
+    if let Some(block) = promote.block {
+        let shipped = p.shipped_doc()?;
+        let repo = block.text_of(&shipped);
+        *block.row_of(source) = (!repo.is_empty()).then(|| BlockLayer {
+            text: String::new(),
+            base_hash: p.shipped.map(|_| block_hash(repo)),
+            set_ts: now,
+        });
+    }
+    Ok(())
 }
 
 /// Every problem of every role's stack in workspace `key`, role by role, each stack's in the order its checks meet them.

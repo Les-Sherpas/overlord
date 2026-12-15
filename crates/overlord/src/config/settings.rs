@@ -2,15 +2,11 @@
 //! covers.
 //!
 //! Each row says where the value lives, whether a change applies at once or waits for a restart, and the exact
-//! `overlord` argv that changes it. The web settings page (layer 19) draws these rows and writes through
-//! [`set_setting`] / [`unset_setting`], never a setting's file or row itself. A secret is a row with a null value, so
-//! no read here ever carries one.
+//! `overlord` argv that changes it. The web settings page draws these rows and writes through [`set_setting`] /
+//! [`unset_setting`], never a setting's file or row itself. A secret is a row with a null value, so no read here ever
+//! carries one.
 //!
-//! The rows come in a fixed sequence of slots. Three are filled by the layer owning their data, through
-//! [`register_slot`]: Schedules (11) and Scout (14); until one registers, its slot is empty.
-
-use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
+//! [`settings`] lists the rows in one fixed order, section by section.
 
 use overlord_core::json::{js_trim, repr};
 use overlord_core::main_only::main_only;
@@ -41,80 +37,10 @@ use super::stored::{
     stored_spec, write_stored,
 };
 use super::vocab_rows::{vocab_rows, vocab_term, write_vocab};
+use crate::cron::settings::cron_rows;
 use crate::profile::Profile;
-use crate::store::workspaces::{assert_workspace, read_workspace};
+use crate::store::workspaces::read_workspace;
 use crate::vocab::{Say, TermId, Vocabulary, WordCase, vocabulary, word};
-
-/// The slots a later layer fills with its rows, writer and unset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Slot {
-    /// `crate::cron::settings`, layer 11.
-    Schedules,
-}
-
-/// A write a slot validated for one id and value, applied once [`set_setting`] has read the row before it.
-pub type SlotWrite = Box<dyn FnOnce(&Db, f64) -> Result<(), Error>>;
-
-/// What a slot's layer gives the settings: its rows, the writer of the ids it owns, and their unset.
-pub trait SlotSource: Send + Sync {
-    /// The slot's rows, in order. Its `STORED` rows come through [`stored_row`].
-    fn rows(&self, db: &Db, env: &Env, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error>;
-
-    /// The write of `value` to `id`, checked; none when `id` is not this slot's (the default: a read-only slot). A
-    /// refusal stops the write. The slot sends any notice its write owes itself.
-    fn writer(
-        &self,
-        _db: &Db,
-        _env: &Env,
-        _key: &str,
-        _id: &str,
-        _value: &str,
-    ) -> Result<Option<SlotWrite>, Error> {
-        Ok(None)
-    }
-
-    /// Give `row` its default back; false when the row is not this slot's (the default: a read-only slot).
-    fn unset(&self, _db: &Db, _env: &Env, _key: &str, _row: &Setting) -> Result<bool, Error> {
-        Ok(false)
-    }
-}
-
-static SLOTS: RwLock<BTreeMap<Slot, Arc<dyn SlotSource>>> = RwLock::new(BTreeMap::new());
-
-/// Fill `slot` with `source`, replacing what it held: the owning layer calls it where the process starts.
-pub fn register_slot(slot: Slot, source: Arc<dyn SlotSource>) {
-    SLOTS
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(slot, source);
-}
-
-fn slot(slot: Slot) -> Option<Arc<dyn SlotSource>> {
-    SLOTS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&slot)
-        .cloned()
-}
-
-fn slots() -> Vec<Arc<dyn SlotSource>> {
-    SLOTS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .values()
-        .cloned()
-        .collect()
-}
-
-fn slot_rows(
-    which: Slot,
-    db: &Db,
-    env: &Env,
-    key: &str,
-    v: &Vocabulary,
-) -> Result<Vec<Setting>, Error> {
-    slot(which).map_or_else(|| Ok(Vec::new()), |source| source.rows(db, env, key, v))
-}
 
 /// The settings a main-only id falls under: the page writes those itself.
 fn is_direct_id(id: &str) -> bool {
@@ -226,6 +152,139 @@ fn flag_row(db: &Db, key: &str, flag: PanelFlag, v: &Vocabulary) -> Result<Setti
     Ok(row)
 }
 
+/// A row [`settings`] reads by its id alone: a host-wide one ([`daemon_row`]) or a workspace's stored one
+/// ([`stored_row`]).
+#[derive(Clone, Copy)]
+enum ById {
+    Daemon(&'static str),
+    Stored(&'static str),
+}
+
+use ById::{Daemon, Stored};
+
+/// The timeout policy's Sessions and MCP login rows, whose readers hold no workspace: the RPC compaction timeout, and
+/// the MCP logins pass's two clocks. They close the Sessions group and open the MCP logins one, in section order before
+/// the schedules.
+const SESSION_HOST_ROWS: &[ById] = &[
+    Daemon(super::daemon::COMPACT_TIMEOUT),
+    Daemon(super::daemon::HIBERNATE_AFTER),
+    Daemon(super::daemon::MCP_CHECK_EVERY),
+    Daemon(super::daemon::MCP_RELOAD_LIMIT),
+];
+
+/// Integrations: whether Vigie is on and where it answers; its token and webhook key follow. Its own rows (scouts,
+/// models, prompts, delivery) join them when Vigie is on and answers.
+const VIGIE_ROWS: &[ById] = &[
+    Daemon(crate::vigie::config::ENABLED_ROW),
+    Daemon(crate::vigie::config::URL_ROW),
+    Daemon(crate::vigie::config::HOME_ROW),
+];
+
+/// From Vigie's inbox to the backup: Capacity, then Merge, then Backup; the secrets rows follow.
+const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
+    Daemon(super::daemon::INBOX_KEEP),
+    Stored(CAPACITY_SCALE_IN),
+    Stored(STALL_HUNG_SETTING),
+    Stored(STALL_PROGRESS_SETTING),
+    Stored(STALL_ESCALATE_SETTING),
+    Daemon(super::daemon::JOB_CONSUMERS),
+    Daemon(super::daemon::PROCESSES_ENABLED),
+    // The timeout policy's Capacity rows: the supervisor's own clocks (the stall, the nudge and the resume), the
+    // CLI's verb timeout, a node's approvals, doctor's steps and the processing queue's waits.
+    Stored(WAIT_STALL_SETTING),
+    Stored(STALL_HELD_SETTING),
+    Stored(TICKET_NUDGE_SETTING),
+    Stored(NO_TURN_SETTING),
+    Stored(NO_TURN_RED_SETTING),
+    Stored(IDLE_NUDGE_SETTING),
+    Stored(NUDGE_WINDOW_SETTING),
+    Stored(MAIN_WAIT_REMIND_SETTING),
+    Stored(INCIDENT_WINDOW_SETTING),
+    Stored(STALL_HUNG_SESSION_SETTING),
+    Stored(TOOL_CALL_GRACE_SETTING),
+    Stored(RESUME_SETTLE_SETTING),
+    Stored(RESUME_SETTLE_POLL_SETTING),
+    Daemon(super::daemon::VERB_TIMEOUT),
+    Daemon(super::daemon::APPROVAL_REQUEST_TTL),
+    Daemon(super::daemon::APPROVAL_RUN),
+    Daemon(super::daemon::DOCTOR_STEP_TIMEOUT),
+    Daemon(super::daemon::QUEUE_WAIT),
+    Daemon(super::daemon::RUN),
+    Daemon(super::daemon::RUN_MAX),
+    Stored(PLACEMENT_LONG_TASK_SETTING),
+    Stored(PLACEMENT_MIN_DISK_SETTING),
+    Stored(crate::node::replica::GENERATED_SETTING),
+    Stored(crate::vault::route::NODE_PREFERENCE_SETTING),
+    // `merge.auto-merge` leads the Merge section, then the user's ladders: `--admin`, then a push to a protected branch.
+    Stored(crate::merge::policy::AUTO_MERGE),
+    Stored(super::stored::ADMIN_MERGE),
+    Stored(super::stored::ADMIN_MERGE_WINDOW),
+    Stored(super::stored::PROTECTED_PUSH),
+    Stored(super::stored::PROTECTED_PUSH_WINDOW),
+    Stored(STUCK_SETTING),
+    Stored(CI_RED_SETTING),
+    Stored(TICKET_TTL_SETTING),
+    // The timeout policy's Merge rows: an uncalled slot's nudge and pin, and the age at which a commit on main with
+    // no status counts as no pipeline.
+    Stored(CALLABLE_NUDGE_SETTING),
+    Stored(CALLABLE_PIN_SETTING),
+    Stored(CI_STALE_AFTER_SETTING),
+    Stored(crate::merge::gh::IGNORED_CHECKS),
+    Stored(crate::merge::policy::GITHUB_ACCOUNTS),
+    Stored(crate::merge::policy::CONVENTIONAL_OWNERS),
+    Stored(crate::merge::policy::DEPLOYS),
+    Stored(crate::ci_main::pass::REPO_SETTING),
+    Stored(crate::merge::facts::ASYNC_REPOS),
+    Stored(crate::merge::facts::ASYNC_ALLOW),
+    Stored(crate::merge::facts::ASYNC_PROTECTED),
+    Stored(crate::merge::facts::ASYNC_MAX_LINES),
+    Stored(DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING),
+    Daemon(super::daemon::BACKUP_TARGET),
+    Daemon(super::daemon::BACKUP_WORKSPACE),
+    Daemon(super::daemon::BACKUP_RECIPIENT),
+    Daemon(super::daemon::BACKUP_IDENTITY),
+    Daemon(super::daemon::BACKUP_KEEP),
+];
+
+/// The secrets' clocks, after the secrets rows, then OpenTelemetry's.
+const SECRET_AND_OTEL_ROWS: &[ById] = &[
+    Daemon(super::daemon::SECRET_COOLDOWN),
+    Daemon(super::daemon::SECRET_AUTHORIZATION_TTL),
+    Daemon("otel.enabled"),
+    Daemon("otel.logs"),
+    Daemon("otel.endpoint"),
+    Daemon("otel.protocol"),
+    Daemon("otel.service.name"),
+    Daemon("otel.sample_ratio"),
+];
+
+/// Upgrades, then the usage reset.
+const UPGRADE_ROWS: &[ById] = &[
+    Stored(UPGRADE_AUTO),
+    Daemon(super::daemon::UPGRADE_STEP_TIMEOUT),
+    Daemon(super::daemon::UPGRADE_DOWNLOAD_TIMEOUT),
+    Daemon(super::daemon::RELEASE_POLL),
+    Daemon(super::daemon::UPGRADE_COUNTDOWN),
+    Daemon(super::daemon::UPGRADE_NO_RESULT),
+    Stored(UPGRADE_CHANNEL),
+    Stored(USAGE_RESET),
+];
+
+/// The panel's rows after its section flags.
+const PANEL_ROWS: &[ById] = &[
+    Stored(PANEL_INTERVAL),
+    // The timeout policy's Panel rows: how long a Keep in mind note, a document pin and a pull request note are
+    // shown, and how long an ended lavish artifact and a capability link live.
+    Stored(NOTE_TTL_SETTING),
+    Stored(DOC_TTL_SETTING),
+    Stored(PR_TTL_SETTING),
+    Stored(LAVISH_KEEP_SETTING),
+    Daemon(super::daemon::CAPABILITY_TTL),
+    Daemon(crate::plugins::dev::DEV_DIRS_ID),
+    Stored(CHAT_NOTICES),
+    Stored(super::stored::PLUGINS_ENABLED),
+];
+
 fn daemon(env: &Env, key: &str, id: &str) -> Result<Setting, Error> {
     let spec = daemon_spec(id)
         .ok_or_else(|| Error::internal(format!("no daemon setting {}", repr(id))))?;
@@ -255,145 +314,31 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     );
     rows.insert(models, crate::mimic::config::key_row(env, key)?);
     rows.insert(models, daemon(env, key, crate::mimic::config::URL_ROW)?);
-    // The timeout policy's Sessions and MCP login rows, whose readers hold no workspace: the RPC compaction timeout,
-    // and the MCP logins pass's two clocks. They close the Sessions group and open the MCP logins one, in section
-    // order before the schedules.
-    rows.push(daemon(env, key, crate::config::daemon::COMPACT_TIMEOUT)?);
-    rows.push(daemon(env, key, crate::config::daemon::HIBERNATE_AFTER)?);
-    rows.push(daemon(env, key, crate::config::daemon::MCP_CHECK_EVERY)?);
-    rows.push(daemon(env, key, crate::config::daemon::MCP_RELOAD_LIMIT)?);
-    rows.extend(slot_rows(Slot::Schedules, db, env, key, &v)?);
-    // Integrations: whether Vigie is on, where it answers, and what it is reached with. Its own rows (scouts, models,
-    // prompts, delivery) join them when Vigie is on and answers.
-    rows.push(daemon(env, key, crate::vigie::config::ENABLED_ROW)?);
-    rows.push(daemon(env, key, crate::vigie::config::URL_ROW)?);
-    rows.push(daemon(env, key, crate::vigie::config::HOME_ROW)?);
+    let by_id = |rows: &mut Vec<Setting>, table: &[ById]| -> Result<(), Error> {
+        for row in table {
+            rows.push(match *row {
+                Daemon(id) => daemon(env, key, id)?,
+                Stored(id) => stored(id)?,
+            });
+        }
+        Ok(())
+    };
+    by_id(&mut rows, SESSION_HOST_ROWS)?;
+    rows.extend(cron_rows(db, key)?);
+    by_id(&mut rows, VIGIE_ROWS)?;
     rows.push(crate::vigie::config::token_row(env, key));
     rows.push(crate::vigie::config::webhook_key_row(env, key));
-    rows.push(daemon(env, key, crate::config::daemon::INBOX_KEEP)?);
-    rows.push(stored(CAPACITY_SCALE_IN)?);
-    rows.push(stored(STALL_HUNG_SETTING)?);
-    rows.push(stored(STALL_PROGRESS_SETTING)?);
-    rows.push(stored(STALL_ESCALATE_SETTING)?);
-    rows.push(daemon(env, key, "capacity.job-consumers")?);
-    rows.push(daemon(env, key, "processes.enabled")?);
-    // The timeout policy's Capacity rows: the supervisor's own clocks (the stall, the nudge and the resume), the
-    // CLI's verb timeout, a node's approvals, doctor's steps and the processing queue's waits.
-    for id in [
-        WAIT_STALL_SETTING,
-        STALL_HELD_SETTING,
-        TICKET_NUDGE_SETTING,
-        NO_TURN_SETTING,
-        NO_TURN_RED_SETTING,
-        IDLE_NUDGE_SETTING,
-        NUDGE_WINDOW_SETTING,
-        MAIN_WAIT_REMIND_SETTING,
-        INCIDENT_WINDOW_SETTING,
-        STALL_HUNG_SESSION_SETTING,
-        TOOL_CALL_GRACE_SETTING,
-        RESUME_SETTLE_SETTING,
-        RESUME_SETTLE_POLL_SETTING,
-    ] {
-        rows.push(stored(id)?);
-    }
-    for id in [
-        crate::config::daemon::VERB_TIMEOUT,
-        crate::config::daemon::APPROVAL_REQUEST_TTL,
-        crate::config::daemon::APPROVAL_RUN,
-        crate::config::daemon::DOCTOR_STEP_TIMEOUT,
-        crate::config::daemon::QUEUE_WAIT,
-        crate::config::daemon::RUN,
-        crate::config::daemon::RUN_MAX,
-    ] {
-        rows.push(daemon(env, key, id)?);
-    }
-    rows.push(stored(PLACEMENT_LONG_TASK_SETTING)?);
-    rows.push(stored(PLACEMENT_MIN_DISK_SETTING)?);
-    rows.push(stored(crate::node::replica::GENERATED_SETTING)?);
-    rows.push(stored(crate::vault::route::NODE_PREFERENCE_SETTING)?);
-    // `merge.auto-merge` leads the Merge section, then the user's ladders: `--admin`, then a push to a protected branch.
-    rows.push(stored(crate::merge::policy::AUTO_MERGE)?);
-    rows.push(stored(crate::config::stored::ADMIN_MERGE)?);
-    rows.push(stored(crate::config::stored::ADMIN_MERGE_WINDOW)?);
-    rows.push(stored(crate::config::stored::PROTECTED_PUSH)?);
-    rows.push(stored(crate::config::stored::PROTECTED_PUSH_WINDOW)?);
-    rows.push(stored(STUCK_SETTING)?);
-    rows.push(stored(CI_RED_SETTING)?);
-    rows.push(stored(TICKET_TTL_SETTING)?);
-    // The timeout policy's Merge rows: an uncalled slot's nudge and pin, and the age at which a commit on main with
-    // no status counts as no pipeline.
-    rows.push(stored(CALLABLE_NUDGE_SETTING)?);
-    rows.push(stored(CALLABLE_PIN_SETTING)?);
-    rows.push(stored(CI_STALE_AFTER_SETTING)?);
-    rows.push(stored(crate::merge::gh::IGNORED_CHECKS)?);
-    for id in [
-        crate::merge::policy::GITHUB_ACCOUNTS,
-        crate::merge::policy::CONVENTIONAL_OWNERS,
-        crate::merge::policy::DEPLOYS,
-        crate::ci_main::pass::REPO_SETTING,
-        crate::merge::facts::ASYNC_REPOS,
-        crate::merge::facts::ASYNC_ALLOW,
-        crate::merge::facts::ASYNC_PROTECTED,
-        crate::merge::facts::ASYNC_MAX_LINES,
-        DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING,
-    ] {
-        rows.push(stored(id)?);
-    }
-    for id in [
-        "backup.target",
-        "backup.workspace",
-        "backup.recipient",
-        "backup.identity",
-    ] {
-        rows.push(daemon(env, key, id)?);
-    }
-    rows.push(daemon(env, key, crate::config::daemon::BACKUP_KEEP)?);
+    by_id(&mut rows, CAPACITY_TO_BACKUP_ROWS)?;
     rows.extend(secret_rows(db, env)?);
-    rows.push(daemon(env, key, crate::config::daemon::SECRET_COOLDOWN)?);
-    rows.push(daemon(
-        env,
-        key,
-        crate::config::daemon::SECRET_AUTHORIZATION_TTL,
-    )?);
-    for id in [
-        "otel.enabled",
-        "otel.logs",
-        "otel.endpoint",
-        "otel.protocol",
-        "otel.service.name",
-        "otel.sample_ratio",
-    ] {
-        rows.push(daemon(env, key, id)?);
-    }
+    by_id(&mut rows, SECRET_AND_OTEL_ROWS)?;
     rows.extend(vocab_rows(db, key)?);
-    rows.push(stored(UPGRADE_AUTO)?);
-    for id in [
-        crate::config::daemon::UPGRADE_STEP_TIMEOUT,
-        crate::config::daemon::UPGRADE_DOWNLOAD_TIMEOUT,
-        crate::config::daemon::RELEASE_POLL,
-        crate::config::daemon::UPGRADE_COUNTDOWN,
-        crate::config::daemon::UPGRADE_NO_RESULT,
-    ] {
-        rows.push(daemon(env, key, id)?);
-    }
-    rows.push(stored(UPGRADE_CHANNEL)?);
-    rows.push(stored(USAGE_RESET)?);
+    by_id(&mut rows, UPGRADE_ROWS)?;
     // The panel's own rows, then its section flags: `PanelFlag::ALL` puts the experimental ones last, and each flag's
     // own `section()` sends it to its tab (the preferences to Panel, the experimental ones to Experimental).
     for flag in PanelFlag::SECTIONS {
         rows.push(flag_row(db, key, flag, &v)?);
     }
-    rows.push(stored(PANEL_INTERVAL)?);
-    // The timeout policy's Panel rows: how long a Keep in mind note, a document pin and a pull request note are
-    // shown, and how long an ended lavish artifact and a capability link live.
-    for id in [NOTE_TTL_SETTING, DOC_TTL_SETTING, PR_TTL_SETTING] {
-        rows.push(stored(id)?);
-    }
-    rows.push(stored(LAVISH_KEEP_SETTING)?);
-    rows.push(daemon(env, key, crate::config::daemon::CAPABILITY_TTL)?);
-    rows.push(daemon(env, key, crate::plugins::dev::DEV_DIRS_ID)?);
-    rows.push(stored(CHAT_NOTICES)?);
-    rows.push(stored(crate::config::stored::PLUGINS_ENABLED)?);
+    by_id(&mut rows, PANEL_ROWS)?;
     rows.extend(prompt_rows(db, key)?);
     for flag in PanelFlag::EXPERIMENTAL {
         rows.push(flag_row(db, key, flag, &v)?);
@@ -412,7 +357,7 @@ pub fn setting(db: &Db, env: &Env, key: &str, id: &str) -> Result<Option<Setting
     Ok(settings(db, env, key)?.into_iter().find(|row| row.id == id))
 }
 
-/// Who writes, and how. `caller`: who a slot's notice names. `own_verb`: runs a row whose editor is
+/// Who writes, and how. `caller`: who writes (the session, else `api`). `own_verb`: runs a row whose editor is
 /// another verb (a schedule's switch, a session's model) through that verb; without it such a row is refused, naming
 /// the verb.
 #[derive(Default)]
@@ -635,29 +580,6 @@ pub fn plan_set(
     now: f64,
     opts: &Writer<'_>,
 ) -> Result<Planned, Error> {
-    let mut dynamic: Option<SlotWrite> = None;
-    for source in slots() {
-        if let Some(write) = source.writer(db, env, key, id, value)? {
-            dynamic = Some(write);
-            break;
-        }
-    }
-    if let Some(write) = dynamic {
-        assert_workspace(db, key)?;
-        let before = setting(db, env, key, id)?;
-        write(db, now)?;
-        return match (setting(db, env, key, id)?, before) {
-            (Some(written), _) => Ok(Planned::Written(Box::new(written))),
-            // An emptied role is gone, as asked: its last row, emptied, says so.
-            (None, Some(before)) if js_trim(value).is_empty() => {
-                Ok(Planned::Written(Box::new(Setting {
-                    value: Some(String::new()),
-                    ..before
-                })))
-            }
-            (None, _) => Err(Error::refused(format!("{id} vanished after its write"))),
-        };
-    }
     let v = vocabulary(db, key)?;
     if let Some(written) = static_write(db, env, key, id, value, &v, now) {
         written?;
@@ -714,34 +636,25 @@ pub fn plan_unset(
             "{id} has no default: overlord config set --id {id} --value …"
         )));
     }
-    let mut handled = false;
-    for source in slots() {
-        if source.unset(db, env, key, &row)? {
-            handled = true;
-            break;
-        }
-    }
-    if !handled {
-        if stored_spec(id).is_some() {
-            forget_stored(db, key, id)?;
-        } else if vocab_term(id).is_some() {
-            // Empty drops the stored word: the default's reads again.
-            write_vocab(db, key, id, "", now)?;
-        } else if let Some(spec) = daemon_spec(id) {
-            DaemonFile::of(env).write(spec.name, "")?;
-        } else {
-            let gone = row
-                .default
-                .clone()
-                .and_then(|default| prompt_gone(&row, default, false));
-            return match (opts.own_verb, row.unset) {
-                (Some(_), Some(argv)) => Ok(Planned::OwnVerb(VerbPlan { argv, gone })),
-                (_, unset) => Err(Error::refused(format!(
-                    "{id} resets through its own verb: overlord {}",
-                    unset.unwrap_or_default().join(" ")
-                ))),
-            };
-        }
+    if stored_spec(id).is_some() {
+        forget_stored(db, key, id)?;
+    } else if vocab_term(id).is_some() {
+        // Empty drops the stored word: the default's reads again.
+        write_vocab(db, key, id, "", now)?;
+    } else if let Some(spec) = daemon_spec(id) {
+        DaemonFile::of(env).write(spec.name, "")?;
+    } else {
+        let gone = row
+            .default
+            .clone()
+            .and_then(|default| prompt_gone(&row, default, false));
+        return match (opts.own_verb, row.unset) {
+            (Some(_), Some(argv)) => Ok(Planned::OwnVerb(VerbPlan { argv, gone })),
+            (_, unset) => Err(Error::refused(format!(
+                "{id} resets through its own verb: overlord {}",
+                unset.unwrap_or_default().join(" ")
+            ))),
+        };
     }
     announce_section(db, env, key, id, now)?;
     reread(db, env, key, id, true, None).map(|row| Planned::Written(Box::new(row)))

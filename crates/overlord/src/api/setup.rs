@@ -14,7 +14,7 @@ use crate::mimic::state::Standing;
 use crate::rpc::backend::BoxFuture;
 use crate::swarm::models::fetch_catalog;
 
-/// What reads the model catalog (TS `fetchCatalog`); absent, Overlord's own catalog.
+/// What reads the model catalog; absent, Overlord's own catalog.
 pub type CatalogFn = Arc<dyn Fn() -> BoxFuture<'static, Vec<CatalogEntry>> + Send + Sync>;
 
 /// The catalog, through `seam` when one is given, else [`fetch_catalog`] in `env`.
@@ -25,7 +25,7 @@ pub async fn read_catalog(env: &Env, seam: Option<&CatalogFn>) -> Result<Vec<Cat
     }
 }
 
-/// The enabled models' `provider/id` keys, in the catalog's order, each once (TS `[...enabledModels(c).keys()]`).
+/// The enabled models' `provider/id` keys, in the catalog's order, each once.
 pub fn model_keys(catalog: &[CatalogEntry]) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
     for entry in catalog {

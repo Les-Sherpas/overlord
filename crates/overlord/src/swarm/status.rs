@@ -19,17 +19,17 @@ use utoipa::ToSchema;
 
 use super::Swarm;
 use crate::cron::run::{RunView, job_run};
+use crate::future::BoxFuture;
 use crate::merge::policy::{AutoMerge, auto_merge};
 use crate::merge::slots::{Size, Slot, SlotState, live_slots, review_gate, review_label};
 use crate::merge::train::{TrainState, TrainView, carried_slot_rows};
 use crate::pins::{EndedPin, PinView, Store};
 use crate::profile::Profile;
 use crate::reviewer::show::{ReviewerView, pool_view};
-use crate::rpc::BoxFuture;
 use crate::session_host::{SessionNode, SessionPane};
 use crate::store::job_state::{cron_fire, last_end};
 use crate::store::sessions::{
-    ListOptions, ListScope, Session, list_sessions, main_session, standing_sessions,
+    ListOptions, ListScope, Session, SessionLoad, list_sessions, main_session, standing_sessions,
 };
 use crate::store::sessions::{NoRecord, no_record};
 use crate::store::stored::stored_text;
@@ -325,7 +325,7 @@ impl StatusSections for Sections {
         for (job, spec) in JOBS {
             if cron_fire(db, key, spec.cron)?.is_some() {
                 let runs = (job == overlord_core::jobs::JobName::Sweeper)
-                    .then(|| recent_runs(db, key, 10))
+                    .then(|| recent_runs(db, key, RECENT_RUNS_LISTED))
                     .transpose()?;
                 out.insert(
                     job.name().to_owned(),
@@ -539,27 +539,18 @@ fn auto_merge_change(db: &Db, key: &str) -> Result<Option<String>, Error> {
 const ENDED_WINDOW_SECONDS: f64 = 7.0 * 86_400.0;
 const ENDED_LIMIT: usize = 30;
 
-/// The session map: db rows joined with the session host's view of each home, the
-/// later layers' parts, and the open pins. `sessions` lists every session but the main one, each with its `profile`
-/// and `instance`: the workers and bare sessions in creation order, then the standing ones (the orchestrator, the
-/// review pool by slot), each with its `model` and `last_activity`. `merge_slots` lists the live merge slots.
-pub async fn status(
-    s: &Swarm,
-    key: &str,
-    sections: &dyn StatusSections,
-) -> Result<SwarmStatus, Error> {
-    let now = s.now();
-    let every = ListOptions {
-        scope: ListScope::Every,
-        ..ListOptions::default()
-    };
-    let rows = list_sessions(&s.db(), key, now, every)?;
-    let mut sessions = Vec::new();
+/// How many of the sweeper's newest runs the jobs part lists.
+const RECENT_RUNS_LISTED: usize = 10;
+
+/// The workers and bare sessions of `rows` (every session but the standing ones), in their order, each with its pane's
+/// view.
+async fn worker_sessions(s: &Swarm, rows: &[SessionLoad]) -> Result<Vec<StatusSession>, Error> {
+    let mut out = Vec::new();
     for w in rows
         .iter()
         .filter(|w| !w.profile.is_some_and(Profile::is_standing))
     {
-        sessions.push(StatusSession::Worker(WorkerSession {
+        out.push(StatusSession::Worker(WorkerSession {
             name: w.name.clone(),
             profile: w.profile,
             instance: w.instance.clone(),
@@ -571,13 +562,20 @@ pub async fn status(
             view: view(s, w.pane.as_deref()).await?,
         }));
     }
+    Ok(out)
+}
 
-    let standing = standing_sessions(&s.db(), key)?;
-    for a in &standing {
-        if a.profile == Some(Profile::Reviewer) {
-            continue;
-        }
-        sessions.push(StatusSession::Standing(StandingSession {
+/// The standing sessions but the reviewers (whose rows the review pool gives), each with its pane's view.
+async fn standing_sessions_view(
+    s: &Swarm,
+    standing: &[Session],
+) -> Result<Vec<StatusSession>, Error> {
+    let mut out = Vec::new();
+    for a in standing
+        .iter()
+        .filter(|a| a.profile != Some(Profile::Reviewer))
+    {
+        out.push(StatusSession::Standing(StandingSession {
             name: a.name.clone(),
             profile: a.profile,
             instance: a.instance.clone(),
@@ -588,13 +586,20 @@ pub async fn status(
             view: view(s, a.pane.as_deref()).await?,
         }));
     }
+    Ok(out)
+}
 
-    let unrecorded = unrecorded_sessions(s, key).await?;
-    let pool = sections.reviewers(&s.db(), key, now)?.unwrap_or_default();
-    let pooled = !pool.reviewers.is_empty();
-    for r in pool.reviewers {
+/// The review pool's reviewers by slot, each with its pane's view and the model and last activity of its standing
+/// session row in `standing`.
+async fn reviewer_sessions(
+    s: &Swarm,
+    reviewers: Vec<ReviewerView>,
+    standing: &[Session],
+) -> Result<Vec<StatusSession>, Error> {
+    let mut out = Vec::new();
+    for r in reviewers {
         let own: Option<&Session> = standing.iter().find(|a| a.name == r.session);
-        sessions.push(StatusSession::Reviewer(ReviewerSession {
+        out.push(StatusSession::Reviewer(ReviewerSession {
             view: view(s, r.pane.as_deref()).await?,
             name: r.session,
             profile: Profile::Reviewer,
@@ -610,6 +615,31 @@ pub async fn status(
             last_activity: own.and_then(|a| iso(a.last_activity_ts)),
         }));
     }
+    Ok(out)
+}
+
+/// The session map: db rows joined with the session host's view of each home, the
+/// later layers' parts, and the open pins. `sessions` lists every session but the main one, each with its `profile`
+/// and `instance`: the workers and bare sessions in creation order, then the standing ones (the orchestrator, the
+/// review pool by slot), each with its `model` and `last_activity`. `merge_slots` lists the live merge slots.
+pub async fn status(
+    s: &Swarm,
+    key: &str,
+    sections: &dyn StatusSections,
+) -> Result<SwarmStatus, Error> {
+    let now = s.now();
+    let every = ListOptions {
+        scope: ListScope::Every,
+        ..ListOptions::default()
+    };
+    let rows = list_sessions(&s.db(), key, now, every)?;
+    let mut sessions = worker_sessions(s, &rows).await?;
+    let standing = standing_sessions(&s.db(), key)?;
+    sessions.extend(standing_sessions_view(s, &standing).await?);
+    let unrecorded = unrecorded_sessions(s, key).await?;
+    let pool = sections.reviewers(&s.db(), key, now)?.unwrap_or_default();
+    let pooled = !pool.reviewers.is_empty();
+    sessions.extend(reviewer_sessions(s, pool.reviewers, &standing).await?);
 
     let jobs = sections.jobs(&s.db(), key, now)?;
     let (r, main) = {

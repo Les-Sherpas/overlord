@@ -17,7 +17,6 @@
 //! `/healthz`.
 
 use std::collections::BTreeMap;
-use std::fs::Permissions;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -30,6 +29,7 @@ use overlord_core::version::{agent_dir, overlord_root};
 use overlord_core::{Env, Error, RealExec};
 use serde_json::{Map, Value, json};
 
+use crate::atomic_file::write_if_changed;
 use crate::locks::lock;
 use crate::mcp_auth::strip_legacy_token_headers;
 
@@ -264,7 +264,7 @@ pub fn unlink_downloaded_omp(env: &Env) -> Result<bool, Error> {
     if !downloaded || !users_omp {
         return Ok(false);
     }
-    std::fs::remove_file(&link).map_err(|e| io_error(&link, &e))?;
+    std::fs::remove_file(&link).map_err(|e| Error::io(&link, &e))?;
     Ok(true)
 }
 
@@ -306,27 +306,6 @@ pub fn managed_entry() -> Value {
     })
 }
 
-pub(crate) fn io_error(path: &Path, e: &std::io::Error) -> Error {
-    Error::internal(format!("{}: {e}", path.display()))
-}
-
-/// Write `contents` to `path` unless it already holds them ([`crate::atomic_file::write`]), given `permissions` when
-/// set.
-pub(crate) fn write_if_changed(
-    path: &Path,
-    contents: &[u8],
-    permissions: Option<Permissions>,
-) -> Result<(), Error> {
-    match std::fs::read(path) {
-        Ok(current) if current == contents => return Ok(()),
-        Ok(_) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(io_error(path, &e)),
-    }
-    crate::atomic_file::write(path, contents, permissions.map(|p| p.mode()))
-        .map_err(|e| io_error(path, &e))
-}
-
 /// Where a write to `path` lands: the end of its chain of symlinks, which may not exist yet (a dangling link is created
 /// at its target, so the link stays a link).
 fn through_symlinks(path: &Path) -> Result<PathBuf, Error> {
@@ -336,7 +315,7 @@ fn through_symlinks(path: &Path) -> Result<PathBuf, Error> {
     for _ in 0..MAX_HOPS {
         match std::fs::symlink_metadata(&at) {
             Ok(meta) if meta.file_type().is_symlink() => {
-                let target = std::fs::read_link(&at).map_err(|e| io_error(&at, &e))?;
+                let target = std::fs::read_link(&at).map_err(|e| Error::io(&at, &e))?;
                 // A relative target is relative to the directory holding the link; an absolute one replaces the join.
                 at = at.parent().unwrap_or_else(|| Path::new(".")).join(target);
             }
@@ -354,7 +333,7 @@ fn through_symlinks(path: &Path) -> Result<PathBuf, Error> {
 fn lock_rewrites(agent: &Path) -> Result<std::fs::File, Error> {
     let path = agent.join("mcp.json.lock");
     let file = open_lock_file(&path)?;
-    file.lock().map_err(|e| io_error(&path, &e))?;
+    file.lock().map_err(|e| Error::io(&path, &e))?;
     Ok(file)
 }
 
@@ -382,23 +361,24 @@ pub fn edit_mcp_json<T>(
             path.display()
         ))
     };
-    let (mut root, permissions) = match std::fs::read_to_string(&path) {
+    let (mut root, mode) = match std::fs::read_to_string(&path) {
         Ok(text) => {
-            let permissions = std::fs::metadata(&path)
-                .map_err(|e| io_error(&path, &e))?
-                .permissions();
+            let mode = std::fs::metadata(&path)
+                .map_err(|e| Error::io(&path, &e))?
+                .permissions()
+                .mode();
             match serde_json::from_str::<Value>(&text) {
-                Ok(Value::Object(root)) => (root, Some(permissions)),
+                Ok(Value::Object(root)) => (root, Some(mode)),
                 _ => return Err(refused()),
             }
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
             if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| io_error(dir, &e))?;
+                std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
             }
             (Map::new(), None)
         }
-        Err(e) => return Err(io_error(&path, &e)),
+        Err(e) => return Err(Error::io(&path, &e)),
     };
     let mcp_servers_empty = root
         .get("mcpServers")
@@ -431,8 +411,8 @@ pub fn edit_mcp_json<T>(
     let mut text = serde_json::to_string_pretty(&Value::Object(root)).map_err(Error::internal)?;
     text.push('\n');
     // A new file may come to hold a bearer token: owner-only, as an existing one stays as it was.
-    let permissions = permissions.or_else(|| Some(Permissions::from_mode(0o600)));
-    write_if_changed(&path, text.as_bytes(), permissions)?;
+    let mode = mode.or(Some(0o600));
+    write_if_changed(&path, text.as_bytes(), mode)?;
     Ok(edited)
 }
 
@@ -442,13 +422,13 @@ fn ensure_extensions(dir: &Path) -> Result<(), Error> {
     for (rel, source) in EXTENSIONS {
         let path = dir.join(rel);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, &e))?;
         }
         write_if_changed(&path, source.as_bytes(), None)?;
     }
     for sub in [dir.to_path_buf(), dir.join("lib")] {
-        for entry in std::fs::read_dir(&sub).map_err(|e| io_error(&sub, &e))? {
-            let path = entry.map_err(|e| io_error(&sub, &e))?.path();
+        for entry in std::fs::read_dir(&sub).map_err(|e| Error::io(&sub, &e))? {
+            let path = entry.map_err(|e| Error::io(&sub, &e))?.path();
             let script = path
                 .extension()
                 .is_some_and(|ext| ext == "ts" || ext == "js");
@@ -456,7 +436,7 @@ fn ensure_extensions(dir: &Path) -> Result<(), Error> {
                 .strip_prefix(dir)
                 .is_ok_and(|rel| EXTENSIONS.iter().any(|(r, _)| rel == Path::new(r)));
             if script && !shipped && path.is_file() {
-                std::fs::remove_file(&path).map_err(|e| io_error(&path, &e))?;
+                std::fs::remove_file(&path).map_err(|e| Error::io(&path, &e))?;
             }
         }
     }
@@ -505,7 +485,7 @@ pub fn contained(env: &Env) -> Contained {
 /// Prepare the contained omp and say how to run it (blocking file IO; never call it under the supervisor's lock).
 pub fn ensure(env: &Env, overlord_exe: &str, extensions: bool) -> Result<OmpLaunch, Error> {
     let dir = omp_dir(env);
-    std::fs::create_dir_all(&dir).map_err(|e| io_error(&dir, &e))?;
+    std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, &e))?;
     let overlay = dir.join("config.yml");
     write_if_changed(&overlay, OVERLAY.as_bytes(), None)?;
     ensure_mcp_json(env)?;

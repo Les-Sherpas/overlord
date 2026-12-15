@@ -15,10 +15,10 @@ use webauthn_rs_proto::{
     UserVerificationPolicy,
 };
 
-use super::base64url;
 use super::challenges::CHALLENGE_SECONDS;
 use crate::api::schema;
 use crate::api::web::WebDeps;
+use crate::digest::base64url;
 use crate::digest::sha256;
 
 /// Why a ceremony failed: refused in words the browser is shown, or a failure of this server's own.

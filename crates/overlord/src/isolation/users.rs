@@ -90,6 +90,7 @@ impl UserDb {
         self.users.iter().find(|u| u.name == name)
     }
 
+    #[cfg(test)]
     pub fn user_by_uid(&self, uid: u32) -> Option<&UnixUser> {
         self.users.iter().find(|u| u.uid == uid)
     }

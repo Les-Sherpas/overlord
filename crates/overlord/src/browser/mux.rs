@@ -643,28 +643,47 @@ impl Mux {
                 method,
                 target,
             } => {
-                let Some(session) = self.conns.get(&conn).map(|c| c.session.clone()) else {
-                    return out;
-                };
-                let mut reply = msg;
-                if let Some(obj) = reply.as_object_mut() {
-                    obj.insert("id".into(), id);
-                    match &session_id {
-                        Some(sid) => {
-                            obj.insert("sessionId".into(), Value::String(sid.clone()));
-                        }
-                        None => {
-                            obj.remove("sessionId");
-                        }
-                    }
-                    if let Some(result) = obj.get_mut("result") {
-                        self.filter_result(conn, &session, &method, target, result);
-                    }
-                }
-                out.push(Out::Client(conn, reply));
+                out.extend(self.client_reply(
+                    conn,
+                    msg,
+                    id,
+                    session_id.as_deref(),
+                    &method,
+                    target,
+                ));
             }
         }
         out
+    }
+
+    /// Chrome's answer `msg` to omp connection `conn`'s command `method`: under the id and `sessionId` the connection
+    /// sent, its `result` filtered for what the connection may see. None when the connection is gone.
+    fn client_reply(
+        &mut self,
+        conn: ConnId,
+        msg: Value,
+        id: Value,
+        session_id: Option<&str>,
+        method: &str,
+        target: Option<String>,
+    ) -> Option<Out> {
+        let session = self.conns.get(&conn).map(|c| c.session.clone())?;
+        let mut reply = msg;
+        if let Some(obj) = reply.as_object_mut() {
+            obj.insert("id".into(), id);
+            match session_id {
+                Some(sid) => {
+                    obj.insert("sessionId".into(), Value::String(sid.to_owned()));
+                }
+                None => {
+                    obj.remove("sessionId");
+                }
+            }
+            if let Some(result) = obj.get_mut("result") {
+                self.filter_result(conn, &session, method, target, result);
+            }
+        }
+        Some(Out::Client(conn, reply))
     }
 
     /// A creation answered (`target`: the tab it made, none on a refusal): the tab is its creator's, and the next
@@ -1105,7 +1124,10 @@ impl Mux {
             self.viewers.keys().copied().collect(),
         )
     }
+}
 
+#[cfg(test)]
+impl Mux {
     /// Whether `conn` is open.
     pub fn has_conn(&self, conn: ConnId) -> bool {
         self.conns.contains_key(&conn)

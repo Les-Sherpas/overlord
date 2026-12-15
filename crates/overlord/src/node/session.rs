@@ -1,4 +1,4 @@
-//! A node's sessions (docs/design/distributed-overlord, plan T5): the central's `spawn`, `send` and `stop` frames run
+//! A node's sessions (docs/design/distributed-overlord): the central's `spawn`, `send` and `stop` frames run
 //! on the node's own session host (the same [`Backend`] overlordd runs its children on, no second engine), and what
 //! happens in each session goes back to the central as `event` frames: its status when it changes, its agent's events
 //! as they come.
@@ -11,7 +11,7 @@
 //!   abort and a form's answer as the central's own do.
 //! - `stop`: `quiet` waits for the turn to end (the agent settled and holds no form), at most the frame's deadline,
 //!   then stops the child; `kill` stops it at once.
-//! - `session`: a session's transcript, read off this node or written onto it, for a move (plan T9, [`super::transfer`]).
+//! - `session`: a session's transcript, read off this node or written onto it, for a move ([`super::transfer`]).
 //!   Handled in the frame loop itself, not in a task: a transfer is synchronous end to end, so its frames stay in
 //!   order — a piece can never overtake the `put` that names it, or a `done` race the piece before it.
 //! - `op`: refused with `stale_epoch` when an op of a later lease epoch of its replica came first
@@ -36,7 +36,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use overlord_core::exec::Exec;
@@ -136,7 +136,7 @@ pub struct NodeSessions {
     snapshots: PathBuf,
     /// Held while a snapshot runs.
     snapshotting: tokio::sync::Mutex<()>,
-    /// The transcript transfers the central asked for (a session's move, plan T9).
+    /// The transcript transfers the central asked for (a session's move).
     transfers: Transfers,
     /// The central's copies of the sessions' session files, each fed from here.
     tails: NodeTails,
@@ -148,36 +148,62 @@ pub struct NodeSessions {
     approvals: NodeApprovals,
     /// The central's direct commands running here.
     execs: Arc<NodeExecs>,
-    /// The vault grants this node holds, once given ([`NodeSessions::set_vault`]).
-    vault: OnceLock<Arc<NodeVault>>,
-    /// How the node moves to the central's release, once given ([`NodeSessions::set_follow`]).
-    follow: OnceLock<Arc<Follow>>,
-    /// The node's end of the mesh bridge, once given ([`NodeSessions::set_mesh_relay`]).
-    mesh_relay: OnceLock<Arc<NodeMeshRelay>>,
+    /// The vault grants this node holds; none refuses every `vault` frame.
+    vault: Option<Arc<NodeVault>>,
+    /// How the node moves to the central's release; none ignores the `upgrade` frames.
+    follow: Option<Arc<Follow>>,
+    /// The node's end of the mesh bridge; none refuses the `peers`, `irc` and `irc_result` frames.
+    mesh_relay: Option<Arc<NodeMeshRelay>>,
+}
+
+/// What [`NodeSessions::new`] runs a node's sessions with.
+#[derive(Debug)]
+pub struct NodeSessionsConfig {
+    /// The node's session host.
+    pub backend: Arc<dyn Backend>,
+    /// The node's home: every replica is a path under it.
+    pub home: PathBuf,
+    /// The central's URL as this node reaches it (its identity's), a trailing `/` or not.
+    pub central: String,
+    pub uplink: Arc<dyn Outgoing>,
+    pub clock: Arc<dyn Clock>,
+    /// Runs git for a snapshot, and the approved commands.
+    pub exec: Arc<dyn Exec>,
+    /// Where each replica's latest bundle is kept ([`overlord_core::state::StateDir::node_snapshots_dir`]).
+    pub snapshots: PathBuf,
+    /// This machine's omp sessions root (`<agent dir>/sessions`), where a move reads and writes a transcript.
+    pub sessions_root: PathBuf,
+    /// How an approved command's `sudo` asks for the password on this node ([`PasswordPrompt::for_node`]).
+    pub prompt: Option<PasswordPrompt>,
+    /// The node's own confirm of what the central asks it to run, and its `node exec` audit log
+    /// ([`NodeLocal::for_node`]).
+    pub local: NodeLocal,
+    /// The vault grants this node holds: the `vault` frames go to it.
+    pub vault: Option<Arc<NodeVault>>,
+    /// The node's follower: the `upgrade` frames go to it.
+    pub follow: Option<Arc<Follow>>,
+    /// The node's end of the mesh bridge: the `peers`, `irc` and `irc_result` frames go to it.
+    pub mesh_relay: Option<Arc<NodeMeshRelay>>,
 }
 
 impl NodeSessions {
-    /// `prompt`: how an approved command's `sudo` asks for the password on this node ([`PasswordPrompt::for_node`]);
-    /// `local`: the node's own confirm of what the central asks it to run, and its `node exec` audit log
-    /// ([`NodeLocal::for_node`]); `sessions_root`: this machine's omp sessions root (`<agent dir>/sessions`), where a
-    /// move reads and writes a transcript.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the node's host, home, central, uplink, clock, runner, snapshot dir, sessions root, password prompt, local confirm and environment"
-    )]
-    pub fn new(
-        backend: Arc<dyn Backend>,
-        home: PathBuf,
-        central: &str,
-        uplink: Arc<dyn Outgoing>,
-        clock: Arc<dyn Clock>,
-        exec: Arc<dyn Exec>,
-        snapshots: PathBuf,
-        sessions_root: PathBuf,
-        prompt: Option<PasswordPrompt>,
-        local: NodeLocal,
-        env: &Env,
-    ) -> Arc<NodeSessions> {
+    /// A node's sessions run on `config`'s host; `env` is the node daemon's environment.
+    pub fn new(config: NodeSessionsConfig, env: &Env) -> Arc<NodeSessions> {
+        let NodeSessionsConfig {
+            backend,
+            home,
+            central,
+            uplink,
+            clock,
+            exec,
+            snapshots,
+            sessions_root,
+            prompt,
+            local,
+            vault,
+            follow,
+            mesh_relay,
+        } = config;
         let approvals = NodeApprovals::new(
             Arc::clone(&backend),
             Arc::clone(&uplink),
@@ -204,27 +230,10 @@ impl NodeSessions {
             state: Mutex::new(State::default()),
             approvals,
             execs,
-            vault: OnceLock::new(),
-            follow: OnceLock::new(),
-            mesh_relay: OnceLock::new(),
+            vault,
+            follow,
+            mesh_relay,
         })
-    }
-
-    /// Give the node its end of the mesh bridge: the `peers`, `irc` and `irc_result` frames go to it from now on. Set
-    /// once; a second is ignored.
-    pub fn set_mesh_relay(&self, relay: Arc<NodeMeshRelay>) {
-        let _ = self.mesh_relay.set(relay);
-    }
-
-    /// Give the node its vault: the `vault` frames go to it from now on. Set once; a second is ignored.
-    pub fn set_vault(&self, vault: Arc<NodeVault>) {
-        let _ = self.vault.set(vault);
-    }
-
-    /// Give the node its follower: the `upgrade` frames go to it from now on, and no spawn starts while it moves. Set
-    /// once; a second is ignored.
-    pub fn set_follow(&self, follow: Arc<Follow>) {
-        let _ = self.follow.set(follow);
     }
 
     /// The sessions' machine-change requests.
@@ -233,7 +242,7 @@ impl NodeSessions {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.state)
     }
 
     /// The sessions whose child runs, as last reported: the `load`'s.
@@ -314,7 +323,7 @@ impl NodeSessions {
                 Ok(())
             }
             Body::Vault(vault) => {
-                if let Some(node_vault) = self.vault.get() {
+                if let Some(node_vault) = &self.vault {
                     node_vault.handle(vault);
                 } else {
                     let answer = Body::VaultResult(VaultResultBody {
@@ -334,7 +343,8 @@ impl NodeSessions {
                 // Synchronous: a piece of a large transcript is written where the frame is handled, so the
                 // uplink's order is kept and a second frame never races the first.
                 let sends = UplinkSends(Arc::clone(&self.uplink));
-                self.transfers.take(&self.sessions_root, &sends, session);
+                self.transfers
+                    .handle_frame(&self.sessions_root, &sends, session);
                 Ok(())
             }
             Body::Tail(tail) => {
@@ -344,7 +354,7 @@ impl NodeSessions {
                     .map(|()| self.push_tails(Some(&session)))
             }
             Body::Upgrade(upgrade) => {
-                if let Some(follow) = self.follow.get() {
+                if let Some(follow) = &self.follow {
                     follow.want(&upgrade.version);
                 } else {
                     tracing::warn!(
@@ -362,15 +372,13 @@ impl NodeSessions {
                 self.approvals.deny(&deny).await;
                 Ok(())
             }
-            body @ (Body::Peers(_) | Body::Irc(_) | Body::IrcResult(_)) => {
-                match self.mesh_relay.get() {
-                    Some(relay) => {
-                        relay.take(body);
-                        Ok(())
-                    }
-                    None => Err(Error::refused("this node bridges no mesh")),
+            body @ (Body::Peers(_) | Body::Irc(_) | Body::IrcResult(_)) => match &self.mesh_relay {
+                Some(relay) => {
+                    relay.deliver(body);
+                    Ok(())
                 }
-            }
+                None => Err(Error::refused("this node bridges no mesh")),
+            },
             _ => Err(Error::refused(format!(
                 "a node does not run {t} frames yet"
             ))),
@@ -496,7 +504,7 @@ impl NodeSessions {
         }
         if let Some(to) = self
             .follow
-            .get()
+            .as_ref()
             .filter(|f| f.moving())
             .and_then(|f| f.upgrade())
         {

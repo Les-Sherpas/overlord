@@ -1052,7 +1052,7 @@ async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
 
     let assembly = a.get("/roles/worker/assembly").await;
     let parts = assembly["parts"].as_array().unwrap();
-    let instructions = crate::cli::tools::Role::Builder.instructions();
+    let instructions = crate::profile::Role::Builder.instructions();
     assert_eq!(
         parts[0],
         json!({

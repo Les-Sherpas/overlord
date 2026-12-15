@@ -1,7 +1,6 @@
 //! The upgrade domain's job handler, and the daemon's start step that seeds its cron row.
 
 use std::path::PathBuf;
-use std::sync::PoisonError;
 
 use overlord_core::{Env, Error};
 use overlord_db::Db;
@@ -17,12 +16,7 @@ use crate::store::workspaces::host_workspace;
 /// `{key}`; `{summary}`.
 pub async fn upgrade_advise(p: JobPayload, deps: JobDeps) -> Result<Value, Error> {
     let key = payload_key(&p);
-    let db_path: PathBuf = deps
-        .db
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .path()
-        .to_owned();
+    let db_path: PathBuf = crate::locks::lock(&deps.db).path().to_owned();
     let advise = AdviseDeps::of(
         &db_path,
         &deps.env,

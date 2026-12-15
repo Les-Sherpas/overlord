@@ -32,12 +32,12 @@ use super::Swarm;
 use super::pr_set::{read_set, ticket_branches, worktree_repo};
 use super::worktree::subject_branch;
 use crate::daemon::boot::Pass;
+use crate::future::BoxFuture;
 use crate::github_app::daemon::DaemonGithub;
 use crate::merge::attach::{AttachCtx, adopt_repo_name};
 use crate::merge::gh::PrView;
 use crate::merge::gh_batch::{RepoAsk, RepoRead, read_repo_prs};
 use crate::merge::policy::gh_account;
-use crate::rpc::backend::BoxFuture;
 use crate::store::task_link_checks;
 use crate::store::task_links::{self, Held, How, Row};
 
@@ -190,7 +190,7 @@ fn held_in(db: &Db, key: &str, slug: &str, repo: &str) -> Result<(Vec<Held>, Vec
         .into_iter()
         .filter(|r| r.repo == repo)
         .collect();
-    let merge: HashSet<i64> = task_links::merge_slot_prs(db, key, slug)?
+    let merge: HashSet<i64> = crate::merge::slots::prs_of_ticket(db, key, slug)?
         .into_iter()
         .filter(|(r, _)| r == repo)
         .map(|(_, n)| n)

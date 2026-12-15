@@ -23,7 +23,7 @@ pub struct Observation {
 }
 
 impl Observation {
-    /// `{descends, observed_ts, pin, target}`, as TS builds it and its schema parses it.
+    /// `{descends, observed_ts, pin, target}`, the shape the stored observation's schema parses.
     pub fn to_value(&self) -> Value {
         json!({
             "descends": self.descends,

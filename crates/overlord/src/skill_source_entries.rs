@@ -96,7 +96,7 @@ pub fn migrate(db: &Db, env: &Env, now: f64) -> Result<Vec<DroppedEntry>, Error>
             ))
         })?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-        Err(e) => return Err(crate::omp::io_error(&index_path(env), &e)),
+        Err(e) => return Err(Error::io(&index_path(env), &e)),
     };
     let dropped = db.tx(|conn| {
         let rows: Vec<(String, String, String)> = conn
@@ -145,7 +145,7 @@ pub fn migrate(db: &Db, env: &Env, now: f64) -> Result<Vec<DroppedEntry>, Error>
     match std::fs::remove_file(index_path(env)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(crate::omp::io_error(&index_path(env), &e)),
+        Err(e) => return Err(Error::io(&index_path(env), &e)),
     }
     Ok(dropped)
 }

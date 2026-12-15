@@ -22,10 +22,10 @@ use crate::config::stored::{
     SPAWN_BACKOFF_SETTING, STARVED_BACKOFF_SECONDS, STARVED_BACKOFF_SETTING,
 };
 use crate::daemon::boot::Pass;
+use crate::future::BoxFuture;
 use crate::locks::lock;
 use crate::orchestrator::keep::{PaneLife, backing_off, pane_alive, pane_life};
 use crate::profile::Profile;
-use crate::rpc::backend::BoxFuture;
 use crate::session_host::SessionPane;
 use crate::store::sessions::{Session, standing_sessions};
 use crate::store::stored::{stored_int, stored_seconds};

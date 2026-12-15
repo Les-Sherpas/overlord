@@ -347,7 +347,7 @@ fn program(call: &Call) -> &str {
     call.argv.first().map_or("", String::as_str)
 }
 
-/// Why `program` could not be spawned, in Bun's words (TS quoted `e.message` of `Bun.spawn`): a bare name not on
+/// Why `program` could not be spawned, in the words `Bun.spawn` used, which overlord's messages keep: a bare name not on
 /// `PATH`, a path that does not exist, a file that may not be executed; any other error in the OS's words.
 pub(crate) fn spawn_error(program: &str, e: &std::io::Error) -> String {
     use std::io::ErrorKind;

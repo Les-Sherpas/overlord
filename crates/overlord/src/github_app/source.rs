@@ -6,7 +6,7 @@ use std::sync::Arc;
 use overlord_core::{Clock, Error};
 
 use super::{API_ROOT, GithubAppMinter, ReqwestGithub};
-use crate::github_broker::{GithubTokenSource, IssuedToken, TokenRequest};
+use crate::github_broker::{GithubTokenSource, IssuedToken, TokenRequest, TokenSourceKind};
 use crate::rpc::backend::BoxFuture;
 
 impl GithubTokenSource for GithubAppMinter {
@@ -17,7 +17,7 @@ impl GithubTokenSource for GithubAppMinter {
             Ok(IssuedToken {
                 token: token.token,
                 expires_at: Some(token.expires_at),
-                source: "app",
+                source: TokenSourceKind::App,
             })
         })
     }

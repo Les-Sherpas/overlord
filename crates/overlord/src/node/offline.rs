@@ -1,5 +1,5 @@
 //! A node gone silent, its return, and the user's choice for its sessions (docs/design/distributed-overlord, README
-//! section 10, decision D14, plan T10).
+//! section 10, decision D14).
 //!
 //! A node is silent once its last `load` (or the central's start, for a node not heard from since) is older than
 //! [`LOAD_STALE`] (three heartbeats missed), connected or not:
@@ -19,7 +19,7 @@
 //! their tickets' `node:<name>` facts never hold; the user fails them.
 
 use std::collections::BTreeSet;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::Error;
 use overlord_core::ticket_history::{Kind, NewEntry, Tier, wait_declared_entry};
@@ -27,7 +27,7 @@ use overlord_db::Db;
 use overlord_node_proto::{Body, NodeId, StopBody, StopMode};
 use serde::{Deserialize, Serialize};
 
-use super::link::{LOAD_STALE, Links, LiveNode, UpgradeFailure};
+use super::link::{LOAD_STALE, Links, LiveNode};
 use super::placed::{PlacedSessions, PlacedView};
 use crate::notice::OVERLORD;
 
@@ -384,7 +384,7 @@ pub async fn settle(links: &Links, db: &Mutex<Db>, now: f64) -> Result<Settled, 
         .filter(|p| p.parked.is_some())
         .map(|p| p.session.as_str())
         .collect();
-    let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+    let db = crate::locks::lock(db);
     for view in views.iter().filter(|p| p.parked.is_some()) {
         out.waiting
             .extend(wait_on_node(&db, &view.session, &view.node_name, now)?);
@@ -406,7 +406,7 @@ fn unlink_revoked(links: &Links, db: &Mutex<Db>) -> Result<(), Error> {
         .map(|p| p.node)
         .collect();
     let revoked: Vec<NodeId> = {
-        let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+        let db = crate::locks::lock(db);
         let mut revoked = Vec::new();
         for node in nodes {
             if !super::registry::is_live(&db, &node)? {
@@ -433,53 +433,10 @@ impl NodesPass {
     }
 }
 
-/// The notice that tells the main session a node did not move to the central's release.
-fn upgrade_failure_notice(failure: &UpgradeFailure) -> (String, String) {
-    let upgrade = &failure.upgrade;
-    let subject = format!("node {} did not move to {}", failure.name, upgrade.version);
-    let body = format!(
-        "It runs {} still and takes no session until it moves: {}\n\nIt tries again on its next connection to the central, or on the central's next release. `overlord node list` shows its state.",
-        failure.running.as_deref().unwrap_or("its own release"),
-        upgrade.detail.as_deref().unwrap_or("no detail"),
-    );
-    (subject, body)
-}
-
-/// Tell the host workspace's main session each failed move `links` heard of since the last pass.
-async fn tell_upgrade_failures(links: &Links, s: &crate::swarm::Swarm) -> Result<(), Error> {
-    let failures = links.take_upgrade_failures();
-    if failures.is_empty() {
-        return Ok(());
-    }
-    let key = {
-        let db = s.db.lock().unwrap_or_else(PoisonError::into_inner);
-        crate::store::workspaces::host_workspace(&db, &s.env, "OVERLORD_UPGRADE_WORKSPACE")?
-    };
-    if key.is_empty() {
-        return Ok(());
-    }
-    for failure in &failures {
-        let (subject, body) = upgrade_failure_notice(failure);
-        let notice = crate::notice::Notice {
-            tag: "node",
-            subject: &subject,
-            from: OVERLORD,
-            body: &body,
-        };
-        if let Err(e) = crate::notice::tell_main(s.notify.as_ref(), &s.db, &key, &notice).await {
-            tracing::warn!(
-                "nodes: {subject}: the main session was not told: {}",
-                e.message()
-            );
-        }
-    }
-    Ok(())
-}
-
 impl crate::daemon::boot::Pass for NodesPass {
     fn run<'a>(&'a mut self, s: &'a crate::swarm::Swarm) -> crate::rpc::backend::BoxFuture<'a, ()> {
         Box::pin(async move {
-            tell_upgrade_failures(&self.links, s).await?;
+            super::upgrade_failures::tell_upgrade_failures(&self.links, s).await?;
             let out = settle(&self.links, &s.db, s.now()).await?;
             if !out.parked.is_empty() {
                 tracing::info!(

@@ -25,7 +25,7 @@ use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::pins::{PinInput, PinView, Store, sweepable};
 use crate::profile::Profile;
 use crate::rpc::Backend;
-use crate::session_host::status_word;
+use crate::session_host::{PaneStatus, status_word};
 use crate::store::sessions::standing_sessions;
 use crate::store::stored::stored_int;
 use overlord_core::levels::Level;
@@ -239,7 +239,7 @@ enum Previous {
 async fn previous_run(d: &PassDeps<'_>, name: &str, turn: i64) -> Result<Previous, Error> {
     let reply = d.rpc.status(name).await?;
     let running = reply.status.as_ref().is_some_and(|s| s.running);
-    if !running || status_word(reply.status.as_ref()) != Some("working") {
+    if !running || status_word(reply.status.as_ref()) != Some(PaneStatus::Working) {
         return Ok(Previous::Ended { running });
     }
     let turn_seconds = minutes_to_seconds(turn);

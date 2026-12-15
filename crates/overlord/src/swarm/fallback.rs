@@ -35,11 +35,11 @@ use super::hung::{PaneReader, agent_pane, session_file_now};
 use super::set_model::{LiveCatalog, SetModelOptions, set_model};
 use crate::config::stored::{FALLBACK_DEFAULT, FALLBACK_OFF, FALLBACK_SETTING};
 use crate::daemon::boot::Pass;
+use crate::future::BoxFuture;
 use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::profile::Profile;
 use crate::role_models::launch_model;
-use crate::rpc::backend::BoxFuture;
 use crate::session_files::entry::{Entry, as_entry, entry_ts, object_of, tail_lines};
 use crate::session_host::{SessionPane, pane_session};
 use crate::store::overrides::{ModelOverride, drop_override, override_of, put_override};
@@ -52,6 +52,9 @@ use crate::store::workspaces::workspace_keys;
 
 /// A refusal older than this is left alone: a person has seen it by now, or overlordd was down.
 pub const FRESH_SECONDS: f64 = 3600.0;
+
+/// How much of a refusal's first line, in UTF-16 units, a [`Refusal`] keeps as its message.
+const FALLBACK_MESSAGE_UTF16: usize = 200;
 
 /// The model the workspace falls back to, or none when `model.fallback` is `off`.
 pub fn fallback_model(db: &Db, key: &str) -> Result<Option<String>, Error> {
@@ -202,7 +205,11 @@ pub fn refusal_at(path: &Path, now: f64) -> Option<Refusal> {
         return Some(Refusal {
             entry: str_of(e.get("id")).map_or_else(|| js_string(e.get("timestamp")), str::to_owned),
             kind: found,
-            message: slice_utf16(text.split('\n').next().unwrap_or(""), 200).to_owned(),
+            message: slice_utf16(
+                text.split('\n').next().unwrap_or(""),
+                FALLBACK_MESSAGE_UTF16,
+            )
+            .to_owned(),
             model: match (provider, model) {
                 (Some(p), Some(m)) => format!("{p}/{m}"),
                 _ => model.or(provider).unwrap_or("unknown").to_owned(),
@@ -352,6 +359,11 @@ impl FallbackEpisode {
             session: None,
         }
     }
+
+    /// Not moved, and the main session told why: its notice's `subject` and its one `why` line.
+    fn not_moved(agent: &Session, r: &Refusal, subject: &str, why: String) -> Self {
+        Self::unmoved(r, Some(main_notice(agent, r, subject, &[why])))
+    }
 }
 
 /// The refusal's first line in a code span, which a backtick inside it would end early.
@@ -498,28 +510,22 @@ impl Run<'_> {
                     "provider-fallback: {key} {}: cannot resolve {fallback}: {why}",
                     agent.name
                 );
-                return Ok(FallbackEpisode::unmoved(
+                return Ok(FallbackEpisode::not_moved(
+                    agent,
                     r,
-                    Some(main_notice(
-                        agent,
-                        r,
-                        "not moved",
-                        &[format!(
-                            "`model.fallback` (`{fallback}`) does not resolve: {why}. Not retried."
-                        )],
-                    )),
+                    "not moved",
+                    format!(
+                        "`model.fallback` (`{fallback}`) does not resolve: {why}. Not retried."
+                    ),
                 ));
             }
         };
         if target == r.model {
-            return Ok(FallbackEpisode::unmoved(
+            return Ok(FallbackEpisode::not_moved(
+                agent,
                 r,
-                Some(main_notice(
-                    agent,
-                    r,
-                    "refused on the fallback",
-                    &["That is `model.fallback` itself, so overlordd did not move it again. A different model or a new session is yours to decide.".to_owned()],
-                )),
+                "refused on the fallback",
+                "That is `model.fallback` itself, so overlordd did not move it again. A different model or a new session is yours to decide.".to_owned(),
             ));
         }
         if covered {
@@ -540,16 +546,48 @@ impl Run<'_> {
         } else {
             None
         };
-        // The override goes down before the move: an overlordd that dies between the two finds the move accounted for,
-        // and the ticket boundary takes it back all the same.
+        if let Err(why) = self
+            .try_move(agent, r, fallback, &back, thread.as_ref())
+            .await?
+        {
+            return Ok(FallbackEpisode::not_moved(
+                agent,
+                r,
+                "not moved",
+                format!("overlordd's move to `{fallback}` failed: {why}. Not retried."),
+            ));
+        }
+        tracing::warn!(
+            "provider-fallback: {key} {} moved to {fallback} for {} after {} on {}",
+            agent.name,
+            thread.as_ref().map_or("its turn", |t| t.slug.as_str()),
+            r.kind.name(),
+            r.model
+        );
+        let words = Wording::of(thread.as_ref(), fallback);
+        Ok(moved_episode(key, agent, r, fallback, &back, &words))
+    }
+
+    /// Moves `agent` to `fallback` under an override that takes it `back` at its ticket's (`thread`) boundary. The
+    /// override goes down before the move: an overlordd that dies between the two finds the move accounted for, and
+    /// the ticket boundary takes it back all the same. A failed move drops the override again and is `Err(why)`.
+    async fn try_move(
+        &self,
+        agent: &Session,
+        r: &Refusal,
+        fallback: &str,
+        back: &str,
+        thread: Option<&SubjectThread>,
+    ) -> Result<Result<(), String>, Error> {
+        let key = self.key;
         put_override(
             &lock(self.db),
             key,
             &ModelOverride {
                 session: agent.name.clone(),
-                slug: thread.as_ref().map(|t| t.slug.clone()),
+                slug: thread.map(|t| t.slug.clone()),
                 configured: agent.model.clone(),
-                back: back.clone(),
+                back: back.to_owned(),
                 model: fallback.to_owned(),
                 reason: format!("{}: {}", r.kind.words(), r.message),
                 since: self.now,
@@ -562,27 +600,9 @@ impl Run<'_> {
                 agent.name
             );
             drop_override(&lock(self.db), key, &agent.name)?;
-            return Ok(FallbackEpisode::unmoved(
-                r,
-                Some(main_notice(
-                    agent,
-                    r,
-                    "not moved",
-                    &[format!(
-                        "overlordd's move to `{fallback}` failed: {why}. Not retried."
-                    )],
-                )),
-            ));
+            return Ok(Err(why));
         }
-        tracing::warn!(
-            "provider-fallback: {key} {} moved to {fallback} for {} after {} on {}",
-            agent.name,
-            thread.as_ref().map_or("its turn", |t| t.slug.as_str()),
-            r.kind.name(),
-            r.model
-        );
-        let words = Wording::of(thread.as_ref(), fallback);
-        Ok(moved_episode(key, agent, r, fallback, &back, &words))
+        Ok(Ok(()))
     }
 
     /// Settle what an episode owes. The main session's notice is a quiet kind: logged, never sent, and settled as if

@@ -1,8 +1,7 @@
 //! The clock every `now` and every wait reads: `SystemClock`, `FakeClock` for tests (feature `fakes`), and
 //! `FixedClock` for a test that sets the time through the environment (`OVERLORD_NOW`, read by [`clock_from_env`]).
 //!
-//! New in the Rust port: TS reads `Date.now()`, `performance.now()` and `Bun.sleep` directly; here they go through one
-//! injected [`Clock`], so a test moves time instead of waiting for it.
+//! Every read of the time goes through one injected [`Clock`], so a test moves time instead of waiting for it.
 
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -47,8 +46,8 @@ impl Clock for SystemClock {
     }
 }
 
-/// `Date.now()` under Bun's `setSystemTime`: `now` frozen at one instant, so two reads agree; `monotonic` and `sleep`
-/// are the system's, as Bun's timers and `performance.now()` keep running while `Date` is frozen.
+/// A clock whose `now` is frozen at one instant, so two reads agree; `monotonic` and `sleep` are the system's, so a
+/// wait still runs while the wall clock stands still.
 #[derive(Debug, Clone, Copy)]
 pub struct FixedClock {
     now: f64,
@@ -78,10 +77,18 @@ impl Clock for FixedClock {
 
 /// Seconds in a day, for a span counted in days on the [`Clock::now`] scale.
 pub const DAY_SECONDS: f64 = 86_400.0;
+/// Seconds in an hour, on the [`Clock::now`] scale.
+pub const HOUR_SECONDS: f64 = 3600.0;
+/// Seconds in a minute, on the [`Clock::now`] scale.
+pub const MINUTE_SECONDS: f64 = 60.0;
+/// Milliseconds in a second: [`to_ms`]'s factor.
+pub const MILLIS_PER_SECOND: f64 = 1000.0;
+/// Microseconds in a second.
+pub const MICROS_PER_SECOND: f64 = 1e6;
 
 /// `seconds` (the [`Clock::now`] scale) in milliseconds, the scale `Date.now()` and the wire's `at` stamps use.
 pub fn to_ms(seconds: f64) -> f64 {
-    seconds * 1000.0
+    seconds * MILLIS_PER_SECOND
 }
 
 /// The clock a process runs on: a [`FixedClock`] at `$OVERLORD_NOW` (epoch seconds, fraction allowed) when

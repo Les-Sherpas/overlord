@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::cli::is_success;
 use crate::cli::tools::{tool_for, tool_name};
 
-/// The largest file the checker reads (TS `FILE_MAX`).
+/// The largest file the checker reads.
 const FILE_MAX: u64 = 64 * 1024;
 
 /// How long overlordd's secret scan may take: it reads the change of a whole commit or push.
@@ -53,7 +53,7 @@ fn run(exec: &dyn Exec, argv: &[&str]) -> Result<Option<String>, ProbeError> {
     run_within(exec, argv, PROBE_TIMEOUT)
 }
 
-/// `git -C dir <args>`, trimmed; `None` when empty or failing (TS `git`).
+/// `git -C dir <args>`, trimmed; `None` when empty or failing.
 fn git(exec: &dyn Exec, dir: &str, rest: &[&str]) -> Result<Option<String>, ProbeError> {
     let mut argv = vec!["git", "-C", dir];
     argv.extend_from_slice(rest);
@@ -62,7 +62,7 @@ fn git(exec: &dyn Exec, dir: &str, rest: &[&str]) -> Result<Option<String>, Prob
         .filter(|s| !s.is_empty()))
 }
 
-/// The git aliases of `dir`: `alias.<name>` config lines, the name without its prefix (TS `gitAliases`).
+/// The git aliases of `dir`: `alias.<name>` config lines, the name without its prefix.
 pub fn git_aliases(exec: &dyn Exec, dir: &str) -> Result<BTreeMap<String, String>, ProbeError> {
     let mut out = BTreeMap::new();
     let text = run(
@@ -80,7 +80,7 @@ pub fn git_aliases(exec: &dyn Exec, dir: &str) -> Result<BTreeMap<String, String
     Ok(out)
 }
 
-/// The non-blank lines of a command's output (TS `lines`).
+/// The non-blank lines of a command's output.
 fn lines(text: Option<&str>) -> impl Iterator<Item = &str> {
     text.unwrap_or("")
         .split('\n')
@@ -88,7 +88,7 @@ fn lines(text: Option<&str>) -> impl Iterator<Item = &str> {
 }
 
 /// A file's text, capped and text-only: `None` when it is not a regular file of at most 64 KiB, holds a NUL, or
-/// cannot be read (TS `readFile`).
+/// cannot be read.
 pub fn read_file(path: &str) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > FILE_MAX {
@@ -142,7 +142,7 @@ fn find_program(path_var: &str, name: &str) -> Option<String> {
 }
 
 /// The deepest directory at or above `path` that exists: where git must be asked about a file not written yet
-/// (TS `nearestDirectory`).
+/// (git refuses a missing `-C` directory).
 fn nearest_directory(path: &str) -> PathBuf {
     let mut dir = PathBuf::from(path);
     loop {
@@ -158,8 +158,8 @@ fn nearest_directory(path: &str) -> PathBuf {
 }
 
 /// The work tree at the nearest existing directory of `path`, from `git rev-parse --show-toplevel`: `None` when git
-/// answers that this is not a repository; an error for any other refusal, the main session policy reads as a checkout
-/// (TS `gitToplevel`). `LC_ALL=C`: the refusal is matched by its text.
+/// answers that this is not a repository; an error for any other refusal, the main session policy reads as a
+/// checkout. `LC_ALL=C`: the refusal is matched by its text.
 fn git_toplevel(exec: &dyn Exec, path: &str) -> Result<Option<String>, ProbeError> {
     let dir = nearest_directory(path).to_string_lossy().into_owned();
     let ran: Ran = exec.run(

@@ -1,4 +1,4 @@
-//! The boot loop's `pins` pass: every workspace's open main pins that are due end, as [`crate::pins::end_due`] judges
+//! The boot loop's `pins` pass: every workspace's open main pins that are due end, as [`crate::pins::end_due_with`] judges
 //! them. A pull request whose merge slot has not settled is asked of GitHub ([`crate::pins::pr_reads_due`]), each
 //! read on a blocking thread with no db lock held, as the `prs` pass reads. While Vigie is on, the to-dos a
 //! pin waits on are asked of Vigie (`GET /v1/todos/{id}`, [`crate::pins::todo_reads_due`]): a closed one, or one Vigie
@@ -65,6 +65,54 @@ impl PinsPass {
     pub fn new(exec: Arc<dyn Exec>) -> PinsPass {
         PinsPass { exec }
     }
+
+    /// GitHub's word on each of `key`'s pins whose pull request is due a read ([`pr_reads_due`]), by pin.
+    async fn read_prs(
+        &self,
+        s: &Swarm,
+        key: &str,
+        now: f64,
+    ) -> Result<HashMap<String, Option<bool>>, Error> {
+        let due = pr_reads_due(&s.db(), key, now)?;
+        let mut reads = HashMap::new();
+        for read in &due {
+            reads.insert(
+                read.id.clone(),
+                finished(&s.github, &self.exec, key, read).await,
+            );
+        }
+        Ok(reads)
+    }
+}
+
+/// Ask Vigie of each to-do `key`'s pins wait on ([`todo_reads_due`]) that `todos` does not hold yet, into `todos`.
+/// `down` is shared by every workspace of the pass: once Vigie answered unavailable, no to-do is asked again.
+async fn read_todos(
+    s: &Swarm,
+    key: &str,
+    now: f64,
+    todos: &mut TodoReads,
+    down: &mut bool,
+) -> Result<(), Error> {
+    let waiting = todo_reads_due(&s.db(), key, now)?;
+    for id in waiting {
+        if *down || todos.contains_key(&id) {
+            continue;
+        }
+        match todo_closed(s, key, &id).await {
+            Ok(closed) => {
+                todos.insert(id, closed);
+            }
+            Err(e) => {
+                tracing::info!(
+                    "overlordd: pins {key}: can't read to-do {id}: {}",
+                    e.message()
+                );
+                *down = matches!(e, Error::Unavailable(_));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Pass for PinsPass {
@@ -76,34 +124,9 @@ impl Pass for PinsPass {
             let mut todos = TodoReads::new();
             let mut down = false;
             for w in workspaces {
-                let due = pr_reads_due(&s.db(), &w.key, now)?;
-                let mut reads = HashMap::new();
-                for read in &due {
-                    reads.insert(
-                        read.id.clone(),
-                        finished(&s.github, &self.exec, &w.key, read).await,
-                    );
-                }
+                let reads = self.read_prs(s, &w.key, now).await?;
                 if vigie {
-                    let waiting = todo_reads_due(&s.db(), &w.key, now)?;
-                    for id in waiting {
-                        if down || todos.contains_key(&id) {
-                            continue;
-                        }
-                        match todo_closed(s, &w.key, &id).await {
-                            Ok(closed) => {
-                                todos.insert(id, closed);
-                            }
-                            Err(e) => {
-                                tracing::info!(
-                                    "overlordd: pins {}: can't read to-do {id}: {}",
-                                    w.key,
-                                    e.message()
-                                );
-                                down = matches!(e, Error::Unavailable(_));
-                            }
-                        }
-                    }
+                    read_todos(s, &w.key, now, &mut todos, &mut down).await?;
                 }
                 let ended = end_due_with(&s.db(), &w.key, now, &reads, &todos)?;
                 if !ended.is_empty() {

@@ -6,7 +6,8 @@ use std::time::Duration;
 use overlord_core::Env;
 use overlord_core::exec::{CallEnv, FakeExec, Ran};
 
-use crate::omp::{ensure_mcp_json, omp_min, overlord_exe, readiness_with, write_if_changed};
+use crate::atomic_file::write_if_changed;
+use crate::omp::{ensure_mcp_json, omp_min, overlord_exe, readiness_with};
 
 fn env() -> Env {
     Env::empty().with("OVERLORD_OMP", "/opt/omp")
@@ -91,12 +92,7 @@ fn a_file_is_rewritten_only_when_its_contents_change_and_never_left_half_written
         before,
         "the same contents are not written again"
     );
-    write_if_changed(
-        &file,
-        b"two",
-        Some(std::os::unix::fs::PermissionsExt::from_mode(0o600)),
-    )
-    .unwrap();
+    write_if_changed(&file, b"two", Some(0o600)).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
     assert_eq!(
         std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions())

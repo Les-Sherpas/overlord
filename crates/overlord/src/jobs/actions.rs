@@ -1,9 +1,9 @@
 //! Every action a job can name, published on its own so `cron` validates a row without the
-//! handlers. TS's `janitor.sweep` is not one (plan Decision 3, the janitor is out of scope).
+//! handlers. There is no `janitor.sweep`: the janitor is out of the product.
 
 use overlord_core::compare::compare_strings;
 
-/// The declared actions, in TS's order.
+/// The declared actions.
 pub const JOB_ACTIONS: [&str; 7] = [
     "backup.run",
     "supervisor.pass",

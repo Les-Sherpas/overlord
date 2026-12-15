@@ -193,96 +193,64 @@ pub enum Body {
     Error(ErrorBody),
 }
 
-/// Every `t` of this major, the tag of [`Body`]'s variants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum FrameType {
-    Hello,
-    Load,
-    Spawn,
-    Send,
-    Stop,
-    Op,
-    AskApproval,
-    Exec,
-    ExecResult,
-    Approval,
-    Approve,
-    Deny,
-    Event,
-    Artifact,
-    Ask,
-    Session,
-    Tail,
-    Upgrade,
-    Vault,
-    VaultResult,
-    Peers,
-    Irc,
-    IrcResult,
-    Ack,
-    Error,
+/// [`FrameType`], its [`FrameType::ALL`], its `t` and its body's schema, from one list of `Variant => "t" (Body)`:
+/// a frame type is named once, so none can be left out of `ALL` (and so out of the committed schemas and the fixture
+/// test). The order is `FrameType`'s, which its JSON Schema keeps.
+macro_rules! frame_types {
+    ($($variant:ident => $tag:literal ($body:ty)),+ $(,)?) => {
+        /// Every `t` of this major, the tag of [`Body`]'s variants.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+        #[serde(rename_all = "snake_case")]
+        pub enum FrameType {
+            $($variant,)+
+        }
+
+        impl FrameType {
+            pub const ALL: [FrameType; [$($tag),+].len()] = [$(FrameType::$variant),+];
+
+            /// Its `t`.
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(FrameType::$variant => $tag,)+
+                }
+            }
+
+            /// The JSON Schema of the body a frame of this `t` carries.
+            fn body_schema(self) -> Schema {
+                match self {
+                    $(FrameType::$variant => schemars::schema_for!($body),)+
+                }
+            }
+        }
+    };
 }
 
-impl FrameType {
-    pub const ALL: [FrameType; 25] = [
-        FrameType::Hello,
-        FrameType::Load,
-        FrameType::Spawn,
-        FrameType::Send,
-        FrameType::Stop,
-        FrameType::Op,
-        FrameType::AskApproval,
-        FrameType::Exec,
-        FrameType::ExecResult,
-        FrameType::Approval,
-        FrameType::Approve,
-        FrameType::Deny,
-        FrameType::Event,
-        FrameType::Artifact,
-        FrameType::Ask,
-        FrameType::Session,
-        FrameType::Tail,
-        FrameType::Upgrade,
-        FrameType::Vault,
-        FrameType::VaultResult,
-        FrameType::Peers,
-        FrameType::Irc,
-        FrameType::IrcResult,
-        FrameType::Ack,
-        FrameType::Error,
-    ];
-
-    /// Its `t`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            FrameType::Hello => "hello",
-            FrameType::Load => "load",
-            FrameType::Spawn => "spawn",
-            FrameType::Send => "send",
-            FrameType::Stop => "stop",
-            FrameType::Op => "op",
-            FrameType::AskApproval => "ask_approval",
-            FrameType::Exec => "exec",
-            FrameType::ExecResult => "exec_result",
-            FrameType::Approval => "approval",
-            FrameType::Approve => "approve",
-            FrameType::Deny => "deny",
-            FrameType::Event => "event",
-            FrameType::Artifact => "artifact",
-            FrameType::Ask => "ask",
-            FrameType::Session => "session",
-            FrameType::Tail => "tail",
-            FrameType::Upgrade => "upgrade",
-            FrameType::Vault => "vault",
-            FrameType::VaultResult => "vault_result",
-            FrameType::Peers => "peers",
-            FrameType::Irc => "irc",
-            FrameType::IrcResult => "irc_result",
-            FrameType::Ack => "ack",
-            FrameType::Error => "error",
-        }
-    }
+frame_types! {
+    Hello => "hello" (HelloBody),
+    Load => "load" (LoadBody),
+    Spawn => "spawn" (SpawnBody),
+    Send => "send" (SendBody),
+    Stop => "stop" (StopBody),
+    Op => "op" (OpBody),
+    AskApproval => "ask_approval" (AskApprovalBody),
+    Exec => "exec" (ExecBody),
+    ExecResult => "exec_result" (ExecResultBody),
+    Approval => "approval" (ApprovalBody),
+    Approve => "approve" (ApproveBody),
+    Deny => "deny" (DenyBody),
+    Event => "event" (EventBody),
+    Artifact => "artifact" (ArtifactBody),
+    Ask => "ask" (Ask),
+    Session => "session" (SessionBody),
+    Tail => "tail" (TailBody),
+    Upgrade => "upgrade" (UpgradeBody),
+    Vault => "vault" (VaultBody),
+    VaultResult => "vault_result" (VaultResultBody),
+    Peers => "peers" (PeersBody),
+    Irc => "irc" (IrcBody),
+    IrcResult => "irc_result" (IrcResultBody),
+    Ack => "ack" (AckBody),
+    Error => "error" (ErrorBody),
 }
 
 impl Body {
@@ -990,34 +958,10 @@ pub fn schemas() -> Vec<(String, Value)> {
         to_value(schemars::schema_for!(Frame)),
     )];
     for t in FrameType::ALL {
-        let schema = match t {
-            FrameType::Hello => schemars::schema_for!(HelloBody),
-            FrameType::Load => schemars::schema_for!(LoadBody),
-            FrameType::Spawn => schemars::schema_for!(SpawnBody),
-            FrameType::Send => schemars::schema_for!(SendBody),
-            FrameType::Stop => schemars::schema_for!(StopBody),
-            FrameType::Op => schemars::schema_for!(OpBody),
-            FrameType::AskApproval => schemars::schema_for!(AskApprovalBody),
-            FrameType::Exec => schemars::schema_for!(ExecBody),
-            FrameType::ExecResult => schemars::schema_for!(ExecResultBody),
-            FrameType::Approval => schemars::schema_for!(ApprovalBody),
-            FrameType::Approve => schemars::schema_for!(ApproveBody),
-            FrameType::Deny => schemars::schema_for!(DenyBody),
-            FrameType::Event => schemars::schema_for!(EventBody),
-            FrameType::Artifact => schemars::schema_for!(ArtifactBody),
-            FrameType::Ask => schemars::schema_for!(Ask),
-            FrameType::Session => schemars::schema_for!(SessionBody),
-            FrameType::Tail => schemars::schema_for!(TailBody),
-            FrameType::Upgrade => schemars::schema_for!(UpgradeBody),
-            FrameType::Vault => schemars::schema_for!(VaultBody),
-            FrameType::VaultResult => schemars::schema_for!(VaultResultBody),
-            FrameType::Peers => schemars::schema_for!(PeersBody),
-            FrameType::Irc => schemars::schema_for!(IrcBody),
-            FrameType::IrcResult => schemars::schema_for!(IrcResultBody),
-            FrameType::Ack => schemars::schema_for!(AckBody),
-            FrameType::Error => schemars::schema_for!(ErrorBody),
-        };
-        files.push((format!("{}.schema.json", t.as_str()), to_value(schema)));
+        files.push((
+            format!("{}.schema.json", t.as_str()),
+            to_value(t.body_schema()),
+        ));
     }
     files.push((
         "enroll-request.schema.json".to_owned(),

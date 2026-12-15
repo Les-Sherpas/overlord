@@ -4,7 +4,7 @@
 
 use std::fmt::Debug;
 
-use crate::rpc::backend::BoxFuture;
+use crate::future::BoxFuture;
 
 /// The Hindsight hooks a swarm verb and the job queue call.
 pub trait Hooks: Send + Sync + Debug {

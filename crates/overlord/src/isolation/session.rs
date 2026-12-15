@@ -146,7 +146,7 @@ fn shared_file(path: &Path, contents: &[u8], gid: u32) -> Result<(), Error> {
 
 /// [`shared_file`] at `mode`.
 fn shared_file_mode(path: &Path, contents: &[u8], gid: u32, mode: u32) -> Result<(), Error> {
-    crate::omp::write_if_changed(path, contents, Some(std::fs::Permissions::from_mode(mode)))?;
+    crate::atomic_file::write_if_changed(path, contents, Some(mode))?;
     rustix::fs::chown(path, None, Some(rustix::fs::Gid::from_raw(gid)))
         .map_err(|e| Error::io(path, &e.into()))
 }
@@ -552,11 +552,7 @@ impl Isolation {
                 self.shared_dir(&dir, gid, 0o2770)?;
             }
             let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, &e))?;
-            crate::omp::write_if_changed(
-                &copy,
-                &bytes,
-                Some(std::fs::Permissions::from_mode(0o660)),
-            )?;
+            crate::atomic_file::write_if_changed(&copy, &bytes, Some(0o660))?;
             rustix::fs::chown(&copy, None, Some(rustix::fs::Gid::from_raw(gid)))
                 .map_err(|e| Error::io(&copy, &e.into()))?;
         }

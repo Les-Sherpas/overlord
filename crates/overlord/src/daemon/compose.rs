@@ -1,15 +1,14 @@
-//! The daemon's composition root (TS's `telemetryStart`, `runStartupSchedules`, `defaultPasses` and the job
-//! handlers' import). Two halves, each filled by layer 11 and then by one appended line per later layer
-//! (additions only):
+//! The daemon's composition root: telemetry's start, the startup schedules, the boot passes and the job handler
+//! tables. Two halves, each a list a feature joins with one appended line (additions only):
 //!
 //! - [`early`], before the scheduler starts and before any runtime exists: [`Early::startup`]'s slots
 //!   (`startup.set(ScheduleSlot::X, label, …)`, run right after `cron: scheduler up`), and [`Early::on_stop`], what the
-//!   daemon awaits last, after `overlordd: stopped`. Layer 17's telemetry enters here: started in `early` (an
-//!   async fn, as TS's `telemetryStart` runs first) with its shutdown pushed onto `on_stop`.
+//!   daemon awaits last, after `overlordd: stopped`. Telemetry enters here: started in `early` (an async fn, so it
+//!   runs first) with its shutdown pushed onto `on_stop`.
 //! - [`parts`], once hosting is decided and the [`Runtime`] is built: `parts.passes.set(PassName::X, …)`,
 //!   `parts.passes.set_restore(…)`, `parts.seeds.0.push(…)`, `parts.tables.push(<layer>_handlers(…))` (only a
 //!   table that needs the runtime; the others are [`job_tables`]), `parts.loops.push(Box::new(|rt| …))`. The
-//!   `jobs` pass is 11's: `daemon::main` sets it from the final `parts.seeds`.
+//!   `jobs` pass is the daemon's own: `daemon::serve` sets it from the final `parts.seeds`.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -19,7 +18,7 @@ use overlord_db::Db;
 use serde_json::Value;
 
 use super::Loop;
-use super::boot::{BootPasses, NewWorkspaceSeeds, OpenSwarm, ScheduleSlot, Startup};
+use super::boot::{BootPasses, NewWorkspaceSeeds, OpenSwarm, Pass, ScheduleSlot, Startup};
 use super::events::DaemonEvents;
 use crate::backup::schedule::ensure_backup_schedule;
 use crate::jobs::JobHandler;
@@ -61,7 +60,7 @@ impl std::fmt::Debug for Runtime {
 /// A loop a later layer adds, built once the runtime is up.
 pub type LoopFactory = Box<dyn FnOnce(&Runtime) -> Result<Box<dyn Loop>, Error> + Send>;
 
-/// One step of the daemon's very end, after `overlordd: stopped` (layer 17's telemetry shutdown).
+/// One step of the daemon's very end, after `overlordd: stopped` (telemetry's shutdown).
 pub type OnStop = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
 /// What the daemon sets up before its scheduler: the start's schedules, what it awaits last, and the MCP analytics
@@ -89,7 +88,7 @@ pub struct Parts {
     /// The rows the `jobs` pass gives a workspace created since the start.
     pub seeds: NewWorkspaceSeeds,
     pub tables: Vec<Vec<(&'static str, JobHandler)>>,
-    /// Run after layer 11's loops, before the consumers.
+    /// Run after the daemon's own loops, before the consumers.
     pub loops: Vec<LoopFactory>,
     /// Which footprint analyses run now: the process loop's runner, as the API's panel reads it.
     pub footprint_running: Option<crate::api::routes::panel::FootprintRunning>,
@@ -211,9 +210,9 @@ pub async fn early(env: &Env, clock: &Arc<dyn Clock>) -> Early {
     early
 }
 
-/// The job tables a handler builds from nothing but its job's deps, in TS's `PARTS` order, then layer 18's, the upgrade
-/// advisor's and the artifacts' clean. A table whose handlers need the runtime is pushed by [`parts`] after these. The
-/// bodies live in their domain.
+/// The job tables a handler builds from nothing but its job's deps, in a fixed order ending with the upgrade advisor's
+/// and the artifacts' clean. A table whose handlers need the runtime is pushed by [`parts`] after these. The bodies
+/// live in their domain.
 pub fn job_tables() -> Vec<Vec<(&'static str, JobHandler)>> {
     vec![
         crate::backup::handlers::backup_handlers(),
@@ -245,112 +244,80 @@ pub fn parts(rt: &Runtime) -> Parts {
 
 /// The passes a boot round runs, by name.
 fn boot_passes(rt: &Runtime) -> BootPasses {
-    let mut passes = BootPasses::new();
-    passes.set_restore(Box::new(crate::swarm::restore::BootRestore));
-    passes.set(
-        super::boot::PassName::Snapshot,
-        Box::new(crate::swarm::snapshot::SnapshotPass),
-    );
-    passes.set(
-        super::boot::PassName::Rules,
-        Box::new(crate::swarm::rules_pass::RulesPass),
-    );
+    use super::boot::PassName as P;
+    use crate::orchestrator::keep::{ORCHESTRATOR, SWEEPER, StandingPass};
     let exec: Arc<dyn overlord_core::exec::Exec> =
         Arc::new(overlord_core::exec::RealExec::new(rt.env.clone()));
-    passes.set(
-        super::boot::PassName::Prs,
-        Box::new(crate::swarm::pr_facts::PrsPass::new(Arc::clone(&exec))),
-    );
-    passes.set(
-        super::boot::PassName::Reconcile,
-        Box::new(crate::swarm::reconcile::ReconcilePass::new(Arc::clone(
-            &exec,
-        ))),
-    );
-    passes.set(
-        super::boot::PassName::Wake,
-        Box::new(crate::swarm::idle::WakePass::default()),
-    );
-    passes.set(
-        super::boot::PassName::Nodes,
-        Box::new(crate::node::offline::NodesPass::new(Arc::clone(&rt.nodes))),
-    );
-    passes.set(
-        super::boot::PassName::Waits,
-        Box::new(crate::swarm::waits::WaitsPass::new(Arc::clone(&exec))),
-    );
-    passes.set(
-        super::boot::PassName::Todos,
-        Box::new(crate::vigie::reconcile::LinksPass::default()),
-    );
-    passes.set(
-        super::boot::PassName::Pins,
-        Box::new(crate::pins_pass::PinsPass::new(Arc::clone(&exec))),
-    );
-    passes.set(
-        super::boot::PassName::McpLogins,
-        Box::new(crate::mcp_auth::McpLoginsPass::new(Arc::clone(&exec))),
-    );
-    passes.set(
-        super::boot::PassName::PromptOverrides,
-        Box::new(crate::prompts::unreadable_pin::PromptOverridesPass),
-    );
-    passes.set(
-        super::boot::PassName::Alert,
-        Box::new(crate::swarm::alerts::AlertPass),
-    );
-    passes.set(
-        super::boot::PassName::Guard,
-        Box::new(crate::swarm::checkout_guard::GuardPass::new(Arc::clone(
-            &exec,
-        ))),
-    );
-    passes.set(
-        super::boot::PassName::Hung,
-        Box::new(crate::swarm::hung::HungPass::default()),
-    );
-    passes.set(
-        super::boot::PassName::Fallback,
-        Box::new(crate::swarm::fallback::FallbackPass::default()),
-    );
-    passes.set(
-        super::boot::PassName::Mimic,
-        Box::new(crate::mimic::sync::MimicPass::default()),
-    );
-    passes.set(
-        super::boot::PassName::Reviewers,
-        Box::new(crate::reviewer::pool::ReviewersPass::default()),
-    );
-    passes.set(
-        super::boot::PassName::Orchestrator,
-        Box::new(crate::orchestrator::keep::StandingPass::new(
-            crate::orchestrator::keep::ORCHESTRATOR,
-        )),
-    );
-    passes.set(
-        super::boot::PassName::Sweeper,
-        Box::new(crate::orchestrator::keep::StandingPass::new(
-            crate::orchestrator::keep::SWEEPER,
-        )),
-    );
-    passes.set(
-        super::boot::PassName::Tickets,
-        Box::new(crate::merge::pass::SlotsPass::new(Arc::clone(&exec))),
-    );
-    passes.set(
-        super::boot::PassName::Anthropic429,
-        Box::new(crate::watch429::pass::Anthropic429Pass::new(Arc::clone(
-            &exec,
-        ))),
-    );
-    passes.set(
-        super::boot::PassName::CiMain,
-        Box::new(crate::ci_main::pass::CiMainPass::new(Arc::clone(&exec))),
-    );
+    let ex = || Arc::clone(&exec);
+    let mut passes = BootPasses::new();
+    passes.set_restore(Box::new(crate::swarm::restore::BootRestore));
+    let all: [(P, Box<dyn Pass>); 22] = [
+        (P::Snapshot, Box::new(crate::swarm::snapshot::SnapshotPass)),
+        (P::Rules, Box::new(crate::swarm::rules_pass::RulesPass)),
+        (P::Prs, Box::new(crate::swarm::pr_facts::PrsPass::new(ex()))),
+        (
+            P::Reconcile,
+            Box::new(crate::swarm::reconcile::ReconcilePass::new(ex())),
+        ),
+        (P::Wake, Box::new(crate::swarm::idle::WakePass::default())),
+        (
+            P::Nodes,
+            Box::new(crate::node::offline::NodesPass::new(Arc::clone(&rt.nodes))),
+        ),
+        (
+            P::Waits,
+            Box::new(crate::swarm::waits::WaitsPass::new(ex())),
+        ),
+        (
+            P::Todos,
+            Box::new(crate::vigie::reconcile::LinksPass::default()),
+        ),
+        (P::Pins, Box::new(crate::pins_pass::PinsPass::new(ex()))),
+        (
+            P::McpLogins,
+            Box::new(crate::mcp_auth::McpLoginsPass::new(ex())),
+        ),
+        (
+            P::PromptOverrides,
+            Box::new(crate::prompts::unreadable_pin::PromptOverridesPass),
+        ),
+        (P::Alert, Box::new(crate::swarm::alerts::AlertPass)),
+        (
+            P::Guard,
+            Box::new(crate::swarm::checkout_guard::GuardPass::new(ex())),
+        ),
+        (P::Hung, Box::new(crate::swarm::hung::HungPass::default())),
+        (
+            P::Fallback,
+            Box::new(crate::swarm::fallback::FallbackPass::default()),
+        ),
+        (P::Mimic, Box::new(crate::mimic::sync::MimicPass::default())),
+        (
+            P::Reviewers,
+            Box::new(crate::reviewer::pool::ReviewersPass::default()),
+        ),
+        (P::Orchestrator, Box::new(StandingPass::new(ORCHESTRATOR))),
+        (P::Sweeper, Box::new(StandingPass::new(SWEEPER))),
+        (
+            P::Tickets,
+            Box::new(crate::merge::pass::SlotsPass::new(ex())),
+        ),
+        (
+            P::Anthropic429,
+            Box::new(crate::watch429::pass::Anthropic429Pass::new(ex())),
+        ),
+        (
+            P::CiMain,
+            Box::new(crate::ci_main::pass::CiMainPass::new(ex())),
+        ),
+    ];
+    for (name, pass) in all {
+        passes.set(name, pass);
+    }
     // Spans from the rows written since the last round: only while telemetry runs.
     if crate::telemetry::otel::telemetry_on() {
         passes.set(
-            super::boot::PassName::Telemetry,
+            P::Telemetry,
             Box::new(crate::telemetry::pass::TelemetryPass::default()),
         );
     }

@@ -3,7 +3,7 @@
 //! every registered slot; here none is registered, so they cover 05's rows.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use crate::tests::config_support;
 
@@ -13,8 +13,7 @@ use crate::config::row::{
     VALUE, When, WhenTest, is_changed, tab_of, visible_rows,
 };
 use crate::config::{
-    OwnVerb, Slot, Writer, internal_notices, register_slot, section_flags, set_setting, settings,
-    unset_setting,
+    OwnVerb, Writer, internal_notices, section_flags, set_setting, settings, unset_setting,
 };
 use crate::store::sessions::{NewSession, add_worker};
 use crate::store::stored::{store_value, stored_choice, stored_text};
@@ -1216,13 +1215,7 @@ fn is_dropped_setting_names_the_rows_the_imports_skip() {
 const AUTO_MERGE: &str = "merge.auto-merge";
 
 #[test]
-fn the_rows_come_in_slot_order_and_a_registered_slot_takes_its_place_with_its_writer_and_unset() {
-    // The real sources, as `cli::registry` registers them: every test of the process registers the same ones, so a
-    // test running beside this one in the same process never sees another slot's rows.
-    register_slot(
-        Slot::Schedules,
-        Arc::new(crate::cron::settings::CronSettings),
-    );
+fn the_rows_come_in_their_fixed_order_with_the_schedules_in_their_place() {
     let ws = Ws::new();
     crate::cron::index::add(
         &ws.db,

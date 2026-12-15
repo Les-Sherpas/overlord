@@ -79,8 +79,8 @@ impl Drop for Conn {
     }
 }
 
-/// The sends waiting on their receipt, by id.
-type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>;
+/// The sends waiting on their receipt, by id: a mesh client's, and each of [`crate::mesh_bridge`]'s proxies'.
+pub(crate) type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>;
 /// Each peer as the daemon's `roster` and `peer` frames last said, by pid.
 type Roster = Arc<Mutex<HashMap<u32, MeshPeerFacts>>>;
 

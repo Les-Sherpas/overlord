@@ -2,9 +2,9 @@
 //! ([`JobDeps`]), and the table the queue dispatches through ([`JobTables`]). The queue is [`queue`], the declared
 //! actions [`actions`]; the domains' tables are gathered by the daemon's composition root (`daemon::compose`).
 //!
-//! TS's global `HANDLERS` registry is a value here: the daemon composes it once at startup ([`JobTables::compose`],
-//! TS's load-time check) and hands it to each consumer; a test builds its own ([`JobTables::unchecked`]). TS's
-//! `withDb` is the consumer's own handle in [`JobDeps::db`] (plan Decision 1).
+//! The handler registry is a value, not a global: the daemon composes and checks it once at startup
+//! ([`JobTables::compose`]) and hands it to each consumer; a test builds its own ([`JobTables::unchecked`]). A handler's
+//! db is the consumer's own handle, [`JobDeps::db`].
 
 pub mod actions;
 pub mod poll;
@@ -76,8 +76,8 @@ impl fmt::Debug for JobTables {
 }
 
 impl JobTables {
-    /// Every domain's table merged, after `handlers.ts`'s startup check: no action in two tables, and the
-    /// registered actions are exactly [`actions::JOB_ACTIONS`]. TS's texts; a plain error, as TS throws a plain `Error` at load.
+    /// Every domain's table merged, after the startup check: no action in two tables, and the registered actions are
+    /// exactly [`actions::JOB_ACTIONS`]. A failed check is a plain internal error: it is a build bug, not a user's.
     pub fn compose(parts: Vec<Vec<(&'static str, JobHandler)>>) -> Result<JobTables, Error> {
         let names: Vec<&str> = parts.iter().flatten().map(|(name, _)| *name).collect();
         let twice: Vec<&str> = names

@@ -151,7 +151,7 @@ async fn linked() -> Linked {
         let node = Arc::clone(&node);
         tokio::spawn(async move {
             while let Some(frame) = uplink.recv().await {
-                node.take(frame.body);
+                node.deliver(frame.body);
             }
         })
     };

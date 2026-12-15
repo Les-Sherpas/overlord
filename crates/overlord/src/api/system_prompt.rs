@@ -586,7 +586,7 @@ mod tests {
         OverlordTexts {
             brief_path: BRIEF_PATH,
             brief,
-            mcp_instructions: crate::cli::tools::Role::Builder.instructions(),
+            mcp_instructions: crate::profile::Role::Builder.instructions(),
         }
     }
 
@@ -631,7 +631,7 @@ mod tests {
             text_of(&labelled.blocks[*i], span),
             format!(
                 "### overlord\n{}",
-                crate::cli::tools::Role::Builder.instructions()
+                crate::profile::Role::Builder.instructions()
             )
         );
         assert!(
@@ -669,7 +669,7 @@ mod tests {
         let labelled = label_system_prompt(
             &state(),
             &OverlordTexts {
-                mcp_instructions: crate::cli::tools::Role::Reviewer.instructions(),
+                mcp_instructions: crate::profile::Role::Reviewer.instructions(),
                 ..ours(Some(BRIEF))
             },
         )

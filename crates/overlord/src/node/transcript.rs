@@ -1,5 +1,5 @@
 //! A session's transcript as it travels between holders (docs/design/distributed-overlord README section 7, decision
-//! D8, plan T9): the session file omp writes and the directory beside it, where its subagent and advisor transcripts
+//! D8): the session file omp writes and the directory beside it, where its subagent and advisor transcripts
 //! live, as a list of files with their sizes and digests.
 //!
 //! omp derives everything a session owns from its file's path alone: its artifacts directory is the session file's path

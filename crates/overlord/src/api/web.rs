@@ -44,7 +44,7 @@ impl Enroll {
     }
 }
 
-/// TS `WebDeps`, but the db and the clock, which are the API's own (`ApiDeps`).
+/// What the web routes are handed, but the db and the clock, which are the API's own (`ApiDeps`).
 #[derive(Debug, Clone)]
 pub struct WebDeps {
     /// The RP ID and the passkey origin; a ceremony from another origin is refused first.

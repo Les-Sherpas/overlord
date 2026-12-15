@@ -27,7 +27,7 @@ const USER_ONLY_CHECK: &str =
     "only the user's session asks GitHub from the web app: `overlord upgrade --check` is the CLI's";
 const BEARER_ONLY: &str = "only overlordd's own token stops the sessions for an upgrade: `overlord upgrade --apply` sends it";
 
-/// What this group may be handed instead of its production default: TS's `upgrade` (the checkout, the pin, the
+/// What this group may be handed instead of its production default: the upgrade (the checkout, the pin, the
 /// upgrade job); absent, overlordd's own ([`PanelDeps::of`]).
 #[derive(Debug, Default, Clone)]
 pub struct UpgradeSeams {
