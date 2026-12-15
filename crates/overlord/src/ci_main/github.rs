@@ -31,8 +31,11 @@ pub enum CheckState {
     Pending,
     /// Succeeded, neutral, or skipped (a job its `if` kept from running on this event).
     Success,
-    /// Failed, timed out, cancelled, action required, stale, or a startup failure.
+    /// Failed, timed out, action required, stale, or a startup failure.
     Failure,
+    /// Cancelled: a newer push to main superseded the run (main.yml's `concurrency` cancels it), or someone stopped it.
+    /// No verdict on the commit, red or green.
+    Cancelled,
     /// A legacy status's error.
     Error,
 }
@@ -56,8 +59,10 @@ impl CheckState {
         }
         match conclusion? {
             "SUCCESS" | "NEUTRAL" | "SKIPPED" => Some(CheckState::Success),
-            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
-            | "STALE" => Some(CheckState::Failure),
+            "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "STALE" => {
+                Some(CheckState::Failure)
+            }
+            "CANCELLED" => Some(CheckState::Cancelled),
             _ => None,
         }
     }
@@ -163,9 +168,15 @@ pub struct Run {
 }
 
 impl Run {
-    /// The run on `commit` (`repo` is `owner/name`); none when no gate check reported on it.
+    /// The run on `commit` (`repo` is `owner/name`); none when no gate check reported on it, or when one was cancelled:
+    /// a superseded run says nothing about its commit.
     pub fn of(commit: &Commit, repo: &str) -> Option<Run> {
-        if commit.checks.is_empty() {
+        if commit.checks.is_empty()
+            || commit
+                .checks
+                .iter()
+                .any(|c| c.state == CheckState::Cancelled)
+        {
             return None;
         }
         let newest = |checks: &[&Check]| {
@@ -529,7 +540,7 @@ mod tests {
         assert_eq!(state(Some("SKIPPED")), CheckState::Success);
         assert_eq!(state(Some("FAILURE")), CheckState::Failure);
         assert_eq!(state(Some("TIMED_OUT")), CheckState::Failure);
-        assert_eq!(state(Some("CANCELLED")), CheckState::Failure);
+        assert_eq!(state(Some("CANCELLED")), CheckState::Cancelled);
         assert!(
             check(&run_item(
                 "main / rust",
@@ -599,6 +610,14 @@ mod tests {
         assert_eq!(
             verdict(&[("main / rust", Failure, 9), ("main / web", Pending, 9)]),
             Some(Verdict::Running)
+        );
+        assert_eq!(
+            verdict(&[
+                ("main / rust", CheckState::Cancelled, 9),
+                ("main / web", Success, 9)
+            ]),
+            None,
+            "a run a newer push cancelled is no verdict"
         );
     }
 

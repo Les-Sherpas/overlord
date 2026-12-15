@@ -2,7 +2,7 @@ import type { PartV1, Profile, RevisionsV1 } from "@overlord/api/client/types.ge
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import { blastOf, PART_TEXTS, WORKER_REVISIONS } from "@overlord/api/testing/roles";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PartEditor, type Readers } from "./PartEditor";
@@ -195,6 +195,22 @@ describe("a part's history", () => {
       body: { note: "the header was a test", rev: 1 },
       path: "/api/parts/common/restore",
     });
+  });
+
+  it("ages each save's time as the clock moves", async () => {
+    vi.useFakeTimers({ now: (1_796_003_600 + 3_600) * 1000, shouldAdvanceTime: true });
+    try {
+      show(COMMON, worker);
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.click(await screen.findByRole("button", { name: "Common prompt history" }));
+      const history = await screen.findByRole("region", { name: "History of Common prompt" });
+      const saves = await within(history).findByRole("list", { name: "Saves of Common prompt" });
+      expect(saves.querySelector("time")?.textContent).toMatch(/1/u);
+      act(() => void vi.advanceTimersByTime(3_600_000));
+      expect(saves.querySelector("time")?.textContent).toMatch(/2/u);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("offers no history for a part never saved", async () => {

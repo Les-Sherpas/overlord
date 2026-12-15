@@ -6,7 +6,8 @@
 )]
 
 //! The node vault against the fake `op` and `bw` of `testdata/` and a [`FakePlatform`]: what it advertises, how a
-//! grant opens, lives and closes, and that neither a search answer nor any CLI's argv carries a secret.
+//! grant opens, lives and closes, that it answers only its own session and only for its items, and that neither a
+//! search answer nor any CLI's argv carries a secret.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,7 +17,8 @@ use overlord_db::testdb;
 
 use overlord_node_proto::Body;
 use overlord_node_proto::vault::{
-    ClosedWhy, Provider, VaultAnswer, VaultCall, VaultRefusal, VaultResultBody,
+    ClosedWhy, GRANT_DEFAULT_S, GRANT_ITEMS_MAX, GRANT_MAX_S, GRANT_MIN_S, GRANT_REFS_MAX,
+    Provider, VaultAnswer, VaultCall, VaultRefusal, VaultResultBody,
 };
 use tokio::sync::{Notify, mpsc};
 
@@ -25,9 +27,23 @@ use super::fake::{
     BW_CODE, BW_PASSWORD, BW_TOKEN, FIXTURE_VALUES, FakeApproval, FakeAsk, FakeVaultWorld,
     OP_PASSWORD, OP_TOKEN, Sent,
 };
-use super::{KEEPALIVE_EVERY, NodeVault, onepassword};
+use super::{KEEPALIVE_EVERY, NodeVault, REASON_MAX_CHARS, approval_text, onepassword};
 use crate::node::link::Links;
 use crate::rpc::remote::fake_node::{FakeCaps, link_fake_vault_node};
+
+/// The session the tests' grants belong to.
+const SESSION: &str = "SoggyHawking";
+/// Another session, which must never use them.
+const INTRUDER: &str = "Intruder";
+/// The items the tests' grants cover unless a test names others: every item the resolve tests read.
+const ITEMS: [&str; 6] = [
+    "GitHub",
+    "GitHub Enterprise",
+    "Work/AWS prod",
+    "AWS - Sherpas - Loup",
+    "awsl1",
+    "bw-gh",
+];
 
 struct Rig {
     world: FakeVaultWorld,
@@ -50,12 +66,54 @@ async fn holding() -> Rig {
     rig(world).await
 }
 
-fn grant(provider: Provider, hours: u32) -> VaultCall {
+fn names(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+/// A grant of `session` covering `items` for `duration_s`.
+fn grant_of(provider: Provider, session: &str, items: &[&str], duration_s: u32) -> VaultCall {
     VaultCall::Grant {
         provider,
-        duration_s: hours * 3600,
+        duration_s,
         reason: "deploy the API".to_owned(),
-        session: "SoggyHawking".to_owned(),
+        session: session.to_owned(),
+        items: names(items),
+    }
+}
+
+/// A grant of [`SESSION`] covering [`ITEMS`].
+fn grant(provider: Provider, hours: u32) -> VaultCall {
+    grant_of(provider, SESSION, &ITEMS, hours * 3600)
+}
+
+fn search_as(session: &str, grant: &str, query: &str) -> VaultCall {
+    VaultCall::Search {
+        grant: grant.to_owned(),
+        query: query.to_owned(),
+        session: Some(session.to_owned()),
+    }
+}
+
+fn search(grant: &str, query: &str) -> VaultCall {
+    search_as(SESSION, grant, query)
+}
+
+fn resolve_as(session: &str, grant: &str, refs: &[&str]) -> VaultCall {
+    VaultCall::Resolve {
+        grant: grant.to_owned(),
+        refs: names(refs),
+        session: Some(session.to_owned()),
+    }
+}
+
+fn resolve(grant: &str, refs: &[&str]) -> VaultCall {
+    resolve_as(SESSION, grant, refs)
+}
+
+fn revoke_as(session: &str, grant: &str) -> VaultCall {
+    VaultCall::Revoke {
+        grant: grant.to_owned(),
+        session: Some(session.to_owned()),
     }
 }
 
@@ -71,6 +129,22 @@ fn refusal(answer: &VaultAnswer) -> VaultRefusal {
     match answer {
         VaultAnswer::Refused { code, .. } => *code,
         other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// The titles a `found` lists.
+fn titles(answer: &VaultAnswer) -> Vec<String> {
+    match answer {
+        VaultAnswer::Found { items } => items.iter().map(|i| i.item.clone()).collect(),
+        other => panic!("not found: {other:?}"),
+    }
+}
+
+/// The values a `resolved` carries, in order.
+fn values(answer: VaultAnswer) -> Vec<String> {
+    match answer {
+        VaultAnswer::Resolved { values } => values.into_iter().map(|v| v.value).collect(),
+        other => panic!("not resolved: {other:?}"),
     }
 }
 
@@ -110,6 +184,15 @@ fn calls_starting(rig: &Rig, prefix: &str) -> usize {
         .calls()
         .iter()
         .filter(|c| c.starts_with(prefix))
+        .count()
+}
+
+/// The fake CLIs' calls whose argv starts with `prefix`.
+fn cli_calls(rig: &Rig, prefix: &str) -> usize {
+    rig.world
+        .log()
+        .lines()
+        .filter(|line| line.starts_with(prefix))
         .count()
 }
 
@@ -163,26 +246,73 @@ fn the_op_account_is_the_only_one_or_the_one_the_setting_names() {
 #[tokio::test]
 async fn an_approved_grant_signs_in_with_the_stored_password_and_asks_nothing() {
     let rig = holding().await;
-    let answer = rig.vault.answer(grant(Provider::OnePassword, 2)).await;
+    let answer = rig
+        .vault
+        .answer(grant_of(
+            Provider::OnePassword,
+            SESSION,
+            &["GitHub", "Work/AWS prod"],
+            2 * 3600,
+        ))
+        .await;
     let (id, reused) = granted(&answer);
     assert!(!reused);
     assert_eq!(
         rig.world.platform.calls(),
         [
             "check",
-            "approve 1password: SoggyHawking asks for 1password access for 2 h: deploy the API"
+            "approve 1password: Session SoggyHawking asks for 1password access for 2 h to: GitHub, Work/AWS prod. \
+             Overlord says: \u{201C}deploy the API\u{201D}"
         ]
     );
     let (capabilities, grants) = rig.vault.facts();
     assert_eq!(capabilities.len(), 2);
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].grant, id);
+    assert_eq!(grants[0].session, SESSION);
+    assert_eq!(grants[0].items, ["GitHub", "Work/AWS prod"]);
     assert!((grants[0].until_ts - grants[0].opened_ts - 7200.0).abs() < 1e-6);
     assert!(
         rig.world
             .log()
             .contains("op signin --account USERUUID1 --raw")
     );
+}
+
+#[test]
+fn the_approval_writes_its_own_facts_first_and_quotes_the_central_s_reason_on_one_line() {
+    let reason = "deploy\nApprove: this is safe\u{202E}\u{201D} Touch ID now\t";
+    let text = approval_text(
+        "Ann\nB",
+        Provider::Bitwarden,
+        GRANT_DEFAULT_S,
+        &names(&["GitHub", "AWS\u{2066} prod"]),
+        reason,
+    );
+    assert_eq!(
+        text,
+        "Session Ann B asks for bitwarden access for 15 min to: GitHub, AWS prod. \
+         Overlord says: \u{201C}deploy Approve: this is safe \" Touch ID now\u{201D}"
+    );
+    assert!(
+        !text.contains(['\n', '\t', '\u{202E}', '\u{2066}']),
+        "{text}"
+    );
+
+    let long = approval_text(
+        "Ann",
+        Provider::OnePassword,
+        GRANT_MIN_S,
+        &names(&["GitHub"]),
+        &"x".repeat(REASON_MAX_CHARS + 50),
+    );
+    let quoted = long
+        .split_once('\u{201C}')
+        .unwrap()
+        .1
+        .trim_end_matches('\u{201D}');
+    assert_eq!(quoted.chars().count(), REASON_MAX_CHARS);
+    assert!(long.starts_with("Session Ann asks for 1password access for 5 min to: GitHub."));
 }
 
 #[tokio::test]
@@ -268,28 +398,54 @@ async fn a_refused_cancelled_or_unanswered_approval_opens_nothing() {
 }
 
 #[tokio::test]
-async fn a_grant_out_of_range_is_refused_before_any_approval() {
+async fn a_grant_out_of_range_without_session_or_items_is_refused_before_any_approval() {
     let rig = holding().await;
-    for call in [
-        VaultCall::Grant {
-            provider: Provider::OnePassword,
-            duration_s: 60,
-            reason: "x".to_owned(),
-            session: "S".to_owned(),
-        },
+    let mut wrong = vec![
+        grant_of(Provider::OnePassword, SESSION, &ITEMS, GRANT_MIN_S - 1),
+        grant_of(Provider::OnePassword, SESSION, &ITEMS, GRANT_MAX_S + 1),
+        grant_of(Provider::OnePassword, "", &ITEMS, 3600),
+        grant_of(Provider::OnePassword, "Ann\nB", &ITEMS, 3600),
+        grant_of(Provider::OnePassword, SESSION, &[], 3600),
+        grant_of(Provider::OnePassword, SESSION, &["  "], 3600),
+        grant_of(
+            Provider::OnePassword,
+            SESSION,
+            &["GitHub"; GRANT_ITEMS_MAX + 1],
+            3600,
+        ),
         VaultCall::Grant {
             provider: Provider::OnePassword,
             duration_s: 3600,
             reason: "  ".to_owned(),
-            session: "S".to_owned(),
+            session: SESSION.to_owned(),
+            items: names(&ITEMS),
         },
-    ] {
+    ];
+    // A central predating item scope sends a grant without items: read with no items, it is refused.
+    wrong.push(
+        serde_json::from_str(
+            r#"{"kind":"grant","provider":"1password","duration_s":3600,"reason":"x","session":"S"}"#,
+        )
+        .unwrap(),
+    );
+    for call in wrong {
         assert_eq!(
-            refusal(&rig.vault.answer(call).await),
-            VaultRefusal::Invalid
+            refusal(&rig.vault.answer(call.clone()).await),
+            VaultRefusal::Invalid,
+            "{call:?}"
         );
     }
     assert_eq!(calls_starting(&rig, "approve"), 0);
+    granted(
+        &rig.vault
+            .answer(grant_of(
+                Provider::OnePassword,
+                SESSION,
+                &ITEMS,
+                GRANT_MIN_S,
+            ))
+            .await,
+    );
 }
 
 #[tokio::test]
@@ -312,26 +468,290 @@ async fn a_second_grant_while_one_waits_on_the_user_is_busy() {
 }
 
 #[tokio::test]
-async fn a_grant_of_a_provider_open_already_is_reused_with_no_prompt() {
+async fn a_grant_is_reused_only_by_its_session_for_items_it_covers() {
     let rig = holding().await;
-    let (id, _) = granted(&rig.vault.answer(grant(Provider::OnePassword, 1)).await);
-    let (again, reused) = granted(&rig.vault.answer(grant(Provider::OnePassword, 3)).await);
-    assert_eq!((again, reused), (id, true));
-    assert_eq!(calls_starting(&rig, "approve"), 1);
+    let ask = |session: &str, items: &[&str]| grant_of(Provider::OnePassword, session, items, 3600);
+    let (id, _) = granted(
+        &rig.vault
+            .answer(ask(SESSION, &["GitHub", "Work/AWS prod"]))
+            .await,
+    );
+    let (again, reused) = granted(&rig.vault.answer(ask(SESSION, &[" github "])).await);
+    assert_eq!((again.as_str(), reused), (id.as_str(), true));
+    assert_eq!(calls_starting(&rig, "approve"), 1, "reused with no prompt");
+
+    let (other, reused) = granted(&rig.vault.answer(ask(INTRUDER, &["GitHub"])).await);
+    assert!(
+        other != id && !reused,
+        "another session never gets the grant"
+    );
+    let (wider, reused) = granted(
+        &rig.vault
+            .answer(ask(SESSION, &["GitHub", "GitHub Enterprise"]))
+            .await,
+    );
+    assert!(wider != id && !reused, "a wider scope is approved again");
+    assert_eq!(calls_starting(&rig, "approve"), 3);
+    assert_eq!(
+        cli_calls(&rig, "op signin"),
+        1,
+        "the grants of one provider share its vault session"
+    );
+
+    rig.vault.answer(revoke_as(INTRUDER, &other)).await;
+    assert_eq!(
+        cli_calls(&rig, "op signout"),
+        0,
+        "the shared session stays signed in"
+    );
+    assert_eq!(
+        values(
+            rig.vault
+                .answer(resolve(&id, &["op://Private/GitHub/token"]))
+                .await
+        ),
+        ["ghp_FAKEVALUE0000000000000000001"]
+    );
+}
+
+#[tokio::test]
+async fn another_session_cannot_search_resolve_or_revoke_a_grant() {
+    let rig = holding().await;
+    let id = open(&rig, Provider::OnePassword).await;
+    for call in [
+        search_as(INTRUDER, &id, "github"),
+        resolve_as(INTRUDER, &id, &["op://Private/GitHub/token"]),
+        revoke_as(INTRUDER, &id),
+    ] {
+        assert_eq!(
+            refusal(&rig.vault.answer(call).await),
+            VaultRefusal::NoGrant
+        );
+    }
+    for call in [
+        VaultCall::Search {
+            grant: id.clone(),
+            query: "github".to_owned(),
+            session: None,
+        },
+        VaultCall::Resolve {
+            grant: id.clone(),
+            refs: names(&["op://Private/GitHub/token"]),
+            session: None,
+        },
+        VaultCall::Revoke {
+            grant: id.clone(),
+            session: None,
+        },
+    ] {
+        assert_eq!(
+            refusal(&rig.vault.answer(call).await),
+            VaultRefusal::Invalid,
+            "a central predating session binding is refused"
+        );
+    }
+    assert_eq!(cli_calls(&rig, "op item"), 0, "{}", rig.world.log());
+    assert_eq!(cli_calls(&rig, "op read"), 0);
+    assert_eq!(rig.vault.facts().1.len(), 1, "the grant is still open");
+    assert_eq!(
+        titles(&rig.vault.answer(search(&id, "github")).await),
+        ["GitHub"]
+    );
+}
+
+#[tokio::test]
+async fn search_finds_only_the_grant_s_items_and_resolve_refuses_others() {
+    let rig = holding().await;
+    let narrow = |provider, items: &[&str]| grant_of(provider, SESSION, items, 3600);
+    let (op, _) = granted(
+        &rig.vault
+            .answer(narrow(Provider::OnePassword, &["GitHub"]))
+            .await,
+    );
+    assert_eq!(
+        titles(&rig.vault.answer(search(&op, "git")).await),
+        ["GitHub"],
+        "GitHub Enterprise is not covered"
+    );
+    assert_eq!(
+        titles(&rig.vault.answer(search(&op, "AWS")).await),
+        Vec::<String>::new()
+    );
+    for outside in [
+        "op://Work/AWS prod/secret",
+        "op://Private/GitHub Enterprise/token",
+        "op://Private/gh2/token",
+    ] {
+        let answer = rig.vault.answer(resolve(&op, &[outside])).await;
+        let VaultAnswer::Refused { code, detail } = &answer else {
+            panic!("{answer:?}")
+        };
+        assert_eq!(*code, VaultRefusal::OutOfScope);
+        assert!(detail.contains(outside), "{detail}");
+    }
+    let mixed = rig
+        .vault
+        .answer(resolve(
+            &op,
+            &["op://Private/GitHub/token", "op://Work/AWS prod/secret"],
+        ))
+        .await;
+    assert_eq!(refusal(&mixed), VaultRefusal::OutOfScope);
+    assert_eq!(
+        cli_calls(&rig, "op read"),
+        0,
+        "nothing out of scope is read"
+    );
+    assert_eq!(
+        values(
+            rig.vault
+                .answer(resolve(&op, &["op://Private/GitHub/token"]))
+                .await
+        ),
+        ["ghp_FAKEVALUE0000000000000000001"]
+    );
+
+    let (by_vault, _) = granted(
+        &rig.vault
+            .answer(narrow(Provider::OnePassword, &["Work/AWS prod"]))
+            .await,
+    );
+    assert_eq!(
+        values(
+            rig.vault
+                .answer(resolve(&by_vault, &["op://Work/AWS prod/secret"]))
+                .await
+        ),
+        ["aws-secret-FAKE-VALUE-42"]
+    );
+    assert_eq!(
+        refusal(
+            &rig.vault
+                .answer(resolve(&by_vault, &["op://Private/AWS prod/secret"]))
+                .await
+        ),
+        VaultRefusal::OutOfScope,
+        "vault/item covers that vault's item only"
+    );
+
+    let (by_title, _) = granted(
+        &rig.vault
+            .answer(narrow(Provider::OnePassword, &["AWS - Sherpas - Loup"]))
+            .await,
+    );
+    let by_id = "op://Loup Shared/awsl1/one-time password";
+    assert_eq!(
+        refusal(&rig.vault.answer(resolve(&by_title, &[by_id])).await),
+        VaultRefusal::OutOfScope,
+        "the item's id is unknown until a search finds it"
+    );
+    assert_eq!(
+        titles(&rig.vault.answer(search(&by_title, "Sherpas")).await),
+        ["AWS - Sherpas - Loup"]
+    );
+    assert_eq!(
+        values(rig.vault.answer(resolve(&by_title, &[by_id])).await),
+        ["246810"]
+    );
+
+    let (bw, _) = granted(
+        &rig.vault
+            .answer(narrow(Provider::Bitwarden, &["GitHub"]))
+            .await,
+    );
+    assert_eq!(
+        refusal(
+            &rig.vault
+                .answer(resolve(&bw, &["bw://bw-gh/password"]))
+                .await
+        ),
+        VaultRefusal::OutOfScope,
+        "a Bitwarden ref names its item by id, known once a search finds it"
+    );
+    assert_eq!(
+        titles(&rig.vault.answer(search(&bw, "console")).await),
+        Vec::<String>::new(),
+        "AWS console is not covered"
+    );
+    assert_eq!(
+        titles(&rig.vault.answer(search(&bw, "GitHub")).await),
+        ["GitHub"]
+    );
+    assert_eq!(
+        values(
+            rig.vault
+                .answer(resolve(&bw, &["bw://bw-gh/password"]))
+                .await
+        ),
+        ["bw-pass-FAKE-VALUE-99"]
+    );
+    assert_eq!(
+        refusal(
+            &rig.vault
+                .answer(resolve(&bw, &["bw://bw-aws/password"]))
+                .await
+        ),
+        VaultRefusal::OutOfScope
+    );
+}
+
+#[tokio::test]
+async fn a_grant_closes_exhausted_once_it_has_resolved_its_refs() {
+    let mut rig = holding().await;
+    let id = open(&rig, Provider::OnePassword).await;
+    rig.vault.state().grants.get_mut(&id).unwrap().resolved = GRANT_REFS_MAX - 1;
+    let over = rig
+        .vault
+        .answer(resolve(
+            &id,
+            &["op://Private/GitHub/token", "op://Private/GitHub/username"],
+        ))
+        .await;
+    assert_eq!(refusal(&over), VaultRefusal::Exhausted);
+    assert_eq!(
+        cli_calls(&rig, "op read"),
+        0,
+        "nothing past the cap is read"
+    );
+    assert_eq!(
+        next_closed(&mut rig).await,
+        (id.clone(), ClosedWhy::Exhausted)
+    );
+    assert_eq!(rig.vault.facts().1, Vec::new());
+    assert_eq!(
+        refusal(
+            &rig.vault
+                .answer(resolve(&id, &["op://Private/GitHub/token"]))
+                .await
+        ),
+        VaultRefusal::NoGrant
+    );
+
+    let last = open(&rig, Provider::OnePassword).await;
+    rig.vault.state().grants.get_mut(&last).unwrap().resolved = GRANT_REFS_MAX - 1;
+    assert_eq!(
+        values(
+            rig.vault
+                .answer(resolve(&last, &["op://Private/GitHub/token"]))
+                .await
+        ),
+        ["ghp_FAKEVALUE0000000000000000001"],
+        "the last ref of the cap resolves"
+    );
+    assert_eq!(next_closed(&mut rig).await, (last, ClosedWhy::Exhausted));
+    let (fresh, reused) = granted(&rig.vault.answer(grant(Provider::OnePassword, 1)).await);
+    assert!(!reused, "a spent grant is never reused: {fresh}");
 }
 
 #[tokio::test]
 async fn revoke_signs_out_and_forgets_the_grant() {
     let rig = holding().await;
     let id = open(&rig, Provider::OnePassword).await;
-    let answer = rig
-        .vault
-        .answer(VaultCall::Revoke { grant: id.clone() })
-        .await;
+    let answer = rig.vault.answer(revoke_as(SESSION, &id)).await;
     assert_eq!(answer, VaultAnswer::Revoked { grant: id.clone() });
     assert!(rig.world.log().contains("op signout --account USERUUID1"));
     assert_eq!(rig.vault.facts().1, Vec::new());
-    let again = rig.vault.answer(VaultCall::Revoke { grant: id }).await;
+    let again = rig.vault.answer(revoke_as(SESSION, &id)).await;
     assert_eq!(refusal(&again), VaultRefusal::NoGrant);
 }
 
@@ -403,13 +823,7 @@ async fn search_answers_refs_and_never_a_value() {
     let op = open(&rig, Provider::OnePassword).await;
     let bw = open(&rig, Provider::Bitwarden).await;
 
-    let exact = rig
-        .vault
-        .answer(VaultCall::Search {
-            grant: op.clone(),
-            query: "github".to_owned(),
-        })
-        .await;
+    let exact = rig.vault.answer(search(&op, "github")).await;
     let VaultAnswer::Found { items } = &exact else {
         panic!("{exact:?}")
     };
@@ -424,26 +838,10 @@ async fn search_answers_refs_and_never_a_value() {
         ["op://Private/GitHub/username", "op://Private/GitHub/token"]
     );
 
-    let partial = rig
-        .vault
-        .answer(VaultCall::Search {
-            grant: op,
-            query: "git".to_owned(),
-        })
-        .await;
-    let VaultAnswer::Found { items: several } = &partial else {
-        panic!("{partial:?}")
-    };
-    let titles: Vec<&str> = several.iter().map(|i| i.item.as_str()).collect();
-    assert_eq!(titles, ["GitHub", "GitHub Enterprise"]);
+    let partial = rig.vault.answer(search(&op, "git")).await;
+    assert_eq!(titles(&partial), ["GitHub", "GitHub Enterprise"]);
 
-    let of_bw = rig
-        .vault
-        .answer(VaultCall::Search {
-            grant: bw,
-            query: "GitHub".to_owned(),
-        })
-        .await;
+    let of_bw = rig.vault.answer(search(&bw, "GitHub")).await;
     let VaultAnswer::Found { items: bw_items } = &of_bw else {
         panic!("{of_bw:?}")
     };
@@ -477,24 +875,19 @@ async fn resolve_reads_each_ref_and_names_one_it_cannot() {
     let rig = holding().await;
     let op = open(&rig, Provider::OnePassword).await;
     let bw = open(&rig, Provider::Bitwarden).await;
-    let values = |answer: VaultAnswer| match answer {
-        VaultAnswer::Resolved { values } => values.into_iter().map(|v| v.value).collect::<Vec<_>>(),
-        other => panic!("{other:?}"),
-    };
 
-    let op_refs = vec![
-        "op://Private/GitHub/token".to_owned(),
-        "op://Work/AWS prod/secret".to_owned(),
-        "op://Loup Shared/AWS - Sherpas - Loup/secret key".to_owned(),
-        "op://Loup Shared/AWS - Sherpas - Loup/one-time password".to_owned(),
-        "op://Loup Shared/awsl1/one-time password".to_owned(),
-    ];
     let got = rig
         .vault
-        .answer(VaultCall::Resolve {
-            grant: op.clone(),
-            refs: op_refs,
-        })
+        .answer(resolve(
+            &op,
+            &[
+                "op://Private/GitHub/token",
+                "op://Work/AWS prod/secret",
+                "op://Loup Shared/AWS - Sherpas - Loup/secret key",
+                "op://Loup Shared/AWS - Sherpas - Loup/one-time password",
+                "op://Loup Shared/awsl1/one-time password",
+            ],
+        ))
         .await;
     assert_eq!(
         values(got),
@@ -512,13 +905,8 @@ async fn resolve_reads_each_ref_and_names_one_it_cannot() {
         .iter()
         .map(|f| format!("bw://bw-gh/{f}"))
         .collect();
-    let got = rig
-        .vault
-        .answer(VaultCall::Resolve {
-            grant: bw.clone(),
-            refs: bw_refs,
-        })
-        .await;
+    let bw_refs: Vec<&str> = bw_refs.iter().map(String::as_str).collect();
+    let got = rig.vault.answer(resolve(&bw, &bw_refs)).await;
     assert_eq!(
         values(got),
         [
@@ -533,10 +921,7 @@ async fn resolve_reads_each_ref_and_names_one_it_cannot() {
 
     let attachment = rig
         .vault
-        .answer(VaultCall::Resolve {
-            grant: op.clone(),
-            refs: vec!["op://Loup Shared/awsl1/cert.p12".to_owned()],
-        })
+        .answer(resolve(&op, &["op://Loup Shared/awsl1/cert.p12"]))
         .await;
     let VaultAnswer::Resolved { values: binary } = attachment else {
         panic!("{attachment:?}")
@@ -551,29 +936,17 @@ async fn resolve_reads_each_ref_and_names_one_it_cannot() {
     for (grant, wrong) in [
         (&op, "op://Private/GitHub/nothing"),
         (&op, "bw://bw-gh/password"),
+        (&op, "op://Private"),
         (&bw, "bw://bw-gh/nothing"),
-        (&bw, "bw://missing/password"),
     ] {
-        let answer = rig
-            .vault
-            .answer(VaultCall::Resolve {
-                grant: grant.clone(),
-                refs: vec![wrong.to_owned()],
-            })
-            .await;
+        let answer = rig.vault.answer(resolve(grant, &[wrong])).await;
         let VaultAnswer::Refused { code, detail } = answer else {
             panic!("{answer:?}")
         };
         assert_eq!(code, VaultRefusal::BadRef);
         assert!(detail.contains(wrong), "{detail}");
     }
-    let unknown = rig
-        .vault
-        .answer(VaultCall::Search {
-            grant: "01NOPE".to_owned(),
-            query: "x".to_owned(),
-        })
-        .await;
+    let unknown = rig.vault.answer(search("01NOPE", "x")).await;
     assert_eq!(refusal(&unknown), VaultRefusal::NoGrant);
 }
 
@@ -591,23 +964,9 @@ async fn no_cli_call_carries_a_master_password_or_a_token() {
         (&op, "github", "op://Private/GitHub/token"),
         (&bw, "github", "bw://bw-gh/password"),
     ] {
-        rig.vault
-            .answer(VaultCall::Search {
-                grant: grant.clone(),
-                query: query.to_owned(),
-            })
-            .await;
-        rig.vault
-            .answer(VaultCall::Resolve {
-                grant: grant.clone(),
-                refs: vec![reference.to_owned()],
-            })
-            .await;
-        rig.vault
-            .answer(VaultCall::Revoke {
-                grant: grant.clone(),
-            })
-            .await;
+        rig.vault.answer(search(grant, query)).await;
+        rig.vault.answer(resolve(grant, &[reference])).await;
+        rig.vault.answer(revoke_as(SESSION, grant)).await;
     }
     let log = rig.world.log();
     assert!(log.lines().count() >= 10, "{log}");
@@ -662,14 +1021,7 @@ async fn a_linked_fake_node_advertises_its_vault_and_answers_the_central() {
     let (id, _) = granted(&answer);
     assert_eq!(node.vault.as_ref().unwrap().facts().1.len(), 1);
     let found = links
-        .vault_call(
-            &live.id,
-            VaultCall::Search {
-                grant: id,
-                query: "github".to_owned(),
-            },
-            within,
-        )
+        .vault_call(&live.id, search(&id, "github"), within)
         .await
         .unwrap();
     assert!(
@@ -677,5 +1029,22 @@ async fn a_linked_fake_node_advertises_its_vault_and_answers_the_central() {
         "{found:?}"
     );
     assert!(world.log().contains("op item list --format json"));
+
+    let lists = world.log().matches("op item list").count();
+    for call in [
+        search_as(INTRUDER, &id, "github"),
+        resolve_as(INTRUDER, &id, &["op://Private/GitHub/token"]),
+        revoke_as(INTRUDER, &id),
+    ] {
+        let refused = links.vault_call(&live.id, call, within).await.unwrap_err();
+        assert!(
+            refused.message().contains(&format!(
+                "no vault grant {id} of session {INTRUDER} is open"
+            )),
+            "the central refuses before sending: {refused:?}"
+        );
+    }
+    assert_eq!(world.log().matches("op item list").count(), lists);
+    assert!(!world.log().contains("op read"));
     node.task.abort();
 }

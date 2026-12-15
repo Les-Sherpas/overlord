@@ -1,6 +1,7 @@
 //! The central's two node routes, outside `/api` and its bearer gate: a node holds no token of the user's, it proves
-//! itself by the one-time code (`POST /node/v1/enroll`, answered with its id and its own Mimic hub key) and then by its
-//! key on every connection (`GET /node/v1/uplink`, a WebSocket).
+//! itself by the one-time code (`POST /node/v1/enroll`, answered with its id, its own Mimic hub key and the central's
+//! key it pins) and then by its key on every connection (`GET /node/v1/uplink`, a WebSocket that carries the whole
+//! sealed handshake). These two are all the public front lets through to the central.
 
 use axum::Router;
 use axum::body::Bytes;
@@ -36,7 +37,8 @@ fn answer(status: StatusCode, body: &serde_json::Value) -> Response {
         .into_response()
 }
 
-/// Redeem a one-time code with the node's public key: `200 {node, mimic}` ([`node_keys::enroll`]), `400` for a body
+/// Redeem a one-time code with the node's public key: `200 {node, mimic, central_key}` ([`node_keys::enroll`], with
+/// the central's long-term key the uplinks sign with, [`super::link::Links::central_key`]), `400` for a body
 /// that is no enroll request of this major, `403` for a code or key the registry refuses, `503` while the central's
 /// Mimic cannot mint the node's hub key.
 async fn enroll_node(State(deps): State<Shared>, body: Bytes) -> Response {
@@ -64,7 +66,8 @@ async fn enroll_node(State(deps): State<Shared>, body: Bytes) -> Response {
     )
     .await;
     match enrolled {
-        Ok(reply) => {
+        Ok(mut reply) => {
+            reply.central_key = Some(deps.nodes.central_key().clone());
             tracing::info!("node {} enrolled", reply.node.0);
             answer(
                 StatusCode::OK,

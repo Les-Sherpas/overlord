@@ -94,11 +94,14 @@ pub const GITHUB_APP_FILE: &str = "github-app.json";
 pub const GITHUB_APP_KEY_FILE: &str = "github-app.pem";
 /// A node's identity, its Ed25519 private key with it, in the state dir, 0600.
 pub(crate) const NODE_IDENTITY_FILE: &str = "node-identity.json";
+/// The central's long-term Ed25519 key, which its nodes pin and its uplink handshakes sign with, in the state dir, 0600.
+pub(crate) const CENTRAL_KEY_FILE: &str = "central-key";
 
 /// The state dir's secrets: what reaches overlordd or another session as someone else (the previous release's
-/// session-host socket, the API token, the enroll token, Mimic's key, Vigie's token and webhook key, the GitHub App's key), or the central
-/// as this machine (a node's identity). The guard bars a session from them; the file API never serves them.
-pub const SECRET_FILES: [&str; 9] = [
+/// session-host socket, the API token, the enroll token, Mimic's key, Vigie's token and webhook key, the GitHub App's
+/// key), the central as this machine (a node's identity), or a node as its central (the central's key). The guard bars
+/// a session from them; the file API never serves them.
+pub const SECRET_FILES: [&str; 10] = [
     SESSION_HOST_SOCKET,
     API_TOKEN_FILE,
     WEB_ENROLL_TOKEN_FILE,
@@ -108,6 +111,7 @@ pub const SECRET_FILES: [&str; 9] = [
     NODE_IDENTITY_FILE,
     GITHUB_APP_FILE,
     GITHUB_APP_KEY_FILE,
+    CENTRAL_KEY_FILE,
 ];
 
 /// The `state` volume (db, bind files, filled briefs and Slack pacing files).
@@ -174,6 +178,12 @@ impl StateDir {
     /// 0600.
     pub fn node_identity_file(&self) -> PathBuf {
         self.0.join(NODE_IDENTITY_FILE)
+    }
+
+    /// The central's long-term Ed25519 key pair (PKCS#8 v2), generated on its first start, 0600: its nodes pin the
+    /// public half at `node join`, and every uplink handshake is signed with it.
+    pub fn central_key_file(&self) -> PathBuf {
+        self.0.join(CENTRAL_KEY_FILE)
     }
 
     /// A node's latest `git bundle` of each replica it snapshotted, one file per replica, kept for the central to
@@ -435,6 +445,7 @@ mod tests {
             dir.node_identity_file(),
             dir.path().join(GITHUB_APP_FILE),
             dir.path().join(GITHUB_APP_KEY_FILE),
+            dir.central_key_file(),
         ] {
             let name = path.file_name().unwrap().to_str().unwrap();
             assert!(SECRET_FILES.contains(&name), "{name}");

@@ -152,11 +152,19 @@
           "$ref": "#/$defs/Provider"
         },
         "session": {
-          "description": "The session that asked for it.",
+          "description": "The session that asked for it: the only one the node answers for it.",
           "type": "string"
         },
+        "items": {
+          "description": "The items it covers, as the session named them; empty from a node predating item scope, whose grant no session\nreuses.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
         "reason": {
-          "description": "Why, as the session said it.",
+          "description": "Why, as the central said it.",
           "type": "string"
         },
         "opened_ts": {
@@ -283,6 +291,11 @@
           "description": "The node daemon stopped.",
           "type": "string",
           "const": "stopped"
+        },
+        {
+          "description": "It resolved its [`GRANT_REFS_MAX`] refs.",
+          "type": "string",
+          "const": "exhausted"
         }
       ]
     },
@@ -315,7 +328,7 @@
           "const": "sign_in_failed"
         },
         {
-          "description": "The grant named is not open on this node.",
+          "description": "The grant named is not open on this node for the calling session.",
           "type": "string",
           "const": "no_grant"
         },
@@ -325,12 +338,22 @@
           "const": "bad_ref"
         },
         {
+          "description": "A ref names an item the grant does not cover.",
+          "type": "string",
+          "const": "out_of_scope"
+        },
+        {
+          "description": "The resolve would take the grant past its [`GRANT_REFS_MAX`] refs.",
+          "type": "string",
+          "const": "exhausted"
+        },
+        {
           "description": "Another approval waits on the user already.",
           "type": "string",
           "const": "busy"
         },
         {
-          "description": "The call does not fit (a duration out of range, an empty reason).",
+          "description": "The call does not fit (a duration out of range, an empty reason, no session or no items).",
           "type": "string",
           "const": "invalid"
         }

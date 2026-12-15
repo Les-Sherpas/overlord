@@ -67,7 +67,8 @@ function download(name: string, text: string): void {
   link.href = url;
   link.download = name;
   link.click();
-  URL.revokeObjectURL(url);
+  // The browser starts the download after click() returns: a URL revoked at once can fail it.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 /**

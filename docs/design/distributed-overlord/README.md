@@ -65,13 +65,27 @@ Two findings change the design:
   runs its own omp daemon and its own omp children. It is a worker, never an authority.
 - **Enrollment** (decision D1): the central issues a one-time code (`overlord node enroll`, valid 15 minutes, single
   use). The node generates an Ed25519 key pair on its disk and posts the code and its public key over the tailnet URL.
-  The central stores the public key against a node id and a human name. The code is never reused.
-- **Identity of a node on every connection**: the node signs a fresh challenge with its private key. No bearer token
-  lives in a config file. Revocation = the central deletes the public key; the next connection is refused and the
-  node's sessions are parked.
+  The central stores the public key against a node id and a human name. The code is never reused. The enrollment
+  reply carries the central's own long-term Ed25519 key (`central_key`, kept 0600 in the central's state dir as
+  `central-key`), which the node pins in `node-identity.json`.
+- **Identity of both ends on every connection** (the sealed handshake, `node::channel`): the central offers a fresh
+  challenge, a fresh ephemeral X25519 key and its long-term key; the node refuses a key other than the one it pinned,
+  answers with its own ephemeral key and its signature over the transcript (node id, challenge, both ephemeral keys,
+  central key); the central checks it against the node's enrolled key and answers with its own signature over the
+  same transcript, which the node checks against the pinned key. Both derive one AES-256-GCM key per direction with
+  HKDF-SHA256 from the X25519 secret and the transcript, and every later message both ways is sealed, its nonce a
+  per-direction counter: a message tampered with, replayed, reordered or dropped closes the connection. The binding is
+  at the application layer because TLS may end before overlordd (`tailscale serve`): a certificate for the central's
+  name, or a DNS answer, no longer makes anyone the central. No bearer token lives in a config file. Revocation = the
+  central deletes the public key; the next connection is refused and the node's sessions are parked.
+- **Migration of the handshake**: a node enrolled before centrals had a key pins the key its central presents on its
+  first sealed handshake (trust on first use, logged at warn) and is held to it from then on. A node of this release
+  never accepts the legacy unsealed offer. The central still accepts a legacy node's unsealed answer, logged at warn,
+  so it links and takes the `upgrade` frame; a sealed answer stripped of its key fails as a legacy one.
 - **Transport** (decision D2): outbound WebSocket over HTTPS to the central's tailnet name, opened by the node. NAT and
-  laptop sleep need no inbound port. The tailnet provides the network encryption; the Ed25519 challenge provides node
-  identity; per-frame messages carry a sequence number and an id so a replay is refused.
+  laptop sleep need no inbound port. The whole handshake runs inside that WebSocket (`GET /node/v1/uplink`), so the
+  public front still lets through only it and `POST /node/v1/enroll`. The sealed channel provides confidentiality and
+  both ends' identity end to end; per-frame messages carry a sequence number and an id so a replay is refused.
 - **What never leaves a node**: the node's `gh` and git credentials, its SSH keys, its keychain, its
   `~/.omp` credentials. A node's model calls go to the server's Mimic hub with a **per-node hub instance key**
   (decision N6): the central mints it on the hub when the node redeems its code (the hub's admin-only
@@ -96,7 +110,7 @@ Message types (all typed; failures are typed `error` frames with a code from a c
 |---|---|---|
 | node to central | `hello` | protocol majors, the Overlord release it runs (`version`), node id, capabilities, host facts (os, arch, cpu, memory, disk free, installed tools) |
 | node to central | `load` | heartbeat every 15 s: running sessions, load average, free disk, free memory, queue length; the node's `capabilities` (`vault:1password`, `vault:bitwarden`) and its open vault `grants` (no secret in them); its move to the central's release (`upgrade`: `installing`, `restarting`, `failed` with why) |
-| central to node | `upgrade` | the central's release, after each `hello` naming another: the node installs it beside its own in the node role's layout (release tarball checked against `SHA256SUMS`; on Debian, the package's root upgrade unit), waits for its sessions' quiet point (bounded as the central's own upgrade), repoints its link and exits for its service manager to start the new binary. Older or newer, the node follows. A node on another release takes no session; a failed move leaves it on its release, is reported in its `load`s and to the main session once, and is tried again on its next connection or the central's next release. Sent only to a node whose `hello` names `caps.self_upgrade` (`crates/overlord/src/node/follow.rs`) |
+| central to node | `upgrade` | the central's release, after each `hello` naming another: the node installs it beside its own in the node role's layout (release tarball checked against `SHA256SUMS`, which must first verify against its `SHA256SUMS.sig`, an Ed25519 signature by the release key the node's binary pins (`crates/overlord/src/upgrade/signature.rs`); an unsigned release is refused; on Debian, the package's root upgrade unit), waits for its sessions' quiet point (bounded as the central's own upgrade), repoints its link and exits for its service manager to start the new binary. Only a newer release is followed: an older one is refused and reported as the move's failure (a node is downgraded locally, by the node role or apt). A node on another release takes no session; a failed move leaves it on its release, is reported in its `load`s and to the main session once, and is tried again on its next connection or the central's next release. Sent only to a node whose `hello` names `caps.self_upgrade` (`crates/overlord/src/node/follow.rs`) |
 | central to node | `spawn` | start an omp session in a named replica, with its session file (or a new one), model role, owner ticket |
 | central to node | `send` | deliver an IRC notice or a user message to a session, by session name, through the node's mesh |
 | central to node | `stop` | stop a session at its quiet point or kill it, with a deadline |
@@ -104,7 +118,7 @@ Message types (all typed; failures are typed `error` frames with a code from a c
 | central to node | `ask_approval` | a node's session asks for a machine change through its overlord MCP tool (`node_ask_approval`): session, exact command, script digest, why; the node makes it a request of its own and answers with its `approval` |
 | central to node | `exec` | one command the main session runs on the node directly, with no session (`node exec` / `node_exec`): request id, argv, cwd, timeout (≤ 600 s), stdin; run as the node daemon's user, never root, in its own process group, no terminal. Sent only to a node whose `hello` names `caps.exec` |
 | node to central | `exec_result` | how an `exec` ended, by request id: exit code or signal, timed out, the first 256 KiB of stdout and of stderr with a truncation flag each, duration, or why it did not run |
-| central to node | `vault` | a vault grant's call: `grant` (the user approves with Touch ID on the node, which signs in itself), `search` (refs only), `resolve` (refs to values), `revoke` (docs/specs/2026-12-06-privileged-access.md) |
+| central to node | `vault` | a vault grant's call: `grant` of named items for one session (the user approves with Touch ID on the node, which signs in itself), `search` (refs of the grant's items only), `resolve` (refs of its items to values, at most 256 over its life), `revoke`; each names the calling session, and the node answers only the grant's own (docs/specs/2026-12-06-privileged-access.md) |
 | node to central | `vault_result` | the answer to a `vault` by request id, or a grant closing by itself; `resolved` is the only frame that carries a credential value. The master password and the vault session never leave the node |
 | node to central | `approval` | a machine change a node's session wants to make: request id, session, exact command, script digest, why |
 | central to node | `approve` / `deny` | the answer to an `approval`, bound to the exact command's SHA-256 |
@@ -154,6 +168,14 @@ Rules:
 - `exec` is not a machine change: it runs nothing as root and sets up no password prompt, so a `sudo` asking for a
   password gets no answer. What needs a privilege still goes through an approval (section 9.1). Each `node exec` leaves
   a `web_audit` row `node.exec` on the central (node, argv, cwd, timeout, exit code, duration), never the output.
+- The node decides each `exec` itself (`crates/overlord/src/node/node_exec.rs`), before anything spawns:
+  `nodes.exec` in the node's own `overlordd.json` set to `off` refuses every one (`approve`, the default, goes on); a
+  read-only allowlist runs unattended (argv form only, a bare program among `uname`, `sw_vers`, `hostname`, `whoami`,
+  `id`, `uptime`, `date`, `df`, `pwd`, with only their listed flags, no stdin, taken from the system's bin directories);
+  anything else runs only once the user approves it on the node, in `overlord-vault-helper confirm` (the full argv,
+  directory and stdin, then Touch ID or the Mac password). A node with no helper runs the allowlist alone. The node
+  keeps its own audit log, `<state>/node-exec-audit.jsonl` (0600): a `started` line it cannot write runs nothing. The
+  command's environment lacks `SUDO_ASKPASS` and the password managers' session tokens (`OP_SESSION_*`, `BW_SESSION`).
 - A session's `node exec` goes through the guard a session's own shell commands do (`crates/overlord/src/guard/node_exec.rs`),
   on the central before the `exec` is sent: its argv as a quoted command line, its stdin as a heredoc, the session's
   standing and the workspace's `guard.push` ladder from the db. A refused command is never sent; its result is
@@ -283,12 +305,15 @@ Invariants:
    `approval` request to the central (typed: node, command, script digest, why). The central shows it in the panel, in
    the user's chat, as an approval card. Nothing runs before the user approves.
 4. The user approves the exact command. The central sends `approve` with the command hash. The node runs the command
-   only if its hash matches; otherwise it refuses with `approval_mismatch`.
+   only if its hash matches; otherwise it refuses with `approval_mismatch`. Before it runs, the node asks the user
+   again on its own screen (`overlord-vault-helper confirm`: the whole command, at most 16 KiB, its directory, the
+   session's why quoted as its claim, then Touch ID or the Mac password): the central's `approve` alone runs nothing.
+   Denied, cancelled or unanswered, nothing runs and the central hears `prompt_cancelled`; a node with no helper runs
+   no machine change (`op_failed`).
 5. The `sudo` password is not sent. The prompt appears on the laptop itself, in macOS's own dialog (`sudo`'s askpass,
    `SUDO_ASKPASS`, through `osascript`, written per run in a 0700 directory and removed after it); the user types it
    there. This is the only place a secret is typed; the central never sees it. A cancelled dialog comes back to the
-   central as `prompt_cancelled` and the card says so. A node that is not a Mac has no dialog: its `sudo` prompts only
-   on the terminal the node daemon was started from, else fails.
+   central as `prompt_cancelled` and the card says so.
 6. Output streams back as `event` frames; the session reports done with the `brew --version` line it observed. The
    board shows the node session as done; its ticket gets the note.
 
@@ -307,8 +332,10 @@ Invariants:
 |---|---|
 | Stolen node key | Revoke by deleting its public key; sessions park; its Mimic hub instance key is revoked with it. Node keys are per-node, never shared |
 | Central compromised | Out of scope for nodes; limit the blast radius by keeping node secrets local (section 3) |
-| A node runs an unapproved machine change | Approval bound to the exact command hash; the node refuses any other command |
-| Replay of a frame | `id` and `seq` per node; duplicates dropped |
+| A node runs an unapproved machine change | Approval bound to the exact command hash; the node refuses any other command, and runs the approved one only once its user approved it again on the node |
+| A central taken over runs commands on a node (`node exec`) | The node runs only its read-only allowlist unattended; anything else needs its user's confirm on the node; `nodes.exec=off` in the node's own file refuses all; the node keeps its own audit log |
+| Someone with a certificate for the central's name, or its DNS, poses as the central | The node links only with a central that signs the handshake with the key it pinned at `node join`; every message after it is sealed to the two ends |
+| Replay of a frame | `id` and `seq` per node; duplicates dropped; a sealed message replayed or reordered on the wire closes the connection |
 | Two machines write one worktree | Single-writer lease with epoch; stale epoch refused |
 | A prompt in a node's target content asks the central to do something | Content is data: no free-text parsing, approvals gate every machine change |
 | Node offline mid-task | The session is parked at its last `event` seq; the ticket waits (`subject_wait` on `node:<name>`); no automatic move of a live session. The user chooses: wait, move to the server (replica move), or fail. Default: wait |

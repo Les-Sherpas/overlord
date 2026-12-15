@@ -21,7 +21,7 @@ use crate::secrets::age;
 use crate::telemetry::config as otel;
 
 /// The environment variables the file may set.
-pub const DAEMON_SETTINGS: [&str; 47] = [
+pub const DAEMON_SETTINGS: [&str; 48] = [
     "OVERLORD_JOB_CONSUMERS",
     "OVERLORD_BACKUP_TARGET",
     "backup.workspace",
@@ -53,6 +53,7 @@ pub const DAEMON_SETTINGS: [&str; 47] = [
     VERB_TIMEOUT,
     APPROVAL_REQUEST_TTL,
     APPROVAL_RUN,
+    NODE_EXEC,
     DOCTOR_STEP_TIMEOUT,
     UPGRADE_STEP_TIMEOUT,
     UPGRADE_DOWNLOAD_TIMEOUT,
@@ -92,6 +93,40 @@ pub const APPROVAL_REQUEST_TTL_DEFAULT: i64 = 3600;
 /// `nodes.approval-run-seconds`: An approved command may run on a node this long.
 pub const APPROVAL_RUN: &str = "nodes.approval-run-seconds";
 pub const APPROVAL_RUN_DEFAULT: i64 = 3600;
+/// `nodes.exec`: what a node does with the central's `node exec`, set in the node's own `overlordd.json` (a file-only
+/// setting of the node; the central's panel does not show it). `approve` (the default) runs the read-only allowlist
+/// unattended and asks the node's own confirm for anything else; `off` refuses every `node exec`. No value turns the
+/// node's confirm off.
+pub const NODE_EXEC: &str = "nodes.exec";
+/// [`NODE_EXEC`]'s value that refuses every `node exec`.
+pub const NODE_EXEC_OFF: &str = "off";
+/// [`NODE_EXEC`]'s default: the allowlist unattended, anything else after the node's own confirm.
+pub const NODE_EXEC_APPROVE: &str = "approve";
+
+/// Whether this node takes the central's `node exec` at all ([`NODE_EXEC`], read at each call so `off` holds at once):
+/// true with `approve` or unset, false with `off`. Any other value, or an `overlordd.json` that cannot be read, is
+/// refused naming the rule and the fix: a kill switch that cannot be read is taken as set.
+pub fn node_exec_enabled(env: &Env) -> Result<bool, Error> {
+    let file = DaemonFile::of(env);
+    let set = daemon_setting(env, NODE_EXEC).map_err(|e| {
+        Error::refused(format!(
+            "this node's {NODE_EXEC} cannot be read ({}), so it runs no `node exec`: fix {}",
+            e.message(),
+            file.shown()
+        ))
+    })?;
+    match set.as_deref() {
+        None | Some(NODE_EXEC_APPROVE) => Ok(true),
+        Some(NODE_EXEC_OFF) => Ok(false),
+        Some(other) => Err(Error::refused(format!(
+            "this node's {NODE_EXEC} is {}, which is neither {NODE_EXEC_APPROVE} nor {NODE_EXEC_OFF}, so it runs no \
+             `node exec`: set it to one of them in {}",
+            repr(other),
+            file.shown()
+        ))),
+    }
+}
+
 /// `doctor.step-timeout-seconds`: One doctor fix step (download/unpack) may take this long.
 pub const DOCTOR_STEP_TIMEOUT: &str = "doctor.step-timeout-seconds";
 pub const DOCTOR_STEP_TIMEOUT_DEFAULT: i64 = 900;

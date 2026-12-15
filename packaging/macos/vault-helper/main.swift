@@ -1,6 +1,6 @@
 // overlord-vault-helper: the macOS half of a node's vault grants (docs/specs/2026-12-06-privileged-access.md,
-// section 3). The node daemon runs it, one subcommand per run; Rust's `unsafe` ban keeps LocalAuthentication, the
-// Keychain and AppKit out of the daemon itself.
+// section 3) and of its own confirm of a command the central asks it to run. The node daemon runs it, one subcommand
+// per run; Rust's `unsafe` ban keeps LocalAuthentication, the Keychain and AppKit out of the daemon itself.
 //
 //   check                                              exit 0 Touch ID available, 4 not
 //   approve --reason <text> --timeout <s> --item <it>  Touch ID (or the Mac password), then the item on stdout:
@@ -10,10 +10,14 @@
 //                                                      a native prompt: exit 0 the text on stdout; 1 cancelled;
 //                                                      2 timed out
 //   store --item <it>                                  the item created or replaced from stdin: exit 0
+//   confirm --title <text> --timeout <s>               the full text from stdin in a dialog (scrollable, selectable,
+//                                                      never cut), Approve or Deny; Approve, then Touch ID (or the Mac
+//                                                      password): exit 0 approved; 1 denied or cancelled (stderr says
+//                                                      which); 2 timed out; 4 unavailable
 //
 // Items are login-keychain generic passwords, service `io.spare-cycles.overlord.vault`, account `1password` or
-// `bitwarden`. Secrets travel only on stdin and stdout; argv holds titles, reasons and item names only. Nothing here
-// writes a secret to stderr.
+// `bitwarden`. Secrets and a confirm's text travel only on stdin and stdout; argv holds titles, reasons and item names
+// only. Nothing here writes a secret to stderr.
 
 import AppKit
 import Foundation
@@ -41,6 +45,7 @@ func usage(_ why: String) -> Never {
     say("overlord-vault-helper: \(why)")
     say("usage: overlord-vault-helper check | approve --reason <text> --timeout <s> --item <1password|bitwarden>")
     say("       | ask --title <text> --kind <password|code> --timeout <s> | store --item <1password|bitwarden>")
+    say("       | confirm --title <text> --timeout <s> (the text on stdin)")
     exit(Exit.usage)
 }
 
@@ -126,31 +131,7 @@ func approve(_ options: [String: String]) -> Never {
         say("unavailable")
         exit(Exit.unavailable)
     }
-    let outcome = Outcome()
-    let done = DispatchSemaphore(value: 0)
-    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { approved, failure in
-        if approved {
-            outcome.set(Exit.ok, "approved")
-        } else if let failure = failure as? LAError {
-            switch failure.code {
-            case .userCancel, .appCancel, .systemCancel:
-                outcome.set(Exit.refused, "cancelled")
-            case .biometryNotAvailable, .biometryNotEnrolled, .passcodeNotSet:
-                outcome.set(Exit.unavailable, "unavailable")
-            default:
-                outcome.set(Exit.refused, "denied")
-            }
-        } else {
-            outcome.set(Exit.refused, "denied")
-        }
-        done.signal()
-    }
-    if done.wait(timeout: .now() + timeout) == .timedOut {
-        context.invalidate()
-        say("timed out")
-        exit(Exit.timedOut)
-    }
-    let (code, note) = outcome.get()
+    let (code, note) = authenticate(context, reason, timeout)
     guard code == Exit.ok else {
         say(note)
         exit(code)
@@ -217,6 +198,105 @@ func ask(_ options: [String: String]) -> Never {
     exit(Exit.ok)
 }
 
+/// Touch ID or the Mac password for `reason`, within `timeout`: the exit code and what stderr says, as `approve` has it.
+func authenticate(_ context: LAContext, _ reason: String, _ timeout: Double) -> (Int32, String) {
+    let outcome = Outcome()
+    let done = DispatchSemaphore(value: 0)
+    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { approved, failure in
+        if approved {
+            outcome.set(Exit.ok, "approved")
+        } else if let failure = failure as? LAError {
+            switch failure.code {
+            case .userCancel, .appCancel, .systemCancel:
+                outcome.set(Exit.refused, "cancelled")
+            case .biometryNotAvailable, .biometryNotEnrolled, .passcodeNotSet:
+                outcome.set(Exit.unavailable, "unavailable")
+            default:
+                outcome.set(Exit.refused, "denied")
+            }
+        } else {
+            outcome.set(Exit.refused, "denied")
+        }
+        done.signal()
+    }
+    if done.wait(timeout: .now() + timeout) == .timedOut {
+        context.invalidate()
+        return (Exit.timedOut, "timed out")
+    }
+    return outcome.get()
+}
+
+func confirm(_ options: [String: String]) -> Never {
+    let title = required(options, "title")
+    let timeout = seconds(options)
+    let started = Date()
+    guard let text = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8), !text.isEmpty else {
+        usage("confirm reads the text to show, UTF-8 and not empty, on stdin")
+    }
+    let context = LAContext()
+    var error: NSError?
+    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+        say("unavailable")
+        exit(Exit.unavailable)
+    }
+
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let alert = NSAlert()
+    alert.messageText = title
+    alert.informativeText = "Read all of it before you approve. Approve asks for Touch ID or your Mac password next."
+    alert.alertStyle = .warning
+    alert.addButton(withTitle: "Deny")
+    alert.addButton(withTitle: "Approve")
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 560, height: 320))
+    scroll.hasVerticalScroller = true
+    scroll.hasHorizontalScroller = true
+    scroll.borderType = .bezelBorder
+    let view = NSTextView(frame: scroll.contentView.bounds)
+    view.isEditable = false
+    view.isSelectable = true
+    view.isRichText = false
+    view.font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+    view.isHorizontallyResizable = true
+    view.textContainer?.widthTracksTextView = false
+    view.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    view.autoresizingMask = [.width]
+    view.string = text
+    scroll.documentView = view
+    alert.accessoryView = scroll
+    alert.window.level = .floating
+
+    let deadline = Deadline()
+    let timer = Timer(
+        timeInterval: timeout, target: deadline, selector: #selector(Deadline.fire(_:)), userInfo: nil,
+        repeats: false)
+    RunLoop.main.add(timer, forMode: .modalPanel)
+    RunLoop.main.add(timer, forMode: .default)
+    app.activate(ignoringOtherApps: true)
+    alert.window.makeKeyAndOrderFront(nil)
+    let response = alert.runModal()
+    timer.invalidate()
+    if deadline.fired {
+        say("timed out")
+        exit(Exit.timedOut)
+    }
+    guard response == .alertSecondButtonReturn else {
+        say(response == .alertFirstButtonReturn ? "denied" : "cancelled")
+        exit(Exit.refused)
+    }
+    let left = timeout - Date().timeIntervalSince(started)
+    guard left >= 1 else {
+        say("timed out")
+        exit(Exit.timedOut)
+    }
+    let (code, note) = authenticate(context, "approve the command Overlord asks this Mac to run", left)
+    if code != Exit.ok {
+        say(note)
+    }
+    exit(code)
+}
+
 func store(_ options: [String: String]) -> Never {
     let item = itemName(options)
     let secret = FileHandle.standardInput.readDataToEndOfFile()
@@ -248,6 +328,8 @@ case "ask":
     ask(rest)
 case "store":
     store(rest)
+case "confirm":
+    confirm(rest)
 default:
     usage("unknown subcommand \(subcommand)")
 }

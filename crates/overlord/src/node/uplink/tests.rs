@@ -16,7 +16,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use overlord_core::Error;
 use overlord_core::clock::FakeClock;
-use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer};
+use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer, Handshake};
 use overlord_node_proto::session::SessionStatus;
 use overlord_node_proto::{
     AckBody, Body, ErrorCode, EventBody, Frame, FrameId, FrameType, HelloBody, HostFacts, LoadBody,
@@ -25,6 +25,7 @@ use overlord_node_proto::{
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::{BACKOFF_FIRST, Dial, Outbox, Probe, Uplink, UplinkConfig};
+use crate::node::channel::{CentralKey, Ephemeral, Side, sealed};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::wire::{PING_EVERY, SILENT_WITHIN, Wire, fake_node_socket};
 use crate::rpc::backend::BoxFuture;
@@ -98,6 +99,8 @@ struct Node {
     centrals: UnboundedReceiver<Wire>,
     clock: FakeClock,
     pkcs8: Vec<u8>,
+    /// The key of the central the test plays: the node pins it on its first connection.
+    central_key: CentralKey,
 }
 
 fn node() -> Node {
@@ -123,6 +126,7 @@ fn node_dialled(dial: impl FnOnce(UnboundedSender<Wire>, &FakeClock) -> Arc<dyn 
         centrals,
         clock,
         pkcs8,
+        central_key: CentralKey::generate().unwrap(),
     }
 }
 
@@ -167,31 +171,32 @@ struct Central {
 }
 
 impl Central {
-    /// Offer a challenge; the node's answer, checked against its key.
-    async fn challenge(wire: Wire, pkcs8: &[u8]) -> (Central, ChallengeAnswer) {
-        let mut central = Central { wire, sent: 0 };
-        let challenge = Challenge(URL_SAFE_NO_PAD.encode([7_u8; 32]));
-        let offer = ChallengeOffer {
-            v: MAJOR,
-            challenge: challenge.clone(),
-        };
-        central.wire.send(serde_json::to_string(&offer).unwrap());
-        let answer: ChallengeAnswer =
-            serde_json::from_str(&central.wire.rx.recv().await.unwrap()).unwrap();
-        let key = URL_SAFE_NO_PAD
+    /// Run the sealed handshake as the central holding `key`: the node's answer, checked against its key `pkcs8`, and
+    /// the central's end sealed from then on.
+    async fn challenge(wire: Wire, pkcs8: &[u8], key: &CentralKey) -> (Central, ChallengeAnswer) {
+        let (wire, answer, handshake, ephemeral) = offered(wire, key).await;
+        let node_key = URL_SAFE_NO_PAD
             .decode(public_key(pkcs8).unwrap().0)
             .unwrap();
         let signature = URL_SAFE_NO_PAD.decode(&answer.signature.0).unwrap();
-        UnparsedPublicKey::new(&ED25519, key)
-            .verify(&challenge.signed_bytes(&answer.node), &signature)
-            .expect("the node signs the challenge with its key");
+        UnparsedPublicKey::new(&ED25519, node_key)
+            .verify(&handshake.node_signed_bytes(), &signature)
+            .expect("the node signs the handshake with its key");
+        wire.send(serde_json::to_string(&key.accept(&handshake)).unwrap());
+        let keys = ephemeral
+            .agree(&handshake.node_ephemeral, &handshake, Side::Central)
+            .unwrap();
+        let central = Central {
+            wire: sealed(wire, keys),
+            sent: 0,
+        };
         (central, answer)
     }
 
     /// Accept the node's next connection, acknowledging its frames through `through`.
     async fn accept(node: &mut Node, through: u64) -> Central {
         let wire = node.centrals.recv().await.unwrap();
-        let (mut central, answer) = Central::challenge(wire, &node.pkcs8).await;
+        let (mut central, answer) = Central::challenge(wire, &node.pkcs8, &node.central_key).await;
         assert_eq!(answer.node, NodeId(NODE.to_owned()));
         central.send(Body::Ack(AckBody { through }));
         central
@@ -222,6 +227,186 @@ impl Central {
         }
         seen
     }
+}
+
+/// Offer a sealed challenge as the central holding `key`: the raw wire, the node's answer, the handshake it answered
+/// and the central's ephemeral key for it.
+async fn offered(
+    mut wire: Wire,
+    key: &CentralKey,
+) -> (Wire, ChallengeAnswer, Handshake, Ephemeral) {
+    let ephemeral = Ephemeral::generate().unwrap();
+    let offer = ChallengeOffer {
+        v: MAJOR,
+        challenge: Challenge(URL_SAFE_NO_PAD.encode([7_u8; 32])),
+        ephemeral: Some(ephemeral.public().clone()),
+        central_key: Some(key.public().clone()),
+    };
+    wire.send(serde_json::to_string(&offer).unwrap());
+    let answer: ChallengeAnswer = serde_json::from_str(&wire.rx.recv().await.unwrap()).unwrap();
+    let handshake = Handshake {
+        node: answer.node.clone(),
+        challenge: offer.challenge,
+        central_ephemeral: ephemeral.public().clone(),
+        node_ephemeral: answer.ephemeral.clone().expect("the node answers sealed"),
+        central_key: key.public().clone(),
+    };
+    (wire, answer, handshake, ephemeral)
+}
+
+/// The node's end of `wire` closed without its uplink taking any frame: it ends its connection.
+async fn refused_by_node(wire: &mut Wire) {
+    assert_eq!(wire.rx.recv().await, None, "the node closes the connection");
+}
+
+/// The node pinned `key` before its first connection, as `node join` does with a central that sends its key.
+fn pinned_node(key: &CentralKey) -> Node {
+    let clock = FakeClock::new(1_000.0);
+    let pkcs8 = generate_key().unwrap();
+    let identity = NodeIdentity::new("http://central.test", NodeId(NODE.to_owned()), &pkcs8)
+        .unwrap()
+        .with_central_key(key.public().clone());
+    let (tx, centrals) = unbounded_channel();
+    let uplink = Uplink::connect(
+        UplinkConfig::new("ws://central.test/node/v1/uplink"),
+        Arc::new(identity),
+        Arc::new(FakeDial { centrals: tx }),
+        Arc::new(FixedProbe),
+        Arc::new(clock.clone()),
+    );
+    Node {
+        uplink,
+        centrals,
+        clock,
+        pkcs8,
+        central_key: CentralKey::generate().unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn a_node_with_a_pinned_key_refuses_a_legacy_offer_and_tries_again() {
+    let key = CentralKey::generate().unwrap();
+    let mut node = pinned_node(&key);
+    let mut wire = node.centrals.recv().await.unwrap();
+    let legacy = ChallengeOffer {
+        v: MAJOR,
+        challenge: Challenge(URL_SAFE_NO_PAD.encode([7_u8; 32])),
+        ephemeral: None,
+        central_key: None,
+    };
+    wire.send(serde_json::to_string(&legacy).unwrap());
+    refused_by_node(&mut wire).await;
+    until_sleeping(&node.clock).await;
+    node.clock.advance(BACKOFF_FIRST);
+    let wire = node.centrals.recv().await.unwrap();
+    let (mut central, _) = Central::challenge(wire, &node.pkcs8, &key).await;
+    central.send(Body::Ack(AckBody { through: 0 }));
+    assert_eq!(
+        central.frames(1).await[0].0,
+        FrameType::Hello,
+        "the central holding the pinned key links it"
+    );
+    assert_eq!(node.uplink.sender().refused(), None);
+}
+
+#[tokio::test]
+async fn a_node_refuses_a_central_presenting_or_signing_with_another_key_than_the_pinned_one() {
+    let key = CentralKey::generate().unwrap();
+    let mut node = pinned_node(&key);
+    let impostor = CentralKey::generate().unwrap();
+    // Presenting its own key: the node does not even answer.
+    let mut wire = node.centrals.recv().await.unwrap();
+    let ephemeral = Ephemeral::generate().unwrap();
+    let offer = ChallengeOffer {
+        v: MAJOR,
+        challenge: Challenge(URL_SAFE_NO_PAD.encode([7_u8; 32])),
+        ephemeral: Some(ephemeral.public().clone()),
+        central_key: Some(impostor.public().clone()),
+    };
+    wire.send(serde_json::to_string(&offer).unwrap());
+    refused_by_node(&mut wire).await;
+
+    // Presenting the pinned key but signing with its own: the node closes instead of linking.
+    until_sleeping(&node.clock).await;
+    node.clock.advance(BACKOFF_FIRST);
+    let wire = node.centrals.recv().await.unwrap();
+    let (wire, _, handshake, ephemeral) = offered(wire, &key).await;
+    wire.send(serde_json::to_string(&impostor.accept(&handshake)).unwrap());
+    let keys = ephemeral
+        .agree(&handshake.node_ephemeral, &handshake, Side::Central)
+        .unwrap();
+    let mut central = Central {
+        wire: sealed(wire, keys),
+        sent: 0,
+    };
+    central.send(Body::Ack(AckBody { through: 0 }));
+    assert_eq!(
+        central.wire.rx.recv().await,
+        None,
+        "the node never says hello"
+    );
+    assert_eq!(node.uplink.sender().refused(), None, "it tries again");
+}
+
+#[tokio::test]
+async fn a_node_enrolled_before_central_keys_pins_the_first_one_it_sees_and_refuses_another_after()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("node-identity.json");
+    let pkcs8 = generate_key().unwrap();
+    NodeIdentity::new("http://central.test", NodeId(NODE.to_owned()), &pkcs8)
+        .unwrap()
+        .save(&path)
+        .unwrap();
+    let identity = NodeIdentity::load(&path).unwrap();
+    assert_eq!(identity.central_key(), None);
+    let clock = FakeClock::new(1_000.0);
+    let (tx, mut centrals) = unbounded_channel();
+    let uplink = Uplink::connect(
+        UplinkConfig::new("ws://central.test/node/v1/uplink"),
+        Arc::new(identity),
+        Arc::new(FakeDial { centrals: tx }),
+        Arc::new(FixedProbe),
+        Arc::new(clock.clone()),
+    );
+    let first = CentralKey::generate().unwrap();
+    let wire = centrals.recv().await.unwrap();
+    let (mut central, _) = Central::challenge(wire, &pkcs8, &first).await;
+    central.send(Body::Ack(AckBody { through: 0 }));
+    assert_eq!(central.frames(1).await[0].0, FrameType::Hello);
+    assert_eq!(
+        NodeIdentity::load(&path).unwrap().central_key().as_ref(),
+        Some(first.public()),
+        "the key is pinned on disk"
+    );
+
+    drop(central);
+    let other = CentralKey::generate().unwrap();
+    let mut refused = None;
+    for _ in 0..10 {
+        until_sleeping(&clock).await;
+        if let Ok(wire) = centrals.try_recv() {
+            refused = Some(wire);
+            break;
+        }
+        clock.advance(BACKOFF_FIRST);
+    }
+    let mut wire = refused.expect("the node dials again");
+    let ephemeral = Ephemeral::generate().unwrap();
+    let offer = ChallengeOffer {
+        v: MAJOR,
+        challenge: Challenge(URL_SAFE_NO_PAD.encode([7_u8; 32])),
+        ephemeral: Some(ephemeral.public().clone()),
+        central_key: Some(other.public().clone()),
+    };
+    wire.send(serde_json::to_string(&offer).unwrap());
+    refused_by_node(&mut wire).await;
+    assert_eq!(
+        NodeIdentity::load(&path).unwrap().central_key().as_ref(),
+        Some(first.public()),
+        "a pinned key never changes"
+    );
+    drop(uplink);
 }
 
 fn event(session: &str, seq: u64) -> Body {
@@ -415,7 +600,7 @@ async fn the_central_s_frames_are_taken_once_acknowledged_and_handed_on() {
 async fn a_network_drop_or_another_refusal_backs_off_doubling_up_to_the_cap() {
     let mut node = node();
     let wire = node.centrals.recv().await.unwrap();
-    let (mut central, answer) = Central::challenge(wire, &node.pkcs8).await;
+    let (mut central, answer) = Central::challenge(wire, &node.pkcs8, &node.central_key).await;
     assert_eq!(answer.node.0, NODE);
     central.send(Body::Error(overlord_node_proto::ErrorBody {
         code: ErrorCode::VersionUnsupported,
@@ -444,7 +629,7 @@ async fn a_network_drop_or_another_refusal_backs_off_doubling_up_to_the_cap() {
 async fn an_unauthenticated_refusal_stops_the_uplink_for_good() {
     let mut node = node();
     let wire = node.centrals.recv().await.unwrap();
-    let (mut central, _) = Central::challenge(wire, &node.pkcs8).await;
+    let (mut central, _) = Central::challenge(wire, &node.pkcs8, &node.central_key).await;
     central.send(Body::Error(overlord_node_proto::ErrorBody {
         code: ErrorCode::Unauthenticated,
         of: None,
@@ -508,7 +693,7 @@ async fn a_central_that_misses_its_pongs_is_dropped_and_dialled_again() {
         node.clock.advance(BACKOFF_FIRST);
     }
     let wire = again.expect("the node dials again once the central is silent past the deadline");
-    let (mut central, answer) = Central::challenge(wire, &node.pkcs8).await;
+    let (mut central, answer) = Central::challenge(wire, &node.pkcs8, &node.central_key).await;
     assert_eq!(answer.node.0, NODE);
     central.send(Body::Ack(AckBody { through: 2 }));
     let seen = central.frames(2).await;

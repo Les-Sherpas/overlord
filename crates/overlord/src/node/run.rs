@@ -17,6 +17,7 @@ use super::approval::PasswordPrompt;
 use super::follow::{self, Follow, FollowConfig, Install, Quiesce, Started};
 use super::host::{HostProbe, MeshPeersFacts, RunningSessions, UpgradeFacts, VaultFacts};
 use super::identity::NodeIdentity;
+use super::local_approval::NodeLocal;
 use super::mesh_relay::NodeMeshRelay;
 use super::node_vault::{self, NodeVault, VaultConfig};
 use super::session::NodeSessions;
@@ -199,6 +200,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
                 running: follow::RELEASE.to_owned(),
                 install,
                 releases: follow::releases_url(),
+                release_key: crate::upgrade::signature::ReleaseKey::pinned(),
                 marker,
                 supervised: follow::supervised(&env),
                 env: env.clone(),
@@ -266,6 +268,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         state.node_snapshots_dir(),
         overlord_core::version::agent_dir(&env).join("sessions"),
         PasswordPrompt::for_node(&env, state.node_approval_runs_dir()),
+        NodeLocal::for_node(&env, state.path()),
         &env,
     );
     let node_vault = NodeVault::new(

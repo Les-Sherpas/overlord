@@ -6,7 +6,8 @@
 )]
 
 //! A node follows its central's release, end to end over an in-process uplink, against a fake release served over
-//! HTTP from a local directory: the tarball and its `SHA256SUMS`, as a GitHub release carries them.
+//! HTTP from a local directory: the tarball, its `SHA256SUMS` and `SHA256SUMS.sig`, as a GitHub release carries them,
+//! signed with the tests' release key ([`crate::upgrade::signature::test_signer`]).
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -36,12 +37,18 @@ use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig};
 use crate::node::wire::Wire;
 use crate::rpc::backend::BoxFuture;
 use crate::rpc::fake::{FakeHost, FakeRpc};
+use crate::upgrade::signature::{ReleaseKey, SIGNATURE, key_of, sign, test_signer};
 
 const A: &str = "10.1.0";
 const B: &str = "10.2.0";
 
-/// Release `version`'s tarball and `SHA256SUMS` under `<releases>/v<version>/`, its binary a script that answers;
-/// `sums` overrides the digest listed.
+/// The key the tests' releases are signed with.
+fn test_key() -> ReleaseKey {
+    key_of(&test_signer())
+}
+
+/// Release `version`'s tarball, `SHA256SUMS` and its `SHA256SUMS.sig` by the tests' key under
+/// `<releases>/v<version>/`, its binary a script that answers; `sums` overrides the digest listed.
 fn publish(releases: &Path, version: &str, sums: Option<&str>) {
     let dir = releases.join(format!("v{version}"));
     let src = tempfile::tempdir().unwrap();
@@ -70,7 +77,9 @@ fn publish(releases: &Path, version: &str, sums: Option<&str>) {
         || crate::digest::hex(&Sha256::digest(std::fs::read(dir.join(&name)).unwrap())),
         str::to_owned,
     );
-    std::fs::write(dir.join("SHA256SUMS"), format!("{digest}  {name}\n")).unwrap();
+    let listed = format!("{digest}  {name}\n");
+    std::fs::write(dir.join("SHA256SUMS"), &listed).unwrap();
+    std::fs::write(dir.join(SIGNATURE), sign(&test_signer(), listed.as_bytes())).unwrap();
 }
 
 /// `releases` served over HTTP on the loopback: its base URL.
@@ -121,6 +130,7 @@ fn central(release: &str) -> (Arc<Links>, Arc<Mutex<Db>>, Arc<NodeIdentity>) {
         Arc::new(FakeClock::new(1_000.0)),
         Arc::clone(&db),
         std::env::temp_dir().join(format!("overlord-test-follow-{}", std::process::id())),
+        Arc::new(crate::node::channel::CentralKey::generate().unwrap()),
         release,
     )
     .unwrap();
@@ -229,6 +239,7 @@ fn run_node(
                 opt: opt.to_path_buf(),
             },
             releases: releases.to_owned(),
+            release_key: test_key(),
             marker,
             supervised: true,
             env: Env::empty(),
@@ -270,6 +281,10 @@ fn run_node(
         home.join("snapshots"),
         home.join("sessions"),
         None,
+        crate::node::local_approval::NodeLocal::with(
+            std::sync::Arc::new(crate::node::local_approval::NoConfirm),
+            &std::env::temp_dir(),
+        ),
         &Env::empty(),
     );
     node.set_follow(Arc::clone(&follow));
@@ -524,6 +539,7 @@ fn a_move_that_failed_in_the_last_run_is_not_tried_on_this_run_s_first_word_but_
                 why: "a test install".to_owned(),
             },
             releases: "http://127.0.0.1:9".to_owned(),
+            release_key: test_key(),
             marker: PathBuf::from("/nonexistent/marker"),
             supervised: true,
             env: Env::empty(),
@@ -572,4 +588,162 @@ fn only_the_node_role_s_layout_on_an_apple_silicon_mac_moves_by_tarball() {
         Install::of(Path::new("/usr/local/bin/overlord"), true, false),
         Install::Unmanaged { .. }
     ));
+}
+
+/// A follower on release `running`, installed as `install`, downloading from `releases`, linked to no central: each
+/// state it reports counts one in the returned counter.
+fn lone(running: &str, install: Install, releases: &str) -> (Arc<Follow>, Arc<AtomicUsize>) {
+    let follow = Follow::new(
+        FollowConfig {
+            running: running.to_owned(),
+            install,
+            releases: releases.to_owned(),
+            release_key: test_key(),
+            marker: tempfile::tempdir().unwrap().keep().join(MARKER),
+            supervised: true,
+            env: Env::empty(),
+        },
+        &Started::Fresh,
+        Arc::new(RealExec::new(Env::empty())),
+        Arc::new(FakeClock::new(1.0)),
+        Arc::new(|| Box::pin(async { Ok(()) })),
+    );
+    let announced = Arc::new(AtomicUsize::new(0));
+    follow.set_announce({
+        let announced = Arc::clone(&announced);
+        Arc::new(move || {
+            announced.fetch_add(1, Ordering::SeqCst);
+        })
+    });
+    (follow, announced)
+}
+
+/// A node on A told the central runs B, against `releases` as `tamper` left B's release: the failure it reports.
+async fn move_to_b_fails(tamper: impl FnOnce(&Path)) -> String {
+    let releases = tempfile::tempdir().unwrap();
+    publish(releases.path(), B, None);
+    tamper(&releases.path().join(format!("v{B}")));
+    let url = serve_releases(releases.path().to_owned()).await;
+    let opt = opt_with(A);
+    let (follow, _) = lone(
+        A,
+        Install::Opt {
+            opt: opt.path().to_owned(),
+        },
+        &url,
+    );
+    follow.want(B);
+    until("the move fails", || {
+        follow
+            .upgrade()
+            .is_some_and(|u| u.state == NodeUpgradeState::Failed)
+    })
+    .await;
+    assert_eq!(
+        link_of(opt.path()),
+        format!("overlord-{A}"),
+        "the node runs A still"
+    );
+    assert!(!opt.path().join(format!("overlord-{B}")).exists());
+    assert!(!opt.path().join(format!(".overlord-{B}.download")).exists());
+    follow.upgrade().unwrap().detail.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unsigned_release_is_refused_before_its_tarball_is_downloaded() {
+    let detail = move_to_b_fails(|dir| {
+        std::fs::remove_file(dir.join(SIGNATURE)).unwrap();
+        // Were the tarball fetched first, the refusal would name its missing download.
+        std::fs::remove_file(dir.join(format!("overlord-{B}-darwin-arm64.tar.gz"))).unwrap();
+    })
+    .await;
+    assert!(
+        detail.contains("unsigned release is not installed"),
+        "{detail}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_release_signed_by_another_key_is_refused() {
+    let detail = move_to_b_fails(|dir| {
+        let stranger = aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
+        let sums = std::fs::read(dir.join("SHA256SUMS")).unwrap();
+        std::fs::write(dir.join(SIGNATURE), sign(&stranger, &sums)).unwrap();
+    })
+    .await;
+    assert!(detail.contains("does not verify"), "{detail}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sha256sums_changed_after_it_was_signed_is_refused() {
+    let detail = move_to_b_fails(|dir| {
+        let mut sums = std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
+        sums.push_str(&"0".repeat(64));
+        sums.push_str("  evil.tar.gz\n");
+        std::fs::write(dir.join("SHA256SUMS"), sums).unwrap();
+    })
+    .await;
+    assert!(detail.contains("does not verify"), "{detail}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_refuses_to_downgrade_reports_it_once_and_ignores_its_own_release() {
+    let opt = opt_with(B);
+    let (follow, announced) = lone(
+        B,
+        Install::Opt {
+            opt: opt.path().to_owned(),
+        },
+        "http://127.0.0.1:9",
+    );
+    follow.want(B);
+    assert_eq!(follow.upgrade(), None, "its own release: nothing to do");
+
+    follow.want(A);
+    let upgrade = follow.upgrade().unwrap();
+    assert_eq!(
+        (upgrade.state, upgrade.version.as_str()),
+        (NodeUpgradeState::Failed, A)
+    );
+    assert_eq!(
+        upgrade.detail.unwrap(),
+        format!(
+            "refuses to downgrade from {B} to {A}: a node follows its central only to a newer release; to downgrade, run the node role with overlord {A} on this machine"
+        )
+    );
+    assert!(!follow.moving());
+    follow.want(A);
+    assert_eq!(
+        announced.load(Ordering::SeqCst),
+        1,
+        "the refusal is announced once"
+    );
+    assert_eq!(link_of(opt.path()), format!("overlord-{B}"));
+    assert!(!opt.path().join(format!("overlord-{A}")).exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_debian_node_refuses_to_downgrade_before_handing_anything_to_the_apt_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (follow, _) = lone(
+        B,
+        Install::Apt {
+            job: crate::upgrade::queue::UpgradeJob::Apt {
+                dir: dir.path().to_owned(),
+            },
+        },
+        "http://127.0.0.1:9",
+    );
+    follow.want(A);
+    let detail = follow.upgrade().unwrap().detail.unwrap();
+    assert!(
+        detail.contains(&format!("`sudo apt-get install overlord={A}`")),
+        "{detail}"
+    );
+    assert!(!follow.moving());
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "no request was handed to the apt unit"
+    );
 }

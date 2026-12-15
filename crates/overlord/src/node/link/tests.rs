@@ -645,6 +645,7 @@ mod vault {
             grant: id.to_owned(),
             provider: Provider::OnePassword,
             session: "Ann".to_owned(),
+            items: vec!["GitHub".to_owned()],
             reason: "deploy".to_owned(),
             opened_ts: 1_000.0,
             until_ts: 1_000.0 + 3600.0,
@@ -675,6 +676,7 @@ mod vault {
             duration_s: 3600,
             reason: "deploy".to_owned(),
             session: "Ann".to_owned(),
+            items: vec!["GitHub".to_owned()],
         }
     }
 
@@ -789,6 +791,7 @@ mod vault {
         let search = VaultCall::Search {
             grant: "g9".to_owned(),
             query: "x".to_owned(),
+            session: Some("Ann".to_owned()),
         };
         let refused = central
             .links
@@ -796,7 +799,9 @@ mod vault {
             .await
             .unwrap_err();
         assert!(
-            refused.message().contains("no vault grant g9 is open"),
+            refused
+                .message()
+                .contains("no vault grant g9 of session Ann is open"),
             "{refused:?}"
         );
 
@@ -855,5 +860,269 @@ mod vault {
             Vec::<String>::new(),
             "an unlinked node's grants are dropped"
         );
+    }
+}
+
+// ── sealed handshake ─────────────────────────────────────────────────────────────────────────────────────────────
+
+mod sealed {
+    use std::sync::{Arc, Mutex};
+
+    use overlord_core::Error;
+    use overlord_node_proto::enroll::{
+        ChallengeAccept, ChallengeAnswer, ChallengeOffer, Handshake,
+    };
+    use overlord_node_proto::{AckBody, Body, ErrorCode, Frame, FrameId, MAJOR, decode};
+
+    use super::{FixedProbe, LAPTOP, central, hello};
+    use crate::node::channel::{Ephemeral, Side, sealed, verify_accept};
+    use crate::node::uplink::{Dial, Uplink, UplinkConfig};
+    use crate::node::wire::Wire;
+    use crate::rpc::backend::BoxFuture;
+
+    async fn yields() {
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Each dial is served by the central in-process, every raw message both ways recorded in order.
+    #[derive(Debug)]
+    struct TapDial {
+        links: Arc<super::Links>,
+        db: Arc<Mutex<overlord_db::Db>>,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Dial for TapDial {
+        fn dial<'a>(&'a self, _url: &'a str) -> BoxFuture<'a, Wire> {
+            let (node, mut near) = Wire::pair();
+            let (mut far, central) = Wire::pair();
+            let (links, db) = (Arc::clone(&self.links), Arc::clone(&self.db));
+            tokio::spawn(async move { links.serve(&db, central).await });
+            let seen = Arc::clone(&self.seen);
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        text = near.rx.recv() => {
+                            let Some(text) = text else { return };
+                            seen.lock().unwrap().push(text.clone());
+                            if !far.send(text) { return }
+                        }
+                        text = far.rx.recv() => {
+                            let Some(text) = text else { return };
+                            seen.lock().unwrap().push(text.clone());
+                            if !near.send(text) { return }
+                        }
+                    }
+                }
+            });
+            Box::pin(async move { Ok::<_, Error>(node) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_node_s_uplink_links_over_a_sealed_channel_and_pins_the_central_s_key() {
+        let (central, identity) = central();
+        let identity = Arc::new(identity);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let uplink = Uplink::connect(
+            UplinkConfig::new("ws://central.test/node/v1/uplink"),
+            Arc::clone(&identity),
+            Arc::new(TapDial {
+                links: Arc::clone(&central.links),
+                db: Arc::clone(&central.db),
+                seen: Arc::clone(&seen),
+            }),
+            Arc::new(FixedProbe),
+            Arc::new(central.clock.clone()),
+        );
+        for _ in 0..1_000 {
+            let live = central.links.live();
+            if live.first().is_some_and(|n| n.online) && uplink.pending() == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let live = central.links.live();
+        assert!(live[0].online, "linked");
+        assert_eq!(live[0].hello, Some(hello(vec![MAJOR])));
+        assert_eq!(uplink.pending(), 0, "the central acknowledged everything");
+        assert_eq!(
+            identity.central_key().as_ref(),
+            Some(central.links.central_key()),
+            "the node pinned the key the central presented"
+        );
+        let seen = seen.lock().unwrap().clone();
+        let offer: ChallengeOffer = serde_json::from_str(&seen[0]).unwrap();
+        assert_eq!(
+            offer.central_key.as_ref(),
+            Some(central.links.central_key())
+        );
+        let answer: ChallengeAnswer = serde_json::from_str(&seen[1]).unwrap();
+        assert!(answer.ephemeral.is_some());
+        let _: ChallengeAccept = serde_json::from_str(&seen[2]).unwrap();
+        assert!(seen.len() > 5, "{seen:?}");
+        for text in &seen[3..] {
+            assert!(
+                serde_json::from_str::<serde_json::Value>(text).is_err(),
+                "a message after the accept crossed in clear: {text}"
+            );
+        }
+    }
+
+    /// The node's end of a sealed connection, played by hand: `plain` seals what it sends onto `tap`, and opens what
+    /// the test hands it on `tap`; `raw` is the connection to the central.
+    struct SealedNode {
+        raw: Wire,
+        plain: Wire,
+        tap: Wire,
+    }
+
+    impl SealedNode {
+        /// Send `frame` sealed: the sealed text, which went to the central.
+        async fn send(&mut self, frame: &Frame) -> String {
+            self.plain.send(serde_json::to_string(frame).unwrap());
+            let sealed = self.tap.rx.recv().await.unwrap();
+            self.raw.send(sealed.clone());
+            sealed
+        }
+
+        /// The central's next frame, opened.
+        async fn frame(&mut self) -> Frame {
+            let sealed = self.raw.rx.recv().await.expect("the central answers");
+            assert!(decode(&sealed).is_err(), "sealed, not in clear: {sealed}");
+            self.tap.send(sealed);
+            decode(&self.plain.rx.recv().await.unwrap()).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sealed_node_is_linked_and_a_replayed_or_unsealed_message_closes_its_connection() {
+        let (central, identity) = central();
+        let mut raw = central.connect();
+        let offer: ChallengeOffer = serde_json::from_str(&raw.rx.recv().await.unwrap()).unwrap();
+        let central_key = offer.central_key.clone().unwrap();
+        assert_eq!(&central_key, central.links.central_key());
+        let ephemeral = Ephemeral::generate().unwrap();
+        let handshake = Handshake {
+            node: identity.node().clone(),
+            challenge: offer.challenge.clone(),
+            central_ephemeral: offer.ephemeral.clone().unwrap(),
+            node_ephemeral: ephemeral.public().clone(),
+            central_key: central_key.clone(),
+        };
+        raw.send(
+            serde_json::to_string(&ChallengeAnswer {
+                v: MAJOR,
+                node: identity.node().clone(),
+                signature: identity.sign_handshake(&handshake),
+                ephemeral: Some(ephemeral.public().clone()),
+            })
+            .unwrap(),
+        );
+        let accept: ChallengeAccept = serde_json::from_str(&raw.rx.recv().await.unwrap()).unwrap();
+        assert!(verify_accept(&central_key, &handshake, &accept));
+        let keys = ephemeral
+            .agree(&handshake.central_ephemeral, &handshake, Side::Node)
+            .unwrap();
+        let (inner, tap) = Wire::pair();
+        let mut node = SealedNode {
+            raw,
+            plain: sealed(inner, keys),
+            tap,
+        };
+        assert_eq!(node.frame().await.body, Body::Ack(AckBody { through: 0 }));
+        let hello_frame = Frame::new(
+            FrameId("n1".to_owned()),
+            1,
+            identity.node().clone(),
+            Body::Hello(hello(vec![MAJOR])),
+        );
+        let sealed_hello = node.send(&hello_frame).await;
+        assert_eq!(node.frame().await.body, Body::Ack(AckBody { through: 1 }));
+        assert_eq!(central.links.live()[0].name, LAPTOP);
+
+        node.raw.send(sealed_hello);
+        assert_eq!(
+            node.raw.rx.recv().await,
+            None,
+            "a replay closes the connection"
+        );
+        yields().await;
+        assert!(central.links.nodes()[identity.node()].conn.is_none());
+
+        // Linked again, a frame in clear on the sealed channel closes it too.
+        let mut raw = central.connect();
+        let offer: ChallengeOffer = serde_json::from_str(&raw.rx.recv().await.unwrap()).unwrap();
+        let ephemeral = Ephemeral::generate().unwrap();
+        let handshake = Handshake {
+            node: identity.node().clone(),
+            challenge: offer.challenge.clone(),
+            central_ephemeral: offer.ephemeral.clone().unwrap(),
+            node_ephemeral: ephemeral.public().clone(),
+            central_key,
+        };
+        raw.send(
+            serde_json::to_string(&ChallengeAnswer {
+                v: MAJOR,
+                node: identity.node().clone(),
+                signature: identity.sign_handshake(&handshake),
+                ephemeral: Some(ephemeral.public().clone()),
+            })
+            .unwrap(),
+        );
+        let _: ChallengeAccept = serde_json::from_str(&raw.rx.recv().await.unwrap()).unwrap();
+        let _sealed_ack = raw.rx.recv().await.unwrap();
+        raw.send(serde_json::to_string(&hello_frame).unwrap());
+        assert_eq!(
+            raw.rx.recv().await,
+            None,
+            "a frame in clear closes the connection"
+        );
+    }
+
+    /// A node of an earlier release answers with no ephemeral key: the central links it unsealed (the migration
+    /// window), so it can take the `upgrade` frame.
+    #[tokio::test]
+    async fn a_legacy_node_without_an_ephemeral_key_is_still_linked_unsealed() {
+        let (central, identity) = central();
+        let (mut node, first) = super::NodeEnd::answer(central.connect(), &identity).await;
+        assert_eq!(first.body, Body::Ack(AckBody { through: 0 }));
+        node.send("n1", 1, Body::Hello(hello(vec![MAJOR])));
+        assert_eq!(node.ack().await, 1, "frames go in clear both ways");
+        assert_eq!(central.links.live()[0].name, LAPTOP);
+    }
+
+    /// A sealed answer stripped of its ephemeral key does not pass as a legacy one: the node signed the handshake's
+    /// transcript, not the bare challenge, so no one between can downgrade a sealed node.
+    #[tokio::test]
+    async fn a_sealed_answer_stripped_of_its_ephemeral_key_is_refused() {
+        let (central, identity) = central();
+        let mut raw = central.connect();
+        let offer: ChallengeOffer = serde_json::from_str(&raw.rx.recv().await.unwrap()).unwrap();
+        let ephemeral = Ephemeral::generate().unwrap();
+        let handshake = Handshake {
+            node: identity.node().clone(),
+            challenge: offer.challenge.clone(),
+            central_ephemeral: offer.ephemeral.clone().unwrap(),
+            node_ephemeral: ephemeral.public().clone(),
+            central_key: offer.central_key.clone().unwrap(),
+        };
+        raw.send(
+            serde_json::to_string(&ChallengeAnswer {
+                v: MAJOR,
+                node: identity.node().clone(),
+                signature: identity.sign_handshake(&handshake),
+                ephemeral: None,
+            })
+            .unwrap(),
+        );
+        let refused = decode(&raw.rx.recv().await.unwrap()).unwrap();
+        assert!(
+            matches!(&refused.body, Body::Error(e) if e.code == ErrorCode::Unauthenticated),
+            "{refused:?}"
+        );
+        assert_eq!(central.links.live(), Vec::new());
     }
 }

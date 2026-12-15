@@ -4,11 +4,26 @@
 //!
 //! - Central side: [`Execs`], the runs waiting for their `exec_result` by request id ([`super::link::Links::exec`]
 //!   sends the `exec` and waits on it).
-//! - Node side: [`NodeExecs`] runs each `exec` ([`run`]) beside the node's other frames
+//! - Node side: [`NodeExecs`] decides each `exec`, then runs it ([`run`]) beside the node's other frames
 //!   ([`super::session::NodeSessions`]), at most [`EXECS_MAX`] at a time, and answers its `exec_result`.
 //!
+//! The node decides, never the central (security finding NODE-1), before anything spawns ([`NodeExecs::answer`]):
+//!
+//! 1. `nodes.exec` in the node's own `overlordd.json` ([`crate::config::daemon::NODE_EXEC`]): `off` refuses every
+//!    `exec`; `approve`, the default, goes on. A value it cannot read refuses too.
+//! 2. The read-only allowlist ([`READ_ONLY`]) runs unattended: the argv form only, a bare program name it lists, only
+//!    the flags it lists for it, no stdin; the program is taken from [`SYSTEM_BIN`] only.
+//! 3. Anything else runs only once the user approved it on the node itself ([`super::local_approval`]): a dialog
+//!    showing the full argv, its directory, its stdin and that the central asked for it, then Touch ID or the Mac
+//!    password. A node with no such confirm (not macOS, no helper) runs the allowlist alone.
+//!
+//! Each `exec` leaves its lines in the node's own audit log ([`EXEC_AUDIT`] in its state directory, `0600`), out of
+//! the central's reach: a `refused` line, or a `started` line before the command spawns and an `ended` line after. A
+//! `started` line that cannot be written runs nothing.
+//!
 //! What it runs as: the node daemon's user, never root (a node daemon running as root runs nothing), in a process group
-//! of its own, its stdin the request's text or empty, with the node daemon's environment less `SUDO_ASKPASS`. No
+//! of its own, its stdin the request's text or empty, with the node daemon's environment less what [`withheld`] names
+//! (`SUDO_ASKPASS`, the password managers' session tokens). No
 //! terminal is given to it and no password prompt is set up, so a `sudo` asking for a password cannot be answered;
 //! nothing here raises a privilege. A machine change that needs one goes through an approval (`node_ask_approval`,
 //! [`super::approval`]).
@@ -16,9 +31,11 @@
 //! Its timeout stops the whole group: SIGTERM, then SIGKILL past [`KILL_GRACE`]. A process the command left running in
 //! the background survives its normal exit; what it writes afterwards is not read ([`DRAIN_GRACE`]), so it should
 //! redirect its output. The CLI's own wait is `client.verb-timeout-seconds` (600 s by default): a command near the
-//! 600 s maximum can outlast it.
+//! 600 s maximum, or one whose confirm took long, can outlast it.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -32,12 +49,145 @@ use overlord_node_proto::{
     ExecResultBody, NodeId,
 };
 use rustix::process::{Pid, Signal};
+use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::oneshot;
 
-/// How long the central waits for an `exec_result` past the run's own `timeout_s`: the node's stop, its drain and the
-/// frame's way back.
-pub const EXEC_ANSWER_GRACE: Duration = Duration::from_secs(30);
+use super::local_approval::{Confirmed, NodeLocal, visible};
+
+/// How long the node's confirm of one `exec` waits for the user.
+pub const EXEC_CONFIRM_WITHIN: Duration = Duration::from_secs(120);
+/// How long the central waits for an `exec_result` past the run's own `timeout_s`: the node's confirm
+/// ([`EXEC_CONFIRM_WITHIN`]), its stop, its drain and the frame's way back.
+pub const EXEC_ANSWER_GRACE: Duration = Duration::from_secs(30 + EXEC_CONFIRM_WITHIN.as_secs());
+/// The node's `exec` audit log, one JSON object per line, in the node's state directory.
+pub const EXEC_AUDIT: &str = "node-exec-audit.jsonl";
+/// The dialog's title for an `exec`.
+const EXEC_CONFIRM_TITLE: &str = "Overlord: run a command on this computer?";
+
+/// The only directories an allowlisted program is taken from: the system's, never a directory of the daemon's `PATH`
+/// a process of the node's user could write to.
+pub const SYSTEM_BIN: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+
+/// One program `node exec` runs with no confirm, and the only arguments it takes: flags, never an operand.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadOnly {
+    pub program: &'static str,
+    /// Each argument must be one of these, word for word.
+    pub flags: &'static [&'static str],
+    /// Whether an argument starting with `+` (`date`'s output format) is taken too.
+    pub format: bool,
+}
+
+/// What `node exec` runs unattended: programs that report the machine's state, take no file or path operand and run
+/// nothing, each with only the flags listed. Everything else asks the node's confirm, and these kinds are left out on
+/// purpose:
+/// - file readers and listers (`cat`, `head`, `tail`, `less`, `grep`, `find`, `ls`, `stat`): they read or list any path
+///   the node's user can, `~/.ssh` and the keychains included;
+/// - environment dumpers (`env`, `printenv`): the daemon's environment may hold a password manager's session token;
+/// - process listers (`ps`, `pgrep`, `lsof`): another process's argv or open files can carry a token;
+/// - secret and preference stores (`security`, `defaults`, `sysctl`): the keychain, app preferences, kernel state;
+/// - interpreters and launchers (`sh`, `bash`, `python3`, `osascript`, `open`, `git`, `xargs`): they run anything;
+/// - path lookups (`which`, `whereis`): they take operands, and probe the file system by name.
+///
+/// `date` sets the clock only as root, and `hostname` renames the machine only as root: a node daemon running as root
+/// runs nothing, and neither takes an operand here.
+pub const READ_ONLY: [ReadOnly; 9] = [
+    ReadOnly {
+        program: "uname",
+        flags: &["-a", "-s", "-n", "-r", "-v", "-m", "-p", "-o", "-i"],
+        format: false,
+    },
+    ReadOnly {
+        program: "sw_vers",
+        flags: &[
+            "-productName",
+            "-productVersion",
+            "-buildVersion",
+            "--productName",
+            "--productVersion",
+            "--productVersionExtra",
+            "--buildVersion",
+        ],
+        format: false,
+    },
+    ReadOnly {
+        program: "hostname",
+        flags: &["-s", "-f"],
+        format: false,
+    },
+    ReadOnly {
+        program: "whoami",
+        flags: &[],
+        format: false,
+    },
+    ReadOnly {
+        program: "id",
+        flags: &["-u", "-g", "-G", "-n", "-p", "-un", "-gn", "-Gn"],
+        format: false,
+    },
+    ReadOnly {
+        program: "uptime",
+        flags: &[],
+        format: false,
+    },
+    ReadOnly {
+        program: "date",
+        flags: &["-u"],
+        format: true,
+    },
+    ReadOnly {
+        program: "df",
+        flags: &["-h", "-H", "-k", "-l", "-P", "-i"],
+        format: false,
+    },
+    ReadOnly {
+        program: "pwd",
+        flags: &["-P", "-L"],
+        format: false,
+    },
+];
+
+/// The system path of `exec`'s program when `exec` is on the read-only allowlist ([`READ_ONLY`]): the argv form (its
+/// program a bare name, so never `/bin/sh -c`), a program the list names with only its flags, no stdin, and the
+/// program found in [`SYSTEM_BIN`]. None: it needs the node's confirm.
+pub fn read_only(exec: &ExecBody) -> Option<PathBuf> {
+    if exec.stdin.is_some() {
+        return None;
+    }
+    let (program, args) = exec.argv.split_first()?;
+    if program.contains('/') {
+        return None;
+    }
+    let entry = READ_ONLY.iter().find(|entry| entry.program == program)?;
+    let taken = |arg: &String| {
+        entry.flags.contains(&arg.as_str()) || (entry.format && arg.starts_with('+'))
+    };
+    if !args.iter().all(taken) {
+        return None;
+    }
+    SYSTEM_BIN
+        .iter()
+        .map(|dir| Path::new(dir).join(program))
+        .find(|path| path.is_file())
+}
+
+/// Whether the daemon's variable `name` stays out of an `exec`'s environment: `SUDO_ASKPASS` (nothing run here asks for
+/// a password) and the password managers' sessions and keys (`OP_SESSION_*`, `OP_SERVICE_ACCOUNT_TOKEN`,
+/// `OP_CONNECT_TOKEN` of 1Password's CLI; `BW_SESSION`, `BW_CLIENTSECRET`, `BW_PASSWORD` of Bitwarden's), which would
+/// open the user's vault to the command.
+pub fn withheld(name: &str) -> bool {
+    matches!(
+        name,
+        "SUDO_ASKPASS"
+            | "OP_SERVICE_ACCOUNT_TOKEN"
+            | "OP_CONNECT_TOKEN"
+            | "BW_SESSION"
+            | "BW_CLIENTSECRET"
+            | "BW_PASSWORD"
+    ) || name.starts_with("OP_SESSION_")
+}
+
 /// How many `exec`s a node runs at once; past it one is answered as not run.
 pub const EXECS_MAX: usize = 8;
 /// How long a group stopped at its timeout gets after SIGTERM before SIGKILL.
@@ -219,12 +369,56 @@ fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// The node's end: the `exec`s it runs now, at most [`EXECS_MAX`], with the node daemon's environment.
+/// How the node decided one `exec`, as its audit line names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecDecision {
+    /// On the read-only allowlist: it ran with no confirm.
+    Allowlisted,
+    /// The user approved it in the node's confirm.
+    Approved,
+    Denied,
+    Cancelled,
+    /// The node's confirm had no answer within [`EXEC_CONFIRM_WITHIN`].
+    TimedOut,
+    /// The node has no confirm to draw, and the command is not on the allowlist.
+    Unavailable,
+    /// `nodes.exec` is `off`, or cannot be read.
+    Off,
+    /// It cannot run as it is (an empty or oversized command, a missing directory, a daemon running as root).
+    Invalid,
+    /// [`EXECS_MAX`] commands run already.
+    Busy,
+}
+
+impl ExecDecision {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ExecDecision::Allowlisted => "allowlisted",
+            ExecDecision::Approved => "approved",
+            ExecDecision::Denied => "denied",
+            ExecDecision::Cancelled => "cancelled",
+            ExecDecision::TimedOut => "timed_out",
+            ExecDecision::Unavailable => "unavailable",
+            ExecDecision::Off => "off",
+            ExecDecision::Invalid => "invalid",
+            ExecDecision::Busy => "busy",
+        }
+    }
+}
+
+/// The node's end: the `exec`s it runs now, at most [`EXECS_MAX`], with the node daemon's environment, each decided
+/// on the node ([`NodeExecs::answer`]) and recorded in its own audit log.
 #[derive(Debug)]
 pub struct NodeExecs {
     env: Env,
     /// Where a command that names no `cwd` runs: the node daemon's user's home.
     home: PathBuf,
+    /// The central's URL, as the confirm names who asked.
+    central: String,
+    /// The node's confirm and its audit log's path.
+    local: NodeLocal,
+    /// Held while one audit line is written, so concurrent lines never interleave.
+    auditing: Mutex<()>,
     running: AtomicUsize,
 }
 
@@ -238,17 +432,24 @@ impl Drop for Running<'_> {
 }
 
 impl NodeExecs {
-    pub fn new(env: Env) -> NodeExecs {
+    /// `central`: the central's URL, which the confirm names; `local`: the node's confirm and audit log.
+    pub fn new(env: Env, central: &str, local: NodeLocal) -> NodeExecs {
         let home = env.home();
         NodeExecs {
             env,
             home,
+            central: central.to_owned(),
+            local,
+            auditing: Mutex::new(()),
             running: AtomicUsize::new(0),
         }
     }
 
-    /// Run `exec` ([`run`]): its `exec_result`. Past [`EXECS_MAX`] running ones it is not run, and the result says why.
+    /// Decide `exec` on this node ([`NodeExecs::decide`]), record it, and run it when it may ([`run`]): its
+    /// `exec_result`. Past [`EXECS_MAX`] running ones it is not run, and the result says why. A command that may run
+    /// runs only once its `started` audit line is written; a refusal's line that cannot be written is only logged.
     pub async fn answer(&self, exec: &ExecBody) -> ExecResultBody {
+        let started = Instant::now();
         let admitted = self
             .running
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
@@ -256,30 +457,215 @@ impl NodeExecs {
             })
             .is_ok();
         if !admitted {
-            return not_run(
-                exec,
-                Instant::now(),
-                format!(
-                    "{EXECS_MAX} commands already run on this node: wait for one to end, then run it again"
-                ),
+            let why = format!(
+                "{EXECS_MAX} commands already run on this node: wait for one to end, then run it again"
             );
+            return self.refused(exec, ExecDecision::Busy, not_run(exec, started, why));
         }
         let _running = Running(&self.running);
-        run(exec, &self.env, &self.home).await
+        let (decision, program) = match self.decide(exec).await {
+            Ok(decided) => decided,
+            Err((decision, why)) => {
+                return self.refused(exec, decision, not_run(exec, started, why));
+            }
+        };
+        if let Err(e) = self.audit(exec, "started", decision, None) {
+            let why = format!(
+                "this node's exec audit log {} cannot be written ({e}), and nothing runs on this node unrecorded: make \
+                 it writable by the node daemon's user",
+                self.local.exec_audit.display()
+            );
+            tracing::warn!("node exec {}: {why}", exec.request);
+            return not_run(exec, started, why);
+        }
+        let result = run_program(exec, &program, &self.env, &self.home, started).await;
+        if let Err(e) = self.audit(exec, "ended", decision, Some(&result)) {
+            tracing::warn!(
+                "node exec {}: its end is not in {}: {e}",
+                exec.request,
+                self.local.exec_audit.display()
+            );
+        }
+        result
+    }
+
+    /// Whether `exec` may run here, and the program to spawn: refused when it cannot run as it is ([`cannot_run`]),
+    /// when `nodes.exec` is `off` or unreadable; taken unattended from [`SYSTEM_BIN`] when on the allowlist
+    /// ([`read_only`]); else only when the user approves it in the node's confirm, which shows it whole
+    /// ([`confirm_text`]).
+    async fn decide(
+        &self,
+        exec: &ExecBody,
+    ) -> Result<(ExecDecision, PathBuf), (ExecDecision, String)> {
+        if let Some(problem) = cannot_run(exec, &self.home) {
+            return Err((ExecDecision::Invalid, problem));
+        }
+        match crate::config::daemon::node_exec_enabled(&self.env) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err((
+                    ExecDecision::Off,
+                    format!(
+                        "this node's {} is {} in its own overlordd.json ({}): it runs no `node exec`, the read-only \
+                         allowlist included; its user sets it to {} there to allow them again",
+                        crate::config::daemon::NODE_EXEC,
+                        crate::config::daemon::NODE_EXEC_OFF,
+                        crate::config::daemon::DaemonFile::of(&self.env)
+                            .path()
+                            .display(),
+                        crate::config::daemon::NODE_EXEC_APPROVE
+                    ),
+                ));
+            }
+            Err(e) => return Err((ExecDecision::Off, e.message().to_owned())),
+        }
+        if let Some(program) = read_only(exec) {
+            return Ok((ExecDecision::Allowlisted, program));
+        }
+        let text = confirm_text(exec, &self.central, &self.home);
+        let answer = self
+            .local
+            .approver
+            .confirm(EXEC_CONFIRM_TITLE, &text, EXEC_CONFIRM_WITHIN)
+            .await;
+        let (decision, why) = match answer {
+            Confirmed::Approved => {
+                let program = exec.argv.first().map_or_else(PathBuf::new, PathBuf::from);
+                return Ok((ExecDecision::Approved, program));
+            }
+            Confirmed::Denied => (
+                ExecDecision::Denied,
+                "the user denied this command on the node: it did not run".to_owned(),
+            ),
+            Confirmed::Cancelled => (
+                ExecDecision::Cancelled,
+                "the user cancelled the node's confirm of this command: it did not run".to_owned(),
+            ),
+            Confirmed::TimedOut => (
+                ExecDecision::TimedOut,
+                format!(
+                    "nobody answered the node's confirm of this command within {} s: it did not run",
+                    EXEC_CONFIRM_WITHIN.as_secs()
+                ),
+            ),
+            Confirmed::Unavailable => (ExecDecision::Unavailable, unavailable_why()),
+        };
+        Err((decision, why))
+    }
+
+    /// Record a refused `exec`, then hand its `result` back; a line that cannot be written is only logged, as
+    /// nothing ran.
+    fn refused(
+        &self,
+        exec: &ExecBody,
+        decision: ExecDecision,
+        result: ExecResultBody,
+    ) -> ExecResultBody {
+        if let Err(e) = self.audit(exec, "refused", decision, Some(&result)) {
+            tracing::warn!(
+                "node exec {}: its refusal is not in {}: {e}",
+                exec.request,
+                self.local.exec_audit.display()
+            );
+        }
+        result
+    }
+
+    /// Append one line to the node's audit log ([`EXEC_AUDIT`], created `0600` with its directory): when, which
+    /// request, `event` (`refused`, `started`, `ended`), the decision, the argv, the directory and the stdin's size;
+    /// with `result`, how it ended or why it did not run. Never the stdin nor the output.
+    fn audit(
+        &self,
+        exec: &ExecBody,
+        event: &str,
+        decision: ExecDecision,
+        result: Option<&ExecResultBody>,
+    ) -> std::io::Result<()> {
+        let mut line = json!({
+            "ts": jiff::Timestamp::now().to_string(),
+            "request": exec.request,
+            "event": event,
+            "decision": decision.as_str(),
+            "argv": exec.argv,
+            "cwd": exec.cwd.as_deref().map_or_else(|| self.home.display().to_string(), str::to_owned),
+            "stdin_bytes": exec.stdin.as_ref().map(String::len),
+        });
+        if let (Some(result), Value::Object(fields)) = (result, &mut line) {
+            fields.insert("exit_code".to_owned(), json!(result.exit_code));
+            fields.insert("signal".to_owned(), json!(result.signal));
+            fields.insert("timed_out".to_owned(), json!(result.timed_out));
+            fields.insert("not_run".to_owned(), json!(result.not_run));
+        }
+        let mut bytes = serde_json::to_vec(&line)?;
+        bytes.push(b'\n');
+        let _auditing = self.auditing.lock().unwrap_or_else(PoisonError::into_inner);
+        let path = &self.local.exec_audit;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(path)?;
+        if file.metadata()?.permissions().mode() & 0o077 != 0 {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(&bytes)?;
+        file.sync_data()
     }
 }
 
-/// Run `exec` on this machine, as this process's user, with `env` less `SUDO_ASKPASS`, in its `cwd` or else `home`:
-/// its `exec_result`. Never an error: what kept it from running is the result's `not_run`.
-pub async fn run(exec: &ExecBody, env: &Env, home: &Path) -> ExecResultBody {
-    let started = Instant::now();
+/// Why a command off the allowlist does not run on a node with no confirm.
+fn unavailable_why() -> String {
+    let programs: Vec<&str> = READ_ONLY.iter().map(|entry| entry.program).collect();
+    format!(
+        "this node has no local approver (overlord-vault-helper on macOS, with Touch ID or a Mac password), and a \
+         `node exec` runs on a node only once its user approves it there: only the read-only allowlist runs \
+         unattended ({}, as argv with their listed flags and no stdin)",
+        programs.join(", ")
+    )
+}
+
+/// What the node's confirm shows of `exec`, whole: who asks (the central at `central`), the argv shell-quoted as one
+/// line, its directory (else `home`), its time limit, and its stdin in full when it has one. Every character that
+/// could hide what runs is written as `<U+XXXX>` ([`visible`]).
+pub fn confirm_text(exec: &ExecBody, central: &str, home: &Path) -> String {
+    let argv = shlex::Quoter::new()
+        .allow_nul(true)
+        .join(exec.argv.iter().map(String::as_str))
+        .unwrap_or_default();
+    let cwd = exec
+        .cwd
+        .as_deref()
+        .map_or_else(|| home.display().to_string(), str::to_owned);
+    let stdin = match &exec.stdin {
+        None => "none".to_owned(),
+        Some(text) => format!(
+            "{} bytes, in full:\n<<< stdin >>>\n{}\n<<< end of stdin >>>",
+            text.len(),
+            visible(text)
+        ),
+    };
+    format!(
+        "Overlord's central ({central}) asks this computer to run this command as you, with no session behind it \
+         (node exec, request {}):\n\n{}\n\nDirectory: {}\nTime limit: {} s\nStdin: {stdin}\n\nApprove only a command \
+         you asked for. Approve, then Touch ID or your Mac password, runs it once.",
+        exec.request,
+        visible(&argv),
+        visible(&cwd),
+        exec.timeout_s
+    )
+}
+
+/// Why `exec` cannot run on this node as it is, before anyone is asked: [`exec_problem`], a node daemon running as
+/// root, or a directory that is not one here (its `cwd`, else `home`). `None` when it can.
+fn cannot_run(exec: &ExecBody, home: &Path) -> Option<String> {
     if let Some(problem) = exec_problem(exec) {
-        return not_run(exec, started, problem);
+        return Some(problem);
     }
     if rustix::process::geteuid().is_root() {
-        return not_run(
-            exec,
-            started,
+        return Some(
             "this node's daemon runs as root, and `node exec` never runs a command as root: run the node daemon as \
              its user"
                 .to_owned(),
@@ -287,13 +673,36 @@ pub async fn run(exec: &ExecBody, env: &Env, home: &Path) -> ExecResultBody {
     }
     let cwd = exec.cwd.as_deref().map_or(home, Path::new);
     if !cwd.is_dir() {
-        return not_run(
-            exec,
-            started,
-            format!("cwd {} is not a directory on this node", cwd.display()),
-        );
+        return Some(format!(
+            "cwd {} is not a directory on this node",
+            cwd.display()
+        ));
     }
-    let Some((program, args)) = exec.argv.split_first() else {
+    None
+}
+
+/// Run `exec` on this machine as it is, its argv's first word the program: its `exec_result`. No policy here: a
+/// node's [`NodeExecs::answer`] decides first; the central's tests' fake node calls this alone.
+pub async fn run(exec: &ExecBody, env: &Env, home: &Path) -> ExecResultBody {
+    let started = Instant::now();
+    let program = exec.argv.first().map_or_else(PathBuf::new, PathBuf::from);
+    run_program(exec, &program, env, home, started).await
+}
+
+/// Run `program` with `exec`'s arguments, as this process's user, with `env` less what [`withheld`] names, in its
+/// `cwd` or else `home`: its `exec_result`. Never an error: what kept it from running is the result's `not_run`.
+async fn run_program(
+    exec: &ExecBody,
+    program: &Path,
+    env: &Env,
+    home: &Path,
+    started: Instant,
+) -> ExecResultBody {
+    if let Some(problem) = cannot_run(exec, home) {
+        return not_run(exec, started, problem);
+    }
+    let cwd = exec.cwd.as_deref().map_or(home, Path::new);
+    let Some((_, args)) = exec.argv.split_first() else {
         return not_run(exec, started, "an empty command".to_owned());
     };
     let mut command = tokio::process::Command::new(program);
@@ -301,7 +710,7 @@ pub async fn run(exec: &ExecBody, env: &Env, home: &Path) -> ExecResultBody {
         .args(args)
         .current_dir(cwd)
         .env_clear()
-        .envs(env.vars().filter(|(name, _)| *name != "SUDO_ASKPASS"))
+        .envs(env.vars().filter(|(name, _)| !withheld(name)))
         .stdin(if exec.stdin.is_some() {
             Stdio::piped()
         } else {
@@ -313,7 +722,13 @@ pub async fn run(exec: &ExecBody, env: &Env, home: &Path) -> ExecResultBody {
         .kill_on_drop(true);
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(e) => return not_run(exec, started, format!("{program} did not start: {e}")),
+        Err(e) => {
+            return not_run(
+                exec,
+                started,
+                format!("{} did not start: {e}", program.display()),
+            );
+        }
     };
     let group = child
         .id()

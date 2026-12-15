@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# bench <server image> [rounds]: the same three measures natively and inside the server image, as compose.yml runs it
+# (host network, host IPC, seccomp and AppArmor unconfined, nofile 1048576, the work tree a bind mount at the same path,
+# no resource limit), alternating native and stack `rounds` times (default 2):
+#   build  a cold `cargo build --locked -p overlord --bin overlord` (fresh target dir, registry already fetched)
+#   test   `just test` on that target dir (the Rust workspace under nextest and llvm-cov, the bun and python tests)
+#   web    p50 and p90 of 2000 sequential GET /healthz and GET / against `overlord daemon` (the image's binary both ways)
+# Prints a markdown table, also written to $BENCH_DIR/results.md. Run from an overlord checkout (it benches HEAD), by a
+# user who runs docker, on a host with what the agents build with: build-essential, cmake, pkg-config, git, curl, python3,
+# unzip (the image has them). Touches nothing outside BENCH_DIR (default /var/lib/overlord-bench) but the docker images.
+set -euo pipefail
+
+image=${1:?usage: bench <server image> [rounds]}
+rounds=${2:-2}
+repo=$(git rev-parse --show-toplevel)
+work=${BENCH_DIR:-/var/lib/overlord-bench}
+mkdir -p "$work/home" "$work/tmp" "$work/tools"
+export HOME=$work/home TMPDIR=$work/tmp
+
+# The image's overlordd, extracted, so both sides serve the same bytes; the source is HEAD.
+id=$(docker create "$image" true)
+docker cp "$id:/opt/overlord" "$work/tools/" >/dev/null
+docker rm "$id" >/dev/null
+rm -rf "$work/src"
+git clone --quiet --no-hardlinks "$repo" "$work/src"
+git -C "$work/src" checkout --quiet "$(git -C "$repo" rev-parse HEAD)"
+
+# The toolchain and the gate's tools, once, into the shared HOME (both sides read the same bytes).
+if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+  curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path >/dev/null
+fi
+export PATH="$HOME/.cargo/bin:$PATH"
+(cd "$work/src" && bash scripts/ci/linux-tools.sh rust >/dev/null)
+
+# The commands each side runs, from the checkout, with the gate's environment.
+cat >"$work/run" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mode=$1 what=$2 work=$3
+export HOME=$work/home TMPDIR=$work/tmp PATH="$work/home/.cargo/bin:$PATH"
+cd "$work/src"
+. scripts/ci/linux-env-rust.sh
+export CARGO_TARGET_DIR=$work/target-$mode
+case $what in
+  build) rm -rf "$CARGO_TARGET_DIR"; cargo build --quiet --locked -p overlord --bin overlord ;;
+  test) just test >"$work/test-$mode.log" 2>&1 ;;
+  web)
+    state=$(mktemp -d "$work/tmp/state.XXXXXX")
+    port=$((17000 + RANDOM % 1000))
+    OVERLORD_INSTALL_DIR=$work/tools/overlord OVERLORD_STATE_DIR=$state/state OVERLORD_ROOT=$state/root \
+      OVERLORD_API_HOST=127.0.0.1 OVERLORD_API_PORT=$port OVERLORD_WEB_ORIGINS=http://localhost:$port OVERLORD_WEB_RP_ID=localhost \
+      "$work/tools/overlord/bin/overlord" daemon >"$state/daemon.log" 2>&1 &
+    pid=$!
+    for _ in $(seq 100); do curl -fsS -o /dev/null "http://127.0.0.1:$port/healthz" && break; sleep 0.2; done
+    python3 - "$port" <<'PY'
+import http.client, statistics, sys, time
+port = int(sys.argv[1])
+for path in ("/healthz", "/"):
+    for _ in range(100):
+        c = http.client.HTTPConnection("127.0.0.1", port); c.request("GET", path); c.getresponse().read(); c.close()
+    t = []
+    for _ in range(2000):
+        s = time.perf_counter()
+        c = http.client.HTTPConnection("127.0.0.1", port); c.request("GET", path); c.getresponse().read(); c.close()
+        t.append((time.perf_counter() - s) * 1000)
+    t.sort()
+    print(f"{path} {statistics.median(t):.3f} {t[int(len(t) * 0.9)]:.3f}")
+PY
+    kill "$pid"; wait "$pid" 2>/dev/null || true
+    rm -rf "$state"
+    ;;
+esac
+EOF
+chmod 0755 "$work/run"
+
+# side <native|stack> <what>: runs one measure on one side, prints its wall time in seconds (web: its own lines).
+side() {
+  if [ "$1" = native ]; then
+    "$work/run" native "$2" "$work"
+  else
+    docker run --rm --network host --ipc host --read-only --security-opt seccomp=unconfined \
+      --security-opt apparmor=unconfined --security-opt no-new-privileges:true --cap-drop ALL \
+      --ulimit nofile=1048576:1048576 -u "$(id -u):$(id -g)" -v "$work:$work" -v "$work/tmp:/tmp" \
+      --entrypoint "$work/run" "$image" stack "$2" "$work"
+  fi
+}
+timed() { local s e; s=$(date +%s.%N); side "$@"; e=$(date +%s.%N); python3 -c "print(f'{$e - $s:.1f}')"; }
+
+results=$work/results.tsv
+: >"$results"
+for r in $(seq "$rounds"); do
+  for mode in native stack; do
+    b=$(timed "$mode" build)
+    t=$(timed "$mode" test || echo "failed")
+    w=$(side "$mode" web | tr '\n' ' ')
+    printf '%s\t%s\t%s\t%s\t%s\n' "$r" "$mode" "$b" "$t" "$w" | tee -a "$results" >&2
+  done
+done
+
+{
+  echo "| round | side | cold \`cargo build\` (s) | \`just test\` (s) | GET /healthz p50 / p90 (ms) | GET / p50 / p90 (ms) |"
+  echo "|---|---|---|---|---|---|"
+  while IFS=$'\t' read -r r mode b t w; do
+    read -r _ h50 h90 _ i50 i90 <<<"$w"
+    echo "| $r | $mode | $b | $t | $h50 / $h90 | $i50 / $i90 |"
+  done <"$results"
+  echo
+  echo "Host: $(nproc) CPUs ($(lscpu | sed -n 's/^Model name: *//p')), $(free -g | awk '/^Mem/ {print $2}') GB, $(uname -r); image $image; overlord $(git -C "$repo" rev-parse --short HEAD)."
+} | tee "$work/results.md"

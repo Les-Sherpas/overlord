@@ -52,6 +52,7 @@ use overlord_node_proto::{
 use super::approval::{NodeApprovals, PasswordPrompt};
 use super::follow::Follow;
 use super::lease::EpochFloor;
+use super::local_approval::NodeLocal;
 use super::mesh_relay::NodeMeshRelay;
 use super::node_exec::NodeExecs;
 use super::node_vault::NodeVault;
@@ -157,11 +158,12 @@ pub struct NodeSessions {
 
 impl NodeSessions {
     /// `prompt`: how an approved command's `sudo` asks for the password on this node ([`PasswordPrompt::for_node`]);
-    /// `sessions_root`: this machine's omp sessions root (`<agent dir>/sessions`), where a move reads and writes a
-    /// transcript.
+    /// `local`: the node's own confirm of what the central asks it to run, and its `node exec` audit log
+    /// ([`NodeLocal::for_node`]); `sessions_root`: this machine's omp sessions root (`<agent dir>/sessions`), where a
+    /// move reads and writes a transcript.
     #[allow(
         clippy::too_many_arguments,
-        reason = "the node's host, home, central, uplink, clock, runner, snapshot dir, sessions root, password prompt and environment"
+        reason = "the node's host, home, central, uplink, clock, runner, snapshot dir, sessions root, password prompt, local confirm and environment"
     )]
     pub fn new(
         backend: Arc<dyn Backend>,
@@ -173,6 +175,7 @@ impl NodeSessions {
         snapshots: PathBuf,
         sessions_root: PathBuf,
         prompt: Option<PasswordPrompt>,
+        local: NodeLocal,
         env: &Env,
     ) -> Arc<NodeSessions> {
         let approvals = NodeApprovals::new(
@@ -181,12 +184,15 @@ impl NodeSessions {
             Arc::clone(&exec),
             Arc::clone(&clock),
             prompt,
+            Arc::clone(&local.approver),
             env,
         );
+        let central = central.trim_end_matches('/').to_owned();
+        let execs = Arc::new(NodeExecs::new(env.clone(), &central, local));
         Arc::new(NodeSessions {
             backend,
             home,
-            central: central.trim_end_matches('/').to_owned(),
+            central,
             uplink,
             clock,
             exec,
@@ -197,7 +203,7 @@ impl NodeSessions {
             sessions_root,
             state: Mutex::new(State::default()),
             approvals,
-            execs: Arc::new(NodeExecs::new(env.clone())),
+            execs,
             vault: OnceLock::new(),
             follow: OnceLock::new(),
             mesh_relay: OnceLock::new(),

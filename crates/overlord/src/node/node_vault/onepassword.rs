@@ -183,12 +183,14 @@ fn segment<'a>(name: &'a str, id: &'a str, shared: bool) -> &'a str {
     }
 }
 
-/// Items whose title matches `query`, each with its fields' refs (`op://<vault>/<item>/<field>`): no value.
+/// Items `scope` covers whose title matches `query`, each with its fields' refs (`op://<vault>/<item>/<field>`): no
+/// value. An item out of scope is never read.
 pub async fn search(
     clis: &Clis,
     account: &str,
     token: &Secret,
     query: &str,
+    scope: &matching::Scope,
 ) -> Result<Vec<FoundItem>, String> {
     let listed = in_session(clis, account, token, &["item", "list", "--format", "json"]).await?;
     let listed: Vec<OpListed> =
@@ -204,10 +206,21 @@ pub async fn search(
             .entry((item.vault.id.as_str(), item.title.to_lowercase()))
             .or_default() += 1;
     }
-    let shown: Vec<&str> = listed.iter().map(|item| item.title.as_str()).collect();
+    let covered: Vec<&OpListed> = listed
+        .iter()
+        .filter(|item| {
+            scope.covers(
+                &[&item.vault.name, &item.vault.id],
+                &[&item.title, &item.id],
+            )
+        })
+        .collect();
+    let shown: Vec<&str> = covered.iter().map(|item| item.title.as_str()).collect();
     let mut found = Vec::new();
     for at in matching::pick(&shown, query) {
-        let Some(item) = listed.get(at) else { continue };
+        let Some(item) = covered.get(at).copied() else {
+            continue;
+        };
         let got = in_session(
             clis,
             account,

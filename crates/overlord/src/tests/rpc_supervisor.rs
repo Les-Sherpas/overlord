@@ -1365,6 +1365,7 @@ fn held(release: &Path) -> Script {
                 args: json!({ "command": "true" }).as_object().unwrap().clone(),
                 result: "ok".to_owned(),
                 release: Some(release.to_path_buf()),
+                untyped_end: false,
             }],
         }],
     }]);
@@ -1422,6 +1423,38 @@ async fn quiet_waits_for_a_running_call_and_returns_when_it_ends() {
     assert_eq!(quiet.cut, []);
     assert_eq!(quiet.waited, Duration::ZERO);
     assert_eq!(sup.running_calls(), []);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_tool_end_the_schema_check_only_relays_still_makes_the_hung_pass_due() {
+    let fake = Fake::new();
+    let release = fake.release("release");
+    let second = fake.release("second");
+    let mut script = held(&release);
+    let tools = &mut script.turns[0].messages[0].tools;
+    tools[0].untyped_end = true;
+    let mut held_after = tools[0].clone();
+    held_after.untyped_end = false;
+    held_after.release = Some(second.clone());
+    tools.push(held_after);
+    fake.script(&script);
+    let events = crate::daemon::events::DaemonEvents::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |o| o.events = Some(events.clone()));
+    let (mut stream, first) = mid_call(&fake, &sup).await;
+    events.take_passes();
+    std::fs::write(&release, "").unwrap();
+    // The second call holds the turn open, so no `session_settled` (which also makes Hung due) can arrive; frames are
+    // handled in order, so the first call's end was handled before the second call's start is seen.
+    assert_ne!(started_call(&mut stream).await, first);
+    assert!(
+        events
+            .due_passes()
+            .contains(&crate::daemon::boot::PassName::Hung),
+        "{:?}",
+        events.due_passes()
+    );
+    std::fs::write(&second, "").unwrap();
     sup.stop(SESSION).await.unwrap();
 }
 
