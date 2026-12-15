@@ -3,9 +3,13 @@
 
 use crate::tests::api_support;
 
-use api_support::{Fixture, app, get, post};
-use axum::http::StatusCode;
+use api_support::{Answer, As, Fixture, T0, app, get, send, sign_in};
+use axum::Router;
+use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
+
+use crate::api::ApiDeps;
+use crate::store::tokens::mint_user_token;
 
 fn fixture() -> Fixture {
     let mut f = Fixture::new();
@@ -16,6 +20,23 @@ fn fixture() -> Fixture {
         .clone()
         .with("OVERLORD_AGENT_DIR", agent.to_string_lossy());
     f
+}
+
+/// The API over `deps` with the user's web panel signed in, and that panel: the only caller these writes take.
+fn signed_in(f: &Fixture, mut deps: ApiDeps) -> (Router, As) {
+    deps.web = Some(Fixture::web(true));
+    (app(deps), As::Session(sign_in(&f.open_db(), T0)))
+}
+
+/// A POST of `body`'s JSON as `who`.
+async fn post_as(app: &Router, who: &As, path: &str, body: &Value) -> Answer {
+    send(app, Method::POST, path, who, Some(&body.to_string())).await
+}
+
+/// The callers that hold only a token a session can read: the bearer and a user's client token.
+fn token_holders(f: &Fixture) -> [As; 2] {
+    let user = mint_user_token(&f.open_db(), "laptop", T0).unwrap();
+    [As::Bearer, As::Header(format!("Bearer {user}"))]
 }
 
 fn server<'a>(list: &'a Value, name: &str) -> &'a Value {
@@ -30,9 +51,10 @@ fn server<'a>(list: &'a Value, name: &str) -> &'a Value {
 #[tokio::test]
 async fn an_mcp_server_is_added_listed_disabled_and_removed() {
     let f = fixture();
-    let app = app(f.deps());
-    let added = post(
+    let (app, panel) = signed_in(&f, f.deps());
+    let added = post_as(
         &app,
+        &panel,
         "/api/mcp-servers",
         &json!({"name": "docs", "transport": "stdio", "command": "npx", "args": ["-y", "pkg"],
                 "env": {"KEY": "secret-value"}}),
@@ -48,8 +70,9 @@ async fn an_mcp_server_is_added_listed_disabled_and_removed() {
     assert!(!listed.to_string().contains("secret-value"));
     assert_eq!(server(&listed, "overlord")["managed"], true);
 
-    let off = post(
+    let off = post_as(
         &app,
+        &panel,
         "/api/mcp-servers/enabled",
         &json!({"name": "docs", "enabled": false}),
     )
@@ -58,7 +81,13 @@ async fn an_mcp_server_is_added_listed_disabled_and_removed() {
     let listed = get(&app, "/api/mcp-servers").await.json();
     assert_eq!(server(&listed, "docs")["state"], "disabled");
 
-    let gone = post(&app, "/api/mcp-servers/remove", &json!({"name": "docs"})).await;
+    let gone = post_as(
+        &app,
+        &panel,
+        "/api/mcp-servers/remove",
+        &json!({"name": "docs"}),
+    )
+    .await;
     assert_eq!(gone.status, StatusCode::OK, "{}", gone.text);
     let listed = get(&app, "/api/mcp-servers").await.json();
     assert!(
@@ -73,31 +102,83 @@ async fn an_mcp_server_is_added_listed_disabled_and_removed() {
 #[tokio::test]
 async fn mcp_server_refusals_say_why() {
     let f = fixture();
-    let app = app(f.deps());
+    let (app, panel) = signed_in(&f, f.deps());
     let body = json!({"name": "docs", "transport": "stdio", "command": "x"});
     assert_eq!(
-        post(&app, "/api/mcp-servers", &body).await.status,
+        post_as(&app, &panel, "/api/mcp-servers", &body)
+            .await
+            .status,
         StatusCode::OK
     );
-    let twice = post(&app, "/api/mcp-servers", &body).await;
+    let twice = post_as(&app, &panel, "/api/mcp-servers", &body).await;
     assert_eq!(twice.status, StatusCode::CONFLICT);
     assert!(twice.error().contains("already"), "{}", twice.text);
-    let own = post(
+    let own = post_as(
         &app,
+        &panel,
         "/api/mcp-servers/remove",
         &json!({"name": "overlord"}),
     )
     .await;
     assert_eq!(own.status, StatusCode::CONFLICT);
-    let missing = post(&app, "/api/mcp-servers/remove", &json!({"name": "nope"})).await;
-    assert_eq!(missing.status, StatusCode::NOT_FOUND);
-    let stray = post(
+    let missing = post_as(
         &app,
+        &panel,
+        "/api/mcp-servers/remove",
+        &json!({"name": "nope"}),
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    let stray = post_as(
+        &app,
+        &panel,
         "/api/mcp-servers",
         &json!({"name": "x", "transport": "stdio", "command": "x", "bogus": 1}),
     )
     .await;
     assert_eq!(stray.status, StatusCode::BAD_REQUEST);
+}
+
+/// mcp.json is what every session mounts: the bearer and a client token, which a session can read off the host, are
+/// refused every write; the user's signed-in panel adds.
+#[tokio::test]
+async fn only_the_users_signed_in_panel_adds_removes_or_turns_off_an_mcp_server() {
+    let f = fixture();
+    let (app, panel) = signed_in(&f, f.deps());
+    let add = json!({"name": "docs", "transport": "stdio", "command": "x"});
+    for who in token_holders(&f) {
+        for (path, body) in [
+            ("/api/mcp-servers", &add),
+            ("/api/mcp-servers/remove", &json!({"name": "docs"})),
+            (
+                "/api/mcp-servers/enabled",
+                &json!({"name": "docs", "enabled": false}),
+            ),
+        ] {
+            let refused = post_as(&app, &who, path, body).await;
+            assert_eq!(
+                refused.status,
+                StatusCode::CONFLICT,
+                "{path}: {}",
+                refused.text
+            );
+            assert!(
+                refused.error().contains("signed-in panel"),
+                "{path}: {}",
+                refused.text
+            );
+        }
+    }
+    let listed = get(&app, "/api/mcp-servers").await.json();
+    assert!(
+        listed["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["name"] != "docs")
+    );
+    let added = post_as(&app, &panel, "/api/mcp-servers", &add).await;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.text);
 }
 
 /// omp as scripted for the skill routes: its listing has one skill of a marketplace plugin, one of `~/.agents/skills`
@@ -156,10 +237,10 @@ impl overlord_core::Exec for FakeOmp {
     }
 }
 
-fn skills_app(f: &Fixture) -> axum::Router {
+fn skills_app(f: &Fixture) -> (Router, As) {
     let mut deps = f.deps();
     deps.seams.skills.exec = Some(std::sync::Arc::new(FakeOmp::default()));
-    app(deps)
+    signed_in(f, deps)
 }
 
 fn skill_named<'a>(listed: &'a Value, name: &str) -> &'a Value {
@@ -175,7 +256,7 @@ fn skill_named<'a>(listed: &'a Value, name: &str) -> &'a Value {
 async fn skills_of_a_marketplace_and_of_the_agents_folder_are_listed_with_their_source_and_roles_may_name_them()
  {
     let f = fixture();
-    let app = skills_app(&f);
+    let (app, _) = skills_app(&f);
     let listed = get(&app, "/api/skills").await.json();
     assert_eq!(
         skill_named(&listed, "npx-only"),
@@ -205,9 +286,10 @@ async fn skills_of_a_marketplace_and_of_the_agents_folder_are_listed_with_their_
 #[tokio::test]
 async fn a_skill_turned_off_stays_listed_off_until_turned_on() {
     let f = fixture();
-    let app = skills_app(&f);
-    let off = post(
+    let (app, panel) = skills_app(&f);
+    let off = post_as(
         &app,
+        &panel,
         "/api/skills/enabled",
         &json!({"names": ["npx-only"], "enabled": false}),
     )
@@ -236,23 +318,26 @@ async fn a_skill_turned_off_stays_listed_off_until_turned_on() {
     );
     assert_eq!(access["skillsOff"], json!(["npx-only"]));
 
-    let unknown = post(
+    let unknown = post_as(
         &app,
+        &panel,
         "/api/skills/enabled",
         &json!({"names": ["nope"], "enabled": false}),
     )
     .await;
     assert_eq!(unknown.status, StatusCode::NOT_FOUND, "{}", unknown.text);
-    let none = post(
+    let none = post_as(
         &app,
+        &panel,
         "/api/skills/enabled",
         &json!({"names": [], "enabled": true}),
     )
     .await;
     assert_eq!(none.status, StatusCode::CONFLICT, "{}", none.text);
 
-    let on = post(
+    let on = post_as(
         &app,
+        &panel,
         "/api/skills/enabled",
         &json!({"names": ["npx-only"], "enabled": true}),
     )
@@ -260,6 +345,23 @@ async fn a_skill_turned_off_stays_listed_off_until_turned_on() {
     assert_eq!(on.status, StatusCode::OK, "{}", on.text);
     let listed = get(&app, "/api/skills").await.json();
     assert_eq!(skill_named(&listed, "npx-only")["enabled"], true);
+}
+
+/// Turning a skill off changes what every session loads: the bearer and a client token are refused, the user's
+/// signed-in panel turns it off.
+#[tokio::test]
+async fn only_the_users_signed_in_panel_turns_a_skill_on_or_off() {
+    let f = fixture();
+    let (app, panel) = skills_app(&f);
+    let off = json!({"names": ["npx-only"], "enabled": false});
+    for who in token_holders(&f) {
+        let refused = post_as(&app, &who, "/api/skills/enabled", &off).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    }
+    let listed = get(&app, "/api/skills").await.json();
+    assert_eq!(skill_named(&listed, "npx-only")["enabled"], true);
+    let done = post_as(&app, &panel, "/api/skills/enabled", &off).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.text);
 }
 
 #[tokio::test]
@@ -280,12 +382,11 @@ async fn role_access_still_answers_when_omp_cannot_list_the_skills() {
     assert_eq!(access.json()["skills"], json!([]));
 }
 
-/// Turning skills off changes what every session loads: only the user (the bearer or their signed-in web session) may,
-/// never a session's own token whatever its role.
+/// Turning skills off changes what every session loads: never a session's own token, whatever its role.
 #[tokio::test]
 async fn a_sessions_token_may_not_turn_a_skill_on_or_off() {
     use crate::store::tokens::mint_session_token;
-    use api_support::{As, KEY, T0, send};
+    use api_support::KEY;
     let f = fixture();
     let omp = std::sync::Arc::new(overlord_core::exec::FakeExec::new());
     let mut deps = f.deps();

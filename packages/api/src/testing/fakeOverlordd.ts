@@ -105,6 +105,9 @@ function unrouted(call: Call): Response {
   if (call.method === "GET" && call.path === "/api/node-approvals") {
     return Response.json({ approvals: [] });
   }
+  if (call.method === "GET" && call.path === "/api/approvals") {
+    return Response.json({ approvals: [] });
+  }
   if (call.method === "GET" && /^\/api\/tickets\/[^/]+\/history$/u.test(call.path)) {
     return Response.json({ entries: [], head: null, next_before: null });
   }

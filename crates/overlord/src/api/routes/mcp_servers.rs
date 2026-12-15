@@ -138,7 +138,7 @@ async fn mcp_servers_read(call: Call) -> Result<Reply, ApiError> {
         (status = 400, description = "The body does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
-        (status = 409, description = "Refused: a bad name or field, a name mcp.json already lists", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), or refused: a bad name or field, a name mcp.json already lists", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -147,6 +147,7 @@ async fn mcp_server_add(
     call: Call,
     Json(body): Json<schema::McpServerAdd>,
 ) -> Result<Reply, ApiError> {
+    call.user_only("only the user's signed-in panel adds an MCP server: Settings → MCP servers")?;
     let server = match body.transport {
         schema::McpServerAddTransport::Stdio => NewServer::Stdio {
             command: body.command.unwrap_or_default(),
@@ -181,7 +182,7 @@ async fn mcp_server_add(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "mcp.json has no server of that name", body = schema::Error),
-        (status = 409, description = "Refused: overlord's own server", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), or refused: overlord's own server", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -190,6 +191,9 @@ async fn mcp_server_remove(
     call: Call,
     Json(body): Json<schema::McpServerName>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(
+        "only the user's signed-in panel removes an MCP server: Settings → MCP servers",
+    )?;
     let env = call.deps.env.clone();
     let name = body.name;
     let gone = name.clone();
@@ -211,7 +215,7 @@ async fn mcp_server_remove(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "mcp.json has no server of that name", body = schema::Error),
-        (status = 409, description = "Refused: overlord's own server", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), or refused: overlord's own server", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -220,6 +224,9 @@ async fn mcp_server_enabled(
     call: Call,
     Json(body): Json<schema::McpServerEnabled>,
 ) -> Result<Reply, ApiError> {
+    call.user_only(
+        "only the user's signed-in panel turns an MCP server on or off: Settings → MCP servers",
+    )?;
     let env = call.deps.env.clone();
     let name = body.name;
     let target = name.clone();

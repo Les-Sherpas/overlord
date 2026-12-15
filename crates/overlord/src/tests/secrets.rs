@@ -886,7 +886,7 @@ struct Ran2 {
 
 /// `overlord <args>` as a shell runs it, `stdin` piped in.
 fn overlord(env: &Env, args: &[&str], stdin: &str) -> Ran2 {
-    let ran = Cli::over(env).args(args).stdin(stdin).run();
+    let ran = Cli::over(env).args(args).stdin(stdin).approved().run();
     Ran2 {
         code: ran.code,
         out: ran.stdout,
@@ -915,6 +915,22 @@ fn set_and_get_through_the_client() {
     let keys = Keys::new();
     let env = keys.env();
     let long = format!("Zq{}9x", "0123456789abcdef".repeat(2));
+    // Sent by the user's token, the first call waits for the user's approval: nothing is stored, and the card
+    // carries the words typed, never the value read on stdin.
+    let waiting = Cli::over(env)
+        .args(["secret", "set", "--scope", "perso", "FOO"])
+        .stdin(format!("{long}\n"))
+        .run();
+    assert_eq!(waiting.code, 2, "{}{}", waiting.stdout, waiting.stderr);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let cards = crate::approvals::list(&keys.state_db(), now).unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].verb, "secret set");
+    assert!(!serde_json::to_string(&cards[0]).unwrap().contains(&long));
+    assert_eq!(get(env, "perso", "FOO").code, 1);
     let stored = set(env, "perso", "FOO", &long);
     assert_eq!(stored.code, 0, "{}", stored.err);
     assert_eq!(

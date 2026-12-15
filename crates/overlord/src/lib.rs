@@ -6,6 +6,7 @@
 //! (`session_files`). Modules mirror `src/`.
 
 pub mod api;
+pub mod approvals;
 pub mod backup;
 pub mod bind;
 pub mod caller;

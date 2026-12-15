@@ -4854,3 +4854,29 @@ fn step_106_keeps_a_stored_check_and_adds_its_times_and_the_duration_history() {
         .is_err()
     );
 }
+
+/// Step 107: an empty stored MCP list of a worker, a documentalist, a reviewer, an orchestrator or a sweeper is deleted,
+/// so the profile starts on its default; the Lead's empty list, a non-empty list and an empty skills list stay.
+#[test]
+fn step_107_deletes_the_empty_mcp_lists_of_every_profile_but_the_lead() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..106]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'sessions.mcp.lead', '', 1), ('/w', 'sessions.mcp.worker', '', 1),
+           ('/w', 'sessions.mcp.documentalist', '', 1), ('/w', 'sessions.mcp.reviewer', '', 1),
+           ('/w', 'sessions.mcp.orchestrator', '', 1), ('/w', 'sessions.mcp.sweeper', 'exa', 1),
+           ('/w', 'sessions.skills.worker', '', 1);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(
+        rows_of(&c, "SELECT id || '=' || value FROM settings ORDER BY id"),
+        [
+            "sessions.mcp.lead=",
+            "sessions.mcp.sweeper=exa",
+            "sessions.skills.worker="
+        ]
+    );
+}

@@ -304,6 +304,7 @@ fn config_set_as(session: &str, id: &str) -> (i32, String) {
             "on",
         ])
         .env("OVERLORD_SESSION", session)
+        .approved()
         .run();
     (out.code, out.stdout)
 }

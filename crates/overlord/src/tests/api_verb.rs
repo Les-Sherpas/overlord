@@ -139,21 +139,24 @@ async fn the_users_token_sends_stdin_and_the_verb_reads_the_clients_never_overlo
     let a = api();
     let user = a.user();
     let text = "Write as the user would. {{ OPEN }} {{ CLOSE }} {{ MESSAGES }}\n";
-    let (status, ran) = a
-        .run(
-            &user,
-            &[
-                "prompt",
-                "set",
-                "--project",
-                KEY,
-                "--id",
-                "chat-titles",
-                "--stdin",
-            ],
-            json!({ "stdin": STANDARD.encode(text) }),
-        )
-        .await;
+    let argv = [
+        "prompt",
+        "set",
+        "--project",
+        KEY,
+        "--id",
+        "chat-titles",
+        "--stdin",
+    ];
+    let body = json!({ "stdin": STANDARD.encode(text) });
+    let (_, waiting) = a.run(&user, &argv, body.clone()).await;
+    assert_eq!(waiting["code"].as_i64(), Some(2), "{waiting}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    crate::approvals::decide(&a.f.open_db(), 1, true, now).unwrap();
+    let (status, ran) = a.run(&user, &argv, body).await;
     assert_eq!(
         (status, ran["code"].as_i64()),
         (StatusCode::OK, Some(0)),
