@@ -150,7 +150,8 @@ describe("main", () => {
 type Step = { name?: string; run?: string; env?: Record<string, unknown> };
 
 describe("the workflows", () => {
-  it("hold the release signing key only in steps that run the copy of this script checked against its sha256", async () => {
+  it("hold the release signing key only in steps that run the copy of this script checked against its sha256, and the release signs", async () => {
+    const signers: string[] = [];
     const sha256 = createHash("sha256")
       .update(await readFile(join(ROOT, "scripts/release-sign.ts")))
       .digest("hex");
@@ -169,6 +170,7 @@ describe("the workflows", () => {
           if (!holdsKey) {
             continue;
           }
+          signers.push(where);
           expect({ checks: run.includes(`echo "${sha256}  $t/release-sign.ts"`), where }).toEqual({
             checks: true,
             where,
@@ -180,5 +182,6 @@ describe("the workflows", () => {
         }
       }
     }
+    expect(signers).toEqual(['release.yml: job "macos", step "sign SHA256SUMS"']);
   });
 });
