@@ -147,8 +147,8 @@ fi
 port=17380
 python3 "$ci/fake_overlordd.py" "$port" example/repo 2>"$(mktemp)" &
 fake_pid=$!
-as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" sh -c \
-  "git remote set-url origin https://github.com/example/repo.git && git remote set-url --push origin '$H/code/remote.git'"
+# The guard judges a push by its push URL, and lets one to a local bare repository through: GitHub's, here.
+as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" git remote set-url origin https://github.com/example/repo.git
 for _ in $(seq 50); do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break; sleep 0.1; done
 guard_check() {
   printf '{"tool":"bash","cwd":"%s","input":{"command":"%s"}}' "$H/code/wt" "$1" |
