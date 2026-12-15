@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::config::stored::PROTECTED_PUSH;
-use crate::merge::ladder::{PROTECTED_PUSH_LADDER, Stance, spent_by_use, stance, yes_holds};
+use crate::merge::ladder::{
+    PROTECTED_PUSH_LADDER, Stance, Yes, named_repo, spent_by_use, stance, yes_holds,
+};
 
 /// One live yes: the session it was given to may `git push` to `branch` of `repo`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,6 +51,16 @@ impl PushGrant {
     }
 }
 
+impl Yes for PushGrant {
+    fn given_at(&self) -> &str {
+        &self.level
+    }
+
+    fn expires_ts(&self) -> Option<f64> {
+        self.expires_ts
+    }
+}
+
 /// The ladder's level for `key`.
 pub fn level(db: &Db, key: &str) -> Result<&'static str, Error> {
     PROTECTED_PUSH_LADDER.level(db, key)
@@ -57,26 +69,6 @@ pub fn level(db: &Db, key: &str) -> Result<&'static str, Error> {
 /// How long an `ask-until-revoked` yes lasts, in minutes.
 pub fn window_minutes(db: &Db, key: &str) -> Result<i64, Error> {
     PROTECTED_PUSH_LADDER.window_minutes(db, key)
-}
-
-/// A repository spelled `owner/name`, as the guard reads it off a GitHub remote: a yes under any other spelling would
-/// never match a push.
-fn named_repo(repo: &str) -> Result<(), Error> {
-    let part = |p: &str| {
-        !p.is_empty()
-            && p.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-    };
-    let spelled = repo.split_once('/').is_some_and(|(owner, name)| {
-        part(owner) && part(name) && !name.to_ascii_lowercase().ends_with(".git")
-    });
-    if spelled {
-        Ok(())
-    } else {
-        Err(Error::refused(format!(
-            "`{repo}` is not a repository spelled owner/name (as `Les-Sherpas/overlord`)"
-        )))
-    }
 }
 
 /// A branch named as the guard names a push's destination: its short name (`main`, not `refs/heads/main`), no
@@ -127,10 +119,9 @@ pub fn grant_for(
     session: &str,
     now: f64,
 ) -> Result<Option<PushGrant>, Error> {
-    let current = level(db, key)?;
-    Ok(read_grants(db, key, Some(repo))?
-        .into_iter()
-        .find(|g| g.covers(repo, branch, session, now, current)))
+    PROTECTED_PUSH_LADDER.covering(db, key, read_grants(db, key, Some(repo))?, |g, current| {
+        g.covers(repo, branch, session, now, current)
+    })
 }
 
 /// Whether a plain `git push` to `branch` of `repo` may run at `now` when `session` runs it: what the guard's probe
@@ -144,23 +135,14 @@ pub fn allowed(
     session: Option<&str>,
     now: f64,
 ) -> Result<bool, Error> {
-    Ok(match stance(level(db, key)?) {
-        Stance::Allow => true,
-        Stance::Ask => match session {
-            Some(session) => grant_for(db, key, repo, branch, session, now)?.is_some(),
-            None => false,
-        },
-        Stance::Refuse => false,
+    PROTECTED_PUSH_LADDER.allowed(db, key, session, |session| {
+        Ok(grant_for(db, key, repo, branch, session, now)?.is_some())
     })
 }
 
 /// Every yes that holds now: what `merge push status` lists.
 pub fn grants(db: &Db, key: &str, now: f64) -> Result<Vec<PushGrant>, Error> {
-    let current = level(db, key)?;
-    Ok(read_grants(db, key, None)?
-        .into_iter()
-        .filter(|g| yes_holds(&g.level, g.expires_ts, now, current))
-        .collect())
+    PROTECTED_PUSH_LADDER.holding(db, key, read_grants(db, key, None)?, now)
 }
 
 /// The refusal for a level that has nothing to give or ask: `on` refuses every push, `off` refuses none.

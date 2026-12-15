@@ -1,6 +1,7 @@
 //! Async notices about slots to the orchestrator, the main session and slot holders.
 
-use super::rows::{MovedSlot, Slot};
+use super::rows::Slot;
+use super::transitions::MovedSlot;
 use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell, tell_main};
 use crate::store::sessions::{orchestrator_name, read_session};

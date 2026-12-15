@@ -29,6 +29,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+use crate::merge::slots::pr_settled;
 use crate::store::tickets::record_of;
 
 /// The longest note `--text` (its Markdown body, optional), in UTF-16 units as TS counts `.length`: newlines allowed.
@@ -197,13 +198,20 @@ pub enum PinKind {
 }
 
 impl PinKind {
+    /// The word `pins.kind` stores.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PinKind::Note => "note",
+            PinKind::Doc => "doc",
+        }
+    }
+
     /// The kind a stored `pins.kind` names.
     fn parse(id: &str, kind: &str) -> Result<PinKind, Error> {
-        match kind {
-            "note" => Ok(PinKind::Note),
-            "doc" => Ok(PinKind::Doc),
-            _ => Err(Error::internal(format!("pin {id}: kind {kind}"))),
-        }
+        [PinKind::Note, PinKind::Doc]
+            .into_iter()
+            .find(|k| k.as_str() == kind)
+            .ok_or_else(|| Error::internal(format!("pin {id}: kind {kind}")))
     }
 }
 
@@ -423,6 +431,11 @@ fn pin_row(r: &Row<'_>) -> rusqlite::Result<PinRow> {
 }
 
 impl PinRow {
+    /// A document pin ([`PinKind::Doc`]); any other stored kind reads as a note here, and [`view`] refuses it.
+    fn is_doc(&self) -> bool {
+        self.kind == PinKind::Doc.as_str()
+    }
+
     fn until(&self) -> Result<Option<Until>, Error> {
         match (&self.until_kind, &self.until_ref) {
             (Some(kind), Some(reference)) => parse_until(&format!("{kind}:{reference}"))
@@ -436,7 +449,7 @@ impl PinRow {
 /// Why the sweeper may not close `row`; none when it may try. An irreversible note waits for the user's go; a note the
 /// main session left unclassed is never closed (its kind 3 status is unknown), and says so in its refusal.
 fn unresolvable(row: &PinRow) -> Option<&'static str> {
-    if row.kind == "doc" {
+    if row.is_doc() {
         return Some("is a document");
     }
     if row.source.is_some() {
@@ -623,29 +636,6 @@ fn default_expiry(now: f64, doc: bool, until: Option<&Until>, ttl: Lifetimes) ->
     }
 }
 
-/// Whether `repo#number` settled merged or closed by what overlordd already knows: its merge slot, or a ticket's pull
-/// request read from GitHub (`task_links`). Then its pin's condition holds without asking GitHub.
-fn pr_settled(db: &Db, key: &str, repo: &str, number: i64) -> Result<bool, Error> {
-    Ok(db
-        .conn()
-        .query_row(
-            concat!(
-                "SELECT 1 WHERE EXISTS (
-               SELECT 1 FROM merge_slot q WHERE q.workspace=?1 AND q.repo=lower(?2) AND q.pr=?3
-                 AND ",
-                crate::store::task_links::settled_slot_sql!(),
-                ")
-             OR EXISTS (
-               SELECT 1 FROM task_links p WHERE p.workspace=?1 AND p.repo=lower(?2) AND p.pr=?3
-                 AND p.state IN ('merged','closed'))"
-            ),
-            rusqlite::params![key, repo, number],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
-}
-
 /// The open ticket (of `open`, its slug and worktree) whose worktree holds the document `doc`. The document's path is
 /// canonical; a worktree recorded through a link (`/var` on macOS) is read as one.
 fn ticket_holding(open: Vec<(String, Option<String>)>, doc: &str) -> Option<String> {
@@ -757,16 +747,18 @@ impl PinEnd {
     fn parse(reason: &str) -> Option<PinEnd> {
         PinEnd::ALL.into_iter().find(|end| end.as_str() == reason)
     }
-}
 
-/// The reason [`end_due`]'s `why` records.
-fn reason_of_due(why: &str) -> &'static str {
-    match why {
-        "expired" => "expired",
-        "file gone" => "file",
-        "ticket closed" => "ticket",
-        "todo closed" => "todo",
-        _ => "pr",
+    /// The phrase [`Due::why`] gives for an end [`end_due`] found. The ends it never finds (done, swept, artifact,
+    /// replaced) read as their stored word.
+    pub const fn due_why(self) -> &'static str {
+        match self {
+            PinEnd::Expired => "expired",
+            PinEnd::File => "file gone",
+            PinEnd::Ticket => "ticket closed",
+            PinEnd::Todo => "todo closed",
+            PinEnd::Pr => "pull request done",
+            PinEnd::Done | PinEnd::Swept | PinEnd::Artifact | PinEnd::Replaced => self.as_str(),
+        }
     }
 }
 
@@ -798,7 +790,7 @@ fn ended_why(db: &Db, key: &str, row: &PinRow) -> Result<PinEnd, Error> {
             Err(e) => return Err(e),
         },
         Some(Until::Pr { repo, number }) if pr_settled(db, key, &repo, number)? => PinEnd::Pr,
-        _ if row.kind == "doc" && !row.path.as_deref().is_some_and(|p| Path::new(p).exists()) => {
+        _ if row.is_doc() && !row.path.as_deref().is_some_and(|p| Path::new(p).exists()) => {
             PinEnd::File
         }
         _ => PinEnd::Done,
@@ -863,14 +855,7 @@ impl<'a> Store<'a> {
     /// it links (an artifact's, `?artifact=`; a task's, `?task=`) or cites by its slug (`ticket:<slug>` or the
     /// hyphenated slug alone).
     fn inferred(&self, p: &PinInput) -> Result<Option<Until>, Error> {
-        let mut stmt = self.db.conn().prepare(
-            "SELECT slug, worktree FROM subjects WHERE workspace=? AND closed_ts IS NULL ORDER BY created_ts, slug",
-        )?;
-        let open = stmt
-            .query_map([self.key], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let open = crate::store::tickets::open_tickets(self.db, self.key)?;
         if let Some(doc) = &p.doc {
             return Ok(ticket_holding(open, doc).map(Until::Ticket));
         }
@@ -955,7 +940,7 @@ impl<'a> Store<'a> {
                 now,
                 now,
                 source,
-                if p.doc.is_some() { "doc" } else { "note" },
+                if p.doc.is_some() { PinKind::Doc } else { PinKind::Note }.as_str(),
                 p.until.as_ref().map(Until::kind),
                 p.until.as_ref().map(Until::reference),
                 expires_ts,
@@ -982,11 +967,11 @@ impl<'a> Store<'a> {
         Ok(())
     }
 
-    /// Mark `id` done for `reason` (a [`PinEnd`] word) unless something else already did: false when it was done.
-    fn close(&self, id: &str, now: f64, reason: &str) -> Result<bool, Error> {
+    /// Mark `id` done for `reason` unless something else already did: false when it was done.
+    fn close(&self, id: &str, now: f64, reason: PinEnd) -> Result<bool, Error> {
         let changed = self.db.conn().execute(
             "UPDATE pins SET done_ts=?, updated_ts=?, end_reason=? WHERE workspace=? AND id=? AND done_ts IS NULL",
-            rusqlite::params![now, now, reason, self.key, id],
+            rusqlite::params![now, now, reason.as_str(), self.key, id],
         )?;
         Ok(changed > 0)
     }
@@ -1020,12 +1005,12 @@ impl<'a> Store<'a> {
             };
             if let Some(doc) = &p.doc {
                 self.db.conn().execute(
-                    "UPDATE pins SET done_ts=?1, updated_ts=?1, end_reason='replaced'
+                    "UPDATE pins SET done_ts=?1, updated_ts=?1, end_reason=?4
                       WHERE workspace=?2 AND kind='doc' AND source IS NULL AND done_ts IS NULL AND title=?3",
-                    rusqlite::params![now, self.key, p.title],
+                    rusqlite::params![now, self.key, p.title, PinEnd::Replaced.as_str()],
                 )?;
                 for twin in self.same_documents(doc)? {
-                    self.close(&twin.id, now, "replaced")?;
+                    self.close(&twin.id, now, PinEnd::Replaced)?;
                 }
             }
             let id = self.insert(now, &p, None, expires_ts)?;
@@ -1046,7 +1031,7 @@ impl<'a> Store<'a> {
         if row.done_ts.is_some() {
             return Err(Error::refused(format!("pin {id} is done")));
         }
-        if row.kind == "doc" || row.source.is_some() {
+        if row.is_doc() || row.source.is_some() {
             return Err(Error::refused(format!(
                 "pin {id} is a document or a job's pin: it has no --keep-kind"
             )));
@@ -1085,9 +1070,9 @@ impl<'a> Store<'a> {
                 )));
             }
             self.db.conn().execute(
-                "UPDATE pins SET done_ts=?1, updated_ts=?1, resolved_by=?2, evidence=?3, end_reason='swept'
+                "UPDATE pins SET done_ts=?1, updated_ts=?1, resolved_by=?2, evidence=?3, end_reason=?6
                   WHERE workspace=?4 AND id=?5 AND done_ts IS NULL",
-                rusqlite::params![now, by, evidence, self.key, id],
+                rusqlite::params![now, by, evidence, self.key, id, PinEnd::Swept.as_str()],
             )?;
             Ok(())
         })?;
@@ -1112,7 +1097,11 @@ impl<'a> Store<'a> {
             };
             if let Some(open) = self.row_where("source=? AND done_ts IS NULL", source)? {
                 let Some(p) = &p else {
-                    let reason = if source.starts_with("artifact:") { "artifact" } else { "done" };
+                    let reason = if source.starts_with("artifact:") {
+                        PinEnd::Artifact
+                    } else {
+                        PinEnd::Done
+                    };
                     self.close(&open.id, now, reason)?;
                     return Ok(kept(KeptAction::Done, &open.id));
                 };
@@ -1173,14 +1162,14 @@ impl<'a> Store<'a> {
             if row.done_ts.is_some() {
                 return Err(Error::refused(format!("pin {id} is done")));
             }
-            if row.kind == "doc" && (change.cmd.is_some() || change.links.is_some()) {
+            if row.is_doc() && (change.cmd.is_some() || change.links.is_some()) {
                 return Err(Error::refused(format!(
                     "pin {id} is a document: pin it again instead"
                 )));
             }
             let old_until = row.until()?;
             let old_expires = row.expires_ts;
-            let doc = row.kind == "doc";
+            let doc = row.is_doc();
             let old = view(row)?;
             let p = checked(
                 &PinInput {
@@ -1224,7 +1213,7 @@ impl<'a> Store<'a> {
     /// Mark an open pin done. One the pins pass ended first keeps its time and is refused here.
     pub fn done(&self, id: &str, now: f64) -> Result<PinView, Error> {
         self.row_of(id)?;
-        if !self.close(id, now, "done")? {
+        if !self.close(id, now, PinEnd::Done)? {
             return Err(Error::refused(format!("pin {id} is already done")));
         }
         view(self.row_of(id)?)
@@ -1251,7 +1240,7 @@ impl<'a> Store<'a> {
                     open.id
                 )));
             }
-            if row.kind == "doc" {
+            if row.is_doc() {
                 let same_title = open_main_pins(
                     self.db,
                     "AND kind='doc' AND title=?2 ORDER BY rowid",
@@ -1473,24 +1462,24 @@ fn why_due<S: BuildHasher>(
     row: &PinRow,
     reads: &HashMap<String, Option<bool>, S>,
     todos: &TodoReads,
-) -> Result<Option<&'static str>, Error> {
+) -> Result<Option<PinEnd>, Error> {
     if row.expires_ts.is_some_and(|ts| ts <= now) {
-        return Ok(Some("expired"));
+        return Ok(Some(PinEnd::Expired));
     }
-    if row.kind == "doc" && !row.path.as_deref().is_some_and(|p| Path::new(p).exists()) {
-        return Ok(Some("file gone"));
+    if row.is_doc() && !row.path.as_deref().is_some_and(|p| Path::new(p).exists()) {
+        return Ok(Some(PinEnd::File));
     }
     Ok(match row.until()? {
         None => None,
         Some(Until::Ticket(slug)) => match record_of(db, key, &slug) {
-            Ok(ticket) => ticket.closed_ts.is_some().then_some("ticket closed"),
-            Err(e) if e.is_refusal() => Some("ticket closed"),
+            Ok(ticket) => ticket.closed_ts.is_some().then_some(PinEnd::Ticket),
+            Err(e) if e.is_refusal() => Some(PinEnd::Ticket),
             Err(e) => return Err(e),
         },
-        Some(Until::Todo(id)) => (todos.get(&id) == Some(&true)).then_some("todo closed"),
+        Some(Until::Todo(id)) => (todos.get(&id) == Some(&true)).then_some(PinEnd::Todo),
         Some(Until::Pr { repo, number }) => (pr_settled(db, key, &repo, number)?
             || reads.get(&row.id) == Some(&Some(true)))
-        .then_some("pull request done"),
+        .then_some(PinEnd::Pr),
     })
 }
 
@@ -1528,12 +1517,12 @@ pub fn end_due_with<S: BuildHasher>(
         };
         let changed = db.conn().execute(
             "UPDATE pins SET done_ts=?1, updated_ts=?1, end_reason=?4 WHERE workspace=?2 AND id=?3 AND done_ts IS NULL",
-            rusqlite::params![now, key, row.id, reason_of_due(why)],
+            rusqlite::params![now, key, row.id, why.as_str()],
         )?;
         if changed == 1 {
             ended.push(Due {
                 id: row.id,
-                why: why.to_owned(),
+                why: why.due_why().to_owned(),
             });
         }
     }
@@ -1558,8 +1547,8 @@ pub fn end_todo(
     let mut ended = Vec::new();
     for (workspace, id) in waiting {
         let changed = conn.execute(
-            "UPDATE pins SET done_ts=?1, updated_ts=?1, end_reason='todo' WHERE workspace=?2 AND id=?3 AND done_ts IS NULL",
-            rusqlite::params![now, workspace, id],
+            "UPDATE pins SET done_ts=?1, updated_ts=?1, end_reason=?4 WHERE workspace=?2 AND id=?3 AND done_ts IS NULL",
+            rusqlite::params![now, workspace, id, PinEnd::Todo.as_str()],
         )?;
         if changed == 1 {
             ended.push((workspace, id));

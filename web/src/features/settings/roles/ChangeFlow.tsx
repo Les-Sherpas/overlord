@@ -3,7 +3,7 @@ import type { PromptChange, PromptWritten } from "@overlord/api/prompts/roles";
 import { type Pending, usePromptSave } from "@overlord/core/prompts/promptSave";
 import { type ConfirmWords, problemText } from "@overlord/core/prompts/roles";
 import { useState } from "react";
-import { Callout } from "../Callout";
+import { Callout } from "@/components/panel/Callout";
 import { ConfirmChange } from "./ConfirmChange";
 
 /** Starts a change under the words its confirm asks with, said from its preview (who it reaches). */

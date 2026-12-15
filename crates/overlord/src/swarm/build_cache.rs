@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlord_core::exec::{Call, Exec};
@@ -24,6 +24,7 @@ use overlord_db::Db;
 
 use super::Swarm;
 use super::tickets::{CloseHook, HookFuture};
+use crate::locks::lock;
 use crate::store::tickets::Closed;
 
 /// The cache directories freed, relative to the worktree's top.
@@ -162,15 +163,10 @@ fn freed_bytes(dir: &Path) -> u64 {
 
 /// The worktrees open tickets record, in every workspace, links resolved.
 pub(crate) fn open_worktrees(db: &Db) -> Result<Vec<PathBuf>, Error> {
-    let mut stmt = db.conn().prepare(
-        "SELECT DISTINCT worktree FROM subjects WHERE closed_ts IS NULL AND worktree IS NOT NULL AND worktree != ''",
-    )?;
-    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(physical_path(Path::new(&row?)));
-    }
-    Ok(out)
+    Ok(crate::store::tickets::open_worktrees_everywhere(db)?
+        .iter()
+        .map(|worktree| physical_path(Path::new(worktree)))
+        .collect())
 }
 
 /// The worktrees closed tickets record by an absolute path that no open ticket records, links resolved, each once,
@@ -202,7 +198,7 @@ pub fn free_closed_worktree(
     worktree: &Path,
 ) -> Result<Vec<FreedCache>, Error> {
     let worktree = physical_path(worktree);
-    let open = open_worktrees(&db.lock().unwrap_or_else(PoisonError::into_inner))?;
+    let open = open_worktrees(&lock(db))?;
     if open.contains(&worktree) {
         tracing::info!(
             "build cache: {} kept, an open ticket works in it",

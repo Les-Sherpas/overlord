@@ -2,17 +2,18 @@
 # was, `cut` tags and releases it, then `release-pr` opens or updates the next one. The tag to ship (the one `cut`
 # made, or a workflow_dispatch's) runs the downstream jobs in this same run, ordered by `needs`: macos builds the
 # runtime tarball and Overlord.app while deb builds the Debian package, each handing its files over as a run artifact
-# and attaching nothing. Only when both builds passed does publish attach them to the release, then apt publishes the
-# deb to apt.sherpas.com and tap ships the Homebrew cask: a failed build releases nothing anywhere. publish attests
-# every file's build provenance before attaching it. A workflow_dispatch
-# names a `tag` to (re)build and an optional `dry_run`, and checks the tag out itself, so no tag-push webhook relays
-# anything.
+# and attaching nothing. Only when both builds passed does publish attach them to the release, then tap ships the
+# Homebrew cask: a failed build releases nothing anywhere. publish attests every file's build provenance before
+# attaching it. The apt repository is not published here: .woodpecker/linux-apt.yaml, on the v* tag, waits for the deb
+# publish attaches and publishes it to apt.sherpas.com through the credential broker, whose signing oracle holds the
+# apt key (no apt or AWS key is a GitHub secret). A workflow_dispatch names a `tag` to (re)build and an optional
+# `dry_run`, and checks the tag out itself, so no tag-push webhook relays anything; it does not reach apt (restart the
+# tag's Woodpecker pipeline for that).
 #
 # Every secret lives in the `release` environment, never in the repository: it deploys from main and v* tags only,
 # and each job in it waits for Loup's approval, so a branch's own workflow gets none. Only cut, macos (the Developer ID
-# that signs the vault helper and Overlord.app, and the notary key that notarises the app), apt and tap run in it: a
-# release asks three times, for cut when it starts, for macos once cut tagged, and for apt and tap together once
-# publish passed. A secret sits in the `env` of the one step that spends it, never a job's (gha-trust.ts). A release is
+# that signs the vault helper and Overlord.app, and the notary key that notarises the app) and tap run in it: a
+# release asks three times, for cut when it starts, for macos once cut tagged, and for tap once publish passed. A secret sits in the `env` of the one step that spends it, never a job's (gha-trust.ts). A release is
 # never ad hoc signed: a missing signing secret fails it; the app is notarised once the notary secrets exist. Only the mint steps hold the `gh_app_id` and
 # `gh_app_pem` secrets (the release GitHub App, AGENTS.md "CI"): the token cut tags with (the tag ruleset lets only the
 # App create v* tags), a read token where a job only looks, and the write token tap pushes the cask with. The workflow's own token does everything else, with each job's `permissions`:
@@ -414,8 +415,8 @@ jobs:
 
   publish:
     name: publish
-    # Nothing is attached unless every build passed: a failed or skipped macos or deb skips publish, and with it apt
-    # and tap. No step here runs repository or third-party build code: it attaches the builds' files as they are, with
+    # Nothing is attached unless every build passed: a failed or skipped macos or deb skips publish, and with it tap
+    # (and leaves the apt pipeline waiting for a deb that never comes). No step here runs repository or third-party build code: it attaches the builds' files as they are, with
     # the workflow's token, which this job alone may write the repository's contents with. It first attests their
     # build provenance (Sigstore, through the workflow's OIDC token): `gh attestation verify <file> --repo
     # Les-Sherpas/overlord` proves a file came out of this workflow at the tag's commit.
@@ -487,58 +488,6 @@ jobs:
           cd "$t"
           env -i HOME="$t" PATH=/usr/bin:/bin "$t/bun-linux-x64/bun" gh-release-asset.ts --repo "$CI_REPO" --tag "$tag" \
             --file "$deb" --token-file "$t/token"
-
-  apt:
-    name: apt
-    needs: [please, cut, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
-    environment: release
-    runs-on: ubuntu-24.04
-    env:
-      CI_PIPELINE_EVENT: tag
-      CI_COMMIT_TAG: ${{ needs.cut.outputs.tag || needs.please.outputs.tag }}
-      CI_REPO: ${{ github.repository }}
-      CI_WORKSPACE: ${{ github.workspace }}
-      DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
-      APT_BUCKET: sherpas-apt
-    steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          ref: refs/tags/${{ env.CI_COMMIT_TAG }}
-          persist-credentials: false
-      # A token reading this repository: the script downloads the release's deb with it.
-      - name: mint the read token
-        env:
-          GH_APP_ID: ${{ secrets.gh_app_id }}
-          GH_APP_PEM: ${{ secrets.gh_app_pem }}
-        run: |
-          set -eu
-          t=$(mktemp -d)
-          curl -fsSLo "$t/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
-          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  $t/bun.zip" | sha256sum -c -
-          unzip -q "$t/bun.zip" -d "$t"
-          cp scripts/gh-app-token.ts "$t/"
-          echo "f3e20c8485d7d380d9c570afba00bb84db2786a65926f633a94fe197d76d88e6  $t/gh-app-token.ts" | sha256sum -c -
-          cd "$t"
-          env -i HOME="$t" PATH=/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" \
-            "$t/bun-linux-x64/bun" gh-app-token.ts --repo "$CI_REPO" --permission contents=read \
-            --out "$CI_WORKSPACE/.ci-tokens/release-read"
-      # Before the step that holds the apt key: apt-get runs package maintainer scripts as root.
-      - name: install the apt tools
-        run: |
-          sudo apt-get update -qq
-          # AWS CLI v2 ships on the runner image (ubuntu-24.04 has no awscli package to install).
-          sudo apt-get install -y -qq --no-install-recommends apt-utils curl git gnupg gzip openssl >/dev/null
-          aws --version
-      # The only step holding the apt signing key and the AWS keys: it runs the tag's linux-apt.sh and nothing else. A
-      # secret left unset fails it before anything is uploaded (scripts/ci/linux-apt.sh refuses an empty one).
-      - name: publish to apt.sherpas.com
-        env:
-          APT_SIGNING_KEY: ${{ secrets.apt_signing_key }}
-          APT_AWS_ACCESS_KEY_ID: ${{ secrets.apt_aws_access_key_id }}
-          APT_AWS_SECRET_ACCESS_KEY: ${{ secrets.apt_aws_secret_access_key }}
-          APT_DISTRIBUTION_ID: ${{ secrets.apt_cloudfront_distribution_id }}
-        run: bash scripts/ci/linux-apt.sh
 
   tap:
     name: tap

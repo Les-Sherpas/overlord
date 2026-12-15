@@ -304,7 +304,7 @@ export function TicketPanel({
                 Open chat
               </a>
             )}
-            <TaskMenu asks={asks} subject={s} />
+            <TaskMenu asks={asks} ticket={s} />
           </>
         }
         facts={

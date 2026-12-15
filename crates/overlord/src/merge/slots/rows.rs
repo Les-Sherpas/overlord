@@ -1,6 +1,5 @@
 //! The slot row ([`Slot`], its state and size), the queries that read slots, and the slot event log (`merge_event`).
 
-use super::transitions::live_or_refused;
 use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
@@ -338,67 +337,6 @@ pub fn live_slots(db: &Db, key: &str) -> Result<Vec<Slot>, Error> {
 /// The event a live slot logs when its work ticket goes to another session; its detail is `from <old> to <new>`.
 pub const HOLDER_MOVED: &str = "holder-moved";
 
-/// A live slot that followed its work ticket to another session ([`move_live_slots`]): who held it before, and the
-/// merge trains whose driver it took along.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MovedSlot {
-    pub from: String,
-    pub slot: Slot,
-    pub trains: Vec<i64>,
-}
-
-/// Give `slug`'s live slots (ordered … expired) to `session`, the ticket's new holder, each logging [`HOLDER_MOVED`]: a
-/// slot's session is who updates it and marks it ready, and whom its notices reach. A called slot goes on landing:
-/// overlord lands it whoever holds it. The trains the old session drove for a moved slot follow it
-/// ([`crate::merge::train::move_driver_in`]). Merged and cancelled slots keep the session that held them. Joins the caller's
-/// transaction.
-pub fn move_live_slots(
-    db: &Db,
-    key: &str,
-    slug: &str,
-    session: &str,
-    now: f64,
-) -> Result<Vec<MovedSlot>, Error> {
-    db.atomically(|| {
-        let held = slots_where(
-            db,
-            &format!(
-                "workspace=?1 AND slug=?2 AND session<>?3 AND state IN {}",
-                SlotState::LIVE_SQL
-            ),
-            &[&key, &slug, &session],
-        )?;
-        let mut moved = Vec::with_capacity(held.len());
-        for s in held {
-            db.conn().execute(
-                "UPDATE merge_slot SET session=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
-                params![session, now, key, s.slot_no],
-            )?;
-            let from = if s.session.is_empty() {
-                "nobody"
-            } else {
-                s.session.as_str()
-            };
-            event(
-                db,
-                key,
-                s.slot_no,
-                now,
-                HOLDER_MOVED,
-                &format!("from {from} to {session}"),
-            )?;
-            let slot = live_or_refused(db, key, s.slot_no)?;
-            let trains = crate::merge::train::move_driver_in(db, key, &s.session, &slot, now)?;
-            moved.push(MovedSlot {
-                from: s.session,
-                slot,
-                trains,
-            });
-        }
-        Ok(moved)
-    })
-}
-
 /// Move the live slots held by session `from` of `key` to the name `to`: a session renamed in place keeps its queue; a
 /// settled slot keeps who held it. On a connection, inside the caller's transaction.
 pub fn rename_live_slots_session(
@@ -441,6 +379,52 @@ pub fn mark_async_settled(
     )?;
     event(db, key, slot.slot_no, now, kind, detail)
 }
+
+/// The `merge_event.kind`s read back by name outside the code that writes them.
+pub mod event_kind {
+    /// The slot's land merged its pull request.
+    pub const MERGED: &str = "merged";
+    /// Its pull request merged on GitHub outside a land.
+    pub const MERGED_OUTSIDE: &str = "merged-outside";
+    /// The train that carried it merged.
+    pub const MERGED_IN_TRAIN: &str = "merged-in-train";
+    /// Its pull request was closed on GitHub: the slot is cancelled.
+    pub const CLOSED_OUTSIDE: &str = "closed-outside";
+    /// Its session cancelled it.
+    pub const CANCELLED: &str = "cancelled";
+    /// Its order: the first event of a slot.
+    pub const ORDERED: &str = "ordered";
+    /// Its pull request was attached.
+    pub const ATTACHED: &str = "attached";
+    /// Its review was asked.
+    pub const REVIEW_ASKED: &str = "review-asked";
+    /// Its review approved the attached head.
+    pub const GRANTED: &str = "granted";
+    /// The orchestrator called it.
+    pub const CALLED: &str = "called";
+
+    /// The kinds that say the slot's pull request merged: [`merged_kinds_sql!`](super::merged_kinds_sql) as a list.
+    pub const MERGED_KINDS: [&str; 3] = [MERGED, MERGED_OUTSIDE, MERGED_IN_TRAIN];
+    /// The kinds that settle the slot's pull request on GitHub, merged or closed: [`super::SETTLED_KINDS_SQL`] as a
+    /// list.
+    pub const SETTLED_KINDS: [&str; 4] = [MERGED, MERGED_OUTSIDE, MERGED_IN_TRAIN, CLOSED_OUTSIDE];
+}
+
+/// [`event_kind::MERGED_KINDS`] as an SQL list, for `kind IN merged_kinds_sql!()`. A macro so queries can splice it
+/// with `concat!`.
+macro_rules! merged_kinds_sql {
+    () => {
+        "('merged','merged-outside','merged-in-train')"
+    };
+}
+pub(crate) use merged_kinds_sql;
+
+/// [`merged_kinds_sql!`] as a constant, for `format!`.
+pub const MERGED_KINDS_SQL: &str = merged_kinds_sql!();
+/// [`event_kind::SETTLED_KINDS`] as an SQL list, for `kind IN {SETTLED_KINDS_SQL}`: the merged kinds and
+/// `closed-outside`.
+pub const SETTLED_KINDS_SQL: &str =
+    "('merged','merged-outside','merged-in-train','closed-outside')";
 
 /// Append one event to a slot's log (`merge_event`).
 pub fn event(

@@ -13,6 +13,8 @@ use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 use serde::Serialize;
 
+use crate::merge::slots::{self, event_kind};
+
 /// One progress point, as a watcher wrote it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Point {
@@ -89,6 +91,7 @@ impl Ticket {
     /// How long each phase took, in seconds, keyed by the phase's name; a phase whose ends are unknown is left out.
     /// `write` is the work before the pull request, `review` the wait for its approval, `call` the wait for the merge
     /// call after the approval, `merge` the call to the merge, `close` the merge to the close.
+    #[cfg(test)]
     pub fn phases(&self) -> BTreeMap<&'static str, f64> {
         let m = self.milestones;
         let mut out = BTreeMap::new();
@@ -122,16 +125,15 @@ struct ClosedRow {
 
 /// Every closed ticket of `key`, oldest close first, with its series and its milestones.
 pub fn tickets(db: &Db, key: &str) -> Result<Vec<Ticket>, Error> {
-    let mut stmt = db.conn().prepare(
+    let mut stmt = db.conn().prepare(&format!(
         "SELECT s.slug, s.session, s.created_ts, s.started_ts, s.closed_ts,
                 (SELECT model FROM watchers w WHERE w.workspace=s.workspace AND w.slug=s.slug),
-                COALESCE((SELECT q.size FROM merge_slot q
-                           WHERE q.workspace=s.workspace AND q.slug=s.slug
-                           ORDER BY q.ordered_ts LIMIT 1), 'none')
+                COALESCE({}, 'none')
            FROM subjects s
           WHERE s.workspace=?1 AND s.closed_ts IS NOT NULL
           ORDER BY s.closed_ts",
-    )?;
+        slots::TICKET_FIRST_SLOT_SIZE_SQL
+    ))?;
     let rows: Vec<ClosedRow> = stmt
         .query_map([key], |r| {
             Ok(ClosedRow {
@@ -158,7 +160,7 @@ pub fn tickets(db: &Db, key: &str) -> Result<Vec<Ticket>, Error> {
     {
         let points = points_of(db, key, &slug)?;
         let milestones = milestones_of(db, key, &slug, started.unwrap_or(created), closed)?;
-        let lines = changed_lines(db, key, &slug)?;
+        let lines = slots::ticket_max_changed_lines(db, key, &slug)?;
         out.push(Ticket {
             duration: closed - milestones.start.unwrap_or(created),
             slug,
@@ -172,21 +174,6 @@ pub fn tickets(db: &Db, key: &str) -> Result<Vec<Ticket>, Error> {
         });
     }
     Ok(out)
-}
-
-/// The most lines any head of the ticket's pull request changed.
-fn changed_lines(db: &Db, key: &str, slug: &str) -> Result<Option<i64>, Error> {
-    Ok(db
-        .conn()
-        .query_row(
-            "SELECT MAX(h.changed_lines) FROM merge_slot q JOIN merge_head_facts h
-               ON h.workspace=q.workspace AND h.repo=q.repo AND h.pr=q.pr
-              WHERE q.workspace=?1 AND q.slug=?2",
-            [key, slug],
-            |r| r.get::<_, Option<i64>>(0),
-        )
-        .optional()?
-        .flatten())
 }
 
 /// The (t, progress) points of one ticket, oldest first: every `watcher_history` row's progress, plus the final state
@@ -234,23 +221,6 @@ fn points_of(db: &Db, key: &str, slug: &str) -> Result<Vec<Point>, Error> {
     Ok(points)
 }
 
-/// The first instant of `kind`'s event across every slot of the ticket, or `None`.
-fn first_event(db: &Db, key: &str, slug: &str, kinds: &str) -> Result<Option<f64>, Error> {
-    Ok(db
-        .conn()
-        .query_row(
-            &format!(
-                "SELECT MIN(e.ts) FROM merge_slot q JOIN merge_event e
-                   ON e.workspace=q.workspace AND e.slot_no=q.slot_no
-                  WHERE q.workspace=?1 AND q.slug=?2 AND e.kind IN ({kinds})"
-            ),
-            [key, slug],
-            |r| r.get::<_, Option<f64>>(0),
-        )
-        .optional()?
-        .flatten())
-}
-
 /// The ticket's milestones: its start, its pull request, its review, its merge call, its merge and its close.
 fn milestones_of(
     db: &Db,
@@ -268,13 +238,14 @@ fn milestones_of(
         )
         .optional()?
         .flatten();
-    let pr = first_event(db, key, slug, "'review-asked','attached'")?.or(opened);
+    let first_event = |kinds: &[&str]| slots::ticket_first_event_ts(db, key, slug, kinds);
+    let pr = first_event(&[event_kind::REVIEW_ASKED, event_kind::ATTACHED])?.or(opened);
     Ok(Milestones {
         start: Some(start),
         pr,
-        reviewed: first_event(db, key, slug, "'granted'")?,
-        called: first_event(db, key, slug, "'called'")?,
-        merged: first_event(db, key, slug, "'merged','merged-outside','merged-in-train'")?,
+        reviewed: first_event(&[event_kind::GRANTED])?,
+        called: first_event(&[event_kind::CALLED])?,
+        merged: first_event(&event_kind::MERGED_KINDS)?,
         closed: Some(closed),
     })
 }

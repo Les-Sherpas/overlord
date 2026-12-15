@@ -389,14 +389,13 @@ fn git_handed(args: &[String], ctx: &mut Ctx<'_>, mut handed: HandedConfig) -> C
     {
         return Ok(Some(hit(Rule::GitControlWrite, &git_words(args))));
     }
-    let mut c = Ctx {
+    let c = Ctx {
         cwd: cwd.clone(),
         ..ctx.clone()
     };
     if writes_remotes(sub, rest) {
         // The probe answers with the URLs this command is about to replace.
-        ctx.remotes_written = true;
-        c.remotes_written = true;
+        ctx.remotes_written.set(true);
     }
     let key = format!("git:{sub}");
     if let Some(alias) = alias_of(sub, &key, &handed.aliases, &cwd, ctx)? {
@@ -758,7 +757,7 @@ fn writes_remotes(sub: &str, args: &[String]) -> bool {
 /// neither does a URL git rewrites (`url.<base>.insteadOf`, `pushInsteadOf`), and nothing does once this same
 /// command line may have repointed a remote or added a rewrite.
 fn pushes_to_scratch(remote: Option<&str>, ctx: &Ctx<'_>) -> Result<bool, Stop> {
-    if ctx.remotes_written {
+    if ctx.remotes_written.get() {
         return Ok(false);
     }
     // A remote spelled as a path is read as one; anything else is a remote name to look up (a network URL never

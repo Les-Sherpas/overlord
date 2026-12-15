@@ -12,6 +12,8 @@ use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
+use crate::merge::slots;
+
 /// The furthest stage a ticket has reached, as overlord's own stores know it. Ordered: a later stage implies the
 /// earlier ones, so a ticket is in exactly one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -64,27 +66,28 @@ pub fn stage(db: &Db, key: &str, slug: &str) -> Result<Stage, Error> {
     let found: Option<i64> = db
         .conn()
         .query_row(
-            "SELECT CASE
+            concat!(
+                "SELECT CASE
                 WHEN s.closed_ts IS NOT NULL
-                  OR EXISTS (SELECT 1 FROM merge_slot q JOIN merge_event e
-                               ON e.workspace=q.workspace AND e.slot_no=q.slot_no
-                              WHERE q.workspace=s.workspace AND q.slug=s.slug
-                                AND e.kind IN ('merged','merged-outside','merged-in-train')) THEN 4
-                WHEN EXISTS (SELECT 1 FROM merge_slot q JOIN merge_event e
-                               ON e.workspace=q.workspace AND e.slot_no=q.slot_no
-                              WHERE q.workspace=s.workspace AND q.slug=s.slug AND e.kind='called') THEN 3
-                WHEN EXISTS (SELECT 1 FROM merge_slot q JOIN merge_event e
-                               ON e.workspace=q.workspace AND e.slot_no=q.slot_no
-                              WHERE q.workspace=s.workspace AND q.slug=s.slug AND e.kind='granted')
-                  OR EXISTS (SELECT 1 FROM merge_slot q JOIN merge_reviews r
-                               ON r.workspace=q.workspace AND r.repo=q.repo
-                              AND r.pr=q.pr AND r.sha=q.head_sha
-                              WHERE q.workspace=s.workspace AND q.slug=s.slug AND r.verdict='approved') THEN 2
+                  OR ",
+                slots::ticket_slot_event_sql!(slots::merged_kinds_sql!()),
+                " THEN 4
+                WHEN ",
+                slots::ticket_slot_event_sql!("('called')"),
+                " THEN 3
+                WHEN ",
+                slots::ticket_slot_event_sql!("('granted')"),
+                "
+                  OR ",
+                slots::ticket_slot_approved_sql!(),
+                " THEN 2
                 WHEN EXISTS (SELECT 1 FROM task_links p WHERE p.workspace=s.workspace AND p.slug=s.slug AND p.pr IS NOT NULL)
-                  OR EXISTS (SELECT 1 FROM merge_slot q
-                              WHERE q.workspace=s.workspace AND q.slug=s.slug AND q.pr IS NOT NULL) THEN 1
+                  OR ",
+                slots::ticket_slot_pr_sql!(),
+                " THEN 1
                 ELSE 0 END
-               FROM subjects s WHERE s.workspace=?1 AND s.slug=?2",
+               FROM subjects s WHERE s.workspace=?1 AND s.slug=?2"
+            ),
             [key, slug],
             |r| r.get(0),
         )

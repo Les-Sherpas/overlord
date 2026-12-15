@@ -298,39 +298,20 @@ pub fn slot_event_entry(
     let slot = format!("Merge slot #{slot_no}");
     let pull = pr.map_or_else(|| repo.to_owned(), |n| format!("{repo} #{n}"));
     let data = json!({ "slot": slot_no, "repo": repo, "pr": pr });
-    let (entry_kind, tier, text) = match kind {
-        "ordered" => (
-            Kind::MergeTicket,
-            Tier::Routine,
-            format!("{slot} ordered for {repo}."),
-        ),
-        "attached" => (
-            Kind::MergeTicket,
-            Tier::Routine,
-            format!("{slot} attached to {pull}."),
-        ),
-        "ready" => (
-            Kind::MergeTicket,
-            Tier::Routine,
-            format!("{slot} ready for {pull}."),
-        ),
-        "called" => (
-            Kind::MergeTicket,
-            Tier::Routine,
-            format!("{slot} called for {pull}."),
-        ),
-        "cancelled" => (
-            Kind::MergeTicket,
-            Tier::Routine,
-            format!("{slot} for {pull} cancelled."),
-        ),
-        "expired" => (
-            Kind::MergeTicket,
-            Tier::Routine,
-            format!("{slot}'s call for {pull} expired."),
-        ),
+    if matches!(kind, "merged" | "merged-outside" | "merged-in-train") {
+        pr?;
+        let text = format!("{pull} merged.");
+        return Some(NewEntry::new(ts, Kind::PrMerged, Tier::Milestone, &text, source).data(data));
+    }
+    let after_two_words = || detail.splitn(3, ' ').nth(2).unwrap_or_default();
+    let (tier, text) = match kind {
+        "ordered" => (Tier::Routine, format!("{slot} ordered for {repo}.")),
+        "attached" => (Tier::Routine, format!("{slot} attached to {pull}.")),
+        "ready" => (Tier::Routine, format!("{slot} ready for {pull}.")),
+        "called" => (Tier::Routine, format!("{slot} called for {pull}.")),
+        "cancelled" => (Tier::Routine, format!("{slot} for {pull} cancelled.")),
+        "expired" => (Tier::Routine, format!("{slot}'s call for {pull} expired.")),
         "revoked" => (
-            Kind::MergeTicket,
             Tier::Milestone,
             if detail.trim().is_empty() {
                 format!("{slot}'s call for {pull} revoked.")
@@ -339,28 +320,24 @@ pub fn slot_event_entry(
             },
         ),
         "ci-red" => (
-            Kind::MergeTicket,
             Tier::Milestone,
             format!("{slot} for {pull} back to preparing: its head's CI turned red."),
         ),
         "migration-collision" => (
-            Kind::MergeTicket,
             Tier::Milestone,
             format!(
                 "{slot} for {pull}: {}: the orchestrator renumbers it at its call.",
-                detail.splitn(3, ' ').nth(2).unwrap_or_default()
+                after_two_words()
             ),
         ),
         "land-renumber-asked" => (
-            Kind::MergeTicket,
             Tier::Milestone,
             format!(
                 "{slot} for {pull}: the orchestrator was asked to renumber `{}` onto its base.",
-                detail.splitn(3, ' ').nth(2).unwrap_or_default()
+                after_two_words()
             ),
         ),
         "land-renumbered" => (
-            Kind::MergeTicket,
             Tier::Milestone,
             format!(
                 "{slot} for {pull}: renumbered by the orchestrator as {}; its review follows.",
@@ -368,7 +345,6 @@ pub fn slot_event_entry(
             ),
         ),
         "ci-override" => (
-            Kind::MergeTicket,
             Tier::Milestone,
             format!(
                 "{slot} for {pull} marked ready over its CI: {}",
@@ -376,30 +352,20 @@ pub fn slot_event_entry(
             ),
         ),
         "dependency-waived" => (
-            Kind::MergeTicket,
             Tier::Milestone,
             format!("{slot} no longer waits for {}.", detail.trim()),
         ),
-        "holder-moved" => (
-            Kind::MergeTicket,
-            Tier::Routine,
-            format!("{slot} moved {}.", detail.trim()),
-        ),
+        "holder-moved" => (Tier::Routine, format!("{slot} moved {}.", detail.trim())),
         "mass-deletion-allowed" => (
-            Kind::MergeTicket,
             Tier::Milestone,
             format!(
                 "{slot} for {pull} may land a mass deletion: {}",
                 detail.trim()
             ),
         ),
-        "merged" | "merged-outside" | "merged-in-train" => {
-            pr?;
-            (Kind::PrMerged, Tier::Milestone, format!("{pull} merged."))
-        }
         _ => return None,
     };
-    Some(NewEntry::new(ts, entry_kind, tier, &text, source).data(data))
+    Some(NewEntry::new(ts, Kind::MergeTicket, tier, &text, source).data(data))
 }
 
 /// The entry of a review verdict on `repo#pr`.

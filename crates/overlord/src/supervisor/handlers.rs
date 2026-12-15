@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use super::pass::{PassDeps, StagnationSeams, pass_workspace};
 use crate::cron::seed::{CronSeed, ensure_live_cron};
 use crate::jobs::{JobDeps, JobHandler, JobPayload, handler, payload_key};
+use crate::locks::lock;
 use crate::processes::files::processes_dir;
 use crate::processes::tree::SystemTrees;
 use crate::rpc::Backend;
@@ -37,10 +38,7 @@ pub async fn supervisor_pass(
         reason = "a stored number of seconds, far below f64's exact range"
     )]
     let window = {
-        let db = deps
-            .db
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = lock(&deps.db);
         crate::store::stored::stored_int(
             &db,
             &key,

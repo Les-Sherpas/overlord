@@ -2,9 +2,9 @@ import type { Pick } from "@overlord/core/artifacts/useCiting";
 import { cn } from "cn";
 import { TextQuoteIcon } from "lucide-react";
 import type { CSSProperties } from "react";
+import { CommentField } from "@/components/cite/CommentField";
+import { CLIP, clamp, FIELD_ROOM, FIELD_WIDTH } from "@/components/cite/geometry";
 import { Button } from "@/components/ui/button";
-import { CLIP, clamp, FIELD_ROOM, FIELD_WIDTH } from "@/features/chat/CiteSelection";
-import { CommentField } from "@/features/chat/CommentField";
 
 /** Room under a selection for the Cite button, in px. */
 const BUTTON_ROOM = 44;

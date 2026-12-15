@@ -1,0 +1,486 @@
+//! The carriages of a train: registering slots on it, taking one out, a train that ends without merging, and how a
+//! carried slot settles when its train merges (or its own pull request merges or closes first).
+
+use overlord_core::Error;
+use overlord_db::Db;
+use rusqlite::params;
+
+use super::rows::{carries_any, row_of_train};
+use super::{
+    Member, Train, TrainState, carrying_slot, ensure_train_of_slot, members_of_train,
+    train_of_slot_no,
+};
+use crate::merge::slots::{
+    Slot, SlotState, Verdict, counted_verdict, event, set_head, set_state, settle_outside_in,
+    slot_of_no, slot_of_pr,
+};
+
+/// The slots the pull requests `named` belong to, each one's live slot; refused naming the first pull request with no
+/// slot attached.
+fn slots_of_prs(db: &Db, key: &str, repo: &str, named: &[i64]) -> Result<Vec<Slot>, Error> {
+    let mut out = Vec::new();
+    for &pr in named {
+        let Some(s) = slot_of_pr(db, key, repo, pr)? else {
+            return Err(Error::refused(format!(
+                "{repo}#{pr} has no slot: a train carries slots whose sessions ordered them (attach its pull request \
+                 to its slot), or their pull requests on the `Carries` line"
+            )));
+        };
+        out.push(s);
+    }
+    Ok(out)
+}
+
+/// Register the pull requests `named` as carried by the train of slot `train`: each one's slot rides it. A slot the
+/// train already carries is left as it is, and so is one it dropped (unless `explicit`, `merge_train_add`), so a
+/// re-attach never undoes a drop; one that left with a dissolved or finished train is carried afresh. Refused naming
+/// the first slot that cannot be carried: no attached pull request, another base, called, already on another train,
+/// the train's own, or reviewed `changes`. Returns the slots newly carried. Runs inside the caller's transaction.
+pub fn register_in(
+    db: &Db,
+    key: &str,
+    train: &Slot,
+    named: &[i64],
+    explicit: bool,
+    now: f64,
+) -> Result<Vec<Slot>, Error> {
+    if named.is_empty() {
+        return Ok(Vec::new());
+    }
+    current_slot(db, key, train)?;
+    let row = ensure_train_of_slot(db, key, train, now)?;
+    let carried = slots_of_prs(db, key, &train.repo, named)?;
+    register_carried(db, key, &row, &carried, explicit, now)
+}
+
+/// Register `carried` as carried by the train `train` names, whatever it is: a train with a pull request, or one only
+/// declared. Refused for a train that ended. Runs inside the caller's transaction.
+pub fn register_carried(
+    db: &Db,
+    key: &str,
+    train: &Train,
+    carried: &[Slot],
+    explicit: bool,
+    now: f64,
+) -> Result<Vec<Slot>, Error> {
+    if !train.state.is_open() {
+        return Err(Error::refused(format!(
+            "{} is {}: a train is changed only while it is open",
+            train.name(),
+            train.state.as_str()
+        )));
+    }
+    let mut taken = Vec::new();
+    for s in carried {
+        if Some(s.slot_no) == train.slot_no {
+            return Err(Error::refused(format!(
+                "slot {} cannot carry itself: the train's own slot is not on its `Carries` line",
+                s.label()
+            )));
+        }
+        if let Some((active, outcome)) = row_of_train(db, key, train.id, s.slot_no)? {
+            let left = matches!(
+                outcome.as_deref(),
+                Some("dropped" | "merged-outside" | "closed-outside")
+            );
+            if active || (left && !explicit) {
+                continue;
+            }
+            db.conn().execute(
+                "DELETE FROM merge_train_member
+                 WHERE workspace=?1 AND train_id=?2 AND slot_no=?3 AND ended_ts IS NOT NULL",
+                params![key, train.id, s.slot_no],
+            )?;
+        }
+        refuse_uncarriable(db, key, train, s)?;
+        let pos: i64 = db.conn().query_row(
+            "SELECT COALESCE(MAX(pos), 0) + 1 FROM merge_train_member
+             WHERE workspace=?1 AND train_id=?2",
+            params![key, train.id],
+            |r| r.get(0),
+        )?;
+        db.conn().execute(
+            "INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
+             VALUES (?1,lower(?2),?3,?4,?5,?6,?7)",
+            params![key, train.repo, train.id, s.slot_no, pos, s.head_sha, now],
+        )?;
+        event(
+            db,
+            key,
+            s.slot_no,
+            now,
+            "carried",
+            &format!("in merge train {}", train.label()),
+        )?;
+        if let Some(train_slot) = train.slot_no.filter(|_| train.train_pr.is_some()) {
+            event(
+                db,
+                key,
+                train_slot,
+                now,
+                "carries",
+                &format!("slot {} ({})", s.label(), s.name()),
+            )?;
+        }
+        taken.push(s.clone());
+    }
+    if let Some(train_slot) = train.slot_no {
+        let numbers: Vec<i64> = taken.iter().map(|s| s.slot_no).collect();
+        crate::merge::slots::drop_carried_depends(db, key, train_slot, &numbers, now)?;
+    }
+    Ok(taken)
+}
+
+/// Refuse `s` as a carriage of `train`, naming why: carried by another train, no pull request yet unless only
+/// ordered, called, not ready, another repository or base, a train itself, or reviewed `changes`.
+fn refuse_uncarriable(db: &Db, key: &str, train: &Train, s: &Slot) -> Result<(), Error> {
+    if let Some(other) = carrying_slot(db, key, s.slot_no)? {
+        return Err(Error::refused(format!(
+            "slot {} is already carried by {}: `merge_train_drop` takes it out there first",
+            s.label(),
+            other.name()
+        )));
+    }
+    if s.pr.is_none() {
+        // A slot ordered before its pull request: the train takes it, and it rides once the pull request exists.
+        if s.state != SlotState::Ordered {
+            return Err(Error::refused(format!(
+                "slot {} is {}: only an ordered or ready slot is carried",
+                s.label(),
+                s.state.as_str()
+            )));
+        }
+    } else {
+        match s.state {
+            SlotState::Ready | SlotState::Preparing => {}
+            SlotState::Called => {
+                return Err(Error::refused(format!(
+                    "slot {} is called: it merges on its own call; the orchestrator revokes the call before a \
+                     train carries it",
+                    s.label()
+                )));
+            }
+            other => {
+                return Err(Error::refused(format!(
+                    "slot {} is {}: only a ready or ordered slot is carried",
+                    s.label(),
+                    other.as_str()
+                )));
+            }
+        }
+    }
+    if !s.repo.eq_ignore_ascii_case(&train.repo) {
+        return Err(Error::refused(format!(
+            "slot {} is for {}, the train {} is for {}: a train carries slots of its own repository",
+            s.label(),
+            s.repo,
+            train.name(),
+            train.repo
+        )));
+    }
+    if s.base != train.base {
+        return Err(Error::refused(format!(
+            "slot {} targets {}, the train {} targets {}: a train carries one base",
+            s.label(),
+            s.base,
+            train.name(),
+            train.base
+        )));
+    }
+    if carries_any(db, key, s.slot_no)? {
+        return Err(Error::refused(format!(
+            "slot {} is a train itself: a train never carries a train",
+            s.label()
+        )));
+    }
+    if counted_verdict(db, key, s)?.is_some_and(|v| v.verdict == Verdict::Changes) {
+        return Err(Error::refused(format!(
+            "slot {}: its review found changes on {}: its session fixes it before a train carries it",
+            s.label(),
+            s.head_sha.get(..7).unwrap_or(&s.head_sha)
+        )));
+    }
+    Ok(())
+}
+
+/// The slot `train` names as it is now, refused unless it is still a slot to change: called, ready or preparing.
+/// Read inside the caller's transaction, so a train that merged meanwhile is never changed.
+fn current_slot(db: &Db, key: &str, train: &Slot) -> Result<Slot, Error> {
+    match slot_of_no(db, key, train.slot_no)? {
+        Some(now) if now.state.is_live() => Ok(now),
+        Some(now) => Err(Error::refused(format!(
+            "slot {} is {}: a train is changed only while it is live",
+            now.label(),
+            now.state.as_str()
+        ))),
+        None => Err(Error::refused(format!("slot {} is gone", train.label()))),
+    }
+}
+
+/// End a member row with `outcome`.
+pub fn end_member(db: &Db, key: &str, m: &Member, outcome: &str, now: f64) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE merge_train_member SET ended_ts=?1, outcome=?2
+         WHERE workspace=?3 AND train_id=?4 AND slot_no=?5 AND ended_ts IS NULL",
+        params![now, outcome, key, m.train_id, m.slot_no],
+    )?;
+    Ok(())
+}
+
+/// A carried slot back in the queue on its own, on the head it had and in the state it was (`ready` once its gate was
+/// green, `ordered` or `preparing` before): the row ended with `outcome`, its log says `kind` and `why`. Public because
+/// [`drop_carried`] is not its only caller.
+pub fn requeue_carried(
+    db: &Db,
+    key: &str,
+    m: &Member,
+    outcome: &str,
+    kind: &str,
+    why: &str,
+    now: f64,
+) -> Result<Option<Slot>, Error> {
+    end_member(db, key, m, outcome, now)?;
+    let Some(s) = slot_of_no(db, key, m.slot_no)? else {
+        return Ok(None);
+    };
+    let back = set_state(db, &s, s.state, Some(why), now)?;
+    event(db, key, s.slot_no, now, kind, why)?;
+    Ok(Some(back))
+}
+
+/// A cancelled slot leaves the train that carries it: its carriage ends `cancelled`. Nothing for a slot no train
+/// carries. Runs inside the caller's transaction.
+pub fn leave_train_in(db: &Db, key: &str, slot_no: i64, now: f64) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE merge_train_member SET ended_ts=?1, outcome='cancelled'
+         WHERE workspace=?2 AND slot_no=?3 AND ended_ts IS NULL",
+        params![now, key, slot_no],
+    )?;
+    Ok(())
+}
+
+/// Take slot `slot_no` out of `train`: it is `ready` again on its own head, keeping its verdict. A train with no pull
+/// request yet is dropped from the same way. Refused for a slot the train does not carry, and for its only one (end
+/// the train instead).
+pub fn drop_carried(
+    db: &Db,
+    key: &str,
+    train: &Train,
+    slot_no: i64,
+    note: &str,
+    now: f64,
+) -> Result<Slot, Error> {
+    db.tx(|_| {
+        if !train.state.is_open() {
+            return Err(Error::refused(format!(
+                "{} is {}: a train is changed only while it is open",
+                train.name(),
+                train.state.as_str()
+            )));
+        }
+        let members = members_of_train(db, key, train.id)?;
+        let Some(m) = members.iter().find(|m| m.slot_no == slot_no) else {
+            return Err(Error::refused(format!(
+                "slot #{slot_no} is not carried by {}: `merge_status` lists what a train carries",
+                train.name()
+            )));
+        };
+        if members.len() == 1 {
+            return Err(Error::refused(format!(
+                "slot #{slot_no} is all {} carries: {} the train instead",
+                train.name(),
+                if train.train_pr.is_some() {
+                    "cancel the train's own slot, or end"
+                } else {
+                    "end"
+                }
+            )));
+        }
+        let back = requeue_carried(db, key, m, "dropped", "dropped-from-train", note, now)?;
+        if let Some(train_slot) = train.slot_no.filter(|_| train.train_pr.is_some()) {
+            event(
+                db,
+                key,
+                train_slot,
+                now,
+                "drops",
+                &format!("#{slot_no}: {note}"),
+            )?;
+        }
+        back.ok_or_else(|| {
+            Error::internal(format!(
+                "slot #{slot_no} was carried by {} without a slot",
+                train.name()
+            ))
+        })
+    })
+}
+
+/// A train that ended without merging (its slot cancelled, or its pull request closed): every slot it carried is `ready` again
+/// on its own head, and its row says `ended`. Runs inside the caller's transaction; nothing for a slot that carries
+/// nothing.
+pub fn dissolve_in(db: &Db, key: &str, slot: &Slot, why: &str, now: f64) -> Result<(), Error> {
+    let Some(row) = train_of_slot_no(db, key, slot.slot_no)? else {
+        return Ok(());
+    };
+    for m in members_of_train(db, key, row.id)? {
+        requeue_carried(
+            db,
+            key,
+            &m,
+            "dissolved",
+            "train-dissolved",
+            &format!("{}: {why}", slot.label()),
+            now,
+        )?;
+    }
+    if row.state.is_open() {
+        db.conn().execute(
+            &format!(
+                "UPDATE merge_train SET state='{ended}', ended_ts=?1, updated_ts=?1 WHERE id=?2",
+                ended = TrainState::Ended.as_str(),
+            ),
+            params![now, row.id],
+        )?;
+    }
+    Ok(())
+}
+
+/// Set the carried slot `slot_no`'s head to what the train branch now holds of it, once the driver merged its new
+/// commits in. Works for an ordered slot, whose pull request exists but may not be attached: its slot learns the head.
+pub fn set_carried_head(
+    db: &Db,
+    key: &str,
+    train: &Train,
+    slot_no: i64,
+    head: &str,
+    now: f64,
+) -> Result<(), Error> {
+    db.tx(|_| {
+        if !train.state.is_open() {
+            return Err(Error::refused(format!(
+                "{} is {}: a train is changed only while it is open",
+                train.name(),
+                train.state.as_str()
+            )));
+        }
+        let updated = db.conn().execute(
+            "UPDATE merge_train_member SET head_sha=?1
+             WHERE workspace=?2 AND train_id=?3 AND slot_no=?4 AND ended_ts IS NULL",
+            params![head, key, train.id, slot_no],
+        )?;
+        if updated == 0 {
+            return Err(Error::refused(format!(
+                "slot #{slot_no} is not carried by {}",
+                train.name()
+            )));
+        }
+        set_head(db, key, slot_no, head, now)?;
+        event(db, key, slot_no, now, "carried-head", head)
+    })
+}
+
+/// The train merged and `m`'s commits went with it: its slot is `merged` (`merged-in-train`, naming the train and the
+/// commit it merged as), and its row remembers what landed it (`landed_sha`). Nothing for a slot that is no longer
+/// riding it (an earlier pass did it); the landed mapping is written all the same, so a carriage closed later still
+/// says which commit carried its patch.
+pub fn carried_merged(db: &Db, key: &str, m: &Member, sha: &str, now: f64) -> Result<(), Error> {
+    db.tx(|_| {
+        db.conn().execute(
+            "UPDATE merge_train_member SET landed_sha=?1, landed_ts=?2 WHERE workspace=?3 AND train_id=?4 AND slot_no=?5",
+            params![sha, now, key, m.train_id, m.slot_no],
+        )?;
+        let Some(s) = slot_of_no(db, key, m.slot_no)? else {
+            return Ok(());
+        };
+        if s.state != SlotState::Merged {
+            set_state(
+                db,
+                &s,
+                SlotState::Merged,
+                Some(&format!("merged in {}", m.train_name())),
+                now,
+            )?;
+        }
+        // Its patch landed in the train's merge: the task's link is merged, whatever GitHub says of the carried one.
+        crate::store::task_links::settle_slot_link(
+            db,
+            key,
+            s.slot_no,
+            overlord_core::github::PrState::Merged,
+            now,
+        )?;
+        crate::store::task_links::record_merge_sha(db, key, s.slot_no, sha)?;
+        event(
+            db,
+            key,
+            s.slot_no,
+            now,
+            "merged-in-train",
+            &format!("{} {sha}", m.train_name()),
+        )
+    })
+}
+
+/// The carried pull request merged or closed on GitHub by someone else before its train did: its slot settles as any
+/// outside merge or close, and its row ends. False when its slot was no longer riding the train: nothing to tell.
+pub fn carried_settled_outside(
+    db: &Db,
+    key: &str,
+    m: &Member,
+    merged: bool,
+    now: f64,
+) -> Result<bool, Error> {
+    db.tx(|_| {
+        end_member(
+            db,
+            key,
+            m,
+            if merged {
+                "merged-outside"
+            } else {
+                "closed-outside"
+            },
+            now,
+        )?;
+        let Some(s) = slot_of_no(db, key, m.slot_no)? else {
+            return Ok(false);
+        };
+        settle_outside_in(db, key, &s, merged, now)?;
+        Ok(true)
+    })
+}
+
+/// A carried slot that gained commits the train does not contain, when its train merged: back to `ready` on its new
+/// head, its row ended.
+pub fn carried_left_behind(
+    db: &Db,
+    key: &str,
+    m: &Member,
+    head: &str,
+    now: f64,
+) -> Result<Option<Slot>, Error> {
+    db.tx(|_| {
+        let why = format!("{} merged without its commits {head}", m.train_name());
+        let back = requeue_carried(db, key, m, "head-moved", "left-behind", &why, now)?;
+        // `requeue_carried` just set `updated_ts` to `now`: writing it again with the head changes nothing more.
+        if let Some(s) = &back {
+            set_head(db, key, s.slot_no, head, now)?;
+        }
+        Ok(back)
+    })
+}
+
+/// [`set_carried_head`] for the train whose slot `train` is: refused unless that slot is still a train to change.
+pub fn refresh_head(
+    db: &Db,
+    key: &str,
+    train: &Slot,
+    slot_no: i64,
+    head: &str,
+    now: f64,
+) -> Result<(), Error> {
+    current_slot(db, key, train)?;
+    let row = ensure_train_of_slot(db, key, train, now)?;
+    set_carried_head(db, key, &row, slot_no, head, now)
+}

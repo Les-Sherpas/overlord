@@ -139,22 +139,22 @@ fn out_of_order_reason(
 
 /// The order of one queue: by [`order_rank`], called slots in the order they were called, then small before large,
 /// then oldest, then by number.
-fn queue_order(slot: &Slot, b: &Slot) -> std::cmp::Ordering {
-    order_rank(slot)
-        .cmp(&order_rank(b))
+fn queue_order(left: &Slot, right: &Slot) -> std::cmp::Ordering {
+    order_rank(left)
+        .cmp(&order_rank(right))
         .then_with(|| {
             // A call in flight is not reordered: called slots keep the order they were called in.
-            if slot.state == SlotState::Called && b.state == SlotState::Called {
-                slot.called_ts
+            if left.state == SlotState::Called && right.state == SlotState::Called {
+                left.called_ts
                     .unwrap_or(0.0)
-                    .total_cmp(&b.called_ts.unwrap_or(0.0))
+                    .total_cmp(&right.called_ts.unwrap_or(0.0))
             } else {
                 std::cmp::Ordering::Equal
             }
         })
-        .then_with(|| slot.size.rank().cmp(&b.size.rank()))
-        .then_with(|| slot.ordered_ts.total_cmp(&b.ordered_ts))
-        .then_with(|| slot.slot_no.cmp(&b.slot_no))
+        .then_with(|| left.size.rank().cmp(&right.size.rank()))
+        .then_with(|| left.ordered_ts.total_cmp(&right.ordered_ts))
+        .then_with(|| left.slot_no.cmp(&right.slot_no))
 }
 
 /// Place one sorted queue of a repository and base: each slot gets its turn and its waiting line, and the ready slots

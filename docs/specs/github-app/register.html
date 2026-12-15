@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Register the GitHub App overlord-agents</title>
+<p>Registers the GitHub App <b>overlord-agents</b> under the Les-Sherpas organisation: contents and pull requests write, checks, statuses and actions read, workflows write (minted only on demand), no administration, no webhook. Click, then <b>Create GitHub App for Les-Sherpas</b>. GitHub redirects to <code>https://github.com/Les-Sherpas/overlord?code=XXXX&amp;state=overlord-agents</code>: send the <code>code</code> value to the main session within one hour (single use). The install steps are in docs/specs/2026-12-15-github-app-tokens.md.</p>
+<form action="https://github.com/organizations/Les-Sherpas/settings/apps/new?state=overlord-agents" method="post">
+<input type="hidden" name="manifest" value="{&quot;name&quot;:&quot;overlord-agents&quot;,&quot;url&quot;:&quot;https://github.com/Les-Sherpas/overlord&quot;,&quot;description&quot;:&quot;Short-lived, per-repository tokens for Overlord&#x27;s agent sessions. Minted by overlordd; no admin permission.&quot;,&quot;hook_attributes&quot;:{&quot;url&quot;:&quot;https://example.com/overlord-agents/no-webhook&quot;,&quot;active&quot;:false},&quot;redirect_url&quot;:&quot;https://github.com/Les-Sherpas/overlord&quot;,&quot;public&quot;:false,&quot;default_permissions&quot;:{&quot;contents&quot;:&quot;write&quot;,&quot;pull_requests&quot;:&quot;write&quot;,&quot;checks&quot;:&quot;read&quot;,&quot;statuses&quot;:&quot;read&quot;,&quot;actions&quot;:&quot;read&quot;,&quot;workflows&quot;:&quot;write&quot;,&quot;metadata&quot;:&quot;read&quot;},&quot;default_events&quot;:[]}">
+<button type="submit">Register overlord-agents on GitHub</button>
+</form>

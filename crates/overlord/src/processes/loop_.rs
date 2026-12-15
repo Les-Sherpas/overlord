@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlord_core::state::StateDir;
@@ -12,19 +12,21 @@ use overlord_db::Db;
 
 use super::files::{processes_dir, s_to_ms};
 use super::host::{alive, kill_group, known_session, processes_enabled, working_sessions};
+use super::load::Ranked;
 use super::measure::{HostLoad, HostSampler, LoadMeter};
-use super::pass::{PassDeps, process_pass};
+use super::pass::{PassDeps, RankRequest, process_pass};
 use super::pool::{Res, capacity_override, host_capacity_with};
 use crate::daemon::Loop;
-use crate::daemon::compose::Runtime;
-use crate::footprint::ranked_for::{DoorOptions, FootprintDoor, git_root_of};
-use crate::footprint::runner::Runner;
+use crate::locks::lock;
 use crate::rpc::backend::Backend;
 
 /// Seconds between two passes: a queued process waits at most this for its admit once room frees.
 pub const PASS_SECONDS: u64 = 1;
 /// How often the pass asks the session host which sessions are in a turn: it asks about every home.
 pub const COUNT_MS: f64 = 10_000.0;
+
+/// What ranks a request's repository's commands by load, over the pass's connection: overlordd's footprint door.
+pub type RankedFor = Box<dyn Fn(&Db, RankRequest<'_>) -> Vec<Ranked> + Send + Sync>;
 
 /// One admission pass, as the loop runs it.
 pub trait AdmissionPass: Send {
@@ -47,22 +49,17 @@ impl ProcessLoop {
         ProcessLoop { pass }
     }
 
-    /// overlordd's loop: its own connection, the host's capacity read once, its load sampled each pass, and the
-    /// footprint door over `footprint`.
-    pub fn overlordd(rt: &Runtime, footprint: &Runner) -> Result<ProcessLoop, Error> {
-        let clock = Arc::clone(&rt.clock);
-        let now_clock = Arc::clone(&clock);
-        let exec: Arc<dyn overlord_core::Exec> =
-            Arc::new(overlord_core::exec::RealExec::new(rt.env.clone()));
-        // Each request's repository has its commands ranked by a model, asked again only when their files move.
-        let door = FootprintDoor::new(DoorOptions {
-            want: Some(footprint.want_fn()),
-            running: footprint.running_fn(),
-            now: Arc::new(move || now_clock.now()),
-            root_of: git_root_of(exec),
-        });
+    /// overlordd's loop over its own connection (`open_db`'s, opened once the host's sampler started): the host's
+    /// capacity read once, its load sampled each pass, and each request's commands ranked by `ranked_for`.
+    pub fn overlordd(
+        env: &Env,
+        clock: Arc<dyn Clock>,
+        rpc: Arc<dyn Backend>,
+        open_db: &dyn Fn() -> Result<Db, Error>,
+        ranked_for: RankedFor,
+    ) -> Result<ProcessLoop, Error> {
         // Measured on a Mac whose capacity is its own; a set capacity is not this host's to measure against.
-        let set = capacity_override(&rt.env);
+        let set = capacity_override(env);
         let host = if cfg!(target_os = "macos") && set.is_none() {
             if let Some(sampler) = HostSampler::new() {
                 HostMeter::Measuring(LoadMeter::new(Box::new(sampler)))
@@ -76,13 +73,13 @@ impl ProcessLoop {
             HostMeter::Declared
         };
         Ok(ProcessLoop::new(Box::new(DaemonPass {
-            db: Arc::new(Mutex::new((rt.open_db)()?)),
-            env: rt.env.clone(),
+            db: Arc::new(Mutex::new(open_db()?)),
+            env: env.clone(),
             clock,
-            rpc: Arc::clone(&rt.rpc),
+            rpc,
             capacity: host_capacity_with(set),
-            dir: processes_dir(StateDir::resolve(&rt.env)?.path()),
-            door,
+            dir: processes_dir(StateDir::resolve(env)?.path()),
+            ranked_for,
             count: SessionCount::default(),
             host,
             measured: false,
@@ -157,7 +154,7 @@ struct DaemonPass {
     rpc: Arc<dyn Backend>,
     capacity: Option<Res>,
     dir: PathBuf,
-    door: FootprintDoor,
+    ranked_for: RankedFor,
     count: SessionCount,
     host: HostMeter,
     /// Whether the last pass measured the host: a read that stops is logged once, when it stops (the first pass, the
@@ -183,8 +180,8 @@ impl AdmissionPass for DaemonPass {
                 );
             }
             self.measured = measured;
-            let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
-            let door = &self.door;
+            let db = lock(&self.db);
+            let ranked_for = &self.ranked_for;
             process_pass(&PassDeps {
                 dir: &self.dir,
                 now_ms,
@@ -196,7 +193,7 @@ impl AdmissionPass for DaemonPass {
                 alive: &alive,
                 kill: &kill_group,
                 ticket_open: &|workspace, ticket| ticket_open(&db, workspace, ticket),
-                ranked_for: &|request| door.ranked_for(&db, request),
+                ranked_for: &|request| ranked_for(&db, request),
             });
             Ok(())
         })

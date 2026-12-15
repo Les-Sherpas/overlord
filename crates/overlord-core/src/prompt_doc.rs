@@ -362,6 +362,58 @@ fn checked_body(
     Ok(text)
 }
 
+/// `spanned`'s text, checked by `check` at its place in `source`.
+fn checked_at(
+    source: &str,
+    spanned: Spanned<String>,
+    check: impl FnOnce(&str, At<'_>) -> Result<String, PromptDocError>,
+) -> Result<String, PromptDocError> {
+    let span = spanned.span();
+    let value = spanned.into_inner();
+    check(
+        &value,
+        At {
+            source,
+            span: &span,
+        },
+    )
+}
+
+/// One `[[rule]]` of `source`, refused with a bad id, an id one of `known` already has, or a text or example that is
+/// empty or holds a tag line.
+fn parse_rule(source: &str, r: RuleEntryIn, known: &[Rule]) -> Result<Rule, PromptDocError> {
+    let id_span = r.id.span();
+    let id = r.id.into_inner();
+    let line = line_at(source, id_span.start);
+    if !is_rule_id(&id) {
+        return Err(PromptDocError::BadRuleId { line, id });
+    }
+    if known.iter().any(|k| k.id == id) {
+        return Err(PromptDocError::DuplicateRule { line, id });
+    }
+    let body = checked_at(source, r.text, |value, at| {
+        checked_body(value, at, || format!("rule `{id}`"))
+    })?;
+    let examples = r
+        .examples
+        .into_iter()
+        .map(|e| {
+            Ok(Example {
+                kind: e.kind,
+                text: checked_at(source, e.text, |value, at| {
+                    checked_body(value, at, || format!("an example of rule `{id}`"))
+                })?,
+            })
+        })
+        .collect::<Result<Vec<_>, PromptDocError>>()?;
+    Ok(Rule {
+        id,
+        when: r.when,
+        body,
+        examples,
+    })
+}
+
 impl PromptDoc {
     /// Read `text`, a prompt in the TOML shape of this module.
     pub fn parse(text: &str) -> Result<PromptDoc, PromptDocError> {
@@ -369,23 +421,13 @@ impl PromptDoc {
             line: e.span().map(|span| line_at(text, span.start)),
             message: e.message().to_owned(),
         })?;
-        let at = |s: Spanned<String>| -> (String, Range<usize>) {
-            let span = s.span();
-            (s.into_inner(), span)
-        };
         let block = |b: Option<BlockIn>, name: &str| -> Result<String, PromptDocError> {
             b.map_or_else(
                 || Ok(String::new()),
                 |b| {
-                    let (value, span) = at(b.text);
-                    checked_text(
-                        &value,
-                        At {
-                            source: text,
-                            span: &span,
-                        },
-                        || format!("the {name}"),
-                    )
+                    checked_at(text, b.text, |value, at| {
+                        checked_text(value, at, || format!("the {name}"))
+                    })
                 },
             )
         };
@@ -393,47 +435,8 @@ impl PromptDoc {
         let footer = block(file.footer, "footer")?;
         let mut rules: Vec<Rule> = Vec::with_capacity(file.rules.len());
         for r in file.rules {
-            let (id, id_span) = at(r.id);
-            let line = line_at(text, id_span.start);
-            if !is_rule_id(&id) {
-                return Err(PromptDocError::BadRuleId { line, id });
-            }
-            if rules.iter().any(|known| known.id == id) {
-                return Err(PromptDocError::DuplicateRule { line, id });
-            }
-            let (value, span) = at(r.text);
-            let body = checked_body(
-                &value,
-                At {
-                    source: text,
-                    span: &span,
-                },
-                || format!("rule `{id}`"),
-            )?;
-            let examples = r
-                .examples
-                .into_iter()
-                .map(|e| {
-                    let (value, span) = at(e.text);
-                    Ok(Example {
-                        kind: e.kind,
-                        text: checked_body(
-                            &value,
-                            At {
-                                source: text,
-                                span: &span,
-                            },
-                            || format!("an example of rule `{id}`"),
-                        )?,
-                    })
-                })
-                .collect::<Result<Vec<_>, PromptDocError>>()?;
-            rules.push(Rule {
-                id,
-                when: r.when,
-                body,
-                examples,
-            });
+            let rule = parse_rule(text, r, &rules)?;
+            rules.push(rule);
         }
         Ok(PromptDoc {
             header,

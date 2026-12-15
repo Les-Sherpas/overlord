@@ -37,13 +37,13 @@ use crate::config::stored::{
     WAIT_STALL_SETTING,
 };
 use crate::daemon::boot::Pass;
-use crate::merge::slots::SlotState;
 use crate::notice::{Notice, OVERLORD, tell, tell_main};
 use crate::rpc::backend::BoxFuture;
 use crate::session_files::entry::{newest_turn, newest_worktree};
 use crate::session_host::{PROGRAM, SessionPane};
 use crate::store::sessions::{record_pane_read, set_last_activity};
 use crate::store::stored::stored_int;
+use crate::store::tickets::{HEAD_TICKET_SQL, HELD_OPEN_TICKET_SQL};
 use crate::store::workspaces::workspace_keys;
 use crate::vocab::{Say, StateKind, TermId, Vocabulary, state_word, vocabulary, word};
 
@@ -95,11 +95,10 @@ pub fn started_sql() -> String {
     format!(
         "(EXISTS (SELECT 1 FROM task_links p WHERE p.workspace=s.workspace AND p.slug=s.slug AND p.pr IS NOT NULL)
   OR EXISTS (SELECT 1 FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug AND w.session=s.session)
-  OR EXISTS (SELECT 1 FROM merge_slot o WHERE o.workspace=s.workspace AND o.slug=s.slug
-             AND o.state IN {live})
+  OR {live_slot}
   OR EXISTS (SELECT 1 FROM sessions a WHERE a.workspace=s.workspace AND a.name=s.session
              AND a.last_activity_ts >= s.created_ts))",
-        live = SlotState::LIVE_SQL
+        live_slot = crate::merge::slots::ticket_live_slot_sql()
     )
 }
 
@@ -305,17 +304,14 @@ fn tickets_of(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                    AND w.session=s.session),
            (SELECT MIN(w.declared_ts) FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug
                    AND w.session=s.session AND w.released_ts IS NULL),
-           s.closed_ts IS NULL AND s.session IS NOT NULL AND NOT EXISTS (SELECT 1 FROM subjects o
-             WHERE o.workspace=s.workspace AND o.session=s.session AND o.closed_ts IS NULL
-               AND (o.created_ts < s.created_ts OR (o.created_ts = s.created_ts AND o.slug < s.slug))),
-           EXISTS (SELECT 1 FROM merge_slot m WHERE m.workspace=s.workspace AND m.slug=s.slug
-                   AND m.state IN {called_or_ready})
+           {HELD_OPEN_TICKET_SQL} AND {HEAD_TICKET_SQL},
+           {called_or_ready_slot}
          FROM subjects s
-        WHERE s.workspace=? AND ((s.closed_ts IS NULL AND s.session IS NOT NULL) OR {})
+        WHERE s.workspace=? AND (({HELD_OPEN_TICKET_SQL}) OR {})
         ORDER BY s.slug",
         open_alert_sql(),
         started = started_sql(),
-        called_or_ready = SlotState::sql_list(&[SlotState::Ready, SlotState::Called]),
+        called_or_ready_slot = crate::merge::slots::ticket_called_or_ready_slot_sql(),
     );
     let mut stmt = db.conn().prepare(&sql)?;
     let rows = stmt

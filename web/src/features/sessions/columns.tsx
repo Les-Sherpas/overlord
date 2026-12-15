@@ -253,6 +253,54 @@ function statusReason(row: PanelRow) {
   return told === "" ? null : { told, waiting: null };
 }
 
+/** The row's asks, and the watcher's behind-or-failing mark when the Progress column that carries it is hidden. */
+function StatusFlags({ row, stale }: { readonly row: PanelRow; readonly stale: boolean }) {
+  return (
+    <span className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+      <AskChip row={row} />
+      {stale ? (
+        <TriangleAlertIcon aria-label="Watcher behind or failing" className="size-3.5 text-warn" />
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * The status cell's last line: the state tag when the first line did not lead with it (`tag`, undefined otherwise),
+ * then why its CI does not pass (`ciReason`), apart by a dot.
+ */
+function StatusAside({
+  ciReason,
+  row,
+  tag,
+}: {
+  readonly ciReason: string | null;
+  readonly row: PanelRow;
+  readonly tag: string | undefined;
+}) {
+  return (
+    <span className="inline-flex max-w-full min-w-0 items-baseline gap-1">
+      {tag === undefined ? null : (
+        <span className={cn("min-w-0", ciReason !== null && "max-w-[60%] shrink-0")}>
+          <StateTag from={row.from} held={row.held} line="aside" tag={tag} />
+        </span>
+      )}
+      {ciReason === null ? null : (
+        <>
+          {tag === undefined ? null : (
+            <span aria-hidden="true" className="text-xs text-subtle-foreground">
+              ·
+            </span>
+          )}
+          <span className="min-w-0 truncate text-xs text-muted-foreground" title={ciReason}>
+            {ciReason}
+          </span>
+        </>
+      )}
+    </span>
+  );
+}
+
 /**
  * The Status cell, two lines, the first the fact that matters now and no chip: a pending ask first, a chip that opens
  * it (`AskChip`); then, in order, the CI progress of a pull request whose checks run or failed (`CiLines`, the reason
@@ -284,17 +332,7 @@ function StatusCell({
   const ciReason = ci ? reasonWords(row) : null;
   return (
     <span className="flex min-w-0 flex-col items-start gap-0.5">
-      {row.asks.length === 0 && !stale ? null : (
-        <span className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-          <AskChip row={row} />
-          {stale ? (
-            <TriangleAlertIcon
-              aria-label="Watcher behind or failing"
-              className="size-3.5 text-warn"
-            />
-          ) : null}
-        </span>
-      )}
+      {row.asks.length === 0 && !stale ? null : <StatusFlags row={row} stale={stale} />}
       {failure === null ? null : (
         <span
           className="line-clamp-3 max-w-full min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]"
@@ -314,26 +352,21 @@ function StatusCell({
         <span className="text-xs text-subtle-foreground">{NO_STATE}</span>
       ) : null}
       {(tag === undefined || leadIsTag) && ciReason === null ? null : (
-        <span className="inline-flex max-w-full min-w-0 items-baseline gap-1">
-          {tag === undefined || leadIsTag ? null : (
-            <span className={cn("min-w-0", ciReason !== null && "max-w-[60%] shrink-0")}>
-              <StateTag from={row.from} held={row.held} line="aside" tag={tag} />
-            </span>
-          )}
-          {ciReason === null ? null : (
-            <>
-              {tag === undefined || leadIsTag ? null : (
-                <span aria-hidden="true" className="text-xs text-subtle-foreground">
-                  ·
-                </span>
-              )}
-              <span className="min-w-0 truncate text-xs text-muted-foreground" title={ciReason}>
-                {ciReason}
-              </span>
-            </>
-          )}
-        </span>
+        <StatusAside ciReason={ciReason} row={row} tag={leadIsTag ? undefined : tag} />
       )}
+    </span>
+  );
+}
+
+/**
+ * A ticket's age, in short. A closed ticket's age counts from its close: its word rides before it at the desk, and a
+ * phone's second line says it in `foldLabel`.
+ */
+function AgeCell({ age, row }: { readonly age: unknown; readonly row: PanelRow }) {
+  return (
+    <span className="text-xs text-muted-foreground tabular-nums">
+      {row.subject.closed ? <span className="max-sm:hidden">closed </span> : null}
+      {typeof age === "number" && age > 0 ? spanShort(age) : "—"}
     </span>
   );
 }
@@ -526,18 +559,7 @@ export function panelColumns({
         const at = instant(r.subject.closed ?? r.subject.created);
         return at === null || at >= now ? undefined : now - at;
       },
-      cell: ({ getValue, row }) => {
-        const value = getValue();
-        // A closed ticket's age counts from its close: its word rides before it at the desk, and a phone's second line
-        // says it in `foldLabel`.
-        const closed = row.original.subject.closed ? "closed" : null;
-        return (
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {closed === null ? null : <span className="max-sm:hidden">{closed} </span>}
-            {typeof value === "number" && value > 0 ? spanShort(value) : "—"}
-          </span>
-        );
-      },
+      cell: ({ getValue, row }) => <AgeCell age={getValue()} row={row.original} />,
       id: "for",
       meta: {
         aside: true,
@@ -553,7 +575,7 @@ export function panelColumns({
       sortUndefined: "last",
     },
     {
-      cell: ({ row }) => <TaskMenu asks={asks} subject={row.original.subject} />,
+      cell: ({ row }) => <TaskMenu asks={asks} ticket={row.original.subject} />,
       enableHiding: false,
       enableResizing: false,
       enableSorting: false,

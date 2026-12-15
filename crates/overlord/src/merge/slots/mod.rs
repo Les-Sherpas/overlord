@@ -20,6 +20,7 @@
 mod calls;
 mod notices;
 mod plan;
+mod queries;
 mod reviews;
 mod rows;
 mod settle;
@@ -29,7 +30,13 @@ mod views;
 pub use calls::*;
 pub use notices::*;
 pub use plan::*;
+pub use queries::*;
+pub(crate) use queries::{
+    link_base_of_slot_sql, link_merged_by_slot_sql, link_settled_by_slot_sql, settled_slot_sql,
+    ticket_slot_approved_sql, ticket_slot_event_sql, ticket_slot_pr_sql,
+};
 pub use reviews::*;
+pub(crate) use rows::merged_kinds_sql;
 pub use rows::*;
 pub use settle::*;
 pub use transitions::*;

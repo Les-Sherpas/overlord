@@ -9,11 +9,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::api::{ApiDeps, ChildVerbs, Ran, Verbs, serve_app};
 use crate::caller::profile_in;
 use crate::cli::{Inputs, Invocation};
+use crate::locks::lock;
 use crate::rpc::Backend;
 use crate::rpc::fake::FakeHost;
 use crate::store::tokens::{mint_session_token, mint_user_token};
@@ -32,10 +33,7 @@ static HOSTS: LazyLock<Mutex<BTreeMap<PathBuf, Arc<dyn Backend>>>> = LazyLock::n
 
 /// `rpc` as the session host of the world whose state dir is `state`, until the guard is dropped.
 pub fn host(state: &Path, rpc: Arc<dyn Backend>) -> Hosted {
-    HOSTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(state.to_path_buf(), rpc);
+    lock(&HOSTS).insert(state.to_path_buf(), rpc);
     Hosted(state.to_path_buf())
 }
 
@@ -45,19 +43,14 @@ pub struct Hosted(PathBuf);
 
 impl Drop for Hosted {
     fn drop(&mut self) {
-        HOSTS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.0);
+        lock(&HOSTS).remove(&self.0);
     }
 }
 
 /// The session host served for `env`'s world; one nobody serves does not answer.
 fn host_of(env: &Env) -> Arc<dyn Backend> {
     let state = StateDir::resolve(env).unwrap().path().to_path_buf();
-    HOSTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    lock(&HOSTS)
         .get(&state)
         .cloned()
         .unwrap_or_else(|| Arc::new(FakeHost::down()))
@@ -69,10 +62,7 @@ static EXECS: LazyLock<Mutex<BTreeMap<PathBuf, Arc<dyn Exec>>>> = LazyLock::new(
 /// `exec` as the runner of every program the verbs of the world whose state dir is `state` start (`gh`, `git`),
 /// until the guard is dropped; without one they start the real programs.
 pub fn programs(state: &Path, exec: Arc<dyn Exec>) -> Programs {
-    EXECS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(state.to_path_buf(), exec);
+    lock(&EXECS).insert(state.to_path_buf(), exec);
     Programs(state.to_path_buf())
 }
 
@@ -82,19 +72,14 @@ pub struct Programs(PathBuf);
 
 impl Drop for Programs {
     fn drop(&mut self) {
-        EXECS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.0);
+        lock(&EXECS).remove(&self.0);
     }
 }
 
 /// The program runner served for `env`'s world, else the real one.
 fn exec_of(env: &Env) -> Arc<dyn Exec> {
     let state = StateDir::resolve(env).unwrap().path().to_path_buf();
-    EXECS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    lock(&EXECS)
         .get(&state)
         .cloned()
         .unwrap_or_else(|| Arc::new(RealExec::new(env.clone())))

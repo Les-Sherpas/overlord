@@ -10,6 +10,7 @@ import {
 } from "@overlord/core/theme/themeYaml";
 import { DownloadIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
+import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -20,7 +21,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Callout } from "@/features/settings/Callout";
 import { useAnnouncer } from "@/lib/announce";
 import {
   keepColourTheme,

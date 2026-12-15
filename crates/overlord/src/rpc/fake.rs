@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use overlord_core::Error;
@@ -17,6 +17,7 @@ use super::backend::{Backend, BoxFuture, WatchStream};
 use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::{Queue, WatchCursor, WatchFrame};
+use crate::locks::lock;
 use overlord_node_proto::session::{
     AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior,
 };
@@ -372,7 +373,7 @@ impl FakeHost {
 
     /// The state, locked.
     pub fn rpc(&self) -> MutexGuard<'_, FakeRpc> {
-        self.rpc.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.rpc)
     }
 
     /// `op`'s answer from `f` on the state, at once; `Unavailable` when down.

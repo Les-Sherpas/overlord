@@ -1,15 +1,12 @@
 import type { Todo } from "@overlord/api/client/types.gen";
 import { sourceLabel } from "../sources";
-import { LOCALE, msOf } from "../time";
+import { DAY_MS, LOCALE, msOf } from "../time";
 
 /** Whom a commitment came from, as its badge's tooltip says it. */
 export const COMMITTED_TITLES: Readonly<Record<NonNullable<Todo["commitment"]>, string>> = {
   asked: "You accepted what the sender asked you to take on",
   made: "You said you would do this",
 };
-
-/** A day, in the page's milliseconds. */
-const DAY_MS = 86_400_000;
 
 /** The local calendar day of `ms`, as a count of days: two instants on one day share it. */
 function dayOf(ms: number): number {

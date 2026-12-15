@@ -12,6 +12,7 @@ use overlord_core::Error;
 use overlord_core::clock::Clock;
 use overlord_db::Db;
 
+use super::attributes::{JOB_STATUS, SUBJECT_STATE, WORKSPACE};
 use super::otel::{DIAG, with_meter};
 use crate::jobs::queue::stats;
 use crate::store::sessions::{ListOptions, list_sessions};
@@ -53,8 +54,8 @@ fn subjects(db: &Db, o: Observe<'_>) -> Result<(), Error> {
         o.observe(
             n,
             &[
-                KeyValue::new("overlord.workspace", workspace),
-                KeyValue::new("overlord.subject.state", state),
+                KeyValue::new(WORKSPACE, workspace),
+                KeyValue::new(SUBJECT_STATE, state),
             ],
         );
     }
@@ -64,7 +65,7 @@ fn subjects(db: &Db, o: Observe<'_>) -> Result<(), Error> {
 fn jobs(db: &Db, o: Observe<'_>) -> Result<(), Error> {
     let s = stats(db)?;
     let n = |k: &str| s.get(k).and_then(serde_json::Value::as_i64).unwrap_or(0);
-    let status = |v: &'static str| [KeyValue::new("overlord.job.status", v)];
+    let status = |v: &'static str| [KeyValue::new(JOB_STATUS, v)];
     o.observe(n("queued") - n("pending"), &status("queued"));
     o.observe(n("pending"), &status("pending"));
     o.observe(n("dead"), &status("dead"));
@@ -76,7 +77,7 @@ fn sessions(db: &Db, now: f64, o: Observe<'_>) -> Result<(), Error> {
         let n = list_sessions(db, &workspace.key, now, ListOptions::default())?.len();
         o.observe(
             i64::try_from(n).unwrap_or(i64::MAX),
-            &[KeyValue::new("overlord.workspace", workspace.key)],
+            &[KeyValue::new(WORKSPACE, workspace.key)],
         );
     }
     Ok(())

@@ -1,8 +1,9 @@
 //! The log lines overlord writes (`tracing::info!`), kept in memory for the test's thread: the operator reads them, so
 //! a test asserts them. A `tokio::test` polls everything on its thread, so one guard covers the whole test.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use crate::locks::lock;
 use crate::telemetry::subscriber::subscriber;
 
 #[derive(Clone, Default)]
@@ -10,10 +11,7 @@ pub struct Logs(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for Logs {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(buf);
+        lock(&self.0).extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -25,7 +23,7 @@ impl std::io::Write for Logs {
 impl Logs {
     /// Every line written so far, each as `<stamp> <message>`.
     pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner)).into_owned()
+        String::from_utf8_lossy(&lock(&self.0)).into_owned()
     }
 }
 

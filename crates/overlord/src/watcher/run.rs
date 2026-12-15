@@ -91,17 +91,7 @@ pub async fn tick(
         return Ok(());
     }
     let (enabled, interval) = store::settings(&db, key)?;
-    if !enabled {
-        store::pause(&db, key, slug)?;
-        return Ok(());
-    }
-    let ticket = tickets::record_of(&db, key, slug)?;
-    if !ticket.is_open() {
-        store::pause(&db, key, slug)?;
-        return Ok(());
-    }
-    let Some(session) = ticket.session.as_deref() else {
-        store::pause(&db, key, slug)?;
+    let Some(Runnable { session, started }) = runnable(&db, key, slug, enabled)? else {
         return Ok(());
     };
     let run = Tick {
@@ -112,26 +102,19 @@ pub async fn tick(
         deps,
         now,
     };
-    let session_file = sessions::session_file_of(&db, key, session)?;
-    let (lines, cursor) = match read_turns(&run, session_file.as_deref(), ticket.started())? {
-        Turns::None(cursor) => {
-            return run.skip(
-                &db,
-                ReadTo {
-                    session: session_file.as_deref(),
-                    cursor,
-                },
-            );
-        }
-        Turns::Unchanged(cursor) => {
-            return run.skip(
-                &db,
-                ReadTo {
-                    session: session_file.as_deref(),
-                    cursor: Some(&cursor),
-                },
-            );
-        }
+    let session_file = sessions::session_file_of(&db, key, &session)?;
+    let skip = |cursor: Option<&str>| {
+        run.skip(
+            &db,
+            ReadTo {
+                session: session_file.as_deref(),
+                cursor,
+            },
+        )
+    };
+    let (lines, cursor) = match read_turns(&run, session_file.as_deref(), started)? {
+        Turns::None(cursor) => return skip(cursor),
+        Turns::Unchanged(cursor) => return skip(Some(cursor.as_str())),
         Turns::Read(lines, cursor) => (lines, cursor),
     };
     let previous = row
@@ -176,6 +159,30 @@ pub async fn tick(
         },
         now,
     )
+}
+
+/// What a runnable row's tick reads of its ticket: the ticket's session, and when the ticket started.
+struct Runnable {
+    session: String,
+    started: f64,
+}
+
+/// The ticket's [`Runnable`] when the row's watcher may run now; else none, and the row paused: watchers are off, the
+/// ticket is closed, or it has no session.
+fn runnable(db: &Db, key: &str, slug: &str, enabled: bool) -> Result<Option<Runnable>, Error> {
+    if enabled {
+        let ticket = tickets::record_of(db, key, slug)?;
+        if ticket.is_open()
+            && let Some(session) = &ticket.session
+        {
+            return Ok(Some(Runnable {
+                session: session.clone(),
+                started: ticket.started(),
+            }));
+        }
+    }
+    store::pause(db, key, slug)?;
+    Ok(None)
 }
 
 /// One tick's row and settings, what its skip and its failure record against. It holds no `Db`: a tick's future

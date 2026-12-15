@@ -21,6 +21,7 @@ import {
 import { cn } from "cn";
 import { EllipsisIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
+import { Callout } from "@/components/panel/Callout";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -50,7 +51,6 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { openLoginTab } from "@/lib/loginTab";
-import { Callout } from "./Callout";
 import { PART_HEADING, ROW_LIST } from "./Row";
 
 /**

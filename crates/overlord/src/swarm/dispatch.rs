@@ -23,7 +23,7 @@ use super::repo::{clone_of, workspace_repo};
 use super::sessions_life::{TicketPlacing, retire, spawn_ticket_session};
 use super::spawn::NodePlace;
 use super::start::{clear_starting, mark_starting, set_pending, start_prompt, undelivered};
-use super::worktree::{Worktree, discard_worktree, subject_worktree};
+use super::worktree::{Worktree, discard_worktree, ticket_worktree};
 use crate::merge::policy::gh_account;
 use crate::profile::Profile;
 use crate::store::sessions::{require_live, session_load};
@@ -317,7 +317,7 @@ async fn dispatch_assigned(
     // session nowhere. A documentalist has none: it works in its own scratch directory, and reads the repository in
     // place.
     let worktree = if d.profile.delivers() {
-        Some(subject_worktree(
+        Some(ticket_worktree(
             exec,
             &s.env,
             repo,
@@ -360,18 +360,13 @@ async fn dispatch_assigned(
         Some(worktree) => worktree,
         None => scratch_place(s, &to, repo)?,
     };
-    let out = dispatch_to(
-        s,
-        exec,
-        key,
-        d,
-        &to,
-        &worktree,
-        on_node.as_ref(),
+    let placed = Placed {
+        worktree: &worktree,
+        on_node: on_node.as_ref(),
         todos,
         handoff,
-    )
-    .await;
+    };
+    let out = dispatch_to(s, exec, key, d, &to, placed).await;
     if out.is_err() && spawned {
         // Nothing was sent to it: the session this dispatch spawned ends with it.
         if let Err(e) = retire(s, key, &to).await {
@@ -381,19 +376,44 @@ async fn dispatch_assigned(
     out
 }
 
-/// The dispatch of `d` onto `to`, from its worktree on; `on_node` when the session runs on a node.
-#[allow(clippy::too_many_arguments)]
+/// Where a dispatch's ticket goes, once its worktree and session are known.
+#[derive(Clone, Copy)]
+struct Placed<'p> {
+    worktree: &'p Worktree,
+    /// Set when the session runs on a node.
+    on_node: Option<&'p NodePlace>,
+    todos: &'p [String],
+    handoff: &'p str,
+}
+
+/// What [`start`] sends and records: the [`Placed`] ticket, with the session's pane, the brief notice it carries and
+/// the head of its start prompt.
+struct Prepared<'p> {
+    worktree: &'p Worktree,
+    /// The session runs on a node: it started in its replica and is never moved.
+    on_node: bool,
+    pane: Option<String>,
+    notice: Option<Notice>,
+    head: String,
+    todos: &'p [String],
+    handoff: &'p str,
+}
+
+/// The dispatch of `d` onto `to`, from its worktree on.
 async fn dispatch_to(
     s: &Swarm,
     exec: &dyn Exec,
     key: &str,
     d: &Dispatch<'_>,
     to: &str,
-    worktree: &Worktree,
-    on_node: Option<&NodePlace>,
-    todos: &[String],
-    handoff: &str,
+    placed: Placed<'_>,
 ) -> Result<Value, Error> {
+    let Placed {
+        worktree,
+        on_node,
+        todos,
+        handoff,
+    } = placed;
     let prepared = || -> Result<_, Error> {
         let session = session_load(&s.db(), key, to, s.now())?.session;
         let notice = brief_notice(&s.db(), key, to)?;
@@ -416,28 +436,22 @@ async fn dispatch_to(
             return Err(e);
         }
     };
-    let pane = pane.as_deref();
     // Before the move: the minute pass leaves a session marked starting where it is (`swarm::start`), so it never
     // takes this one home between the move and the ticket's record.
     if let Err(e) = mark_starting(&s.db(), key, to, d.slug, s.now()) {
         discard(exec, worktree);
         return Err(e);
     }
-    let started = start(
-        s,
-        exec,
-        key,
-        d,
-        to,
+    let prepared = Prepared {
         worktree,
-        on_node.is_some(),
+        on_node: on_node.is_some(),
         pane,
-        notice.as_ref(),
-        &head,
+        notice,
+        head,
         todos,
         handoff,
-    )
-    .await;
+    };
+    let started = start(s, exec, key, d, to, &prepared).await;
     let cleared = clear_starting(&s.db(), key, to, d.slug);
     let out = started?;
     cleared?;
@@ -494,23 +508,27 @@ fn record(
 }
 
 /// A dispatch from its [`mark_starting`] on: the move, the ticket's record and its prompt. Every error leaves the
-/// session at home and no worktree, but a session that cannot leave one it may run in. A session on a node (`on_node`)
-/// started in its replica: it is never moved.
-#[allow(clippy::too_many_arguments)]
+/// session at home and no worktree, but a session that cannot leave one it may run in. A session on a node
+/// (`p.on_node`) started in its replica: it is never moved.
 async fn start(
     s: &Swarm,
     exec: &dyn Exec,
     key: &str,
     d: &Dispatch<'_>,
     to: &str,
-    worktree: &Worktree,
-    on_node: bool,
-    pane: Option<&str>,
-    notice: Option<&Notice>,
-    head: &str,
-    todos: &[String],
-    handoff: &str,
+    p: &Prepared<'_>,
 ) -> Result<Value, Error> {
+    let Prepared {
+        worktree,
+        on_node,
+        ref pane,
+        ref notice,
+        ref head,
+        todos,
+        handoff,
+    } = *p;
+    let pane = pane.as_deref();
+    let notice = notice.as_ref();
     // Started now: a worker is moved into its worktree before anything is typed, and a move that does not take leaves
     // it where it was, so nothing goes out and the worktree goes too. A documentalist is already in its own directory.
     let ready = match pane {

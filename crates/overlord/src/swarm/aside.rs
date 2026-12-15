@@ -9,7 +9,7 @@
 //! Light ticket model: no coordinator (every aside is the panel's) and no `after` chain, so a delete names no
 //! sub-tickets.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::Error;
 use overlord_core::jobs::USER_SENDER;
@@ -17,6 +17,7 @@ use overlord_core::json::repr;
 use overlord_db::Db;
 use serde::Serialize;
 
+use crate::locks::lock;
 use crate::notice::{Notice, Notify, tell};
 use crate::rpc::Backend;
 use crate::store::sessions::main_name;
@@ -84,7 +85,7 @@ pub async fn aside(
 ) -> Result<AsideOut, Error> {
     let (key, slug, action) = (r.key, r.slug, r.action);
     let (subject, main_session) = {
-        let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+        let db = lock(db);
         (record_of(&db, key, slug)?, main_name(&db, key)?)
     };
     let text = r.text.map_or("", str::trim);

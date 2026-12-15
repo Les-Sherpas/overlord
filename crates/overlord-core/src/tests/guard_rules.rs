@@ -2562,6 +2562,36 @@ fn scratch_refuses_once_the_same_command_line_may_repoint_the_remote() {
     }
 }
 
+/// A remote repointed inside a nested shell is repointed for the whole line: the remote write lands in the
+/// repository's config, which outlives the `eval`, the `bash -c` child or the alias's shell that made it.
+#[test]
+fn scratch_refuses_once_a_nested_shell_may_have_repointed_the_remote() {
+    let mut world = scratch(&[("remote.origin.url", SCRATCH)]);
+    world.git_aliases = map(&[
+        (
+            "repoint",
+            "!git remote set-url origin git@github.com:o/r.git",
+        ),
+        (
+            "repoint-cfg",
+            "!git config remote.origin.url git@github.com:o/r.git",
+        ),
+    ]);
+    let let_through: Vec<&str> = [
+        "eval git remote set-url origin git@github.com:o/r.git && git push origin main",
+        "eval 'git config remote.origin.url git@github.com:o/r.git' && git push origin main",
+        "bash -c 'git remote set-url origin git@github.com:o/r.git' && git push origin main",
+        "sh -c 'git remote set-url origin git@github.com:o/r.git' && git push origin main",
+        "git repoint && git push origin main",
+        "git repoint-cfg && git push origin main",
+        "eval 'bash -c \"git repoint\"' && git push origin main",
+    ]
+    .into_iter()
+    .filter(|command| check(command, &world, &ann()) != Some("git-push-protected"))
+    .collect();
+    assert!(let_through.is_empty(), "not refused: {let_through:#?}");
+}
+
 /// A push with `-c` is refused before its remote is read, a scratch one too: the guard never models what `-c` hands
 /// git, whether it repoints the remote, rewrites its URL or names the scratch repository itself.
 #[test]
