@@ -21,7 +21,7 @@ import {
 export type ReadRequest = { readonly what: GeneratedV1; readonly seq: number };
 
 /**
- * A role's Final prompt, as a preview: what a session of role `profile` reads of Overlord's texts, rendered for a
+ * A role's Final prompt, as a preview: what a session of role `roleId` reads of Overlord's texts, rendered for a
  * stand-in session, every piece under the part, block, rule or server text it comes from; Overlord's own (the fixed
  * section, the peers text, its MCP instructions and tools) marked as generated. omp's own blocks (base prompt, skills,
  * the repo's AGENTS.md, other servers) depend on the session and its directory: a live session's prompt tab shows them.
@@ -31,14 +31,14 @@ export type ReadRequest = { readonly what: GeneratedV1; readonly seq: number };
  */
 export function RoleFinalPrompt({
   project,
-  profile,
+  roleId,
   reveal,
 }: {
   readonly project: string;
-  readonly profile: Profile;
+  readonly roleId: Profile;
   readonly reveal?: ReadRequest | null;
 }) {
-  const read = useQuery(roleAssemblyQuery(project, profile));
+  const read = useQuery(roleAssemblyQuery(project, roleId));
   const view = useMemo(
     () => (read.data === undefined ? null : rolePromptView(read.data)),
     [read.data],
@@ -73,7 +73,7 @@ export function RoleFinalPrompt({
     return read.isError ? (
       <div className="flex flex-col items-start gap-2 px-3 py-2 text-sm">
         <p>
-          Couldn't read the {profile} role's prompt: {messageOf(read.error)}
+          Couldn't read the {roleId} role's prompt: {messageOf(read.error)}
         </p>
         <Button onClick={() => void read.refetch()} size="sm" variant="outline">
           <RotateCwIcon aria-hidden="true" />
@@ -81,13 +81,13 @@ export function RoleFinalPrompt({
         </Button>
       </div>
     ) : (
-      <p className={`${META} px-3 py-2`}>Reading the {profile} role's prompt…</p>
+      <p className={`${META} px-3 py-2`}>Reading the {roleId} role's prompt…</p>
     );
   }
   const shownSet = new Set(shown);
   return (
     <section
-      aria-label={`Final prompt of the ${profile} role`}
+      aria-label={`Final prompt of the ${roleId} role`}
       className="flex min-w-0 flex-col"
       ref={root}
     >
@@ -96,7 +96,7 @@ export function RoleFinalPrompt({
           <span className={META}>Preview · Overlord's part, for a stand-in session</span>
           <SizeLine text={view.text} />
           <span className="ml-auto">
-            <CopyButton text={view.text} what={`The ${profile} role's prompt`} />
+            <CopyButton text={view.text} what={`The ${roleId} role's prompt`} />
           </span>
         </div>
         <p className={META}>

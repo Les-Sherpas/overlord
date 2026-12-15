@@ -2,12 +2,9 @@ import { type CiteSource, useComposer } from "@overlord/core/chat/cite";
 import { cn } from "cn";
 import { TextQuoteIcon } from "lucide-react";
 import { type RefObject, useEffect, useState } from "react";
+import { CommentField } from "@/components/cite/CommentField";
+import { CLIP, clamp, FIELD_ROOM, FIELD_WIDTH } from "@/components/cite/geometry";
 import { Button } from "@/components/ui/button";
-import { CommentField } from "./CommentField";
-
-/** The comment field's width, and the most room it takes under or over the selection, in px. */
-export const FIELD_WIDTH = 320;
-export const FIELD_ROOM = 120;
 
 type Picked = {
   readonly excerpt: string;
@@ -76,19 +73,6 @@ function pick(log: HTMLElement, frame: HTMLElement): Picked | null {
     width: at.width,
   };
 }
-
-/** `centre` kept far enough from the frame's edges that a box `size` wide, centred on it, stays inside. */
-export function clamp(centre: number, size: number, width: number): number {
-  const half = Math.min(size, width - 16) / 2 + 8;
-  return Math.min(Math.max(centre, half), width - half);
-}
-
-/**
- * The log's own box, clipping what it holds and letting every pointer through: the Cite button and its comment field
- * follow the text as it scrolls, and never draw past the log over the header, the composer or the bar around it. Over
- * the navigator (`z-pane-popover` against its `z-float`) and under every overlay (`z-overlay`).
- */
-export const CLIP = "pointer-events-none absolute inset-0 z-pane-popover overflow-hidden";
 
 /**
  * A Cite button under text the user selects in one message. Pressing it turns it into a comment field at the same place:

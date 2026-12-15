@@ -5,7 +5,7 @@
 
 import { stepTarget } from "@overlord/core/table/panelSteps";
 import { type ReactNode, type RefObject, useEffect, useRef } from "react";
-import { useDockOrNull } from "@/features/dock/DockProvider";
+import { useDockLayoutOrNull } from "@/features/dock/DockProvider";
 import { usePageKeys } from "@/lib/keys";
 
 /** One fact of a panel's `dl` grid: its label, then what it says. */
@@ -39,7 +39,7 @@ export function usePanelFocus(
 ): RefObject<HTMLElement | null> {
   const panel = useRef<HTMLElement | null>(null);
   const was = useRef<string | null>(null);
-  const dock = useDockOrNull();
+  const dock = useDockLayoutOrNull();
   const sheetShut = dock !== null && dock.mode === "sheet" && !dock.visible;
   const onScreen = drawn && !sheetShut;
   useEffect(() => {

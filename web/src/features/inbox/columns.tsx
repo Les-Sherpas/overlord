@@ -99,11 +99,117 @@ export function TodoAge({
   );
 }
 
+/** The channels a todo came from: their marks, and their names once the column is wide enough. */
+function SourceCell({ channels }: { readonly channels: TodoRow["channels"] }) {
+  // The channels' names beside their marks once the column is wide enough for them (the reader widens it): narrow,
+  // the marks alone (named) leave the title its room. On a phone, under the title, the marks alone.
+  return (
+    <span className="min-w-0 sm:@container/source sm:block">
+      <span className="flex min-w-0 items-center gap-2">
+        <SourceMarks channels={channels} />
+        <span
+          aria-hidden="true"
+          className="truncate text-xs text-muted-foreground max-sm:hidden @max-[7rem]/source:hidden"
+        >
+          {channels.map(sourceLabel).join(", ")}
+        </span>
+      </span>
+    </span>
+  );
+}
+
+/** A todo's two lines: a dot while unseen, its title and Committed badge, then its sender and text. */
+function TitleCell({ todo }: { readonly todo: TodoRow["todo"] }) {
+  const sender = todo.sources.find((s) => s.sender !== null)?.sender ?? null;
+  // A scout's text often opens with its sender already: say the sender once.
+  const text =
+    sender !== null && todo.text.startsWith(sender)
+      ? todo.text.slice(sender.length).replace(/^\s*[:·—-]\s*/u, "")
+      : todo.text;
+  const excerpt = [sender, text].filter((part) => part !== null && part !== "").join(" — ");
+  // Two lines, each kept inside the column: the title truncates first, the badge keeps its place (its mark alone
+  // when the cell is narrow), the excerpt takes the cell's whole width. On a phone the title may wrap to two lines.
+  return (
+    <span className="@container/title flex min-w-0 flex-col gap-0.5">
+      <span className="relative flex min-w-0 items-center gap-2">
+        {todo.unseen ? (
+          // In the cell's left padding, centred on the title's first line: the title and the excerpt keep
+          // one left edge whether the todo is seen or not.
+          <span
+            aria-hidden="true"
+            className="absolute top-[0.5lh] -left-2.5 size-1.5 -translate-y-1/2 rounded-[1px] bg-primary max-md:-left-2"
+            title="Not seen yet"
+          />
+        ) : null}
+        <span
+          className={cn(
+            "min-w-0 truncate max-sm:line-clamp-2 max-sm:wrap-break-word max-sm:whitespace-normal",
+            todo.unseen ? "font-medium text-foreground" : "text-foreground/90",
+          )}
+        >
+          {todo.title}
+        </span>
+        {todo.commitment === null ? null : (
+          <CommittedBadge commitment={todo.commitment} narrow={true} />
+        )}
+      </span>
+      <span
+        aria-hidden={excerpt === "" ? "true" : undefined}
+        className="min-w-0 truncate text-xs text-muted-foreground"
+      >
+        {excerpt === "" ? "\u00a0" : excerpt}
+      </span>
+    </span>
+  );
+}
+
+/** The ticket carrying a todo, with its state: a link to its session's chat when it has one. */
+function TaskCell({
+  row,
+  sessionChatLink,
+  vocab,
+}: {
+  readonly row: TodoRow;
+  readonly sessionChatLink: (ticket: TableTicket) => InAppLink | null;
+  readonly vocab: Vocab;
+}) {
+  const { task, taskStatus } = row;
+  if (task === null || taskStatus === null) {
+    return <span className="text-subtle-foreground">—</span>;
+  }
+  const link = sessionChatLink(task);
+  const carried = (
+    <>
+      <CornerDownRightIcon
+        aria-hidden="true"
+        className="size-3.5 shrink-0 text-subtle-foreground"
+      />
+      <span className="font-mono text-xs text-subtle-foreground">{task.id}</span>
+      <span className="min-w-0 flex-1 truncate">{task.title}</span>
+      <StatusBadge status={taskStatus} vocab={vocab} />
+    </>
+  );
+  return link === null ? (
+    <span className="flex w-full min-w-0 items-center gap-2" title={task.title}>
+      {carried}
+    </span>
+  ) : (
+    <a
+      className="flex w-full min-w-0 items-center gap-2 rounded-md hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      href={link.href}
+      onClick={(event) => followInApp(event, link.follow)}
+      title={task.title}
+    >
+      {carried}
+    </a>
+  );
+}
+
 /**
  * The Inbox table's columns: the sources, the todo (two lines in every row: a dot while unseen, the title and its
  * Committed badge, then its sender and text receding under it, a blank line when it has neither, so no row is taller
  * than another), its level and its state (each a picker that changes it in place: `pickers.tsx`), the
- * ticket carrying it (a link to its session's chat, `taskLink`), its age from the message it rests on, then its actions
+ * ticket carrying it (a link to its session's chat, `sessionChatLink`), its age from the message it rests on, then its actions
  * (`TodoActions`), which move a row they close off the page at once (`hooks`). The filters are
  * the page's filter bar, not the headers'. With a todo's panel open beside the table (`peek`), the ticket steps out
  * (the panel says it) so the title keeps its room.
@@ -111,30 +217,13 @@ export function TodoAge({
 export function todoColumns(
   vocab: Vocab,
   now: number,
-  taskLink: (s: TableTicket) => InAppLink | null,
+  sessionChatLink: (ticket: TableTicket) => InAppLink | null,
   { peek, ...hooks }: RowHooks & { readonly peek: boolean },
 ): Col<TodoRow>[] {
   return [
     {
       accessorFn: (r) => [...r.channels],
-      cell: ({ row }) => {
-        const { channels } = row.original;
-        // The channels' names beside their marks once the column is wide enough for them (the reader widens it): narrow,
-        // the marks alone (named) leave the title its room. On a phone, under the title, the marks alone.
-        return (
-          <span className="min-w-0 sm:@container/source sm:block">
-            <span className="flex min-w-0 items-center gap-2">
-              <SourceMarks channels={channels} />
-              <span
-                aria-hidden="true"
-                className="truncate text-xs text-muted-foreground max-sm:hidden @max-[7rem]/source:hidden"
-              >
-                {channels.map(sourceLabel).join(", ")}
-              </span>
-            </span>
-          </span>
-        );
-      },
+      cell: ({ row }) => <SourceCell channels={row.original.channels} />,
       enableSorting: false,
       filterFn: oneOf,
       getGroupingValue: (r) => r.channels[0] ?? "",
@@ -158,50 +247,7 @@ export function todoColumns(
     },
     {
       accessorFn: (r) => r.todo.title,
-      cell: ({ row }) => {
-        const t = row.original.todo;
-        const sender = t.sources.find((s) => s.sender !== null)?.sender ?? null;
-        // A scout's text often opens with its sender already: say the sender once.
-        const text =
-          sender !== null && t.text.startsWith(sender)
-            ? t.text.slice(sender.length).replace(/^\s*[:·—-]\s*/u, "")
-            : t.text;
-        const excerpt = [sender, text].filter((part) => part !== null && part !== "").join(" — ");
-        // Two lines, each kept inside the column: the title truncates first, the badge keeps its place (its mark alone
-        // when the cell is narrow), the excerpt takes the cell's whole width. On a phone the title may wrap to two lines.
-        return (
-          <span className="@container/title flex min-w-0 flex-col gap-0.5">
-            <span className="relative flex min-w-0 items-center gap-2">
-              {t.unseen ? (
-                // In the cell's left padding, centred on the title's first line: the title and the excerpt keep
-                // one left edge whether the todo is seen or not.
-                <span
-                  aria-hidden="true"
-                  className="absolute top-[0.5lh] -left-2.5 size-1.5 -translate-y-1/2 rounded-[1px] bg-primary max-md:-left-2"
-                  title="Not seen yet"
-                />
-              ) : null}
-              <span
-                className={cn(
-                  "min-w-0 truncate max-sm:line-clamp-2 max-sm:wrap-break-word max-sm:whitespace-normal",
-                  t.unseen ? "font-medium text-foreground" : "text-foreground/90",
-                )}
-              >
-                {t.title}
-              </span>
-              {t.commitment === null ? null : (
-                <CommittedBadge commitment={t.commitment} narrow={true} />
-              )}
-            </span>
-            <span
-              aria-hidden={excerpt === "" ? "true" : undefined}
-              className="min-w-0 truncate text-xs text-muted-foreground"
-            >
-              {excerpt === "" ? "\u00a0" : excerpt}
-            </span>
-          </span>
-        );
-      },
+      cell: ({ row }) => <TitleCell todo={row.original.todo} />,
       enableHiding: false,
       id: "title",
       meta: { className: "max-md:px-1.5 max-md:py-1", label: "Title", primary: true, search: true },
@@ -237,38 +283,9 @@ export function todoColumns(
     },
     {
       accessorFn: (r) => r.task?.id ?? "",
-      cell: ({ row }) => {
-        const { task, taskStatus } = row.original;
-        if (task === null || taskStatus === null) {
-          return <span className="text-subtle-foreground">—</span>;
-        }
-        const link = taskLink(task);
-        const carried = (
-          <>
-            <CornerDownRightIcon
-              aria-hidden="true"
-              className="size-3.5 shrink-0 text-subtle-foreground"
-            />
-            <span className="font-mono text-xs text-subtle-foreground">{task.id}</span>
-            <span className="min-w-0 flex-1 truncate">{task.title}</span>
-            <StatusBadge status={taskStatus} vocab={vocab} />
-          </>
-        );
-        return link === null ? (
-          <span className="flex w-full min-w-0 items-center gap-2" title={task.title}>
-            {carried}
-          </span>
-        ) : (
-          <a
-            className="flex w-full min-w-0 items-center gap-2 rounded-md hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-            href={link.href}
-            onClick={(event) => followInApp(event, link.follow)}
-            title={task.title}
-          >
-            {carried}
-          </a>
-        );
-      },
+      cell: ({ row }) => (
+        <TaskCell row={row.original} sessionChatLink={sessionChatLink} vocab={vocab} />
+      ),
       id: "task",
       ...(peek ? {} : { minSize: 120, size: 240 }),
       meta: {

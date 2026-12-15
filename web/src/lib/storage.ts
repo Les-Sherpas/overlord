@@ -3,36 +3,52 @@ import type { StringStore } from "@overlord/core/stringStore";
 import { useCallback, useState } from "react";
 
 /**
- * The browser's localStorage, read and written without throwing: private mode or a full store refuses, and a choice
- * then holds for this visit only.
+ * A web `Storage` as a `StringStore`, read and written without throwing: private mode or a full store refuses, a read
+ * then answers null and a write false. `storage` is called on each access, since touching `window.localStorage` itself
+ * can throw.
+ */
+function webStore(storage: () => Storage): StringStore {
+  return {
+    read: (key) => {
+      try {
+        return storage().getItem(key);
+      } catch {
+        return null;
+      }
+    },
+    write: (key, value) => {
+      try {
+        if (value === null) {
+          storage().removeItem(key);
+        } else {
+          storage().setItem(key, value);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+/** The browser's localStorage as a `StringStore`: what every remembered choice in the app is kept in. */
+export const browserStore: StringStore = webStore(() => window.localStorage);
+
+/** This tab's session storage as a `StringStore`: a reload keeps it, closing the tab forgets it. */
+export const tabStore: StringStore = webStore(() => window.sessionStorage);
+
+/**
+ * The browser's localStorage, read without throwing: private mode or a full store refuses, and a choice then holds for
+ * this visit only.
  */
 export function readStored(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
+  return browserStore.read(key);
 }
 
 /** Store `value` under `key`, or drop the key for null; false when the store refused. */
 export function writeStored(key: string, value: string | null): boolean {
-  try {
-    if (value === null) {
-      window.localStorage.removeItem(key);
-    } else {
-      window.localStorage.setItem(key, value);
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  return browserStore.write(key, value);
 }
-
-/** The browser's localStorage as a `StringStore`: what every remembered choice in the app is kept in. */
-export const browserStore: StringStore = {
-  read: readStored,
-  write: writeStored,
-};
 
 /**
  * A value read from `key` once, then held in this component's state; a new `key` reads its own stored value in the same

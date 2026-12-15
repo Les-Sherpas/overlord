@@ -31,6 +31,7 @@ import { isScoutSource } from "@overlord/core/settings/scoutSource";
 import { cn } from "cn";
 import { LockIcon, RefreshCwIcon, RotateCcw, Trash2 } from "lucide-react";
 import { memo, useCallback, useEffect, useId, useRef } from "react";
+import { Callout } from "@/components/panel/Callout";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -43,7 +44,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/components/ui/use-mobile";
-import { Callout } from "./Callout";
 import { AccessControl } from "./controls/AccessControl";
 import { AllowlistControl } from "./controls/AllowlistControl";
 import { ChoiceControl } from "./controls/ChoiceControl";
@@ -317,49 +317,69 @@ export const Row = memo(function Row({
           row={row}
         />
       ) : null}
-      <AlertDialog
-        onOpenChange={(open) => (open ? null : state.cancelAsking())}
-        open={state.asking !== null}
-      >
-        {/* Back on the row's control once answered: a choice asked from its list has no opener left to go back to. */}
-        <AlertDialogContent
-          finalFocus={() => box.current?.querySelector<HTMLElement>(FOCUSABLE) ?? true}
-        >
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              <Ticks text={row.label} />
-            </AlertDialogTitle>
-            <AlertDialogDescription>{state.asking?.question ?? ""}</AlertDialogDescription>
-            {/* A switch's note says what each side does: the consequence the owner confirms. */}
-            {row.control.k === "switch" && row.note !== "" ? (
-              <p className="text-muted-foreground text-sm">
-                <Ticks text={row.note} />
-              </p>
-            ) : null}
-            {warning === "" ? null : (
-              <p className="text-foreground text-sm">
-                <Ticks text={warning} />
-              </p>
-            )}
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <Button
-              onClick={() => {
-                // The control is disabled while the write runs: focus goes back to it once the re-read is in.
-                refocusAfterWrite();
-                state.confirmAsking();
-              }}
-              variant={warning === "" ? "default" : "destructive"}
-            >
-              {state.asking?.verb ?? ""}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        asking={state.asking}
+        finalFocus={() => box.current?.querySelector<HTMLElement>(FOCUSABLE) ?? true}
+        onCancel={state.cancelAsking}
+        onConfirm={() => {
+          // The control is disabled while the write runs: focus goes back to it once the re-read is in.
+          refocusAfterWrite();
+          state.confirmAsking();
+        }}
+        row={row}
+        warning={warning}
+      />
     </li>
   );
 });
+
+/** The confirmation a row's write asks for first: the setting, the question, what it changes, and the verb that writes. */
+function ConfirmDialog({
+  asking,
+  finalFocus,
+  onCancel,
+  onConfirm,
+  row,
+  warning,
+}: {
+  readonly asking: { readonly question: string; readonly verb: string } | null;
+  readonly finalFocus: () => HTMLElement | true;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+  readonly row: SettingRow;
+  readonly warning: string;
+}) {
+  return (
+    <AlertDialog onOpenChange={(open) => (open ? null : onCancel())} open={asking !== null}>
+      {/* Back on the row's control once answered: a choice asked from its list has no opener left to go back to. */}
+      <AlertDialogContent finalFocus={finalFocus}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            <Ticks text={row.label} />
+          </AlertDialogTitle>
+          <AlertDialogDescription>{asking?.question ?? ""}</AlertDialogDescription>
+          {/* A switch's note says what each side does: the consequence the owner confirms. */}
+          {row.control.k === "switch" && row.note !== "" ? (
+            <p className="text-muted-foreground text-sm">
+              <Ticks text={row.note} />
+            </p>
+          ) : null}
+          {warning === "" ? null : (
+            <p className="text-foreground text-sm">
+              <Ticks text={warning} />
+            </p>
+          )}
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <Button onClick={onConfirm} variant={warning === "" ? "default" : "destructive"}>
+            {asking?.verb ?? ""}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
 
 /** The confirmation before a listed scout comes off the list: what Remove does to it, and the button that does it. */
 function RemoveDialog({
