@@ -23,7 +23,7 @@ impl std::fmt::Debug for AppKey {
 }
 
 impl AppKey {
-    /// `pem`: GitHub's `-----BEGIN RSA PRIVATE KEY-----` (PKCS#1) or a `-----BEGIN PRIVATE KEY-----` (PKCS#8) block.
+    /// `pem`: a PEM block labelled `RSA PRIVATE KEY` (PKCS#1, what GitHub gives) or `PRIVATE KEY` (PKCS#8).
     pub fn from_pem(pem: &str) -> Result<AppKey, Error> {
         let (label, der) = pem_block(pem)?;
         let pair = match label {

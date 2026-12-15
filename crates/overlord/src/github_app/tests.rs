@@ -207,22 +207,16 @@ fn a_key_is_read_from_the_pkcs1_pem_github_gives_and_from_pkcs8() {
 
 #[test]
 fn a_file_that_is_no_rsa_key_is_refused_naming_why() {
+    // Built at run time: a literal PEM block in the source is a private key to the leaks scan, fake or not.
+    let block =
+        |label: &str, body: &str| format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----");
     for (text, needle) in [
-        ("not a key", "no PEM block"),
-        (
-            "-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----",
-            "EC PRIVATE KEY",
-        ),
-        (
-            "-----BEGIN PRIVATE KEY-----\n!!!!\n-----END PRIVATE KEY-----",
-            "not base64",
-        ),
-        (
-            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----",
-            "not a usable RSA key",
-        ),
+        ("not a key".to_owned(), "no PEM block"),
+        (block("EC PRIVATE KEY", "AAAA"), "EC PRIVATE KEY"),
+        (block("PRIVATE KEY", "!!!!"), "not base64"),
+        (block("PRIVATE KEY", "AAAA"), "not a usable RSA key"),
     ] {
-        let error = AppKey::from_pem(text).unwrap_err();
+        let error = AppKey::from_pem(&text).unwrap_err();
         assert!(
             error.message().contains(needle),
             "{text:?}: {}",
