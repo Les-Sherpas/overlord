@@ -90,9 +90,13 @@ pub fn write_listed(env: &Env, url: &str, models: &[ModelInfo]) -> Result<Writte
     if models.is_empty() {
         return Ok(Written::Unchanged);
     }
-    let key_file = StateDir::resolve(env)
-        .map_err(|e| MimicError::Config(e.message().to_owned()))?
-        .mimic_key_file();
+    // Under session isolation every omp reads the sessions' gateway key: overlordd's own key stays its own.
+    let key_file = match crate::isolation::models_key_file(env) {
+        Some(gateway) => gateway,
+        None => StateDir::resolve(env)
+            .map_err(|e| MimicError::Config(e.message().to_owned()))?
+            .mimic_key_file(),
+    };
     let text = render(url, &key_file, models);
     let path = file(env);
     let failed = |what: &str, e: std::io::Error| {

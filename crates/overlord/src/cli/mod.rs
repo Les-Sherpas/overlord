@@ -17,6 +17,7 @@ mod credential;
 mod cron;
 mod doctor;
 pub mod enroll;
+pub mod github;
 pub(crate) mod guard;
 mod jobs;
 pub mod lavish;

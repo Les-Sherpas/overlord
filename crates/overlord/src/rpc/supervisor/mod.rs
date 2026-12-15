@@ -148,6 +148,9 @@ pub struct SupervisorOptions {
     /// `rpc.hibernate-after-minutes` (`overlordd.json`), resolved once here: how long a child stays idle before it is
     /// hibernated (see the module's doc). `None`: never (the setting at 0, the supervisor tests).
     pub hibernate_after: Option<Duration>,
+    /// Who each child runs as (session isolation): its launch gets the session's user and area, and its end releases
+    /// them. `None`: overlordd's own user.
+    pub users: Option<Arc<dyn crate::isolation::SessionUsers>>,
 }
 
 impl std::fmt::Debug for SupervisorOptions {
@@ -952,7 +955,25 @@ impl Supervisor {
                 ));
             }
         }
+        if outlived.is_none() {
+            self.release_user(session);
+        }
         Ok(outlived)
+    }
+
+    /// The session ended for good: its Unix user's lease and area go back (session isolation). Not while overlordd
+    /// stops (its sessions resume on theirs), nor while the session has an entry again.
+    fn release_user(&self, session: &str) {
+        let Some(users) = &self.0.opts.users else {
+            return;
+        };
+        {
+            let state = self.lock();
+            if state.closing || state.entries.contains_key(session) {
+                return;
+            }
+        }
+        users.release(session);
     }
 
     /// [`Supervisor::stop`] for a relaunch on the same session file: the temp directory stays, so the conversation that
@@ -1015,6 +1036,7 @@ impl Supervisor {
         drop(state);
         self.changed();
         self.purge_tmpdir(session);
+        self.release_user(session);
         true
     }
 

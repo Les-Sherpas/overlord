@@ -244,8 +244,10 @@ Answer, refs only:
   the whole value. Every ref must be of the grant's provider.
 - `command` holding a ref or a value handed out is refused: `refs go in env, file or stdin, never in the command`.
 - `command` running an output transform (`rev`, `xxd`, `od`, `hexdump`, `base64`, `cut`, `tr`, `sed`, `awk`, `fold`,
-  `iconv`, `openssl`, a compressor, `split`, `dd`…), directly, behind a wrapper or inside `bash -c` text, or that does
-  not parse, is refused: the cleaner matches literal forms only, so a command that re-encodes its output is not run.
+  `iconv`, `openssl`, a compressor, `split`, `dd`…), directly, after assignments (`A=1`, `A+=1`), behind a wrapper or
+  inside a shell's text (`bash -o pipefail -c`, `mksh -c`, `fish --command=`; every operand of a shell given `-c` is
+  read as text), or that does not parse, is refused: the cleaner matches literal forms only, so a command that
+  re-encodes its output is not run.
 - Steps:
   1. Validate; at least one ref.
   2. Send `vault` `resolve {grant, refs}` to the grant's node. It answers `resolved` with each ref's value (`op read

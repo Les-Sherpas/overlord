@@ -90,7 +90,9 @@ async fn is_refused_on_every_route_the_allowlist_leaves_out_writes_first() {
         // deciding; `/artifacts` is a session's own to publish, list and end (`lavish_service` and `api_artifacts`
         // test who may).
         // `/vault/clean` and `POST /vault/scan` are every session's extensions' cleaning and secret scan.
+        // `POST /github/token` is a session's GitHub token (`api_github` tests who may).
         if path.starts_with("/auth/")
+            || (method == "POST" && path == "/github/token")
             || path.starts_with("/artifacts")
             || path == "/vault/clean"
             || (method == "POST" && path == "/vault/scan")
