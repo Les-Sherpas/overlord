@@ -16,7 +16,7 @@ import { postFailure, postNotice } from "@/lib/notify";
 import { withDock } from "../../../.storybook/dock";
 import { MainOffline } from "./MainOffline";
 import { NotAnswering } from "./NotAnswering";
-import { TabBar } from "./Shell";
+import { SHELL_FRAME, TabBar } from "./Shell";
 import { SidebarRailPanel } from "./SidebarRailPanel";
 import { StatusStrip } from "./StatusStrip";
 
@@ -110,7 +110,7 @@ function Window({
 }) {
   return (
     <StreamStateContext.Provider value={{ lostSince: alarms ? LOST_SINCE : null }}>
-      <SidebarProvider className="h-svh flex-col bg-card">
+      <SidebarProvider className={SHELL_FRAME}>
         {alarms ? (
           <>
             <NotifyLayer />

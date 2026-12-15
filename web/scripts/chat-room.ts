@@ -5,7 +5,8 @@
  * chat is never covered: with every pending item, banner and pop-up at once (`Features/Shell/Home`'s
  * `*EverythingAtOnce` stories), at two phone and two desk sizes, the thread keeps at least MIN_LOG_SHARE of the window's
  * height and MIN_LOG_WIDTH px of width, nothing else is drawn on its centre, and the message box stays inside the
- * window, uncovered, and takes the focus. The pending bar opens on a tap and one more tap gives the whole chat back.
+ * window, uncovered, and takes the focus. The pending bar opens on a tap and one more tap gives the whole chat back. On a
+ * phone, with an iOS keyboard up, Send stays above it, uncovered, with no tab bar, and one tap sends.
  * Exits non-zero naming every case and measure that failed.
  */
 import { join, normalize } from "node:path";
@@ -31,6 +32,78 @@ const DESKS: readonly Size[] = [
 ];
 
 type Case = { readonly story: string; readonly sizes: readonly Size[]; readonly touch: boolean };
+
+/** An iOS keyboard's height at a phone's width (the iPhone's 336px with its bar, a little less on a narrower screen). */
+const KEYBOARD_PX = 336;
+
+/**
+ * Before the page loads, on a phone: a visual viewport the check moves as iOS Safari does when its keyboard opens. The
+ * layout keeps its full height and only the visible part shrinks, which no desktop browser does by itself.
+ */
+const FAKE_IOS_VIEWPORT = `(() => {
+  let keyboard = 0;
+  const view = new EventTarget();
+  Object.defineProperties(view, {
+    height: { get: () => innerHeight - keyboard },
+    offsetTop: { value: 0 },
+    scale: { value: 1 },
+    width: { get: () => innerWidth },
+  });
+  Object.defineProperty(window, "visualViewport", { configurable: true, value: view });
+  window.__keyboard = (px) => {
+    keyboard = px;
+    view.dispatchEvent(new Event("resize"));
+  };
+})();`;
+
+/**
+ * With an iOS keyboard up: Send sits wholly in what the screen still shows, nothing covers it, no tab bar shows, and one
+ * tap on it sends the message, the box keeping its focus.
+ */
+async function keyboardUp(page: Page): Promise<string[]> {
+  const box = page.locator("[data-composer] textarea");
+  await box.tap();
+  await box.fill("Ship it");
+  // `__keyboard` is FAKE_IOS_VIEWPORT's, in the page: an expression, so no type is claimed for it here.
+  await page.evaluate(`window.__keyboard(${KEYBOARD_PX})`);
+  await page.waitForTimeout(300);
+  const send = page.locator("[data-composer]").getByRole("button", { name: "Send" });
+  const seen = await page.evaluate(() => {
+    const view = window.visualViewport;
+    const button = [...document.querySelectorAll<HTMLButtonElement>("[data-composer] button")].find(
+      (b) => b.getAttribute("aria-label") === "Send" || b.textContent?.trim() === "Send",
+    );
+    const tabs = document.querySelector<HTMLElement>('nav[aria-label="Sections"]');
+    if (button === undefined || view === null) {
+      return { covered: "no Send button", inside: false, tabs: false };
+    }
+    const r = button.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {
+      covered: hit !== null && button.contains(hit) ? null : `${hit?.tagName ?? "nothing"}`,
+      inside: r.top >= view.offsetTop && r.bottom <= view.offsetTop + view.height,
+      tabs: tabs?.checkVisibility() === true,
+    };
+  });
+  const out: string[] = [];
+  if (!seen.inside) {
+    out.push("with the keyboard up, Send is not wholly above the keyboard");
+  }
+  if (seen.covered !== null) {
+    out.push(`with the keyboard up, Send is covered by ${seen.covered}`);
+  }
+  if (seen.tabs) {
+    out.push("with the keyboard up, the tab bar shows");
+  }
+  if (out.length === 0) {
+    await send.tap();
+    const focused = await box.evaluate((el) => document.activeElement === el);
+    if (!focused) {
+      out.push("tapping Send took the focus from the message box");
+    }
+  }
+  return out;
+}
 const CASES: readonly Case[] = [
   { sizes: PHONES, story: "features-shell-home--on-a-phone-everything-at-once", touch: true },
   { sizes: DESKS, story: "features-shell-home--at-the-desk-everything-at-once", touch: false },
@@ -205,6 +278,9 @@ async function main(dir: string): Promise<number> {
           viewport: { height: size.height, width: size.width },
         });
         const page = await context.newPage();
+        if (touch) {
+          await page.addInitScript(FAKE_IOS_VIEWPORT);
+        }
         await page.goto(`${server.url}iframe.html?id=${story}&viewMode=story`);
         await page.locator('[role="log"]').waitFor({ timeout: 20_000 });
         await page.locator('[data-slot="pending-bar"]').waitFor({ timeout: 20_000 });
@@ -223,6 +299,9 @@ async function main(dir: string): Promise<number> {
         }
         const after = await measure(page);
         problems.push(...failuresOf(after, size).map((p) => `after one tap closed it: ${p}`));
+        if (touch) {
+          problems.push(...(await keyboardUp(page)));
+        }
         console.log(
           `${problems.length === 0 ? "ok  " : "FAIL"} ${name}: thread ${Math.round(before.logHeight)}×${Math.round(before.logWidth)}px`,
         );

@@ -9,6 +9,7 @@ import { ThemeProvider } from "next-themes";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { tabStore } from "@/lib/storage";
+import { startVisualViewport } from "@/lib/visualViewport";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { RouteError, RoutePending } from "./components/RouteError";
 import { TooltipProvider } from "./components/ui/tooltip";
@@ -59,6 +60,7 @@ composerDrafts.restoreCarried(tabStore);
 restoreAskDrafts(tabStore);
 startReading();
 startColourTheme();
+startVisualViewport();
 
 createRoot(root).render(
   <StrictMode>
