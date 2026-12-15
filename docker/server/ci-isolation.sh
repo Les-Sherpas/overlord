@@ -7,7 +7,9 @@
 #   - overlordd holds no capability, its spawner exactly the three, both under umask 0007;
 #   - a session user reads none of the files overlordd made in its state dir, nor lists it; the spawner runs commands as
 #     a pool user (uid, no capability, no new privileges), signals and reaps them, and refuses overlordd's own user;
-#   - nothing in the state dir is readable by others.
+#   - nothing in the state dir is readable by others;
+#   - the mimic, caddy and chrome roles reach their command as their user and primary group, in their 0700/0750
+#     directory, with every capability but the service's dropped (a stand-in binary for proxyd, caddy and overlord).
 # Usage: ci-isolation.sh <overlord binary>. Leaves the host's /var/lib/overlord* as it made them (a throwaway host).
 set -euo pipefail
 
@@ -116,6 +118,19 @@ err=$(as overlord-s01 ls "$S" 2>&1 >/dev/null || true)
 case $err in *"Permission denied"*) ok "s01 cannot list the state dir" ;; *) bad "s01 lists the state dir: ${err:-no error}" ;; esac
 err=$(as overlord-main cat "$S/api-token" 2>&1 >/dev/null || true)
 case $err in *"Permission denied"*) ok "main cannot read api-token (EACCES)" ;; *) bad "main reads api-token: ${err:-no error}" ;; esac
+
+# --- a main session on a host that started empty: setup made the shared agent dir and omp's key before overlordd ran
+agent=/var/lib/overlord/.local/share/overlord/agent
+key=/var/lib/overlord/.local/share/overlord/omp/credential.key
+mode=$(docker exec "$c" stat -c '%U:%G %a' "$agent")
+[ "$mode" = "overlord:overlord-main 2770" ] && ok "the agent dir is overlord:overlord-main 2770" || bad "the agent dir is $mode"
+mode=$(docker exec "$c" stat -c '%U:%G %a' "$key")
+[ "$mode" = "overlord:overlord-main 640" ] && ok "credential.key is overlord:overlord-main 640" || bad "credential.key is $mode"
+[ "$(as overlord-main sh -c "base64 -d '$key' | wc -c")" = 32 ] && ok "main reads a 32-byte credential key" \
+  || bad "main reads no 32-byte key from credential.key"
+as overlord-main sqlite3 "$agent/probe.db" 'create table t(x); insert into t values (1);' \
+  && ok "main opens a database in the agent dir" || bad "main cannot open a database in the agent dir"
+as overlord-main rm -f "$agent/probe.db"
 open=$(as overlord find "$S" -xdev \( -type f -o -type d \) -perm /o+r -print | grep -v -x "$S" || true)
 [ -z "$open" ] && ok "nothing under the state dir is readable by others" || bad "readable by others: $open"
 
@@ -133,6 +148,35 @@ case $err in *"Permission denied"*) ok "a spawned session cannot read api-token 
 client refused overlord </dev/null >/dev/null && ok "the spawner refuses overlordd's own user" || bad "the spawner ran as overlordd's user"
 client signal-sleeper overlord-s02 </dev/null && ok "a session's child is signalled through the spawner" || bad "signals"
 client reap overlord-s02 </dev/null && ok "a reap kills every process of the pool user (the container's /proc)" || bad "reap"
+
+# --- the other roles, through the real entrypoint and their service's capabilities, into the directories setup made
+# theirs alone: root there holds no DAC_OVERRIDE, so only their own user can enter them.
+probe=$project/probe
+printf '#!/bin/sh\necho "probe $(id -un):$(id -gn) $(pwd)"\n' >"$probe"
+chmod 0755 "$probe"
+sudo install -d -m 0755 /etc/caddy
+sudo touch /etc/caddy/aws-credentials
+for d in mimic:750 caddy:700 overlord-chrome:700; do
+  mode=$(stat -c %a "/var/lib/${d%%:*}")
+  [ "$mode" = "${d#*:}" ] && ok "/var/lib/${d%%:*} is ${d#*:}" || bad "/var/lib/${d%%:*} is $mode, setup makes it ${d#*:}"
+done
+# role_reaches <user:group> <dir> <command...>: the role's command ran as that user and primary group, in that directory.
+role_reaches() {
+  local who=$1 dir=$2 out
+  shift 2
+  out=$("$@" 2>&1 || true)
+  case $out in
+    *"probe $who $dir"*) ok "the ${who%%:*} role runs its command as $who in $dir" ;;
+    *) bad "the ${who%%:*} role did not reach its command as $who in $dir: $out" ;;
+  esac
+}
+role_reaches mimic:mimic /var/lib/mimic compose run --rm --no-deps -T -v "$probe:/usr/bin/proxyd:ro" mimic
+role_reaches caddy:caddy /var/lib/caddy compose --profile edge run --rm --no-deps -T -e OVERLORD_FQDN=ci.invalid \
+  -v "$probe:/usr/local/bin/caddy:ro" caddy
+# The chrome service's image is the server's plus Chrome, which CI does not build: the same entrypoint, its options.
+role_reaches overlord-chrome:overlord-cdp /var/lib/overlord-chrome docker run --rm --read-only --cap-drop ALL \
+  --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges:true \
+  -v /var/lib/overlord-chrome:/var/lib/overlord-chrome -v "$probe:/opt/overlord/bin/overlord:ro" overlord-server:ci chrome
 
 compose down --timeout 20 >/dev/null 2>&1 || true
 exit "$fail"
