@@ -5,7 +5,9 @@
 //!
 //! Overlord ships no client: each install registers its own in Google Cloud Console, of type "Desktop app" (a public
 //! client: Google accepts its `http://localhost` and `http://127.0.0.1` redirect URIs on any port without registering
-//! them, and PKCE binds a code to the server that asked for it). Its id is the host-wide setting
+//! them, and PKCE binds a code to the server that asked for it) or, with [`CLIENT_TYPE_SETTING`] `web`, "Web
+//! application", whose registered redirect URIs are `<each web origin>/api/auth/google/callback`, so a browser off this
+//! machine returns straight to the app and never pastes. Its id is the host-wide setting
 //! [`CLIENT_ID_ROW`] (`overlordd.json`'s [`CLIENT_ID_SETTING`], else that environment variable); its secret is the perso
 //! secret [`OVERLORD_SECRETS`]`.google_client_secret`, else `overlordd.json`'s [`CLIENT_SECRET_SETTING`], else that
 //! environment variable. The file is the first sign-in's way in: before one, no panel can approve a `secret set`.
@@ -29,6 +31,32 @@ pub const CLIENT_ID_SETTING: &str = "OVERLORD_GOOGLE_CLIENT_ID";
 /// The `overlordd.json` key, and the environment variable, the client secret falls back to when the secrets store
 /// holds none.
 pub const CLIENT_SECRET_SETTING: &str = "OVERLORD_GOOGLE_CLIENT_SECRET";
+/// The `overlordd.json` key, and the environment variable, naming the client's type in Google Cloud Console:
+/// `desktop` (unset) or `web`.
+pub const CLIENT_TYPE_SETTING: &str = "OVERLORD_GOOGLE_CLIENT_TYPE";
+
+/// The type of this install's client, which decides the redirect URI a sign-in names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientType {
+    /// Google returns to a loopback address only: this listener's, or the paste from another machine.
+    Desktop,
+    /// Google returns to a web origin's callback, registered in the console.
+    Web,
+}
+
+/// [`CLIENT_TYPE_SETTING`]: unset or empty is `desktop`; anything but `desktop` or `web` is refused, never guessed.
+pub fn client_type(env: &Env) -> Result<ClientType, Error> {
+    match daemon_setting(env, CLIENT_TYPE_SETTING)?
+        .as_deref()
+        .map(str::trim)
+    {
+        None | Some("" | "desktop") => Ok(ClientType::Desktop),
+        Some("web") => Ok(ClientType::Web),
+        Some(other) => Err(Error::refused(format!(
+            "{CLIENT_TYPE_SETTING} is `desktop` or `web`, not `{other}`"
+        ))),
+    }
+}
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";

@@ -10239,7 +10239,7 @@
         ],
         "responses": {
           "302": {
-            "description": "To Google's authorization endpoint (PKCE S256, scope `openid email`), whose redirect URI is this Host's callback on loopback, else 127.0.0.1's at this listener's port; to `/login?error=disabled` when `OVERLORD_AUTH_ALLOW` lists nobody"
+            "description": "To Google's authorization endpoint (PKCE S256, scope `openid email`), whose redirect URI is, for a `web` client (`OVERLORD_GOOGLE_CLIENT_TYPE`), the callback under the web origin whose host is this Host, else under the first; for a `desktop` client, this Host's callback on loopback, else 127.0.0.1's at this listener's port; to `/login?error=disabled` when `OVERLORD_AUTH_ALLOW` lists nobody"
           },
           "400": {
             "description": "The query does not fit",
