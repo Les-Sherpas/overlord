@@ -181,6 +181,8 @@ overlord's interface is a calm, dense console for watching and steering a worksp
 
 ## Rules for every screen
 
+1. **Rule one: the main session's chat is never covered.** Nothing ever takes place over the main session chat or prevents the user from reading it or writing to it: no alert, question, approval, banner, toast, sheet or panel, on any screen size. The consequence: what waits on the owner (questions, approvals, stalled or stopped sessions) is one compact one-line bar over the composer (`features/chat/PendingDock`) that the owner opens on demand. Anything opened (that bar's sheet or region, the dock, a dialog) closes back to the full chat in one tap. Nothing pops up over it (`NoPopUpOverChat`), a banner is one line on a phone, and the queue scrolls inside a third of the window. `web/scripts/chat-room.ts` (`just web-chat-room`, part of `just web-gate`) enforces it in Chromium at 390×844, 360×740, 1024×768 and 1440×900, with every pending item, banner and pop-up at once. The thread must keep at least 40% of the window's height and 320px of width, nothing else may sit on its centre, and the message box must stay inside the window and take the focus.
+
 - **Stay quiet until called.** A screen at rest shows neutrals and primary only; a status tone appears only on a row whose state it names. If everything is tinted, nothing is.
 - **Draw a status as its full triplet** (soft fill, border, text), never as a saturated fill behind white text. Destructive buttons too.
 - **Name tokens, never colours.** Components write `bg-ok-soft` or `text-destructive`, never an `rgb()` or a Tailwind palette colour. A new colour goes into the semantic layer, in both `:root` and `.dark`, before use.

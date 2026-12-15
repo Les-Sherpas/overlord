@@ -378,7 +378,8 @@ export function Transcript({
 
   return (
     <RowContexts irc={irc} open={open}>
-      <div className="relative flex min-h-0 flex-1 flex-col" ref={frame}>
+      {/* At the desk the thread keeps 40% of the window whatever sits under it (DESIGN.md rule one, `scripts/chat-room.ts`). */}
+      <div className="relative flex min-h-0 flex-1 flex-col md:min-h-[40dvh]" ref={frame}>
         <div
           // A log: additions are announced once the turn settles, never per streamed token.
           aria-busy={state.busy}

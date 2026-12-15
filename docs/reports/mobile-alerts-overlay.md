@@ -1,5 +1,5 @@
-# Mobile: questions and alerts no longer swallow the chat
+# The main session's chat is never covered
 
-Screenshots of the phone home before and after, at 390×844 and 360×740 (`docs/reports/mobile-alerts-overlay/before/`, `after/`), taken from the `Features/Shell/Home` stories (`OnAPhone*`) in a real browser.
+Screenshots of the home before and after, at 390×844 and 360×740 on a phone and 1440×900 and 1024×768 at the desk (`docs/reports/mobile-alerts-overlay/before/`, `after/`), taken from the `Features/Shell/Home` stories (`OnAPhone*`, `AtTheDesk*`) in a headless browser.
 
-On a phone, what waits on the owner (questions, approvals, stalled sessions) is one 44px bar over the composer, "Needs you · 2 asks · Ann stalled · 2 approvals" with a count. Tapping it opens a bottom sheet, at most 80% of the screen, that scrolls. An approval that was answered leaves the chat and is posted to the notifications' centre.
+DESIGN.md's rule one: nothing ever takes place over the main session chat or prevents the user from reading it or writing to it. What waits on the owner (questions, approvals, stalled or stopped sessions) is one 44px "Needs you" bar over the composer with a count, at every size. A tap opens it: a bottom sheet on a phone, a scrolling region under the bar at the desk. One tap closes it. An answered approval leaves the chat for the notifications centre. Nothing pops up over the main chat, a banner is one line, and the queue and the work lines scroll inside a share of the window. `web/scripts/chat-room.ts` (`just web-chat-room`, in `just web-gate`) measures it.

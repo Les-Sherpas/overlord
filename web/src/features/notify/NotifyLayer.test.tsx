@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { notifications, postFailure, postNotice } from "@/lib/notify";
 import { posted } from "@/test/notices";
 import { NotifyLayer } from "./NotifyLayer";
+import { NoPopUpOverChat } from "./PopUp";
 
 const signOutFailed = () =>
   postFailure("Couldn't sign out", "The network dropped the request.", { area: "Account" });
@@ -39,6 +40,17 @@ describe("what pops up", () => {
     expect(answers).toEqual(["keep"]);
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(posted()).toEqual([]);
+  });
+
+  it("pops nothing over the main session's chat, and shows what waited once the chat is left", async () => {
+    const chat = render(<NoPopUpOverChat />);
+    render(<NotifyLayer />);
+    act(() => void signOutFailed());
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Escape has no pop-up to dismiss while none shows: the failure is still there once the chat is gone.
+    await userEvent.keyboard("{Escape}");
+    chat.unmount();
+    expect(within(screen.getByRole("alert")).getByText("Couldn't sign out")).toBeTruthy();
   });
 
   it("keeps quiet for a warning, an FYI from an agent, a system failure and a success", () => {

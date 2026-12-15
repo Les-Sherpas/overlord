@@ -100,10 +100,17 @@ function renderPage() {
   );
 }
 
+/** Opens the "Needs you" bar over the message box, folded by default (DESIGN.md rule one), and returns its band. */
+async function openNeedsYou(): Promise<HTMLElement> {
+  const bar = await screen.findByRole("button", { name: /^Needs you: 1 ask\. Show/u });
+  await userEvent.click(bar);
+  return screen.getByRole("region", { name: "Needs you" });
+}
+
 describe("a worker's page", () => {
-  it("draws its question that no card holds over the message box, answered there in one tap", async () => {
+  it("draws its question that no card holds behind the bar over the message box, answered there in one tap", async () => {
     renderPage();
-    const band = await screen.findByRole("region", { name: "Needs you" });
+    const band = await openNeedsYou();
     expect(band.textContent).toContain("Ship it?");
     // The header says who it waits on.
     expect(screen.getByRole("button", { name: /Waits on you/u })).toBeTruthy();
@@ -119,7 +126,7 @@ describe("a worker's page", () => {
 
   it("is itself the button that opens its question over the message box, beside no Open of its own", async () => {
     renderPage();
-    const band = await screen.findByRole("region", { name: "Needs you" });
+    const band = await openNeedsYou();
     expect(within(band).queryByRole("button", { name: /^Open Ann's ask/u })).toBeNull();
     await userEvent.click(within(band).getByRole("button", { name: /Ship it\?/u }));
     expect(await screen.findByRole("dialog")).toBeTruthy();

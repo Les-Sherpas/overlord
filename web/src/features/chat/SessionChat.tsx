@@ -12,6 +12,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { createPopoverHandle } from "@/components/ui/popover";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { useDockOrNull } from "@/features/dock/DockProvider";
+import { NoPopUpOverChat } from "@/features/notify/PopUp";
 import { useReading } from "@/features/reading/reading";
 import { NodeBadge } from "@/features/sessions/NodeBadge";
 import { ChatActions, ChatTitle } from "./ChatHead";
@@ -42,7 +43,7 @@ export function SessionChat({
 }: {
   readonly session: string;
   readonly project: string;
-  /** What blocks the owner, drawn over the queue and the composer, under the thumb (the home's on a phone). */
+  /** What blocks the owner (the home's strip), in the chat's "Needs you" bar over the composer. */
   readonly needs?: ReactNode;
 }) {
   const {
@@ -132,6 +133,7 @@ export function SessionChat({
   return (
     // `reading`: the chat's text, measure and paper, set by Settings → Reading (`index.css`).
     <div className="reading flex h-full min-w-0 flex-col gap-3">
+      {isMain ? <NoPopUpOverChat /> : null}
       <PageHeader
         {...(phone && task !== null
           ? {
@@ -236,7 +238,8 @@ export function SessionChat({
           state={chat.state}
         />
         {/* Below the log, in the log's own column (`chat-column`): the composer's edges are the message text's. */}
-        <div className="chat-column flex min-w-0 flex-col gap-3">
+        {/* `min-h-0`: what waits and the queue give way before the thread does (DESIGN.md rule one). */}
+        <div className="chat-column flex min-h-0 min-w-0 flex-col gap-3">
           <PendingDock count={pending.count} line={pending.line}>
             {isMain || panel === undefined ? null : (
               <OwnerAsks all={panel.asks} asks={ownerAsks} project={project} vocab={words} />
@@ -245,8 +248,8 @@ export function SessionChat({
             <UserApprovals main={isMain} project={project} session={session} />
             <NodeApprovals session={session} />
           </PendingDock>
-          {/* A long queue scrolls in a third of the screen on a phone: it never pushes the box off. */}
-          <div className="flex min-w-0 flex-col empty:hidden max-md:max-h-[30dvh] max-md:overflow-y-auto">
+          {/* A long queue scrolls in a third of the window: it never pushes the thread or the box off (rule one). */}
+          <div className="flex min-w-0 flex-col empty:hidden max-h-[30dvh] overflow-y-auto">
             <Queued
               deliver={deliver}
               dismiss={dismiss}

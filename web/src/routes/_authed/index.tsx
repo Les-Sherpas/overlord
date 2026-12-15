@@ -8,7 +8,6 @@ import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { z } from "zod";
 import { PageHeader } from "@/components/page/PageHeader";
 import { QueryWait } from "@/components/RouteError";
-import { useIsMobile } from "@/components/ui/use-mobile";
 import { SessionChat } from "@/features/chat/SessionChat";
 import { NeedsYou } from "@/features/home/NeedsYou";
 
@@ -44,8 +43,6 @@ function Home() {
   const { project } = Route.useSearch();
   const sessions = useQuery(sessionsQuery(project));
   const main = sessions.data?.find((s) => s.main);
-  // A phone's Brief is a sheet out of sight: what blocks the owner sits over the composer instead, under the thumb.
-  const phone = useIsMobile();
   return (
     <div className="h-full min-w-0">
       {sessions.data === undefined ? (
@@ -54,7 +51,8 @@ function Home() {
         <NoMain project={project} />
       ) : (
         <SessionChat
-          needs={phone ? <NeedsYou project={project} /> : undefined}
+          // What blocks the owner, in the chat's one "Needs you" bar over the composer at every size (DESIGN.md rule one).
+          needs={<NeedsYou className="" project={project} />}
           project={project}
           session={main.session}
         />

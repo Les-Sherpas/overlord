@@ -1,7 +1,7 @@
 import { popOf } from "@overlord/core/notify/notify";
 import { useEffect } from "react";
 import { notifications, useNotifications } from "@/lib/notify";
-import { PopUp } from "./PopUp";
+import { overMainChat, PopUp } from "./PopUp";
 import { FloatingWork } from "./WorkSlot";
 
 /** Each announcement in its live region; the same words said twice differ by a trailing space, so they are said again. */
@@ -33,6 +33,7 @@ export function NotifyLayer() {
         return;
       }
       if (
+        overMainChat() ||
         document.querySelector('[role="dialog"], [role="alertdialog"]:not([data-notify])') !== null
       ) {
         return;

@@ -5,13 +5,18 @@ import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { MainState } from "@overlord/core/shell/mainState";
 import type { RailLink } from "@overlord/core/shell/useShell";
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useEffect } from "react";
 import { fn } from "storybook/test";
 import { PAGE_MARGIN } from "@/components/page/PageHeader";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { SessionChat } from "@/features/chat/SessionChat";
 import { DockFrame } from "@/features/dock/Dock";
 import { NeedsYou } from "@/features/home/NeedsYou";
+import { NotifyLayer } from "@/features/notify/NotifyLayer";
+import { postFailure, postNotice } from "@/lib/notify";
 import { withDock } from "../../../.storybook/dock";
+import { MainOffline } from "./MainOffline";
+import { NotAnswering } from "./NotAnswering";
 import { TabBar } from "./Shell";
 import { SidebarRailPanel } from "./SidebarRailPanel";
 import { StatusStrip } from "./StatusStrip";
@@ -74,11 +79,47 @@ const ENTRIES = [
   ),
 ];
 
-/** The home as the shell draws it: the rail, the main session's chat, its Brief beside it, the footer strip. */
-function Window({ phone = false }: { readonly phone?: boolean }) {
+/** A stream lost long enough ago for the not-answering banner. */
+const LOST_SINCE = Date.now() - 10 * 60_000;
+
+/** Posts what would pop up: a decision from a session and a failure the owner caused. */
+function Notices() {
+  useEffect(() => {
+    postNotice({
+      action: { label: "Answer", run: () => undefined },
+      area: "Ask",
+      cause: "agent",
+      kind: "decision",
+      session: "Ann",
+      title: "Ship it?",
+    });
+    postFailure("Couldn't send", "The network dropped the request.", { area: "Chat" });
+  }, []);
+  return null;
+}
+
+/**
+ * The home as the shell draws it: the rail, the main session's chat, its Brief beside it, the footer strip. `alarms`
+ * adds everything that can call for the owner at once: the not-answering and main-offline banners, and pop-ups.
+ */
+function Window({
+  phone = false,
+  alarms = false,
+}: {
+  readonly phone?: boolean;
+  readonly alarms?: boolean;
+}) {
   return (
-    <StreamStateContext.Provider value={{ lostSince: null }}>
+    <StreamStateContext.Provider value={{ lostSince: alarms ? LOST_SINCE : null }}>
       <SidebarProvider className="h-svh flex-col bg-card">
+        {alarms ? (
+          <>
+            <NotifyLayer />
+            <Notices />
+            <NotAnswering />
+            <MainOffline home main="Lead" mainWord="Lead" now={Date.now()} project={PROJECT} />
+          </>
+        ) : null}
         <div className="relative flex min-h-0 w-full flex-1">
           <SidebarRailPanel
             child={null}
@@ -96,7 +137,7 @@ function Window({ phone = false }: { readonly phone?: boolean }) {
             <DockFrame>
               <div className="min-h-0 flex-1 overflow-y-auto" style={{ padding: PAGE_MARGIN }}>
                 <SessionChat
-                  needs={phone ? <NeedsYou project={PROJECT} /> : undefined}
+                  needs={<NeedsYou className="" project={PROJECT} />}
                   project={PROJECT}
                   session="Lead"
                 />
@@ -203,17 +244,21 @@ export const OnAPhoneWithAModel: Story = {
   },
 };
 
-/** A phone's home with what waits on the owner in place of the fixture's: the snapshot, the approvals, the node's. */
-function onAPhoneWith({
+/** The home with what waits on the owner in place of the fixture's: the snapshot, the approvals, the node's. */
+function homeWith({
   asks = [],
   stalled = [],
   approvals = [],
   nodeApprovals = [],
+  phone = true,
+  alarms = false,
 }: {
   readonly asks?: readonly AskJson[];
   readonly stalled?: readonly string[];
   readonly approvals?: readonly UserApproval[];
   readonly nodeApprovals?: readonly NodeApproval[];
+  readonly phone?: boolean;
+  readonly alarms?: boolean;
 }): Story {
   const snapshot: Snapshot = snapshotOf({
     ...fixture,
@@ -238,8 +283,8 @@ function onAPhoneWith({
     },
   });
   return {
-    args: { phone: true },
-    globals: { viewport: { isRotated: false, value: "mobile1" } },
+    args: { alarms, phone },
+    ...(phone ? { globals: { viewport: { isRotated: false, value: "mobile1" } } } : {}),
     parameters: {
       api: {
         ...meta.parameters.api,
@@ -314,16 +359,16 @@ const BREW: NodeApproval = {
 };
 
 /** On a phone with nothing waiting on the owner: the chat and the composer have the whole page. */
-export const OnAPhoneNothingWaits: Story = onAPhoneWith({});
+export const OnAPhoneNothingWaits: Story = homeWith({});
 
 /** On a phone with one ask waiting. */
-export const OnAPhoneOneWaits: Story = onAPhoneWith({ asks: [SHIP_IT] });
+export const OnAPhoneOneWaits: Story = homeWith({ asks: [SHIP_IT] });
 
 /**
  * On a phone as Loup saw it: three sessions stalled, and an approval answered a minute ago that ran. Only the stalled
  * sessions wait on the owner.
  */
-export const OnAPhoneStalledAndAnswered: Story = onAPhoneWith({
+export const OnAPhoneStalledAndAnswered: Story = homeWith({
   approvals: [ranJustNow()],
   stalled: ["Ann", "Bob", "Cy"],
 });
@@ -332,9 +377,24 @@ export const OnAPhoneStalledAndAnswered: Story = onAPhoneWith({
  * On a phone with five things waiting: a long ask, a one-tap ask, a stalled session, an admin merge and a node's
  * command; and an approval already answered, which waits on nobody.
  */
-export const OnAPhoneFiveWait: Story = onAPhoneWith({
+export const OnAPhoneFiveWait: Story = homeWith({
   approvals: [ADMIN_MERGE, ranJustNow()],
   asks: [LONG_ASK, SHIP_IT],
   nodeApprovals: [BREW],
   stalled: ["Ann"],
 });
+
+/** Everything that waits on the owner and every alarm at once: the five, three more stalled sessions, both banners, pop-ups. */
+const EVERYTHING = {
+  alarms: true,
+  approvals: [ADMIN_MERGE, ranJustNow()],
+  asks: [LONG_ASK, SHIP_IT],
+  nodeApprovals: [BREW],
+  stalled: ["Ann", "Bob", "Cy"],
+} as const;
+
+/** On a phone with everything at once: rule one's case (`scripts/chat-room.ts`). */
+export const OnAPhoneEverythingAtOnce: Story = homeWith(EVERYTHING);
+
+/** At the desk with everything at once, the Brief open in the dock beside the chat: rule one's case at the desk. */
+export const AtTheDeskEverythingAtOnce: Story = homeWith({ ...EVERYTHING, phone: false });

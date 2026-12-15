@@ -267,13 +267,21 @@ web-gen:
 
 [group('web')]
 [working-directory('web')]
-[doc("web/'s and packages/'s lint, typecheck and unit tests after an install from web/'s lockfile (the workspace root): what CI runs of web/ and packages/")]
-web-gate:
+[doc("web/'s and packages/'s lint, typecheck and unit tests after an install from web/'s lockfile (the workspace root), then DESIGN.md's rule one in Chromium (`web-chat-room`): what CI runs of web/ and packages/")]
+web-gate: && web-chat-room
     bun install --frozen-lockfile
     bun run lint
     bun run typecheck
     bun run coverage
     bun run vigie-client-check
+
+[group('web')]
+[working-directory('web')]
+[doc("DESIGN.md's rule one, measured: the static Storybook's home with everything pending, at 390×844, 360×740, 1024×768 and 1440×900 in Chromium (web/scripts/chat-room.ts)")]
+web-chat-room:
+    bunx playwright install chromium
+    bunx storybook build --quiet -o storybook-static
+    bun scripts/chat-room.ts storybook-static
 
 [group('web')]
 [working-directory('web')]
