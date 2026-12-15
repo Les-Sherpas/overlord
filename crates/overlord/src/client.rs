@@ -145,8 +145,25 @@ pub fn run(
     let width = help_width(env, terminal_columns());
     // `overlord lavish` is a plain command, not a leaf of the verb tree: it has no access class, no MCP tool and
     // nothing in the guard's table, and runs here with the client's own token.
-    if argv.first().map(String::as_str) == Some("lavish") {
-        return crate::cli::lavish::run(env, argv.get(1..).unwrap_or_default(), out, err);
+    // `overlord git-credential` and `overlord gh-shim` are plain commands too: a session's git and gh call them for a
+    // GitHub token, with the session's own token.
+    match argv.first().map(String::as_str) {
+        Some("lavish") => {
+            return crate::cli::lavish::run(env, argv.get(1..).unwrap_or_default(), out, err);
+        }
+        Some("git-credential") => {
+            return crate::cli::github::git_credential(
+                env,
+                argv.get(1..).unwrap_or_default(),
+                stdin,
+                out,
+                err,
+            );
+        }
+        Some("gh-shim") => {
+            return crate::cli::github::gh_shim(env, argv.get(1..).unwrap_or_default(), err);
+        }
+        _ => {}
     }
     // Help and usage errors are the registry's to print, offline.
     let Resolved::Run {
