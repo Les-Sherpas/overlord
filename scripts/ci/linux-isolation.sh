@@ -140,8 +140,7 @@ fi
 # The marker goes where the code user may write: it cannot reach a session's area.
 marks="$(mktemp -d)"
 chmod 1777 "$marks"
-# diff.external: repository config git runs on any `git diff` with a change (a recent git declines a repository's
-# core.fsmonitor it does not own, so that one proves nothing here).
+# diff.external: repository config git runs on any `git diff` with a change, as overlordd's footprint reads them.
 as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" sh -c "echo changed >>f && git config diff.external \"sh -c 'id -un >$marks/whoran' --\"" \
   || bad "planting diff.external"
 code_git() {
