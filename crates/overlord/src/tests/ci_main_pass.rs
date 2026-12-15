@@ -96,6 +96,16 @@ fn item_at(name: &str, state: &str, run: u64, attempt: u64) -> Value {
     }
 }
 
+/// `item` linked to its job's page (`…/runs/<run>/job/<job>`), which names no attempt.
+fn item_by_job(name: &str, state: &str, run: u64) -> Value {
+    let url = format!("https://github.com/o/r/actions/runs/{run}/job/4201");
+    if state == "PENDING" {
+        json!({"name": name, "status": "IN_PROGRESS", "detailsUrl": url})
+    } else {
+        json!({"name": name, "status": "COMPLETED", "conclusion": state, "detailsUrl": url})
+    }
+}
+
 /// Commit `n` of main with its checks; the rollup is `null` when there is none.
 fn commit(n: u64, subject: &str, checks: &[Value]) -> Value {
     json!({"oid": sha(n), "messageHeadline": subject, "author": {"name": "Ada"},
@@ -128,6 +138,19 @@ fn reran(n: u64, state: &str, run: u64) -> Value {
         &[
             item_at("main / rust", state, run, 2),
             item_at("main / web", web, run, 1),
+        ],
+    )
+}
+
+/// `ran`, its checks linked to their job's page: no attempt on either side of a restart.
+fn ran_by_job(n: u64, state: &str, run: u64) -> Value {
+    let web = if state == "FAILURE" { "SUCCESS" } else { state };
+    commit(
+        n,
+        &format!("change {n} (#{n})"),
+        &[
+            item_by_job("main / rust", state, run),
+            item_by_job("main / web", web, run),
         ],
     )
 }
