@@ -6,9 +6,9 @@ import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { BriefcaseBusinessIcon } from "lucide-react";
 import { PageHeader } from "@/components/page/PageHeader";
+import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import type { AttentionTone } from "@/features/table/rows";
 import { useDataTable } from "@/features/table/useDataTable";
-import { WorkspacePage } from "@/features/workspace/Page";
 import { roleColumns } from "./columns";
 import { SlotBoard } from "./SlotBoard";
 

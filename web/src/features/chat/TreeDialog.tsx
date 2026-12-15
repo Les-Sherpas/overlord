@@ -1,5 +1,6 @@
 import { useSessionTree } from "@overlord/core/chat/useSessionTree";
 import { cn } from "cn";
+import { ErrorLine } from "@/components/ErrorLine";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -89,15 +90,9 @@ export function TreeDialog({
           <p className="text-sm text-muted-foreground">There is no message to rewind to yet.</p>
         ) : null}
         {loadError === null ? null : (
-          <p className="text-sm text-destructive" role="alert">
-            Couldn't read the conversation: {loadError}
-          </p>
+          <ErrorLine>Couldn't read the conversation: {loadError}</ErrorLine>
         )}
-        {error === null ? null : (
-          <p className="text-sm text-destructive" role="alert">
-            {error}
-          </p>
-        )}
+        {error === null ? null : <ErrorLine>{error}</ErrorLine>}
         <DialogFooter>
           <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         </DialogFooter>

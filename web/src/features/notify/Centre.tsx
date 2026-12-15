@@ -9,7 +9,7 @@ import { cn } from "cn";
 import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { AskRow } from "@/features/asks/AskRow";
-import { WorkspacePage } from "@/features/workspace/Page";
+import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { notifications, useNotifications } from "@/lib/notify";
 import { Details } from "./Details";
 import { NoticeMark } from "./NoticeMark";

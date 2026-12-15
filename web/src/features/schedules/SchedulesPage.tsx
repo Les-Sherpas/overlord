@@ -5,8 +5,8 @@ import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { CalendarClockIcon } from "lucide-react";
 import { PageHeader } from "@/components/page/PageHeader";
+import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { useDataTable } from "@/features/table/useDataTable";
-import { WorkspacePage } from "@/features/workspace/Page";
 import { cronColumns } from "./columns";
 
 /** The Schedules page's view with nothing in its URL: on and off, by name. */

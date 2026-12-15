@@ -1,11 +1,11 @@
 import { cn } from "cn";
-import { ViewableImage } from "@/components/ImageViewer";
+import { ViewableImage } from "./ImageViewer";
 
-/** One picture the chat shows: where its bytes are (a data URI or the image route) and what to call it. */
-type ChatPicture = { readonly src: string; readonly name: string };
+/** One picture to show: where its bytes are (a data URI or the image route) and what to call it. */
+type Picture = { readonly src: string; readonly name: string };
 
-/** A picture as a thumbnail; a click opens it in the viewer. Every picture in the chat is drawn by this one. */
-export function ChatImage({ src, name }: ChatPicture) {
+/** A picture as a thumbnail; a click opens it in the viewer. Every picture in the chat and in asks is drawn by this one. */
+export function ImageThumb({ src, name }: Picture) {
   return (
     <ViewableImage className="inline-block align-top" name={name} src={src}>
       <img alt="" className="size-20 rounded-md object-cover ring-1 ring-foreground/10" src={src} />
@@ -20,7 +20,7 @@ export function ImageStrip({
   label,
 }: {
   readonly className?: string;
-  readonly images: readonly ChatPicture[];
+  readonly images: readonly Picture[];
   readonly label: string;
 }) {
   return (
@@ -28,7 +28,7 @@ export function ImageStrip({
       {images.map((image, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a picture is its place in the list.
         <li key={index}>
-          <ChatImage name={image.name} src={image.src} />
+          <ImageThumb name={image.name} src={image.src} />
         </li>
       ))}
     </ul>
@@ -38,7 +38,7 @@ export function ImageStrip({
 /** A message's or a result's pictures, numbered as they come: `Image 1 of 2`. */
 export function numbered(
   images: readonly { readonly data: string; readonly mimeType: string }[],
-): ChatPicture[] {
+): Picture[] {
   return images.map((image, index) => ({
     name: `Image ${index + 1} of ${images.length}`,
     src: `data:${image.mimeType};base64,${image.data}`,

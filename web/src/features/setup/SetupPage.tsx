@@ -17,6 +17,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Loader2, Shuffle } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef } from "react";
+import { ErrorLine } from "@/components/ErrorLine";
 import { PageHeader } from "@/components/page/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -243,10 +244,10 @@ function WorkspacesUnread({
 }) {
   return workspaces.isError ? (
     <div className="flex flex-col items-start gap-3 text-sm">
-      <p className="text-pretty text-destructive" role="alert">
+      <ErrorLine className="text-pretty" size="inherit">
         This Mac's {word(NO_VOCAB, "workspace", { many: true })} could not be read:{" "}
         {messageOf(workspaces.error)}
-      </p>
+      </ErrorLine>
       <Button
         disabled={workspaces.isFetching}
         focusableWhenDisabled

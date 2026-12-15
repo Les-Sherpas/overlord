@@ -1,6 +1,5 @@
 import { type ArtifactState, artifactsQuery, useEndArtifact } from "@overlord/api/artifacts/api";
 import { isClientError, messageOf } from "@overlord/api/errors";
-import { snapshotQuery } from "@overlord/api/snapshot";
 import { NO_VOCAB, type Vocab } from "@overlord/api/vocab";
 import { CLEAR_SELECTION } from "@overlord/core/artifacts/kit/messages";
 import {
@@ -11,7 +10,7 @@ import {
 import { useReveal } from "@overlord/core/artifacts/reveal";
 import { useArtifactFrame } from "@overlord/core/artifacts/useArtifactFrame";
 import { useCiting } from "@overlord/core/artifacts/useCiting";
-import { word } from "@overlord/core/vocab";
+import { vocabQuery, word } from "@overlord/core/vocab";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { MousePointerClickIcon, RotateCwIcon } from "lucide-react";
@@ -20,6 +19,7 @@ import { focusComposer, focusSend } from "@/components/cite/composerFocus";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Toggle } from "@/components/ui/toggle";
+import { useScheme } from "@/components/useScheme";
 import { DockFullScreen } from "@/features/dock/DockFullScreen";
 import { useCiteSink, useDock, useFocusRequest } from "@/features/dock/DockProvider";
 import { DockRow } from "@/features/dock/DockRow";
@@ -29,7 +29,6 @@ import { ArtifactFrameView } from "./ArtifactFrameView";
 import { EndReviewButton } from "./EndReviewButton";
 import { useOpenChat } from "./openChat";
 import { useFrameResize } from "./useFrameResize";
-import { useScheme } from "./useScheme";
 
 const STATE_BADGE = {
   archived: "outline",
@@ -70,11 +69,7 @@ export function ArtifactPanel({
   const scheme = useScheme();
   const view = useArtifactFrame(project, artifactId, scheme);
   const artifact = useQuery(artifactsQuery(project)).data?.find((a) => a.id === artifactId);
-  const vocab = useQuery({
-    ...snapshotQuery(project),
-    enabled: false,
-    select: (snapshot) => snapshot.vocab,
-  }).data;
+  const vocab = useQuery({ ...vocabQuery(project), enabled: false }).data;
   const root = useRef<HTMLElement | null>(null);
   useFocusRequest("artifacts", () => root.current?.focus());
   const frame = useRef<HTMLIFrameElement | null>(null);

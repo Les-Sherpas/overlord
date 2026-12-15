@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MarketplaceRow } from "./MarketplaceRow";
 import { MarketplaceTokenControls, TokenSelect } from "./MarketplaceToken";
-import { PART_HEADING, ROW_LIST } from "./Row";
+import { LIST_ITEM, PART_HEADING, ROW_LIST } from "./Row";
 
 /** Overlord's marketplace while omp has none from its source: a row of the marketplaces with its token and its Add. */
 function OfferedRow({
@@ -33,7 +33,7 @@ function OfferedRow({
 }) {
   const [token, setToken] = useState<TokenSecret | null>(null);
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5 text-sm">
+    <li className={LIST_ITEM}>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5 max-md:basis-full">
         <span className="font-medium">Overlord's plugins</span>
         <span className="text-muted-foreground text-xs wrap-anywhere">{source} · not added</span>

@@ -9,13 +9,14 @@ import { cn } from "cn";
 import { InfoIcon, TextQuoteIcon } from "lucide-react";
 import { memo } from "react";
 import { FileLinksProvider, useResolved } from "@/components/fileLinks";
+import { ImageStrip, ImageThumb, numbered } from "@/components/ImageThumb";
 import { Markdown } from "@/components/Markdown";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
-import { ChatImage, ImageStrip, numbered } from "./ChatImage";
 import { ChipText } from "./Chip";
-import { Cited, FLASH } from "./Cited";
+import { Cited } from "./Cited";
 import { EventLine } from "./EventLine";
+import { FLASH } from "./flash";
 import { IrcLine } from "./IrcLine";
 import { CHAT_TEXT } from "./text";
 
@@ -36,7 +37,7 @@ function SessionText({
   const resolved = useResolved(session, project, pathCandidates(text));
   return (
     <FileLinksProvider resolved={resolved}>
-      <Markdown image={ChatImage} streaming={streaming} text={text} />
+      <Markdown image={ImageThumb} streaming={streaming} text={text} />
     </FileLinksProvider>
   );
 }

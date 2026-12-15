@@ -7,7 +7,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { stubAnimate } from "@/test/animate";
-import { WorkspacePage } from "./Page";
+import { WorkspacePage } from "./WorkspacePage";
 
 afterEach(() => {
   cleanup();

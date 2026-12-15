@@ -24,8 +24,9 @@ import { agoPast } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { ArrowRightIcon, MessageSquareIcon, PauseIcon, TriangleAlertIcon } from "lucide-react";
-import { type Ref, useCallback, useId } from "react";
+import { type Ref, useId } from "react";
 import { Markdown, NoImage } from "@/components/Markdown";
+import { TAP_BAND } from "@/components/tapTarget";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
@@ -33,6 +34,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { DockRow } from "@/features/dock/DockRow";
+import { useFocusedRef } from "@/lib/focusedRef";
 import { followInApp, type InAppLink } from "@/lib/links";
 import { AskChip } from "./AskChip";
 import { ActivityLabel } from "./activity";
@@ -91,7 +93,7 @@ function StateLine({
               render={
                 <button
                   aria-label={`Reason: ${reason}`}
-                  className="relative flex min-w-0 flex-1 cursor-default rounded-sm text-left text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:top-1/2 pointer-coarse:after:h-11 pointer-coarse:after:-translate-y-1/2"
+                  className={`relative flex min-w-0 flex-1 cursor-default rounded-sm text-left text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${TAP_BAND}`}
                   data-slot="ticket-reason"
                   type="button"
                 />
@@ -233,7 +235,7 @@ export function TicketPanel({
   asks,
   chatLink,
   ticketLink,
-  panelRef,
+  ref,
   now,
   progress,
   onClose,
@@ -247,7 +249,7 @@ export function TicketPanel({
   readonly chatLink: InAppLink | null;
   /** Another ticket's panel as a link, by slug: the ticket this one waits behind. */
   readonly ticketLink: (slug: string) => InAppLink;
-  readonly panelRef: Ref<HTMLElement>;
+  readonly ref: Ref<HTMLElement>;
   readonly now: number;
   /** Whether the `panel.section.progress` flag is on: off leaves the Progress fact out of the panel. */
   readonly progress: boolean;
@@ -256,24 +258,14 @@ export function TicketPanel({
 }) {
   const { vocab } = usePanel();
   const titleId = useId();
-  const s: TableTicket = row.subject;
-  const watcher: WatcherOut | undefined = s.watcher;
+  const ticket: TableTicket = row.subject;
+  const watcher: WatcherOut | undefined = ticket.watcher;
   const state = row.state;
   const waiting = waitingOf(row);
-  const stalled = stalledReason(s);
+  const stalled = stalledReason(ticket);
   // The panel is portaled into the dock once its host exists, after the page's own focus effect ran: it takes the
   // focus as it mounts (a row swapped in is a new mount, keyed by slug), so Escape and its actions answer at once.
-  const ref = useCallback(
-    (el: HTMLElement | null) => {
-      el?.focus();
-      if (typeof panelRef === "function") {
-        panelRef(el);
-      } else if (panelRef !== null) {
-        panelRef.current = el;
-      }
-    },
-    [panelRef],
-  );
+  const focused = useFocusedRef(ref);
   return (
     <section
       aria-labelledby={titleId}
@@ -285,7 +277,7 @@ export function TicketPanel({
           onClose();
         }
       }}
-      ref={ref}
+      ref={focused}
       tabIndex={-1}
     >
       <DockRow
@@ -295,7 +287,7 @@ export function TicketPanel({
               <span>Not started yet</span>
             ) : (
               <a
-                aria-label={`Open chat with ${s.session}`}
+                aria-label={`Open chat with ${ticket.session}`}
                 className={cn(buttonVariants({ size: "xs", variant: "outline" }))}
                 href={chatLink.href}
                 onClick={(event) => followInApp(event, chatLink.follow)}
@@ -304,7 +296,7 @@ export function TicketPanel({
                 Open chat
               </a>
             )}
-            <TaskMenu asks={asks} ticket={s} />
+            <TaskMenu asks={asks} ticket={ticket} />
           </>
         }
         facts={
@@ -336,20 +328,20 @@ export function TicketPanel({
           </>
         }
       />
-      <TicketHistory head={s.history_head} now={now} slug={s.slug}>
+      <TicketHistory head={ticket.history_head} now={now} slug={ticket.slug}>
         <div className="flex flex-col gap-1">
           <p className="text-muted-foreground text-xs">
-            {word(vocab, "ticket", { sentence: true })} {s.id ?? s.slug}
+            {word(vocab, "ticket", { sentence: true })} {ticket.id ?? ticket.slug}
           </p>
           <h2 className="text-pretty font-semibold text-lg [overflow-wrap:anywhere]" id={titleId}>
-            {s.title}
+            {ticket.title}
           </h2>
         </div>
         {row.node === null ? null : <NodeLine node={row.node} now={now} />}
         {row.held ? (
           <p className="inline-flex items-center gap-1.5 text-muted-foreground text-xs">
             <PauseIcon aria-hidden="true" className="size-3.5 shrink-0" />
-            Last state, {heldMark(s, now)}: nothing updates it while nobody works the{" "}
+            Last state, {heldMark(ticket, now)}: nothing updates it while nobody works the{" "}
             {word(vocab, "ticket")}.
           </p>
         ) : null}
@@ -403,8 +395,8 @@ export function TicketPanel({
           ) : (
             <NowLine held={row.held} summary={state.summary} />
           )}
-          <TicketLinks allMerged={s.all_merged} links={s.links} />
-          <TicketArtifacts slug={s.slug} />
+          <TicketLinks allMerged={ticket.all_merged} links={ticket.links} />
+          <TicketArtifacts slug={ticket.slug} />
         </div>
       </TicketHistory>
     </section>

@@ -14,7 +14,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import { Kbd } from "./ComposerHint";
+import { HintKey } from "./ComposerHint";
 import { CTRL } from "./keys";
 
 const DESTINATION_ICON = {
@@ -137,8 +137,9 @@ export function Underline({
             idleKeys
           ) : (
             <>
-              <Kbd>{CTRL}Enter</Kbd> {route === "queue" ? "steers instead" : "queues instead"}
-              <span aria-hidden="true">·</span> <Kbd>Esc</Kbd> twice stops
+              <HintKey>{CTRL}Enter</HintKey>{" "}
+              {route === "queue" ? "steers instead" : "queues instead"}
+              <span aria-hidden="true">·</span> <HintKey>Esc</HintKey> twice stops
             </>
           )}
         </span>

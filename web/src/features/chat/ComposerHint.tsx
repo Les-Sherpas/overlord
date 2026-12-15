@@ -4,9 +4,10 @@ import { SHIFT } from "./keys";
 
 /**
  * A key as a hint spells it: 11px mono in a muted cap with a faint ring. Not on a touch screen, whose keyboard has no
- * such key: the controls there say the same with a button.
+ * such key: the controls there say the same with a button. The composer's own key, lighter in the running text of its
+ * hints than `components/ui/kbd`'s keycap, which labels shortcuts in menus and tooltips.
  */
-export function Kbd({
+export function HintKey({
   children,
   className,
 }: {
@@ -32,13 +33,13 @@ export function Kbd({
 export function Keys({ tickets }: { readonly tickets: string }) {
   return (
     <span className="flex items-center gap-1">
-      <Kbd>{SHIFT}Enter</Kbd> new line
+      <HintKey>{SHIFT}Enter</HintKey> new line
       <span aria-hidden="true">·</span>
-      <Kbd>/</Kbd> commands
+      <HintKey>/</HintKey> commands
       <span aria-hidden="true">·</span>
-      <Kbd>@</Kbd> files
+      <HintKey>@</HintKey> files
       <span aria-hidden="true">·</span>
-      <Kbd>$</Kbd> {tickets}
+      <HintKey>$</HintKey> {tickets}
     </span>
   );
 }

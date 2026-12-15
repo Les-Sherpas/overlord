@@ -13,3 +13,7 @@ export const CHAT_TEXT = "chat-face text-(length:--chat-text) leading-(--chat-le
  * rule for fields.
  */
 export const COMPOSER_TEXT = "font-mono text-(length:--composer-text) leading-(--chat-leading)";
+
+/** A card in the chat's log (an ask, an approval): a bordered block at reading measure, in the label size. */
+export const CHAT_CARD =
+  "flex min-w-0 max-w-(--measure) flex-col gap-3 rounded-lg border bg-card px-4 py-3 text-(length:--chat-label)";

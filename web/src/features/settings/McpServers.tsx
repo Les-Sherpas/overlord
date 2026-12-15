@@ -51,7 +51,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { openLoginTab } from "@/lib/loginTab";
-import { PART_HEADING, ROW_LIST } from "./Row";
+import { LIST_ITEM, PART_HEADING, ROW_LIST } from "./Row";
 
 /**
  * Each status dot's look, told apart by shape as well as colour as the tasks' activity dot is: green mounted, red not
@@ -224,7 +224,7 @@ function ServerRow({
 }) {
   const login = loginAction(server, loginFailure);
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5 text-sm">
+    <li className={LIST_ITEM}>
       <ServerFacts server={server} />
       <fieldset aria-label={`${server.name} controls`} className={cn("ms-auto", CONTROL_COLUMNS)}>
         <div className="flex justify-end">
@@ -307,6 +307,114 @@ function Field({
   );
 }
 
+type FormFieldsProps = {
+  readonly form: McpServerForm;
+  readonly set: (patch: Partial<McpServerForm>) => void;
+};
+
+/** The fields of a server started by a command. */
+function StdioFields({ form, set }: FormFieldsProps) {
+  return (
+    <>
+      <Field label="Command">
+        {(id) => (
+          <Input
+            autoComplete="off"
+            className="font-mono"
+            id={id}
+            onChange={(e) => set({ command: e.target.value })}
+            placeholder="npx"
+            value={form.command}
+          />
+        )}
+      </Field>
+      <Field hint="Separated by spaces; quote one that holds a space." label="Arguments">
+        {(id) => (
+          <Input
+            autoComplete="off"
+            className="font-mono"
+            id={id}
+            onChange={(e) => set({ args: e.target.value })}
+            placeholder="-y @scope/server"
+            value={form.args}
+          />
+        )}
+      </Field>
+      <Field label="Working directory">
+        {(id) => (
+          <Input
+            autoComplete="off"
+            className="font-mono"
+            id={id}
+            onChange={(e) => set({ cwd: e.target.value })}
+            placeholder="Optional"
+            value={form.cwd}
+          />
+        )}
+      </Field>
+      <Field
+        hint="One KEY=value per line. Stored in mcp.json; only the names are shown back."
+        label="Environment"
+      >
+        {(id) => (
+          <Textarea
+            autoComplete="off"
+            className="min-h-16 font-mono"
+            id={id}
+            onChange={(e) => set({ env: e.target.value })}
+            value={form.env}
+          />
+        )}
+      </Field>
+    </>
+  );
+}
+
+/** The fields of a server reached at a URL. */
+function HttpFields({ form, set }: FormFieldsProps) {
+  return (
+    <>
+      <Field label="URL">
+        {(id) => (
+          <Input
+            autoComplete="off"
+            className="font-mono"
+            id={id}
+            onChange={(e) => set({ url: e.target.value })}
+            placeholder="https://example.com/mcp"
+            value={form.url}
+          />
+        )}
+      </Field>
+      <Field hint="One Name: value per line." label="Headers">
+        {(id) => (
+          <Textarea
+            autoComplete="off"
+            className="min-h-16 font-mono"
+            id={id}
+            onChange={(e) => set({ headers: e.target.value })}
+            value={form.headers}
+          />
+        )}
+      </Field>
+      <Field
+        hint="Sent as Authorization: Bearer. Leave empty to log in with OAuth after adding."
+        label="Token"
+      >
+        {(id) => (
+          <Input
+            autoComplete="off"
+            id={id}
+            onChange={(e) => set({ token: e.target.value })}
+            type="password"
+            value={form.token}
+          />
+        )}
+      </Field>
+    </>
+  );
+}
+
 /** The add form: a server started by a command, or reached at a URL. */
 function AddServerDialog({
   open,
@@ -383,100 +491,7 @@ function AddServerDialog({
               URL
             </Button>
           </fieldset>
-          {stdio ? (
-            <>
-              <Field label="Command">
-                {(id) => (
-                  <Input
-                    autoComplete="off"
-                    className="font-mono"
-                    id={id}
-                    onChange={(e) => set({ command: e.target.value })}
-                    placeholder="npx"
-                    value={form.command}
-                  />
-                )}
-              </Field>
-              <Field hint="Separated by spaces; quote one that holds a space." label="Arguments">
-                {(id) => (
-                  <Input
-                    autoComplete="off"
-                    className="font-mono"
-                    id={id}
-                    onChange={(e) => set({ args: e.target.value })}
-                    placeholder="-y @scope/server"
-                    value={form.args}
-                  />
-                )}
-              </Field>
-              <Field label="Working directory">
-                {(id) => (
-                  <Input
-                    autoComplete="off"
-                    className="font-mono"
-                    id={id}
-                    onChange={(e) => set({ cwd: e.target.value })}
-                    placeholder="Optional"
-                    value={form.cwd}
-                  />
-                )}
-              </Field>
-              <Field
-                hint="One KEY=value per line. Stored in mcp.json; only the names are shown back."
-                label="Environment"
-              >
-                {(id) => (
-                  <Textarea
-                    autoComplete="off"
-                    className="min-h-16 font-mono"
-                    id={id}
-                    onChange={(e) => set({ env: e.target.value })}
-                    value={form.env}
-                  />
-                )}
-              </Field>
-            </>
-          ) : (
-            <>
-              <Field label="URL">
-                {(id) => (
-                  <Input
-                    autoComplete="off"
-                    className="font-mono"
-                    id={id}
-                    onChange={(e) => set({ url: e.target.value })}
-                    placeholder="https://example.com/mcp"
-                    value={form.url}
-                  />
-                )}
-              </Field>
-              <Field hint="One Name: value per line." label="Headers">
-                {(id) => (
-                  <Textarea
-                    autoComplete="off"
-                    className="min-h-16 font-mono"
-                    id={id}
-                    onChange={(e) => set({ headers: e.target.value })}
-                    value={form.headers}
-                  />
-                )}
-              </Field>
-              <Field
-                hint="Sent as Authorization: Bearer. Leave empty to log in with OAuth after adding."
-                label="Token"
-              >
-                {(id) => (
-                  <Input
-                    autoComplete="off"
-                    id={id}
-                    onChange={(e) => set({ token: e.target.value })}
-                    type="password"
-                    value={form.token}
-                  />
-                )}
-              </Field>
-            </>
-          )}
+          {stdio ? <StdioFields form={form} set={set} /> : <HttpFields form={form} set={set} />}
           {(refusal ?? failure) ? (
             <Callout title="Server not added" tone="fault">
               {refusal ?? failure}

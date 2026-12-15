@@ -3,15 +3,27 @@ import { snapshotQuery } from "@overlord/api/snapshot";
 import type { Vocab } from "@overlord/api/vocab";
 import { dropSettledDrafts } from "@overlord/core/asks/drafts";
 import { waitingAfter } from "@overlord/core/asks/reply";
+import type { Act } from "@overlord/core/panel/actions";
 import { Ctx, type PanelLink, type Prompt } from "@overlord/core/panel/context";
 import { taskOfSession } from "@overlord/core/sessions/taskOfSession";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState } from "react";
-import { usePanelActions } from "@/components/panel/actions";
-import { AskDialog } from "@/features/asks/AskDialog";
+import { type ComponentType, type ReactNode, useEffect, useState } from "react";
+import { usePanelActions } from "./actions";
 import { PromptDialog } from "./PromptDialog";
 
 const NO_ASKS: readonly AskJson[] = [];
+
+/** What the page hands the ask dialog it draws: the ask, the queue's state and the page's handlers. */
+export type PanelAskDialogProps = {
+  readonly ask: AskJson;
+  readonly settled: boolean;
+  readonly more: number;
+  readonly task: string | null;
+  readonly onClose: () => void;
+  readonly onDone: () => void;
+  readonly onNext: () => void;
+  readonly act: (a: Act) => void;
+};
 
 /**
  * What every workspace list page shares: the context its rows and sections read (the workspace's words, the actions
@@ -19,15 +31,17 @@ const NO_ASKS: readonly AskJson[] = [];
  * can be answered (a ticket's menu opens its session's); once a reply is taken the dialog moves on to the next of
  * `queue`, the asks the page lists as the user's, and with none left puts focus on the page's heading (the answered ask's
  * row, the dialog's trigger, leaves with the next snapshot). A page given `asks` also forgets the drafts of asks
- * settled since. The dialog names the task the asking session runs, read from the snapshot the shell keeps.
+ * settled since. The dialog names the task the asking session runs, read from the snapshot the shell keeps. `askDialog`
+ * draws the ask dialog: the asks feature supplies it, as `WorkspacePage`.
  */
-export function WorkspacePage({
+export function PanelPage({
   project,
   vocab,
   asks,
   queue = asks ?? NO_ASKS,
   open,
   hrefOf,
+  askDialog: AskDialog,
   children,
 }: {
   readonly project: string;
@@ -37,6 +51,7 @@ export function WorkspacePage({
   readonly queue?: readonly AskJson[];
   readonly open: (link: PanelLink) => void;
   readonly hrefOf: (link: PanelLink) => string;
+  readonly askDialog: ComponentType<PanelAskDialogProps>;
   readonly children: ReactNode;
 }) {
   const act = usePanelActions(project);

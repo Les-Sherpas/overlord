@@ -23,6 +23,12 @@ const LOCK_LABEL_PX = 96;
 /** How far left of its place the plot starts when the chart opens, and how long it takes to settle. */
 const SLIDE_PX = 22;
 const SLIDE_MS = 600;
+/** Day names closer together than this are drawn every other day so they do not overlap. */
+const MIN_DAY_SPACING_PX = 34;
+/** A day name nearer than this to the plot's start would overlap the "now" label, so it is left out. */
+const DAY_LABEL_START_GAP_PX = 28;
+/** A day name nearer than this to the plot's right edge would be clipped, so it is left out. */
+const DAY_LABEL_END_GAP_PX = 18;
 
 const num = (value: number): string => value.toFixed(2);
 
@@ -90,13 +96,16 @@ function useSlideIn() {
 
 /** The 100 / 50 / 0 scale, the gridlines, and the day ticks and names under the floor. */
 function Axes({ forecast, chart }: { readonly forecast: Forecast; readonly chart: Geometry }) {
-  const every = (chart.right - chart.left) / 7 < 34 ? 2 : 1;
+  const every = (chart.right - chart.left) / 7 < MIN_DAY_SPACING_PX ? 2 : 1;
   const days = forecastDays(forecast).map((at, i) => {
     const x = chart.x(at);
     return {
       at,
       x,
-      named: i % every === 0 && x - chart.x(forecast.start) >= 28 && x <= chart.right - 18,
+      named:
+        i % every === 0 &&
+        x - chart.x(forecast.start) >= DAY_LABEL_START_GAP_PX &&
+        x <= chart.right - DAY_LABEL_END_GAP_PX,
     };
   });
   return (

@@ -7,6 +7,7 @@ import { word } from "@overlord/core/vocab";
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
 import { useEffect, useId, useRef } from "react";
+import { Gate } from "@/components/page/Gate";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
@@ -14,11 +15,10 @@ import {
   ACTION_LINK,
   Busy,
   CancelButton,
-  Gate,
   PasskeyButton,
   SECONDARY_LINK,
   Trouble,
-} from "@/features/auth/Gate";
+} from "@/features/auth/GateParts";
 import { conditionalAvailable } from "@/lib/webauthn";
 
 const route = getRouteApi("/login");

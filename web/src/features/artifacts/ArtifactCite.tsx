@@ -3,11 +3,17 @@ import { cn } from "cn";
 import { TextQuoteIcon } from "lucide-react";
 import type { CSSProperties } from "react";
 import { CommentField } from "@/components/cite/CommentField";
-import { CLIP, clamp, FIELD_ROOM, FIELD_WIDTH } from "@/components/cite/geometry";
+import {
+  BUTTON_ROOM,
+  CLIP,
+  clamp,
+  FIELD_ROOM,
+  FIELD_WIDTH,
+  FRAME_MARGIN,
+  fieldWidth,
+} from "@/components/cite/geometry";
 import { Button } from "@/components/ui/button";
 
-/** Room under a selection for the Cite button, in px. */
-const BUTTON_ROOM = 44;
 /** The button that offers the chat, centred on its width: wider than Cite. */
 const OFFER_BUTTON_WIDTH = 200;
 /** Between a popover and the part it is about, and between a popover and the frame's edge. */
@@ -61,7 +67,7 @@ export function ArtifactCite({
   readonly onSave: (comment: string) => void;
 }) {
   const { frame, picked } = pick;
-  const width = frame.width > 0 ? frame.width : FIELD_WIDTH + 16;
+  const width = frame.width > 0 ? frame.width : FIELD_WIDTH + 2 * FRAME_MARGIN;
   const top = picked.rect.y + pick.at.y - pick.now.y;
   const bottom = top + picked.rect.height;
   const centre = picked.rect.x + picked.rect.width / 2 + pick.at.x - pick.now.x;
@@ -86,7 +92,7 @@ export function ArtifactCite({
           }}
           style={{
             left: clamp(centre, FIELD_WIDTH, width),
-            width: Math.min(FIELD_WIDTH, width - 16),
+            width: fieldWidth(width),
             ...stand(top, bottom, frame.height, FIELD_ROOM),
           }}
         >

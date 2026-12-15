@@ -16,7 +16,7 @@ import {
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import { PAGE_MARGIN } from "@/components/page/PageHeader";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { FLASH } from "../Cited";
+import { FLASH } from "../flash";
 import { Legend } from "./kinds";
 import { LOOK_LABELS } from "./looks";
 import { MINIMAP_MAX, MINIMAP_MIN, mapFillsColumn } from "./Minimap";
