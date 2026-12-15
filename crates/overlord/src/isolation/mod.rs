@@ -26,6 +26,21 @@ use std::sync::Arc;
 
 use overlord_core::{Env, Error};
 
+/// `session` as a directory name: `[A-Za-z0-9_-]` kept, every other byte `%XX`; never `.`-led, never a `/`. Built on
+/// every platform: the session temp directories (`rpc::supervisor::tmpdir`) use it on macOS too.
+pub fn encoded(session: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(session.len());
+    for byte in session.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 /// What the session host asks of isolation: who a session runs as, and its end.
 pub trait SessionUsers: Send + Sync + std::fmt::Debug {
     /// The user `session` runs as, its area ready and `env` (the child's whole environment) and `argv` adjusted to it.
@@ -206,6 +221,11 @@ pub fn boot(args: &[String]) -> Option<i32> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_name_never_escapes_the_root() {
+        assert_eq!(encoded("../x/.y"), "%2E%2E%2Fx%2F%2Ey");
+    }
 
     #[test]
     fn isolation_is_off_without_a_pool_and_its_defaults_fill_the_rest() {
