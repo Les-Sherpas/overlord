@@ -158,14 +158,16 @@ On `vault` `grant {provider, duration_s, reason, session, items}`:
    reason: `refused` `invalid`, before any prompt.
 2. A grant of the provider already open for the same session, covering every item asked, with refs left: answered
    `granted` with it, `reused: true`.
-3. The helper's `approve`, at most 120 s, with a text the node writes: `Session <session> asks for <provider> access
-   for <duration> to: <items>. Overlord says: “<reason>”`. The session, items and reason come from the central: each
-   control or bidirectional formatting character (a newline included) becomes a space, curly double quotes become
-   straight, and the reason is cut to 200 characters. It draws Touch ID (the Mac password where Touch ID is off) and,
+3. The helper's `approve`, at most 120 s, with three lines the node writes: `unlock <Provider> for <duration>` (macOS
+   puts the helper's name before it; `1Password`/`Bitwarden`, `1 hour 30 minutes`), `Requested by <session>:
+   “<reason>”` and `Items: <items>`. The session, items and reason come from the central: each control or
+   bidirectional formatting character (a newline included) becomes a space, so none adds a line, curly double quotes
+   become straight, and the shown reason is cut at a word to 60 characters with `…` (the grant keeps it whole, up to
+   200). It draws Touch ID (the Mac password where Touch ID is off) and,
    approved, reads the master password item. Denied, cancelled or timed out: `refused` (`denied`, `cancelled`,
    `timed_out`). A grant of the same provider already open lends its signed-in vault session: no sign-in, and the
    session signs out when the last grant sharing it closes.
-4. No item yet: the helper's `ask` draws a native password prompt (`Overlord: <provider> account password for <node>`);
+4. No item yet: the helper's `ask` draws a native password prompt (`Your <Provider> password`);
    cancelled is `refused` `cancelled`.
 5. Sign in (below). A stored password that fails is asked once through `ask` and retried once. A password that signs
    in is stored (`store`) when it did not come from the item.
