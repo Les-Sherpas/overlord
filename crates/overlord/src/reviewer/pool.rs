@@ -8,7 +8,7 @@
 //! at work on it past `reviewers.working-held-minutes` — is nudged, then replaced (`held`).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -22,6 +22,7 @@ use crate::config::stored::{
     SPAWN_BACKOFF_SETTING, STARVED_BACKOFF_SECONDS, STARVED_BACKOFF_SETTING,
 };
 use crate::daemon::boot::Pass;
+use crate::locks::lock;
 use crate::profile::Profile;
 use crate::rpc::backend::BoxFuture;
 use crate::session_host::SessionPane;
@@ -70,10 +71,6 @@ pub trait PoolOps: Send + Sync {
     fn retire<'a>(&'a self, key: &'a str, reviewer: &'a Session) -> BoxFuture<'a, ()>;
 }
 
-fn locked(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// What one tick reads once and every slot shares.
 struct PoolRun<'a> {
     db: &'a Mutex<Db>,
@@ -97,7 +94,7 @@ pub async fn keep_pool(
     memory: &mut PoolMemory,
 ) -> Result<Vec<String>, Error> {
     let (size, rows, starved, backoff, starved_backoff) = {
-        let db = locked(db);
+        let db = lock(db);
         if is_stopped(&db, key)? {
             return Ok(Vec::new());
         }
@@ -170,7 +167,7 @@ async fn keep_slot(
         }
         memory.suspect.remove(&id);
         let back = take_back_from(
-            &locked(run.db),
+            &lock(run.db),
             key,
             &row.name,
             run.now,
@@ -214,7 +211,7 @@ async fn retire_extra(
     row: &Session,
 ) -> Result<(), Error> {
     let key = run.key;
-    if held_by(&locked(run.db), key, &row.name)?.is_some() {
+    if held_by(&lock(run.db), key, &row.name)?.is_some() {
         return Ok(());
     }
     match ops.retire(key, row).await {

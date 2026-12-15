@@ -19,7 +19,7 @@ use serde_json::json;
 use super::call::{self, Transport};
 use super::progress;
 use super::state::{self, TicketState};
-use super::store::{self, WatcherRow};
+use super::store::{self, ReadTo, Success, WatcherRow};
 use crate::api::transcript::{Role, blob_dir, entries_of};
 use crate::prompts;
 use crate::session_files::cursor::{Cursor, ReadEntry, read_session};
@@ -104,113 +104,43 @@ pub async fn tick(
         store::pause(&db, key, slug)?;
         return Ok(());
     };
+    let run = Tick {
+        key,
+        slug,
+        row: &row,
+        interval,
+        deps,
+        now,
+    };
     let session_file = sessions::session_file_of(&db, key, session)?;
-    let Some(path) = session_file.as_deref().map(Path::new) else {
-        return skip(&db, key, slug, &row, None, None, interval, deps, now);
+    let (lines, cursor) = match read_turns(&run, session_file.as_deref(), ticket.started())? {
+        Turns::None(cursor) => {
+            return run.skip(
+                &db,
+                ReadTo {
+                    session: session_file.as_deref(),
+                    cursor,
+                },
+            );
+        }
+        Turns::Unchanged(cursor) => {
+            return run.skip(
+                &db,
+                ReadTo {
+                    session: session_file.as_deref(),
+                    cursor: Some(&cursor),
+                },
+            );
+        }
+        Turns::Read(lines, cursor) => (lines, cursor),
     };
-    // A changed session is a new file: the stored cursor means nothing there, and a skip must not carry it on.
-    let resumed = row.session_file.as_deref() == session_file.as_deref();
-    let cursor = if resumed {
-        row.cursor
-            .as_deref()
-            .and_then(|text| serde_json::from_str::<Cursor>(text).ok())
-    } else {
-        None
-    };
-    let Some(read) = read_session(path, cursor.as_ref()) else {
-        // No file (a session that has not written a turn yet): a skip, never a failure.
-        return skip(
-            &db,
-            key,
-            slug,
-            &row,
-            session_file.as_deref(),
-            if resumed { row.cursor.as_deref() } else { None },
-            interval,
-            deps,
-            now,
-        );
-    };
-    if let Some(why) = read.reset.as_deref() {
-        tracing::info!(
-            "watchers: {key}/{slug}: session cursor reset ({why}); reading from its tail"
-        );
-    }
-    let blobs = blob_dir(path);
-    // A reused session's file (or the one still recorded for it) holds its earlier tickets' turns: none of them is this
-    // ticket's.
-    let started = ticket.started();
-    let mut lines = Vec::new();
-    for entry in read
-        .entries
-        .iter()
-        .filter(|e| entry_ts(&e.entry).is_some_and(|ts| ts >= started))
-    {
-        push_lines(&mut lines, entry, &blobs);
-    }
-    let next_cursor = serde_json::to_string(&read.next)
-        .map_err(|err| Error::internal(format!("the watcher cursor does not serialize: {err}")))?;
-    if lines.is_empty() {
-        return skip(
-            &db,
-            key,
-            slug,
-            &row,
-            session_file.as_deref(),
-            Some(&next_cursor),
-            interval,
-            deps,
-            now,
-        );
-    }
     let previous = row
         .state
         .as_deref()
         .and_then(|text| serde_json::from_str::<TicketState>(text).ok());
-    let prompt = match prompt(&db, &row, &window(&lines), now) {
-        Ok(prompt) => prompt,
-        Err(err) => {
-            record_failure(&db, key, slug, &err, interval, now)?;
-            return Ok(());
-        }
-    };
-    let model = match store::model(&db, key) {
-        Ok(model) => model,
-        Err(err) => {
-            record_failure(&db, key, slug, &err, interval, now)?;
-            return Ok(());
-        }
-    };
-    let target = match call::target(&model) {
-        Ok(target) => target,
-        Err(err) => {
-            record_failure(&db, key, slug, &err, interval, now)?;
-            return Ok(());
-        }
-    };
-    let schema = match state::wire_schema() {
-        Ok(schema) => schema,
-        Err(err) => {
-            record_failure(&db, key, slug, &err, interval, now)?;
-            return Ok(());
-        }
-    };
-    let mut value = match call::call(
-        &target,
-        &prompt,
-        &schema,
-        &deps.http,
-        &deps.env,
-        MODEL_TIMEOUT,
-    )
-    .await
-    .and_then(|value| state::parse(slug, value, previous.as_ref(), now))
-    {
-        Ok(state) => state,
-        Err(err) => {
-            record_failure(&db, key, slug, &err, interval, now)?;
-            return Ok(());
-        }
+    let (mut value, model) = match infer(&db, &run, &lines, previous.as_ref()).await {
+        Ok(inferred) => inferred,
+        Err(err) => return run.fail(&db, &err),
     };
     // Overlord's own facts beat the model's guess; a store that fails to read leaves the model's state as it is.
     let fact = match waiting_on_one(&db, key, slug, now) {
@@ -231,18 +161,158 @@ pub async fn tick(
     if let Ok(stage) = progress::stage(&db, key, slug) {
         value.progress = stage.band().clamp(value.progress);
     }
-    let next = next_run(interval, deps, now);
     store::record_success(
         &db,
         key,
         slug,
-        &value,
-        session_file.as_deref(),
-        Some(&next_cursor),
-        &model,
-        next,
+        &Success {
+            state: &value,
+            read: ReadTo {
+                session: session_file.as_deref(),
+                cursor: Some(&cursor),
+            },
+            model: &model,
+            next: next_run(interval, deps, now),
+        },
         now,
     )
+}
+
+/// One tick's row and settings, what its skip and its failure record against. It holds no `Db`: a tick's future
+/// owns its db across the model call, and a borrow of it there would need `Db: Sync`.
+struct Tick<'a> {
+    key: &'a str,
+    slug: &'a str,
+    row: &'a WatcherRow,
+    interval: i64,
+    deps: &'a WatcherDeps,
+    now: f64,
+}
+
+impl Tick<'_> {
+    /// A run with nothing to summarise: the cursor advances (when there is one) and the next run is scheduled. What
+    /// `read` leaves out keeps the row's own.
+    fn skip(&self, db: &Db, read: ReadTo<'_>) -> Result<(), Error> {
+        let next = next_run(self.interval, self.deps, self.now);
+        store::record_skip(
+            db,
+            self.key,
+            self.slug,
+            ReadTo {
+                session: read.session.or(self.row.session_file.as_deref()),
+                cursor: read.cursor.or(self.row.cursor.as_deref()),
+            },
+            next,
+            self.now,
+        )
+    }
+
+    /// Keep a failure, back off, and log once per three consecutive ones.
+    fn fail(&self, db: &Db, err: &Error) -> Result<(), Error> {
+        let (key, slug) = (self.key, self.slug);
+        let message = slice_utf16(err.message(), ERROR_MAX);
+        let failures = store::record_failure(db, key, slug, message, self.interval, self.now)?;
+        if failures % 3 == 0 {
+            tracing::info!("watchers: {key}/{slug}: {message} (failure {failures})");
+        }
+        Ok(())
+    }
+}
+
+/// What the session holds for this ticket since the stored cursor.
+enum Turns<'a> {
+    /// No file to read (no session file recorded, or none written yet): the cursor to keep, if any.
+    None(Option<&'a str>),
+    /// The file was read, with no turn of this ticket in it: the cursor past what was read.
+    Unchanged(String),
+    /// The ticket's new lines, and the cursor past them.
+    Read(Vec<String>, String),
+}
+
+/// Read `session_file` from the row's cursor, keeping the lines of the turns since the ticket `started`.
+fn read_turns<'a>(
+    run: &Tick<'a>,
+    session_file: Option<&str>,
+    started: f64,
+) -> Result<Turns<'a>, Error> {
+    let row = run.row;
+    let Some(path) = session_file.map(Path::new) else {
+        return Ok(Turns::None(None));
+    };
+    // A changed session is a new file: the stored cursor means nothing there, and a skip must not carry it on.
+    let resumed = row.session_file.as_deref() == session_file;
+    let cursor = if resumed {
+        row.cursor
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Cursor>(text).ok())
+    } else {
+        None
+    };
+    let Some(read) = read_session(path, cursor.as_ref()) else {
+        // No file (a session that has not written a turn yet): a skip, never a failure.
+        return Ok(Turns::None(if resumed {
+            row.cursor.as_deref()
+        } else {
+            None
+        }));
+    };
+    if let Some(why) = read.reset.as_deref() {
+        tracing::info!(
+            "watchers: {}/{}: session cursor reset ({why}); reading from its tail",
+            run.key,
+            run.slug
+        );
+    }
+    let blobs = blob_dir(path);
+    // A reused session's file (or the one still recorded for it) holds its earlier tickets' turns: none of them is this
+    // ticket's.
+    let mut lines = Vec::new();
+    for entry in read
+        .entries
+        .iter()
+        .filter(|e| entry_ts(&e.entry).is_some_and(|ts| ts >= started))
+    {
+        push_lines(&mut lines, entry, &blobs);
+    }
+    let next_cursor = serde_json::to_string(&read.next)
+        .map_err(|err| Error::internal(format!("the watcher cursor does not serialize: {err}")))?;
+    Ok(if lines.is_empty() {
+        Turns::Unchanged(next_cursor)
+    } else {
+        Turns::Read(lines, next_cursor)
+    })
+}
+
+/// The model's reading of `lines`: the rendered prompt, the workspace's model, one structured call and its answer
+/// validated against `previous`; with the model it came from. Any step's error is the run's failure. The db is read
+/// before the future starts, so the future holds no borrow of it across the call.
+fn infer<'a>(
+    db: &Db,
+    run: &'a Tick<'a>,
+    lines: &[String],
+    previous: Option<&'a TicketState>,
+) -> impl Future<Output = Result<(TicketState, String), Error>> + 'a {
+    let asked = (|| -> Result<_, Error> {
+        let prompt = prompt(db, run.row, &window(lines), run.now)?;
+        let model = store::model(db, run.key)?;
+        let target = call::target(&model)?;
+        let schema = state::wire_schema()?;
+        Ok((prompt, model, target, schema))
+    })();
+    async move {
+        let (prompt, model, target, schema) = asked?;
+        let value = call::call(
+            &target,
+            &prompt,
+            &schema,
+            &run.deps.http,
+            &run.deps.env,
+            MODEL_TIMEOUT,
+        )
+        .await?;
+        let state = state::parse(run.slug, value, previous, run.now)?;
+        Ok((state, model))
+    }
 }
 
 /// The state a waiting fact sets (`state::Fact`). Strong: the session stopped for it (queued behind its head, a declared
@@ -376,48 +446,6 @@ pub(crate) fn prompt_text(template: &str, previous: &str, turns: &str, now: f64)
 fn next_run(interval: i64, deps: &WatcherDeps, now: f64) -> f64 {
     let interval = f64::from(i32::try_from(interval).unwrap_or(i32::MAX));
     (now + interval + (deps.jitter)()).max(now + 1.0)
-}
-
-/// A run with nothing to summarise: the cursor advances (when there is one) and the next run is scheduled.
-#[allow(clippy::too_many_arguments, reason = "a skip carries the row it keeps")]
-fn skip(
-    db: &Db,
-    key: &str,
-    slug: &str,
-    row: &WatcherRow,
-    session: Option<&str>,
-    cursor: Option<&str>,
-    interval: i64,
-    deps: &WatcherDeps,
-    now: f64,
-) -> Result<(), Error> {
-    let next = next_run(interval, deps, now);
-    store::record_skip(
-        db,
-        key,
-        slug,
-        session.or(row.session_file.as_deref()),
-        cursor.or(row.cursor.as_deref()),
-        next,
-        now,
-    )
-}
-
-/// Keep a failure, back off, and log once per three consecutive ones.
-fn record_failure(
-    db: &Db,
-    key: &str,
-    slug: &str,
-    err: &Error,
-    interval: i64,
-    now: f64,
-) -> Result<(), Error> {
-    let message = slice_utf16(err.message(), ERROR_MAX);
-    let failures = store::record_failure(db, key, slug, message, interval, now)?;
-    if failures % 3 == 0 {
-        tracing::info!("watchers: {key}/{slug}: {message} (failure {failures})");
-    }
-    Ok(())
 }
 
 #[cfg(test)]

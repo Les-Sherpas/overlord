@@ -141,12 +141,14 @@ pub struct ScoutItem {
     #[schema(required = true)]
     pub next_scan: Option<String>,
     pub run: RunView,
-    #[serde(default)]
+    // When its last scan started, an ISO-8601 instant (a plain comment: a doc comment would change openapi.json).
+    #[serde(default, rename = "scan_start_ts")]
     #[schema(required = true)]
-    pub scan_start_ts: Option<String>,
-    #[serde(default)]
+    pub scan_start_iso: Option<String>,
+    // When its last scan ended, an ISO-8601 instant.
+    #[serde(default, rename = "scan_end_ts")]
     #[schema(required = true)]
-    pub scan_end_ts: Option<String>,
+    pub scan_end_iso: Option<String>,
 }
 
 /// Vigie's scouts, as `status.scouts` lists them (`GET /v1/scouts`); none when Vigie does not answer. A row that does
@@ -272,7 +274,7 @@ pub fn health_row(rows: &mut [SettingRow], found: &Health, now: f64) {
                 format!(
                     "{} {}",
                     s.source,
-                    s.scan_end_ts.as_deref().unwrap_or("never")
+                    s.scan_end_iso.as_deref().unwrap_or("never")
                 )
             })
             .collect();

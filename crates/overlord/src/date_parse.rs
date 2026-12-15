@@ -1,8 +1,11 @@
-//! The epoch renderings the channels and the scout's tracker share; plus `date_parse`, the
-//! `Date.parse` the todo verbs read instants with (Decision 4).
+//! `date_parse`, the `Date.parse` the API and the CI reader read instants with (Decision 4); plus the epoch
+//! renderings the tests build fixtures with.
 
+#[cfg(test)]
 use overlord_core::pyfloat::py_float_repr;
-use overlord_core::state::{iso_millis, parse_ts};
+#[cfg(test)]
+use overlord_core::state::iso_millis;
+use overlord_core::state::parse_ts;
 
 fn leap(year: i64) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
@@ -30,13 +33,15 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// `str(float)`: the tracker stores cursors as this text and compares them numerically (§10 risk).
+/// `str(float)`, Python's rendering of an epoch.
+#[cfg(test)]
 pub fn cursor_of(epoch: f64) -> String {
     py_float_repr(epoch)
 }
 
-/// `datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")`, for Slack's day-granular `after:`. A timestamp
-/// no `Date` holds (where `toISOString` throws) is the empty string.
+/// `datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")`. A timestamp no `Date` holds (where
+/// `toISOString` throws) is the empty string.
+#[cfg(test)]
 pub fn utc_day(ts: f64) -> String {
     iso_millis(ts)
         .ok()
@@ -46,6 +51,7 @@ pub fn utc_day(ts: f64) -> String {
 
 /// `datetime.fromtimestamp(ts, timezone.utc).isoformat()`, with `Z` for `+00:00`. A timestamp no `Date` holds is the
 /// empty string.
+#[cfg(test)]
 pub fn utc_iso(ts: f64) -> String {
     let mut whole = ts.floor();
     let mut micros = ((ts - whole) * 1e6).round();
@@ -77,81 +83,24 @@ const MAX_MS: u64 = 8_640_000_000_000_000;
 /// years 100 to 9999 only: an extended or two-digit year with no offset is `None`.
 pub fn date_parse(text: &str) -> Option<f64> {
     let mut rest = Scan(text);
-    let year = match rest.peek() {
-        Some(sign @ ('+' | '-')) => {
-            rest.bump();
-            let digits = rest.digits(6)?;
-            if sign == '-' && digits == 0 {
-                return None;
-            }
-            if sign == '-' { -digits } else { digits }
-        }
-        _ => rest.digits(4)?,
-    };
-    let mut month = 1;
-    let mut day = 1;
-    if rest.eat('-') {
-        month = rest.digits(2)?;
-        if rest.eat('-') {
-            day = rest.digits(2)?;
-        }
-    }
-    if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
-        return None;
-    }
+    let (year, month, day) = rest.date()?;
     let days = days_from_civil(year, month, day);
     if rest.done() {
         return clip(days * 86_400_000);
     }
-    if !rest.eat('T') {
-        return None;
-    }
-    let hour = rest.digits(2)?;
-    if !rest.eat(':') {
-        return None;
-    }
-    let minute = rest.digits(2)?;
-    let mut second = 0;
-    let mut millis = 0;
-    if rest.eat(':') {
-        second = rest.digits(2)?;
-        if rest.eat('.') {
-            millis = rest.fraction_millis()?;
-        }
-    }
-    if hour > 24
-        || minute > 59
-        || second > 59
-        || (hour == 24 && (minute, second, millis) != (0, 0, 0))
-    {
-        return None;
-    }
-    let offset = match rest.peek() {
-        None => None,
-        Some('Z') => {
-            rest.bump();
-            Some(0)
-        }
-        Some(sign @ ('+' | '-')) => {
-            rest.bump();
-            let hours = rest.digits(2)?;
-            if !rest.eat(':') {
-                return None;
-            }
-            let minutes = rest.digits(2)?;
-            if hours > 23 || minutes > 59 {
-                return None;
-            }
-            let minutes = hours * 60 + minutes;
-            Some(if sign == '-' { -minutes } else { minutes })
-        }
-        Some(_) => return None,
-    };
+    let clock = rest.clock()?;
+    let offset = rest.offset()?;
     if !rest.done() {
         return None;
     }
+    let Clock {
+        hour,
+        minute,
+        second,
+        millis,
+    } = clock;
     let wall = ((days * 24 + hour) * 60 + minute) * 60_000 + second * 1000 + millis;
-    let Some(minutes) = offset else {
+    let Offset::East(minutes) = offset else {
         if !(100..=9999).contains(&year) {
             return None;
         }
@@ -160,6 +109,20 @@ pub fn date_parse(text: &str) -> Option<f64> {
         return parse_ts(&local).ok();
     };
     clip(wall - minutes * 60_000)
+}
+
+/// Where a date-time's wall clock is: the system zone, or this many minutes east of UTC.
+enum Offset {
+    Local,
+    East(i64),
+}
+
+/// The time of day after a date's `T`, each field in range (`24:00:00.000` is the next midnight, as V8 reads it).
+struct Clock {
+    hour: i64,
+    minute: i64,
+    second: i64,
+    millis: i64,
 }
 
 /// Epoch milliseconds → seconds, `None` past what a `Date` holds.
@@ -197,6 +160,92 @@ impl Scan<'_> {
 
     fn done(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, the year `±YYYYYY` when signed (`-000000` refused), as a real calendar day.
+    fn date(&mut self) -> Option<(i64, i64, i64)> {
+        let year = match self.peek() {
+            Some(sign @ ('+' | '-')) => {
+                self.bump();
+                let digits = self.digits(6)?;
+                if sign == '-' && digits == 0 {
+                    return None;
+                }
+                if sign == '-' { -digits } else { digits }
+            }
+            _ => self.digits(4)?,
+        };
+        let mut month = 1;
+        let mut day = 1;
+        if self.eat('-') {
+            month = self.digits(2)?;
+            if self.eat('-') {
+                day = self.digits(2)?;
+            }
+        }
+        if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+            return None;
+        }
+        Some((year, month, day))
+    }
+
+    /// `THH:mm`, `THH:mm:ss` or `THH:mm:ss.sss`.
+    fn clock(&mut self) -> Option<Clock> {
+        if !self.eat('T') {
+            return None;
+        }
+        let hour = self.digits(2)?;
+        if !self.eat(':') {
+            return None;
+        }
+        let minute = self.digits(2)?;
+        let mut second = 0;
+        let mut millis = 0;
+        if self.eat(':') {
+            second = self.digits(2)?;
+            if self.eat('.') {
+                millis = self.fraction_millis()?;
+            }
+        }
+        if hour > 24
+            || minute > 59
+            || second > 59
+            || (hour == 24 && (minute, second, millis) != (0, 0, 0))
+        {
+            return None;
+        }
+        Some(Clock {
+            hour,
+            minute,
+            second,
+            millis,
+        })
+    }
+
+    /// The offset after the time: nothing at all is local time, `Z` is 0 minutes east of UTC, `±HH:mm` its minutes;
+    /// anything else is `None`.
+    fn offset(&mut self) -> Option<Offset> {
+        match self.peek() {
+            None => Some(Offset::Local),
+            Some('Z') => {
+                self.bump();
+                Some(Offset::East(0))
+            }
+            Some(sign @ ('+' | '-')) => {
+                self.bump();
+                let hours = self.digits(2)?;
+                if !self.eat(':') {
+                    return None;
+                }
+                let minutes = self.digits(2)?;
+                if hours > 23 || minutes > 59 {
+                    return None;
+                }
+                let minutes = hours * 60 + minutes;
+                Some(Offset::East(if sign == '-' { -minutes } else { minutes }))
+            }
+            Some(_) => None,
+        }
     }
 
     /// Exactly `n` ASCII digits, as a number.

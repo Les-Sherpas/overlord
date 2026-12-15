@@ -1,6 +1,6 @@
 //! A brief's rules, each one a `<rule id="…">` block (`templates/worker.toml`): the map a session
-//! read, the diff a re-read notice names, and the one rule an amendment replaces. The tags stay in the rendered file,
-//! so what a session read is read back from the file itself.
+//! read and the diff a re-read notice names. The tags stay in the rendered file, so what a session read is read back
+//! from the file itself. The strict reader (`rule_spans`) and `replace_rule` serve the tests only.
 //!
 //! A rule map is a `BTreeMap`: TS's insertion-ordered object serialises its keys in span order, this one sorted; the
 //! only reader of a stored map (`brief_notice`) compares it id by id, so the order is never observed.
@@ -38,6 +38,7 @@ static VERSION_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^Brief v\d+: [^\n]*\n+").unwrap_or_else(|_| unreachable!()));
 
 /// Every span of `text`, in order. Refuses a duplicate id, a nested or unclosed tag, and an id [`is_rule_id`] refuses.
+#[cfg(test)]
 pub fn rule_spans(text: &str) -> Result<Vec<RuleSpan>, Error> {
     spans(text, Repeats::Refused)
 }
@@ -46,6 +47,7 @@ pub fn rule_spans(text: &str) -> Result<Vec<RuleSpan>, Error> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Repeats {
     /// A brief or a prompt on its own: its rules are named by id, so an id is one rule.
+    #[cfg(test)]
     Refused,
     /// A session's prompt file, several prompts end to end that never saw each other's ids: its `n`th rule named `id`
     /// is `id#n` (`n` from 2, file order), so a collision between two parts never stops a rebrief.
@@ -99,6 +101,7 @@ fn spans(text: &str, repeats: Repeats) -> Result<Vec<RuleSpan>, Error> {
         *count += 1;
         let key = match (*count, repeats) {
             (1, _) => id.to_owned(),
+            #[cfg(test)]
             (_, Repeats::Refused) => {
                 return Err(Error::refused(format!("rule tags: `{id}` appears twice")));
             }
@@ -188,6 +191,7 @@ pub fn diff_rules(read: &RuleMap, now: &RuleMap) -> RuleDiff {
 }
 
 /// `text` with rule `id`'s body replaced, its tags and indentation kept. Refuses an id the text lacks.
+#[cfg(test)]
 pub fn replace_rule(text: &str, id: &str, body: &str) -> Result<String, Error> {
     let span = rule_spans(text)?
         .into_iter()

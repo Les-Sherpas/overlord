@@ -168,12 +168,11 @@ impl MergeMethod {
     }
 }
 
-/// `required`: a call waits for an `approved` verdict on the slot's head; `none`: it needs none.
+/// `required`: a call waits for an `approved` verdict on the slot's head. The only gate: no setting turns review off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ReviewGate {
     Required,
-    None,
 }
 
 /// Whether a merge into `repo` deploys or applies to machines: `merge.deploys` lists it (GitHub names ignore case).
@@ -330,8 +329,8 @@ mod tests {
         );
         assert_eq!(serde_json::to_string(&AutoMerge::Ask).unwrap(), "\"ask\"");
         assert_eq!(
-            serde_json::to_string(&ReviewGate::None).unwrap(),
-            "\"none\""
+            serde_json::to_string(&ReviewGate::Required).unwrap(),
+            "\"required\""
         );
         assert_eq!(
             serde_json::from_str::<ReviewGate>("\"required\"").unwrap(),

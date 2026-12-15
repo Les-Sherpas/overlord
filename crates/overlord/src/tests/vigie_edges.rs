@@ -300,8 +300,8 @@ fn scout(source: &str, scan_end_ts: Option<&str>) -> merge::ScoutItem {
             detail: None,
             phase: crate::cron::run::RunPhase::Never,
         },
-        scan_start_ts: None,
-        scan_end_ts: scan_end_ts.map(str::to_owned),
+        scan_start_iso: None,
+        scan_end_iso: scan_end_ts.map(str::to_owned),
     }
 }
 

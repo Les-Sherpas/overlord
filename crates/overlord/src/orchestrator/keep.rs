@@ -6,7 +6,7 @@
 //! workspace's.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -15,6 +15,7 @@ use crate::config::stored::{
     SPAWN_BACKOFF_SECONDS, SPAWN_BACKOFF_SETTING, SWEEPER_ENABLED, stored_value,
 };
 use crate::daemon::boot::Pass;
+use crate::locks::lock;
 use crate::profile::Profile;
 use crate::rpc::backend::BoxFuture;
 use crate::session_host::SessionPane;
@@ -71,10 +72,6 @@ pub trait KeepOps: Send + Sync {
     fn spawn<'a>(&'a self, key: &'a str) -> BoxFuture<'a, String>;
 }
 
-fn locked(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// One workspace's tick: what it did, one line per thing it did.
 pub async fn keep_standing(
     standing: &Standing,
@@ -90,7 +87,7 @@ pub async fn keep_standing(
         reason = "a stored number of seconds, far below f64's exact range"
     )]
     let (row, wanted, backoff) = {
-        let db = locked(db);
+        let db = lock(db);
         if is_stopped(&db, key)? {
             return Ok(Vec::new());
         }

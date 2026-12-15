@@ -151,6 +151,7 @@ pub fn read_secret(env: &Env, secret: &SecretRef, now: f64) -> Result<Option<Str
 }
 
 /// [`read_secret`] for a reader that cannot go on without it: never set is `Skipped` too, naming it.
+#[cfg(test)]
 pub fn require_secret(env: &Env, secret: &SecretRef, now: f64) -> Result<String, Error> {
     read_secret(env, secret, now)?
         .ok_or_else(|| Error::Skipped(format!("{}/{} not set", secret.scope, secret.name)))

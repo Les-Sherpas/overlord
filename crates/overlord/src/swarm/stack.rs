@@ -119,8 +119,22 @@ fn stack_hash(stack: &[Include]) -> Result<String, Error> {
     ))
 }
 
-/// Whether workspace `key` set its own stack for `role`, and whether the shipped one changed since.
+/// Where workspace `key`'s stack for `role` stands against the shipped one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StackState {
+    /// The workspace set its own stack.
+    pub edited: bool,
+    /// The shipped stack changed since the workspace set its own.
+    pub shipped_moved: bool,
+}
+
+/// [`role_stack_state`] as the `(edited, shipped_moved)` pair the API reader destructures.
 pub fn stack_state(db: &Db, key: &str, role: Profile) -> Result<(bool, bool), Error> {
+    role_stack_state(db, key, role).map(|s| (s.edited, s.shipped_moved))
+}
+
+/// Whether workspace `key` set its own stack for `role`, and whether the shipped one changed since.
+pub fn role_stack_state(db: &Db, key: &str, role: Profile) -> Result<StackState, Error> {
     let row: Option<Option<String>> = db
         .conn()
         .query_row(
@@ -131,8 +145,14 @@ pub fn stack_state(db: &Db, key: &str, role: Profile) -> Result<(bool, bool), Er
         .optional()?;
     let shipped = stack_hash(&shipped_stack(role))?;
     Ok(match row {
-        None => (false, false),
-        Some(base) => (true, base.is_some_and(|b| b != shipped)),
+        None => StackState {
+            edited: false,
+            shipped_moved: false,
+        },
+        Some(base) => StackState {
+            edited: true,
+            shipped_moved: base.is_some_and(|b| b != shipped),
+        },
     })
 }
 
@@ -410,161 +430,41 @@ fn problems_with(
     stack: &[Include],
     candidate: Option<(&str, &Read)>,
 ) -> Result<Vec<Problem>, Error> {
-    let problem = |subject: ProblemSubject, detail: String| Problem {
-        role,
-        subject,
-        detail,
-    };
     let stop = |mut out: Vec<Problem>, detail: String| {
-        out.push(problem(ProblemSubject::Stack(detail.clone()), detail));
+        out.push(Problem {
+            role,
+            subject: ProblemSubject::Stack(detail.clone()),
+            detail,
+        });
         Ok(out)
     };
-    if stack.first().map(|i| i.part.as_str()) != Some(COMMON) {
-        return stop(
-            Vec::new(),
-            format!(
-                "the {role} stack must open with the common prompt: it carries the session's identity"
-            ),
-        );
-    }
-    let mut seen = BTreeSet::new();
-    for inc in stack {
-        if !seen.insert(inc.part.as_str()) {
-            return stop(
-                Vec::new(),
-                format!("the {role} stack reads part `{}` twice", inc.part),
-            );
-        }
-        if let Err(e) = part(db, key, &inc.part) {
-            if e.is_refusal() {
-                return stop(Vec::new(), e.message().to_owned());
-            }
-            return Err(e);
-        }
+    if let Some(detail) = stack_shape_break(db, key, role, stack)? {
+        return stop(Vec::new(), detail);
     }
     let parts = read_parts(db, key, stack, candidate)?;
-    let own: Vec<usize> = parts
-        .iter()
-        .enumerate()
-        .filter(|(_, (p, _))| p.own_of(role))
-        .map(|(i, _)| i)
-        .collect();
-    if own
-        .windows(2)
-        .any(|w| w.first().map(|a| a + 1) != w.get(1).copied())
-    {
-        return stop(
-            Vec::new(),
-            format!("the {role} stack must read its own parts together: its brief is one text"),
-        );
+    if let Some(detail) = own_parts_apart(role, &parts) {
+        return stop(Vec::new(), detail);
     }
-    let mut holders: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    for (p, read) in &parts {
-        if let Read::Ruled(doc) = read {
-            for r in &doc.rules {
-                holders
-                    .entry(r.id.as_str())
-                    .or_default()
-                    .insert(p.id.clone());
-            }
-        }
-    }
+    let holders = rule_holders(&parts);
     let values = check_values(db, key, role)?;
     let names: BTreeSet<String> = values.keys().cloned().collect();
     let mut out = Vec::new();
+    // Each rule id read so far → the part that gave it first.
     let mut ids: BTreeMap<String, String> = BTreeMap::new();
     let mut cited: BTreeSet<(String, String)> = BTreeSet::new();
     for ((p, read), inc) in parts.iter().zip(stack) {
-        if let Scope::Local(other) = p.scope
-            && other != role
-        {
-            return stop(
-                out,
-                format!(
-                    "part `{}` is the {other}'s own: the {role} stack cannot read it",
-                    p.id
-                ),
-            );
-        }
-        let part_ids: BTreeSet<String> = match p.kind {
-            Kind::Ruled => effective_doc(db, key, p)?
-                .rules
-                .into_iter()
-                .map(|r| r.id)
-                .collect(),
-            Kind::Prose => BTreeSet::new(),
-        };
-        for off in &inc.disabled_rules {
-            if p.id == COMMON && off == IDENTITY_RULE {
-                return stop(
-                    out,
-                    format!(
-                        "rule `{IDENTITY_RULE}` of the common prompt carries the session's identity: no role switches it off"
-                    ),
-                );
-            }
-            if !part_ids.contains(off) {
-                return stop(
-                    out,
-                    format!(
-                        "the {role} stack switches off `{off}`, which part `{}` does not read",
-                        p.id
-                    ),
-                );
-            }
+        if let Some(detail) = part_shape_break(db, key, role, p, inc)? {
+            return stop(out, detail);
         }
         let texts: Vec<String> = match read {
             Read::Ruled(doc) => {
-                for r in &doc.rules {
-                    if let Some(first) = ids.get(&r.id) {
-                        out.push(problem(
-                            ProblemSubject::IdCollision {
-                                rule: r.id.clone(),
-                                parts: holders.get(r.id.as_str()).cloned().unwrap_or_default(),
-                            },
-                            format!(
-                                "rule `{}` is in part `{first}` and in part `{}`, both in the {role} stack: a rule id names one \
-                                 rule of a session's prompt, so give one of them another id",
-                                r.id, p.id
-                            ),
-                        ));
-                    } else {
-                        ids.insert(r.id.clone(), p.id.clone());
-                    }
-                }
-                [doc.header.clone(), doc.footer.clone()]
-                    .into_iter()
-                    .chain(doc.rules.iter().flat_map(|r| {
-                        std::iter::once(r.body.clone())
-                            .chain(r.examples.iter().map(|e| e.text.clone()))
-                    }))
-                    .collect()
+                id_collisions(role, p, doc, &holders, &mut ids, &mut out);
+                doc_texts(doc)
             }
             Read::Prose(text) => vec![text.clone()],
         };
         for text in texts {
-            let unknown = unknown_placeholders(&text, &names);
-            if let Some(name) = unknown.first() {
-                out.push(problem(
-                    ProblemSubject::PlaceholderMissing {
-                        part: p.id.clone(),
-                        name: name.clone(),
-                    },
-                    format!(
-                        "part `{}` reads {{{{ {name} }}}}, which the {role} stack does not fill",
-                        p.id
-                    ),
-                ));
-            } else if let Err(e) = render(&text, &values, &format!("part `{}`", p.id)) {
-                let error = e.message().to_owned();
-                out.push(problem(
-                    ProblemSubject::Template {
-                        part: p.id.clone(),
-                        error: error.clone(),
-                    },
-                    error,
-                ));
-            }
+            out.extend(template_problem(role, p, &text, &names, &values));
             for c in RULE_REF.captures_iter(&text) {
                 if let Some(id) = c.get(1) {
                     cited.insert((p.id.clone(), id.as_str().to_owned()));
@@ -574,16 +474,198 @@ fn problems_with(
     }
     for (from, id) in cited {
         if !ids.contains_key(&id) {
-            out.push(problem(
-                ProblemSubject::DanglingRef {
-                    part: from.clone(),
-                    rule: id.clone(),
+            out.push(Problem {
+                role,
+                detail: format!(
+                    "part `{from}` cites rule `{id}`, which the {role} stack does not read"
+                ),
+                subject: ProblemSubject::DanglingRef {
+                    part: from,
+                    rule: id,
                 },
-                format!("part `{from}` cites rule `{id}`, which the {role} stack does not read"),
-            ));
+            });
         }
     }
     Ok(out)
+}
+
+/// The first break in the shape of `stack` as a list of part ids, worded: Common not first, a part read twice, a part
+/// the workspace does not have.
+fn stack_shape_break(
+    db: &Db,
+    key: &str,
+    role: Profile,
+    stack: &[Include],
+) -> Result<Option<String>, Error> {
+    if stack.first().map(|i| i.part.as_str()) != Some(COMMON) {
+        return Ok(Some(format!(
+            "the {role} stack must open with the common prompt: it carries the session's identity"
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    for inc in stack {
+        if !seen.insert(inc.part.as_str()) {
+            return Ok(Some(format!(
+                "the {role} stack reads part `{}` twice",
+                inc.part
+            )));
+        }
+        if let Err(e) = part(db, key, &inc.part) {
+            if e.is_refusal() {
+                return Ok(Some(e.message().to_owned()));
+            }
+            return Err(e);
+        }
+    }
+    Ok(None)
+}
+
+/// The break when `role`'s own parts are not read one after another, worded.
+fn own_parts_apart(role: Profile, parts: &[(Part, Read)]) -> Option<String> {
+    let own: Vec<usize> = parts
+        .iter()
+        .enumerate()
+        .filter(|(_, (p, _))| p.own_of(role))
+        .map(|(i, _)| i)
+        .collect();
+    own.windows(2)
+        .any(|w| w.first().map(|a| a + 1) != w.get(1).copied())
+        .then(|| {
+            format!("the {role} stack must read its own parts together: its brief is one text")
+        })
+}
+
+/// Each rule id → every part of the stack that gives it.
+fn rule_holders(parts: &[(Part, Read)]) -> BTreeMap<&str, BTreeSet<String>> {
+    let mut holders: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (p, read) in parts {
+        if let Read::Ruled(doc) = read {
+            for r in &doc.rules {
+                holders
+                    .entry(r.id.as_str())
+                    .or_default()
+                    .insert(p.id.clone());
+            }
+        }
+    }
+    holders
+}
+
+/// The first break in how `role`'s stack reads part `p`, worded: another role's own part, a switched-off rule that
+/// carries the session's identity or that the part does not read.
+fn part_shape_break(
+    db: &Db,
+    key: &str,
+    role: Profile,
+    p: &Part,
+    inc: &Include,
+) -> Result<Option<String>, Error> {
+    if let Scope::Local(other) = p.scope
+        && other != role
+    {
+        return Ok(Some(format!(
+            "part `{}` is the {other}'s own: the {role} stack cannot read it",
+            p.id
+        )));
+    }
+    let part_ids: BTreeSet<String> = match p.kind {
+        Kind::Ruled => effective_doc(db, key, p)?
+            .rules
+            .into_iter()
+            .map(|r| r.id)
+            .collect(),
+        Kind::Prose => BTreeSet::new(),
+    };
+    for off in &inc.disabled_rules {
+        if p.id == COMMON && off == IDENTITY_RULE {
+            return Ok(Some(format!(
+                "rule `{IDENTITY_RULE}` of the common prompt carries the session's identity: no role switches it off"
+            )));
+        }
+        if !part_ids.contains(off) {
+            return Ok(Some(format!(
+                "the {role} stack switches off `{off}`, which part `{}` does not read",
+                p.id
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// Pushes onto `out` a collision for each rule of part `p` whose id an earlier part gave; records the others in `ids`.
+fn id_collisions(
+    role: Profile,
+    p: &Part,
+    doc: &PromptDoc,
+    holders: &BTreeMap<&str, BTreeSet<String>>,
+    ids: &mut BTreeMap<String, String>,
+    out: &mut Vec<Problem>,
+) {
+    for r in &doc.rules {
+        if let Some(first) = ids.get(&r.id) {
+            out.push(Problem {
+                role,
+                subject: ProblemSubject::IdCollision {
+                    rule: r.id.clone(),
+                    parts: holders.get(r.id.as_str()).cloned().unwrap_or_default(),
+                },
+                detail: format!(
+                    "rule `{}` is in part `{first}` and in part `{}`, both in the {role} stack: a rule id names one \
+                     rule of a session's prompt, so give one of them another id",
+                    r.id, p.id
+                ),
+            });
+        } else {
+            ids.insert(r.id.clone(), p.id.clone());
+        }
+    }
+}
+
+/// Every text of a ruled part that renders: its header, its footer, then each rule's body and examples.
+fn doc_texts(doc: &PromptDoc) -> Vec<String> {
+    [doc.header.clone(), doc.footer.clone()]
+        .into_iter()
+        .chain(doc.rules.iter().flat_map(|r| {
+            std::iter::once(r.body.clone()).chain(r.examples.iter().map(|e| e.text.clone()))
+        }))
+        .collect()
+}
+
+/// The problem of one text of part `p`, if any: a placeholder the stack does not fill, else a template that does not
+/// render.
+fn template_problem(
+    role: Profile,
+    p: &Part,
+    text: &str,
+    names: &BTreeSet<String>,
+    values: &Values,
+) -> Option<Problem> {
+    let unknown = unknown_placeholders(text, names);
+    if let Some(name) = unknown.first() {
+        return Some(Problem {
+            role,
+            subject: ProblemSubject::PlaceholderMissing {
+                part: p.id.clone(),
+                name: name.clone(),
+            },
+            detail: format!(
+                "part `{}` reads {{{{ {name} }}}}, which the {role} stack does not fill",
+                p.id
+            ),
+        });
+    }
+    let error = render(text, values, &format!("part `{}`", p.id))
+        .err()?
+        .message()
+        .to_owned();
+    Some(Problem {
+        role,
+        subject: ProblemSubject::Template {
+            part: p.id.clone(),
+            error: error.clone(),
+        },
+        detail: error,
+    })
 }
 
 /// The roles workspace `key`'s stacks read part `id` in.

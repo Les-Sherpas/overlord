@@ -248,23 +248,37 @@ pub fn due(db: &Db, now: f64, limit: usize) -> Result<Vec<(String, String)>, Err
     Ok(out)
 }
 
-/// A successful run: the new state, the session and cursor it read to, the model, and the next run it scheduled. A
-/// history point lands when the state moved enough (its first point included).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one row's success carries every column it writes"
-)]
+/// Where a run read the ticket's session to: its session file and the cursor past the last entry read. `None` writes
+/// NULL into the column.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReadTo<'a> {
+    pub session: Option<&'a str>,
+    pub cursor: Option<&'a str>,
+}
+
+/// What a successful run writes: the new state, where it read to, the model that read it, and its next run.
+#[derive(Debug, Clone, Copy)]
+pub struct Success<'a> {
+    pub state: &'a TicketState,
+    pub read: ReadTo<'a>,
+    pub model: &'a str,
+    pub next: f64,
+}
+
+/// A successful run (see [`Success`]). A history point lands when the state moved enough (its first point included).
 pub fn record_success(
     db: &Db,
     key: &str,
     slug: &str,
-    state: &TicketState,
-    session: Option<&str>,
-    cursor: Option<&str>,
-    model: &str,
-    next: f64,
+    run: &Success<'_>,
     now: f64,
 ) -> Result<(), Error> {
+    let Success {
+        state,
+        read: ReadTo { session, cursor },
+        model,
+        next,
+    } = *run;
     let text = serde_json::to_string(state)
         .map_err(|err| Error::refused(format!("watcher state does not serialize: {err}")))?;
     db.tx(|_| -> Result<(), Error> {
@@ -348,11 +362,11 @@ pub fn record_skip(
     db: &Db,
     key: &str,
     slug: &str,
-    session: Option<&str>,
-    cursor: Option<&str>,
+    read: ReadTo<'_>,
     next: f64,
     now: f64,
 ) -> Result<(), Error> {
+    let ReadTo { session, cursor } = read;
     db.conn().execute(
         "UPDATE watchers SET session_file=?1, cursor=?2, last_run_ts=?3, next_run_ts=?4, last_ok_ts=?3
           WHERE workspace=?5 AND slug=?6",
@@ -715,11 +729,15 @@ mod tests {
             db,
             KEY,
             slug,
-            &state("implementing", progress),
-            None,
-            None,
-            "m",
-            T0 + 30.0,
+            &Success {
+                state: &state("implementing", progress),
+                read: ReadTo {
+                    session: None,
+                    cursor: None,
+                },
+                model: "m",
+                next: T0 + 30.0,
+            },
             T0,
         )
         .unwrap();
@@ -900,11 +918,15 @@ mod tests {
             &db,
             KEY,
             "t",
-            &state("researching", 0.95),
-            None,
-            None,
-            "m",
-            T0 + 60.0,
+            &Success {
+                state: &state("researching", 0.95),
+                read: ReadTo {
+                    session: None,
+                    cursor: None,
+                },
+                model: "m",
+                next: T0 + 60.0,
+            },
             T0 + 30.0,
         )
         .unwrap();
@@ -925,11 +947,15 @@ mod tests {
             &db,
             KEY,
             "t",
-            &state("researching", 0.9),
-            None,
-            None,
-            "m",
-            T0 + 70.0,
+            &Success {
+                state: &state("researching", 0.9),
+                read: ReadTo {
+                    session: None,
+                    cursor: None,
+                },
+                model: "m",
+                next: T0 + 70.0,
+            },
             T0 + 40.0,
         )
         .unwrap();
@@ -967,11 +993,15 @@ mod tests {
             &db,
             KEY,
             "t",
-            &state("in progress", 0.5),
-            None,
-            None,
-            "m",
-            T0 + 30.0,
+            &Success {
+                state: &state("in progress", 0.5),
+                read: ReadTo {
+                    session: None,
+                    cursor: None,
+                },
+                model: "m",
+                next: T0 + 30.0,
+            },
             T0,
         )
         .unwrap();
@@ -1141,11 +1171,15 @@ mod tests {
             &db,
             KEY,
             "t",
-            &state("implementing", 0.5),
-            Some("/state/agents/agent-a.jsonl"),
-            None,
-            "m",
-            T0 + 30.0,
+            &Success {
+                state: &state("implementing", 0.5),
+                read: ReadTo {
+                    session: Some("/state/agents/agent-a.jsonl"),
+                    cursor: None,
+                },
+                model: "m",
+                next: T0 + 30.0,
+            },
             T0,
         )
         .unwrap();
@@ -1165,7 +1199,22 @@ mod tests {
         ticket(&db, "t", Some("Agent A"));
         ensure_open(&db, T0).unwrap();
         let record = |state: TicketState, now: f64| {
-            record_success(&db, KEY, "t", &state, None, None, "m", now + 30.0, now).unwrap();
+            record_success(
+                &db,
+                KEY,
+                "t",
+                &Success {
+                    state: &state,
+                    read: ReadTo {
+                        session: None,
+                        cursor: None,
+                    },
+                    model: "m",
+                    next: now + 30.0,
+                },
+                now,
+            )
+            .unwrap();
         };
         let count = || -> i64 {
             db.conn()
@@ -1203,11 +1252,15 @@ mod tests {
             &db,
             KEY,
             "t",
-            &state("opened", 0.1),
-            None,
-            None,
-            "m",
-            T0 + 300.0,
+            &Success {
+                state: &state("opened", 0.1),
+                read: ReadTo {
+                    session: None,
+                    cursor: None,
+                },
+                model: "m",
+                next: T0 + 300.0,
+            },
             T0 + 200.0,
         )
         .unwrap();
@@ -1225,18 +1278,44 @@ mod tests {
             &db,
             KEY,
             "t",
-            &state("opened", 0.1),
-            None,
-            None,
-            "m",
-            T0 + 30.0,
+            &Success {
+                state: &state("opened", 0.1),
+                read: ReadTo {
+                    session: None,
+                    cursor: None,
+                },
+                model: "m",
+                next: T0 + 30.0,
+            },
             T0,
         )
         .unwrap();
         // No new turns: every run is a skip, and each one is a healthy read. Without that, the success at T0 is older
         // than three intervals by T0 + 91 and the idle ticket reads stale.
-        record_skip(&db, KEY, "t", None, None, T0 + 90.0, T0 + 60.0).unwrap();
-        record_skip(&db, KEY, "t", None, None, T0 + 120.0, T0 + 90.0).unwrap();
+        record_skip(
+            &db,
+            KEY,
+            "t",
+            ReadTo {
+                session: None,
+                cursor: None,
+            },
+            T0 + 90.0,
+            T0 + 60.0,
+        )
+        .unwrap();
+        record_skip(
+            &db,
+            KEY,
+            "t",
+            ReadTo {
+                session: None,
+                cursor: None,
+            },
+            T0 + 120.0,
+            T0 + 90.0,
+        )
+        .unwrap();
         let row = view(&db, KEY, "t", T0 + 91.0).unwrap().unwrap();
         assert_eq!(
             row.last_ok.as_deref(),
@@ -1254,11 +1333,15 @@ mod tests {
             &db,
             KEY,
             "t",
-            &state("opened", 0.1),
-            None,
-            None,
-            "m",
-            T0 + 30.0,
+            &Success {
+                state: &state("opened", 0.1),
+                read: ReadTo {
+                    session: None,
+                    cursor: None,
+                },
+                model: "m",
+                next: T0 + 30.0,
+            },
             T0,
         )
         .unwrap();
@@ -1340,11 +1423,15 @@ mod tests {
             &db,
             KEY,
             "t",
-            &state("opened", 0.1),
-            None,
-            None,
-            "m",
-            T0 + 30.0,
+            &Success {
+                state: &state("opened", 0.1),
+                read: ReadTo {
+                    session: None,
+                    cursor: None,
+                },
+                model: "m",
+                next: T0 + 30.0,
+            },
             T0,
         )
         .unwrap();
@@ -1368,11 +1455,15 @@ mod tests {
             &db,
             KEY,
             "t",
-            &state("opened", 0.1),
-            None,
-            None,
-            "m",
-            T0 + 30.0,
+            &Success {
+                state: &state("opened", 0.1),
+                read: ReadTo {
+                    session: None,
+                    cursor: None,
+                },
+                model: "m",
+                next: T0 + 30.0,
+            },
             T0,
         )
         .unwrap();

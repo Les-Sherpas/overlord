@@ -2,8 +2,8 @@
 //! `merge_head_facts`: its patch id, its changed files and its changed lines.
 //!
 //! Three readers: a verdict keeps its value across a clean rebase that leaves the patch unchanged (`verdict_heads`); a
-//! base calls two slots at once only when their files are disjoint (`overlap`); and a low-risk head merges before
-//! its verdict lands (`AsyncReview::low_risk`).
+//! base calls two slots at once only when their files are disjoint (`slots::shared_change`); and a low-risk head
+//! merges before its verdict lands (`AsyncReview::low_risk`).
 //!
 //! The patch id hashes what the PR changes (file names, modes, each added or removed line) and nothing around it: hunk
 //! positions and context lines move when the base moves, and a rebase is expected to move them.
@@ -591,11 +591,6 @@ pub fn verdict_heads(
         None => Vec::new(),
     };
     Ok(std::iter::once(sha.to_owned()).chain(clean).collect())
-}
-
-/// Whether two heads' file sets share a file.
-pub fn overlap(a: &HeadFacts, b: &HeadFacts) -> bool {
-    a.files.iter().any(|f| b.files.contains(f))
 }
 
 // ---- low risk ----

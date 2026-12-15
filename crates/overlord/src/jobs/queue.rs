@@ -1,5 +1,5 @@
 //! The job queue, a table of the db: [`enqueue`], the consumer's pass ([`work_once`]),
-//! [`stats`], [`dead`], [`requeue`], and [`queue_retain`]. TS's `agentLoop` is the daemon's consumer loop (layer 11
+//! [`stats`], [`dead`] and [`requeue`]. TS's `agentLoop` is the daemon's consumer loop (layer 11
 //! Task 6, `daemon::loops::Consumer`).
 //!
 //! A row is queued until a consumer claims it (`claimed_by`, `claimed_ts`, one more `deliveries`), and pending from
@@ -11,14 +11,13 @@
 //! go at once: the next boot on its host releases them before its own consumers start ([`release_claims`]).
 //! Every claim is one `UPDATE … RETURNING` statement: SQLite runs one writer at a time, so two consumers never get the
 //! same row.
+//! A job a cron row queued writes what it came to on that row (`last_result`) as it ends, done or failed.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use overlord_core::Error;
-use overlord_core::compare::compare_strings;
-use overlord_core::errors::ERROR_TEXT_MAX;
+use overlord_core::errors::{ERROR_TEXT_MAX, one_of};
 use overlord_core::json::{js_number_of, repr, slice_utf16, stringify};
 use overlord_core::poll::{POLL_INTERVAL, poll_until};
 use overlord_db::Db;
@@ -26,10 +25,9 @@ use rusqlite::OptionalExtension as _;
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value, json};
 
-use super::actions::JOB_ACTIONS;
+use super::actions::sorted_job_actions;
 use super::{JobDeps, JobPayload, JobTables};
-use crate::cron::run::{record_result, result_text};
-use crate::swarm::hooks::Hooks;
+use crate::locks::lock;
 use crate::telemetry::otel::{
     AttrValue, Attrs, Span, SpanKind, fail_span, record_job_duration, set_attrs, with_span,
 };
@@ -43,10 +41,10 @@ pub const BATCH: i64 = 10;
 pub const BLOCK: Duration = Duration::from_secs(5);
 /// The most dead letters kept.
 pub const DEAD_MAXLEN: i64 = 10_000;
-
-fn lock(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
-}
+/// A running job's claim is renewed this many times per idle time, so a live consumer never looks idle.
+const BEATS_PER_IDLE: u32 = 4;
+/// The shortest wait between two renewals of a running job's claim.
+const MIN_BEAT: Duration = Duration::from_secs(1);
 
 /// One claimed row.
 #[derive(Debug)]
@@ -61,48 +59,17 @@ struct JobRow {
 
 /// Add a job of a declared action; returns its id. Refused for any other type: it would only ever go dead.
 pub fn enqueue(db: &Db, kind: &str, payload: &JobPayload, now: f64) -> Result<String, Error> {
-    if !JOB_ACTIONS.contains(&kind) {
-        let mut known = JOB_ACTIONS.to_vec();
-        known.sort_by(|a, b| compare_strings(a, b));
-        return Err(Error::refused(format!(
-            "unknown job type {}: one of {}",
-            repr(kind),
-            known.join(", ")
-        )));
-    }
+    one_of(
+        kind,
+        &sorted_job_actions(),
+        "unknown job type",
+        Some(&repr(kind)),
+    )?;
     db.conn().execute(
         "INSERT INTO jobs (type, payload, enqueued) VALUES (?, ?, ?)",
         rusqlite::params![kind, stringify(&Value::Object(payload.clone())), now],
     )?;
     Ok(db.conn().last_insert_rowid().to_string())
-}
-
-/// Queue a retain for overlordd's consumers, which retry it while the server is down; `None` while `hooks` are off
-/// for `key`. Never fails: a queue that cannot be written logs `hindsight: skipped <what>: queue unreachable: …`.
-pub fn queue_retain(
-    db: &Db,
-    hooks: &dyn Hooks,
-    key: &str,
-    items: Vec<Value>,
-    what: &str,
-    now: f64,
-) -> Option<String> {
-    if !hooks.hooks_enabled(key) {
-        return None;
-    }
-    let mut payload = Map::new();
-    payload.insert("items".to_owned(), Value::Array(items));
-    payload.insert("key".to_owned(), Value::from(key));
-    match enqueue(db, "hindsight.retain", &payload, now) {
-        Ok(id) => Some(id),
-        Err(e) => {
-            tracing::info!(
-                "hindsight: skipped {what}: queue unreachable: {}",
-                e.message()
-            );
-            None
-        }
-    }
 }
 
 /// Move a job to the dead letters, keeping the newest [`DEAD_MAXLEN`].
@@ -316,6 +283,44 @@ async fn run_handler(
     }
 }
 
+/// The longest `last_result` a cron row keeps (UTF-16 units).
+const RESULT_MAX: usize = 300;
+
+/// One line for what a job's handler returned: its `summary`, a skip, else `done`.
+fn result_text(value: &Value) -> String {
+    if let Some(summary) = value.get("summary").and_then(Value::as_str) {
+        return summary.to_owned();
+    }
+    if let Some(skipped) = value.get("skipped").and_then(Value::as_str) {
+        return format!("skipped: {skipped}");
+    }
+    "done".to_owned()
+}
+
+/// Write what job `job` did on the cron row that queued it, only while that row's last firing is still this job: a
+/// slow job never overwrites a later firing. A job not queued by a cron row (no `cron` in its payload) writes nothing.
+/// Never fails: the job's own outcome stands whatever the db says (logged `cron: <key>#<cron> result of <job> not
+/// recorded: …`).
+fn record_result(db: &Db, payload: &JobPayload, job: &str, text: &str, now: f64) {
+    let (Some(Value::String(key)), Some(Value::String(cron))) =
+        (payload.get("key"), payload.get("cron"))
+    else {
+        return;
+    };
+    if let Err(e) = db.conn().execute(
+        "UPDATE crons SET last_result=?, last_result_ts=? WHERE workspace=? AND name=? AND last_status=?",
+        rusqlite::params![
+            slice_utf16(text, RESULT_MAX),
+            now,
+            key,
+            cron,
+            format!("queued {job}")
+        ],
+    ) {
+        tracing::info!("cron: {key}#{cron} result of {job} not recorded: {e}");
+    }
+}
+
 /// Which jobs a consumer takes: `only` these types, or every type but those in `except`, `batch` per claim.
 #[derive(Clone, Debug, Default)]
 pub struct ClaimFilter {
@@ -441,7 +446,7 @@ pub async fn work_once(
     stopped: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<BTreeMap<i64, Outcome>, Error> {
     let mut out = BTreeMap::new();
-    let beat = (opts.claim_idle / 4).max(Duration::from_secs(1));
+    let beat = (opts.claim_idle / BEATS_PER_IDLE).max(MIN_BEAT);
     let now = deps.clock.now();
     let stale = claim(
         &lock(&deps.db),

@@ -4,7 +4,6 @@
 //! state, so the session is between tickets when it holds no other open ticket.
 
 use overlord_core::Error;
-use rusqlite::OptionalExtension as _;
 
 use super::Swarm;
 
@@ -15,15 +14,9 @@ pub fn between_tickets(
     session: &str,
     slug: &str,
 ) -> Result<bool, Error> {
-    let held: Option<String> = db
-        .conn()
-        .query_row(
-            "SELECT slug FROM subjects WHERE workspace=? AND slug != ? AND session=? AND closed_ts IS NULL LIMIT 1",
-            [key, slug, session],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(held.is_none())
+    Ok(!crate::store::tickets::holds_other_open_ticket(
+        db, key, session, slug,
+    )?)
 }
 
 /// Roll `agent` onto a new session before it is mailed `slug`, when it is between tickets. Never fails: a busy,

@@ -16,6 +16,8 @@ use crate::tool_pins::{self, Kind};
 
 /// The oldest node lavish-axi runs on (`engines.node` of its package).
 pub const NODE_FLOOR: &str = "22.0.0";
+/// How long `node --version` may take.
+const NODE_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A node, lavish's cli and the state dir a lavish process of this host uses.
 #[derive(Debug, Clone)]
@@ -60,7 +62,7 @@ impl Tools {
         })?;
         let said = exec.run(
             &Call::new([node.to_string_lossy().as_ref(), "--version"])
-                .timeout(Duration::from_secs(5)),
+                .timeout(NODE_VERSION_TIMEOUT),
         );
         let node_version = version_in(&format!("{}\n{}", said.out, said.err)).ok_or_else(|| {
             Error::refused(format!("{} printed no version: {fix}", node.display()))

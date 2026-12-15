@@ -1,10 +1,10 @@
-//! The clock every `now` and every wait reads: `SystemClock`, `FakeClock` for tests, and `FixedClock` for a test that
-//! sets the time through the environment (`OVERLORD_NOW`, read by [`clock_from_env`]).
+//! The clock every `now` and every wait reads: `SystemClock`, `FakeClock` for tests (feature `fakes`), and
+//! `FixedClock` for a test that sets the time through the environment (`OVERLORD_NOW`, read by [`clock_from_env`]).
 //!
 //! New in the Rust port: TS reads `Date.now()`, `performance.now()` and `Bun.sleep` directly; here they go through one
 //! injected [`Clock`], so a test moves time instead of waiting for it.
 
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::state::TEST_MARK;
@@ -93,97 +93,111 @@ pub fn clock_from_env(env: &Env) -> Result<Arc<dyn Clock>, Error> {
     }
 }
 
-/// A clock that moves only when a test calls [`FakeClock::advance`]. Clones share one time.
-#[derive(Debug, Clone)]
-pub struct FakeClock {
-    state: Arc<Mutex<FakeState>>,
-}
+#[cfg(any(test, feature = "fakes"))]
+pub use fake::FakeClock;
 
-#[derive(Debug)]
-struct FakeState {
-    /// `now()` at monotonic 0.
-    start: f64,
-    monotonic: Duration,
-    /// Pending sleeps: the monotonic deadline and the sender that releases the sleep.
+/// Compiled only for tests: overlord-core's own, and dependants' through the `fakes` feature of their dev-dependency.
+#[cfg(any(test, feature = "fakes"))]
+mod fake {
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::time::Duration;
+
+    use super::Clock;
     #[cfg(feature = "rt")]
-    sleepers: Vec<(Duration, tokio::sync::oneshot::Sender<()>)>,
-}
+    use std::pin::Pin;
 
-impl FakeClock {
-    /// A clock reading `now` epoch seconds, monotonic 0.
-    pub fn new(now: f64) -> FakeClock {
-        FakeClock {
-            state: Arc::new(Mutex::new(FakeState {
-                start: now,
-                monotonic: Duration::ZERO,
-                #[cfg(feature = "rt")]
-                sleepers: Vec::new(),
-            })),
-        }
+    /// A clock that moves only when a test calls [`FakeClock::advance`]. Clones share one time.
+    #[derive(Debug, Clone)]
+    pub struct FakeClock {
+        state: Arc<Mutex<FakeState>>,
     }
 
-    fn state(&self) -> MutexGuard<'_, FakeState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Moves `now` and `monotonic` by `d`, and releases every sleep whose deadline has passed.
-    pub fn advance(&self, d: Duration) {
-        let mut state = self.state();
-        state.monotonic = state.monotonic.saturating_add(d);
+    #[derive(Debug)]
+    struct FakeState {
+        /// `now()` at monotonic 0.
+        start: f64,
+        monotonic: Duration,
+        /// Pending sleeps: the monotonic deadline and the sender that releases the sleep.
         #[cfg(feature = "rt")]
-        {
-            let reached = state.monotonic;
-            let (due, pending) = std::mem::take(&mut state.sleepers)
-                .into_iter()
-                .partition(|(deadline, _)| *deadline <= reached);
-            state.sleepers = pending;
-            for (_, release) in due {
-                // A dropped sleep has no receiver left: nothing to release.
-                let _ = release.send(());
+        sleepers: Vec<(Duration, tokio::sync::oneshot::Sender<()>)>,
+    }
+
+    impl FakeClock {
+        /// A clock reading `now` epoch seconds, monotonic 0.
+        pub fn new(now: f64) -> FakeClock {
+            FakeClock {
+                state: Arc::new(Mutex::new(FakeState {
+                    start: now,
+                    monotonic: Duration::ZERO,
+                    #[cfg(feature = "rt")]
+                    sleepers: Vec::new(),
+                })),
+            }
+        }
+
+        fn state(&self) -> MutexGuard<'_, FakeState> {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// Moves `now` and `monotonic` by `d`, and releases every sleep whose deadline has passed.
+        pub fn advance(&self, d: Duration) {
+            let mut state = self.state();
+            state.monotonic = state.monotonic.saturating_add(d);
+            #[cfg(feature = "rt")]
+            {
+                let reached = state.monotonic;
+                let (due, pending) = std::mem::take(&mut state.sleepers)
+                    .into_iter()
+                    .partition(|(deadline, _)| *deadline <= reached);
+                state.sleepers = pending;
+                for (_, release) in due {
+                    // A dropped sleep has no receiver left: nothing to release.
+                    let _ = release.send(());
+                }
+            }
+        }
+
+        /// The sleeps not yet released whose future is still alive: a test waits for one before it advances.
+        pub fn sleepers(&self) -> usize {
+            #[cfg(feature = "rt")]
+            {
+                self.state()
+                    .sleepers
+                    .iter()
+                    .filter(|(_, release)| !release.is_closed())
+                    .count()
+            }
+            #[cfg(not(feature = "rt"))]
+            {
+                0
             }
         }
     }
 
-    /// The sleeps not yet released whose future is still alive: a test waits for one before it advances.
-    pub fn sleepers(&self) -> usize {
+    impl Clock for FakeClock {
+        fn now(&self) -> f64 {
+            let state = self.state();
+            state.start + state.monotonic.as_secs_f64()
+        }
+
+        fn monotonic(&self) -> Duration {
+            self.state().monotonic
+        }
+
         #[cfg(feature = "rt")]
-        {
-            self.state()
-                .sleepers
-                .iter()
-                .filter(|(_, release)| !release.is_closed())
-                .count()
+        fn sleep(&self, d: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+            if d.is_zero() {
+                return Box::pin(std::future::ready(()));
+            }
+            let (release, released) = tokio::sync::oneshot::channel();
+            let mut state = self.state();
+            let deadline = state.monotonic.saturating_add(d);
+            state.sleepers.push((deadline, release));
+            Box::pin(async move {
+                // Err: the clock is gone, so no advance will ever come; the sleep ends rather than hang.
+                let _ = released.await;
+            })
         }
-        #[cfg(not(feature = "rt"))]
-        {
-            0
-        }
-    }
-}
-
-impl Clock for FakeClock {
-    fn now(&self) -> f64 {
-        let state = self.state();
-        state.start + state.monotonic.as_secs_f64()
-    }
-
-    fn monotonic(&self) -> Duration {
-        self.state().monotonic
-    }
-
-    #[cfg(feature = "rt")]
-    fn sleep(&self, d: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
-        if d.is_zero() {
-            return Box::pin(std::future::ready(()));
-        }
-        let (release, released) = tokio::sync::oneshot::channel();
-        let mut state = self.state();
-        let deadline = state.monotonic.saturating_add(d);
-        state.sleepers.push((deadline, release));
-        Box::pin(async move {
-            // Err: the clock is gone, so no advance will ever come; the sleep ends rather than hang.
-            let _ = released.await;
-        })
     }
 }
 

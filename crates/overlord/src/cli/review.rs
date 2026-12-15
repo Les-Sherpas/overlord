@@ -9,11 +9,12 @@ use super::{Ctx, Handler, Keyed, Output, Registry};
 use crate::caller::{Gate, require_main, require_session};
 use crate::merge::slots::{
     NewVerdict, SlotState, Verdict, record_verdict, reviewed_slot_of_pr, slot_of_pr,
-    slug_of_ticket, subject_pr_of, tell_orchestrator, tell_worker, ticket_session_of,
+    tell_orchestrator, tell_worker,
 };
 use crate::notice::RpcNotify;
 use crate::reviewer::requests::fall_back_to_full;
 use crate::store::sessions::main_name;
+use crate::store::tickets::{ticket_held_by, ticket_pr_of, ticket_slug_of};
 
 fn is_full_sha(sha: &str) -> bool {
     crate::sha::is_sha40(sha)
@@ -30,8 +31,8 @@ fn reviewer_for(
         return Ok((t.reviewer, Some(t.slug)));
     }
     if let Some(id) = id {
-        let slug = slug_of_ticket(db, key, id)?;
-        let mine = subject_pr_of(db, key, &slug)?;
+        let slug = ticket_slug_of(db, key, id)?;
+        let mine = ticket_pr_of(db, key, &slug)?;
         if crate::store::task_links::owner(db, key, repo, pr)?.is_some_and(|owner| owner == slug) {
             return Ok((None, Some(slug)));
         }
@@ -129,7 +130,7 @@ async fn verdict(mut ctx: Ctx) -> Result<Output, Error> {
         let db = k.db();
         if let Some(slug) = slug.as_deref()
             && caller != main_session
-            && ticket_session_of(&db, &k.key, slug)?.as_deref() == Some(caller.as_str())
+            && ticket_held_by(&db, &k.key, slug, &caller)?
         {
             return Err(Error::refused(format!(
                 "{caller} holds {slug}: a session never reviews its own pull request"

@@ -1,0 +1,451 @@
+//! The state changes a slot goes through besides its call: order, attach, refresh, cancel, revoke, waive, extend.
+
+use super::rows::{Size, Slot, SlotState, event, json_list, slot_of_no, slot_of_pr};
+use super::settle::completes_head;
+use crate::config::stored::{TICKET_TTL_MINUTES, TICKET_TTL_SETTING};
+use crate::store::stored::stored_int;
+use overlord_core::Error;
+use overlord_db::Db;
+use rusqlite::params;
+
+/// The minutes a call lasts when the orchestrator names none (`merge.ticket-ttl-minutes`).
+pub fn ttl_minutes(db: &Db, key: &str) -> Result<i64, Error> {
+    stored_int(db, key, TICKET_TTL_SETTING, TICKET_TTL_MINUTES)
+}
+
+pub(crate) fn minutes_to_seconds(minutes: i64) -> Result<f64, Error> {
+    i32::try_from(minutes)
+        .map(|m| f64::from(m) * 60.0)
+        .map_err(|_| Error::refused(format!("{minutes} minutes is too long a call")))
+}
+
+/// What `merge order` records: the repository and the base it is expected to merge into, the work ticket, the head
+/// branch its pull request will have, and what the plan reads about the coming pull request.
+#[derive(Debug, Clone, Copy)]
+pub struct NewOrder<'a> {
+    pub repo: &'a str,
+    pub base: &'a str,
+    /// The repository's default branch, read at the order.
+    pub default_base: &'a str,
+    pub slug: &'a str,
+    pub session: &'a str,
+    /// The head branch its pull request will have: the slot's pending link (`store::task_links`), by which the slots
+    /// pass attaches the pull request once it opens (`merge::attach::attach_found`).
+    pub branch: &'a str,
+    pub areas: &'a [String],
+    pub size: Size,
+    pub eta_minutes: Option<i64>,
+    pub depends: &'a [i64],
+    pub note: Option<&'a str>,
+}
+
+/// Refused for a `depends` entry a live merge train carries: that slot lands with the train, so the dependency resolves
+/// only when the train merges, and the slot is ordered without it (it is called once the train landed).
+fn no_carried_depends(
+    db: &Db,
+    key: &str,
+    slot: Option<&Slot>,
+    depends: &[i64],
+) -> Result<(), Error> {
+    for dep in depends {
+        let Some(train) = crate::merge::train::carrying_slot(db, key, *dep)? else {
+            continue;
+        };
+        let who = slot.map_or_else(
+            || String::from("--depends names"),
+            |s| format!("slot {} depends on", s.label()),
+        );
+        return Err(Error::refused(format!(
+            "{who} slot #{dep}, which rides the merge train `{}`: it lands when the train merges, so name \
+             the dependency only once the train merged (a slot ordered now without it is called then)",
+            train.name()
+        )));
+    }
+    Ok(())
+}
+
+/// Order a slot: a row `ordered` with the next id of the workspace, and its `ordered` event. Refused for a `depends`
+/// entry that names no slot of the workspace, or the slot's own (not yet assigned) id.
+pub fn order(db: &Db, key: &str, o: &NewOrder<'_>, now: f64) -> Result<Slot, Error> {
+    db.tx(|_| {
+        for dep in o.depends {
+            if slot_of_no(db, key, *dep)?.is_none() {
+                return Err(Error::refused(format!(
+                    "--depends names slot #{dep}, which this workspace has no slot for"
+                )));
+            }
+        }
+        no_carried_depends(db, key, None, o.depends)?;
+        let next: i64 = db.conn().query_row(
+            "SELECT COALESCE(MAX(slot_no), 0) + 1 FROM merge_slot WHERE workspace=?1",
+            [key],
+            |r| r.get(0),
+        )?;
+        db.conn().execute(
+             "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, areas, size,
+                                     eta_minutes, depends, note, ordered_ts, updated_ts, phase_ts, default_base)
+             VALUES (?1,?2,lower(?3),?4,?5,?6,NULL,'','ordered',?7,?8,?9,?10,?11,?12,?12,?12,?13)",
+            params![
+                key,
+                next,
+                o.repo,
+                o.base,
+                o.slug,
+                o.session,
+                json_list(o.areas),
+                o.size.as_str(),
+                o.eta_minutes,
+                json_list(o.depends),
+                o.note,
+                now,
+                o.default_base
+            ],
+        )?;
+        event(db, key, next, now, "ordered", &o.head_detail())?;
+        crate::store::task_links::insert_pending(db, key, o.slug, o.repo, o.base, o.branch, next, now)?;
+        slot_of_no(db, key, next)?.ok_or_else(|| {
+            Error::internal(format!("slot #{next}: the row just written is gone"))
+        })
+    })
+}
+
+impl NewOrder<'_> {
+    /// What the `ordered` event's detail says: the base, as there is no pull request yet.
+    fn head_detail(&self) -> String {
+        self.base.to_owned()
+    }
+}
+
+pub(crate) fn live_or_refused(db: &Db, key: &str, slot_no: i64) -> Result<Slot, Error> {
+    match slot_of_no(db, key, slot_no)? {
+        Some(s) if s.state.is_open() => Ok(s),
+        Some(s) => Err(Error::refused(format!(
+            "slot {} is {}: no live slot to change",
+            s.label(),
+            s.state.as_str()
+        ))),
+        None => Err(Error::refused(format!(
+            "no slot #{slot_no} in this workspace"
+        ))),
+    }
+}
+
+fn set_state(
+    db: &Db,
+    slot: &Slot,
+    state: SlotState,
+    note: Option<&str>,
+    now: f64,
+) -> Result<Slot, Error> {
+    db.conn().execute(
+        "UPDATE merge_slot SET state=?1, note=?2, phase_ts=?3, updated_ts=?3 WHERE workspace=?4 AND slot_no=?5",
+        params![state.as_str(), note, now, slot.workspace, slot.slot_no],
+    )?;
+    Ok(Slot {
+        state,
+        note: note.map(str::to_owned),
+        phase_ts: Some(now),
+        updated_ts: now,
+        ..slot.clone()
+    })
+}
+
+/// Attach `repo#pr` to a slot: its head read off GitHub, the slot `preparing`. The caller asks the review once it knows
+/// the reviewer and what the pull request carries ([`ask_review`]). Refused for a slot
+/// that is called (merge it or wait), merged, cancelled, or one that already holds another pull request.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the slot, the repository, the base and the head GitHub read: one attach"
+)]
+pub fn attach(
+    db: &Db,
+    key: &str,
+    slot_no: i64,
+    repo: &str,
+    base: &str,
+    pr: i64,
+    head: &str,
+    now: f64,
+) -> Result<Slot, Error> {
+    db.tx(|_| {
+        let s = live_or_refused(db, key, slot_no)?;
+        if !crate::sha::is_sha40(head) {
+            return Err(Error::refused(format!(
+                "{repo}#{pr}: GitHub gave {head:?} as its head, no full commit sha: attach it again once GitHub shows \
+                 the head your push landed"
+            )));
+        }
+        if let Some(held) = s.pr.filter(|n| *n != pr) {
+            return Err(Error::refused(format!(
+                "slot {} already holds {}#{held}: `merge_cancel` it to order a slot for another pull request",
+                s.label(),
+                s.repo
+            )));
+        }
+        if s.state == SlotState::Called {
+            return Err(Error::refused(format!(
+                "slot {} is called: merge it, or have the orchestrator revoke the call before changing its pull request",
+                s.label()
+            )));
+        }
+        if !s.repo.eq_ignore_ascii_case(repo) {
+            return Err(Error::refused(format!(
+                "slot {} is for {}, not {repo}: order a slot for that repository",
+                s.label(),
+                s.repo
+            )));
+        }
+        if let Some(other) = slot_of_pr(db, key, repo, pr)?.filter(|o| o.slot_no != slot_no) {
+            return Err(Error::refused(format!(
+                "{repo}#{pr} already rides slot {} ({}): a pull request has one slot",
+                other.label(),
+                other.session
+            )));
+        }
+        db.conn().execute(
+            "UPDATE merge_slot SET pr=?1, head_sha=?2, base=?6, state='preparing', note=NULL, phase_ts=?3, updated_ts=?3,
+                    called_ts=NULL, expires_ts=NULL, async_review=0, async_settled_ts=NULL
+             WHERE workspace=?4 AND slot_no=?5",
+            params![pr, head, now, key, slot_no, base],
+        )?;
+        event(db, key, slot_no, now, "attached", &format!("{}#{pr} {head}", s.repo))?;
+        crate::store::task_links::drop_pending(db, key, slot_no)?;
+        slot_of_no(db, key, slot_no)?.ok_or_else(|| {
+            Error::internal(format!("slot #{slot_no}: the row just attached is gone"))
+        })
+    })
+}
+
+/// What `merge update` changes: the head it read off GitHub, the edits the plan reads, and whether its gate is green.
+#[derive(Debug, Clone, Default)]
+pub struct Update {
+    pub head: Option<String>,
+    pub ready: bool,
+    pub areas: Option<Vec<String>>,
+    pub size: Option<Size>,
+    pub eta_minutes: Option<i64>,
+    pub depends: Option<Vec<i64>>,
+    pub note: Option<String>,
+    /// The reason the session marks the slot ready although checks on its head are red (`ci::ready_refusal`), and
+    /// their names: logged as a `ci-override` event when `ready` takes effect, and recorded as the checks it covers.
+    pub ci_override: Option<(String, Vec<String>)>,
+}
+
+/// Refresh a slot: a new attached head (which sends it back to its review, a landing one included), the edits the plan
+/// reads, and `ready` when the session's gate is green. A `ready` on an expired slot requeues it, keeping its age and
+/// place. A called slot refuses every change but a new head, which ends its land; a terminal one refuses all.
+pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<Slot, Error> {
+    db.tx(|_| {
+        let s = live_or_refused(db, key, slot_no)?;
+        if s.state == SlotState::Called && u.head.as_deref().is_none_or(|h| h == s.head_sha) {
+            if u.ready {
+                return Ok(s);
+            }
+            return Err(Error::refused(format!(
+                "slot {} is called: overlord is landing it. Change nothing; a push of a fix to its branch (then \
+                 `merge_update` with the new `head`) sends it back to preparing",
+                s.label()
+            )));
+        }
+        if let Some(head) = u.head.as_deref()
+            && head != s.head_sha
+        {
+            if s.pr.is_none() {
+                return Err(Error::refused(format!(
+                    "slot {} holds no pull request yet: `merge_attach` it before naming its head",
+                    s.label()
+                )));
+            }
+            if !crate::sha::is_sha40(head) {
+                return Err(Error::refused(format!(
+                    "slot {}: a head is the full 40-hex commit sha the pull request has, not {head:?}",
+                    s.label()
+                )));
+            }
+            if completes_head(&s.head_sha, head) {
+                db.conn().execute(
+                    "UPDATE merge_slot SET head_sha=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+                    params![head, now, key, slot_no],
+                )?;
+                event(db, key, slot_no, now, "head-completed", head)?;
+            } else {
+                db.conn().execute(
+                    "UPDATE merge_slot SET head_sha=?1, reviewer=NULL, state='preparing', note=NULL, phase_ts=?2, \
+                     updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+                    params![head, now, key, slot_no],
+                )?;
+                event(db, key, slot_no, now, "head-moved", head)?;
+            }
+        }
+        if let Some(areas) = u.areas.as_deref() {
+            db.conn().execute(
+                "UPDATE merge_slot SET areas=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+                params![json_list(areas), now, key, slot_no],
+            )?;
+        }
+        if let Some(size) = u.size {
+            db.conn().execute(
+                "UPDATE merge_slot SET size=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+                params![size.as_str(), now, key, slot_no],
+            )?;
+        }
+        if u.eta_minutes.is_some() {
+            db.conn().execute(
+                "UPDATE merge_slot SET eta_minutes=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+                params![u.eta_minutes, now, key, slot_no],
+            )?;
+        }
+        if let Some(depends) = u.depends.as_deref() {
+            for dep in depends {
+                if slot_of_no(db, key, *dep)?.is_none() {
+                    return Err(Error::refused(format!(
+                        "--depends names slot #{dep}, which this workspace has no slot for"
+                    )));
+                }
+            }
+            no_carried_depends(db, key, Some(&s), depends)?;
+            db.conn().execute(
+                "UPDATE merge_slot SET depends=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+                params![json_list(depends), now, key, slot_no],
+            )?;
+        }
+        if let Some(note) = u.note.as_deref() {
+            db.conn().execute(
+                "UPDATE merge_slot SET note=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+                params![note, now, key, slot_no],
+            )?;
+        }
+        let s = slot_of_no(db, key, slot_no)?
+            .ok_or_else(|| Error::internal(format!("slot #{slot_no} vanished as it updated")))?;
+        if u.ready {
+            if s.pr.is_none() {
+                return Err(Error::refused(format!(
+                    "slot {} holds no pull request yet: `merge_attach` it, then mark it ready",
+                    s.label()
+                )));
+            }
+            if matches!(s.state, SlotState::Preparing | SlotState::Expired | SlotState::Ordered) {
+                let s = set_state(db, &s, SlotState::Ready, None, now)?;
+                if let Some((reason, checks)) = &u.ci_override {
+                    crate::merge::ci::record_override(db, key, slot_no, checks)?;
+                    event(db, key, slot_no, now, "ci-override", reason)?;
+                }
+                event(db, key, slot_no, now, "ready", &s.head_sha)?;
+                return Ok(s);
+            }
+        }
+        Ok(s)
+    })
+}
+
+/// Cancel a live slot: it leaves the queue and the plan. Refused for a merged or already cancelled one. Joins the
+/// caller's transaction.
+pub fn cancel(
+    db: &Db,
+    key: &str,
+    slot_no: i64,
+    note: Option<&str>,
+    now: f64,
+) -> Result<Slot, Error> {
+    db.atomically(|| {
+        let s = live_or_refused(db, key, slot_no)?;
+        let out = set_state(db, &s, SlotState::Cancelled, note, now)?;
+        event(db, key, slot_no, now, "cancelled", s.head_sha.as_str())?;
+        crate::store::task_links::drop_pending(db, key, slot_no)?;
+        crate::merge::train::leave_train_in(db, key, slot_no, now)?;
+        crate::merge::train::dissolve_in(db, key, &out, "its slot was cancelled", now)?;
+        Ok(out)
+    })
+}
+
+/// Take a call back: `called` → `expired`, with the reason. What `merge revoke` does; the settle pass uses the same
+/// state for a deadline that passed.
+pub fn revoke(db: &Db, key: &str, slot_no: i64, reason: &str, now: f64) -> Result<Slot, Error> {
+    db.tx(|_| revoke_in(db, key, slot_no, reason, now))
+}
+
+fn revoke_in(db: &Db, key: &str, slot_no: i64, reason: &str, now: f64) -> Result<Slot, Error> {
+    let s = live_or_refused(db, key, slot_no)?;
+    if s.state != SlotState::Called {
+        return Err(Error::refused(format!(
+            "slot {} is {}: only a called slot is revoked",
+            s.label(),
+            s.state.as_str()
+        )));
+    }
+    let out = set_state(db, &s, SlotState::Expired, Some(reason), now)?;
+    event(db, key, slot_no, now, "revoked", reason)?;
+    Ok(out)
+}
+
+/// Drop `dependency` (default: every one) from a live slot's `depends`, logging `dependency-waived` with the reason: the
+/// way out of a cycle, of a holder that stalled, or of a dependency its session set by mistake. Returns the slot and the
+/// numbers dropped. Refused for a slot that waits for nothing, or not for that dependency.
+pub fn waive(
+    db: &Db,
+    key: &str,
+    slot_no: i64,
+    dependency: Option<i64>,
+    reason: &str,
+    now: f64,
+) -> Result<(Slot, Vec<i64>), Error> {
+    db.tx(|_| {
+        let s = live_or_refused(db, key, slot_no)?;
+        let (dropped, kept): (Vec<i64>, Vec<i64>) = s
+            .depends
+            .iter()
+            .partition(|d| dependency.is_none_or(|only| **d == only));
+        if dropped.is_empty() {
+            return Err(Error::refused(match dependency {
+                Some(d) => format!("slot {} does not depend on slot #{d}", s.label()),
+                None => format!("slot {} depends on no slot", s.label()),
+            }));
+        }
+        db.conn().execute(
+            "UPDATE merge_slot SET depends=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+            params![json_list(&kept), now, key, slot_no],
+        )?;
+        let list = dropped
+            .iter()
+            .map(|d| format!("#{d}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        event(
+            db,
+            key,
+            slot_no,
+            now,
+            "dependency-waived",
+            &format!("{list}: {reason}"),
+        )?;
+        let out = slot_of_no(db, key, slot_no)?
+            .ok_or_else(|| Error::internal(format!("slot #{slot_no} vanished as it was waived")))?;
+        Ok((out, dropped))
+    })
+}
+
+/// Renew a live call for `ttl_minutes` from now.
+pub fn extend(db: &Db, key: &str, slot_no: i64, ttl_minutes: i64, now: f64) -> Result<Slot, Error> {
+    db.tx(|_| extend_in(db, key, slot_no, ttl_minutes, now))
+}
+
+fn extend_in(db: &Db, key: &str, slot_no: i64, ttl_minutes: i64, now: f64) -> Result<Slot, Error> {
+    let s = live_or_refused(db, key, slot_no)?;
+    if !s.called_at(now) {
+        return Err(Error::refused(format!(
+            "slot {} holds no live call to extend",
+            s.label()
+        )));
+    }
+    let expires = now + minutes_to_seconds(ttl_minutes)?;
+    db.conn().execute(
+        "UPDATE merge_slot SET expires_ts=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+        params![expires, now, key, slot_no],
+    )?;
+    event(db, key, slot_no, now, "extended", &expires.to_string())?;
+    Ok(Slot {
+        expires_ts: Some(expires),
+        updated_ts: now,
+        ..s
+    })
+}

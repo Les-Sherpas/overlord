@@ -20,6 +20,8 @@ use crate::rpc::backend::BoxFuture;
 
 /// How much of each session file is searched for a changed path: the recent tool calls, not the whole history.
 const SESSION_TAIL_BYTES: u64 = 2 * 1024 * 1024;
+/// How many changed files the alert lists before it counts the rest.
+const LISTED_FILES_MAX: usize = 30;
 
 /// The fingerprint of the changed files each checkout was last reported with; cleared once it reads clean.
 pub type GuardMemory = HashMap<String, String>;
@@ -98,9 +100,14 @@ fn alert_body(repo: &str, files: &[String], named: &[String]) -> String {
         ),
         String::new(),
     ];
-    lines.extend(files.iter().take(30).map(|file| format!("- `{file}`")));
-    if files.len() > 30 {
-        lines.push(format!("- … and {} more", files.len() - 30));
+    lines.extend(
+        files
+            .iter()
+            .take(LISTED_FILES_MAX)
+            .map(|file| format!("- `{file}`")),
+    );
+    if files.len() > LISTED_FILES_MAX {
+        lines.push(format!("- … and {} more", files.len() - LISTED_FILES_MAX));
     }
     lines.push(String::new());
     lines.push(if named.is_empty() {
@@ -227,5 +234,24 @@ impl GuardPass {
 impl Pass for GuardPass {
     fn run<'a>(&'a mut self, s: &'a Swarm) -> BoxFuture<'a, ()> {
         Box::pin(async move { guard_checkouts(s, self.exec.as_ref(), &mut self.memory).await })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LISTED_FILES_MAX, alert_body};
+
+    #[test]
+    fn the_alert_lists_thirty_files_and_counts_the_rest() {
+        let files: Vec<String> = (1..=32).map(|n| format!("f{n}.rs")).collect();
+        let body = alert_body("/repo", &files, &[]);
+        assert_eq!(LISTED_FILES_MAX, 30);
+        assert!(body.contains("- `f30.rs`"), "{body}");
+        assert!(!body.contains("- `f31.rs`"), "{body}");
+        assert!(body.contains("- … and 2 more"), "{body}");
+        let first_thirty: Vec<String> = files.iter().take(30).cloned().collect();
+        let thirty = alert_body("/repo", &first_thirty, &[]);
+        assert!(thirty.contains("- `f30.rs`"), "{thirty}");
+        assert!(!thirty.contains("… and"), "{thirty}");
     }
 }

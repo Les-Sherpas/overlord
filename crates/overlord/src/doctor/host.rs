@@ -266,17 +266,11 @@ fn parts(version: &str) -> Vec<f64> {
         .collect()
 }
 
-/// True when `version` is at least `min`, part by part (TS `Number`s).
+/// True when `version` is at least `min`, over `min`'s parts (TS `Number`s): unlike the pins' `accept=` ranges, a
+/// leading `v` is not dropped, and a part that is no number (NaN, TS `a !== b` for everything, itself included) is
+/// never equal and never greater, so it makes the version too old.
 pub fn at_least(version: &str, min: &str) -> bool {
-    let have = parts(version);
-    for (i, b) in parts(min).into_iter().enumerate() {
-        let a = have.get(i).copied().unwrap_or(0.0);
-        // TS `a !== b`: NaN (a part that is no number) differs from everything, itself included.
-        if a.partial_cmp(&b) != Some(std::cmp::Ordering::Equal) {
-            return a > b;
-        }
-    }
-    true
+    tool_pins::parts_at_least(&parts(version), &parts(min), 0.0)
 }
 
 /// The first `x.y.z` in what `<cmd> --version` said; none when none is there.

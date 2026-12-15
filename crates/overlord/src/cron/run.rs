@@ -1,60 +1,20 @@
 //! Where a scheduled run stands, from its cron row (`last_status`), what the queued job did
-//! (`last_result`, written by the job runner through [`record_result`]) and the end of its last run
-//! ([`scan_run`], [`job_run`]); and the job runner's half: [`result_text`] and [`record_result`]. TS's janitor
-//! `RUN_OUTPUT` is gone (plan Deviation 1): no job keeps a count.
+//! (`last_result`, written by the job runner: `jobs::queue`) and the end of its last run ([`scan_run`],
+//! [`job_run`]). TS's janitor `RUN_OUTPUT` is gone (plan Deviation 1): no job keeps a count.
 
 use overlord_core::Error;
 use overlord_core::jobs::{JobName, job_spec};
-use overlord_core::json::slice_utf16;
 use overlord_core::state::iso;
 use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use utoipa::ToSchema;
 
 use super::trigger::trigger;
-use crate::jobs::JobPayload;
 use crate::store::job_state::last_end;
 
 /// A job result that starts this way woke the agent: its run is not done until the session's end-of-run column moves.
 const WOKE: &str = "woke";
-const RESULT_MAX: usize = 300;
-
-/// One line for what a job's handler returned: its `summary`, a skip, else `done`.
-pub fn result_text(value: &Value) -> String {
-    if let Some(summary) = value.get("summary").and_then(Value::as_str) {
-        return summary.to_owned();
-    }
-    if let Some(skipped) = value.get("skipped").and_then(Value::as_str) {
-        return format!("skipped: {skipped}");
-    }
-    "done".to_owned()
-}
-
-/// Write what job `job` did on the cron row that queued it, only while that row's last firing is still this job: a
-/// slow job never overwrites a later firing. A job not queued by a cron row (no `cron` in its payload) writes nothing.
-/// Never fails: the job's own outcome stands whatever the db says (logged `cron: <key>#<cron> result of <job> not
-/// recorded: …`).
-pub fn record_result(db: &Db, payload: &JobPayload, job: &str, text: &str, now: f64) {
-    let (Some(Value::String(key)), Some(Value::String(cron))) =
-        (payload.get("key"), payload.get("cron"))
-    else {
-        return;
-    };
-    if let Err(e) = db.conn().execute(
-        "UPDATE crons SET last_result=?, last_result_ts=? WHERE workspace=? AND name=? AND last_status=?",
-        rusqlite::params![
-            slice_utf16(text, RESULT_MAX),
-            now,
-            key,
-            cron,
-            format!("queued {job}")
-        ],
-    ) {
-        tracing::info!("cron: {key}#{cron} result of {job} not recorded: {e}");
-    }
-}
 
 /// Where a scheduled run stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

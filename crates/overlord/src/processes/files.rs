@@ -42,6 +42,7 @@ pub fn valid_id(id: &str) -> bool {
 pub struct Request {
     #[serde(rename = "agent")]
     pub session: Option<String>,
+    /// When it was asked, epoch ms on overlordd's clock ([`Request::at_s`] in seconds).
     pub at: f64,
     pub command: String,
     pub cwd: String,
@@ -66,6 +67,7 @@ pub struct Request {
 /// The price the pass charged, and when it admitted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Admit {
+    /// When it admitted, epoch ms on overlordd's clock ([`Admit::at_s`] in seconds).
     pub at: f64,
     pub by: Option<super::load::Ranked>,
     pub load: Load,
@@ -77,7 +79,9 @@ pub struct Admit {
 pub struct Heartbeat {
     #[serde(rename = "agents")]
     pub sessions: f64,
-    pub at: f64,
+    /// When the pass last ran, epoch ms.
+    #[serde(rename = "at")]
+    pub at_ms: f64,
     pub enabled: bool,
     /// Absent from an older overlordd's heartbeat: unsampled.
     #[serde(default)]
@@ -88,6 +92,7 @@ pub struct Heartbeat {
 /// untracked group, but the process keeps whatever it was doing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Untrack {
+    /// When it was untracked, epoch ms.
     pub at: f64,
     pub by: String,
 }
@@ -284,8 +289,40 @@ pub fn is_cancelled(dir: &Path, id: &str) -> bool {
 /// (the file is written only when it did), and its last lines.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Output {
-    pub at: f64,
+    #[serde(rename = "at")]
+    pub at_ms: f64,
     pub tail: Vec<String>,
+}
+
+impl Output {
+    /// When the output last grew, in epoch seconds (the supervisor's clock).
+    pub fn at_s(&self) -> f64 {
+        ms_to_s(self.at_ms)
+    }
+}
+
+/// Epoch milliseconds (the process files' clock) as epoch seconds (the supervisor's).
+pub fn ms_to_s(ms: f64) -> f64 {
+    ms / 1000.0
+}
+
+/// Epoch seconds as epoch milliseconds: [`ms_to_s`] the other way.
+pub fn s_to_ms(s: f64) -> f64 {
+    s * 1000.0
+}
+
+impl Request {
+    /// When it was asked, in epoch seconds.
+    pub fn at_s(&self) -> f64 {
+        ms_to_s(self.at)
+    }
+}
+
+impl Admit {
+    /// When it admitted, in epoch seconds.
+    pub fn at_s(&self) -> f64 {
+        ms_to_s(self.at)
+    }
 }
 
 /// Lines of output a report carries: what a stalled run's notice quotes.
@@ -304,8 +341,10 @@ pub fn read_output(dir: &Path, id: &str) -> Option<Output> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sample {
     pub cpu_ms: f64,
-    pub at: f64,
-    pub busy_at: f64,
+    #[serde(rename = "at")]
+    pub at_s: f64,
+    #[serde(rename = "busy_at")]
+    pub busy_at_s: f64,
 }
 
 pub fn write_sample(dir: &Path, id: &str, sample: &Sample) -> std::io::Result<()> {
@@ -342,7 +381,7 @@ pub fn queueing(dir: &Path, now_ms: f64) -> bool {
     let Some(heartbeat) = read_heartbeat(dir) else {
         return false;
     };
-    heartbeat.enabled && (now_ms - heartbeat.at) < FRESH_MS
+    heartbeat.enabled && (now_ms - heartbeat.at_ms) < FRESH_MS
 }
 
 #[cfg(test)]
@@ -366,7 +405,7 @@ mod tests {
             dir.path(),
             &Heartbeat {
                 sessions: 1.0,
-                at: 1_000_000.0,
+                at_ms: 1_000_000.0,
                 enabled: false,
                 host: crate::processes::measure::HostLoad::Unsampled,
             },
@@ -377,7 +416,7 @@ mod tests {
             dir.path(),
             &Heartbeat {
                 sessions: 1.0,
-                at: 1_000_000.0,
+                at_ms: 1_000_000.0,
                 enabled: true,
                 host: crate::processes::measure::HostLoad::Unsampled,
             },
@@ -504,7 +543,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let heartbeat = Heartbeat {
             sessions: 0.0,
-            at: 1000.0,
+            at_ms: 1000.0,
             enabled: true,
             host: crate::processes::measure::HostLoad::Measured {
                 cpu: 3000,
@@ -514,5 +553,30 @@ mod tests {
         write_heartbeat(dir.path(), &heartbeat).unwrap();
         assert_eq!(read_heartbeat(dir.path()), Some(heartbeat));
         assert!(queueing(dir.path(), 1000.0 + FRESH_MS - 1.0));
+    }
+
+    #[test]
+    fn output_and_sample_keep_their_file_names_and_units() {
+        let output = Output {
+            at_ms: 1500.0,
+            tail: vec!["x".to_owned()],
+        };
+        assert_eq!(
+            serde_json::to_value(&output).unwrap(),
+            serde_json::json!({ "at": 1500.0, "tail": ["x"] })
+        );
+        assert!((output.at_s() - 1.5).abs() < f64::EPSILON);
+        let sample = Sample {
+            cpu_ms: 7.0,
+            at_s: 2.0,
+            busy_at_s: 1.0,
+        };
+        assert_eq!(
+            serde_json::to_value(&sample).unwrap(),
+            serde_json::json!({ "cpu_ms": 7.0, "at": 2.0, "busy_at": 1.0 })
+        );
+        let dir = TempDir::new().unwrap();
+        write_sample(dir.path(), "s.r1", &sample).unwrap();
+        assert_eq!(read_sample(dir.path(), "s.r1"), Some(sample));
     }
 }

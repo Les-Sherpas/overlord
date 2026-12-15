@@ -14,6 +14,8 @@ default = []
 rt = ["dep:tokio", "dep:tokio-util", "dep:futures-core", "dep:reqwest", "dep:url"]
 # `From<rusqlite::Error> for Error`, for overlord-db and its callers.
 sqlite = ["dep:rusqlite"]
+# The test doubles (`clock::FakeClock`): only dependants' [dev-dependencies] enable it, so no shipped binary compiles them.
+fakes = []
 
 [dependencies]
 serde.workspace = true

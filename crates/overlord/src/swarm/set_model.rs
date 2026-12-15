@@ -77,12 +77,14 @@ pub async fn stop_and_wait(
     Ok(true)
 }
 
-/// Python's `repr()` of a value that may be `None`: what the refusal messages quote.
-fn py_repr(value: Option<&str>) -> String {
+/// A value the refusal messages quote: the quoted text, or `None` when absent. The format is the messages' established
+/// wording, kept byte for byte.
+fn quoted_or_none(value: Option<&str>) -> String {
     value.map_or_else(|| "None".to_owned(), repr)
 }
 
-fn py_repr_pid(value: Option<u32>) -> String {
+/// A pid the refusal messages quote, or `None` when absent.
+fn pid_or_none(value: Option<u32>) -> String {
     value.map_or_else(|| "None".to_owned(), |p| p.to_string())
 }
 
@@ -389,7 +391,7 @@ async fn live_target(
     if pane_id.is_some() && pane_id == main.pane {
         return Err(Error::refused(format!(
             "{name} has no pane of its own recorded ({})",
-            py_repr(pane_id.as_deref())
+            quoted_or_none(pane_id.as_deref())
         )));
     }
     let Some(pane_id) = pane_id else {
@@ -561,9 +563,9 @@ async fn relaunch_model(
     ) else {
         return Err(Error::refused(format!(
             "no session to keep in {pane_id} (agent {}, session {}, pid {})",
-            py_repr(p.session.as_deref()),
-            py_repr(session.as_deref()),
-            py_repr_pid(pid)
+            quoted_or_none(p.session.as_deref()),
+            quoted_or_none(session.as_deref()),
+            pid_or_none(pid)
         )));
     };
     let run = Running {
@@ -690,8 +692,8 @@ pub async fn restart_session(
     if pid.is_some() || p.session.is_some() {
         return Err(Error::refused(format!(
             "{name}'s pane {pane_id} still runs an agent ({}, pid {}); use set-model",
-            py_repr(p.session.as_deref()),
-            py_repr_pid(pid)
+            quoted_or_none(p.session.as_deref()),
+            pid_or_none(pid)
         )));
     }
     let session = match p.env_session.as_ref().and_then(|s| s.value.clone()) {
@@ -891,4 +893,17 @@ fn start_launch(
             restore: session.map(str::to_owned),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pid_or_none, quoted_or_none};
+
+    #[test]
+    fn refusal_messages_quote_a_value_and_spell_an_absent_one_none() {
+        assert_eq!(quoted_or_none(Some("omp")), "'omp'");
+        assert_eq!(quoted_or_none(None), "None");
+        assert_eq!(pid_or_none(Some(4242)), "4242");
+        assert_eq!(pid_or_none(None), "None");
+    }
 }

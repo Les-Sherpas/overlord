@@ -611,13 +611,38 @@ fn live_incidents(db: &Db, key: &str) -> Result<Vec<IncidentFact>, Error> {
     Ok(rows)
 }
 
-/// The workspace's alerts now. `record` (the alert pass) also records each pane read, so a pane gone for
-/// `GONE_SECONDS` reads gone without waiting for the reconcile pass; a reader only reads the mark.
+/// What reading the workspace's alerts does with each session's pane read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneRead {
+    /// The alert pass: record each read, so a pane gone for `GONE_SECONDS` reads gone without waiting for the
+    /// reconcile pass.
+    Record,
+    /// A reader: only read the recorded mark.
+    ReadOnly,
+}
+
+/// The workspace's alerts now, [`alerts_now`] with `record` as [`PaneRead::Record`] and otherwise
+/// [`PaneRead::ReadOnly`]: the API readers' signature.
 pub async fn current_alerts(
     s: &Swarm,
     key: &str,
     now: f64,
     record: bool,
+) -> Result<Vec<Alert>, Error> {
+    let pane_read = if record {
+        PaneRead::Record
+    } else {
+        PaneRead::ReadOnly
+    };
+    alerts_now(s, key, now, pane_read).await
+}
+
+/// The workspace's alerts now, each session's pane read handled as `pane_read` says.
+pub async fn alerts_now(
+    s: &Swarm,
+    key: &str,
+    now: f64,
+    pane_read: PaneRead,
 ) -> Result<Vec<Alert>, Error> {
     // Read before the db guard below is taken: the host is asked over the mesh, and the guard must not be held across it.
     let unrecorded = unrecorded_homes(s, key).await?;
@@ -629,10 +654,9 @@ pub async fn current_alerts(
             None => None,
         };
         let db = s.db();
-        let gone = if record {
-            record_pane_read(&db, key, &w.name, pane.is_none(), now)?
-        } else {
-            pane_gone(&db, key, &w.name, pane.is_none(), now)?
+        let gone = match pane_read {
+            PaneRead::Record => record_pane_read(&db, key, &w.name, pane.is_none(), now)?,
+            PaneRead::ReadOnly => pane_gone(&db, key, &w.name, pane.is_none(), now)?,
         };
         sessions.push(SessionFact {
             name: w.name,
@@ -803,7 +827,7 @@ async fn workspace_pass(
     open: &BTreeMap<String, Episode>,
 ) -> Result<BTreeMap<String, Episode>, Error> {
     let mut next = BTreeMap::new();
-    for alert in current_alerts(s, key, now, true).await? {
+    for alert in alerts_now(s, key, now, PaneRead::Record).await? {
         let episode = match open.get(&alert.key) {
             Some(known) if known.told => {
                 next.insert(alert.key.clone(), known.clone());

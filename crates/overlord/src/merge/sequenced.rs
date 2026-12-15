@@ -118,8 +118,8 @@ pub enum Sequenced {
 }
 
 /// The collision logged on the slot's current head, the latest one; `None` when none is.
-pub fn logged_collision(db: &Db, s: &Slot) -> Result<Option<Collision>, Error> {
-    Ok(head_details(db, s, COLLISION)?
+pub fn logged_collision(db: &Db, slot: &Slot) -> Result<Option<Collision>, Error> {
+    Ok(head_details(db, slot, COLLISION)?
         .into_iter()
         .next()
         .and_then(|rest| {
@@ -131,16 +131,16 @@ pub fn logged_collision(db: &Db, s: &Slot) -> Result<Option<Collision>, Error> {
 }
 
 /// The claims logged on the slot's current head whose other slot is still live, newest first.
-pub fn logged_claims(db: &Db, s: &Slot) -> Result<Vec<Claim>, Error> {
+pub fn logged_claims(db: &Db, slot: &Slot) -> Result<Vec<Claim>, Error> {
     let mut claims = Vec::new();
-    for rest in head_details(db, s, CLAIMED)? {
+    for rest in head_details(db, slot, CLAIMED)? {
         let Some((entry, other)) = rest.split_once(' ') else {
             continue;
         };
         let Ok(slot_no) = other.parse::<i64>() else {
             continue;
         };
-        if slot_of_no(db, &s.workspace, slot_no)?.is_some_and(|o| o.state.is_live()) {
+        if slot_of_no(db, &slot.workspace, slot_no)?.is_some_and(|o| o.state.is_live()) {
             claims.push(Claim {
                 entry: entry.to_owned(),
                 slot_no,
@@ -151,17 +151,17 @@ pub fn logged_claims(db: &Db, s: &Slot) -> Result<Vec<Claim>, Error> {
 }
 
 /// The details of the slot's `kind` events on its current head, the head and its space dropped, newest first.
-fn head_details(db: &Db, s: &Slot, kind: &str) -> Result<Vec<String>, Error> {
-    if s.head_sha.is_empty() {
+fn head_details(db: &Db, slot: &Slot, kind: &str) -> Result<Vec<String>, Error> {
+    if slot.head_sha.is_empty() {
         return Ok(Vec::new());
     }
-    let prefix = format!("{} ", s.head_sha);
+    let prefix = format!("{} ", slot.head_sha);
     let mut stmt = db.conn().prepare(
         "SELECT detail FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3
            AND substr(detail, 1, length(?4)) = ?4 ORDER BY id DESC",
     )?;
     let details = stmt
-        .query_map(params![s.workspace, s.slot_no, kind, prefix], |r| {
+        .query_map(params![slot.workspace, slot.slot_no, kind, prefix], |r| {
             r.get::<_, String>(0)
         })?
         .collect::<rusqlite::Result<Vec<String>>>()?;
@@ -342,19 +342,19 @@ async fn check(
     Ok(Sequenced::Collides(c))
 }
 
-/// The other live slots of `t`'s repository and base whose read heads change an entry of `touched`.
+/// The other live slots of `slot`'s repository and base whose read heads change an entry of `touched`.
 fn claims_of(
     db: &Db,
     key: &str,
-    t: &Slot,
+    slot: &Slot,
     declared: &[String],
     touched: &[String],
 ) -> Result<Vec<Claim>, Error> {
     let mut claims = Vec::new();
     for other in live_slots(db, key)? {
-        if other.slot_no == t.slot_no
-            || !other.repo.eq_ignore_ascii_case(&t.repo)
-            || other.base != t.base
+        if other.slot_no == slot.slot_no
+            || !other.repo.eq_ignore_ascii_case(&slot.repo)
+            || other.base != slot.base
         {
             continue;
         }
