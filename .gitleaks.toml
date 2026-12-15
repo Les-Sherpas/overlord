@@ -3,6 +3,13 @@
 [extend]
 useDefault = true
 
+# gitleaks' default rules have none for a Google OAuth client secret: `GOCSPX-` and 28 characters of base64url.
+[[rules]]
+id = "gcp-oauth-client-secret"
+description = "Google OAuth client secret"
+regex = '''GOCSPX-[A-Za-z0-9_-]{24,}'''
+keywords = ["gocspx-"]
+
 [[allowlists]]
 description = "Test vectors: invented credentials the redaction, guard, backup and webhook tests feed their code"
 regexTarget = "secret"

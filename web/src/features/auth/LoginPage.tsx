@@ -26,6 +26,9 @@ const route = getRouteApi("/login");
 /** overlordd's refusal when its allowlist names no one: no Google account can sign in, whoever tries. */
 const DISABLED = "disabled";
 
+/** overlordd's refusal when this install has no Google OAuth client of its own: sign-in is off until one is set. */
+const UNCONFIGURED = "unconfigured";
+
 /**
  * The words this card shows: overlordd's own refusal slug first, else the session check that failed for another
  * reason than no session.
@@ -82,6 +85,9 @@ export function LoginPage() {
   if (search.error === DISABLED) {
     return <NoOneAllowed key="disabled" start={start} />;
   }
+  if (search.error === UNCONFIGURED) {
+    return <NoClient key="unconfigured" start={start} />;
+  }
   // The refusal overlordd sent this page back with comes first; without one, an overlordd that is down shows.
   const shown = troubleFor(search.error, me.error);
   return (
@@ -119,6 +125,32 @@ function NoOneAllowed({ start }: { readonly start: string }) {
         </p>
       }
       title="No one can sign in yet"
+    >
+      <a className={ACTION_LINK} href={start}>
+        Sign in with Google
+      </a>
+    </Gate>
+  );
+}
+
+/**
+ * This install has no Google OAuth client of its own, so Google sign-in is off; the rest of Overlord still runs. The
+ * fix is overlordd's config, as for the allowlist: this page cannot reach Settings before a sign-in.
+ */
+function NoClient({ start }: { readonly start: string }) {
+  const workspace = word(NO_VOCAB, "overlord");
+  return (
+    <Gate
+      description={`Google sign-in is off: this ${workspace} has no Google OAuth client of its own yet. Everything else keeps running.`}
+      footer={
+        <p>
+          Create an OAuth client of type <strong>Desktop app</strong> in Google Cloud Console, add
+          its id and secret to <code>overlordd.json</code> as <code>OVERLORD_GOOGLE_CLIENT_ID</code>{" "}
+          and <code>OVERLORD_GOOGLE_CLIENT_SECRET</code>, then sign in again. Settings → Secrets can
+          then seal the secret as <code>GOOGLE_CLIENT_SECRET</code>.
+        </p>
+      }
+      title="Google sign-in is off"
     >
       <a className={ACTION_LINK} href={start}>
         Sign in with Google

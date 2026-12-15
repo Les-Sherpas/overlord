@@ -106,6 +106,17 @@ describe("/login", () => {
     expect(screen.getByRole("link", { name: "Sign in with Google" })).toBeTruthy();
   });
 
+  it("without a Google client of its own, says sign-in is off and how to set the client", async () => {
+    renderAt("/login?error=unconfigured");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Google sign-in is off" }),
+    ).toBeTruthy();
+    expect(document.body.textContent).toMatch(/Desktop app/u);
+    expect(document.body.textContent).toMatch(
+      /overlordd\.json.*OVERLORD_GOOGLE_CLIENT_ID.*OVERLORD_GOOGLE_CLIENT_SECRET/u,
+    );
+  });
+
   it("signed in, offers to continue to the page that sent it, or to sign in again", async () => {
     session.signedIn = true;
     renderAt("/login?redirect=%2Fsettings");
