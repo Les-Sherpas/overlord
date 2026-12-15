@@ -2,10 +2,14 @@
 //! connection, opened by the node, kept up with a capped backoff, carrying every frame the node sends through an
 //! [`Outbox`] that survives a dropped connection.
 //!
-//! A connection: the central offers a challenge, the node answers it signed with its key ([`NodeIdentity::answer`]),
-//! the central acknowledges with an `ack` naming the last frame of the node it took. The node drops what that ack
-//! covers, then sends `hello` first, then every frame its outbox still holds, in `seq` order, then a `load` at once and
-//! every [`LOAD_EVERY`]. Each frame of the central's it takes is handed to [`Uplink::recv`] and acknowledged.
+//! A connection: the sealed handshake ([`super::channel`]). The central offers a challenge with its ephemeral X25519
+//! key and its long-term key; the node refuses a key other than the one it pinned, and a legacy offer with no keys
+//! (it never links unsealed); it answers with its own ephemeral key and its signature over the handshake
+//! ([`NodeIdentity::sign_handshake`]); the central accepts with its own signature over it, which the node checks against
+//! the key it presented (pinning that key, on an identity enrolled before centrals had one). Every message after it is
+//! sealed, both ways. The central's first is an `ack` naming the last frame of the node it took. The node drops what
+//! that ack covers, then sends `hello` first, then every frame its outbox still holds, in `seq` order, then a `load` at
+//! once and every [`LOAD_EVERY`]. Each frame of the central's it takes is handed to [`Uplink::recv`] and acknowledged.
 //!
 //! `seq`: every frame the node sends takes the next one from its outbox, and a replayed frame keeps its own, so the
 //! central drops one it already took. The central acknowledges a frame whose ack was lost again when it comes back.
@@ -16,10 +20,11 @@
 //! The central does not replay its own frames across connections (it refuses a call while the node is away), so the
 //! node drops a duplicate of the central's frames within one connection only.
 //!
-//! A connection that ends before the central accepts the node (a network drop, no challenge, no answer) is tried
-//! again after a backoff that doubles up to its cap. An `unauthenticated` refusal of the node's answer is final: the
-//! central knows no key of this node's (it was revoked, or enrolled again under another key), and asking again changes
-//! nothing. The uplink stops, [`Uplink::recv`] returns `None`, and [`UplinkSender::refused`] says why.
+//! A connection that ends before the central accepts the node (a network drop, no challenge, no answer, a central that
+//! does not prove the pinned key) is tried again after a backoff that doubles up to its cap. An `unauthenticated`
+//! refusal of the node's answer is final: the central knows no key of this node's (it was revoked, or enrolled again
+//! under another key), and asking again changes nothing. The uplink stops, [`Uplink::recv`] returns `None`, and
+//! [`UplinkSender::refused`] says why.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -27,7 +32,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use overlord_core::{Clock, Error};
-use overlord_node_proto::enroll::ChallengeOffer;
+use overlord_node_proto::enroll::{ChallengeAccept, ChallengeAnswer, ChallengeOffer, Handshake};
 use overlord_node_proto::{
     AckBody, Body, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, decode,
 };
@@ -35,6 +40,7 @@ use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
+use super::channel::{self, Ephemeral, Side};
 use super::identity::NodeIdentity;
 use super::wire::Wire;
 use crate::rpc::backend::BoxFuture;
@@ -454,60 +460,158 @@ async fn handshake_message(wire: &mut Wire, clock: &dyn Clock) -> Option<String>
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn connection(
-    shared: &Shared,
-    config: &UplinkConfig,
+/// The sealed handshake on `wire` as `identity`: the sealed wire once the central signed the handshake with the key
+/// this node pinned, or, with none pinned yet, with the key it presented, which is pinned then (trust on first use);
+/// else how the connection ends. A legacy offer (no ephemeral key, no central key) is refused: this node never links
+/// unsealed, so no one between it and its central can downgrade it.
+async fn handshake(
     identity: &NodeIdentity,
-    probe: &dyn Probe,
     mut wire: Wire,
-    inbound: &UnboundedSender<Frame>,
-    fresh: bool,
-) -> Ended {
-    let clock = Arc::clone(&shared.clock);
-    let Some(text) = handshake_message(&mut wire, clock.as_ref()).await else {
-        return Ended::Failed("the central offered no challenge".to_owned());
+    clock: &dyn Clock,
+) -> Result<Wire, Ended> {
+    let Some(text) = handshake_message(&mut wire, clock).await else {
+        return Err(Ended::Failed("the central offered no challenge".to_owned()));
     };
-    let offer: ChallengeOffer = match serde_json::from_str(&text) {
-        Ok(offer) => offer,
-        Err(e) => {
-            return Ended::Failed(format!("the central's first message is no challenge: {e}"));
-        }
-    };
+    let offer: ChallengeOffer = serde_json::from_str(&text)
+        .map_err(|e| Ended::Failed(format!("the central's first message is no challenge: {e}")))?;
     if offer.v != MAJOR {
-        return Ended::Failed(format!(
+        return Err(Ended::Failed(format!(
             "the central speaks overlord-node/{}, this node {MAJOR}",
             offer.v
+        )));
+    }
+    let (Some(central_ephemeral), Some(central_key)) = (offer.ephemeral, offer.central_key) else {
+        return Err(Ended::Failed(
+            "the central offered the legacy unsealed handshake: this node links only over a channel sealed to its central's key; upgrade the central, or check that the URL reaches it and nothing else".to_owned(),
+        ));
+    };
+    if !channel::is_central_key(&central_key) {
+        return Err(Ended::Failed(
+            "the central's key is no Ed25519 public key (32 bytes, base64url)".to_owned(),
         ));
     }
-    let answer = serde_json::to_string(&identity.answer(&offer.challenge)).unwrap_or_default();
-    if !wire.send(answer) {
-        return Ended::Failed("the central closed before the node answered".to_owned());
+    let pinned = identity.central_key();
+    if let Some(pinned) = &pinned
+        && *pinned != central_key
+    {
+        tracing::error!(
+            "node uplink: the central presents key {}, but this node pinned {}: it is not the central this node enrolled with; refusing it",
+            central_key.0,
+            pinned.0
+        );
+        return Err(Ended::Failed(format!(
+            "the central presents key {}, not the pinned {}",
+            central_key.0, pinned.0
+        )));
     }
-    let Some(text) = handshake_message(&mut wire, clock.as_ref()).await else {
-        return Ended::Failed("the central did not accept the node's answer".to_owned());
+    let ephemeral = Ephemeral::generate().map_err(|e| Ended::Failed(e.message().to_owned()))?;
+    let handshake = Handshake {
+        node: identity.node().clone(),
+        challenge: offer.challenge,
+        central_ephemeral,
+        node_ephemeral: ephemeral.public().clone(),
+        central_key,
     };
-    let through = match decode(&text).map(|frame| frame.body) {
-        Ok(Body::Ack(AckBody { through })) => through,
+    let answer = ChallengeAnswer {
+        v: MAJOR,
+        node: identity.node().clone(),
+        signature: identity.sign_handshake(&handshake),
+        ephemeral: Some(ephemeral.public().clone()),
+    };
+    if !wire.send(serde_json::to_string(&answer).unwrap_or_default()) {
+        return Err(Ended::Failed(
+            "the central closed before the node answered".to_owned(),
+        ));
+    }
+    let Some(text) = handshake_message(&mut wire, clock).await else {
+        return Err(Ended::Failed(
+            "the central did not accept the node's answer".to_owned(),
+        ));
+    };
+    let Ok(accept) = serde_json::from_str::<ChallengeAccept>(&text) else {
+        return Err(match ack_through(&text) {
+            Ok(_) => Ended::Failed(
+                "the central acknowledged the node without signing the sealed handshake".to_owned(),
+            ),
+            Err(ended) => ended,
+        });
+    };
+    if accept.v != MAJOR || !channel::verify_accept(&handshake.central_key, &handshake, &accept) {
+        tracing::error!(
+            "node uplink: the central's accept is not signed by the key {} it presented; refusing it",
+            handshake.central_key.0
+        );
+        return Err(Ended::Failed(format!(
+            "the central's accept is not signed by its key {}",
+            handshake.central_key.0
+        )));
+    }
+    if pinned.is_none() {
+        identity
+            .pin_central_key(&handshake.central_key)
+            .map_err(|e| {
+                Ended::Failed(format!(
+                    "the central's key could not be pinned: {}",
+                    e.message()
+                ))
+            })?;
+        tracing::warn!(
+            "node uplink: pinned central key {} on this node's first sealed connection (trust on first use): it links only with a central holding that key from now on",
+            handshake.central_key.0
+        );
+    }
+    let keys = ephemeral
+        .agree(&handshake.central_ephemeral, &handshake, Side::Node)
+        .map_err(|e| Ended::Failed(format!("the sealed channel: {}", e.message())))?;
+    Ok(channel::sealed(wire, keys))
+}
+
+/// What the central's message that should be its `ack` says: the `through` it names, or how the connection ends. An
+/// `unauthenticated` refusal is final; any other refusal is tried again.
+fn ack_through(text: &str) -> Result<u64, Ended> {
+    match decode(text).map(|frame| frame.body) {
+        Ok(Body::Ack(AckBody { through })) => Ok(through),
         Ok(Body::Error(error)) => {
             let why = format!(
                 "the central refused the node: {}: {}",
                 error.code.as_str(),
                 error.detail
             );
-            return if error.code == ErrorCode::Unauthenticated {
+            Err(if error.code == ErrorCode::Unauthenticated {
                 Ended::Refused(why)
             } else {
                 Ended::Failed(why)
-            };
+            })
         }
-        Ok(other) => {
-            return Ended::Failed(format!(
-                "the central answered the node with {} instead of an ack",
-                other.frame_type().as_str()
-            ));
-        }
-        Err(refusal) => return Ended::Failed(format!("the central's answer: {refusal}")),
+        Ok(other) => Err(Ended::Failed(format!(
+            "the central answered the node with {} instead of an ack",
+            other.frame_type().as_str()
+        ))),
+        Err(refusal) => Err(Ended::Failed(format!("the central's answer: {refusal}"))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn connection(
+    shared: &Shared,
+    config: &UplinkConfig,
+    identity: &NodeIdentity,
+    probe: &dyn Probe,
+    wire: Wire,
+    inbound: &UnboundedSender<Frame>,
+    fresh: bool,
+) -> Ended {
+    let clock = Arc::clone(&shared.clock);
+    let mut wire = match handshake(identity, wire, clock.as_ref()).await {
+        Ok(wire) => wire,
+        Err(ended) => return ended,
+    };
+    let Some(text) = handshake_message(&mut wire, clock.as_ref()).await else {
+        return Ended::Failed("the central sent no ack on the sealed channel".to_owned());
+    };
+    let through = match ack_through(&text) {
+        Ok(through) => through,
+        Err(ended) => return ended,
     };
     // The central accepted the node: from here on, a drop is a reconnect at the first backoff. Under one lock: what
     // the outbox holds goes after the `hello`, and a frame pushed meanwhile after both.

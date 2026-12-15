@@ -119,6 +119,10 @@ fn node_with(exec: FakeExec) -> Node {
         home.path().join(".snapshots"),
         home.path().join(".sessions"),
         None,
+        crate::node::local_approval::NodeLocal::with(
+            std::sync::Arc::new(crate::node::local_approval::NoConfirm),
+            &std::env::temp_dir(),
+        ),
         &Env::empty(),
     );
     Node {

@@ -1,18 +1,24 @@
 //! Vault grants held by a node (docs/specs/2026-12-06-privileged-access.md, section 3): the central's `vault` calls
 //! run here, in the node daemon, each in its own task, each answered by one `vault_result` on the uplink.
 //!
-//! - `grant`: a grant of the provider open already is answered as it is (`reused`). Else the user approves through the
-//!   platform ([`VaultPlatform::approve`], Touch ID on a Mac), which reads the stored master password; with none
-//!   stored, a native prompt asks for it ([`VaultPlatform::ask`]). The node signs in itself ([`onepassword`],
-//!   [`bitwarden`]) and keeps the session token in this process; a password typed in that signs in is stored, a stored
-//!   one that fails is asked once and retried once. One approval at a time: a second grant meanwhile is `busy`.
-//! - `search`: refs only, never a value. `resolve`: each ref's value, the only answer that carries one.
+//! - `grant`: a call without a session or items is refused `invalid`. A grant of the provider open already for the
+//!   same session, covering every item asked and with refs left, is answered as it is (`reused`). Else the user
+//!   approves through the platform ([`VaultPlatform::approve`], Touch ID on a Mac) a text the node writes
+//!   ([`approval_text`]), which reads the stored master password; with none stored, a native prompt asks for it
+//!   ([`VaultPlatform::ask`]). The node signs in itself ([`onepassword`], [`bitwarden`]) and keeps the vault session
+//!   token in this process; a password typed in that signs in is stored, a stored one that fails is asked once and
+//!   retried once. The open grants of one provider share its vault session, which signs out when the last of them
+//!   closes. One approval at a time: a second grant meanwhile is `busy`.
+//! - `search`, `resolve` and `revoke` answer only the session the grant belongs to: another session's grant is
+//!   `no_grant`, as one not open. `search`: refs only, never a value, of the items the grant covers. `resolve`: each
+//!   ref's value, the only answer that carries one, for refs of covered items only (`out_of_scope`), at most
+//!   [`GRANT_REFS_MAX`] over the grant's life: past it the grant closes `exhausted`.
 //! - `revoke`, and by itself at the deadline, on a failed keepalive (1Password's `op whoami` every
-//!   [`KEEPALIVE_EVERY`]) or at [`NodeVault::close_all`]: the session signs out and `closed` goes to the central.
+//!   [`KEEPALIVE_EVERY`]) or at [`NodeVault::close_all`]: the grant closes and `closed` goes to the central.
 //!
 //! What the node can grant is probed at start and every [`PROBE_EVERY`] ([`NodeVault::run_probes`]): the CLI on the
 //! daemon's `PATH`, its account, and the platform's approval; the node's `load` carries it ([`NodeVault::facts`]).
-//! The master password and the session token never leave this process but for the `op`/`bw` children's stdin or
+//! The master password and the vault session token never leave this process but for the `op`/`bw` children's stdin or
 //! environment; timers run on the [`Clock`].
 
 pub mod bitwarden;
@@ -36,12 +42,14 @@ use std::time::Duration;
 use overlord_core::{Clock, Env};
 use overlord_node_proto::Body;
 use overlord_node_proto::vault::{
-    APPROVAL_WITHIN_S, ClosedWhy, GRANT_MAX_S, GRANT_MIN_S, GrantInfo, Provider, RESOLVE_REFS_MAX,
-    VaultAnswer, VaultBody, VaultCall, VaultRefusal, VaultResultBody,
+    APPROVAL_WITHIN_S, ClosedWhy, GRANT_ITEM_MAX_CHARS, GRANT_MAX_S, GRANT_MIN_S, GRANT_REFS_MAX,
+    GrantInfo, Provider, RESOLVE_REFS_MAX, VaultAnswer, VaultBody, VaultCall, VaultRefusal,
+    VaultResultBody, items_cover, items_problem,
 };
 
 use self::bitwarden::BwAccount;
 use self::cli::{Clis, Tool};
+use self::matching::{Scope, Seen, ref_item};
 use self::platform::{Approval, AskKind, Asked, VaultPlatform};
 use self::secret::Secret;
 use super::session::Outgoing;
@@ -50,8 +58,10 @@ use super::session::Outgoing;
 pub const PROBE_EVERY: Duration = Duration::from_mins(5);
 /// How often an open 1Password grant runs `op whoami`: 1Password drops a session after 30 idle minutes.
 pub const KEEPALIVE_EVERY: Duration = Duration::from_mins(10);
-/// The longest reason a grant shows, in characters.
+/// The longest reason a grant takes, and the most of it the approval shows, in characters.
 pub const REASON_MAX_CHARS: usize = 200;
+/// The longest session name a grant takes, in characters.
+pub const SESSION_MAX_CHARS: usize = 100;
 /// How long the user has to approve, and to answer a prompt.
 #[allow(
     clippy::as_conversions,
@@ -101,19 +111,45 @@ enum Account {
     Bw(BwAccount),
 }
 
-/// An open grant's vault session: its token, held in this process only.
+/// A signed-in vault: its token, held in this process only. The open grants of one provider share it.
 #[derive(Debug)]
-enum Session {
+enum VaultSession {
     Op { account: String, token: Secret },
     Bw { token: Secret },
+}
+
+impl VaultSession {
+    fn provider(&self) -> Provider {
+        match self {
+            VaultSession::Op { .. } => Provider::OnePassword,
+            VaultSession::Bw { .. } => Provider::Bitwarden,
+        }
+    }
 }
 
 #[derive(Debug)]
 struct Open {
     info: GrantInfo,
-    session: Arc<Session>,
+    vault_session: Arc<VaultSession>,
+    /// The items it covers, from `info.items`.
+    scope: Scope,
+    /// The covered items its searches found, by every name a ref may give them.
+    seen: Vec<Seen>,
+    /// How many refs it has resolved, of [`GRANT_REFS_MAX`].
+    resolved: usize,
     /// Its deadline and keepalive task, aborted when it closes for another reason.
     watch: Option<tokio::task::AbortHandle>,
+}
+
+impl Open {
+    /// Whether `reference` names an item the grant covers: by one of its items, or by a name a search of it found the
+    /// item under.
+    fn covers_ref(&self, reference: &str) -> bool {
+        ref_item(reference).is_some_and(|(vault, item)| {
+            self.scope.covers(vault.as_slice(), &[item])
+                || self.seen.iter().any(|seen| seen.named_by(vault, item))
+        })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -153,13 +189,33 @@ impl Drop for Approving<'_> {
 }
 
 fn refused(code: VaultRefusal, detail: impl Into<String>) -> VaultAnswer {
-    VaultAnswer::Refused {
+    refusal(code, detail).into()
+}
+
+/// A refusal on its way to becoming a call's answer: the error of the steps a call goes through.
+#[derive(Debug)]
+struct Refusal {
+    code: VaultRefusal,
+    detail: String,
+}
+
+impl From<Refusal> for VaultAnswer {
+    fn from(refusal: Refusal) -> VaultAnswer {
+        VaultAnswer::Refused {
+            code: refusal.code,
+            detail: refusal.detail,
+        }
+    }
+}
+
+fn refusal(code: VaultRefusal, detail: impl Into<String>) -> Refusal {
+    Refusal {
         code,
         detail: detail.into(),
     }
 }
 
-/// `2 h`, `90 min`.
+/// `2 h`, `15 min`.
 fn duration_text(seconds: u32) -> String {
     if seconds.is_multiple_of(3600) {
         format!("{} h", seconds / 3600)
@@ -168,12 +224,85 @@ fn duration_text(seconds: u32) -> String {
     }
 }
 
-/// The call's problem before anything runs, if any: a duration out of range, a reason empty or too long.
-fn grant_problem(duration_s: u32, reason: &str) -> Option<String> {
+/// Whether `c` reorders the text around it when shown (a bidirectional formatting character).
+fn is_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// `text` as the approval shows words the central wrote: each control or bidirectional formatting character (a
+/// newline included) a space, curly double quotes straight so none closes the quote around it, runs of spaces one
+/// space, at most `max` characters.
+fn shown(text: &str, max: usize) -> String {
+    let plain: String = text
+        .chars()
+        .map(|c| match c {
+            '\u{201C}' | '\u{201D}' => '"',
+            c if c.is_control() || is_bidi(c) => ' ',
+            c => c,
+        })
+        .collect();
+    plain
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max)
+        .collect()
+}
+
+/// What the approval shows for a grant: the node's own words first, naming the session, the provider, how long and
+/// every item; then the central's reason, quoted as its words (`Overlord says: “…”`), cut to [`REASON_MAX_CHARS`].
+pub fn approval_text(
+    session: &str,
+    provider: Provider,
+    duration_s: u32,
+    items: &[String],
+    reason: &str,
+) -> String {
+    let items = items
+        .iter()
+        .map(|item| shown(item, GRANT_ITEM_MAX_CHARS))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Session {} asks for {} access for {} to: {items}. Overlord says: \u{201C}{}\u{201D}",
+        shown(session, SESSION_MAX_CHARS),
+        provider.as_str(),
+        duration_text(duration_s),
+        shown(reason, REASON_MAX_CHARS)
+    )
+}
+
+/// The call's problem before anything runs, if any: a duration out of range, no session, no items or too many, a
+/// reason empty or too long.
+fn grant_problem(duration_s: u32, reason: &str, session: &str, items: &[String]) -> Option<String> {
     if !(GRANT_MIN_S..=GRANT_MAX_S).contains(&duration_s) {
         return Some(format!(
-            "duration {duration_s} s; it is {GRANT_MIN_S} to {GRANT_MAX_S} s (1 to 6 hours)"
+            "duration {duration_s} s; it is {GRANT_MIN_S} to {GRANT_MAX_S} s (5 minutes to 6 hours)"
         ));
+    }
+    let session_chars = session.trim().chars().count();
+    if session_chars == 0 {
+        return Some(
+            "no session named: a grant belongs to the session that asks for it; upgrade the central, which predates that"
+                .to_owned(),
+        );
+    }
+    if session_chars > SESSION_MAX_CHARS || session.contains(char::is_control) {
+        return Some(format!(
+            "the session name is {session_chars} characters or holds a control character; it is 1 to {SESSION_MAX_CHARS} plain characters"
+        ));
+    }
+    if items.is_empty() {
+        return Some(
+            "no items named: a grant covers the items it names; upgrade the central, which predates that".to_owned(),
+        );
+    }
+    if let Some(problem) = items_problem(items) {
+        return Some(problem);
     }
     let chars = reason.trim().chars().count();
     if chars == 0 || chars > REASON_MAX_CHARS {
@@ -281,19 +410,46 @@ impl NodeVault {
                 duration_s,
                 reason,
                 session,
-            } => self.grant(provider, duration_s, &reason, &session).await,
-            VaultCall::Search { grant, query } => self.search(&grant, &query).await,
-            VaultCall::Resolve { grant, refs } => self.resolve(&grant, &refs).await,
-            VaultCall::Revoke { grant } => self.revoke(&grant).await,
+                items,
+            } => {
+                self.grant(provider, duration_s, &reason, &session, &items)
+                    .await
+            }
+            VaultCall::Search {
+                grant,
+                query,
+                session,
+            } => self.search(&grant, session.as_deref(), &query).await,
+            VaultCall::Resolve {
+                grant,
+                refs,
+                session,
+            } => self.resolve(&grant, session.as_deref(), &refs).await,
+            VaultCall::Revoke { grant, session } => self.revoke(&grant, session.as_deref()).await,
         }
     }
 
-    fn open_of(&self, provider: Provider) -> Option<GrantInfo> {
+    /// An open grant `session` may take again for `items` of `provider`: its own, covering every item, refs left.
+    fn reusable(&self, provider: Provider, session: &str, items: &[String]) -> Option<GrantInfo> {
+        self.state()
+            .grants
+            .values()
+            .find(|open| {
+                open.info.provider == provider
+                    && open.info.session == session
+                    && open.resolved < GRANT_REFS_MAX
+                    && items_cover(&open.info.items, items)
+            })
+            .map(|open| open.info.clone())
+    }
+
+    /// The vault session the open grants of `provider` share, when one is open.
+    fn shared_session(&self, provider: Provider) -> Option<Arc<VaultSession>> {
         self.state()
             .grants
             .values()
             .find(|open| open.info.provider == provider)
-            .map(|open| open.info.clone())
+            .map(|open| Arc::clone(&open.vault_session))
     }
 
     /// Mark an approval under way; none when one is already.
@@ -312,15 +468,17 @@ impl NodeVault {
         duration_s: u32,
         reason: &str,
         session: &str,
+        items: &[String],
     ) -> VaultAnswer {
-        if let Some(open) = self.open_of(provider) {
+        if let Some(problem) = grant_problem(duration_s, reason, session, items) {
+            return refused(VaultRefusal::Invalid, problem);
+        }
+        let items: Vec<String> = items.iter().map(|item| item.trim().to_owned()).collect();
+        if let Some(open) = self.reusable(provider, session, &items) {
             return VaultAnswer::Granted {
                 grant: open,
                 reused: true,
             };
-        }
-        if let Some(problem) = grant_problem(duration_s, reason) {
-            return refused(VaultRefusal::Invalid, problem);
         }
         let Some(account) = self.state().probed.account(provider) else {
             return refused(
@@ -346,29 +504,20 @@ impl NodeVault {
                 ),
             );
         };
-        // Recheck under the mark: a grant of the provider may have opened while this one was checked.
-        if let Some(open) = self.open_of(provider) {
+        // Recheck under the mark: a grant the session can reuse may have opened while this one was checked.
+        if let Some(open) = self.reusable(provider, session, &items) {
             return VaultAnswer::Granted {
                 grant: open,
                 reused: true,
             };
         }
-        let shown = format!(
-            "{session} asks for {} access for {}: {}",
-            provider.as_str(),
-            duration_text(duration_s),
-            reason.trim()
-        );
-        let (password, from_item) = match self
+        let text = approval_text(session, provider, duration_s, &items, reason);
+        let stored = match self
             .platform
-            .approve(&shown, APPROVAL_WITHIN, provider)
+            .approve(&text, APPROVAL_WITHIN, provider)
             .await
         {
-            Approval::Approved(Some(password)) => (password, true),
-            Approval::Approved(None) => match self.ask_password(provider).await {
-                Ok(password) => (password, false),
-                Err(answer) => return answer,
-            },
+            Approval::Approved(stored) => stored,
             Approval::Denied => {
                 return refused(VaultRefusal::Denied, "the user refused the approval");
             }
@@ -388,14 +537,25 @@ impl NodeVault {
                 );
             }
         };
-        let session_of = match self
-            .sign_in_storing(provider, &account, password, from_item)
-            .await
-        {
-            Ok(opened) => opened,
-            Err(answer) => return answer,
+        let vault_session = if let Some(shared) = self.shared_session(provider) {
+            shared
+        } else {
+            let (password, from_item) = match stored {
+                Some(password) => (password, true),
+                None => match self.ask_password(provider).await {
+                    Ok(password) => (password, false),
+                    Err(refusal) => return refusal.into(),
+                },
+            };
+            match self
+                .sign_in_storing(provider, &account, password, from_item)
+                .await
+            {
+                Ok(signed_in) => Arc::new(signed_in),
+                Err(refusal) => return refusal.into(),
+            }
         };
-        let info = self.open(provider, session_of, duration_s, reason.trim(), session);
+        let info = self.open(vault_session, duration_s, reason.trim(), session, items);
         VaultAnswer::Granted {
             grant: info,
             reused: false,
@@ -403,7 +563,7 @@ impl NodeVault {
     }
 
     /// The native prompt for `provider`'s master password.
-    async fn ask_password(&self, provider: Provider) -> Result<Secret, VaultAnswer> {
+    async fn ask_password(&self, provider: Provider) -> Result<Secret, Refusal> {
         let title = format!(
             "Overlord: {} account password for {}",
             provider.as_str(),
@@ -415,11 +575,11 @@ impl NodeVault {
             .await
         {
             Asked::Given(password) if !password.is_empty() => Ok(password),
-            Asked::Given(_) | Asked::Cancelled => Err(refused(
+            Asked::Given(_) | Asked::Cancelled => Err(refusal(
                 VaultRefusal::Cancelled,
                 "the user cancelled the password prompt",
             )),
-            Asked::TimedOut => Err(refused(
+            Asked::TimedOut => Err(refusal(
                 VaultRefusal::TimedOut,
                 format!("no password typed within {APPROVAL_WITHIN_S} s"),
             )),
@@ -434,10 +594,10 @@ impl NodeVault {
         account: &Account,
         password: Secret,
         from_item: bool,
-    ) -> Result<Session, VaultAnswer> {
-        let (session, typed) = match self.sign_in(account, &password).await {
-            Ok(session) => (session, (!from_item).then_some(password)),
-            Err(VaultAnswer::Refused {
+    ) -> Result<VaultSession, Refusal> {
+        let (signed_in, typed) = match self.sign_in(account, &password).await {
+            Ok(signed_in) => (signed_in, (!from_item).then_some(password)),
+            Err(Refusal {
                 code: VaultRefusal::SignInFailed,
                 detail,
             }) if from_item => {
@@ -459,19 +619,19 @@ impl NodeVault {
                 provider.as_str()
             );
         }
-        Ok(session)
+        Ok(signed_in)
     }
 
-    async fn sign_in(&self, account: &Account, password: &Secret) -> Result<Session, VaultAnswer> {
+    async fn sign_in(&self, account: &Account, password: &Secret) -> Result<VaultSession, Refusal> {
         match account {
             Account::Op(account) => onepassword::sign_in(&self.clis, account, password)
                 .await
-                .map(|token| Session::Op {
+                .map(|token| VaultSession::Op {
                     account: account.clone(),
                     token,
                 })
                 .map_err(|why| {
-                    refused(
+                    refusal(
                         VaultRefusal::SignInFailed,
                         format!("{} could not sign in to 1password: {why}", self.node),
                     )
@@ -486,16 +646,16 @@ impl NodeVault {
                 )
                 .await
                 {
-                    Ok(token) => Ok(Session::Bw { token }),
-                    Err(bitwarden::SignInFailed::Refused(why)) => Err(refused(
+                    Ok(token) => Ok(VaultSession::Bw { token }),
+                    Err(bitwarden::SignInFailed::Refused(why)) => Err(refusal(
                         VaultRefusal::SignInFailed,
                         format!("{} could not sign in to bitwarden: {why}", self.node),
                     )),
-                    Err(bitwarden::SignInFailed::Cancelled) => Err(refused(
+                    Err(bitwarden::SignInFailed::Cancelled) => Err(refusal(
                         VaultRefusal::Cancelled,
                         "the user cancelled the two-step code prompt",
                     )),
-                    Err(bitwarden::SignInFailed::TimedOut) => Err(refused(
+                    Err(bitwarden::SignInFailed::TimedOut) => Err(refusal(
                         VaultRefusal::TimedOut,
                         format!("no two-step code typed within {APPROVAL_WITHIN_S} s"),
                     )),
@@ -512,20 +672,22 @@ impl NodeVault {
         crate::vigie::outbox::ulid(self.clock.now(), &random)
     }
 
-    /// Hold `session` as a new grant until its deadline, with its timers.
+    /// Hold a new grant of `session` on `vault_session`, covering `items`, until its deadline, with its timers.
     fn open(
         self: &Arc<Self>,
-        provider: Provider,
-        session: Session,
+        vault_session: Arc<VaultSession>,
         duration_s: u32,
         reason: &str,
-        asker: &str,
+        session: &str,
+        items: Vec<String>,
     ) -> GrantInfo {
         let now = self.clock.now();
+        let provider = vault_session.provider();
         let info = GrantInfo {
             grant: self.new_grant_id(),
             provider,
-            session: asker.to_owned(),
+            session: session.to_owned(),
+            items,
             reason: reason.to_owned(),
             opened_ts: now,
             until_ts: now + f64::from(duration_s),
@@ -534,8 +696,11 @@ impl NodeVault {
         self.state().grants.insert(
             id.clone(),
             Open {
+                scope: Scope::new(&info.items),
                 info: info.clone(),
-                session: Arc::new(session),
+                vault_session,
+                seen: Vec::new(),
+                resolved: 0,
                 watch: None,
             },
         );
@@ -564,8 +729,8 @@ impl NodeVault {
                     return;
                 }
                 () = keepalive => {
-                    let Some(session) = self.session_of(&grant) else { return };
-                    if let Session::Op { account, token } = session.as_ref()
+                    let Some(vault_session) = self.vault_session_of(&grant) else { return };
+                    if let VaultSession::Op { account, token } = vault_session.as_ref()
                         && let Err(why) = onepassword::keepalive(&self.clis, account, token).await
                     {
                         tracing::warn!("node vault: grant {grant}'s 1Password session failed: {why}");
@@ -577,30 +742,44 @@ impl NodeVault {
         }
     }
 
-    fn session_of(&self, grant: &str) -> Option<Arc<Session>> {
+    fn vault_session_of(&self, grant: &str) -> Option<Arc<VaultSession>> {
         self.state()
             .grants
             .get(grant)
-            .map(|open| Arc::clone(&open.session))
+            .map(|open| Arc::clone(&open.vault_session))
     }
 
-    /// Sign `session` out: its token is dropped with it.
-    async fn sign_out(&self, grant: &str, session: Arc<Session>) {
-        let done = match session.as_ref() {
-            Session::Op { account, token } => onepassword::close(&self.clis, account, token).await,
-            Session::Bw { token } => bitwarden::close(&self.clis, token).await,
+    /// Sign `vault_session` out: its token is dropped with it.
+    async fn sign_out(&self, grant: &str, vault_session: Arc<VaultSession>) {
+        let done = match vault_session.as_ref() {
+            VaultSession::Op { account, token } => {
+                onepassword::close(&self.clis, account, token).await
+            }
+            VaultSession::Bw { token } => bitwarden::close(&self.clis, token).await,
         };
         if let Err(why) = done {
             tracing::warn!("node vault: grant {grant} did not sign out: {why}");
         }
     }
 
-    /// Close `grant` from its own timer: signed out, `closed` sent.
+    /// End `open`, taken out of the grants already: its vault session signs out unless another open grant shares it.
+    async fn release(&self, grant: &str, open: Open) {
+        let shared = self
+            .state()
+            .grants
+            .values()
+            .any(|other| Arc::ptr_eq(&other.vault_session, &open.vault_session));
+        if !shared {
+            self.sign_out(grant, open.vault_session).await;
+        }
+    }
+
+    /// Close `grant` unasked, `closed` sent with `why`; its own timer calls this, so the timer is left to end itself.
     async fn close_by_itself(&self, grant: &str, why: ClosedWhy) {
         let Some(open) = self.state().grants.remove(grant) else {
             return;
         };
-        self.sign_out(grant, open.session).await;
+        self.release(grant, open).await;
         self.send(
             None,
             VaultAnswer::Closed {
@@ -610,32 +789,85 @@ impl NodeVault {
         );
     }
 
-    async fn revoke(&self, grant: &str) -> VaultAnswer {
-        let Some(open) = self.state().grants.remove(grant) else {
-            return refused(
-                VaultRefusal::NoGrant,
-                format!("no grant {grant} is open on {}", self.node),
-            );
-        };
-        if let Some(watch) = open.watch {
+    /// Close `grant` for its refs are spent: its timer stopped, `closed` (`exhausted`) sent.
+    async fn exhaust(&self, grant: &str) {
+        if let Some(watch) = self
+            .state()
+            .grants
+            .get_mut(grant)
+            .and_then(|open| open.watch.take())
+        {
             watch.abort();
         }
-        self.sign_out(grant, open.session).await;
+        self.close_by_itself(grant, ClosedWhy::Exhausted).await;
+    }
+
+    fn no_grant(&self, grant: &str, session: &str) -> Refusal {
+        refusal(
+            VaultRefusal::NoGrant,
+            format!(
+                "no grant {grant} of session {} is open on {}",
+                shown(session, SESSION_MAX_CHARS),
+                self.node
+            ),
+        )
+    }
+
+    /// The open grant `grant` when `session` is the one it belongs to. Refused `invalid` with no session (a central
+    /// predating session-bound grants), `no_grant` for another session's grant as for one not open.
+    fn own<'s>(
+        &self,
+        state: &'s mut State,
+        grant: &str,
+        session: Option<&str>,
+    ) -> Result<&'s mut Open, Refusal> {
+        let Some(session) = session else {
+            return Err(refusal(
+                VaultRefusal::Invalid,
+                "no session named: a grant answers only the session it belongs to; upgrade the central, which predates that",
+            ));
+        };
+        match state.grants.get_mut(grant) {
+            Some(open) if open.info.session == session => Ok(open),
+            _ => Err(self.no_grant(grant, session)),
+        }
+    }
+
+    async fn revoke(&self, grant: &str, session: Option<&str>) -> VaultAnswer {
+        let open = {
+            let mut state = self.state();
+            if let Err(refusal) = self.own(&mut state, grant, session) {
+                return refusal.into();
+            }
+            state.grants.remove(grant)
+        };
+        if let Some(mut open) = open {
+            if let Some(watch) = open.watch.take() {
+                watch.abort();
+            }
+            self.release(grant, open).await;
+        }
         VaultAnswer::Revoked {
             grant: grant.to_owned(),
         }
     }
 
-    /// The node daemon stops: every grant signs out and its `closed` (`stopped`) is queued.
+    /// The node daemon stops: every grant closes, each vault session signs out once, and each `closed` (`stopped`)
+    /// is queued.
     pub async fn close_all(&self) {
-        let open: Vec<(String, Open)> = std::mem::take(&mut self.state().grants)
+        let mut open: Vec<(String, Open)> = std::mem::take(&mut self.state().grants)
             .into_iter()
             .collect();
-        for (grant, open) in open {
-            if let Some(watch) = open.watch {
+        while let Some((grant, mut one)) = open.pop() {
+            if let Some(watch) = one.watch.take() {
                 watch.abort();
             }
-            self.sign_out(&grant, open.session).await;
+            let shared = open
+                .iter()
+                .any(|(_, other)| Arc::ptr_eq(&other.vault_session, &one.vault_session));
+            if !shared {
+                self.sign_out(&grant, one.vault_session).await;
+            }
             self.send(
                 None,
                 VaultAnswer::Closed {
@@ -646,16 +878,13 @@ impl NodeVault {
         }
     }
 
-    fn no_grant(&self, grant: &str) -> VaultAnswer {
-        refused(
-            VaultRefusal::NoGrant,
-            format!("no grant {grant} is open on {}", self.node),
-        )
-    }
-
-    async fn search(&self, grant: &str, query: &str) -> VaultAnswer {
-        let Some(session) = self.session_of(grant) else {
-            return self.no_grant(grant);
+    async fn search(&self, grant: &str, session: Option<&str>, query: &str) -> VaultAnswer {
+        let (vault_session, scope) = {
+            let mut state = self.state();
+            match self.own(&mut state, grant, session) {
+                Ok(open) => (Arc::clone(&open.vault_session), open.scope.clone()),
+                Err(refusal) => return refusal.into(),
+            }
         };
         if query.trim().is_empty() {
             return refused(
@@ -663,14 +892,23 @@ impl NodeVault {
                 "an empty query: give words of the item's title",
             );
         }
-        let found = match session.as_ref() {
-            Session::Op { account, token } => {
-                onepassword::search(&self.clis, account, token, query).await
+        let found = match vault_session.as_ref() {
+            VaultSession::Op { account, token } => {
+                onepassword::search(&self.clis, account, token, query, &scope).await
             }
-            Session::Bw { token } => bitwarden::search(&self.clis, token, query).await,
+            VaultSession::Bw { token } => bitwarden::search(&self.clis, token, query, &scope).await,
         };
         match found {
-            Ok(items) => VaultAnswer::Found { items },
+            Ok(items) => {
+                if let Some(open) = self.state().grants.get_mut(grant) {
+                    for seen in items.iter().map(Seen::of) {
+                        if !open.seen.contains(&seen) {
+                            open.seen.push(seen);
+                        }
+                    }
+                }
+                VaultAnswer::Found { items }
+            }
             Err(why) => refused(
                 VaultRefusal::Unavailable,
                 format!("the search on {} failed: {why}", self.node),
@@ -678,38 +916,73 @@ impl NodeVault {
         }
     }
 
-    async fn resolve(&self, grant: &str, refs: &[String]) -> VaultAnswer {
-        let Some(session) = self.session_of(grant) else {
-            return self.no_grant(grant);
+    async fn resolve(&self, grant: &str, session: Option<&str>, refs: &[String]) -> VaultAnswer {
+        let (vault_session, spent) = {
+            let mut state = self.state();
+            let open = match self.own(&mut state, grant, session) {
+                Ok(open) => open,
+                Err(refusal) => return refusal.into(),
+            };
+            if refs.is_empty() || refs.len() > RESOLVE_REFS_MAX {
+                return refused(
+                    VaultRefusal::Invalid,
+                    format!(
+                        "{} refs; a resolve names 1 to {RESOLVE_REFS_MAX}",
+                        refs.len()
+                    ),
+                );
+            }
+            let provider = open.info.provider;
+            if let Some(other) = refs
+                .iter()
+                .find(|r| Provider::of_ref(r) != Some(provider) || ref_item(r).is_none())
+            {
+                return refused(
+                    VaultRefusal::BadRef,
+                    format!(
+                        "{other}: not a ref of the grant's provider, {}: op://<vault>/<item>/<field> or bw://<item id>/<field>",
+                        provider.as_str()
+                    ),
+                );
+            }
+            if let Some(outside) = refs.iter().find(|r| !open.covers_ref(r)) {
+                return refused(
+                    VaultRefusal::OutOfScope,
+                    format!(
+                        "{outside}: grant {grant} covers {}, not this item; name it in a new credential_grant, which the user approves",
+                        open.info.items.join(", ")
+                    ),
+                );
+            }
+            let resolved = open.resolved.saturating_add(refs.len());
+            if resolved > GRANT_REFS_MAX {
+                (None, true)
+            } else {
+                open.resolved = resolved;
+                (
+                    Some(Arc::clone(&open.vault_session)),
+                    resolved == GRANT_REFS_MAX,
+                )
+            }
         };
-        if refs.is_empty() || refs.len() > RESOLVE_REFS_MAX {
+        let Some(vault_session) = vault_session else {
+            self.exhaust(grant).await;
             return refused(
-                VaultRefusal::Invalid,
+                VaultRefusal::Exhausted,
                 format!(
-                    "{} refs; a resolve names 1 to {RESOLVE_REFS_MAX}",
-                    refs.len()
+                    "grant {grant} has resolved its {GRANT_REFS_MAX} refs and is closed: call credential_grant again"
                 ),
             );
-        }
-        let provider = match session.as_ref() {
-            Session::Op { .. } => Provider::OnePassword,
-            Session::Bw { .. } => Provider::Bitwarden,
         };
-        if let Some(other) = refs.iter().find(|r| Provider::of_ref(r) != Some(provider)) {
-            return refused(
-                VaultRefusal::BadRef,
-                format!(
-                    "{other}: not a ref of the grant's provider, {}",
-                    provider.as_str()
-                ),
-            );
-        }
-        let values = match session.as_ref() {
-            Session::Op { account, token } => {
+        let values = match vault_session.as_ref() {
+            VaultSession::Op { account, token } => {
                 onepassword::resolve(&self.clis, account, token, refs).await
             }
-            Session::Bw { token } => bitwarden::resolve(&self.clis, token, refs).await,
+            VaultSession::Bw { token } => bitwarden::resolve(&self.clis, token, refs).await,
         };
+        if spent {
+            self.exhaust(grant).await;
+        }
         match values {
             Ok(values) => VaultAnswer::Resolved { values },
             Err(why) => refused(VaultRefusal::BadRef, why),

@@ -53,6 +53,8 @@ pub async fn enroll(
         Ok(node) => Ok(EnrollReply {
             node,
             mimic: Some(MimicGrant { url, key }),
+            // The route adds the central's own key (`node::http`), which the uplinks hold.
+            central_key: None,
         }),
         Err(refused) => {
             if let Err(e) = hub.remove(&instance).await {

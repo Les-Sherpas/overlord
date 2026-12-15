@@ -130,6 +130,7 @@ impl Central {
                 Arc::new(clock.clone()),
                 Arc::clone(&db),
                 std::env::temp_dir(),
+                Arc::new(crate::node::channel::CentralKey::generate().unwrap()),
             )
             .unwrap(),
             db,
@@ -145,6 +146,7 @@ impl Central {
                 Arc::new(self.clock.clone()),
                 Arc::clone(&self.db),
                 std::env::temp_dir(),
+                Arc::new(crate::node::channel::CentralKey::generate().unwrap()),
             )
             .unwrap(),
             db: self.db,

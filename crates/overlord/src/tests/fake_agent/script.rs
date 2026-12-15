@@ -84,6 +84,8 @@ pub struct Tool {
     pub result: String,
     /// The call ends when this file exists (looked for every 5 ms), not after `tool_ms`.
     pub release: Option<PathBuf>,
+    /// Its `tool_execution_end` carries a numeric `id`, a frame the supervisor's schema check only relays.
+    pub untyped_end: bool,
 }
 
 impl Script {
@@ -196,13 +198,17 @@ impl Script {
             None => io.sleep(Duration::from_millis(self.tool_ms)),
         }
         let content = json!([{ "text": tool.result, "type": "text" }]);
-        io.emit(json!({
+        let mut end = json!({
             "isError": false,
             "result": { "content": content },
             "toolCallId": id,
             "toolName": tool.name,
             "type": "tool_execution_end",
-        }));
+        });
+        if tool.untyped_end {
+            end["id"] = json!(1);
+        }
+        io.emit(end);
         whole(
             io,
             &json!({

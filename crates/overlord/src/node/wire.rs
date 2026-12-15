@@ -245,6 +245,50 @@ pub fn fake_node_socket(clock: Arc<dyn Clock>, pong: bool) -> (Wire, Wire, Unbou
     (node, central, pings)
 }
 
+/// `wire`, every message both ways kept in `into` as it passes, for tests: what is sent on the returned wire goes on
+/// `wire`, what `wire` receives reaches the returned wire.
+#[cfg(test)]
+pub fn recorded(wire: Wire, into: Arc<std::sync::Mutex<Vec<String>>>) -> Wire {
+    let keep = |into: &std::sync::Mutex<Vec<String>>, text: &str| {
+        into.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(text.to_owned());
+    };
+    let (mine, theirs) = Wire::pair();
+    let Wire {
+        tx: up,
+        rx: mut down,
+    } = theirs;
+    let Wire {
+        tx: out,
+        rx: mut inbound,
+    } = wire;
+    let outgoing = Arc::clone(&into);
+    tokio::spawn(async move {
+        while let Some(text) = down.recv().await {
+            keep(&outgoing, &text);
+            if out.send(text).is_err() {
+                return;
+            }
+        }
+    });
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = up.closed() => return,
+                text = inbound.recv() => {
+                    let Some(text) = text else { return };
+                    keep(&into, &text);
+                    if up.send(text).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    mine
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

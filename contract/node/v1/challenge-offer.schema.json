@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "overlord-node/1 challenge offer",
-  "description": "The first message of an uplink, central to node, before any frame: the challenge the node signs.",
+  "description": "The first message of an uplink, central to node, before any frame: the challenge the node signs, and the keys of\nthe sealed handshake. A central of an earlier release sends neither key (the legacy handshake).",
   "type": "object",
   "properties": {
     "v": {
@@ -13,6 +13,28 @@
     },
     "challenge": {
       "$ref": "#/$defs/Challenge"
+    },
+    "ephemeral": {
+      "description": "The central's ephemeral X25519 key for this connection.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EphemeralKey"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "central_key": {
+      "description": "The central's long-term key, which signs its [`ChallengeAccept`].",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CentralPublicKey"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -22,6 +44,16 @@
   "$defs": {
     "Challenge": {
       "description": "32 random bytes the central sends a node to sign, base64url without padding.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$"
+    },
+    "EphemeralKey": {
+      "description": "An ephemeral X25519 public key, fresh for one connection: 32 bytes, base64url without padding.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$"
+    },
+    "CentralPublicKey": {
+      "description": "The central's long-term Ed25519 public key: 32 bytes, base64url without padding. A node pins it at `node join` and\nlinks only with a central that signs its handshake with the matching private key.",
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{43}$"
     }

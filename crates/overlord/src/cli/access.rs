@@ -186,18 +186,15 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "config unset"
         | "config models"
         | "notify"
-        // Nodes run sessions for the central: who may add or remove one is the main session's, on the user's word.
-        | "node enroll"
         | "node list"
-        | "node revoke"
         | "node spawn"
         | "node send"
         | "node stop"
         | "node choose"
         | "node move"
         | "node sessions"
-        // A command on a node, run as the node daemon's user with no approval: the main session's, as a session's
-        // spawn there is.
+        // A command on a node, as the node daemon's user: the node runs only its read-only allowlist unattended and asks
+        // the user on the node itself for anything else (`node::node_exec`).
         | "node exec"
         | "panel-read" => Access::Main,
 
@@ -231,7 +228,11 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "prompt set"
         | "prompt unset"
         | "restore"
-        | "memory init" => Access::User,
+        | "memory init"
+        // Which machines run sessions and hold the user's vault grants is the user's alone: a main session talked into it
+        // could add a machine or cut the laptop off.
+        | "node enroll"
+        | "node revoke" => Access::User,
 
         _ => return None,
     })
@@ -372,6 +373,13 @@ mod tests {
         assert_eq!(access_of("secret set"), Some(Access::User));
         assert_eq!(access_of("restore"), Some(Access::User));
         assert_eq!(access_of("no such verb"), None);
+    }
+
+    #[test]
+    fn enrolling_and_revoking_a_node_are_the_user_s_and_never_the_main_session_s() {
+        for path in ["node enroll", "node revoke"] {
+            assert_eq!((path, access_of(path)), (path, Some(Access::User)));
+        }
     }
 
     #[test]

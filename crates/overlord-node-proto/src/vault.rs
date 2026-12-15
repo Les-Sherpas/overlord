@@ -5,14 +5,26 @@
 //!
 //! What never travels: the master password and the vault session token stay on the node. A credential value travels
 //! in one frame only, [`VaultAnswer::Resolved`], from node to central, held in memory on both sides.
+//!
+//! A grant belongs to the session that asked for it and covers the items it named: the node answers `search`,
+//! `resolve` and `revoke` only for that session, finds only those items and resolves only their refs, at most
+//! [`GRANT_REFS_MAX`] over the grant's life.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The shortest grant, in seconds: one hour.
-pub const GRANT_MIN_S: u32 = 3600;
+/// The shortest grant, in seconds: five minutes.
+pub const GRANT_MIN_S: u32 = 5 * 60;
+/// A grant's duration when the caller names none, in seconds: fifteen minutes.
+pub const GRANT_DEFAULT_S: u32 = 15 * 60;
 /// The longest grant, in seconds: six hours.
 pub const GRANT_MAX_S: u32 = 6 * 3600;
+/// The most items one grant covers.
+pub const GRANT_ITEMS_MAX: usize = 16;
+/// The longest item a grant names, in characters.
+pub const GRANT_ITEM_MAX_CHARS: usize = 200;
+/// The most refs one grant resolves over its life; past it, the grant is asked again.
+pub const GRANT_REFS_MAX: usize = 256;
 /// How long the node waits for the user's approval (and for a password prompt) before it refuses `timed_out`.
 pub const APPROVAL_WITHIN_S: u32 = 120;
 /// The most refs one `resolve` names.
@@ -63,15 +75,53 @@ impl Provider {
     }
 }
 
+/// The problem with a grant's `items`, if any: 1 to [`GRANT_ITEMS_MAX`] of them, each 1 to [`GRANT_ITEM_MAX_CHARS`]
+/// characters with no control character. An item is an item's title or id (`GitHub`), or a vault's name or id, `/`,
+/// and an item's title or id (`Private/GitHub`).
+pub fn items_problem(items: &[String]) -> Option<String> {
+    if items.is_empty() || items.len() > GRANT_ITEMS_MAX {
+        return Some(format!(
+            "{} items; a grant names 1 to {GRANT_ITEMS_MAX}, each an item's title or vault/item",
+            items.len()
+        ));
+    }
+    items.iter().find_map(|item| {
+        let chars = item.trim().chars().count();
+        if chars == 0 || chars > GRANT_ITEM_MAX_CHARS {
+            Some(format!(
+                "an item of {chars} characters; each is 1 to {GRANT_ITEM_MAX_CHARS}"
+            ))
+        } else if item.contains(char::is_control) {
+            Some("an item holds a control character".to_owned())
+        } else {
+            None
+        }
+    })
+}
+
+/// Whether a grant covering `granted` covers every one of `asked`: each equal to one of `granted`, ignoring case and
+/// surrounding spaces.
+pub fn items_cover(granted: &[String], asked: &[String]) -> bool {
+    asked.iter().all(|asked| {
+        granted
+            .iter()
+            .any(|granted| granted.trim().to_lowercase() == asked.trim().to_lowercase())
+    })
+}
+
 /// An open grant, as the node reports it in `load` and `granted`: no secret in it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct GrantInfo {
     /// The node's id for the grant (a ULID).
     pub grant: String,
     pub provider: Provider,
-    /// The session that asked for it.
+    /// The session that asked for it: the only one the node answers for it.
     pub session: String,
-    /// Why, as the session said it.
+    /// The items it covers, as the session named them; empty from a node predating item scope, whose grant no session
+    /// reuses.
+    #[serde(default)]
+    pub items: Vec<String>,
+    /// Why, as the central said it.
     pub reason: String,
     /// When the user approved it (epoch seconds).
     pub opened_ts: f64,
@@ -91,28 +141,62 @@ pub struct VaultBody {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VaultCall {
-    /// Open a grant: the user approves on the node, the node signs in. One of the provider already open is answered
-    /// as it is, `reused`.
+    /// Open a grant: the user approves on the node, the node signs in. One of the provider open already for the same
+    /// session, covering every item asked ([`items_cover`]), is answered as it is, `reused`.
     Grant {
         provider: Provider,
         #[schemars(range(min = GRANT_MIN_S, max = GRANT_MAX_S))]
         duration_s: u32,
-        /// Why, shown to the user: 1 to 200 characters.
+        /// Why, shown to the user quoted as the central's words: 1 to 200 characters.
         #[schemars(length(min = 1, max = 200))]
         reason: String,
-        /// The session that asks, shown to the user.
+        /// The session that asks, as the central authenticated it: shown to the user, and the only session the grant
+        /// answers.
         session: String,
+        /// The items the grant covers ([`items_problem`]), shown to the user. None from a central predating item
+        /// scope: the node refuses the grant `invalid`.
+        #[serde(default)]
+        #[schemars(length(min = 1, max = GRANT_ITEMS_MAX))]
+        items: Vec<String>,
     },
-    /// Find items whose title matches `query`: refs only, never a value.
-    Search { grant: String, query: String },
-    /// The values `refs` name (`op://…`, `bw://<id>/<field>`), each of the grant's provider.
+    /// Find items of the grant whose title matches `query`: refs only, never a value.
+    Search {
+        grant: String,
+        query: String,
+        /// The session that calls, as the central authenticated it; none from a central predating session binding,
+        /// refused `invalid`.
+        #[serde(default)]
+        session: Option<String>,
+    },
+    /// The values `refs` name (`op://…`, `bw://<id>/<field>`), each of the grant's provider and items.
     Resolve {
         grant: String,
         #[schemars(length(min = 1, max = RESOLVE_REFS_MAX))]
         refs: Vec<String>,
+        /// As in `search`.
+        #[serde(default)]
+        session: Option<String>,
     },
     /// Close the grant now.
-    Revoke { grant: String },
+    Revoke {
+        grant: String,
+        /// As in `search`: the grant's own session, which the central names too when the user revokes it.
+        #[serde(default)]
+        session: Option<String>,
+    },
+}
+
+impl VaultCall {
+    /// The session the call is made for: the asker of a grant, the caller of the others (none from a central
+    /// predating session binding).
+    pub fn session(&self) -> Option<&str> {
+        match self {
+            VaultCall::Grant { session, .. } => Some(session),
+            VaultCall::Search { session, .. }
+            | VaultCall::Resolve { session, .. }
+            | VaultCall::Revoke { session, .. } => session.as_deref(),
+        }
+    }
 }
 
 /// `vault_result`: the node's answer to a `vault`, or a grant closing by itself (`request` none).
@@ -211,6 +295,8 @@ pub enum ClosedWhy {
     Failed,
     /// The node daemon stopped.
     Stopped,
+    /// It resolved its [`GRANT_REFS_MAX`] refs.
+    Exhausted,
 }
 
 impl ClosedWhy {
@@ -219,6 +305,7 @@ impl ClosedWhy {
             ClosedWhy::Expired => "expired",
             ClosedWhy::Failed => "failed",
             ClosedWhy::Stopped => "stopped",
+            ClosedWhy::Exhausted => "exhausted",
         }
     }
 }
@@ -237,13 +324,17 @@ pub enum VaultRefusal {
     Unavailable,
     /// The vault refused the sign-in.
     SignInFailed,
-    /// The grant named is not open on this node.
+    /// The grant named is not open on this node for the calling session.
     NoGrant,
     /// A ref is malformed, of another provider, or names nothing the vault holds.
     BadRef,
+    /// A ref names an item the grant does not cover.
+    OutOfScope,
+    /// The resolve would take the grant past its [`GRANT_REFS_MAX`] refs.
+    Exhausted,
     /// Another approval waits on the user already.
     Busy,
-    /// The call does not fit (a duration out of range, an empty reason).
+    /// The call does not fit (a duration out of range, an empty reason, no session or no items).
     Invalid,
 }
 
@@ -257,6 +348,8 @@ impl VaultRefusal {
             VaultRefusal::SignInFailed => "sign_in_failed",
             VaultRefusal::NoGrant => "no_grant",
             VaultRefusal::BadRef => "bad_ref",
+            VaultRefusal::OutOfScope => "out_of_scope",
+            VaultRefusal::Exhausted => "exhausted",
             VaultRefusal::Busy => "busy",
             VaultRefusal::Invalid => "invalid",
         }

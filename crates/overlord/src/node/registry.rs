@@ -83,6 +83,18 @@ pub fn verify(
     challenge: &Challenge,
     signature: &Signature,
 ) -> Result<bool, Error> {
+    verify_signed(db, node, &challenge.signed_bytes(node), signature)
+}
+
+/// Whether `signature` is over `message` by one of the keys of `node`: [`verify`] for any bytes the node signs (a
+/// sealed handshake's [`overlord_node_proto::enroll::Handshake::node_signed_bytes`]). False for an unknown or revoked
+/// node, a node with no key left, and a signature that is not base64url.
+pub fn verify_signed(
+    db: &Db,
+    node: &NodeId,
+    message: &[u8],
+    signature: &Signature,
+) -> Result<bool, Error> {
     let Ok(signature) = URL_SAFE_NO_PAD.decode(&signature.0) else {
         return Ok(false);
     };
@@ -93,11 +105,10 @@ pub fn verify(
     let keys = stmt
         .query_map([&node.0], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let message = challenge.signed_bytes(node);
     Ok(keys.iter().any(|key| {
         URL_SAFE_NO_PAD.decode(key).is_ok_and(|key| {
             UnparsedPublicKey::new(&ED25519, key)
-                .verify(&message, &signature)
+                .verify(message, &signature)
                 .is_ok()
         })
     }))

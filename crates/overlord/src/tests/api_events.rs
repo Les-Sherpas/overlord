@@ -1777,6 +1777,7 @@ async fn a_node_sessions_transcript_reaches_the_panel_over_its_uplink_and_follow
         Arc::new(overlord_core::FixedClock::new(api_support::T0)),
         Arc::new(std::sync::Mutex::new(f.open_db())),
         copies.path().to_owned(),
+        Arc::new(crate::node::channel::CentralKey::generate().unwrap()),
     )
     .unwrap();
     let node = link_fake_node_on(

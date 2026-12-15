@@ -2,10 +2,19 @@
 //! holds each enrolled node's connection while it is up, what its last `hello` and `load` said, and where its frames
 //! stand; [`Links::serve`] runs one connection.
 //!
-//! A connection: the central offers a fresh challenge, the node answers it signed, and the registry checks the signature
-//! against the node's enrolled keys ([`registry::verify`]); a refusal is an `unauthenticated` `error` frame and the end.
-//! An accepted node gets an `ack` naming the last of its frames the central took, then its `hello`, what its outbox
-//! still held, and live frames. A second connection of the same node replaces the first.
+//! A connection: the sealed handshake ([`super::channel`]). The central offers a fresh challenge with a fresh
+//! ephemeral X25519 key and its long-term key; the node answers with its own ephemeral key, signed over the handshake's
+//! transcript, and the registry checks the signature against the node's enrolled keys ([`registry::verify_signed`]); a
+//! refusal is an `unauthenticated` `error` frame and the end. An accepted node gets the central's `ChallengeAccept`,
+//! signed over the same transcript with the central's key, and from then on every message both ways is sealed: an
+//! `ack` naming the last of its frames the central took, then its `hello`, what its outbox still held, and live frames.
+//! A second connection of the same node replaces the first.
+//!
+//! The migration window: a node of a release before sealed uplinks answers with no ephemeral key, its signature over
+//! the challenge alone. The central still accepts it, unsealed and logged at warn, so the node links and takes the
+//! `upgrade` frame that moves it to the central's release; from then on it seals. A sealed answer stripped of its key
+//! does not pass as a legacy one: the node signed the transcript, not the challenge. The window closes when the
+//! central stops accepting the legacy answer.
 //!
 //! Each frame of the node's is taken once, by `seq`: the central takes the frames it has not seen, keeps the highest
 //! `seq` up to which it took every one, and acknowledges through it after each frame; a frame it took already is
@@ -23,7 +32,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use overlord_core::{Clock, Error};
 use overlord_db::Db;
-use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer};
+use overlord_node_proto::enroll::{
+    CentralPublicKey, Challenge, ChallengeAnswer, ChallengeOffer, Handshake,
+};
 use overlord_node_proto::vault::{Provider, VaultAnswer, VaultBody, VaultCall};
 use overlord_node_proto::{
     AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecResultBody, Frame, FrameId, HelloBody,
@@ -34,6 +45,7 @@ use tokio::sync::oneshot;
 use tokio::sync::{Notify, Semaphore};
 
 use super::approval::Approvals;
+use super::channel::{CentralKey, Ephemeral, Side, sealed};
 use super::mesh_relay::CentralMeshRelay;
 use super::mirror::{TranscriptMirrors, Why};
 use super::node_exec::{EXEC_ANSWER_GRACE, Execs, exec_problem};
@@ -227,6 +239,11 @@ pub struct Links {
     upgrade_failures: Mutex<Vec<UpgradeFailure>>,
     /// Where the nodes' `irc` and `irc_result` frames go, once given ([`Links::set_mesh_relay`]).
     mesh_relay: OnceLock<Arc<CentralMeshRelay>>,
+    /// The central's long-term key: it signs each sealed handshake, and its public half rides in each enrollment reply.
+    central_key: Arc<CentralKey>,
+    /// Where a test keeps every message of each connection in clear once its channel opened ([`Links::record_frames`]).
+    #[cfg(test)]
+    recorded: OnceLock<Arc<Mutex<Vec<String>>>>,
 }
 
 impl fmt::Debug for Links {
@@ -262,6 +279,14 @@ fn refusal(code: ErrorCode, of: Option<FrameId>, detail: impl Into<String>) -> E
     }
 }
 
+/// A node whose answer to the challenge the central accepted.
+struct Checked {
+    node: NodeId,
+    name: String,
+    /// The sealed handshake it answered; `None` for a legacy node's unsealed answer.
+    sealed: Option<Handshake>,
+}
+
 /// What one message of a connected node asks of its connection.
 enum Next {
     Go,
@@ -272,13 +297,14 @@ enum Next {
 impl Links {
     /// The uplinks of a central that just started: no node connected yet, and the placements and frames taken that
     /// `db` kept, which it keeps from now on; its copies of the node sessions' files under `transcripts`
-    /// (`StateDir::node_transcripts_dir`).
+    /// (`StateDir::node_transcripts_dir`); its handshakes signed with `central_key` (`StateDir::central_key_file`).
     pub fn new(
         clock: Arc<dyn Clock>,
         db: Arc<Mutex<Db>>,
         transcripts: std::path::PathBuf,
+        central_key: Arc<CentralKey>,
     ) -> Result<Arc<Links>, Error> {
-        Links::of_release(clock, db, transcripts, super::follow::RELEASE)
+        Links::of_release(clock, db, transcripts, central_key, super::follow::RELEASE)
     }
 
     /// [`Links::new`] for a central running `release`.
@@ -286,6 +312,7 @@ impl Links {
         clock: Arc<dyn Clock>,
         db: Arc<Mutex<Db>>,
         transcripts: std::path::PathBuf,
+        central_key: Arc<CentralKey>,
         release: &str,
     ) -> Result<Arc<Links>, Error> {
         let placed = PlacedSessions::load(Arc::clone(&db))?;
@@ -312,7 +339,22 @@ impl Links {
             release: release.to_owned(),
             upgrade_failures: Mutex::new(Vec::new()),
             mesh_relay: OnceLock::new(),
+            central_key,
+            #[cfg(test)]
+            recorded: OnceLock::new(),
         }))
+    }
+
+    /// Keep in `into` every message of every connection from now on, both ways, as the two ends read it: after the
+    /// sealed channel opened them, so a test sees the frames that crossed sealed. Set once; a second is ignored.
+    #[cfg(test)]
+    pub fn record_frames(&self, into: Arc<Mutex<Vec<String>>>) {
+        let _ = self.recorded.set(into);
+    }
+
+    /// The central's long-term public key, which its nodes pin.
+    pub fn central_key(&self) -> &CentralPublicKey {
+        self.central_key.public()
     }
 
     /// Give the links the central's end of the mesh bridge: the nodes' `irc` and `irc_result` frames go to it from
@@ -344,12 +386,12 @@ impl Links {
         )
     }
 
-    /// [`Links::new`] on a fresh in-memory db of its own: for a test that does not read the placements back. Its copies
-    /// of the node sessions' files go to a directory of this process's that no test reads.
+    /// [`Links::new`] on a fresh in-memory db of its own, with a fresh central key: for a test that does not read the
+    /// placements back. Its copies of the node sessions' files go to a directory of this process's that no test reads.
     ///
     /// # Panics
     ///
-    /// Never: a fresh test db holds nothing to misread.
+    /// Never: a fresh test db holds nothing to misread, and a fresh key is always made.
     #[cfg(test)]
     pub fn on_testdb(clock: Arc<dyn Clock>) -> Arc<Links> {
         #[allow(
@@ -363,6 +405,7 @@ impl Links {
                 "overlord-test-node-transcripts-{}",
                 std::process::id()
             )),
+            Arc::new(CentralKey::generate().expect("a fresh key is made")),
         )
         .expect("an empty db loads")
     }
@@ -652,9 +695,9 @@ impl Links {
 
     /// Ask `node` `call` and wait for its `vault_result`, at most `within` (the node's taking of the frame included).
     /// Refused before anything is sent for a node that is not online, a `search`, `resolve` or `revoke` of a grant that
-    /// node does not hold open, and a node whose last `load` does not advertise the provider's capability; refused
-    /// when the node refuses the frame. Unanswered, naming the node and the seconds, when no answer came in time: a
-    /// `grant` may still open (the node's next `load` reports it).
+    /// node does not hold open for the call's session, and a node whose last `load` does not advertise the provider's
+    /// capability; refused when the node refuses the frame. Unanswered, naming the node and the seconds, when no answer
+    /// came in time: a `grant` may still open (the node's next `load` reports it).
     pub async fn vault_call(
         &self,
         node: &NodeId,
@@ -710,7 +753,8 @@ impl Links {
         answered
     }
 
-    /// The provider `call` acts on: a grant's own, or the provider of the grant it names, which `node` must hold.
+    /// The provider `call` acts on: a grant's own, or the provider of the grant it names, which `node` must hold for
+    /// the session the call names.
     fn vault_provider(
         &self,
         node: &NodeId,
@@ -721,13 +765,18 @@ impl Links {
             VaultCall::Grant { provider, .. } => return Ok(*provider),
             VaultCall::Search { grant, .. }
             | VaultCall::Resolve { grant, .. }
-            | VaultCall::Revoke { grant } => grant,
+            | VaultCall::Revoke { grant, .. } => grant,
         };
+        let session = call.session().unwrap_or_default();
         self.vault
             .grant(grant, self.clock.now())
-            .filter(|open| open.node == *node)
+            .filter(|open| open.node == *node && open.info.session == session)
             .map(|open| open.info.provider)
-            .ok_or_else(|| Error::refused(format!("no vault grant {grant} is open on node {name}")))
+            .ok_or_else(|| {
+                Error::refused(format!(
+                    "no vault grant {grant} of session {session} is open on node {name}"
+                ))
+            })
     }
 
     /// Run a node's end of a transcript transfer: every `session` frame of `session`'s first. The inbox is taken
@@ -794,10 +843,10 @@ impl Links {
             .retain(|_, (of, _)| of != node);
     }
 
-    /// Run one node's connection `wire` to its end: the challenge, then every frame. `db` checks the node's answer.
-    /// Closed at once while [`HANDSHAKES_MAX`] others wait in their challenge.
+    /// Run one node's connection `wire` to its end: the sealed handshake (or a legacy node's unsealed one), then every
+    /// frame. `db` checks the node's answer. Closed at once while [`HANDSHAKES_MAX`] others wait in their challenge.
     pub async fn serve(self: &Arc<Self>, db: &Mutex<Db>, mut wire: Wire) {
-        let Ok(handshake) = self.handshakes.try_acquire() else {
+        let Ok(waiting) = self.handshakes.try_acquire() else {
             tracing::warn!(
                 "node uplink: {HANDSHAKES_MAX} connections wait in their challenge already: one more closed"
             );
@@ -806,10 +855,14 @@ impl Links {
         let Ok(bytes) = crate::digest::random_bytes(32) else {
             return;
         };
-        let challenge = Challenge(URL_SAFE_NO_PAD.encode(bytes));
+        let Ok(ephemeral) = Ephemeral::generate() else {
+            return;
+        };
         let offer = ChallengeOffer {
             v: MAJOR,
-            challenge: challenge.clone(),
+            challenge: Challenge(URL_SAFE_NO_PAD.encode(bytes)),
+            ephemeral: Some(ephemeral.public().clone()),
+            central_key: Some(self.central_key().clone()),
         };
         if !wire.send(serde_json::to_string(&offer).unwrap_or_default()) {
             return;
@@ -819,10 +872,44 @@ impl Links {
             () = self.clock.sleep(ANSWER_WITHIN) => None,
         };
         let Some(text) = text else { return };
-        let Some((node, name)) = self.check(db, &challenge, &text, &wire) else {
+        let Some(Checked {
+            node,
+            name,
+            sealed: handshake,
+        }) = self.check(db, &offer, &text, &wire)
+        else {
             return;
         };
-        drop(handshake);
+        if let Some(handshake) = handshake {
+            let keys = match ephemeral.agree(&handshake.node_ephemeral, &handshake, Side::Central) {
+                Ok(keys) => keys,
+                Err(e) => {
+                    let frame = Frame::new(
+                        self.new_frame_id(),
+                        1,
+                        node,
+                        Body::Error(refusal(ErrorCode::Malformed, None, e.message())),
+                    );
+                    wire.send(serde_json::to_string(&frame).unwrap_or_default());
+                    return;
+                }
+            };
+            let accept = self.central_key.accept(&handshake);
+            if !wire.send(serde_json::to_string(&accept).unwrap_or_default()) {
+                return;
+            }
+            wire = sealed(wire, keys);
+            #[cfg(test)]
+            if let Some(into) = self.recorded.get() {
+                wire = super::wire::recorded(wire, Arc::clone(into));
+            }
+        } else {
+            tracing::warn!(
+                "node {name} ({}) answered with the legacy unsealed handshake of an earlier release: linked unsealed, its channel bound to no key, until it upgrades",
+                node.0
+            );
+        }
+        drop(waiting);
         let generation = self.next_generation();
         let closed = Arc::new(Notify::new());
         let others: Vec<NodeId> = self
@@ -908,15 +995,16 @@ impl Links {
         self.transfer_ended(&node);
     }
 
-    /// The node `text` answers as, with its name, when its signature over `challenge` is one of its enrolled keys';
-    /// else the refusal sent on `wire` and `None`.
+    /// The node `text` answers `offer` as, with its name, when its signature is one of its enrolled keys': over the
+    /// sealed handshake's transcript when the answer carries its ephemeral key, else (a legacy node) over the
+    /// challenge. Else the refusal sent on `wire` and `None`.
     fn check(
         &self,
         db: &Mutex<Db>,
-        challenge: &Challenge,
+        offer: &ChallengeOffer,
         text: &str,
         wire: &Wire,
-    ) -> Option<(NodeId, String)> {
+    ) -> Option<Checked> {
         let refuse = |node: NodeId, error: ErrorBody| {
             let frame = Frame::new(self.new_frame_id(), 1, node, Body::Error(error));
             wire.send(serde_json::to_string(&frame).unwrap_or_default());
@@ -968,19 +1056,36 @@ impl Links {
                 ),
             );
         }
+        let handshake = match (&answer.ephemeral, &offer.ephemeral, &offer.central_key) {
+            (Some(node_ephemeral), Some(central_ephemeral), Some(central_key)) => Some(Handshake {
+                node: answer.node.clone(),
+                challenge: offer.challenge.clone(),
+                central_ephemeral: central_ephemeral.clone(),
+                node_ephemeral: node_ephemeral.clone(),
+                central_key: central_key.clone(),
+            }),
+            _ => None,
+        };
+        let signed = match &handshake {
+            Some(handshake) => handshake.node_signed_bytes(),
+            None => offer.challenge.signed_bytes(&answer.node),
+        };
         let db = db.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = registry::verify(&db, &answer.node, challenge, &answer.signature).and_then(
-            |verified| {
+        let known = registry::verify_signed(&db, &answer.node, &signed, &answer.signature)
+            .and_then(|verified| {
                 Ok(if verified {
                     registry::node_name(&db, &answer.node)?
                 } else {
                     None
                 })
-            },
-        );
+            });
         drop(db);
         match known {
-            Ok(Some(name)) => Some((answer.node, name)),
+            Ok(Some(name)) => Some(Checked {
+                node: answer.node,
+                name,
+                sealed: handshake,
+            }),
             // The node's key could not be read: not a refusal of the node, which the node would take as final.
             Err(e) => {
                 tracing::warn!(

@@ -2,6 +2,7 @@
 //! runs. The one definition both readers of a command line share: the guard's build detector falls back on it, and the
 //! process queue prices each segment it returns (`overlord::processes::load`).
 
+use crate::guard::rules::context::assignment;
 use crate::json::is_js_space;
 
 /// Words that run the command after them; `timeout` and `nice` take more (a duration, a `-n` value), handled apart.
@@ -16,18 +17,6 @@ pub fn segments(command: &str) -> Vec<Vec<&str>> {
         .collect()
 }
 
-/// `ASSIGN`, `^[A-Za-z_][A-Za-z0-9_]*=`: a shell assignment in front of a command, not the command.
-fn is_assignment(word: &str) -> bool {
-    let Some((name, _)) = word.split_once('=') else {
-        return false;
-    };
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 fn command_words(segment: &str) -> Vec<&str> {
     let mut words: Vec<&str> = segment
         .split(is_js_space)
@@ -35,7 +24,7 @@ fn command_words(segment: &str) -> Vec<&str> {
         .collect();
     let mut at = 0;
     while let Some(&word) = words.get(at) {
-        if is_assignment(word) || PREFIX.contains(&word) {
+        if assignment(word).is_some() || PREFIX.contains(&word) {
             at += 1;
         } else if word == "cd" {
             at += 2;
@@ -75,5 +64,13 @@ mod tests {
             ]
         );
         assert_eq!(segments(""), Vec::<Vec<&str>>::new());
+    }
+
+    #[test]
+    fn segments_drop_an_appending_assignment_as_the_guard_does() {
+        assert_eq!(
+            segments("PATH+=:/x cargo test"),
+            vec![vec!["cargo", "test"]]
+        );
     }
 }

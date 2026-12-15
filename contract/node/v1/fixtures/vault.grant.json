@@ -11,7 +11,10 @@
       "provider": "1password",
       "duration_s": 7200,
       "reason": "publish the release to the registry",
-      "session": "BrewInstaller"
+      "session": "BrewInstaller",
+      "items": [
+        "Private/Registry"
+      ]
     }
   }
 }

@@ -114,6 +114,15 @@ impl Cleaner {
             .iter()
             .any(|form| text.contains(form.as_str()))
     }
+
+    /// Whether `text` holds a form [`Cleaner::hits`] matches that `known` does not already hold: the secret scan of a
+    /// line whose file's base version is `known`.
+    pub fn hits_beyond(&self, text: &str, known: &str) -> bool {
+        self.held()
+            .forms
+            .iter()
+            .any(|form| text.contains(form.as_str()) && !known.contains(form.as_str()))
+    }
 }
 
 /// Every form of `value` (section 6), each non-empty.

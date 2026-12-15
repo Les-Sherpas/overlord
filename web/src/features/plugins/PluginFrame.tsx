@@ -190,7 +190,8 @@ function Screen({
   const frame = useRef<HTMLIFrameElement | null>(null);
   const pages = useRef(new Map<string, HTMLIFrameElement>());
   const [shown, setShown] = useState<string | null>(null);
-  const subscribed = useRef<ReadonlySet<PluginTopic>>(new Set());
+  // Per page (`src`): during a reload the loading page and the shown one both speak, and neither's state is the other's.
+  const subscribed = useRef(new Map<string, ReadonlySet<PluginTopic>>());
   const [failure, setFailure] = useState<FrameFailure | null>(null);
   const [details, setDetails] = useState(false);
   const [ready, setReady] = useState(false);
@@ -198,15 +199,32 @@ function Screen({
     failure ?? (minted.isError ? { kind: "mint", message: messageOf(minted.error) } : null);
   const src = minted.data?.src ?? null;
   const overlordVersion = plugins.data?.overlord_version ?? "";
-  const follows = useRef(new Map<string, Follow>());
-  const leaveFollows = (): void => {
-    for (const follow of follows.current.values()) {
+  const follows = useRef(new Map<string, Map<string, Follow>>());
+  const leavePage = (page: string): void => {
+    for (const follow of follows.current.get(page)?.values() ?? []) {
       follow.close();
     }
-    follows.current.clear();
+    follows.current.delete(page);
+    subscribed.current.delete(page);
   };
+  // A page neither shown nor loading is gone: what it followed is no one's now.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: leavePage reads only refs.
+  useEffect(() => {
+    for (const page of [...follows.current.keys(), ...subscribed.current.keys()]) {
+      if (page !== shown && page !== src) {
+        leavePage(page);
+      }
+    }
+  }, [shown, src]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the follows end with the screen, read once at unmount.
-  useEffect(() => leaveFollows, []);
+  useEffect(
+    () => () => {
+      for (const page of [...follows.current.keys()]) {
+        leavePage(page);
+      }
+    },
+    [],
+  );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a change of colour theme is read from the page when it happens.
   useEffect(() => {
@@ -223,18 +241,20 @@ function Screen({
   useEffect(
     () =>
       onStreamHeard((heard) => {
+        if (shown === null) {
+          return;
+        }
+        const own = subscribed.current.get(shown) ?? new Set<PluginTopic>();
         const topics =
-          heard.kind === "resync"
-            ? [...subscribed.current]
-            : relayedTopics(heard.topics, screen.pluginId, subscribed.current);
-        if (topics.length > 0 && shown !== null) {
+          heard.kind === "resync" ? [...own] : relayedTopics(heard.topics, screen.pluginId, own);
+        if (topics.length > 0) {
           post(pages.current.get(shown)?.contentWindow ?? null, { kind: "changed", topics, v: 1 });
         }
       }),
     [screen.pluginId, shown],
   );
 
-  const onMessage = (read: Read, _from: string, win: Window | null): void => {
+  const onMessage = (read: Read, from: string, win: Window | null): void => {
     if (read.kind === "malformed") {
       setFailure({ kind: "malformed" });
     } else if (read.kind === "message") {
@@ -254,7 +274,7 @@ function Screen({
       } else if (message.kind === "subscribe") {
         const denied = subscribeDenied(screen.permissions, message.topics);
         if (denied === null) {
-          subscribed.current = new Set(message.topics);
+          subscribed.current.set(from, new Set(message.topics));
         }
         post(
           win,
@@ -266,7 +286,12 @@ function Screen({
       } else if (message.kind === "call") {
         void answerCall(host, message.id, message.op, message.params);
       } else if (message.kind === "follow") {
-        answerFollow(host, follows.current, message);
+        let own = follows.current.get(from);
+        if (own === undefined) {
+          own = new Map();
+          follows.current.set(from, own);
+        }
+        answerFollow(host, own, message);
       }
     }
   };
@@ -295,11 +320,10 @@ function Screen({
   if (src === null) {
     return <Skeleton className="m-4 flex-1" />;
   }
-  const onReady = (_from: string, win: Window | null): void => {
-    subscribed.current = new Set();
+  const onReady = (from: string, win: Window | null): void => {
     setReady(true);
     // A page that says ready again is a new document: what the old one followed is no one's now.
-    leaveFollows();
+    leavePage(from);
     post(
       win,
       initFrame({

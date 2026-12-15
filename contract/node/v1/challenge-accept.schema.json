@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "overlord-node/1 challenge accept",
+  "description": "The central's answer to a sealed [`ChallengeAnswer`] it accepted, before any frame: its long-term key's signature\nover [`Handshake::central_signed_bytes`]. Every message after it, both ways, is sealed; the first is the central's\n`ack`.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "description": "The protocol's major: 1 in this contract.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1,
+      "maximum": 1
+    },
+    "signature": {
+      "$ref": "#/$defs/Signature"
+    }
+  },
+  "required": [
+    "v",
+    "signature"
+  ],
+  "$defs": {
+    "Signature": {
+      "description": "An Ed25519 signature: a node's over [`Challenge::signed_bytes`] or [`Handshake::node_signed_bytes`], the central's\nover [`Handshake::central_signed_bytes`]. 64 bytes, base64url without padding.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{86}$"
+    }
+  }
+}
