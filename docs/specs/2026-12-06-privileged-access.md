@@ -9,9 +9,10 @@ Mac, 1Password and Bitwarden, 1 to 6 hours. The rest is this spec's choice, each
 An agent on the central gets the user's 1Password (`op`) or Bitwarden (`bw`) credentials through three Overlord tools
 and no other way:
 
-- `credential_grant(provider?, duration, reason)` asks for a time-boxed grant and waits for the answer. overlordd
-  routes it to a node that can grant it; the user approves with Touch ID on that Mac.
-- `search_credential(query, grant?)` returns references, never values.
+- `credential_grant(provider?, items, duration?, reason)` asks for a time-boxed grant of named items and waits for the
+  answer. overlordd routes it to a node that can grant it; the user approves with Touch ID on that Mac. The grant
+  belongs to the asking session alone.
+- `search_credential(query, grant?)` returns references of the granted items, never values.
 - `with_credentials(command, env|file|stdin, grant?)` runs one command on the central with values filled in memory.
 
 **Threat model: mistakes, not malice.** The goal is to stop a secret from landing where it gets stored or forwarded: a
@@ -122,12 +123,16 @@ again within one heartbeat.
 
 ## 2. `credential_grant`
 
-`credential_grant(provider?, duration, reason)`, verb `credential grant`:
+`credential_grant(provider?, items, duration?, reason)`, verb `credential grant`:
 
-1. `duration`: `1h` to `6h` in whole hours, or minutes `60m` to `360m`. `reason`: 1 to 200 characters. `provider`:
-   `1password` or `bitwarden`; none means either. Anything else is refused before any node is asked.
-2. A grant of that provider already open (any provider when none is named) is returned as it is, `reused: true`, with
-   no prompt.
+1. `items`: 1 to 16, each 1 to 200 characters: an item's title or id (`GitHub`), or for 1Password a vault's name or id,
+   `/`, and an item's title or id (`Private/GitHub`). `duration`: `5m` to `360m` in minutes, or `1h` to `6h` in whole
+   hours; default `15m`. `reason`: 1 to 200 characters. `provider`: `1password` or `bitwarden`; none means either.
+   Anything else is refused before any node is asked.
+2. The grant belongs to the caller as the central authenticated it: the session, or `user` from the user's shell; never
+   a tool argument. A grant of that caller and provider already open (any provider when none is named) whose items
+   cover every item asked (equal ignoring case and surrounding spaces) is returned as it is, `reused: true`, with no
+   prompt. Another session's grant, or a wider scope, asks the user again.
 3. The node: among the nodes the central links, online (a `load` within 45 s) and advertising `vault:<provider>`
    (with no provider: either; the provider is then the node's first in `1password`, `bitwarden`), the first by
    `vault.node-preference`, then by node id. None: refused, naming each enrolled node and why it does not qualify
@@ -137,9 +142,8 @@ again within one heartbeat.
 5. Refusals, each naming the node: `the user refused the approval on <node>`; `the approval on <node> was cancelled`;
    `no answer on <node> within 120 s`; `<node> could not sign in to <provider>: <why>`; the node going offline or not
    answering in 180 s.
-6. Answer: `{grant, node, provider, opened_ts, until_ts, reused, how}`, where `how` says:
-   `search_credential(query) gives refs such as op://Vault/Item/field or bw://<id>/<field>; with_credentials(command,
-   env=["NAME=<ref>"], file=…, stdin=…) runs a command with them filled.`
+6. Answer: `{grant, node, provider, items, opened_ts, until_ts, reused, how}`, where `how` says how to search the
+   granted items, run with their refs, and that another item needs a new `credential_grant`.
 
 ## 3. The grant on the node
 
@@ -148,19 +152,26 @@ stop signs every grant out first.
 
 ### Opening
 
-On `vault` `grant {provider, duration_s, reason, session}`:
+On `vault` `grant {provider, duration_s, reason, session, items}`:
 
-1. A grant of the provider already open: answered `granted` with it, `reused: true`.
-2. The helper's `approve`, with the text `<session> asks for <provider> access for <duration>: <reason>`, at most
-   120 s. It draws Touch ID (the Mac password where Touch ID is off) and, approved, reads the master password item.
-   Denied, cancelled or timed out: `refused` (`denied`, `cancelled`, `timed_out`).
-3. No item yet: the helper's `ask` draws a native password prompt (`Overlord: <provider> account password for <node>`);
+1. A duration out of 300 to 21600 s, no session, no items (a central predating item scope), too many items or an empty
+   reason: `refused` `invalid`, before any prompt.
+2. A grant of the provider already open for the same session, covering every item asked, with refs left: answered
+   `granted` with it, `reused: true`.
+3. The helper's `approve`, at most 120 s, with a text the node writes: `Session <session> asks for <provider> access
+   for <duration> to: <items>. Overlord says: “<reason>”`. The session, items and reason come from the central: each
+   control or bidirectional formatting character (a newline included) becomes a space, curly double quotes become
+   straight, and the reason is cut to 200 characters. It draws Touch ID (the Mac password where Touch ID is off) and,
+   approved, reads the master password item. Denied, cancelled or timed out: `refused` (`denied`, `cancelled`,
+   `timed_out`). A grant of the same provider already open lends its signed-in vault session: no sign-in, and the
+   session signs out when the last grant sharing it closes.
+4. No item yet: the helper's `ask` draws a native password prompt (`Overlord: <provider> account password for <node>`);
    cancelled is `refused` `cancelled`.
-4. Sign in (below). A stored password that fails is asked once through `ask` and retried once. A password that signs
+5. Sign in (below). A stored password that fails is asked once through `ask` and retried once. A password that signs
    in is stored (`store`) when it did not come from the item.
-5. The password string is dropped once the sign-in returns. The grant: an id (ULID), the provider, the session token,
-   `opened_ts`, `until_ts`, the asking session and reason.
-6. Timers: the deadline closes it; 1Password gets `op whoami` every 10 minutes (it drops a session after 30 idle
+6. The password string is dropped once the sign-in returns. The grant: an id (ULID), the provider, the session token,
+   `opened_ts`, `until_ts`, the asking session, its items and reason, and a count of refs resolved.
+7. Timers: the deadline closes it; 1Password gets `op whoami` every 10 minutes (it drops a session after 30 idle
    minutes). A keepalive that fails closes the grant (`failed`).
 
 | | 1Password | Bitwarden |
@@ -175,12 +186,20 @@ Every `op`/`bw` runs as a direct child of the node daemon, with an explicit env 
 in `--passwordenv`'s variable, never argv. Their stdout is parsed in memory and never logged; their stderr reaches an
 error text only cut to 300 characters.
 
+### Whose calls
+
+`search`, `resolve` and `revoke` carry the calling `session`, which the central fills from the authenticated caller
+(the panel's revoke names the grant's own session). The central refuses before sending a call naming a grant of
+another session; the node refuses it again, `no_grant` as for a grant not open, and a call with no session (a central
+predating session binding) `invalid`.
+
 ### Closing
 
-At the deadline, on `vault` `revoke` (the panel), on a failed keepalive, or when the node daemon stops: the node
-refuses every later call on the grant, the close command runs (best effort: `op signout` leaves the 1Password token
+At the deadline, on `vault` `revoke` (the panel), on a failed keepalive, once it has resolved 256 refs, or when the
+node daemon stops: the node refuses every later call on the grant, the close command runs unless another open grant
+shares the vault session (best effort: `op signout` leaves the 1Password token
 valid until its 30-minute idle expiry, see [the op session trap](#the-op-session-trap)), the token is dropped, and the node sends `vault_result` `closed {grant, why}` (`expired`, `revoked`,
-`failed`, `stopped`) unprompted. The central forgets the grant on it, and at its `until_ts` in any case.
+`failed`, `stopped`, `exhausted`) unprompted. The central forgets the grant on it, and at its `until_ts` in any case.
 
 ### The helper: `overlord-vault-helper`
 
@@ -195,13 +214,18 @@ otherwise: [signing](#risk-test-a-touch-id-gated-keychain-item)); `packaging/rel
 | `approve --reason <text> --timeout <s> --item <1password\|bitwarden>` | `evaluatePolicy(.deviceOwnerAuthentication)`; approved, reads the item | 0 and the secret on stdout; 3 approved, no item; 1 denied or cancelled; 2 timed out; 4 unavailable |
 | `ask --title <text> --kind <password\|code> --timeout <s>` | an `NSAlert` with an `NSSecureTextField` | 0 and the text on stdout; 1 cancelled; 2 timed out |
 | `store --item <…>` | creates or replaces the item from stdin | 0 |
+| `confirm --title <text> --timeout <s>` | an `NSAlert` holding the full text from stdin in a scrollable, selectable, monospace text view, Deny (default) or Approve; Approve, then `evaluatePolicy(.deviceOwnerAuthentication)`. The node's confirm of a `node exec` off its allowlist and of an approved machine change | 0 approved; 1 denied or cancelled; 2 timed out; 4 unavailable |
 
-Secrets travel only on its stdin and stdout pipes. Its argv holds titles, reasons and item names only.
+Secrets and a confirm's text travel only on its stdin and stdout pipes. Its argv holds titles, reasons and item names
+only.
 
 ## 4. `search_credential`
 
-`search_credential(query, grant?)`, verb `credential search`. `grant` defaults to the only open grant; with several
-open, it is required. Refused with no open grant: `no vault grant is open: call credential_grant first`.
+`search_credential(query, grant?)`, verb `credential search`. `grant` defaults to the caller's only open grant; with
+several open, it is required; another session's grant counts as not open. Refused with no open grant: `no vault grant
+is open: call credential_grant first`.
+
+Only the grant's items are listed and read: an item the grant does not cover is never fetched.
 
 On the node:
 
@@ -224,6 +248,10 @@ Answer, refs only:
 - A ref may hold spaces (`op://Loup/AWS - Sherpas/one-time password`), never a newline, tab or brace.
 - Bitwarden refs are `bw://<item id>/<field>`, the field one of `username`, `password`, `totp`, `notes`, `uri`, or a
   custom field's name.
+- A `resolve` reads only refs of the grant's items (`refused` `out_of_scope` otherwise, nothing read): the ref's vault
+  and item segments match one of its items, or name an item a search of the grant found (by its title, id or ref
+  segment). A Bitwarden ref names its item by id, so its item is in scope once named by id or found by a search. A
+  grant resolves at most 256 refs over its life; the resolve past that is `refused` `exhausted` and the grant closes.
 
 ## 5. `with_credentials`
 
@@ -358,9 +386,9 @@ setting `vault.node-preference` sits in Settings → Capacity with the other nod
 
 | Direction | `t` | Body |
 |---|---|---|
-| node to central | `load` | gains `capabilities: [string]` and `grants: [{grant, provider, session, reason, opened_ts, until_ts}]`, both absent from an older node |
-| central to node | `vault` | `{request, call}`, `call` one of `grant {provider, duration_s, reason, session}`, `search {grant, query}`, `resolve {grant, refs}`, `revoke {grant}`. Sent only to a node whose `load` advertises the provider |
-| node to central | `vault_result` | `{request, answer}`, `answer` one of `granted {grant info, reused}`, `found {items}`, `resolved {values: [{ref, value, value_base64?}]}` (`value_base64` only for bytes that are not UTF-8), `revoked {grant}`, `closed {grant, why}` (unprompted, `request` none), `refused {code, detail}` with `code` one of `denied`, `cancelled`, `timed_out`, `unavailable`, `sign_in_failed`, `no_grant`, `bad_ref`, `busy` |
+| node to central | `load` | gains `capabilities: [string]` and `grants: [{grant, provider, session, items, reason, opened_ts, until_ts}]`, both absent from an older node |
+| central to node | `vault` | `{request, call}`, `call` one of `grant {provider, duration_s, reason, session, items}`, `search {grant, query, session}`, `resolve {grant, refs, session}`, `revoke {grant, session}`. Sent only to a node whose `load` advertises the provider |
+| node to central | `vault_result` | `{request, answer}`, `answer` one of `granted {grant info, reused}`, `found {items}`, `resolved {values: [{ref, value, value_base64?}]}` (`value_base64` only for bytes that are not UTF-8), `revoked {grant}`, `closed {grant, why}` (unprompted, `request` none), `refused {code, detail}` with `code` one of `denied`, `cancelled`, `timed_out`, `unavailable`, `sign_in_failed`, `no_grant`, `bad_ref`, `out_of_scope`, `exhausted`, `busy`, `invalid`. `session` and `items` are new after 10.20: a node refuses a call without them `invalid`, so a node and a central of earlier releases do not grant each other |
 
 A `resolved` frame is the only frame that carries a value. The node's outbox holds frames in memory only, and the
 central never logs a frame's body.

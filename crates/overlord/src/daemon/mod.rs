@@ -330,10 +330,14 @@ pub(crate) fn runtime(
     local: Arc<dyn Backend>,
     events: Arc<DaemonEvents>,
 ) -> Result<Runtime, Error> {
+    let state = StateDir::resolve(env)?;
     let nodes = crate::node::link::Links::new(
         Arc::clone(clock),
         shared(open_db()?),
-        StateDir::resolve(env)?.node_transcripts_dir(),
+        state.node_transcripts_dir(),
+        Arc::new(crate::node::channel::CentralKey::load_or_create(
+            &state.central_key_file(),
+        )?),
     )?;
     let rpc: Arc<dyn Backend> =
         Arc::new(crate::rpc::remote::Routed::new(local, Arc::clone(&nodes)));

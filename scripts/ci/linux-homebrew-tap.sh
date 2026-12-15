@@ -47,7 +47,7 @@ export PATH="$tools/$name/bin:$PATH"
 # Both assets' lines are checked against the release's SHA256SUMS, which the tap's copy keeps whole.
 zip="Overlord-$version.zip"
 tarball="overlord-$version-darwin-arm64.tar.gz"
-GH_TOKEN=$release_token gh release download "$tag" --repo "$repo" --dir dist --pattern "$zip" --pattern "$tarball" --pattern SHA256SUMS
+GH_TOKEN=$release_token gh release download "$tag" --repo "$repo" --dir dist --pattern "$zip" --pattern "$tarball" --pattern SHA256SUMS --pattern SHA256SUMS.sig
 (
   cd dist
   for asset in "$zip" "$tarball"; do
@@ -71,7 +71,7 @@ if [ "$publish" = 1 ]; then
 
   # Before the cask moves, so it never points at a missing asset.
   release="overlord-v$version"
-  assets=("dist/$zip" "dist/$tarball" dist/SHA256SUMS)
+  assets=("dist/$zip" "dist/$tarball" dist/SHA256SUMS dist/SHA256SUMS.sig)
   if gh release view "$release" --repo "$tap" >/dev/null 2>&1; then
     gh release upload "$release" "${assets[@]}" --clobber --repo "$tap"
   else

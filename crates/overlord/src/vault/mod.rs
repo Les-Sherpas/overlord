@@ -216,6 +216,7 @@ mod tests {
             grant: id.to_owned(),
             provider: Provider::OnePassword,
             session: "Ann".to_owned(),
+            items: vec!["GitHub".to_owned()],
             reason: "deploy".to_owned(),
             opened_ts: 10.0,
             until_ts,

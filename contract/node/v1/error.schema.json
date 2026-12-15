@@ -86,7 +86,7 @@
           "const": "op_failed"
         },
         {
-          "description": "The user cancelled the node's own password prompt (`sudo`'s askpass) during an approved `run`: what needed the\npassword did not run. The password, typed or not, never leaves the node.",
+          "description": "The user denied or cancelled a prompt on the node itself during an approved `run`, or left it unanswered: the\nnode's own confirm of the command (then nothing ran), or the password prompt of a `sudo` in it (`sudo`'s askpass:\nwhat needed the password did not run). `detail` says which. The password, typed or not, never leaves the node.",
           "type": "string",
           "const": "prompt_cancelled"
         }

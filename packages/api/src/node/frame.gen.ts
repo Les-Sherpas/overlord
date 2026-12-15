@@ -252,18 +252,123 @@ export type VaultCall =
       provider: Provider;
       duration_s: number;
       /**
-       * Why, shown to the user: 1 to 200 characters.
+       * Why, shown to the user quoted as the central's words: 1 to 200 characters.
        */
       reason: string;
       /**
-       * The session that asks, shown to the user.
+       * The session that asks, as the central authenticated it: shown to the user, and the only session the grant
+       * answers.
        */
       session: string;
+      /**
+       * The items the grant covers ([`items_problem`]), shown to the user. None from a central predating item
+       * scope: the node refuses the grant `invalid`.
+       *
+       * @minItems 1
+       * @maxItems 16
+       */
+      items?:
+        | [string]
+        | [string, string]
+        | [string, string, string]
+        | [string, string, string, string]
+        | [string, string, string, string, string]
+        | [string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string, string, string, string]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+          ];
     }
   | {
       kind: "search";
       grant: string;
       query: string;
+      /**
+       * The session that calls, as the central authenticated it; none from a central predating session binding,
+       * refused `invalid`.
+       */
+      session?: string | null;
     }
   | {
       kind: "resolve";
@@ -273,10 +378,18 @@ export type VaultCall =
        * @maxItems 32
        */
       refs: [string, ...string[]];
+      /**
+       * As in `search`.
+       */
+      session?: string | null;
     }
   | {
       kind: "revoke";
       grant: string;
+      /**
+       * As in `search`: the grant's own session, which the central names too when the user revokes it.
+       */
+      session?: string | null;
     };
 /**
  * What a `vault_result` says.
@@ -321,7 +434,7 @@ export type VaultAnswer =
  * This interface was referenced by `Frame`'s JSON-Schema
  * via the `definition` "ClosedWhy".
  */
-export type ClosedWhy = "expired" | "failed" | "stopped";
+export type ClosedWhy = "expired" | "failed" | "stopped" | "exhausted";
 /**
  * Why the node refused a `vault`. Closed: a central refuses a code it does not know.
  *
@@ -336,6 +449,8 @@ export type VaultRefusal =
   | "sign_in_failed"
   | "no_grant"
   | "bad_ref"
+  | "out_of_scope"
+  | "exhausted"
   | "busy"
   | "invalid";
 /**
@@ -580,11 +695,16 @@ export interface GrantInfo {
   grant: string;
   provider: Provider;
   /**
-   * The session that asked for it.
+   * The session that asked for it: the only one the node answers for it.
    */
   session: string;
   /**
-   * Why, as the session said it.
+   * The items it covers, as the session named them; empty from a node predating item scope, whose grant no session
+   * reuses.
+   */
+  items?: string[];
+  /**
+   * Why, as the central said it.
    */
   reason: string;
   /**

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "overlord-node/1 challenge answer",
-  "description": "The node's answer to a [`ChallengeOffer`]: who it says it is, and its signature over\n[`Challenge::signed_bytes`] for that node. The central answers with an `ack` frame naming the last frame of the\nnode it took (the node's outbox replays after it), or an `unauthenticated` `error` frame, and closes.",
+  "description": "The node's answer to a [`ChallengeOffer`]: who it says it is, its ephemeral key, and its signature over\n[`Handshake::node_signed_bytes`]; without the ephemeral key (a node of an earlier release), its signature is over\n[`Challenge::signed_bytes`]. The central answers a sealed answer with a [`ChallengeAccept`] then a sealed `ack`\nframe, a legacy one with a plain `ack` frame, naming the last frame of the node it took (the node's outbox replays\nafter it); or with an `unauthenticated` `error` frame, and closes.",
   "type": "object",
   "properties": {
     "v": {
@@ -16,6 +16,17 @@
     },
     "signature": {
       "$ref": "#/$defs/Signature"
+    },
+    "ephemeral": {
+      "description": "The node's ephemeral X25519 key for this connection.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EphemeralKey"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -29,9 +40,14 @@
       "type": "string"
     },
     "Signature": {
-      "description": "A node's Ed25519 signature over [`Challenge::signed_bytes`]: 64 bytes, base64url without padding.",
+      "description": "An Ed25519 signature: a node's over [`Challenge::signed_bytes`] or [`Handshake::node_signed_bytes`], the central's\nover [`Handshake::central_signed_bytes`]. 64 bytes, base64url without padding.",
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{86}$"
+    },
+    "EphemeralKey": {
+      "description": "An ephemeral X25519 public key, fresh for one connection: 32 bytes, base64url without padding.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$"
     }
   }
 }

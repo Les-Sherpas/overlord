@@ -1,6 +1,7 @@
 //! The machine's half of a grant: the user's approval, the native password prompt and the stored master password
 //! ([`VaultPlatform`]). On a Mac, [`MacHelper`] runs `overlord-vault-helper` (packaging/macos/vault-helper/main.swift)
-//! next to the node's executable; elsewhere, and in every test process, [`NoHelper`] grants nothing.
+//! next to the node's executable; elsewhere, and in every test process, [`NoHelper`] grants nothing. The same helper
+//! draws the node's local confirm of a command ([`crate::node::local_approval`]).
 
 use std::fmt;
 use std::path::PathBuf;
@@ -130,15 +131,15 @@ pub struct MacHelper {
 }
 
 /// One finished helper run.
-struct HelperRun {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
+pub(crate) struct HelperRun {
+    pub(crate) code: Option<i32>,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
 impl MacHelper {
     /// The helper next to the current executable, when it is there.
-    fn next_to_executable(env: &Env) -> Option<MacHelper> {
+    pub(crate) fn next_to_executable(env: &Env) -> Option<MacHelper> {
         let path = std::env::current_exe().ok()?.parent()?.join(HELPER);
         path.is_file().then(|| MacHelper {
             path,
@@ -149,12 +150,12 @@ impl MacHelper {
         })
     }
 
-    /// Run the helper with `args`, `stdin` on its stdin; killed `within` plus [`HELPER_GRACE`]. None: it could not
-    /// run, or it was killed.
-    async fn run(
+    /// Run the helper with `args`, `stdin` on its stdin (a secret, or a text too long or too private for argv);
+    /// killed `within` plus [`HELPER_GRACE`]. None: it could not run, or it was killed.
+    pub(crate) async fn run(
         &self,
         args: &[&str],
-        stdin: Option<&Secret>,
+        stdin: Option<&[u8]>,
         within: Duration,
     ) -> Option<HelperRun> {
         let mut child = tokio::process::Command::new(&self.path)
@@ -172,8 +173,8 @@ impl MacHelper {
             .spawn()
             .map_err(|e| tracing::warn!("node vault: {} did not start: {e}", self.path.display()))
             .ok()?;
-        if let (Some(secret), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            let _ = pipe.write_all(secret.expose().as_bytes()).await;
+        if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
+            let _ = pipe.write_all(bytes).await;
         }
         let output = tokio::time::timeout(within + HELPER_GRACE, child.wait_with_output())
             .await
@@ -259,7 +260,14 @@ impl VaultPlatform for MacHelper {
     ) -> Pending<'a, Result<(), String>> {
         Box::pin(async move {
             let args = ["store", "--item", provider.as_str()];
-            match self.run(&args, Some(secret), Duration::from_secs(30)).await {
+            match self
+                .run(
+                    &args,
+                    Some(secret.expose().as_bytes()),
+                    Duration::from_secs(30),
+                )
+                .await
+            {
                 Some(run) if run.code == Some(0) => Ok(()),
                 Some(run) => Err(format!(
                     "the vault helper did not store the password: {}",

@@ -17,6 +17,17 @@
           "type": "null"
         }
       ]
+    },
+    "central_key": {
+      "description": "The central's long-term key, which the node pins. Absent from the reply of a central older than sealed\nhandshakes: the node then pins the key its central presents on its first sealed handshake.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CentralPublicKey"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -44,6 +55,11 @@
         "url",
         "key"
       ]
+    },
+    "CentralPublicKey": {
+      "description": "The central's long-term Ed25519 public key: 32 bytes, base64url without padding. A node pins it at `node join` and\nlinks only with a central that signs its handshake with the matching private key.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$"
     }
   }
 }

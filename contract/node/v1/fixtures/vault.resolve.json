@@ -11,7 +11,8 @@
       "grant": "01JF7Q8M2X3Y4Z5A6B7C8D9EG1",
       "refs": [
         "op://Private/Registry/token"
-      ]
+      ],
+      "session": "BrewInstaller"
     }
   }
 }

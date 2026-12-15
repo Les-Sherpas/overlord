@@ -316,10 +316,8 @@ const TABLE: &[Entry] = &[
     entry("rule show", MAIN),
     entry("rule set", MAIN),
     entry("rule clear", MAIN),
-    // Nodes of distributed Overlord.
-    entry("node enroll", MAIN),
+    // Nodes of distributed Overlord; enrolling and revoking one are the user's (`access`).
     entry("node list", MAIN),
-    entry("node revoke", MAIN),
     entry("node spawn", MAIN),
     entry("node send", MAIN),
     entry("node stop", MAIN),

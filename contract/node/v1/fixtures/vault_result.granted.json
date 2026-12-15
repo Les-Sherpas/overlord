@@ -12,6 +12,9 @@
         "grant": "01JF7Q8M2X3Y4Z5A6B7C8D9EG1",
         "provider": "1password",
         "session": "BrewInstaller",
+        "items": [
+          "Private/Registry"
+        ],
         "reason": "publish the release to the registry",
         "opened_ts": 1797250000.5,
         "until_ts": 1797257200.5

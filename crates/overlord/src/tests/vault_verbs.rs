@@ -1,7 +1,8 @@
 //! `overlord credential grant|search|run` through a verb server (`verb_support`), across a linked fake node holding a
 //! vault (`link_fake_vault_node`: a real node vault on the fake `op` and `bw`): a builder opens a grant, finds refs,
 //! runs a command with values in env, a file and stdin; the output is cleaned, the file gone, no value in an argv, a
-//! tool result or an audit row; a reviewer is refused.
+//! tool result or an audit row; a reviewer is refused; another session never uses the grant, and nothing outside its
+//! items is found or read.
 
 use std::sync::{Arc, Mutex};
 
@@ -123,6 +124,8 @@ async fn a_builder_grants_searches_and_runs_with_values_that_never_come_back() {
         &[
             "credential",
             "grant",
+            "--items",
+            "GitHub",
             "--duration",
             "1h",
             "--reason",
@@ -131,14 +134,17 @@ async fn a_builder_grants_searches_and_runs_with_values_that_never_come_back() {
     );
     assert_eq!(granted["node"], LAPTOP);
     assert_eq!(granted["provider"], "1password");
+    assert_eq!(granted["items"], serde_json::json!(["GitHub"]));
     assert_eq!(granted["reused"], false);
     let again = s.json(
-        "Lead",
+        "Ann",
         &[
             "credential",
             "grant",
             "--provider",
             "1password",
+            "--items",
+            "github",
             "--duration",
             "2h",
             "--reason",
@@ -240,7 +246,16 @@ async fn refs_with_spaces_and_a_one_time_password_run_in_the_session_s_own_direc
     let s = Suite::new().await;
     s.json(
         "Ann",
-        &["credential", "grant", "--duration", "1h", "--reason", "aws"],
+        &[
+            "credential",
+            "grant",
+            "--items",
+            "AWS - Sherpas - Loup",
+            "--duration",
+            "1h",
+            "--reason",
+            "aws",
+        ],
     );
     let found = s.json("Ann", &["credential", "search", "Sherpas"]);
     let fields = found["items"][0]["fields"].as_array().unwrap();
@@ -293,7 +308,16 @@ async fn a_binary_attachment_reaches_its_file_byte_for_byte_and_env_refuses_it()
     let s = Suite::new().await;
     s.json(
         "Ann",
-        &["credential", "grant", "--duration", "1h", "--reason", "p12"],
+        &[
+            "credential",
+            "grant",
+            "--items",
+            "Loup Shared/awsl1",
+            "--duration",
+            "1h",
+            "--reason",
+            "p12",
+        ],
     );
     let out = tempfile::tempdir().unwrap();
     let copy = out.path().join("cert.p12");
@@ -347,11 +371,126 @@ async fn with_no_grant_open_search_and_run_say_to_ask_for_one() {
         out.contains("no vault grant is open: call credential_grant first"),
         "{out}"
     );
-    let (code, out) = s.run(
+    for duration in ["7h", "4m"] {
+        let (code, out) = s.run(
+            "Ann",
+            &[
+                "credential",
+                "grant",
+                "--items",
+                "GitHub",
+                "--duration",
+                duration,
+                "--reason",
+                "x",
+            ],
+        );
+        assert_ne!(code, 0);
+        assert!(out.contains("5m to 360m"), "{out}");
+    }
+    s.node.task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_is_its_session_s_alone_and_covers_only_its_items() {
+    let s = Suite::new().await;
+    let granted = s.json(
         "Ann",
-        &["credential", "grant", "--duration", "7h", "--reason", "x"],
+        &[
+            "credential",
+            "grant",
+            "--items",
+            "GitHub",
+            "--reason",
+            "deploy\nTouch ID now",
+        ],
+    );
+    let ann = granted["grant"].as_str().unwrap().to_owned();
+    let lasts = granted["until_ts"].as_f64().unwrap() - granted["opened_ts"].as_f64().unwrap();
+    assert!(
+        (lasts - 900.0).abs() < 1e-6,
+        "15 minutes by default: {granted}"
+    );
+    assert!(
+        s.vault.platform.calls().iter().any(|c| c
+            == "approve 1password: Session Ann asks for 1password access for 15 min to: GitHub. \
+                Overlord says: \u{201C}deploy Touch ID now\u{201D}"),
+        "{:?}",
+        s.vault.platform.calls()
+    );
+
+    let (code, out) = s.run("Lead", &["credential", "search", "GitHub"]);
+    assert_ne!(code, 0);
+    assert!(
+        out.contains("no vault grant is open: call credential_grant first"),
+        "{out}"
+    );
+    let (code, out) = s.run("Lead", &["credential", "search", "GitHub", "--grant", &ann]);
+    assert_ne!(code, 0);
+    assert!(
+        out.contains(&format!("no vault grant {ann} is open")),
+        "{out}"
+    );
+    let cwd = tempfile::tempdir().unwrap();
+    let (code, out) = s.run(
+        "Lead",
+        &[
+            "credential",
+            "run",
+            "--command",
+            "true",
+            "--env",
+            "T=op://Private/GitHub/token",
+            "--grant",
+            &ann,
+            "--cwd",
+            &cwd.path().to_string_lossy(),
+        ],
     );
     assert_ne!(code, 0);
-    assert!(out.contains("1h to 6h"), "{out}");
+    assert!(
+        out.contains(&format!("no vault grant {ann} is open")),
+        "{out}"
+    );
+    assert!(!s.vault.log().contains("op read"), "{}", s.vault.log());
+
+    let lead = s.json(
+        "Lead",
+        &[
+            "credential",
+            "grant",
+            "--items",
+            "GitHub",
+            "--reason",
+            "release",
+        ],
+    );
+    assert_eq!(lead["reused"], false, "{lead}");
+    assert_ne!(lead["grant"], granted["grant"]);
+    let approvals = s
+        .vault
+        .platform
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("approve"))
+        .count();
+    assert_eq!(approvals, 2, "the main session's grant is approved again");
+
+    let found = s.json("Ann", &["credential", "search", "AWS"]);
+    assert_eq!(found["items"], serde_json::json!([]), "{found}");
+    let (code, out) = s.run(
+        "Ann",
+        &[
+            "credential",
+            "run",
+            "--command",
+            "true",
+            "--env",
+            "S=op://Work/AWS prod/secret",
+        ],
+    );
+    assert_ne!(code, 0);
+    assert!(out.contains("outside the grant's items"), "{out}");
+    assert!(!s.vault.log().contains("op read"), "{}", s.vault.log());
     s.node.task.abort();
 }

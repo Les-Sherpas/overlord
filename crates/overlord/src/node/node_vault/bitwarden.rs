@@ -258,15 +258,24 @@ fn fields_of(item: &BwItem) -> Vec<FoundField> {
     fields
 }
 
-/// Items whose name matches `query`, each with its fields' refs (`bw://<item id>/<field>`): no value.
-pub async fn search(clis: &Clis, token: &Secret, query: &str) -> Result<Vec<FoundItem>, String> {
+/// Items `scope` covers whose name matches `query`, each with its fields' refs (`bw://<item id>/<field>`): no value.
+pub async fn search(
+    clis: &Clis,
+    token: &Secret,
+    query: &str,
+    scope: &matching::Scope,
+) -> Result<Vec<FoundItem>, String> {
     let listed = in_session(clis, token, &["list", "items", "--search", query]).await?;
     let listed: Vec<BwItem> = serde_json::from_str(listed.trim())
         .map_err(|e| format!("`bw list items` is not JSON: {e}"))?;
-    let names: Vec<&str> = listed.iter().map(|item| item.name.as_str()).collect();
+    let covered: Vec<&BwItem> = listed
+        .iter()
+        .filter(|item| scope.covers(&[], &[&item.name, &item.id]))
+        .collect();
+    let names: Vec<&str> = covered.iter().map(|item| item.name.as_str()).collect();
     Ok(matching::pick(&names, query)
         .into_iter()
-        .filter_map(|at| listed.get(at))
+        .filter_map(|at| covered.get(at).copied())
         .map(|item| FoundItem {
             provider: Provider::Bitwarden,
             vault: None,

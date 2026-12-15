@@ -362,6 +362,11 @@ mod identity {
     const CENTRAL: &str = "https://central.test";
     const HUB_KEY: &str = "sk-hub-node-test";
 
+    /// The key the test central's enrollment replies carry.
+    fn central_key() -> overlord_node_proto::enroll::CentralPublicKey {
+        overlord_node_proto::enroll::CentralPublicKey(format!("{}E", "C".repeat(42)))
+    }
+
     /// A node machine's environment: its state dir is `dir`, its agent dir `dir/agent`, never this host's.
     fn node_env(dir: &std::path::Path) -> Env {
         Env::for_tests()
@@ -393,7 +398,12 @@ mod identity {
                         });
                         (
                             200,
-                            serde_json::to_vec(&EnrollReply { node, mimic }).unwrap(),
+                            serde_json::to_vec(&EnrollReply {
+                                node,
+                                mimic,
+                                central_key: Some(central_key()),
+                            })
+                            .unwrap(),
                         )
                     }
                     Err(e) => (403, e.message().as_bytes().to_vec()),
@@ -433,6 +443,11 @@ mod identity {
         let loaded = NodeIdentity::load(&path).unwrap();
         assert_eq!(loaded.node(), identity.node());
         assert_eq!(loaded.mimic_url().unwrap(), "https://mimic.test");
+        assert_eq!(
+            loaded.central_key(),
+            Some(central_key()),
+            "join pins the central key the enrollment reply carries"
+        );
         let key_file = dir.path().join("mimic-key");
         assert_eq!(std::fs::read_to_string(&key_file).unwrap().trim(), HUB_KEY);
         assert_eq!(
