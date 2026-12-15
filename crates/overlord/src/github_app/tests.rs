@@ -318,6 +318,34 @@ async fn a_token_is_reused_until_ten_minutes_before_it_expires_and_the_installat
 }
 
 #[tokio::test]
+async fn only_the_main_session_gets_a_workflows_token() {
+    let rig = rig();
+    let error = rig
+        .minter
+        .session_token("o/r", true, false)
+        .await
+        .unwrap_err();
+    assert!(
+        error.message().contains("main session only"),
+        "{}",
+        error.message()
+    );
+    assert!(error.is_refusal());
+    assert!(
+        rig.github.requests().is_empty(),
+        "refused before GitHub is asked"
+    );
+
+    let worker = rig.minter.session_token("o/r", false, false).await.unwrap();
+    assert!(!worker.permissions.contains_key("workflows"));
+    let main = rig.minter.session_token("o/r", true, true).await.unwrap();
+    assert_eq!(
+        main.permissions.get("workflows").map(String::as_str),
+        Some("write")
+    );
+}
+
+#[tokio::test]
 async fn each_repository_and_each_use_has_its_own_token() {
     let rig = rig();
     let a = rig.minter.token("o/a", Use::Session).await.unwrap();

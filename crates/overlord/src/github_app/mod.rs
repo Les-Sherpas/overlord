@@ -121,6 +121,26 @@ impl GithubAppMinter {
         Ok(Some(GithubAppMinter::new(app_id, key, http, clock)))
     }
 
+    /// The token the broker hands a session: `workflows: write` only to the main session, which owns the push ladder;
+    /// any other session asking for it is refused, whatever the repository.
+    pub async fn session_token(
+        &self,
+        repo: &str,
+        workflows: bool,
+        main_session: bool,
+    ) -> Result<InstallationToken, Error> {
+        let use_ = match (workflows, main_session) {
+            (false, _) => Use::Session,
+            (true, true) => Use::SessionWithWorkflows,
+            (true, false) => {
+                return Err(Error::refused(
+                    "workflows token: main session only; ask the main session to push the change under .github/workflows",
+                ));
+            }
+        };
+        self.token(repo, use_).await
+    }
+
     /// A token for `repo` (`owner/name`) holding `use_`'s permissions, from the cache while it has ten minutes left.
     pub async fn token(&self, repo: &str, use_: Use) -> Result<InstallationToken, Error> {
         let (owner, name) = split_repo(repo)?;
