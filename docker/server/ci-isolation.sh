@@ -118,6 +118,19 @@ err=$(as overlord-s01 ls "$S" 2>&1 >/dev/null || true)
 case $err in *"Permission denied"*) ok "s01 cannot list the state dir" ;; *) bad "s01 lists the state dir: ${err:-no error}" ;; esac
 err=$(as overlord-main cat "$S/api-token" 2>&1 >/dev/null || true)
 case $err in *"Permission denied"*) ok "main cannot read api-token (EACCES)" ;; *) bad "main reads api-token: ${err:-no error}" ;; esac
+
+# --- a main session on a host that started empty: setup made the shared agent dir and omp's key before overlordd ran
+agent=/var/lib/overlord/.local/share/overlord/agent
+key=/var/lib/overlord/.local/share/overlord/omp/credential.key
+mode=$(docker exec "$c" stat -c '%U:%G %a' "$agent")
+[ "$mode" = "overlord:overlord-main 2770" ] && ok "the agent dir is overlord:overlord-main 2770" || bad "the agent dir is $mode"
+mode=$(docker exec "$c" stat -c '%U:%G %a' "$key")
+[ "$mode" = "overlord:overlord-main 640" ] && ok "credential.key is overlord:overlord-main 640" || bad "credential.key is $mode"
+[ "$(as overlord-main sh -c "base64 -d '$key' | wc -c")" = 32 ] && ok "main reads a 32-byte credential key" \
+  || bad "main reads no 32-byte key from credential.key"
+as overlord-main sqlite3 "$agent/probe.db" 'create table t(x); insert into t values (1);' \
+  && ok "main opens a database in the agent dir" || bad "main cannot open a database in the agent dir"
+as overlord-main rm -f "$agent/probe.db"
 open=$(as overlord find "$S" -xdev \( -type f -o -type d \) -perm /o+r -print | grep -v -x "$S" || true)
 [ -z "$open" ] && ok "nothing under the state dir is readable by others" || bad "readable by others: $open"
 
