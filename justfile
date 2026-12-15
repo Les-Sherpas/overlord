@@ -78,6 +78,13 @@ check-light:
     tree="$(cargo tree --locked -p overlord -e normal,features -i overlord-db)" && ! printf '%s' "$tree" | grep unsynced
     bun run check
 
+# No pull request runs on macOS (`release / macos` is the only macOS job), so this is what catches a `#[cfg(target_os =
+# "linux")]` item reached from code built on macOS before a release does.
+[doc("cargo check of every workspace target for aarch64-apple-darwin on Linux: the C deps' build scripts get scripts/ci/macos-check-stub-cc.sh, since nothing links")]
+check-macos:
+    rustup target add aarch64-apple-darwin
+    CC_aarch64_apple_darwin="$PWD/scripts/ci/macos-check-stub-cc.sh" CXX_aarch64_apple_darwin="$PWD/scripts/ci/macos-check-stub-cc.sh" AR_aarch64_apple_darwin=ar cargo check --locked --workspace --all-targets --target aarch64-apple-darwin
+
 [doc("The leak gate CI runs on a pull request (.github/workflows/pr.yml), against the merge base of HEAD and BASE: gitleaks over the commits when it is on PATH, then scripts/synthetic-data.ts over the changed files")]
 leaks base="origin/main":
     #!/usr/bin/env bash
