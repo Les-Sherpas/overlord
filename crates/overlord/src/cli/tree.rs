@@ -327,7 +327,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::int("ttl-minutes").help("how many minutes from now, 5 to 1440; default the workspace's setting, 20 unless changed"),
             ])),
             ("admin", group("admin merge: whether overlord's land may merge past a blocking base branch policy (skipping code-owner review), the user's ladder. A session requests a yes (`request`); the main session, on the user's word, gives it (`ask`); a yes is ended with `revoke`; `status` reads the level and every live yes. The levels, and the main-only setting that picks one, are Settings → Merge", vec![
-                ("ask", keyed_verb("Give a session the user's yes for an admin merge, only on the user's word. Under ask every time it covers one pull request, under ask once until revoked and ask once its repository; under off no yes or approval is needed and it says so, giving nothing; under on it refuses.", vec![
+                ("ask", keyed_verb("Give a session the user's yes for an admin merge, only on the user's word. Under ask every time it covers one pull request, under ask once until revoked and ask once its repository; under off it gives nothing, as no approval is needed; under on it refuses.", vec![
                     Opt::string("repo").required().help("owner/name of the pull request, e.g. Les-Sherpas/overlord"),
                     Opt::int("pr").required().help("the pull request's number, e.g. 971"),
                     Opt::string("session").required().help("the slot's session"),
@@ -345,7 +345,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 ])),
             ])),
             ("push", group("a plain `git push` to a protected branch (main, master, the default): the user's ladder, as `admin`. A session requests (`request`); the main session, on the user's word, gives the yes (`ask`); a yes is ended with `revoke`; `status` reads the level and every live yes. A force push and a branch deletion stay refused at every level. The levels, and the main-only setting that picks one (`guard.push`), are Settings → Merge", vec![
-                ("ask", keyed_verb("Give a session the user's yes to push to a protected branch, only on the user's word. It covers that branch of that repository for that session: under ask every time one push, under ask once until revoked the window, under ask once until the user revokes it; under off no yes or approval is needed and it says so, giving nothing; under on it refuses.", vec![
+                ("ask", keyed_verb("Give a session the user's yes to push to a protected branch, only on the user's word. It covers that branch of that repository for that session: under ask every time one push, under ask once until revoked the window, under ask once until revoked; under off it gives nothing, none needed; under on it refuses.", vec![
                     Opt::string("repo").required().help("owner/name of the repository, e.g. Les-Sherpas/skills"),
                     Opt::string("branch").required().help("the branch's short name, e.g. main"),
                     Opt::string("session").required().help("the session that may push with it"),
