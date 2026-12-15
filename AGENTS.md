@@ -2,7 +2,9 @@ CI runs on GitHub-hosted runners (`.github/workflows/`): `pr.yml` gates every pu
 `pr / isolation`, `pr / web`, `pr / leaks`), `main.yml` gates main (`main / rust`, `main / web`), and `release.yml`
 cuts a release from main and ships it (`release / please` finds a merged release pull request, `release / cut` tags
 it and `release / release-pr` opens the next one, then the builds `release / macos` and `release / deb` in parallel,
-attaching nothing; `release / publish` attaches their files only once both passed, then `release / tap`).
+attaching nothing; `release / publish` attaches their files only once both passed, then `release / tap` and
+`release / servers`, which builds the server images from the published deb, pushes them to private ECR and signs them
+with KMS `alias/overlord-release-signing` through `scripts/ci/linux-server-image.sh`).
 The apt repository is the one step on Woodpecker: `.woodpecker/linux-apt.yaml` (v* tag events only, never manual or a
 pull request) waits for the release's deb and publishes it through the credential broker (sesame, client
 `overlord:publish`, Woodpecker secret `sesame_client_publish`), whose signing oracle holds the apt key and signs only a
@@ -23,7 +25,10 @@ the gate when a step holds the key otherwise or pins a stale hash: after editing
 Every secret lives in the GitHub environment `release`, never in the repository's secrets: it deploys from `main` and
 `v*` tags only, after Loup approves each job, so the workflow of a pushed branch gets none. Only the jobs that need a
 secret runs in it (`release / cut`, `release / macos` for the Developer ID and the notary key,
-`release / tap`), and a secret sits in the `env` of the one step that spends it, never a job's.
+`release / tap`), and a secret sits in the `env` of the one step that spends it, never a job's. `release / servers`
+holds no secret but runs in it too: its GitHub OIDC token, whose subject is
+`repo:Les-Sherpas/overlord:environment:release` only in that environment, proves the credential broker's workload
+`overlord-release` (sesame's public listener, `SESAME_AUTH=github-actions`), which vends its AWS roles and read tokens.
 `scripts/gha-trust.test.ts` fails the gate when a job references a secret outside it or in its job `env`, when the
 release signs ad hoc or builds Overlord.app without its Developer ID and notarising scripts (notarisation runs once the
 `MACOS_NOTARY_*` secrets exist), and when a release job attaches files without attesting their
