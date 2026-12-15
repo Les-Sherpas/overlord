@@ -298,6 +298,7 @@ describe("the Roles section's settings rows", () => {
 
   it("puts each access row in its role's Access tab", () => {
     expect(roleOfSetting("sessions.skills.reviewer")).toEqual({ role: "reviewer", view: "access" });
+    expect(roleOfSetting("sessions.browser.worker")).toEqual({ role: "worker", view: "access" });
     expect(roleOfSetting("sessions.mcp.nobody")).toBeNull();
     expect(roleOfSetting("model.fallback")).toBeNull();
   });
@@ -313,6 +314,15 @@ describe("the Roles section's settings rows", () => {
       ["sessions.skills.lead", "Skills"],
     ]);
     expect(roleSettings(rows, "worker").map((s) => s.row.id)).toEqual(["sessions.mcp.worker"]);
+  });
+
+  it("gives a role its server-browser switch after its lists, and never counts it as an override to fix", () => {
+    const rows = [row("sessions.browser.lead"), row("sessions.mcp.lead"), row("sessions.browser.worker")];
+    expect(roleSettings(rows, "lead").map((s) => [s.row.id, s.label])).toEqual([
+      ["sessions.mcp.lead", "MCP servers"],
+      ["sessions.browser.lead", "Server browser"],
+    ]);
+    expect(roleOverridesToFix(rows)).toEqual([]);
   });
 
   it("keeps a part's override the parser refuses apart: it belongs to no one role", () => {

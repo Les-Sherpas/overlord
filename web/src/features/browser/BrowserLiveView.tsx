@@ -1,0 +1,337 @@
+/**
+ * A server-browser tab's body: the page of one tab of the server's Chrome, streamed as JPEG frames over its live
+ * WebSocket (`GET /api/browser/tabs/{id}/live`). "Take over" holds the tab for the user: its owning session's commands
+ * wait, and the mouse, wheel, keys and paste over the picture go to the page. "Hand back" (or closing the tab) lets the
+ * session go on. A dropped socket or a tab that is gone says so, with Reconnect to open the socket again.
+ */
+
+import { type BrowserTab, browserLiveSocketPath } from "@overlord/api/browser/browser";
+import {
+  buttonOf,
+  type Frame,
+  frameOf,
+  heldButtonOf,
+  isPasteShortcut,
+  type KeyInput,
+  keyFrame,
+  modifiersOf,
+  mouseFrame,
+  pagePoint,
+  parseLive,
+  RELEASE,
+  TAKE,
+  textFrame,
+  wheelFrame,
+  wheelPixels,
+} from "@overlord/core/browser/live";
+import { socketUrl } from "@overlord/core/terminal/socket";
+import { GlobeIcon } from "lucide-react";
+import {
+  type ClipboardEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { useDockBrowsersOrNull } from "@/features/dock/DockProvider";
+import { webPlatform } from "@/platform";
+
+/** Where the stream stands: opening, streaming, the socket dropped, or the tab ended (with the server's reason). */
+type Link =
+  | { readonly kind: "connecting" }
+  | { readonly kind: "live" }
+  | { readonly kind: "closed" }
+  | { readonly kind: "gone"; readonly reason: string };
+
+/** The tab `id`; Reconnect remounts the screen, which opens the socket again. */
+export function BrowserLiveView({ id }: { readonly id: string }) {
+  const [attempt, setAttempt] = useState(0);
+  return <BrowserScreen id={id} key={attempt} onReconnect={() => setAttempt((n) => n + 1)} />;
+}
+
+function keyInputOf(event: KeyboardEvent<HTMLElement>): KeyInput {
+  return {
+    altKey: event.altKey,
+    code: event.code,
+    ctrlKey: event.ctrlKey,
+    key: event.key,
+    keyCode: event.keyCode,
+    metaKey: event.metaKey,
+    shiftKey: event.shiftKey,
+  };
+}
+
+/** Where `event` is on the page the picture shows, in the page's CSS pixels; null before the first frame. */
+function pointOf(
+  img: HTMLImageElement | null,
+  page: Frame | null,
+  event: { readonly clientX: number; readonly clientY: number },
+) {
+  if (img === null || page === null) {
+    return null;
+  }
+  const rect = img.getBoundingClientRect();
+  return pagePoint(
+    { height: rect.height, left: rect.left, top: rect.top, width: rect.width },
+    page,
+    { x: event.clientX, y: event.clientY },
+  );
+}
+
+function sendOn(socket: WebSocket | null, text: string) {
+  if (socket?.readyState === WebSocket.OPEN) {
+    socket.send(text);
+  }
+}
+
+/** The tab's title, address and driver, and the button that takes the tab over or hands it back. */
+function LiveHeader({
+  tab,
+  held,
+  ended,
+  onToggle,
+}: {
+  readonly tab: BrowserTab | null;
+  readonly held: boolean;
+  readonly ended: boolean;
+  readonly onToggle: () => void;
+}) {
+  const owner = tab?.owner ?? null;
+  return (
+    <div className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-2">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-sm font-medium">
+          {tab === null || tab.title === "" ? "Browser tab" : tab.title}
+        </span>
+        <span className="truncate font-mono text-xs text-muted-foreground">{tab?.url ?? ""}</span>
+        <span className="text-xs text-muted-foreground">
+          {tab === null ? "Connecting…" : owner === null ? "Opened by you" : `Driven by ${owner}`}
+        </span>
+      </div>
+      {held ? <Badge variant="warn">Held by you</Badge> : null}
+      <Button
+        disabled={tab === null || ended}
+        onClick={onToggle}
+        size="sm"
+        variant={held ? "default" : "outline"}
+      >
+        {held ? "Hand back" : "Take over"}
+      </Button>
+    </div>
+  );
+}
+
+function BrowserScreen({
+  id,
+  onReconnect,
+}: {
+  readonly id: string;
+  readonly onReconnect: () => void;
+}) {
+  const dock = useDockBrowsersOrNull();
+  const [link, setLink] = useState<Link>({ kind: "connecting" });
+  const [tab, setTab] = useState<BrowserTab | null>(null);
+  const [frame, setFrame] = useState<Frame | null>(null);
+  const socket = useRef<WebSocket | null>(null);
+  const picture = useRef<HTMLImageElement | null>(null);
+  const surface = useRef<HTMLDivElement | null>(null);
+  // The last frame's size, read by the handlers that scale a pointer onto the page.
+  const page = useRef<Frame | null>(null);
+  const pressed = useRef<{ button: "left" | "middle" | "right"; x: number; y: number } | null>(
+    null,
+  );
+  const held = tab?.held === true;
+  const heldNow = useRef(held);
+  heldNow.current = held;
+  // After "Take over" the keys go to the page: the picture takes the focus once the server says it is held.
+  const focusOnHold = useRef(false);
+  const syncTitle = useEffectEvent((title: string) => dock?.sync(id, title));
+
+  useEffect(() => {
+    let disposed = false;
+    const ws = new WebSocket(
+      socketUrl(webPlatform.baseUrl, window.location.href, browserLiveSocketPath(id)),
+    );
+    socket.current = ws;
+    ws.onopen = () => setLink({ kind: "live" });
+    ws.onmessage = (event: MessageEvent<string>) => {
+      const message = typeof event.data === "string" ? parseLive(event.data) : null;
+      if (message === null || disposed) {
+        return;
+      }
+      if (message.type === "frame") {
+        const next = frameOf(message);
+        page.current = next;
+        setFrame(next);
+      } else if (message.type === "state") {
+        setTab({ ...message.tab, owner: message.tab.owner ?? null });
+        syncTitle(message.tab.title);
+      } else {
+        setLink({ kind: "gone", reason: message.reason });
+      }
+    };
+    ws.onclose = () => {
+      if (!disposed) {
+        // A `gone` message already said why; a bare close is a dropped socket.
+        setLink((was) => (was.kind === "gone" ? was : { kind: "closed" }));
+      }
+    };
+    return () => {
+      disposed = true;
+      // Closing the socket hands the tab back.
+      ws.close();
+      socket.current = null;
+    };
+  }, [id]);
+
+  const send = (text: string) => sendOn(socket.current, text);
+  // The wheel scrolls the page, not the dock: React's own wheel listener is passive and cannot stop the scroll.
+  useEffect(() => {
+    const el = surface.current;
+    if (el === null) {
+      return;
+    }
+    const onWheel = (event: WheelEvent) => {
+      const at = pointOf(picture.current, page.current, event);
+      if (!heldNow.current || at === null) {
+        return;
+      }
+      event.preventDefault();
+      const unit = picture.current?.getBoundingClientRect().height ?? 0;
+      sendOn(
+        socket.current,
+        wheelFrame(
+          at,
+          wheelPixels(event.deltaX, event.deltaMode, unit),
+          wheelPixels(event.deltaY, event.deltaMode, unit),
+          modifiersOf(event),
+        ),
+      );
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+  useEffect(() => {
+    if (held && focusOnHold.current) {
+      focusOnHold.current = false;
+      surface.current?.focus();
+    }
+  }, [held]);
+
+  const onMouse = (kind: "mousePressed" | "mouseReleased" | "mouseMoved", event: MouseEvent) => {
+    const at = pointOf(picture.current, page.current, event);
+    if (!held || at === null) {
+      return;
+    }
+    if (kind === "mousePressed") {
+      surface.current?.focus();
+      const button = buttonOf(event.button);
+      pressed.current = { button, ...at };
+      send(mouseFrame(kind, at, button, Math.max(1, event.detail), modifiersOf(event)));
+    } else if (kind === "mouseReleased") {
+      const button = buttonOf(event.button);
+      pressed.current = null;
+      send(mouseFrame(kind, at, button, Math.max(1, event.detail), modifiersOf(event)));
+    } else {
+      if (pressed.current !== null) {
+        pressed.current = { ...pressed.current, ...at };
+      }
+      send(mouseFrame(kind, at, heldButtonOf(event.buttons), 0, modifiersOf(event)));
+    }
+  };
+  // A press dragged off the picture ends there: the page never sees a button stuck down.
+  const onLeave = (event: MouseEvent) => {
+    const down = pressed.current;
+    if (down !== null) {
+      pressed.current = null;
+      send(mouseFrame("mouseReleased", down, down.button, 1, modifiersOf(event)));
+    }
+  };
+  const onKey = (down: boolean, event: KeyboardEvent<HTMLElement>) => {
+    if (!held || event.nativeEvent.isComposing) {
+      return;
+    }
+    const input = keyInputOf(event);
+    // The paste shortcut is left to the browser: it answers with a paste event carrying the text.
+    if (isPasteShortcut(input)) {
+      return;
+    }
+    event.preventDefault();
+    send(keyFrame(down ? "down" : "up", input));
+  };
+  const onPaste = (event: ClipboardEvent<HTMLElement>) => {
+    if (!held) {
+      return;
+    }
+    event.preventDefault();
+    const text = event.clipboardData.getData("text/plain");
+    if (text !== "") {
+      send(textFrame(text));
+    }
+  };
+
+  const ended = link.kind === "gone" || link.kind === "closed";
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-card">
+      <LiveHeader
+        ended={ended}
+        held={held}
+        onToggle={() => {
+          focusOnHold.current = !held;
+          send(held ? RELEASE : TAKE);
+        }}
+        tab={tab}
+      />
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-muted">
+        <div
+          aria-label={
+            held ? "Browser page, held by you: keys and mouse go to the page" : "Browser page"
+          }
+          className="relative flex flex-1 shrink-0 flex-col outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          onContextMenu={(event) => held && event.preventDefault()}
+          onKeyDown={(event) => onKey(true, event)}
+          onKeyUp={(event) => onKey(false, event)}
+          onMouseDown={(event) => onMouse("mousePressed", event)}
+          onMouseLeave={onLeave}
+          onMouseMove={(event) => onMouse("mouseMoved", event)}
+          onMouseUp={(event) => onMouse("mouseReleased", event)}
+          onPaste={onPaste}
+          ref={surface}
+          role="application"
+          tabIndex={held ? 0 : -1}
+        >
+          {frame === null ? (
+            <div className="flex flex-1 items-center justify-center text-muted-foreground">
+              <GlobeIcon aria-hidden="true" className="size-6" />
+            </div>
+          ) : (
+            <img
+              alt={tab?.title ?? "Browser tab"}
+              className="block w-full select-none"
+              draggable={false}
+              ref={picture}
+              src={frame.src}
+            />
+          )}
+        </div>
+      </div>
+      {link.kind === "live" || link.kind === "connecting" ? null : (
+        <div
+          className="flex shrink-0 items-center gap-3 border-t border-border px-4 py-2 text-sm text-muted-foreground"
+          role="status"
+        >
+          <span className="min-w-0 flex-1">
+            {link.kind === "gone" ? `This tab is gone: ${link.reason}` : "The stream was closed."}
+          </span>
+          <Button onClick={onReconnect} size="sm" variant="outline">
+            Reconnect
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}

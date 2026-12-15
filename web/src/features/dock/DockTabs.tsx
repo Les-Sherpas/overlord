@@ -1,5 +1,7 @@
 import { messageOf } from "@overlord/api/errors";
 import {
+  browserOf,
+  isBrowserTab,
   isPromptTab,
   isScreenTab,
   isTerminalTab,
@@ -11,6 +13,7 @@ import {
 } from "@overlord/core/dock/state";
 import { cn } from "cn";
 import {
+  GlobeIcon,
   ListTodoIcon,
   PanelRightCloseIcon,
   PlusIcon,
@@ -71,7 +74,7 @@ const ICON = "size-4 shrink-0";
 type TabView = {
   readonly label: string | undefined;
   readonly icon: ReactNode;
-  /** A title the user or a page chose (an item, a terminal, a prompt) is cut to the tab's width. */
+  /** A title the user or a page chose (an item, a terminal, a browser tab, a prompt) is cut to the tab's width. */
   readonly truncate: boolean;
   /** The tab is an item's: its × drops on a phone. */
   readonly item: boolean;
@@ -116,6 +119,17 @@ function tabView(dock: DockApi, tab: Tab): TabView {
       icon: terminal === null ? null : <SquareTerminalIcon aria-hidden="true" className={ICON} />,
       label: terminal?.title,
       truncate: terminal !== null,
+    };
+  }
+  if (isBrowserTab(tab)) {
+    const browser = browserOf(dock.state, tab);
+    return {
+      ...plain,
+      close: () => dock.browsers.close(tab),
+      closable: true,
+      icon: <GlobeIcon aria-hidden="true" className={ICON} />,
+      label: browser?.title === "" ? "Browser tab" : browser?.title,
+      truncate: true,
     };
   }
   if (isPromptTab(tab)) {

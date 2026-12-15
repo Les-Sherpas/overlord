@@ -447,6 +447,14 @@ const fn skills_spec(profile: Profile) -> StoredSpec {
     )
 }
 
+const fn browser_spec(profile: Profile) -> StoredSpec {
+    plain(
+        crate::browser::setting_id(profile),
+        Section::Roles,
+        choice(crate::browser::default_for(profile), ON_OFF),
+    )
+}
+
 fn role_word(v: &Vocabulary, profile: Profile) -> String {
     match profile {
         Profile::Lead => word(v, TermId::MainSession, Say::ONE),

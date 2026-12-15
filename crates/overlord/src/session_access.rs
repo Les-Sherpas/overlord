@@ -347,10 +347,16 @@ pub fn overlays_for_spawn(
             ))
         })?),
     };
-    let overlay = overlay_for(db, env, workspace, access_profile(main, profile))?;
+    let overlays = overlay_for(db, env, workspace, access_profile(main, profile))?.into_iter();
+    let browser = match spawn_env.get("OVERLORD_SESSION").filter(|s| !s.is_empty()) {
+        Some(session) => {
+            crate::browser::overlay_for_session(db, env, workspace, session, main, profile)?
+        }
+        None => None,
+    };
     Ok(Some(
-        overlay
-            .iter()
+        overlays
+            .chain(browser)
             .map(|p| p.to_string_lossy().into_owned())
             .collect(),
     ))

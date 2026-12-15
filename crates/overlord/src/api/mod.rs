@@ -145,6 +145,8 @@ pub struct ApiDeps {
     pub mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>,
     /// The user's open terminals (`api::routes::terminals`); overlordd ends them as it stops.
     pub terminals: Arc<crate::terminal::Terminals>,
+    /// The server's Chrome and the sessions' and live views' connections to it (`crate::browser`); off without `browser.socket`.
+    pub browser: Arc<crate::browser::gateway::Browser>,
     /// The nodes' uplinks (`/node/v1/uplink`, distributed Overlord): who is connected, and what they last said.
     pub nodes: Arc<crate::node::link::Links>,
     /// Where `POST /api/github/token` gets a session's GitHub token (`github_broker::source_for_daemon`).
@@ -201,6 +203,7 @@ impl ApiDeps {
             Arc::new(overlord_core::RealExec::new(swarm.env.clone())),
         );
         ApiDeps {
+            browser,
             github_tokens,
             terminals,
             started_ts,

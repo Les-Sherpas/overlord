@@ -15,6 +15,8 @@ import { screenRegistry } from "../plugins/registry";
 import type { StringStore } from "../stringStore";
 import {
   activeOf,
+  browserTabOf,
+  type BrowserTab,
   canFill,
   type DockItem,
   dockReducer,
@@ -261,6 +263,21 @@ export function useDockController({
             ? dispatch({ item, mode, type: "open-item" })
             : setItemOpensWaiting((w) => [...w, item]),
         sync: syncItem,
+      },
+      browsers: {
+        close: (key: BrowserTab) => dispatch({ key, type: "close-browser" }),
+        /** Refreshes an open tab's title as the live view learns it. */
+        sync: (id: string, title: string) =>
+          dispatch({ browser: { id, key: browserTabOf(id), title }, type: "sync-browser" }),
+        /** Shows server-browser tab `id` in a dock tab of its own, or focuses it when open. */
+        open: (id: string, title: string) => {
+          dispatch({
+            browser: { id, key: browserTabOf(id), title },
+            mode,
+            type: "open-browser",
+          });
+          requestFocus("tab");
+        },
       },
       prompts: {
         close: (key: PromptTab) => dispatch({ key, type: "close-prompt" }),

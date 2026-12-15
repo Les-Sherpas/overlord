@@ -16,7 +16,7 @@ import type {
   SettingRow,
 } from "@overlord/api/client/types.gen";
 import type { PartEdit } from "@overlord/api/prompts/roles";
-import { accessRowOf, accessWords } from "../settings/access";
+import { accessRowOf, accessWords, browserRowOf } from "../settings/access";
 import type { Shown } from "../settings/rows";
 import { capitalise } from "../text";
 
@@ -236,18 +236,26 @@ const PROFILES: readonly Profile[] = [
 export function roleOfSetting(
   id: string,
 ): { readonly role: Profile; readonly view: RoleView } | null {
-  const access = accessRowOf({ id });
-  const role = PROFILES.find((p) => p === access?.role);
+  const at = accessRowOf({ id }) ?? browserRowOf({ id });
+  const role = PROFILES.find((p) => p === at?.role);
   return role === undefined ? null : { role, view: "access" };
 }
 
-/** The access rows of `role` among the Roles section's rows, in the order they come, each labelled by what it lists. */
+/**
+ * The access rows of `role` among the Roles section's rows, in the order they come, each labelled by what it lists; the
+ * role's server-browser switch comes last.
+ */
 export function roleSettings(rows: readonly SettingRow[], role: Profile): readonly Shown[] {
   const access: Shown[] = [];
   for (const row of rows) {
     const at = accessRowOf(row);
     if (at !== null && at.role === role) {
       access.push({ label: accessWords(at.kind).title, row });
+    }
+  }
+  for (const row of rows) {
+    if (browserRowOf(row)?.role === role) {
+      access.push({ label: "Server browser", row });
     }
   }
   return access;

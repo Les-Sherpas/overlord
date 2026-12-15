@@ -4,6 +4,8 @@ import { screenRegistry } from "@overlord/core/plugins/registry";
 import { describe, expect, it } from "vitest";
 import {
   activeOf,
+  browserIdOf,
+  browserTabOf,
   canFill,
   type DockAction,
   type DockItem,
@@ -12,6 +14,7 @@ import {
   drawnWidth,
   FILE_HISTORY_LIMIT,
   INITIAL,
+  isBrowserTab,
   isPromptTab,
   isScreenTab,
   isTerminalTab,
@@ -294,6 +297,79 @@ describe("what a reload restores", () => {
         }),
       ),
     ).toBe(INITIAL);
+  });
+});
+
+describe("server-browser tabs", () => {
+  const PAGE = { id: "T1", key: browserTabOf("T1"), title: "Docs" } as const;
+  const OTHER = { id: "T2", key: browserTabOf("T2"), title: "Login" } as const;
+  const openPage = (browser = PAGE, mode: "column" | "sheet" = "column"): DockAction => ({
+    browser,
+    mode,
+    type: "open-browser",
+  });
+
+  it("opens one tab per page, after the terminals, shows it and unfolds the dock", () => {
+    const state = run([openPage(), openPage(OTHER)], { ...INITIAL, folded: true });
+    expect(state.active).toBe("browser:T2");
+    expect(state.folded).toBe(false);
+    expect(
+      tabsOf(
+        run([
+          { mode: "column", terminal: { id: "a", key: terminalTabOf("a"), title: "sh" }, type: "open-terminal" },
+          openPage(),
+        ]),
+        NONE,
+      ),
+    ).toEqual(["brief", "terminal:a", "browser:T1"]);
+  });
+
+  it("shows an open page again rather than doubling it, and refreshes its title", () => {
+    const state = run([openPage(), openPage(OTHER), openPage({ ...PAGE, title: "Docs v2" })]);
+    expect(state.browsers.map((b) => [b.id, b.title])).toEqual([
+      ["T1", "Docs v2"],
+      ["T2", "Login"],
+    ]);
+    expect(state.active).toBe("browser:T1");
+  });
+
+  it("opens the sheet on a phone", () => {
+    expect(run([openPage(PAGE, "sheet")]).sheetOpen).toBe(true);
+  });
+
+  it("syncs a title without showing the tab, and ignores a tab that is not open", () => {
+    const state = run([openPage(), openPage(OTHER)]);
+    const synced = dockReducer(state, {
+      browser: { ...PAGE, title: "Docs · Intro" },
+      type: "sync-browser",
+    });
+    expect(synced.browsers[0]?.title).toBe("Docs · Intro");
+    expect(synced.active).toBe("browser:T2");
+    const closed = dockReducer(state, { key: "browser:T1", type: "close-browser" });
+    expect(dockReducer(closed, { browser: PAGE, type: "sync-browser" })).toBe(closed);
+    expect(dockReducer(state, { browser: PAGE, type: "sync-browser" })).toBe(state);
+  });
+
+  it("closes the shown tab to the Brief and another without moving the shown one", () => {
+    const both = run([openPage(), openPage(OTHER)]);
+    expect(dockReducer(both, { key: "browser:T2", type: "close-browser" }).active).toBe("brief");
+    const other = dockReducer(both, { key: "browser:T1", type: "close-browser" });
+    expect(other.active).toBe("browser:T2");
+    expect(other.browsers.map((b) => b.id)).toEqual(["T2"]);
+  });
+
+  it("is not remembered across a reload: a page's id means nothing after the host restarts", () => {
+    const state = run([openPage()]);
+    expect(JSON.parse(persistedOf(state))).not.toHaveProperty("browsers");
+    const back = restore(persistedOf(state));
+    expect(back.browsers).toEqual([]);
+    expect(back.active).toBe("brief");
+  });
+
+  it("tells a browser tab from the others and reads its id", () => {
+    expect(isBrowserTab("browser:T1")).toBe(true);
+    expect(isBrowserTab("terminal:browser")).toBe(false);
+    expect(browserIdOf("browser:T1")).toBe("T1");
   });
 });
 

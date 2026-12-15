@@ -65,6 +65,19 @@ function serveWorkspace() {
         pid: null,
       },
     ],
+    "GET /api/browser": () => ({
+      enabled: true,
+      tabs: [
+        {
+          held: false,
+          id: "T1",
+          owner: "Ada",
+          title: "Overlord docs",
+          url: "https://example.test/docs",
+        },
+      ],
+      up: true,
+    }),
     "GET /api/processes": notFound,
     "GET /api/settings": notFound,
     "GET /api/snapshot": () => fixture,
@@ -129,6 +142,9 @@ beforeAll(async () => {
   await openAt("/tasks", { task: "fix-login" });
   await screen.findByRole("region", { name: "Fix the login redirect" });
   cleanup();
+  await openAt("/browser");
+  await screen.findByRole("button", { name: /^Overlord docs/u });
+  cleanup();
   window.localStorage.clear();
   vi.unstubAllGlobals();
   takeUnmatched();
@@ -183,6 +199,46 @@ describe("the right dock", () => {
       expect(screen.queryByRole("tab", { name: /^Fix the login redirect/u })).toBeNull(),
     );
     expect((await tab("Brief")).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("opens a server-browser page from the Browser page as one dock tab, shown again rather than doubled, and closes it from its tab", async () => {
+    const sockets: string[] = [];
+    vi.stubGlobal(
+      "WebSocket",
+      class {
+        static readonly OPEN = 1;
+        readyState = 0;
+        constructor(url: string) {
+          sockets.push(url);
+        }
+        send() {}
+        close() {}
+      },
+    );
+    try {
+      await openAt("/browser");
+      const row = await screen.findByRole("button", { name: /^Overlord docs/u });
+      await userEvent.click(row);
+      const docs = await tab("Overlord docs");
+      await waitFor(() => expect(docs.getAttribute("aria-selected")).toBe("true"));
+      expect(dock()?.contains(await screen.findByRole("application"))).toBe(true);
+      expect(sockets).toHaveLength(1);
+      expect(sockets[0]).toMatch(/\/api\/browser\/tabs\/T1\/live$/u);
+
+      await userEvent.click(await tab("Brief"));
+      await userEvent.click(row);
+      await waitFor(() => expect(docs.getAttribute("aria-selected")).toBe("true"));
+      expect(screen.getAllByRole("tab", { name: /^Overlord docs/u })).toHaveLength(1);
+      expect(sockets).toHaveLength(1);
+
+      docs.focus();
+      await userEvent.keyboard("{Delete}");
+      await waitFor(() =>
+        expect(screen.queryByRole("tab", { name: /^Overlord docs/u })).toBeNull(),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("opens a task's details from a click anywhere on its row after a cold load, switches on another row, and opens one from Enter", async () => {

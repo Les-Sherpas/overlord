@@ -58,6 +58,12 @@ const SETTINGS: Settings = {
         id: `sessions.skills.${role}`,
         label: `Skills of the ${role}`,
       }),
+      row({
+        control: { k: "switch" },
+        id: `sessions.browser.${role}`,
+        label: `Server browser of the ${role}`,
+        value: role === "reviewer" ? "off" : "on",
+      }),
     ]),
     // A part's override the parser refuses, carried over from before parts: it belongs to no one role.
     row({
@@ -710,6 +716,20 @@ describe("Settings → Roles", () => {
         "Still on the access they started with: Ann. They get this one at their next start.",
       ),
     ).toBeTruthy();
+  });
+
+  it("puts each role's server-browser switch in its Access tab, on or off as stored, and never among the overrides to fix", async () => {
+    const reviewer = await pickRole("Reviewer");
+    await userEvent.click(within(reviewer).getByRole("tab", { name: "Access" }));
+    const list = await within(reviewer).findByRole("list", { name: "Server browser" });
+    expect(list.querySelector('[data-setting="sessions.browser.reviewer"]')).not.toBeNull();
+    expect(reviewer.querySelector('[data-setting="sessions.browser.worker"]')).toBeNull();
+    expect(within(list).getByRole("switch", { checked: false })).toBeTruthy();
+    expect(
+      within(await screen.findByRole("region", { name: "Overrides to fix" })).queryByText(
+        /Server browser/u,
+      ),
+    ).toBeNull();
   });
 
   it("shows the first names of a long list and the rest on demand", async () => {

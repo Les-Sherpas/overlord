@@ -42,6 +42,11 @@ pub fn ensure_api_token(dir: &StateDir) -> Result<String, Error> {
     ensure_secret(&dir.api_token_file())
 }
 
+/// The key the server browser's session proofs are signed with: 0600, minted on first use.
+pub fn ensure_browser_key(dir: &StateDir) -> Result<String, Error> {
+    ensure_secret(&dir.browser_key_file())
+}
+
 /// The first passkey's password: minted 0600 beside the API token.
 pub fn ensure_enroll_token(dir: &StateDir) -> Result<String, Error> {
     ensure_secret(&dir.web_enroll_token_file())
