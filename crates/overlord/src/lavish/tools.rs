@@ -36,8 +36,8 @@ impl Tools {
         Tools::build(env, exec, state, None)
     }
 
-    /// [`Tools::of`] for lavish-axi `version` instead of the pinned one: what the contract tests of a candidate run
-    /// (`Lavish::at_version`, `just lavish-upgrade-check`). The row still names the program inside the install.
+    /// [`Tools::of`] for lavish-axi `version`: what `Lavish::ensure` starts, the pin's or the one a test's runtime names
+    /// (`Lavish::at_version`). The row still names the program inside the install.
     pub fn of_at(env: &Env, exec: &dyn Exec, version: &str) -> Result<Tools, Error> {
         let state = StateDir::resolve(env)?.path().join("lavish");
         Tools::build(env, exec, state, Some(version))

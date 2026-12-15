@@ -117,19 +117,21 @@ struct Row {
 
 /// Each session's head ticket (its oldest open one, the one it runs).
 fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
-    let mut stmt = db.conn().prepare(
+    let mut stmt = db.conn().prepare(concat!(
         "SELECT s.slug, s.id, s.session, s.worktree, s.created_ts,
                 EXISTS (SELECT 1 FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug AND w.session=s.session
                         AND w.released_ts IS NULL),
                 (SELECT MAX(w.released_ts) FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug
                         AND w.session=s.session)
            FROM subjects s
-          WHERE s.workspace=?1 AND s.session IS NOT NULL AND s.closed_ts IS NULL
-            AND NOT EXISTS (SELECT 1 FROM subjects o WHERE o.workspace=s.workspace AND o.session=s.session
-                  AND o.closed_ts IS NULL
-                  AND (o.created_ts < s.created_ts OR (o.created_ts = s.created_ts AND o.slug < s.slug)))
-          ORDER BY s.created_ts, s.slug",
-    )?;
+          WHERE s.workspace=?1 AND ",
+        crate::store::tickets::held_open_ticket_sql!(),
+        "
+            AND ",
+        crate::store::tickets::head_ticket_sql!(),
+        "
+          ORDER BY s.created_ts, s.slug"
+    ))?;
     let rows = stmt
         .query_map([key], |r| {
             Ok(Row {
@@ -320,8 +322,8 @@ fn mins(seconds: f64) -> String {
 }
 
 /// The chip's line: the strongest fact, in a few words.
-pub fn detail(v: &Verdict, now: f64) -> String {
-    if let Some(run) = &v.hung {
+pub fn detail(verdict: &Verdict, now: f64) -> String {
+    if let Some(run) = &verdict.hung {
         let quiet = run.quiet_since().unwrap_or(run.started);
         return format!(
             "run_process `{}` idle and silent for {}",
@@ -329,7 +331,7 @@ pub fn detail(v: &Verdict, now: f64) -> String {
             mins(now - quiet)
         );
     }
-    if let Some(retry) = &v.retry {
+    if let Some(retry) = &verdict.retry {
         return format!(
             "re-ran `{}` after it ended unfinished ({} earlier run{})",
             short(&retry.command),
@@ -337,7 +339,7 @@ pub fn detail(v: &Verdict, now: f64) -> String {
             if retry.earlier.len() == 1 { "" } else { "s" }
         );
     }
-    v.stale.as_ref().map_or_else(String::new, |s| {
+    verdict.stale.as_ref().map_or_else(String::new, |s| {
         format!("working {} with nothing to show", mins(now - s.since))
     })
 }
@@ -358,8 +360,8 @@ fn is_test_run(command: &str) -> bool {
 }
 
 /// The main session's first step, from the strongest fact.
-pub fn diagnostic(v: &Verdict, session: &str) -> String {
-    if let Some(run) = &v.hung {
+pub fn diagnostic(verdict: &Verdict, session: &str) -> String {
+    if let Some(run) = &verdict.hung {
         let (pid, name) = run
             .leaf
             .as_ref()
@@ -377,7 +379,7 @@ pub fn diagnostic(v: &Verdict, session: &str) -> String {
             )
         };
     }
-    if v.retry.is_some() {
+    if verdict.retry.is_some() {
         return format!(
             "Ask {session} why the first run ended unfinished (its last lines are in that result) instead of running it \
              again with a longer timeout."
@@ -402,12 +404,15 @@ fn when(ts: f64) -> String {
 }
 
 /// The notice's body: every fact found, then the first diagnostic.
-pub fn body(v: &Verdict, session: &str, name: &str, now: f64) -> String {
+pub fn body(verdict: &Verdict, session: &str, name: &str, now: f64) -> String {
     let mut lines = vec![
-        format!("**{session}** looks stalled on {name}: {}.", detail(v, now)),
+        format!(
+            "**{session}** looks stalled on {name}: {}.",
+            detail(verdict, now)
+        ),
         String::new(),
     ];
-    if let Some(run) = v.hung.as_ref().or(v.run.as_ref()) {
+    if let Some(run) = verdict.hung.as_ref().or(verdict.run.as_ref()) {
         lines.push(format!(
             "- in flight: `run_process` `{}`{}, called {} ({} ago)",
             short(&run.command),
@@ -447,7 +452,7 @@ pub fn body(v: &Verdict, session: &str, name: &str, now: f64) -> String {
             lines.push(fence);
         }
     }
-    if let Some(retry) = &v.retry {
+    if let Some(retry) = &verdict.retry {
         let runs: Vec<String> = retry
             .earlier
             .iter()
@@ -471,7 +476,7 @@ pub fn body(v: &Verdict, session: &str, name: &str, now: f64) -> String {
             runs.join("; ")
         ));
     }
-    if let Some(stale) = &v.stale {
+    if let Some(stale) = &verdict.stale {
         lines.push(format!(
             "- no commit, note, file change, watcher progress or merge move since {} ({}; the newest: {})",
             when(stale.since),
@@ -480,7 +485,10 @@ pub fn body(v: &Verdict, session: &str, name: &str, now: f64) -> String {
         ));
     }
     lines.push(String::new());
-    lines.push(format!("First diagnostic: {}", diagnostic(v, session)));
+    lines.push(format!(
+        "First diagnostic: {}",
+        diagnostic(verdict, session)
+    ));
     lines.push(String::new());
     lines.push(format!(
         "The supervisor does not nudge {session}: it is mid tool call, and a nudge costs it a turn. You decide: message \
@@ -617,32 +625,33 @@ fn db_ts(db: &Db, sql: &str, key: &str, slug: &str) -> Result<Option<f64>, Error
 
 /// The newest progress artifact of a ticket: a commit, a file change, a note, a watcher point, a merge slot move, its
 /// opening or its wait's release.
-async fn newest_artifact(d: &StagnationDeps<'_>, row: &Row) -> Result<(f64, &'static str), Error> {
+async fn newest_artifact(
+    deps: &StagnationDeps<'_>,
+    row: &Row,
+) -> Result<(f64, &'static str), Error> {
     let (note, watcher, merge) = {
-        let db = lock(d.db);
+        let db = lock(deps.db);
         (
             db_ts(
                 &db,
                 "SELECT MAX(ts) FROM subject_notes WHERE workspace=? AND slug=?",
-                d.key,
+                deps.key,
                 &row.slug,
             )?,
             db_ts(
                 &db,
                 "SELECT MAX(ts) FROM watcher_history WHERE workspace=? AND slug=?",
-                d.key,
+                deps.key,
                 &row.slug,
             )?,
-            db_ts(
-                &db,
-                "SELECT MAX(updated_ts) FROM merge_slot WHERE workspace=? AND slug=?",
-                d.key,
-                &row.slug,
-            )?,
+            crate::merge::slots::ticket_slot_moved_ts(&db, deps.key, &row.slug)?,
         )
     };
     let (commit, change) = match row.worktree.as_deref() {
-        Some(wt) => (commit_ts(d.exec, wt).await, change_ts(d.exec, wt).await),
+        Some(wt) => (
+            commit_ts(deps.exec, wt).await,
+            change_ts(deps.exec, wt).await,
+        ),
         None => (None, None),
     };
     let facts = [
@@ -664,12 +673,12 @@ async fn newest_artifact(d: &StagnationDeps<'_>, row: &Row) -> Result<(f64, &'st
 
 /// One ticket's verdict.
 async fn assess(
-    d: &StagnationDeps<'_>,
+    deps: &StagnationDeps<'_>,
     t: &Thresholds,
     p: &Pending,
     run: Option<RunReading>,
 ) -> Result<Verdict, Error> {
-    let now = d.now;
+    let now = deps.now;
     let hung = run
         .as_ref()
         .filter(|r| r.quiet_since().is_some_and(|q| now - q >= t.hung))
@@ -681,7 +690,7 @@ async fn assess(
     if hung.is_none() && run.is_none() {
         let stretch = working_since(Path::new(&p.session_file));
         if stretch.is_some_and(|s| now - s >= t.progress) {
-            let (artifact, by) = newest_artifact(d, &p.row).await?;
+            let (artifact, by) = newest_artifact(deps, &p.row).await?;
             let since = artifact.max(stretch.unwrap_or(artifact));
             if now - since >= t.progress {
                 stale = Some(NoProgress {
@@ -718,7 +727,7 @@ fn pushed_at(db: &Db, key: &str, kind: &str, mark: &str) -> Result<Option<f64>, 
     reason = "the episode's identity and the tell it records: splitting it would thread the same eight fields"
 )]
 async fn notify_main(
-    d: &StagnationDeps<'_>,
+    deps: &StagnationDeps<'_>,
     slug: &str,
     session: &str,
     kind: &str,
@@ -727,24 +736,24 @@ async fn notify_main(
     body: &str,
     line: &str,
 ) -> Result<bool, Error> {
-    let main = main_name(&lock(d.db), d.key)?;
+    let main = main_name(&lock(deps.db), deps.key)?;
     let notice = Notice {
         tag: "supervisor",
         subject,
         from: OVERLORD,
         body,
     };
-    if let Err(e) = tell(d.notify, &main, &notice).await {
+    if let Err(e) = tell(deps.notify, &main, &notice).await {
         tracing::info!(
             "stagnation {}: {slug} {kind} not told: {}",
-            d.key,
+            deps.key,
             e.message()
         );
         return Ok(false);
     }
-    lock(d.db).conn().execute(
+    lock(deps.db).conn().execute(
         "INSERT INTO supervisor_pushes (workspace, kind, slug, session, mark, text, ts) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        rusqlite::params![d.key, kind, slug, session, mark, line, d.now],
+        rusqlite::params![deps.key, kind, slug, session, mark, line, deps.now],
     )?;
     Ok(true)
 }
@@ -752,21 +761,25 @@ async fn notify_main(
 /// One pass: every working session's head ticket weighed, its `stagnant` alert opened, rewritten or cleared, and the
 /// main session told of a new episode once and of one still open past the escalation once. Answers what it told, as
 /// `<kind> <slug>`.
-pub async fn check(d: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
+pub async fn check(deps: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
     let (thresholds, rows) = {
-        let db = lock(d.db);
-        (Thresholds::of(&db, d.key)?, rows(&db, d.key)?)
+        let db = lock(deps.db);
+        (Thresholds::of(&db, deps.key)?, rows(&db, deps.key)?)
     };
-    let requests: Vec<Listed> = d
+    let requests: Vec<Listed> = deps
         .processes
         .map_or_default(|dir| list_requests(dir).requests);
     let mut pending = Vec::new();
     for row in rows {
-        if row.waiting || d.observed.states.get(&row.session) != Some(&LiveState::Working) {
+        if row.waiting || deps.observed.states.get(&row.session) != Some(&LiveState::Working) {
             continue;
         }
-        let Some(session_file) =
-            live_session_file_of(&lock(d.db), d.key, &row.session, &d.observed.sessions)?
+        let Some(session_file) = live_session_file_of(
+            &lock(deps.db),
+            deps.key,
+            &row.session,
+            &deps.observed.sessions,
+        )?
         else {
             continue;
         };
@@ -786,65 +799,71 @@ pub async fn check(d: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
         .iter()
         .filter_map(|p| p.run.as_ref().map(|(l, _)| l.request.pid))
         .collect();
-    let trees = d.trees.read(&roots);
+    let trees = deps.trees.read(&roots);
     let mut stalled: BTreeSet<String> = BTreeSet::new();
     let mut told = Vec::new();
     for p in &pending {
-        let run = match (&p.run, d.processes) {
+        let run = match (&p.run, deps.processes) {
             (Some((listed, call)), Some(dir)) => Some(read_run(
                 dir,
                 listed,
                 call,
                 trees.get(&listed.request.pid),
-                d.now,
+                deps.now,
             )),
             _ => None,
         };
-        let verdict = assess(d, &thresholds, p, run).await?;
+        let verdict = assess(deps, &thresholds, p, run).await?;
         if !verdict.any() {
             continue;
         }
         stalled.insert(p.row.slug.clone());
-        let line = detail(&verdict, d.now);
-        let since = verdict.since().unwrap_or(d.now);
+        let line = detail(&verdict, deps.now);
+        let since = verdict.since().unwrap_or(deps.now);
         let since = {
-            let db = lock(d.db);
+            let db = lock(deps.db);
             let fact = Fact {
                 since,
                 detail: line.clone(),
             };
             record_alert(
                 &db,
-                d.key,
+                deps.key,
                 &p.row.slug,
                 SubjectAlertKind::Stagnant,
                 Some(&fact),
-                d.now,
+                deps.now,
                 "",
             )?;
-            set_open_detail(&db, d.key, &p.row.slug, SubjectAlertKind::Stagnant, &line)?;
-            open_since(&db, d.key, &p.row.slug, SubjectAlertKind::Stagnant)?.unwrap_or(since)
+            set_open_detail(
+                &db,
+                deps.key,
+                &p.row.slug,
+                SubjectAlertKind::Stagnant,
+                &line,
+            )?;
+            open_since(&db, deps.key, &p.row.slug, SubjectAlertKind::Stagnant)?.unwrap_or(since)
         };
         let mark = format!("{}@{}", p.row.slug, when(since));
         let name = format!("{} {}", p.row.id.as_deref().unwrap_or("null"), p.row.slug);
         let (first, again) = {
-            let db = lock(d.db);
+            let db = lock(deps.db);
             (
-                pushed_at(&db, d.key, "stalled", &mark)?,
-                pushed_at(&db, d.key, "stalled-again", &mark)?,
+                pushed_at(&db, deps.key, "stalled", &mark)?,
+                pushed_at(&db, deps.key, "stalled-again", &mark)?,
             )
         };
-        let text = body(&verdict, &p.row.session, &name, d.now);
+        let text = body(&verdict, &p.row.session, &name, deps.now);
         let due = match (first, again) {
             (None, _) => Some(("stalled", format!("stalled: {name}"))),
-            (Some(at), None) if d.now - at >= thresholds.escalate => {
+            (Some(at), None) if deps.now - at >= thresholds.escalate => {
                 Some(("stalled-again", format!("still stalled: {name}")))
             }
             _ => None,
         };
         if let Some((kind, subject)) = due
             && notify_main(
-                d,
+                deps,
                 &p.row.slug,
                 &p.row.session,
                 kind,
@@ -858,8 +877,8 @@ pub async fn check(d: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
             told.push(format!("{kind} {}", p.row.slug));
         }
     }
-    clear_recovered(d, &stalled)?;
-    told.extend(check_held_reviews(d, &thresholds).await?);
+    clear_recovered(deps, &stalled)?;
+    told.extend(check_held_reviews(deps, &thresholds).await?);
     Ok(told)
 }
 
@@ -869,15 +888,15 @@ pub async fn check(d: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
 /// verdict, and a window after that the review is taken back, so a long turn ends in a verdict either way. Answers
 /// `<kind> <request>` per notice sent.
 async fn check_held_reviews(
-    d: &StagnationDeps<'_>,
+    deps: &StagnationDeps<'_>,
     thresholds: &Thresholds,
 ) -> Result<Vec<String>, Error> {
     // Each working reviewer's first-held request only: a request pinned to a busy reviewer is assigned at once but not
     // begun, so it is weighed from when the reviewer reached it (`first_held`), and only once it is the first.
     let held: Vec<(ReviewRequest, String, f64)> = {
-        let db = lock(d.db);
+        let db = lock(deps.db);
         let mut reviewers: Vec<String> = Vec::new();
-        for r in open_requests(&db, d.key)? {
+        for r in open_requests(&db, deps.key)? {
             if let (RequestState::Assigned, Some(who)) = (r.state, r.reviewer)
                 && !reviewers.contains(&who)
             {
@@ -886,7 +905,7 @@ async fn check_held_reviews(
         }
         let mut held = Vec::new();
         for who in reviewers {
-            if let Some((request, since)) = first_held(&db, d.key, &who)? {
+            if let Some((request, since)) = first_held(&db, deps.key, &who)? {
                 held.push((request, who, since));
             }
         }
@@ -894,18 +913,18 @@ async fn check_held_reviews(
     };
     let mut told = Vec::new();
     for (request, reviewer, since) in held {
-        if d.observed.states.get(&reviewer) != Some(&LiveState::Working)
-            || d.now - since < thresholds.working_held
+        if deps.observed.states.get(&reviewer) != Some(&LiveState::Working)
+            || deps.now - since < thresholds.working_held
         {
             continue;
         }
         let what = describe_request(&request);
         let mark = format!("review:{}@{}", request.id, when(since));
         let (first, again) = {
-            let db = lock(d.db);
+            let db = lock(deps.db);
             (
-                pushed_at(&db, d.key, "stalled", &mark)?,
-                pushed_at(&db, d.key, "stalled-again", &mark)?,
+                pushed_at(&db, deps.key, "stalled", &mark)?,
+                pushed_at(&db, deps.key, "stalled-again", &mark)?,
             )
         };
         let (kind, subject) = match (first, again) {
@@ -913,7 +932,7 @@ async fn check_held_reviews(
                 "stalled",
                 format!("stalled review: {what} held by {reviewer}"),
             ),
-            (Some(at), None) if d.now - at >= thresholds.escalate => (
+            (Some(at), None) if deps.now - at >= thresholds.escalate => (
                 "stalled-again",
                 format!("still stalled review: {what} held by {reviewer}"),
             ),
@@ -921,7 +940,7 @@ async fn check_held_reviews(
         };
         let line = format!(
             "{reviewer} has worked on the review of {what} for {} with no verdict",
-            mins(d.now - since)
+            mins(deps.now - since)
         );
         let text = format!(
             "**{reviewer}** has held the review of {what} since {} ({}) and is still working on it, past the {} \
@@ -932,10 +951,10 @@ async fn check_held_reviews(
              runs, tell it to kill it (`proc://<name>/kill`) and post from what it has read; never \"abandon it\" or \
              \"stop waiting on it\", which leave it running.",
             when(since),
-            mins(d.now - since),
+            mins(deps.now - since),
             mins(thresholds.working_held),
         );
-        if notify_main(d, &what, &reviewer, kind, &mark, &subject, &text, &line).await? {
+        if notify_main(deps, &what, &reviewer, kind, &mark, &subject, &text, &line).await? {
             told.push(format!("{kind} {what}"));
         }
     }
@@ -944,8 +963,8 @@ async fn check_held_reviews(
 
 /// Clear every open `stagnant` row whose ticket no longer reads stalled (moved again, idle, closed): the chip goes,
 /// and nobody is told.
-fn clear_recovered(d: &StagnationDeps<'_>, stalled: &BTreeSet<String>) -> Result<(), Error> {
-    let db = lock(d.db);
+fn clear_recovered(deps: &StagnationDeps<'_>, stalled: &BTreeSet<String>) -> Result<(), Error> {
+    let db = lock(deps.db);
     let open: Vec<(String, bool)> = db
         .conn()
         .prepare(
@@ -953,7 +972,7 @@ fn clear_recovered(d: &StagnationDeps<'_>, stalled: &BTreeSet<String>) -> Result
                LEFT JOIN subjects s ON s.workspace=a.workspace AND s.slug=a.slug
               WHERE a.workspace=? AND a.kind=? AND a.cleared_ts IS NULL",
         )?
-        .query_map([d.key, SubjectAlertKind::Stagnant.as_str()], |r| {
+        .query_map([deps.key, SubjectAlertKind::Stagnant.as_str()], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -966,14 +985,14 @@ fn clear_recovered(d: &StagnationDeps<'_>, stalled: &BTreeSet<String>) -> Result
     for (slug, why) in by {
         record_alert(
             &db,
-            d.key,
+            deps.key,
             slug,
             SubjectAlertKind::Stagnant,
             None,
-            d.now,
+            deps.now,
             why,
         )?;
-        tracing::info!("stagnation {}: {slug} cleared ({why})", d.key);
+        tracing::info!("stagnation {}: {slug} cleared ({why})", deps.key);
     }
     Ok(())
 }

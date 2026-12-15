@@ -434,13 +434,6 @@ impl When {
             test: WhenTest::Is(value.to_owned()),
         }
     }
-
-    pub fn is_not(id: &str, value: &str) -> When {
-        When {
-            id: id.to_owned(),
-            test: WhenTest::IsNot(value.to_owned()),
-        }
-    }
 }
 
 /// `live`: the next read sees it. `restart`: something must start again first; the note says what.

@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use overlord_core::exec::{Call, Exec};
@@ -15,6 +15,7 @@ use overlord_core::{Env, Error};
 use regex::Regex;
 
 use crate::config::daemon::daemon_setting;
+use crate::locks::lock;
 
 /// Ceiling on one git call, the fetch included: an unreachable remote costs a dispatch this, never a hang.
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -37,7 +38,7 @@ static REPO_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
 
 fn repo_lock(repo: &str) -> Arc<Mutex<()>> {
     let key = physical_path(Path::new(repo));
-    let mut locks = REPO_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut locks = lock(&REPO_LOCKS);
     Arc::clone(locks.entry(key).or_default())
 }
 
@@ -338,9 +339,8 @@ pub fn ticket_branch(slug: &str) -> String {
     format!("feat/{slug}")
 }
 
-/// The old names, kept for importers another ticket is editing (`cli/merge.rs`, `swarm/dispatch.rs`,
-/// `swarm/pr_facts.rs`).
-pub use self::{ticket_branch as subject_branch, ticket_worktree as subject_worktree};
+/// The old name, kept for importers another ticket is editing (`cli/merge.rs`, `swarm/pr_facts.rs`).
+pub use self::ticket_branch as subject_branch;
 
 /// Create the ticket's worktree and branch, cut from the remote's default branch, tracking `origin/<branch>`: by the
 /// host's `worktree.command` when it names one, else `git worktree add` under [`worktrees_root`]. With `fetch`, the
@@ -363,8 +363,8 @@ pub fn ticket_worktree(
         .map(|text| parse_command(&text))
         .transpose()?;
     let repo = work_tree_root(exec, repo_given)?;
-    let lock = repo_lock(&repo);
-    let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let mutex = repo_lock(&repo);
+    let _held = lock(&mutex);
     let base_name = Path::new(&repo)
         .file_name()
         .map_or_default(|n| n.to_string_lossy().into_owned());
@@ -395,48 +395,8 @@ pub fn ticket_worktree(
         )));
     }
     let path_text = match command {
-        None => {
-            let added = git(
-                exec,
-                &repo,
-                &["worktree", "add", "-b", &branch, &path_text, &base],
-            );
-            if added.code != 0 {
-                return Err(Error::refused(format!(
-                    "cannot create {path_text}: {}",
-                    added.err
-                )));
-            }
-            path_text
-        }
-        Some(words) => {
-            let argv = fill(
-                &words,
-                &[
-                    ("branch", &branch),
-                    ("base", &base),
-                    ("repo", &repo),
-                    ("slug", slug),
-                    ("path", &path_text),
-                ],
-            );
-            // The worktrees there before: the printed path must not be one, and a refused command takes back only
-            // what is provably its own (the `{path}` it was given or the path it printed, when new) and the ticket's
-            // branch, never a worktree or branch another dispatch or session made meanwhile.
-            let Some(before) = worktrees_of(exec, &repo) else {
-                return Err(Error::refused(format!(
-                    "cannot list the worktrees of {repo}, so a worktree command could not be checked"
-                )));
-            };
-            match run_command(exec, &repo, &argv, &branch, &base, &before) {
-                Ok(path) => path,
-                Err((e, printed)) => {
-                    take_back(exec, &repo, &before, &[Some(path_text), printed]);
-                    drop_branch(exec, &repo, &branch, &before);
-                    return Err(e);
-                }
-            }
-        }
+        None => add_with_git(exec, &repo, &branch, &base, path_text)?,
+        Some(words) => add_with_command(exec, &repo, &words, slug, &branch, &base, path_text)?,
     };
     let worktree = Worktree {
         base,
@@ -449,6 +409,60 @@ pub fn ticket_worktree(
         return Err(e);
     }
     Ok(worktree)
+}
+
+/// `git worktree add` of `branch` at `path`, cut from `base`. The path.
+fn add_with_git(
+    exec: &dyn Exec,
+    repo: &str,
+    branch: &str,
+    base: &str,
+    path: String,
+) -> Result<String, Error> {
+    let added = git(exec, repo, &["worktree", "add", "-b", branch, &path, base]);
+    if added.code != 0 {
+        return Err(Error::refused(format!(
+            "cannot create {path}: {}",
+            added.err
+        )));
+    }
+    Ok(path)
+}
+
+/// The host's worktree command `words`, filled for this ticket, makes the worktree. The path it printed; a refusal
+/// leaves no worktree or branch of its own behind.
+fn add_with_command(
+    exec: &dyn Exec,
+    repo: &str,
+    words: &[String],
+    slug: &str,
+    branch: &str,
+    base: &str,
+    path: String,
+) -> Result<String, Error> {
+    let argv = fill(
+        words,
+        &[
+            ("branch", branch),
+            ("base", base),
+            ("repo", repo),
+            ("slug", slug),
+            ("path", &path),
+        ],
+    );
+    // The worktrees there before: the printed path must not be one, and a refused command takes back only what is
+    // provably its own (the `{path}` it was given or the path it printed, when new) and the ticket's branch, never a
+    // worktree or branch another dispatch or session made meanwhile.
+    let Some(before) = worktrees_of(exec, repo) else {
+        return Err(Error::refused(format!(
+            "cannot list the worktrees of {repo}, so a worktree command could not be checked"
+        )));
+    };
+    run_command(exec, repo, &argv, branch, base, &before).map_err(|(e, printed)| {
+        take_back(exec, repo, &before, &[Some(path), printed]);
+        drop_branch(exec, repo, branch, &before);
+        e
+    })
 }
 
 /// Run the worktree command `argv` in `repo` and check what it printed: a directory that is the top of a worktree of
@@ -611,8 +625,8 @@ fn take_back(exec: &dyn Exec, repo: &str, before: &[String], candidates: &[Optio
 /// Take back a worktree [`ticket_worktree`] just made, branch included, when the dispatch that asked for it sent
 /// nothing. Best effort: the caller's own error is the one to report.
 pub fn discard_worktree(exec: &dyn Exec, w: &Worktree) {
-    let lock = repo_lock(&w.repo);
-    let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let mutex = repo_lock(&w.repo);
+    let _held = lock(&mutex);
     discard_worktree_held(exec, w);
 }
 
@@ -643,8 +657,8 @@ const DIRTY_LINES: usize = 3;
 /// files, the build output among them, do not count). Never forced: git itself refuses a dirty one too. The branch is
 /// kept, so its commits stay reachable. Under the repository's lock, as every other worktree change.
 pub fn remove_clean_worktree(exec: &dyn Exec, repo: &str, path: &str) -> WorktreeRemoval {
-    let lock = repo_lock(repo);
-    let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let mutex = repo_lock(repo);
+    let _held = lock(&mutex);
     let Some(listed) = worktrees_of(exec, repo) else {
         return WorktreeRemoval::Failed(format!("git lists no worktree of {repo}"));
     };
@@ -841,6 +855,58 @@ mod tests {
 
     fn no_branch(f: &Fx, branch: &str) -> bool {
         sh(&f.exec, &f.repo, &["branch", "--list", branch]).is_empty()
+    }
+
+    #[test]
+    fn a_worktree_command_answers_the_path_it_printed_and_a_refused_one_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let f = fx();
+        let base = sh(&f.exec, &f.repo, &["rev-parse", "origin/main"]);
+        let script = f.dir.join("mk.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ngit worktree add -q -b \"$1\" \"$2\" \"$3\" >&2 && echo \"$2\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let printed = f.dir.join("wt/printed").to_string_lossy().into_owned();
+        let words = parse_command(&format!(
+            "{} {{branch}} {{path}} {{base}}",
+            script.display()
+        ))
+        .unwrap();
+        let path = add_with_command(
+            &f.exec,
+            &f.repo,
+            &words,
+            "printed",
+            "feat/printed",
+            &base,
+            printed.clone(),
+        )
+        .unwrap();
+        assert_eq!(path, printed);
+        assert!(!no_branch(&f, "feat/printed"));
+        // The same worktree, made by a command that prints nothing: refused, and its worktree and branch taken back.
+        let silent = f.dir.join("wt/silent").to_string_lossy().into_owned();
+        let words = parse_command("git worktree add -q -b {branch} {path} {base}").unwrap();
+        let refused = add_with_command(
+            &f.exec,
+            &f.repo,
+            &words,
+            "silent",
+            "feat/silent",
+            &base,
+            silent.clone(),
+        )
+        .unwrap_err();
+        assert!(
+            refused.message().contains("printed no path"),
+            "{}",
+            refused.message()
+        );
+        assert!(!Path::new(&silent).exists());
+        assert!(no_branch(&f, "feat/silent"));
     }
 
     #[test]

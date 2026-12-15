@@ -22,7 +22,7 @@
 //! redelivery.
 
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::{Env, Error};
 use overlord_db::Db;
@@ -33,6 +33,7 @@ use crate::api::schema::{
     Error as ErrorBody, VigieEndedPin, VigieEventDuplicate, VigieEventEnded, VigieEventOk,
     VigieEventResult, VigieEventTaken,
 };
+use crate::locks::lock;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -168,8 +169,48 @@ fn duplicate(result: &str) -> Answer {
     )
 }
 
-fn lock(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
+/// What a database refusal answers: a 503, retried.
+const BUSY: &str = "the database is busy";
+
+/// [`BUSY`] with the database's own words.
+fn busy(e: &Error) -> Answer {
+    error(503, format!("{BUSY}: {}", e.message()))
+}
+
+/// The webhook's `Vigie-Event-Id` once the webhook key, the three headers, the timestamp and the signature check out
+/// at `now`; else the 401 that says why not.
+fn authenticate<'w>(env: &Env, now: f64, wire: &Wire<'w>) -> Result<&'w str, Answer> {
+    let unauthorized = |why: &str| error(401, why);
+    let key = match config::webhook_key(env) {
+        Ok(Some(key)) => key,
+        Ok(None) => {
+            return Err(unauthorized(&format!(
+                "{} is not set: no webhook can be checked",
+                config::WEBHOOK_KEY_ROW
+            )));
+        }
+        Err(e) => return Err(unauthorized(e.message())),
+    };
+    let (Some(id), Some(timestamp), Some(signature)) =
+        (wire.event_id, wire.timestamp, wire.signature)
+    else {
+        return Err(unauthorized(
+            "a webhook carries Vigie-Event-Id, Vigie-Timestamp and Vigie-Signature",
+        ));
+    };
+    let Some(timestamp) = timestamp
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| timestamp.parse::<i64>().ok())
+        .flatten()
+    else {
+        return Err(unauthorized("Vigie-Timestamp is whole unix seconds"));
+    };
+    match key.verify(now, timestamp, id, wire.body, signature) {
+        Ok(()) => Ok(id),
+        Err(Refusal::BadSignature) => Err(unauthorized("the signature does not match")),
+        Err(Refusal::Stale) => Err(unauthorized("the timestamp is more than 300 s from now")),
+    }
 }
 
 /// Take one webhook: check it, dedupe it, run its effect, remember it. `now` is epoch seconds. The database is locked
@@ -182,39 +223,10 @@ pub async fn receive(
     now: f64,
     wire: &Wire<'_>,
 ) -> Answer {
-    let unauthorized = |why: &str| error(401, why);
-    let key = match config::webhook_key(env) {
-        Ok(Some(key)) => key,
-        Ok(None) => {
-            return unauthorized(&format!(
-                "{} is not set: no webhook can be checked",
-                config::WEBHOOK_KEY_ROW
-            ));
-        }
-        Err(e) => return unauthorized(e.message()),
+    let id = match authenticate(env, now, wire) {
+        Ok(id) => id,
+        Err(refusal) => return refusal,
     };
-    let (Some(id), Some(timestamp), Some(signature)) =
-        (wire.event_id, wire.timestamp, wire.signature)
-    else {
-        return unauthorized(
-            "a webhook carries Vigie-Event-Id, Vigie-Timestamp and Vigie-Signature",
-        );
-    };
-    let Some(timestamp) = timestamp
-        .bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| timestamp.parse::<i64>().ok())
-        .flatten()
-    else {
-        return unauthorized("Vigie-Timestamp is whole unix seconds");
-    };
-    match key.verify(now, timestamp, id, wire.body, signature) {
-        Ok(()) => {}
-        Err(Refusal::BadSignature) => return unauthorized("the signature does not match"),
-        Err(Refusal::Stale) => {
-            return unauthorized("the timestamp is more than 300 s from now");
-        }
-    }
     let event: Envelope = match serde_json::from_slice(wire.body) {
         Ok(event) => event,
         Err(e) => return error(400, format!("not a webhook: {e}")),
@@ -228,7 +240,7 @@ pub async fn receive(
     match known(&lock(db), &event.id) {
         Ok(Some(result)) => return duplicate(&result),
         Ok(None) => {}
-        Err(e) => return error(503, format!("the database is busy: {}", e.message())),
+        Err(e) => return busy(&e),
     }
     let work = match effect(db, notify, env, generation, &event).await {
         Ok(work) => work,
@@ -242,10 +254,10 @@ pub async fn receive(
             let stored = known(&lock(db), &event.id);
             match stored {
                 Ok(Some(result)) => duplicate(&result),
-                Ok(None) | Err(_) => error(503, "the database is busy"),
+                Ok(None) | Err(_) => error(503, BUSY),
             }
         }
-        Err(e) => error(503, format!("the database is busy: {}", e.message())),
+        Err(e) => busy(&e),
     }
 }
 
@@ -270,8 +282,7 @@ async fn tell_home(
     env: &Env,
     notice: &Notice<'_>,
 ) -> Result<Work, Answer> {
-    let home = config::home(&db.lock().unwrap_or_else(PoisonError::into_inner), env)
-        .map_err(|e| error(503, e.message()))?;
+    let home = config::home(&lock(db), env).map_err(|e| error(503, e.message()))?;
     tell_main(notify, db, &home, notice).await.map_err(|e| {
         error(
             503,

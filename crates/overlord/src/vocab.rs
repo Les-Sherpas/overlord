@@ -18,7 +18,6 @@ use rusqlite::OptionalExtension as _;
 use serde::ser::SerializeMap as _;
 use serde::{Serialize, Serializer};
 
-use crate::profile::Profile;
 use crate::store::stored::stored_with_prefix;
 
 macro_rules! terms {
@@ -340,9 +339,9 @@ pub fn state_word(v: &Vocabulary, kind: StateKind, state: &str, case: Option<Wor
     )
 }
 
-/// What the panel and the settings page call a profile after its session's name: `The Reviewer`, in the workspace's
-/// words.
-pub fn profile_title(v: &Vocabulary, profile: Profile) -> String {
+/// A profile's title in the workspace's words: `The Reviewer`. No reader calls it yet; its test holds the wording.
+#[cfg(test)]
+pub fn profile_title(v: &Vocabulary, profile: crate::profile::Profile) -> String {
     format!(
         "The {}",
         word(v, profile.term(), Say::case(WordCase::Title))

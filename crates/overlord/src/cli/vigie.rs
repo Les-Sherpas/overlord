@@ -3,7 +3,7 @@
 //! own knowledge run here and call Vigie's routes: `todo state` (the main session closes a to-do it recorded), `todo
 //! link|unlink` (the ticket is Overlord's), `todo hand-off` (the notice to the main session is Overlord's).
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_core::{Env, Error};
@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::{Ctx, Handler, Output, Registry};
 use crate::api::auth::audit::{AuditEntry, audit};
 use crate::caller::{Caller, Gate, require_main, require_main_or_user, require_user};
+use crate::locks::lock;
 use crate::notice::RpcNotify;
 use crate::store::tickets::record_of;
 use crate::vigie::client::Caller as VigieCaller;
@@ -71,7 +72,7 @@ impl Keyed {
     }
 
     fn db(&self) -> MutexGuard<'_, Db> {
-        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.db)
     }
 }
 

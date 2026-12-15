@@ -17,6 +17,7 @@ use std::time::Duration;
 use overlord_core::Error;
 use overlord_core::json::repr;
 use overlord_core::state::open_lock_file;
+use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -230,80 +231,8 @@ pub fn seed(s: &Swarm, path: &Path) -> Result<Option<SeedOutcome>, Error> {
     let db = s.db();
     let mut imported = Vec::new();
     let mut ignored = Vec::new();
-    for (name, session) in group(&wanted, "sessions") {
-        let Some(session) = session.as_str().filter(|s| !s.is_empty()) else {
-            ignored.push(SeedEntry {
-                kind: Some("session".to_owned()),
-                name: Some(name.clone()),
-                why: Some(format!("not a session path: {}", not_path(session))),
-                ..SeedEntry::default()
-            });
-            continue;
-        };
-        let mut stmt = db.conn().prepare(
-            "SELECT workspace FROM sessions
-              WHERE name=? AND main=0 AND retired_ts IS NULL AND session_file IS NULL",
-        )?;
-        let keys = stmt
-            .query_map([name.as_str()], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let [key] = keys.as_slice() else {
-            ignored.push(SeedEntry {
-                kind: Some("session".to_owned()),
-                name: Some(name.clone()),
-                why: Some(
-                    if keys.is_empty() {
-                        "no empty row of that name"
-                    } else {
-                        "several workspaces hold that name"
-                    }
-                    .to_owned(),
-                ),
-                ..SeedEntry::default()
-            });
-            continue;
-        };
-        set_session_file(&db, key, name, Some(session))?;
-        imported.push(SeedEntry {
-            kind: Some("session".to_owned()),
-            workspace: Some(key.clone()),
-            name: Some(name.clone()),
-            session: Some(session.to_owned()),
-            why: None,
-        });
-    }
-    for (key, session) in group(&wanted, "main") {
-        let main: Option<String> = db
-            .conn()
-            .query_row(
-                "SELECT name FROM sessions WHERE workspace=? AND main=1 AND session_file IS NULL",
-                [key],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let path_ok = session.as_str().filter(|s| !s.is_empty());
-        let (Some(main), Some(session)) = (main.as_deref(), path_ok) else {
-            ignored.push(SeedEntry {
-                kind: Some("main".to_owned()),
-                name: Some(key.clone()),
-                why: Some(if main.is_some() {
-                    format!("not a session path: {}", not_path(session))
-                } else {
-                    "no such workspace with an empty session".to_owned()
-                }),
-                ..SeedEntry::default()
-            });
-            continue;
-        };
-        set_session_file(&db, key, main, Some(session))?;
-        imported.push(SeedEntry {
-            kind: Some("main".to_owned()),
-            workspace: Some(key.clone()),
-            name: Some(main.to_owned()),
-            session: Some(session.to_owned()),
-            why: None,
-        });
-    }
+    seed_sessions(&db, &wanted, &mut imported, &mut ignored)?;
+    seed_main(&db, &wanted, &mut imported, &mut ignored)?;
     let done = format!("{file}.done");
     std::fs::rename(path, &done)?;
     tracing::info!(
@@ -317,6 +246,100 @@ pub fn seed(s: &Swarm, path: &Path) -> Result<Option<SeedOutcome>, Error> {
         ignored,
         retired: Value::String(done),
     }))
+}
+
+impl SeedEntry {
+    /// An entry of group `kind` the seed set: `name`'s row in `workspace` now resumes `session`.
+    fn imported(kind: &str, workspace: &str, name: &str, session: &str) -> Self {
+        Self {
+            kind: Some(kind.to_owned()),
+            workspace: Some(workspace.to_owned()),
+            name: Some(name.to_owned()),
+            session: Some(session.to_owned()),
+            why: None,
+        }
+    }
+
+    /// An entry of group `kind` the seed left alone, and why.
+    fn ignored(kind: &str, name: &str, why: String) -> Self {
+        Self {
+            kind: Some(kind.to_owned()),
+            name: Some(name.to_owned()),
+            why: Some(why),
+            ..Self::default()
+        }
+    }
+}
+
+/// The seed's `sessions` group: each named worker or special session with an empty row in exactly one workspace gets
+/// its session path.
+fn seed_sessions(
+    db: &Db,
+    wanted: &Map<String, Value>,
+    imported: &mut Vec<SeedEntry>,
+    ignored: &mut Vec<SeedEntry>,
+) -> Result<(), Error> {
+    let mut stmt = db.conn().prepare(
+        "SELECT workspace FROM sessions
+          WHERE name=? AND main=0 AND retired_ts IS NULL AND session_file IS NULL",
+    )?;
+    for (name, session) in group(wanted, "sessions") {
+        let Some(session) = session.as_str().filter(|s| !s.is_empty()) else {
+            ignored.push(SeedEntry::ignored(
+                "session",
+                name,
+                format!("not a session path: {}", not_path(session)),
+            ));
+            continue;
+        };
+        let keys = stmt
+            .query_map([name.as_str()], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let [key] = keys.as_slice() else {
+            let why = if keys.is_empty() {
+                "no empty row of that name"
+            } else {
+                "several workspaces hold that name"
+            };
+            ignored.push(SeedEntry::ignored("session", name, why.to_owned()));
+            continue;
+        };
+        set_session_file(db, key, name, Some(session))?;
+        imported.push(SeedEntry::imported("session", key, name, session));
+    }
+    Ok(())
+}
+
+/// The seed's `main` group: each workspace key whose main session has an empty row gets its session path.
+fn seed_main(
+    db: &Db,
+    wanted: &Map<String, Value>,
+    imported: &mut Vec<SeedEntry>,
+    ignored: &mut Vec<SeedEntry>,
+) -> Result<(), Error> {
+    for (key, session) in group(wanted, "main") {
+        let main: Option<String> = db
+            .conn()
+            .query_row(
+                "SELECT name FROM sessions WHERE workspace=? AND main=1 AND session_file IS NULL",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let path_ok = session.as_str().filter(|s| !s.is_empty());
+        let (Some(main), Some(session)) = (main.as_deref(), path_ok) else {
+            let why = if main.is_some() {
+                format!("not a session path: {}", not_path(session))
+            } else {
+                "no such workspace with an empty session".to_owned()
+            };
+            ignored.push(SeedEntry::ignored("main", key, why));
+            continue;
+        };
+        set_session_file(db, key, main, Some(session))?;
+        imported.push(SeedEntry::imported("main", key, main, session));
+    }
+    Ok(())
 }
 
 fn adopt_profile(role: Profile) -> AdoptProfile {

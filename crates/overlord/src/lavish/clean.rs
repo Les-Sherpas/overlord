@@ -2,7 +2,6 @@
 //! the archive folder `lavish::archive` wrote go. The `artifacts-clean` cron row fires the `artifacts.clean` job.
 
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
 
 use overlord_core::state::StateDir;
 use overlord_core::{Env, Error};
@@ -13,6 +12,7 @@ use super::store::{self, Artifact, ArtifactState};
 use crate::config::stored::{LAVISH_KEEP_SECONDS, LAVISH_KEEP_SETTING};
 use crate::cron::seed::{CronSeed, ensure_host_cron};
 use crate::jobs::{JobDeps, JobHandler, JobPayload, handler};
+use crate::locks::lock;
 use crate::store::stored::stored_int;
 use crate::store::workspaces::host_workspace;
 
@@ -87,12 +87,7 @@ fn own_folder<'a>(artifact: &'a Artifact, archives: &Path) -> Option<&'a Path> {
 
 /// `artifacts.clean`: payload `{}`; `{rows, archives}`. The sync file work runs in the blocking pool on its own db handle.
 pub async fn artifacts_clean(_p: JobPayload, deps: JobDeps) -> Result<Value, Error> {
-    let db_path: PathBuf = deps
-        .db
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .path()
-        .to_owned();
+    let db_path: PathBuf = lock(&deps.db).path().to_owned();
     let state = StateDir::resolve(&deps.env)?.path().to_owned();
     let now = deps.clock.now();
     let env = deps.env.clone();

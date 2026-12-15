@@ -10,8 +10,11 @@ use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
+use super::attributes::{MERGE_OUTCOME, MERGE_PR, MERGE_REPO, MERGE_SLOT, TICKET_SLUG, WORKSPACE};
 use super::otel::{AttrValue, Attrs, RecordedEvent, record_merge_slot_duration, record_span};
 use crate::daemon::boot::Pass;
+use crate::locks::lock;
+use crate::merge::slots::{event_kind, slot_ticket_pr};
 use crate::swarm::Swarm;
 
 /// Where the next pass starts reading.
@@ -23,14 +26,14 @@ pub struct TelemetryCursor {
 /// The kinds that end a merge slot: merged under its call or outside one, closed outside, cancelled, or merged in the
 /// train that carried it.
 const TERMINAL: [&str; 5] = [
-    "merged",
-    "merged-outside",
-    "merged-in-train",
-    "closed-outside",
-    "cancelled",
+    event_kind::MERGED,
+    event_kind::MERGED_OUTSIDE,
+    event_kind::MERGED_IN_TRAIN,
+    event_kind::CLOSED_OUTSIDE,
+    event_kind::CANCELLED,
 ];
 /// The kind that starts one: its order, since the slot last ended.
-const START: &str = "ordered";
+const START: &str = event_kind::ORDERED;
 
 fn table_end(db: &Db, table: &str) -> Result<i64, Error> {
     Ok(db
@@ -97,29 +100,23 @@ fn merge_slot_span(db: &Db, end: &EndRow) -> Result<(), Error> {
             },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let row: Option<(String, String, Option<i64>)> = conn
-        .query_row(
-            "SELECT slug, repo, pr FROM merge_slot WHERE workspace=?1 AND slot_no=?2",
-            rusqlite::params![end.workspace, end.slot_no],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
+    let row = slot_ticket_pr(db, &end.workspace, end.slot_no)?;
     let mut attrs: Attrs = vec![
-        ("overlord.merge.outcome", AttrValue::Str(end.kind.clone())),
-        ("overlord.merge.slot", AttrValue::Int(end.slot_no)),
-        ("overlord.workspace", AttrValue::Str(end.workspace.clone())),
+        (MERGE_OUTCOME, AttrValue::Str(end.kind.clone())),
+        (MERGE_SLOT, AttrValue::Int(end.slot_no)),
+        (WORKSPACE, AttrValue::Str(end.workspace.clone())),
     ];
     if let Some((slug, repo, pr)) = row {
-        attrs.push(("overlord.ticket.slug", AttrValue::Str(slug)));
-        attrs.push(("overlord.merge.repo", AttrValue::Str(repo)));
+        attrs.push((TICKET_SLUG, AttrValue::Str(slug)));
+        attrs.push((MERGE_REPO, AttrValue::Str(repo)));
         if let Some(pr) = pr {
-            attrs.push(("overlord.merge.pr", AttrValue::Int(pr)));
+            attrs.push((MERGE_PR, AttrValue::Int(pr)));
         }
     }
     record_span("merge.slot", attrs, start_ts, end.ts, &between);
     record_merge_slot_duration(
         (end.ts - start_ts).max(0.0),
-        vec![("overlord.merge.outcome", AttrValue::Str(end.kind.clone()))],
+        vec![(MERGE_OUTCOME, AttrValue::Str(end.kind.clone()))],
     );
     Ok(())
 }
@@ -177,9 +174,7 @@ pub struct TelemetryPass {
 impl Pass for TelemetryPass {
     fn run<'a>(&'a mut self, s: &'a Swarm) -> crate::rpc::backend::BoxFuture<'a, ()> {
         Box::pin(async move {
-            let db =
-                s.db.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let db = lock(&s.db);
             let from = match self.cursor {
                 Some(c) => c,
                 None => cursor_now(&db)?,

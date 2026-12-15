@@ -22,6 +22,7 @@ use crate::notice::{Notice, OVERLORD, tell};
 use crate::rpc::backend::BoxFuture;
 use crate::session_host::PROGRAM;
 use crate::store::sessions::{ListOptions, list_sessions};
+use crate::store::tickets::OPEN_TICKET_SQL;
 use crate::store::workspaces::workspace_keys;
 use crate::vocab::{StateKind, Vocabulary, state_word, vocabulary};
 
@@ -40,7 +41,7 @@ pub fn unstarted(db: &Db, key: &str, session: &str) -> Result<Option<Unstarted>,
     let sql = format!(
         "SELECT s.slug, s.title, s.worktree, s.created_ts,
                 NOT {started} AND s.pending_brief IS NULL FROM subjects s
-          WHERE s.workspace=? AND s.session=? AND s.closed_ts IS NULL
+          WHERE s.workspace=? AND s.session=? AND {OPEN_TICKET_SQL}
           ORDER BY s.created_ts, s.slug LIMIT 1",
         started = started_sql()
     );

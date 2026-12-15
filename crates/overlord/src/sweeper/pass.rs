@@ -134,9 +134,7 @@ pub async fn sweeper_pass(d: &PassDeps<'_>) -> Result<Run, Error> {
     let (open, due_notes) = due_notes(d, recheck_seconds)?;
     let finish = |mut run: Run| -> Result<Run, Error> {
         run.resolved.clone_from(&told.pins);
-        if run.outcome != Outcome::Skipped || !told.pins.is_empty() || run.detail != "off" {
-            record_run(&lock(d.db), d.key, d.now, &run)?;
-        }
+        record_run(&lock(d.db), d.key, d.now, &run)?;
         Ok(run)
     };
     if open == 0 {

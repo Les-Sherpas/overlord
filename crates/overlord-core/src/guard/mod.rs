@@ -156,7 +156,8 @@ pub struct RowRef {
     pub branch: Option<String>,
 }
 
-/// The change a secret scan reads: what `git commit` is about to record, or what `git push` is about to send.
+/// The change a secret scan reads: what `git commit` is about to record, or what `git push` is about to send that no
+/// remote already holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScanKind {
     Commit,
@@ -457,9 +458,41 @@ pub fn check_bash(
     who: &Who<'_>,
     trace: Option<&mut Trace<'_>>,
 ) -> Result<Option<Hit>, ProbeError> {
+    traced_bash(command, cwd, probe, session, who, trace, Spend::Record)
+}
+
+/// `check_bash`'s verdict for a caller that only classifies the command and lets nothing run on it (`builds::launches`):
+/// a passing line records nothing, so it never spends an `ask-every-time` yes nor records a push twice.
+pub(crate) fn classify_bash(
+    command: &str,
+    cwd: &str,
+    probe: &dyn Probe,
+    session: &mut Defs,
+    who: &Who<'_>,
+    trace: Option<&mut Trace<'_>>,
+) -> Result<Option<Hit>, ProbeError> {
+    traced_bash(command, cwd, probe, session, who, trace, Spend::Classify)
+}
+
+/// Whether a passing verdict authorises the command to run now ([`record_spent`]) or only classifies it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spend {
+    Record,
+    Classify,
+}
+
+fn traced_bash(
+    command: &str,
+    cwd: &str,
+    probe: &dyn Probe,
+    session: &mut Defs,
+    who: &Who<'_>,
+    trace: Option<&mut Trace<'_>>,
+    spend: Spend,
+) -> Result<Option<Hit>, ProbeError> {
     let mut trace = trace;
     let seen = trace.as_deref_mut().map(Seen::from_trace);
-    let check = bash_verdict(command, cwd, probe, session, who, seen.as_ref());
+    let check = bash_verdict(command, cwd, probe, session, who, seen.as_ref(), spend);
     if let (Some(seen), Some(trace)) = (seen, trace) {
         seen.into_trace(trace);
     }
@@ -474,13 +507,16 @@ fn bash_verdict(
     session: &mut Defs,
     who: &Who<'_>,
     seen: Option<&Seen<'_>>,
+    spend: Spend,
 ) -> Check {
     let defs = Rc::new(RefCell::new(ShellDefs::from(&*session)));
     let mut ctx = root_ctx(cwd, probe, Rc::clone(&defs), who, seen)?;
     let verdict = run_script(&parse(command, ParseLimits::default())?, &mut ctx)?;
     if verdict.is_none() {
         replace_defs(session, &defs.borrow());
-        record_spent(&ctx)?;
+        if spend == Spend::Record {
+            record_spent(&ctx)?;
+        }
     }
     Ok(verdict)
 }

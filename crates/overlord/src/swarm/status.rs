@@ -21,7 +21,7 @@ use super::Swarm;
 use crate::cron::run::{RunView, job_run};
 use crate::merge::policy::{AutoMerge, auto_merge};
 use crate::merge::slots::{Size, Slot, SlotState, live_slots, review_gate, review_label};
-use crate::merge::train::{TrainState, TrainView, carrying_slot_rows};
+use crate::merge::train::{TrainState, TrainView, carried_slot_rows};
 use crate::pins::{EndedPin, PinView, Store};
 use crate::profile::Profile;
 use crate::reviewer::show::{ReviewerView, pool_view};
@@ -424,7 +424,7 @@ fn merge_slots(db: &Db, key: &str, now: f64) -> Result<Vec<SlotRow>, Error> {
     let mut rows: Vec<Slot> = live_slots(db, key)?;
     let named: std::collections::HashSet<i64> = rows.iter().map(|s| s.slot_no).collect();
     rows.extend(
-        carrying_slot_rows(db, key)?
+        carried_slot_rows(db, key)?
             .into_iter()
             .filter(|s| !named.contains(&s.slot_no)),
     );
