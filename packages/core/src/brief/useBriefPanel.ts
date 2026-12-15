@@ -11,9 +11,11 @@ import { sessionState } from "../sessions/status";
 import { word } from "../vocab";
 import { mainAsks, mainPins } from "./lists";
 
-/** The names of the workspace's sessions: whose approvals the Brief lists. */
+/** The names of the workspace's sessions, its main session's included: whose approvals the Brief lists. */
 export function workspaceSessions(panel: Snapshot): string[] {
-  return (panel.table.sessions ?? []).map((s) => s.name);
+  const names = (panel.table.sessions ?? []).map((s) => s.name);
+  const main = panel.table.workspace.main ?? null;
+  return main === null || names.includes(main) ? names : [...names, main];
 }
 
 /** The snapshot's Brief: the main session's questions, what is left to do and what ended lately, null until the snapshot is read. */

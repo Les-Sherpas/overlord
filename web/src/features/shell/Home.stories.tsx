@@ -7,10 +7,11 @@ import type { RailLink } from "@overlord/core/shell/useShell";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect } from "react";
 import { fn } from "storybook/test";
-import { PAGE_MARGIN } from "@/components/page/PageHeader";
+import { HeaderEdgeContext, PAGE_MARGIN } from "@/components/page/PageHeader";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { SessionChat } from "@/features/chat/SessionChat";
 import { DockFrame } from "@/features/dock/Dock";
+import { DockToggle } from "@/features/dock/DockToggle";
 import { NotifyLayer } from "@/features/notify/NotifyLayer";
 import { postFailure, postNotice } from "@/lib/notify";
 import { withDock } from "../../../.storybook/dock";
@@ -133,11 +134,13 @@ function Window({
             workspace="Brisk Harbor"
           />
           <SidebarInset className="min-w-0 overflow-clip">
-            <DockFrame>
-              <div className="min-h-0 flex-1 overflow-y-auto" style={{ padding: PAGE_MARGIN }}>
-                <SessionChat project={PROJECT} session="Lead" />
-              </div>
-            </DockFrame>
+            <HeaderEdgeContext value={{ bell: null, dockToggle: <DockToggle /> }}>
+              <DockFrame>
+                <div className="min-h-0 flex-1 overflow-y-auto" style={{ padding: PAGE_MARGIN }}>
+                  <SessionChat project={PROJECT} session="Lead" />
+                </div>
+              </DockFrame>
+            </HeaderEdgeContext>
           </SidebarInset>
         </div>
         {phone ? (

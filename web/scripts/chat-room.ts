@@ -4,9 +4,10 @@
  * `bun scripts/chat-room.ts <storybook-static-dir>`: DESIGN.md's rule one, measured in Chromium. The main session's
  * chat is never covered: with every pending item, banner and pop-up at once (`Features/Shell/Home`'s
  * `*EverythingAtOnce` stories), at two phone and two desk sizes, the thread keeps at least MIN_LOG_SHARE of the window's
- * height and MIN_LOG_WIDTH px of width, nothing else is drawn on its centre, and the message box stays inside the
- * window, uncovered, and takes the focus. The pending bar opens on a tap and one more tap gives the whole chat back. On a
- * phone, with an iOS keyboard up, Send stays above it, uncovered, with no tab bar, and one tap sends.
+ * height and MIN_LOG_WIDTH px of width, nothing else is drawn on its centre, nothing but the queue sits between it and
+ * the message box, and the message box stays inside the window, uncovered, and takes the focus. What waits is in the
+ * Brief, and closing the Brief's sheet is one tap back to the whole chat. On a phone, with an iOS keyboard up, Send
+ * stays above it, uncovered, with no tab bar, and one tap sends.
  * Exits non-zero naming every case and measure that failed.
  */
 import { join, normalize } from "node:path";
@@ -221,13 +222,8 @@ async function briefHoldsWhatWaits(page: Page, touch: boolean): Promise<string |
   }
   const needs = page.getByRole("region", { name: "Needs you" });
   await needs.waitFor({ state: "visible", timeout: 5_000 });
-  if (
-    !(await needs
-      .getByText(/stalled/iu)
-      .first()
-      .isVisible())
-  ) {
-    return "the Brief's Needs you band names no stalled session";
+  if ((await needs.getByRole("link", { name: "Bob" }).count()) === 0) {
+    return "the Brief's Needs you band does not name Bob, a stalled session";
   }
   const approval = page.getByRole("region", { name: /^Approval #/u }).first();
   if (!(await approval.isVisible())) {

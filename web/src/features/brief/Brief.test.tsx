@@ -298,30 +298,28 @@ describe("the main session's Brief", () => {
     },
   );
 
-  it("lists what else waits on the owner beside the main session's questions: another session's ask and an approval", async () => {
+  it("lists what else waits on the owner beside the main session's questions: another session's ask and every session's approvals, the main session's too", async () => {
+    const approval = (id: number, requester: string) => ({
+      argv: ["merge", "admin", "ask", "--repo", "o/r", "--pr", "7"],
+      decided: null,
+      id,
+      requested: "2027-01-15T08:00:00Z",
+      requester,
+      requester_kind: "session",
+      state: "pending",
+      verb: "merge admin ask",
+      why: "an admin merge is the user's yes",
+      workspace: PROJECT,
+    });
     calls = serve({
-      "GET /api/approvals": () => ({
-        approvals: [
-          {
-            argv: ["merge", "admin", "ask", "--repo", "o/r", "--pr", "7"],
-            decided: null,
-            id: 7,
-            requested: "2027-01-15T08:00:00Z",
-            requester: "Ann",
-            requester_kind: "session",
-            state: "pending",
-            verb: "merge admin ask",
-            why: "an admin merge is the user's yes",
-            workspace: PROJECT,
-          },
-        ],
-      }),
+      "GET /api/approvals": () => ({ approvals: [approval(7, "Ann"), approval(8, "Lead")] }),
       "GET /api/node-approvals": () => ({ approvals: [] }),
       "GET /api/snapshot": () => snapshot,
     });
     renderBrief();
     const region = await brief();
     expect(await within(region).findByRole("region", { name: /^Approval #7/u })).toBeTruthy();
+    expect(within(region).getByRole("region", { name: /^Approval #8/u })).toBeTruthy();
     expect(within(region).getByText("Ship it?")).toBeTruthy();
   });
 
