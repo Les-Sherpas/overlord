@@ -195,6 +195,9 @@ enum Slug {
     Exchange,
     /// `OVERLORD_AUTH_ALLOW` lists nobody.
     Disabled,
+    /// This install has no Google OAuth client: its id (`auth.google-client-id`) or its secret (`GOOGLE_CLIENT_SECRET`)
+    /// is unset.
+    Unconfigured,
 }
 
 impl Slug {
@@ -204,6 +207,7 @@ impl Slug {
             Slug::NotAllowed => "not-allowed",
             Slug::Exchange => "exchange",
             Slug::Disabled => "disabled",
+            Slug::Unconfigured => "unconfigured",
         }
     }
 
@@ -304,6 +308,11 @@ fn start(call: &Call, query: schema::GoogleStart) -> Answer {
     if allowed_emails(&call.deps.env)?.is_empty() {
         return moved(&Slug::Disabled.page(), &[]);
     }
+    // Nor without a client of this install's own: Google would answer with its opaque `invalid_client` page. Not
+    // audited: nobody is named yet.
+    let Some(google) = Google::of(&call.deps.env, &call.deps.db(), call.now())? else {
+        return moved(&Slug::Unconfigured.page(), &[]);
+    };
     let redirect_uri = redirect_uri(call);
     let state = base64url(&random_bytes(32)?);
     let pkce = Pkce::new()?;
@@ -319,11 +328,7 @@ fn start(call: &Call, query: schema::GoogleStart) -> Answer {
         &stringify(&serde_json::to_value(&pending)?),
         call.now(),
     )?;
-    let to = Google::of(&call.deps.env).authorization_url(
-        &pending.redirect_uri,
-        &state,
-        &pkce.challenge,
-    );
+    let to = google.authorization_url(&pending.redirect_uri, &state, &pkce.challenge);
     moved(&to, &[])
 }
 
@@ -353,13 +358,21 @@ async fn finish(
         audit_sign_in(call, None, (None, ip), Some(why));
         return Ok(Outcome::Refused(Slug::Disabled));
     }
-    let profile = match code {
-        Ok(code) => {
-            Google::of(env)
+    // The client is read before any await: the db guard must not be held across one.
+    let google = Google::of(env, &call.deps.db(), call.now());
+    let profile = match (code, google) {
+        (Ok(code), Ok(Some(google))) => {
+            google
                 .profile(env, &code, &pending.verifier, &pending.redirect_uri)
                 .await
         }
-        Err(why) => Err(why),
+        (Err(why), _) => Err(why),
+        (Ok(_), Ok(None)) => {
+            let why = "this install's Google OAuth client was unset during the sign-in".to_owned();
+            audit_sign_in(call, None, (None, ip), Some(why));
+            return Ok(Outcome::Refused(Slug::Unconfigured));
+        }
+        (Ok(_), Err(e)) => Err(e.message().to_owned()),
     };
     let profile = match profile {
         Ok(profile) => profile,
