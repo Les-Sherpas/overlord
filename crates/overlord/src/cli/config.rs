@@ -49,7 +49,7 @@ fn main_gate(
     require_main(db, key, &gate, caller).map(Some)
 }
 
-/// Shell's one trailing newline off the value, as TS's `stdinValue` drops it: the single `\r\n` or `\n` on the
+/// Shell's one trailing newline off the value: the single `\r\n` or `\n` on the
 /// end, nothing more (`"x\n\n"` keeps one newline). A secret setting never goes in argv, so its value is stdin.
 fn strip_one_newline(text: &str) -> &str {
     text.strip_suffix("\r\n")

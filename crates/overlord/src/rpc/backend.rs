@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::pin::Pin;
 use std::time::Duration;
 
 use overlord_core::Error;
@@ -19,8 +18,7 @@ use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::{WatchCursor, WatchFrame};
 
-/// A backend op's future: `Send`, so a server task can await it.
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
+pub use crate::future::BoxFuture;
 
 /// The session host's ops (TS `RpcBackend` + `ChildControl`): the terminal-free half of `SessionHost`, and what overlordd's
 /// API does to a child beyond it.

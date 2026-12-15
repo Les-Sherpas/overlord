@@ -6,14 +6,14 @@ use crate::Error;
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-/// `Number.MAX_SAFE_INTEGER`: the largest id number TS can hold exactly.
+/// `Number.MAX_SAFE_INTEGER`: the largest id number a JS client holds exactly.
 const MAX_SAFE: u64 = (1 << 53) - 1;
 
 /// The cells an id takes in a line or a panel row; a longer one overflows rather than being cut.
 #[cfg(test)]
 pub(crate) const ID_SLOT: usize = 3;
 
-/// The id spelling `n`; above `2^53 − 1` it is not an id number (TS's `RangeError`).
+/// The id spelling `n`; above `2^53 − 1` it is not an id number, an error.
 pub fn encode(n: u64) -> Result<String, Error> {
     if n > MAX_SAFE {
         return Err(Error::Internal(format!("not an id number: {n}")));
@@ -45,7 +45,7 @@ pub fn decode(s: &str) -> Option<u64> {
     (n <= MAX_SAFE).then_some(n)
 }
 
-/// The number after `after` whose id starts with neither `-` nor `_`. (TS throws past `2^53 − 1`; this saturates.)
+/// The number after `after` whose id starts with neither `-` nor `_`; it saturates at `u64::MAX`.
 pub fn next_seq(after: u64) -> u64 {
     let n = after.saturating_add(1);
     // The id's width: the number of base-64 digits of n, and 64^(width − 1), the weight of its first digit.

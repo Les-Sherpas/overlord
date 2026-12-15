@@ -1,6 +1,6 @@
 //! Where a scheduled run stands, from its cron row (`last_status`), what the queued job did
 //! (`last_result`, written by the job runner: `jobs::queue`) and the end of its last run ([`scan_run`],
-//! [`job_run`]). TS's janitor `RUN_OUTPUT` is gone (plan Deviation 1): no job keeps a count.
+//! [`job_run`]). No job keeps a count of its output.
 
 use overlord_core::Error;
 use overlord_core::jobs::{JobName, job_spec};

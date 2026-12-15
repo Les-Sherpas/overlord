@@ -149,69 +149,11 @@ pub(crate) fn is_text_only(name: &str) -> bool {
 /// Empty for a program that writes nothing a command line names.
 pub(crate) fn written_operands(name: &str, args: &[String]) -> Vec<String> {
     let operands = |values: &[&str]| crate::guard::argv::positionals(args, values);
-    let long_or_short = |short: &[&str], long: &[&str]| -> Vec<String> {
-        let mut found = Vec::new();
-        for (at, a) in args.iter().enumerate() {
-            if short.contains(&a.as_str()) || long.contains(&a.as_str()) {
-                found.extend(args.get(at + 1).cloned());
-            } else if let Some(v) = long.iter().find_map(|l| a.strip_prefix(&format!("{l}="))) {
-                found.push(v.to_owned());
-            }
-        }
-        found
-    };
     match name {
         "tee" | "sponge" => operands(&[]),
-        "cp" | "install" | "rsync" | "ln" => {
-            let values: &[&str] = match name {
-                "rsync" => &[
-                    "-e",
-                    "--rsh",
-                    "--exclude",
-                    "--include",
-                    "--exclude-from",
-                    "--include-from",
-                    "-f",
-                    "--filter",
-                    "--port",
-                    "--bwlimit",
-                    "--timeout",
-                    "--rsync-path",
-                    "--chmod",
-                    "--chown",
-                    "-T",
-                    "--temp-dir",
-                    "--backup-dir",
-                    "--suffix",
-                    "--files-from",
-                    "-M",
-                ],
-                "install" => &[
-                    "-m",
-                    "--mode",
-                    "-o",
-                    "--owner",
-                    "-g",
-                    "--group",
-                    "-S",
-                    "--suffix",
-                    "--strip-program",
-                ],
-                _ => &["-S", "--suffix", "--backup"],
-            };
-            let mut out = long_or_short(&["-t"], &["--target-directory"]);
-            if let Some(last) = crate::guard::argv::positionals(
-                args,
-                &[&["-t", "--target-directory"][..], values].concat(),
-            )
-            .pop()
-            {
-                out.push(last);
-            }
-            out
-        }
+        "cp" | "install" | "rsync" | "ln" => copy_destinations(name, args),
         "mv" => {
-            let mut out = long_or_short(&["-t"], &["--target-directory"]);
+            let mut out = every_option_value(args, &["-t"], &["--target-directory"]);
             out.extend(crate::guard::argv::positionals(
                 args,
                 &["-t", "--target-directory", "-S", "--suffix"],
@@ -235,7 +177,8 @@ pub(crate) fn written_operands(name: &str, args: &[String]) -> Vec<String> {
         }
         "curl" => {
             let mut out = cluster_values(args, "AbcCdDeEFHKmoPQrtTuUwxXyYz", "oDc");
-            out.extend(long_or_short(
+            out.extend(every_option_value(
+                args,
                 &[],
                 &[
                     "--output",
@@ -251,7 +194,8 @@ pub(crate) fn written_operands(name: &str, args: &[String]) -> Vec<String> {
         }
         "wget" => {
             let mut out = cluster_values(args, "OPoaetTwiBUQlARDIXn", "OPoa");
-            out.extend(long_or_short(
+            out.extend(every_option_value(
+                args,
                 &[],
                 &[
                     "--output-document",
@@ -265,6 +209,76 @@ pub(crate) fn written_operands(name: &str, args: &[String]) -> Vec<String> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The value after each `short` or `long` option of `args`, and the value of each `long=value`, in order.
+fn every_option_value(args: &[String], short: &[&str], long: &[&str]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (at, a) in args.iter().enumerate() {
+        if short.contains(&a.as_str()) || long.contains(&a.as_str()) {
+            found.extend(args.get(at + 1).cloned());
+        } else if let Some(v) = long.iter().find_map(|l| a.strip_prefix(&format!("{l}="))) {
+            found.push(v.to_owned());
+        }
+    }
+    found
+}
+
+/// The value-taking options of `rsync` a copy's destination is read past.
+const RSYNC_VALUES: &[&str] = &[
+    "-e",
+    "--rsh",
+    "--exclude",
+    "--include",
+    "--exclude-from",
+    "--include-from",
+    "-f",
+    "--filter",
+    "--port",
+    "--bwlimit",
+    "--timeout",
+    "--rsync-path",
+    "--chmod",
+    "--chown",
+    "-T",
+    "--temp-dir",
+    "--backup-dir",
+    "--suffix",
+    "--files-from",
+    "-M",
+];
+
+/// The value-taking options of `install` a copy's destination is read past.
+const INSTALL_VALUES: &[&str] = &[
+    "-m",
+    "--mode",
+    "-o",
+    "--owner",
+    "-g",
+    "--group",
+    "-S",
+    "--suffix",
+    "--strip-program",
+];
+
+/// The value-taking options of `cp` and `ln` a copy's destination is read past.
+const COPY_VALUES: &[&str] = &["-S", "--suffix", "--backup"];
+
+/// Where `cp`, `install`, `rsync` or `ln` (`name`) writes: its `-t`/`--target-directory`, and its last operand.
+fn copy_destinations(name: &str, args: &[String]) -> Vec<String> {
+    let values = match name {
+        "rsync" => RSYNC_VALUES,
+        "install" => INSTALL_VALUES,
+        _ => COPY_VALUES,
+    };
+    let mut out = every_option_value(args, &["-t"], &["--target-directory"]);
+    if let Some(last) =
+        crate::guard::argv::positionals(args, &[&["-t", "--target-directory"][..], values].concat())
+            .pop()
+    {
+        out.push(last);
+    }
+    out
 }
 
 /// The values the short options `wanted` take in `args`, reading a cluster as the program does: its first option in
@@ -527,7 +541,7 @@ pub fn unwrap(name: &str, args: &[String]) -> Wrapped {
     if let Some(first) = runner(name) {
         return runner_args(first, args).map_or(Wrapped::NotAWrapper, Wrapped::Runs);
     }
-    match extra_wrapper(name, args) {
+    match option_wrapper(name, args) {
         Wrapped::NotAWrapper => {}
         wrapped => return wrapped,
     }
@@ -555,42 +569,92 @@ pub(crate) fn find_exec_bodies(args: &[String]) -> impl Iterator<Item = &[String
 
 /// Whether `name` is a program that runs another one named in its arguments, one [`unwrap`] reads.
 pub(crate) fn is_wrapper(name: &str) -> bool {
-    PLAIN_WRAPPERS.contains(&name) || runner(name).is_some() || EXTRA_WRAPPERS.contains(&name)
+    PLAIN_WRAPPERS.contains(&name)
+        || runner(name).is_some()
+        || options_then_command(name).is_some()
+        || SHAPED_WRAPPERS.contains(&name)
 }
 
-/// The wrappers [`extra_wrapper`] reads.
-const EXTRA_WRAPPERS: &[&str] = &[
+/// The wrappers that run the command after their own options and nothing else: each name with the options it takes a
+/// value for and how many operands of its own (a CPU list, a root, a time) come before the command.
+const OPTIONS_THEN_COMMAND: &[(&str, &[&str], usize)] = &[
+    ("systemd-run", SYSTEMD_RUN_VALUES, 0),
+    ("unshare", UNSHARE_VALUES, 0),
+    ("chroot", &["--userspec", "--groups"], 1),
+    ("nsenter", NSENTER_VALUES, 0),
+    ("strace", STRACE_VALUES, 0),
+    ("ltrace", STRACE_VALUES, 0),
+    ("setpriv", SETPRIV_VALUES, 0),
+    ("prlimit", &["-p", "--pid"], 0),
+    ("numactl", NUMACTL_VALUES, 0),
+    ("cgexec", &["-g"], 0),
+    ("firejail", &[], 0),
+    ("catchsegv", &[], 0),
+    ("valgrind", &[], 0),
+    ("faketime", &[], 1),
+    ("torsocks", TORSOCKS_VALUES, 0),
+    ("proxychains", &["-f"], 0),
+    ("proxychains4", &["-f"], 0),
+    ("rlwrap", RLWRAP_VALUES, 0),
+    ("dbus-run-session", &["--config-file", "--dbus-daemon"], 0),
+    ("xvfb-run", XVFB_VALUES, 0),
+];
+
+/// `name`'s entry of [`OPTIONS_THEN_COMMAND`]: its value-taking options and its operands before the command.
+fn options_then_command(name: &str) -> Option<(&'static [&'static str], usize)> {
+    OPTIONS_THEN_COMMAND
+        .iter()
+        .find(|(wrapper, _, _)| *wrapper == name)
+        .map(|(_, values, operands)| (*values, *operands))
+}
+
+/// The wrappers whose arguments have a shape of their own, each read by [`option_wrapper`]: a mode that runs
+/// nothing (`taskset -p`, `direnv allow`), a command given as one text (`runuser -c`, `sg`, `nix-shell --run`), a
+/// subcommand before it (`mise exec`), or an end marker (`parallel :::`, `watchexec --`).
+const SHAPED_WRAPPERS: &[&str] = &[
     "busybox",
     "taskset",
     "parallel",
-    "systemd-run",
-    "unshare",
-    "chroot",
-    "nsenter",
-    "strace",
-    "ltrace",
     "runuser",
-    "setpriv",
-    "prlimit",
-    "numactl",
     "chrt",
-    "cgexec",
-    "firejail",
-    "faketime",
-    "torsocks",
-    "proxychains",
-    "proxychains4",
-    "rlwrap",
-    "catchsegv",
-    "valgrind",
-    "dbus-run-session",
-    "xvfb-run",
     "sg",
     "watchexec",
     "direnv",
     "mise",
     "asdf",
     "nix-shell",
+];
+
+const TORSOCKS_VALUES: &[&str] = &[
+    "-a",
+    "--address",
+    "-P",
+    "--port",
+    "-u",
+    "--user",
+    "-p",
+    "--pass",
+];
+
+const RUNUSER_VALUES: &[&str] = &[
+    "-u",
+    "--user",
+    "-g",
+    "--group",
+    "-G",
+    "--supp-group",
+    "-s",
+    "--shell",
+    "-w",
+];
+
+const CHRT_VALUES: &[&str] = &[
+    "-T",
+    "-P",
+    "-D",
+    "--sched-runtime",
+    "--sched-period",
+    "--sched-deadline",
 ];
 
 const PARALLEL_VALUES: &[&str] = &[
@@ -823,12 +887,13 @@ fn shell_text(text: &str) -> Vec<String> {
     vec!["sh".to_owned(), "-c".to_owned(), text.to_owned()]
 }
 
-/// The value of `--long TEXT`/`--long=TEXT`, or of a short option, among `args`: its last occurrence, the one `su`,
+/// The value of `--long TEXT`/`--long=TEXT`, or of a short option, among `args`, read forward as getopt reads it (where
+/// [`crate::guard::argv::option_value`] finds the last spelling of one long name): its last occurrence, the one `su`,
 /// `runuser` and `nix-shell` run (`-c true -c X` runs `X`). A value word is the option's, never read as a name.
 /// A short option is read as getopt does, glued to its value (`-cTEXT`) or ending a cluster (`-qc TEXT`); a letter
 /// before it that takes a value of its own makes this read text the wrapper does not run, which refuses more, never
 /// less.
-fn option_value(args: &[String], names: &[&str]) -> Option<String> {
+fn getopt_value(args: &[String], names: &[&str]) -> Option<String> {
     let shorts: Vec<char> = names
         .iter()
         .filter(|n| !n.starts_with("--"))
@@ -868,11 +933,14 @@ fn option_value(args: &[String], names: &[&str]) -> Option<String> {
     value
 }
 
-/// The command the wrappers of [`EXTRA_WRAPPERS`] run; `NotAWrapper` when `name` is not one, `RunsNothing` when this
-/// use runs nothing (`taskset -p`, `direnv allow`).
-fn extra_wrapper(name: &str, args: &[String]) -> Wrapped {
+/// The command the wrappers of [`OPTIONS_THEN_COMMAND`] and [`SHAPED_WRAPPERS`] run; `NotAWrapper` when `name` is
+/// neither, `RunsNothing` when this use runs nothing (`taskset -p`, `direnv allow`).
+fn option_wrapper(name: &str, args: &[String]) -> Wrapped {
     let has = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.as_str()));
     let command = |words: Vec<String>| Wrapped::Runs(words);
+    if let Some((values, operands)) = options_then_command(name) {
+        return command(after_options(args, values, operands));
+    }
     match name {
         "busybox" => {
             if args.first().is_none_or(|a| a.starts_with('-')) {
@@ -896,75 +964,21 @@ fn extra_wrapper(name: &str, args: &[String]) -> Wrapped {
             }
             command(words)
         }
-        "systemd-run" => command(after_options(args, SYSTEMD_RUN_VALUES, 0)),
-        "unshare" => command(after_options(args, UNSHARE_VALUES, 0)),
-        "chroot" => command(after_options(args, &["--userspec", "--groups"], 1)),
-        "nsenter" => command(after_options(args, NSENTER_VALUES, 0)),
-        "strace" | "ltrace" => command(after_options(args, STRACE_VALUES, 0)),
         "runuser" => {
-            if let Some(text) = option_value(args, &["-c", "--command"]) {
+            if let Some(text) = getopt_value(args, &["-c", "--command"]) {
                 return command(shell_text(&text));
             }
             if has(&["-u", "--user"]) {
-                return command(after_options(
-                    args,
-                    &[
-                        "-u",
-                        "--user",
-                        "-g",
-                        "--group",
-                        "-G",
-                        "--supp-group",
-                        "-s",
-                        "--shell",
-                        "-w",
-                    ],
-                    0,
-                ));
+                return command(after_options(args, RUNUSER_VALUES, 0));
             }
             Wrapped::RunsNothing
         }
-        "setpriv" => command(after_options(args, SETPRIV_VALUES, 0)),
-        "prlimit" => command(after_options(args, &["-p", "--pid"], 0)),
-        "numactl" => command(after_options(args, NUMACTL_VALUES, 0)),
         "chrt" => {
             if has(&["-p", "--pid"]) {
                 return Wrapped::RunsNothing;
             }
-            command(after_options(
-                args,
-                &[
-                    "-T",
-                    "-P",
-                    "-D",
-                    "--sched-runtime",
-                    "--sched-period",
-                    "--sched-deadline",
-                ],
-                1,
-            ))
+            command(after_options(args, CHRT_VALUES, 1))
         }
-        "cgexec" => command(after_options(args, &["-g"], 0)),
-        "firejail" | "catchsegv" | "valgrind" => command(after_options(args, &[], 0)),
-        "faketime" => command(after_options(args, &[], 1)),
-        "torsocks" => command(after_options(
-            args,
-            &[
-                "-a",
-                "--address",
-                "-P",
-                "--port",
-                "-u",
-                "--user",
-                "-p",
-                "--pass",
-            ],
-            0,
-        )),
-        "proxychains" | "proxychains4" => command(after_options(args, &["-f"], 0)),
-        "rlwrap" => command(after_options(args, RLWRAP_VALUES, 0)),
-        "dbus-run-session" => command(after_options(args, &["--config-file", "--dbus-daemon"], 0)),
-        "xvfb-run" => command(after_options(args, XVFB_VALUES, 0)),
         "sg" => {
             let rest = after_options(args, &[], 1);
             let rest: Vec<String> = match rest.split_first() {
@@ -984,33 +998,37 @@ fn extra_wrapper(name: &str, args: &[String]) -> Wrapped {
             Some("exec") => command(args.get(2..).unwrap_or_default().to_vec()),
             _ => Wrapped::RunsNothing,
         },
-        "mise" | "asdf" => {
-            let exec = match name {
-                "mise" => matches!(args.first().map(String::as_str), Some("exec" | "x")),
-                _ => args.first().is_some_and(|a| a == "exec"),
-            };
-            if !exec {
-                return Wrapped::RunsNothing;
-            }
-            let rest = args.get(1..).unwrap_or_default();
-            if let Some(at) = rest.iter().position(|a| a == "--") {
-                return command(rest.get(at + 1..).unwrap_or_default().to_vec());
-            }
-            if let Some(text) = option_value(rest, &["-c", "--command"]) {
-                return command(shell_text(&text));
-            }
-            let mut words = after_options(rest, MISE_VALUES, 0);
-            while words.first().is_some_and(|w| w.contains('@')) {
-                words.remove(0);
-            }
-            command(words)
-        }
-        "nix-shell" => match option_value(args, &["--run", "--command"]) {
+        "mise" => tool_manager_exec(
+            matches!(args.first().map(String::as_str), Some("exec" | "x")),
+            args,
+        ),
+        "asdf" => tool_manager_exec(args.first().is_some_and(|a| a == "exec"), args),
+        "nix-shell" => match getopt_value(args, &["--run", "--command"]) {
             Some(text) => command(shell_text(&text)),
             None => Wrapped::RunsNothing,
         },
         _ => Wrapped::NotAWrapper,
     }
+}
+
+/// What `mise exec` and `asdf exec` run (`exec`: `args` start with that subcommand, else they run nothing): the words
+/// after `--`, else a `-c` text, else the words past their options and their `tool@version` operands.
+fn tool_manager_exec(exec: bool, args: &[String]) -> Wrapped {
+    if !exec {
+        return Wrapped::RunsNothing;
+    }
+    let rest = args.get(1..).unwrap_or_default();
+    if let Some(at) = rest.iter().position(|a| a == "--") {
+        return Wrapped::Runs(rest.get(at + 1..).unwrap_or_default().to_vec());
+    }
+    if let Some(text) = getopt_value(rest, &["-c", "--command"]) {
+        return Wrapped::Runs(shell_text(&text));
+    }
+    let mut words = after_options(rest, MISE_VALUES, 0);
+    while words.first().is_some_and(|w| w.contains('@')) {
+        words.remove(0);
+    }
+    Wrapped::Runs(words)
 }
 
 /// A runner's own arguments skipped: its first, when the table names one, then every option it takes a value for.
@@ -1094,10 +1112,10 @@ fn split_string(args: &mut Vec<String>, at: usize) {
 /// The command line `watch`, `su -c`, `script -c` or `ssh host …` runs.
 pub(crate) fn as_text(name: &str, args: &[String]) -> Option<String> {
     if name == "su" {
-        return option_value(args, &["-c", "--command", "--session-command"]);
+        return getopt_value(args, &["-c", "--command", "--session-command"]);
     }
     if name == "script" {
-        return option_value(args, &["-c", "--command"]);
+        return getopt_value(args, &["-c", "--command"]);
     }
     if name == "watch" {
         // `-d`/`--differences` takes its value only glued (`--differences=permanent`), never the next word.
@@ -1128,12 +1146,28 @@ fn past_options(args: &[String], values: &[&str]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        IDENTITY, Wrapped, as_text, env_strips, forges_identity, kills_by_pattern, unwrap,
-        xargs_placeholder,
+        IDENTITY, OPTIONS_THEN_COMMAND, SHAPED_WRAPPERS, Wrapped, as_text, env_strips,
+        forges_identity, is_wrapper, kills_by_pattern, unwrap, xargs_placeholder,
     };
 
     fn v(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    #[test]
+    fn every_listed_option_wrapper_is_read_as_one() {
+        let names = OPTIONS_THEN_COMMAND
+            .iter()
+            .map(|(name, _, _)| *name)
+            .chain(SHAPED_WRAPPERS.iter().copied());
+        for name in names {
+            assert!(is_wrapper(name), "{name}");
+            assert_ne!(
+                unwrap(name, &v(&["exec", "-c", "x", "true"])),
+                Wrapped::NotAWrapper,
+                "{name} is listed but not read"
+            );
+        }
     }
 
     // Expected values computed from the TS functions this module was ported from.

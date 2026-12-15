@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -50,7 +50,7 @@ impl NodeTails {
     }
 
     fn tails(&self) -> MutexGuard<'_, BTreeMap<String, Tail>> {
-        self.tails.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.tails)
     }
 
     /// Take a central's `tail`. Refused unless `tail.file` is a `.jsonl` in a bucket under `root`, this node's sessions

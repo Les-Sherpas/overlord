@@ -1,15 +1,13 @@
 //! The Schedules section of `overlord config get`: the cron table's rows, each written
-//! through its own `cron` verb (so the slot's writer and unset answer for none of them).
+//! through its own `cron` verb.
 
+use overlord_core::Error;
 use overlord_core::json::stringify;
-use overlord_core::{Env, Error};
 use overlord_db::Db;
 use serde_json::Value;
 
 use super::row::{format_row, rows_of};
 use crate::config::row::{Applies, Control, Section, Setting, Toggle, VALUE};
-use crate::config::settings::SlotSource;
-use crate::vocab::Vocabulary;
 
 /// Two rows per schedule: its cron expression (text) and its switch (`cron.<name>.enabled`).
 pub fn cron_rows(db: &Db, key: &str) -> Result<Vec<Setting>, Error> {
@@ -69,14 +67,4 @@ pub fn cron_rows(db: &Db, key: &str) -> Result<Vec<Setting>, Error> {
         });
     }
     Ok(out)
-}
-
-/// The Schedules slot: rows only; every row is an own-verb row.
-#[derive(Debug)]
-pub struct CronSettings;
-
-impl SlotSource for CronSettings {
-    fn rows(&self, db: &Db, _env: &Env, key: &str, _v: &Vocabulary) -> Result<Vec<Setting>, Error> {
-        cron_rows(db, key)
-    }
 }

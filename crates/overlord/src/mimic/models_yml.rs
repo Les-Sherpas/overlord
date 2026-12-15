@@ -12,7 +12,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 use super::config::PROVIDER;
 use super::error::MimicError;
 use super::gateway::ModelInfo;
-use crate::models_file::{commit, models_file, writing, yaml_quoted};
+use crate::models_file::{models_file, writing, yaml_quoted};
 use crate::shell;
 
 /// The file's first line: a file that starts with it is overlordd's to overwrite.
@@ -102,7 +102,7 @@ pub fn write_listed(env: &Env, url: &str, models: &[ModelInfo]) -> Result<Writte
     let failed = |what: &str, e: std::io::Error| {
         MimicError::Config(format!("{} {what}: {e}", path.display()))
     };
-    let _writing = writing();
+    let writing = writing();
     let current = match std::fs::read_to_string(&path) {
         Ok(current) => Some(current),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -121,7 +121,9 @@ pub fn write_listed(env: &Env, url: &str, models: &[ModelInfo]) -> Result<Writte
             std::fs::copy(&path, &backup).map_err(|e| failed("cannot be backed up", e))?;
         }
     }
-    commit(&path, &text).map_err(|e| failed("cannot be written", e))?;
+    writing
+        .commit(&path, &text)
+        .map_err(|e| failed("cannot be written", e))?;
     Ok(Written::Written)
 }
 

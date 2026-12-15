@@ -29,7 +29,7 @@ use crate::rpc::backend::BoxFuture;
 use crate::store::tickets::{Closed, record_of};
 use crate::store::workspaces::{is_stopped, list_workspaces};
 use crate::swarm::Swarm;
-use crate::swarm::tickets::{CloseHook, HookFuture};
+use crate::swarm::tickets::CloseHook;
 
 /// The close hook: `ticket.closed` queued while Vigie is on.
 #[derive(Debug)]
@@ -40,7 +40,7 @@ impl CloseHook for LinkEvents {
         "linked todos"
     }
 
-    fn run<'a>(&'a self, swarm: &'a Swarm, key: &'a str, closed: &'a Closed) -> HookFuture<'a> {
+    fn run<'a>(&'a self, swarm: &'a Swarm, key: &'a str, closed: &'a Closed) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let slug = &closed.ticket.slug;
             let now = swarm.now();

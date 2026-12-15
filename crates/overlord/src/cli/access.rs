@@ -240,6 +240,7 @@ pub fn access_of(path: &str) -> Option<Access> {
 
 /// The access class Vigie's `GET /v1/verbs` gives a leaf (`VerbLeaf.access`): `any`, `main`, `user` or `local`. Vigie
 /// releases before spare-cycles/vigie#30 name the user's class `loup`: the same class. `None` for any other word.
+#[cfg(test)]
 pub fn of_vigie(access: &str) -> Option<Access> {
     Some(match access {
         "any" => Access::Any,

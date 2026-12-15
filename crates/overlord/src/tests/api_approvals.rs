@@ -38,7 +38,7 @@ fn with_waiting(f: &Fixture) -> (Router, As) {
             path: "merge admin ask",
             setting: None,
             typed: &typed,
-            inputs: &Inputs::default(),
+            inputs: Inputs::default().bytes(),
             principal: &principal,
             hand: Hand::Token,
             key: Some(KEY),

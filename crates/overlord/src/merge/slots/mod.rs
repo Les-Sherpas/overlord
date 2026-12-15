@@ -17,6 +17,7 @@
 //! their verdicts. Each concern is its own submodule; every public name is re-exported here, so callers name
 //! `merge::slots::…` whichever file holds it.
 
+mod called;
 mod calls;
 mod notices;
 mod plan;
@@ -27,6 +28,7 @@ mod settle;
 mod transitions;
 mod views;
 
+pub(crate) use called::{CalledChange, change_called};
 pub use calls::*;
 pub use notices::*;
 pub use plan::*;
@@ -41,9 +43,3 @@ pub use rows::*;
 pub use settle::*;
 pub use transitions::*;
 pub use views::*;
-
-// Ticket and session lookups live in `store`; these paths stay because the guard and `cli/merge.rs` import them here.
-pub use crate::store::sessions::orchestrator_name;
-pub use crate::store::tickets::{
-    ticket_id_of, ticket_session_of, ticket_slug_of as slug_of_ticket,
-};

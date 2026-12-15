@@ -36,6 +36,16 @@ pub fn stored_seconds(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64
     Ok(stored_int(db, key, id, fallback)? as f64)
 }
 
+/// [`stored_int`] for a whole number of minutes, in seconds as the `f64` every clock here compares against.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a stored number of minutes, far below f64's exact range (2^53)"
+)]
+pub fn stored_minutes(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64, Error> {
+    Ok(stored_int(db, key, id, fallback)? as f64 * 60.0)
+}
+
 /// The stored value for `id` when it is one of `choices`, else `fallback`: a row no longer valid reads as the default.
 pub fn stored_choice<'c>(
     db: &Db,

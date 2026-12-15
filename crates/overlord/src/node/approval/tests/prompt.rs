@@ -21,7 +21,7 @@ use super::{
     enrolled, keys, laptop, until,
 };
 use crate::node::link::Links;
-use crate::node::session::NodeSessions;
+use crate::node::session::{NodeSessions, NodeSessionsConfig};
 use crate::node::uplink::{Uplink, UplinkConfig};
 use crate::rpc::fake::{FakeHost, FakeRpc};
 
@@ -376,19 +376,24 @@ async fn a_cancelled_prompt_reaches_the_card_and_no_frame_carries_the_password()
     let sudo = Arc::new(FakeSudo::new(AtTheDialog::Cancels));
     let runs = tempfile::tempdir().unwrap();
     let sessions = NodeSessions::new(
-        Arc::new(FakeHost::of(Arc::clone(&rpc))),
-        runs.path().to_owned(),
-        "https://central.test",
-        Arc::new(uplink.sender()),
-        Arc::new(clock.clone()),
-        Arc::<FakeSudo>::clone(&sudo),
-        runs.path().join("snapshots"),
-        runs.path().join("sessions"),
-        Some(PasswordPrompt {
-            runs_dir: runs.path().join("approval-runs"),
-            path: NODE_PATH.to_owned(),
-        }),
-        approved_local(),
+        NodeSessionsConfig {
+            backend: Arc::new(FakeHost::of(Arc::clone(&rpc))),
+            home: runs.path().to_owned(),
+            central: "https://central.test".to_owned(),
+            uplink: Arc::new(uplink.sender()),
+            clock: Arc::new(clock.clone()),
+            exec: Arc::<FakeSudo>::clone(&sudo),
+            snapshots: runs.path().join("snapshots"),
+            sessions_root: runs.path().join("sessions"),
+            prompt: Some(PasswordPrompt {
+                runs_dir: runs.path().join("approval-runs"),
+                path: NODE_PATH.to_owned(),
+            }),
+            local: approved_local(),
+            vault: None,
+            follow: None,
+            mesh_relay: None,
+        },
         &Env::empty(),
     );
     let serving = {

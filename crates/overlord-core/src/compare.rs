@@ -1,6 +1,6 @@
-//! Python's `sorted()` on strings, as TS's `<` computes it: by UTF-16 code unit. Rust's
-//! `Ord for str` orders by code point, which differs for characters past U+FFFF against U+E000–U+FFFF (`😀` sorts
-//! before `！` in TS, after it in Rust): sort with this wherever the order must match TS's.
+//! String order by UTF-16 code unit, as JavaScript's `<` computes it. Rust's `Ord for str` orders by code point, which
+//! differs for characters past U+FFFF against U+E000–U+FFFF (`😀` sorts before `！` in JS, after it in Rust): sort
+//! with this wherever the order must match JavaScript's.
 
 use std::cmp::Ordering;
 

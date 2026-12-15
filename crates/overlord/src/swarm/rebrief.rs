@@ -546,11 +546,20 @@ pub async fn rebrief_held(s: &Swarm, key: &str, start_shells: bool) -> Result<Re
 /// changed, and one notice to each session holding a ticket. Idle sessions read it on their next dispatch or nudge; a
 /// shell pane gets the agent started when `start_shells` (TS's default: true).
 pub async fn rebrief(s: &Swarm, key: &str, start_shells: bool) -> Result<RebriefOut, Error> {
-    let fd = open_lock_file(&rebrief_lock(key, s.state_dir()?.path()))?;
-    fd.lock()?;
+    let fd = lock_rebrief(s, key).await?;
     let out = rebrief_held(s, key, start_shells).await;
     drop(fd);
     out
+}
+
+/// Workspace `key`'s rebrief lock, held until the returned file drops. The blocking `flock` waits on a blocking thread,
+/// so a rebrief queued behind another parks no runtime worker.
+async fn lock_rebrief(s: &Swarm, key: &str) -> Result<std::fs::File, Error> {
+    let fd = open_lock_file(&rebrief_lock(key, s.state_dir()?.path()))?;
+    tokio::task::spawn_blocking(move || fd.lock().map(|()| fd))
+        .await
+        .map_err(Error::internal)?
+        .map_err(Error::from)
 }
 
 /// A rule change, then the one rebrief it owes, under the workspace's lock so overlordd's pass skips it. Shells are never
@@ -560,8 +569,7 @@ pub async fn rebrief_after<T>(
     key: &str,
     write: impl FnOnce(&overlord_db::Db) -> Result<T, Error>,
 ) -> Result<(T, RebriefOut), Error> {
-    let fd = open_lock_file(&rebrief_lock(key, s.state_dir()?.path()))?;
-    fd.lock()?;
+    let fd = lock_rebrief(s, key).await?;
     let out = async {
         let written = write(&s.db())?;
         Ok((written, rebrief_held(s, key, false).await?))
@@ -579,8 +587,7 @@ pub async fn rebrief_after_write<T, E: From<Error>>(
     key: &str,
     write: impl FnOnce(&overlord_db::Db) -> Result<T, E>,
 ) -> Result<(T, Result<RebriefOut, Error>), E> {
-    let fd = open_lock_file(&rebrief_lock(key, s.state_dir()?.path()))?;
-    fd.lock().map_err(Error::from)?;
+    let fd = lock_rebrief(s, key).await?;
     let written = write(&s.db());
     let out = match written {
         Ok(t) => Ok((t, rebrief_held(s, key, false).await)),

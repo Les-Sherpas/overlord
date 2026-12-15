@@ -128,7 +128,7 @@ pub const OVERLORD_SECRETS: OverlordSecrets = OverlordSecrets {
     },
 };
 
-/// The scout sources (TS's tracker `SOURCES`, layer 14's), whose `SCOUT_<SOURCE>_…` secrets a scout of
+/// The scout sources, whose `SCOUT_<SOURCE>_…` secrets a scout of
 /// that source reads.
 pub const SCOUT_SOURCES: [&str; 5] = ["slack", "gmail-work", "gmail-perso", "whatsapp", "imessage"];
 

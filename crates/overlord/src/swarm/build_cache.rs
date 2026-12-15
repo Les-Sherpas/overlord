@@ -23,12 +23,17 @@ use overlord_db::Db;
 
 use super::Swarm;
 use super::repo::{GIT_TIMEOUT, run_git};
-use super::tickets::{CloseHook, HookFuture};
+use super::tickets::CloseHook;
+use crate::future::BoxFuture;
 use crate::locks::lock;
 use crate::store::tickets::Closed;
 
 /// The cache directories freed, relative to the worktree's top.
 pub const BUILD_CACHES: [&str; 2] = ["target", "node_modules/.cache"];
+
+/// Bytes per unit of `st_blocks` (`MetadataExt::blocks`), which POSIX counts in 512-byte blocks whatever the
+/// filesystem's block size.
+const ST_BLOCKS_UNIT: u64 = 512;
 
 /// One cache directory removed, and the disk space it gave back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,7 +156,7 @@ fn freed_bytes(dir: &Path) -> u64 {
                     continue;
                 }
             }
-            total += m.blocks() * 512;
+            total += m.blocks() * ST_BLOCKS_UNIT;
         }
     }
     total
@@ -290,7 +295,7 @@ impl CloseHook for FreeBuildCaches {
         "free build caches"
     }
 
-    fn run<'a>(&'a self, swarm: &'a Swarm, _key: &'a str, closed: &'a Closed) -> HookFuture<'a> {
+    fn run<'a>(&'a self, swarm: &'a Swarm, _key: &'a str, closed: &'a Closed) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             drop(self.queue(swarm, closed));
             Ok(())

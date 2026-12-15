@@ -1,4 +1,4 @@
-//! Approvals for machine changes (docs/design/distributed-overlord, README section 9.1, decision D12, plan T7): a
+//! Approvals for machine changes (docs/design/distributed-overlord, README section 9.1, decision D12): a
 //! command a node's session wants to run outside its replica (an install, `sudo`) runs only once the user approved
 //! that exact command, bound to its SHA-256.
 //!
@@ -43,7 +43,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use overlord_core::exec::{Call, Exec};
@@ -54,6 +54,7 @@ use overlord_node_proto::{
 };
 use sha2::Digest as _;
 
+use super::lease::NO_LEASE;
 use super::link::Links;
 use super::local_approval::{Confirmed, LocalApprover, visible};
 use super::session::Outgoing;
@@ -262,7 +263,7 @@ pub struct Approvals {
 
 impl Approvals {
     fn state(&self) -> MutexGuard<'_, CardsState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.state)
     }
 
     /// Every card, in the order the requests came.
@@ -553,8 +554,8 @@ pub async fn decide(
     });
     let run = Body::Op(OpBody {
         replica: placed.replica,
-        // No lease exists before replica leases (plan T8): the node checks no epoch yet.
-        epoch: 0,
+        // An approved run needs no lease: it carries none.
+        epoch: NO_LEASE.0,
         op: Op::Run {
             request: request.to_owned(),
             command: card.approval.command.clone(),
@@ -807,7 +808,7 @@ impl NodeApprovals {
     }
 
     fn requests(&self) -> MutexGuard<'_, BTreeMap<String, NodeRequest>> {
-        self.requests.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.requests)
     }
 
     /// Session `session` asks to run `command`: its request id, once the `approval` frame is queued for the central.

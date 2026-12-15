@@ -299,16 +299,34 @@ pub fn slot_event_entry(
     pr: Option<i64>,
     source: impl Into<String>,
 ) -> Option<NewEntry> {
-    let slot = format!("Merge slot #{slot_no}");
-    let pull = pr.map_or_else(|| repo.to_owned(), |n| format!("{repo} #{n}"));
+    let names = SlotNames {
+        slot: format!("Merge slot #{slot_no}"),
+        pull: pr.map_or_else(|| repo.to_owned(), |n| format!("{repo} #{n}")),
+        repo,
+    };
     let data = json!({ "slot": slot_no, "repo": repo, "pr": pr });
     if matches!(kind, "merged" | "merged-outside" | "merged-in-train") {
         pr?;
-        let text = format!("{pull} merged.");
+        let text = format!("{} merged.", names.pull);
         return Some(NewEntry::new(ts, Kind::PrMerged, Tier::Milestone, &text, source).data(data));
     }
+    let (tier, text) = slot_text(kind, detail, &names)?;
+    Some(NewEntry::new(ts, Kind::MergeTicket, tier, &text, source).data(data))
+}
+
+/// How a slot event's entry names its slot (`Merge slot #452`), what the slot is for (`acme/app #7`, the repository
+/// alone before a pull request is attached) and its repository.
+struct SlotNames<'a> {
+    slot: String,
+    pull: String,
+    repo: &'a str,
+}
+
+/// The tier and text of a slot event other than a merge, or none for an event the story leaves out.
+fn slot_text(kind: &str, detail: &str, names: &SlotNames<'_>) -> Option<(Tier, String)> {
+    let SlotNames { slot, pull, repo } = names;
     let after_two_words = || detail.splitn(3, ' ').nth(2).unwrap_or_default();
-    let (tier, text) = match kind {
+    Some(match kind {
         "ordered" => (Tier::Routine, format!("{slot} ordered for {repo}.")),
         "attached" => (Tier::Routine, format!("{slot} attached to {pull}.")),
         "ready" => (Tier::Routine, format!("{slot} ready for {pull}.")),
@@ -364,8 +382,7 @@ pub fn slot_event_entry(
             ),
         ),
         _ => return None,
-    };
-    Some(NewEntry::new(ts, Kind::MergeTicket, tier, &text, source).data(data))
+    })
 }
 
 /// The entry of a review verdict on `repo#pr`.

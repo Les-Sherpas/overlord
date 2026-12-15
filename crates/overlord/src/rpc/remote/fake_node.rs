@@ -244,7 +244,7 @@ async fn play(
                 });
             }
             Body::Session(body) => {
-                transfers.take(&sessions, &sends, body);
+                transfers.handle_frame(&sessions, &sends, body);
             }
             Body::Vault(body) => match &vault {
                 Some(vault) => vault.handle(body),

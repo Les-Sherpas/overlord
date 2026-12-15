@@ -1,4 +1,4 @@
-//! `date_parse`, the `Date.parse` the API and the CI reader read instants with (Decision 4); plus the epoch
+//! `date_parse`, the `Date.parse` the API and the CI reader read instants with; plus the epoch
 //! renderings the tests build fixtures with.
 
 #[cfg(test)]
@@ -82,7 +82,7 @@ const MAX_MS: u64 = 8_640_000_000_000_000;
 /// `Date.parse(text) / 1000` for the ECMAScript date-time string format: `YYYY`, `YYYY-MM`, `YYYY-MM-DD` (UTC), each
 /// optionally followed by `THH:mm`, `THH:mm:ss` or `THH:mm:ss.sss` and `Z` or `±HH:mm` (none: local time, the system
 /// zone, as V8), with `±YYYYYY` for an extended year. Anything else, a field out of range included, is `None`
-/// (Deviation 4: the non-ISO forms V8 also guesses are refused). A local time is resolved by `parse_ts`, which holds
+/// (the non-ISO forms V8 also guesses are refused). A local time is resolved by `parse_ts`, which holds
 /// years 100 to 9999 only: an extended or two-digit year with no offset is `None`.
 pub fn date_parse(text: &str) -> Option<f64> {
     let mut rest = Scan(text);

@@ -703,7 +703,8 @@ pub fn retire_node_session(db: &Db, key: &str, name: &str, now: f64) -> Result<(
     Ok(())
 }
 
-/// Record a worker at `now` and return it with its load: `session add --profile worker`'s write.
+/// Test fixture: record a worker at `now` and return it with its load.
+#[cfg(test)]
 pub fn add_worker(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<SessionLoad, Error> {
     add_session(
         db,

@@ -12,10 +12,11 @@ use overlord_core::{Error, RealExec};
 use super::service::drop_pin;
 use super::store::{self, Artifact, ArtifactState};
 use super::tools::Tools;
+use crate::future::BoxFuture;
 use crate::store::tickets::Closed;
 use crate::swarm::Swarm;
 use crate::swarm::panes::artifacts_dir;
-use crate::swarm::tickets::{CloseHook, HookFuture};
+use crate::swarm::tickets::CloseHook;
 
 /// One export's ceiling: node plus a page and its local assets.
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -33,7 +34,7 @@ impl CloseHook for ArchiveArtifacts {
         "archive artifacts"
     }
 
-    fn run<'a>(&'a self, swarm: &'a Swarm, key: &'a str, closed: &'a Closed) -> HookFuture<'a> {
+    fn run<'a>(&'a self, swarm: &'a Swarm, key: &'a str, closed: &'a Closed) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let real;
             let exec: &dyn Exec = if let Some(exec) = &self.exec {

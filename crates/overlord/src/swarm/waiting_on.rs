@@ -121,7 +121,7 @@ pub fn waiting_on_one(
     else {
         return Ok(None);
     };
-    let Some(row) = rows(db, key)?.remove(slug) else {
+    let Some(row) = ticket_rows(db, key)?.remove(slug) else {
         return Ok(None);
     };
     let sessions: Vec<String> = t.session.iter().cloned().collect();
@@ -131,10 +131,10 @@ pub fn waiting_on_one(
             .into_iter()
             .map(|a| a.session)
             .collect(),
-        questions: questions(db, key)?,
+        questions: ticket_questions(db, key)?,
         live: live_and_carried(db, key)?,
     };
-    one(db, key, t, &row, &facts, now).map(Some)
+    waiting_fact_of_ticket(db, key, t, &row, &facts, now).map(Some)
 }
 
 /// The row facts a ticket's derivation reads beside its store row.
@@ -142,12 +142,13 @@ struct Row {
     pending_brief: bool,
     /// Its newest link's pull request number.
     pr: Option<i64>,
-    /// The verdict of that pull request's checks (`pass`, `fail`, `pending`, `none`), from its link's
-    /// (`merge::ci::link_verdict`); `None` while none was read.
-    pr_checks: Option<&'static str>,
+    /// The verdict of that pull request's checks, from its link's (`merge::ci::link_verdict`); `None` while none
+    /// was read.
+    pr_checks: Option<PrChecks>,
 }
 
-fn rows(db: &Db, key: &str) -> Result<HashMap<String, Row>, Error> {
+/// Every open ticket's [`Row`], by slug.
+fn ticket_rows(db: &Db, key: &str) -> Result<HashMap<String, Row>, Error> {
     let mut stmt = db.conn().prepare(
         "SELECT s.slug, s.pending_brief IS NOT NULL, p.link_id, p.pr FROM subjects s
            LEFT JOIN task_links p ON p.link_id=(SELECT MAX(l.link_id) FROM task_links l
@@ -167,7 +168,7 @@ fn rows(db: &Db, key: &str) -> Result<HashMap<String, Row>, Error> {
     let mut rows = HashMap::new();
     for (slug, pending_brief, link, pr) in read {
         let pr_checks = match link {
-            Some(link) => link_verdict(db, key, link)?.map(PrChecks::as_str),
+            Some(link) => link_verdict(db, key, link)?,
             None => None,
         };
         rows.insert(
@@ -210,7 +211,7 @@ type Question = (String, Option<String>);
 
 /// The main session's open notes tied to a ticket, by its slug: a question for the user. A document tied to one is
 /// read for the user, never a question.
-fn questions(db: &Db, key: &str) -> Result<HashMap<String, Question>, Error> {
+fn ticket_questions(db: &Db, key: &str) -> Result<HashMap<String, Question>, Error> {
     let mut questions = HashMap::new();
     for pin in Pins::new(db, key).list(false)? {
         if let Some(until) = pin.until.filter(|u| {
@@ -254,16 +255,19 @@ pub fn waiting_on(
             .into_iter()
             .map(|a| a.session)
             .collect(),
-        questions: questions(db, key)?,
+        questions: ticket_questions(db, key)?,
         live: live_and_carried(db, key)?,
     };
-    let rows = rows(db, key)?;
+    let rows = ticket_rows(db, key)?;
     let mut out = HashMap::new();
     for t in open {
         let Some(row) = rows.get(&t.slug) else {
             continue;
         };
-        out.insert(t.slug.clone(), one(db, key, t, row, &facts, now)?);
+        out.insert(
+            t.slug.clone(),
+            waiting_fact_of_ticket(db, key, t, row, &facts, now)?,
+        );
     }
     Ok(out)
 }
@@ -274,7 +278,7 @@ fn name_of(t: &Ticket) -> &str {
 }
 
 /// Ticket `t`'s waiting fact: the first of the facts below that holds, in [`WaitingKind`]'s order.
-fn one(
+fn waiting_fact_of_ticket(
     db: &Db,
     key: &str,
     t: &Ticket,
@@ -339,7 +343,7 @@ fn one(
     }
     let pr = row.pr.map(|n| format!("#{n}"));
     let checks = row.pr_checks;
-    if let (Some(pr), Some("fail")) = (&pr, checks) {
+    if let (Some(pr), Some(PrChecks::Fail)) = (&pr, checks) {
         return Ok(fact(
             WaitingKind::CiFailing,
             format!("CI failing · {pr}"),
@@ -351,7 +355,7 @@ fn one(
     if let Some(m) = newest.filter(|m| m.state != SlotState::Ordered) {
         return merge_fact(db, key, m, facts, now);
     }
-    if let (Some(pr), Some("pending")) = (&pr, checks) {
+    if let (Some(pr), Some(PrChecks::Pending)) = (&pr, checks) {
         return Ok(fact(
             WaitingKind::CiRunning,
             format!("CI running · {pr}"),

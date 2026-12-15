@@ -12,7 +12,7 @@ mod key;
 mod source;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::{Clock, Error};
 use serde_json::{Value, json};
@@ -23,15 +23,17 @@ pub use source::app_source;
 
 use overlord_core::state::{GITHUB_APP_FILE as APP_FILE, GITHUB_APP_KEY_FILE as APP_KEY_FILE};
 
+use crate::locks::lock;
+
 /// A cached token is handed out again only while it has this long to live.
 const REUSE_MARGIN_SECONDS: f64 = 600.0;
 /// How long a "not installed" answer stands before GitHub is asked again: an installation made meanwhile is used from
 /// then on.
 const ABSENT_SECONDS: f64 = 600.0;
 
-/// What a token may do. No use writes `administration`; only [`Use::Overlordd`] reads it.
+/// What a token may do. No use writes `administration`; only [`TokenUse::Overlordd`] reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Use {
+pub enum TokenUse {
     /// What a ticket's session does on its repository: push branches, open and read pull requests, read checks and CI.
     Session,
     /// A session's permissions plus `workflows: write`, to push a change under `.github/workflows`.
@@ -45,10 +47,10 @@ pub enum Use {
     OverlorddRead,
 }
 
-impl Use {
+impl TokenUse {
     pub fn permissions(self) -> BTreeMap<&'static str, &'static str> {
         match self {
-            Use::Session | Use::SessionWithWorkflows => {
+            TokenUse::Session | TokenUse::SessionWithWorkflows => {
                 let mut permissions = BTreeMap::from([
                     ("contents", "write"),
                     ("pull_requests", "write"),
@@ -56,12 +58,12 @@ impl Use {
                     ("statuses", "read"),
                     ("actions", "read"),
                 ]);
-                if self == Use::SessionWithWorkflows {
+                if self == TokenUse::SessionWithWorkflows {
                     permissions.insert("workflows", "write");
                 }
                 permissions
             }
-            Use::Overlordd => BTreeMap::from([
+            TokenUse::Overlordd => BTreeMap::from([
                 ("contents", "write"),
                 ("pull_requests", "write"),
                 ("actions", "write"),
@@ -70,7 +72,7 @@ impl Use {
                 ("statuses", "read"),
                 ("administration", "read"),
             ]),
-            Use::OverlorddRead => BTreeMap::from([
+            TokenUse::OverlorddRead => BTreeMap::from([
                 ("contents", "read"),
                 ("pull_requests", "read"),
                 ("checks", "read"),
@@ -104,7 +106,7 @@ impl std::fmt::Debug for InstallationToken {
 
 /// A cached token's key: `owner/name` for a repository's token, a bare `owner` (no `/`) for an owner-wide one, both
 /// lowercased.
-type CacheKey = (String, Use);
+type CacheKey = (String, TokenUse);
 
 #[derive(Debug)]
 pub struct GithubAppMinter {
@@ -202,22 +204,22 @@ impl GithubAppMinter {
         workflows: bool,
         main_session: bool,
     ) -> Result<InstallationToken, Error> {
-        let use_ = match (workflows, main_session) {
-            (false, _) => Use::Session,
-            (true, true) => Use::SessionWithWorkflows,
+        let tier = match (workflows, main_session) {
+            (false, _) => TokenUse::Session,
+            (true, true) => TokenUse::SessionWithWorkflows,
             (true, false) => {
                 return Err(Error::refused(
                     "workflows token: main session only; ask the main session to push the change under .github/workflows",
                 ));
             }
         };
-        self.token(repo, use_).await
+        self.token(repo, tier).await
     }
 
-    /// A token for `repo` (`owner/name`) holding `use_`'s permissions, from the cache while it has ten minutes left;
+    /// A token for `repo` (`owner/name`) holding `tier`'s permissions, from the cache while it has ten minutes left;
     /// refused naming how to install the App when it is not installed on `repo`.
-    pub async fn token(&self, repo: &str, use_: Use) -> Result<InstallationToken, Error> {
-        self.token_if_installed(repo, use_).await?.ok_or_else(|| {
+    pub async fn token(&self, repo: &str, tier: TokenUse) -> Result<InstallationToken, Error> {
+        self.token_if_installed(repo, tier).await?.ok_or_else(|| {
             Error::refused(format!(
                 "the GitHub App is not installed on {repo}: install it on that repository (org settings > GitHub Apps > {} > Configure)",
                 self.slug
@@ -229,10 +231,10 @@ impl GithubAppMinter {
     pub async fn token_if_installed(
         &self,
         repo: &str,
-        use_: Use,
+        tier: TokenUse,
     ) -> Result<Option<InstallationToken>, Error> {
         let (owner, name) = split_repo(repo)?;
-        let key = (repo.to_ascii_lowercase(), use_);
+        let key = (repo.to_ascii_lowercase(), tier);
         if let Some(token) = self.cached(&key) {
             return Ok(Some(token));
         }
@@ -242,7 +244,7 @@ impl GithubAppMinter {
         else {
             return Ok(None);
         };
-        let asked = use_.permissions();
+        let asked = tier.permissions();
         let answer = self
             .call(
                 true,
@@ -256,16 +258,16 @@ impl GithubAppMinter {
     }
 
     /// A token for every repository the App is installed on under `owner` (an organisation or a user), holding
-    /// `use_`'s permissions; `None` when the App is not installed on `owner`.
+    /// `tier`'s permissions; `None` when the App is not installed on `owner`.
     pub async fn owner_token_if_installed(
         &self,
         owner: &str,
-        use_: Use,
+        tier: TokenUse,
     ) -> Result<Option<InstallationToken>, Error> {
         if owner.is_empty() || !owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(Error::refused(format!("`{owner}` is not a GitHub owner")));
         }
-        let key = (owner.to_ascii_lowercase(), use_);
+        let key = (owner.to_ascii_lowercase(), tier);
         if let Some(token) = self.cached(&key) {
             return Ok(Some(token));
         }
@@ -280,7 +282,7 @@ impl GithubAppMinter {
         let Some(installation) = installation else {
             return Ok(None);
         };
-        let asked = use_.permissions();
+        let asked = tier.permissions();
         let answer = self
             .call(
                 true,
@@ -364,10 +366,6 @@ impl GithubAppMinter {
             _ => Error::Unavailable(text),
         })
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `owner/name` as [`crate::github_broker::valid_repo`] accepts it: a name of `.` or `..` would put another path into

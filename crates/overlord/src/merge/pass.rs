@@ -29,8 +29,8 @@ use super::report_pins::{ReportDeps, pin_reports};
 use super::sequenced::{SequencedReads, check_slot};
 use super::slots::{
     PrNow, ReviewState, Settled, Slot, SlotState, ask_review, live_slots, message_orchestrator,
-    orchestrator_name, review_gate, review_state, settle, settlement, slot_of_no, slot_of_pr,
-    tell_orchestrator, tell_worker,
+    review_gate, review_state, settle, settlement, slot_of_no, slot_of_pr, tell_orchestrator,
+    tell_worker,
 };
 use super::train::carried_prs;
 use super::train_pass::settle_trains;
@@ -38,6 +38,7 @@ use crate::daemon::boot::Pass;
 use crate::github_app::daemon::GhAuth;
 use crate::rpc::backend::BoxFuture;
 use crate::sha::short;
+use crate::store::sessions::orchestrator_name;
 use crate::store::workspaces::list_workspaces;
 use crate::swarm::Swarm;
 use overlord_core::github::{Ci, PrState};
@@ -108,121 +109,151 @@ pub(super) async fn pr_now(s: &Swarm, exec: &Arc<dyn Exec>, t: &Slot) -> Option<
 }
 
 /// Who hears a settle, once it is recorded: each notice is best effort (logged when it fails), so a settle is told once
-/// and never repeated.
-async fn tell(s: &Swarm, t: &Slot, settled: &Settled, carried: bool, train: &[i64]) {
-    let name = t.name();
-    let slot = t.label();
-    let notify = s.notify.as_ref();
-    let named = slot.clone();
-    let orchestrator = |body: String, what: &'static str| async move {
-        if let Err(e) = tell_orchestrator(&s.db, notify, t, None, &body).await {
-            tracing::warn!(
-                "overlordd: slots {}: {named}: {what}: nobody told: {}",
-                t.workspace,
-                e.message()
-            );
-        }
-    };
+/// and never repeated. `carried`: the moved head is a carried one ([`head_moved_body`]); `train`: the pull requests
+/// the settled slot carried.
+async fn tell(s: &Swarm, slot: &Slot, settled: &Settled, carried: bool, train: &[i64]) {
     match settled {
         Settled::Merged { called } => {
-            let how = if *called {
-                "under its call"
-            } else {
-                "outside a call"
-            };
-            let train = if train.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " It carried {}: overlord closes each with \"Merged in #{}\" and closes their tasks.",
-                    super::train::pr_list(train),
-                    t.pr.unwrap_or(0)
-                )
-            };
-            let body = format!(
-                "slot {slot} (`{name}`) merged {how}: its base is free; only a base whose latest finished run is red \
-                 holds the next call.{train}"
-            );
-            orchestrator(body, "merged").await;
+            tell_orchestrator_logged(s, slot, &merged_body(slot, *called, train), "merged").await;
         }
         Settled::Closed => {
-            let again = if train.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " It carried {}: they are ready again on their own heads.",
-                    super::train::pr_list(train)
-                )
-            };
-            let body = format!(
-                "slot {slot} (`{name}`)'s pull request was closed unmerged: the slot is cancelled.{again}"
-            );
-            orchestrator(body, "closed").await;
-            for n in train {
-                let carried = slot_of_pr(&s.db(), &t.workspace, &t.repo, *n)
-                    .ok()
-                    .flatten();
-                if let Some(carried) = carried.filter(|c| c.state == SlotState::Ready) {
-                    let body = format!(
-                        "slot {} (`{name}`) was carried by the train `{name}`, which closed unmerged: your slot is \
-                         ready again on its own head and merges on its own call.",
-                        carried.label()
-                    );
-                    if let Err(e) = tell_worker(&s.db, notify, &carried, None, &body).await {
-                        tracing::warn!(
-                            "overlordd: slots {}: {}: dissolved: its session not told: {}",
-                            t.workspace,
-                            carried.label(),
-                            e.message()
-                        );
-                    }
-                }
-            }
+            tell_orchestrator_logged(s, slot, &closed_body(slot, train), "closed").await;
+            tell_dissolved(s, slot, train).await;
         }
-        Settled::Expired => {
-            let who = orchestrator_name(&s.db(), &t.workspace).unwrap_or_else(|e| {
-                tracing::info!("overlordd: slots {}: {}", t.workspace, e.message());
-                None
-            });
-            let worker = format!(
-                "slot {slot}'s land ran out of time unmerged. Run `merge_status`: once your gate and every check are \
-                 green on its head, mark it ready again (`merge_update` with `ready: true`) to be called again; {} if \
-                 something holds it.",
-                message_orchestrator(who.as_deref())
-            );
-            if let Err(e) = tell_worker(&s.db, notify, t, None, &worker).await {
-                tracing::warn!(
-                    "overlordd: slots {}: {slot}: expired: its session not told: {}",
-                    t.workspace,
-                    e.message()
-                );
-            }
-            let body = format!(
-                "slot {slot}'s land ran out of time unmerged ({}): call it again once its session marks it ready, or \
-                 call the base's next.",
-                t.note.as_deref().unwrap_or("no step recorded")
-            );
-            orchestrator(body, "expired").await;
-        }
+        Settled::Expired => tell_expired(s, slot).await,
         Settled::HeadMoved { from, to } => {
-            let then = if carried {
-                "the new head changes what the reviewed one did, so its approving verdict stands: its session marks \
-                 it ready once its gate is green on it"
-            } else {
-                "its review is asked again on the new head; its session marks it ready once its gate is green and the \
-                 review approves it"
-            };
-            let body = format!(
-                "slot {slot} (`{name}`)'s head moved from {} to {}: {then}.",
-                short(from),
-                short(to)
-            );
-            orchestrator(body, "head moved").await;
+            let body = head_moved_body(slot, from, to, carried);
+            tell_orchestrator_logged(s, slot, &body, "head moved").await;
         }
         // The same commit, now named in full: nothing anyone must act on. A red head's holder hears its red checks as
         // `check-red` task-link notices, with their failed steps, right after (`ci_red::tell_red_checks`).
         Settled::HeadCompleted { .. } | Settled::CiRed { .. } => {}
     }
+}
+
+/// Tell the orchestrator `body` about `slot`, logging `what` when nobody took it.
+async fn tell_orchestrator_logged(s: &Swarm, slot: &Slot, body: &str, what: &str) {
+    if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), slot, None, body).await {
+        tracing::warn!(
+            "overlordd: slots {}: {}: {what}: nobody told: {}",
+            slot.workspace,
+            slot.label(),
+            e.message()
+        );
+    }
+}
+
+/// The orchestrator's notice of a merged slot, `called` when it merged under its call.
+fn merged_body(slot: &Slot, called: bool, train: &[i64]) -> String {
+    let how = if called {
+        "under its call"
+    } else {
+        "outside a call"
+    };
+    let carried_note = if train.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " It carried {}: overlord closes each with \"Merged in #{}\" and closes their tasks.",
+            super::train::pr_list(train),
+            slot.pr.unwrap_or(0)
+        )
+    };
+    format!(
+        "slot {} (`{}`) merged {how}: its base is free; only a base whose latest finished run is red holds the next \
+         call.{carried_note}",
+        slot.label(),
+        slot.name()
+    )
+}
+
+/// The orchestrator's notice of a slot whose pull request closed unmerged.
+fn closed_body(slot: &Slot, train: &[i64]) -> String {
+    let again = if train.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " It carried {}: they are ready again on their own heads.",
+            super::train::pr_list(train)
+        )
+    };
+    format!(
+        "slot {} (`{}`)'s pull request was closed unmerged: the slot is cancelled.{again}",
+        slot.label(),
+        slot.name()
+    )
+}
+
+/// Tell the session of each slot `slot`'s closed train carried, and that is ready again, that it merges on its own.
+async fn tell_dissolved(s: &Swarm, slot: &Slot, train: &[i64]) {
+    let name = slot.name();
+    for n in train {
+        let carried_slot = slot_of_pr(&s.db(), &slot.workspace, &slot.repo, *n)
+            .ok()
+            .flatten();
+        let Some(carried_slot) = carried_slot.filter(|c| c.state == SlotState::Ready) else {
+            continue;
+        };
+        let body = format!(
+            "slot {} (`{name}`) was carried by the train `{name}`, which closed unmerged: your slot is ready again on \
+             its own head and merges on its own call.",
+            carried_slot.label()
+        );
+        if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), &carried_slot, None, &body).await {
+            tracing::warn!(
+                "overlordd: slots {}: {}: dissolved: its session not told: {}",
+                slot.workspace,
+                carried_slot.label(),
+                e.message()
+            );
+        }
+    }
+}
+
+/// Tell `slot`'s session, then the orchestrator, that its land ran out of time.
+async fn tell_expired(s: &Swarm, slot: &Slot) {
+    let label = slot.label();
+    let who = orchestrator_name(&s.db(), &slot.workspace).unwrap_or_else(|e| {
+        tracing::info!("overlordd: slots {}: {}", slot.workspace, e.message());
+        None
+    });
+    let worker = format!(
+        "slot {label}'s land ran out of time unmerged. Run `merge_status`: once your gate and every check are green on \
+         its head, mark it ready again (`merge_update` with `ready: true`) to be called again; {} if something holds \
+         it.",
+        message_orchestrator(who.as_deref())
+    );
+    if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), slot, None, &worker).await {
+        tracing::warn!(
+            "overlordd: slots {}: {label}: expired: its session not told: {}",
+            slot.workspace,
+            e.message()
+        );
+    }
+    let body = format!(
+        "slot {label}'s land ran out of time unmerged ({}): call it again once its session marks it ready, or call the \
+         base's next.",
+        slot.note.as_deref().unwrap_or("no step recorded")
+    );
+    tell_orchestrator_logged(s, slot, &body, "expired").await;
+}
+
+/// The orchestrator's notice of a head that moved from `from` to `to`; `carried`: its approving verdict stands.
+fn head_moved_body(slot: &Slot, from: &str, to: &str, carried: bool) -> String {
+    let then = if carried {
+        "the new head changes what the reviewed one did, so its approving verdict stands: its session marks it ready \
+         once its gate is green on it"
+    } else {
+        "its review is asked again on the new head; its session marks it ready once its gate is green and the review \
+         approves it"
+    };
+    format!(
+        "slot {} (`{}`)'s head moved from {} to {}: {then}.",
+        slot.label(),
+        slot.name(),
+        short(from),
+        short(to)
+    )
 }
 
 /// Read what the slot's current head changes, once; logged when GitHub cannot say (the next round tries again).
@@ -271,7 +302,7 @@ fn ask_pending_review(s: &Swarm, key: &str, slot_no: i64, now: f64) -> Result<bo
     };
     let asks = match t.state {
         SlotState::Preparing | SlotState::Ready => true,
-        SlotState::Called => super::land::renumbered_head(&db, &t)?,
+        SlotState::Called => super::renumber::renumbered_head(&db, &t)?,
         _ => false,
     };
     if !asks {
@@ -420,33 +451,14 @@ impl SlotsPass {
             repo_read
                 .and_then(|(read, auth)| read.prs.get(&pr).map(|view| (view.clone(), auth.clone())))
         });
-        // A slot marked ready over red checks stays ready while those alone are red on that head.
-        let covered = slot_ci(&s.db(), key, t.slot_no)?
-            .map_or_default(|c| c.covered_on(&t.head_sha).to_vec());
-        let ci_read = read
-            .as_ref()
-            .map(|(view, _)| ci_gating(&view.rollup, &round.ignored));
-        let ci_now = ci_read.as_ref().map(|ci| Ci {
-            red: uncovered(&ci.red, &covered),
-            ..ci.clone()
-        });
-        let pr = read.as_ref().map(|(view, _)| PrNow {
+        let view = read.as_ref().map(|(view, _)| view);
+        let ci_now = gating_ci_now(s, key, &t, view, &round.ignored)?;
+        let pr = view.map(|view| PrNow {
             state: view.state,
             head: Some(view.head.as_str()),
             ci: ci_now.as_ref(),
         });
-        // The GitHub view was read against `read_from`: a row that changed meanwhile (a new head, a call, an
-        // extension) is settled next round, against a view read after it.
-        let read_from = t;
-        let Some(t) = slot_of_no(&s.db(), key, read_from.slot_no)? else {
-            return Ok(());
-        };
-        // Exact: both values are the stored column's, as `settle`'s `updated_ts=?` compares them.
-        if t.updated_ts.to_bits() != read_from.updated_ts.to_bits() {
-            return Ok(());
-        }
-        let view = read.as_ref().map(|(view, _)| view);
-        let Some(t) = adopt_landing_head(s, &self.exec, key, t, view, now).await? else {
+        let Some(t) = fresh_slot(s, &self.exec, key, t, view, now).await? else {
             return Ok(());
         };
         if let Some(view) = view {
@@ -481,12 +493,60 @@ impl SlotsPass {
                 e.message()
             );
         }
+        self.check_and_land(s, key, &t, now).await;
+        Ok(())
+    }
+
+    /// A settled-and-still-live slot's step after its settle: read what its head changes, check its sequenced paths,
+    /// take its land one step and ask its review.
+    async fn check_and_land(&mut self, s: &Swarm, key: &str, t: &Slot, now: f64) {
         read_facts(s, &self.exec, key, t.slot_no, now).await;
         let sequenced = check_slot(s, &self.exec, &mut self.sequenced, key, t.slot_no, now).await;
         super::land::land_slot(s, &self.exec, key, t.slot_no, &sequenced, now).await;
-        ask_review_now(s, key, &t, now).await;
-        Ok(())
+        ask_review_now(s, key, t, now).await;
     }
+}
+
+/// The gating checks of slot `t`'s pull request as the round read it (`view`), the red ones an override on its head
+/// covers left out: a slot marked ready over red checks stays ready while those alone are red on that head. `None`
+/// when the round did not read it.
+fn gating_ci_now(
+    s: &Swarm,
+    key: &str,
+    t: &Slot,
+    view: Option<&PrView>,
+    ignored: &[String],
+) -> Result<Option<Ci>, Error> {
+    let covered =
+        slot_ci(&s.db(), key, t.slot_no)?.map_or_default(|c| c.covered_on(&t.head_sha).to_vec());
+    Ok(view.map(|view| {
+        let ci = ci_gating(&view.rollup, ignored);
+        Ci {
+            red: uncovered(&ci.red, &covered),
+            ..ci
+        }
+    }))
+}
+
+/// Slot `read_from` as it is now, to settle against `view`: `None` when it is gone or its row changed since the round
+/// read it (a new head, a call, an extension: settled next round, against a view read after it), else with its landing
+/// head adopted ([`adopt_landing_head`]).
+async fn fresh_slot(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    read_from: Slot,
+    view: Option<&PrView>,
+    now: f64,
+) -> Result<Option<Slot>, Error> {
+    let Some(t) = slot_of_no(&s.db(), key, read_from.slot_no)? else {
+        return Ok(None);
+    };
+    // Exact: both values are the stored column's, as `settle`'s `updated_ts=?` compares them.
+    if t.updated_ts.to_bits() != read_from.updated_ts.to_bits() {
+        return Ok(None);
+    }
+    adopt_landing_head(s, exec, key, t, view, now).await
 }
 
 /// Attaches ordered slot `t` to the open pull request its round's read finds on its pending link's branch, if any;
@@ -542,7 +602,7 @@ async fn adopt_landing_head(
         return Ok(Some(t));
     };
     let adopted = match super::land::adopt_update(s, exec, &t, &view.head, now).await {
-        Ok(false) => super::land::adopt_renumber(&s.db(), &t, &view.head, now),
+        Ok(false) => super::renumber::adopt_renumber(&s.db(), &t, &view.head, now),
         other => other,
     };
     match adopted {

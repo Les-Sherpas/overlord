@@ -29,13 +29,14 @@ use rusqlite::{OptionalExtension as _, params};
 use super::policy::{AutoMerge, auto_merge};
 use super::slots::{
     ReviewState, Slot, SlotState, approved, deploy_effect, event, event_logged, low_risk_head,
-    minutes, orchestrator_name, plan, review_gate, review_state, slot_of_no, tell_orchestrator,
+    minutes, plan, review_gate, review_state, slot_of_no, tell_orchestrator,
 };
 use crate::config::stored::{
     CALLABLE_NUDGE_SECONDS, CALLABLE_NUDGE_SETTING, CALLABLE_PIN_SECONDS, CALLABLE_PIN_SETTING,
 };
 use crate::pins::{PinInput, Store as Pins, fit_title};
 use crate::sha::short;
+use crate::store::sessions::orchestrator_name;
 use crate::store::stored::stored_seconds;
 use crate::swarm::Swarm;
 

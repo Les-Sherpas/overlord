@@ -158,9 +158,15 @@ fn handle(mut conn: UnixStream, live: &Live, allowed: &Allowed, setpriv: &Path) 
             },
             fds,
         )) => {
-            return spawn(
-                conn, live, allowed, setpriv, &user, &argv, env, &cwd, group, fds,
-            );
+            let request = SpawnRequest {
+                user,
+                argv,
+                env,
+                cwd,
+                group,
+                fds,
+            };
+            return spawn(conn, live, allowed, setpriv, request);
         }
         Ok((Request::Signal { pid, signal, group }, _)) => Reply::Done {
             ok: signal_child(live, pid, signal, group),
@@ -183,19 +189,32 @@ fn handle(mut conn: UnixStream, live: &Live, allowed: &Allowed, setpriv: &Path) 
     let _ = write_reply(&mut conn, &reply);
 }
 
-#[allow(clippy::too_many_arguments, reason = "one spawn request's fields")]
+/// One `Request::Spawn` with the descriptors it carried.
+struct SpawnRequest {
+    user: String,
+    argv: Vec<String>,
+    env: BTreeMap<String, String>,
+    cwd: String,
+    group: bool,
+    fds: Vec<OwnedFd>,
+}
+
 fn spawn(
     mut conn: UnixStream,
     live: &Live,
     allowed: &Allowed,
     setpriv: &Path,
-    user: &str,
-    argv: &[String],
-    env: BTreeMap<String, String>,
-    cwd: &str,
-    group: bool,
-    fds: Vec<OwnedFd>,
+    request: SpawnRequest,
 ) {
+    let SpawnRequest {
+        user,
+        argv,
+        env,
+        cwd,
+        group,
+        fds,
+    } = request;
+    let user = user.as_str();
     let refuse = |conn: &mut UnixStream, error: String| {
         let _ = write_reply(conn, &Reply::Refused { error });
     };
@@ -211,7 +230,7 @@ fn spawn(
             "spawner: a spawn carries three descriptors".to_owned(),
         );
     };
-    let full = setpriv_argv(setpriv, unix, groups, argv);
+    let full = setpriv_argv(setpriv, unix, groups, &argv);
     let Some((program, rest)) = full.split_first() else {
         return;
     };

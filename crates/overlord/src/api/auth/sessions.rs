@@ -5,7 +5,7 @@ use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
-use super::{base64url, same_bytes};
+use crate::digest::{base64url, same_bytes};
 use crate::digest::{random_bytes, sha256_hex};
 pub use crate::web_sessions::{ABSOLUTE_SECONDS, live_session};
 

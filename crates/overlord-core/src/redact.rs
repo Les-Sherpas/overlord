@@ -4,7 +4,7 @@
 //! spelled out here (`[A-Za-z0-9_]`, `(?-u:\b)`, the `SPACE` class), `i` as `(?i)`.
 //!
 //! One known drift: under `iu`, JS also counts `ſ` (U+017F) and `K` (U+212A) as word characters for `\b`, which
-//! `(?-u:\b)` does not, so a token touching one of those two may be masked here where TS leaves it. The mask only
+//! `(?-u:\b)` does not, so a token touching one of those two may be masked here where JS leaves it. The mask only
 //! ever covers more, never less; no command overlord sees is expected to hold them.
 
 use crate::json::{SPACE, slice_utf16};
@@ -60,8 +60,8 @@ fn compile(pattern: &str) -> Regex {
 
 /// `text` with every token form above masked, cut to `COMMAND_MAX` UTF-16 units (the last one `…`).
 ///
-/// Where TS's `slice` would split a surrogate pair at the cut (keeping a lone high surrogate, which a Rust string
-/// cannot hold), the whole pair goes and the result is one unit shorter.
+/// Where a cut in UTF-16 units would split a surrogate pair (a lone high surrogate, which a Rust string cannot hold),
+/// the whole pair goes and the result is one unit shorter.
 pub fn redact(text: &str) -> String {
     let mut out = text.to_owned();
     for (pattern, mask) in SECRETS.iter() {

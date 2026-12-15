@@ -112,7 +112,7 @@ async fn github_token(call: Call, Json(body): Json<TokenBody>) -> Result<Reply, 
         token: issued.token,
         account: request.account,
         expires_at: issued.expires_at,
-        source: issued.source.to_owned(),
+        source: issued.source.as_str().to_owned(),
     })?
     .detail(detail))
 }

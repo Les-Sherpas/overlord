@@ -169,16 +169,6 @@ pub fn record_ci(
     }
 }
 
-/// Record that slot `slot_no` was marked ready on its current head over `checks` (their names): those, and only those,
-/// no longer hold that head back.
-pub fn record_override(db: &Db, key: &str, slot_no: i64, checks: &[String]) -> Result<(), Error> {
-    db.conn().execute(
-        "UPDATE merge_slot SET ci_override_head=head_sha, ci_override_checks=?1 WHERE workspace=?2 AND slot_no=?3",
-        params![serde_json::to_string(checks).map_err(Error::internal)?, key, slot_no],
-    )?;
-    Ok(())
-}
-
 /// The seconds a head read with no check at all waits before it counts as green: GitHub shows a fresh push's checks a
 /// few seconds after it, so a read in between must not let its review out before its checks run.
 pub const NO_CHECKS_SETTLE_SECONDS: f64 = 120.0;

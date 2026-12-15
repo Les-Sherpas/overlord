@@ -180,8 +180,7 @@ impl McpProbes {
     /// with the new tokens (`connected`), and omp is asked again at the next read either way (a probe started before
     /// the login is not kept). The page's topic moves.
     pub fn logged_in(&self, name: &str, connected: bool) {
-        #[allow(clippy::cast_possible_truncation, clippy::as_conversions)]
-        let at_ms = (self.clock.now() * 1000.0) as i64;
+        let at_ms = super::now_ms(self.clock.as_ref());
         {
             let mut slots = self.slots();
             let slot = slots.entry(name.to_owned()).or_default();
@@ -316,10 +315,9 @@ impl McpProbes {
                 PROBE_BOUND.as_secs()
             )),
         };
-        #[allow(clippy::cast_possible_truncation, clippy::as_conversions)]
         let answer = Answer {
             probe,
-            at_ms: (self.clock.now() * 1000.0) as i64,
+            at_ms: super::now_ms(self.clock.as_ref()),
         };
         let kept = {
             let mut slots = self.slots();

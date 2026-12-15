@@ -5,11 +5,11 @@
 //! set|unset` keeps it at once, so a fix clears it without waiting for the round.
 
 use overlord_core::Error;
-use overlord_core::json::slice_utf16;
 use overlord_core::levels::Level;
 use overlord_db::Db;
 
 use super::store::{Unreadable, unreadable};
+use crate::clip::clip_utf16;
 use crate::daemon::boot::Pass;
 use crate::pins::{NOTE_MAX, PinInput, Store as Pins};
 use crate::rpc::backend::BoxFuture;
@@ -23,14 +23,6 @@ const LEAD: &str = "The shipped default runs in place of each until you fix the 
 
 fn units(text: &str) -> usize {
     text.encode_utf16().count()
-}
-
-/// `text` cut to `max` UTF-16 units, a closing `…` when cut.
-fn clip(text: &str, max: usize) -> String {
-    if units(text) <= max {
-        return text.to_owned();
-    }
-    format!("{}…", slice_utf16(text, max.saturating_sub(1)))
 }
 
 /// The note naming `list`; none when it is empty. Each refusal is cut to its share of [`NOTE_MAX`], so the note always
@@ -62,7 +54,7 @@ pub fn unreadable_pin(list: &[Unreadable]) -> Option<PinInput> {
     for (head, error) in &lines {
         text.push('\n');
         text.push_str(head);
-        text.push_str(&clip(error, share));
+        text.push_str(&clip_utf16(error, share));
     }
     Some(PinInput {
         title,

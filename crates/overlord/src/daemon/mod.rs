@@ -69,7 +69,7 @@ impl Wake {
     }
 }
 
-/// The daemon's stop, as a loop sees it: set once shutdown begins (TS's `StopEvent.isSet`). Given to
+/// The daemon's stop, as a loop sees it: set once shutdown begins. Given to
 /// [`Loop::started`], so a pass that blocks (a consumer's claim poll) ends its wait early.
 #[derive(Clone, Debug)]
 pub struct Stop(watch::Receiver<bool>);
@@ -378,7 +378,7 @@ fn shared(db: Db) -> Arc<Mutex<Db>> {
     Arc::new(Mutex::new(db))
 }
 
-/// One consumer's dependencies on its own db handle (TS: each `agentLoop` connects its own).
+/// One consumer's dependencies on its own db handle: each consumer connects its own.
 fn job_deps(rt: &Runtime) -> Result<JobDeps, Error> {
     let db = shared((rt.open_db)()?);
     Ok(JobDeps {
@@ -513,16 +513,7 @@ async fn serve(
     signal: impl Future<Output = ()> + Send,
 ) -> Result<(), Error> {
     remove_leftover_bind(&StateDir::resolve(&env)?.path().join("bind"));
-    // Before the sessions load and restore, so a role's first start reads the rewritten skill names; a failure never
-    // stops the start (the access guard reads an entry it finds as it always does).
-    if let Err(e) =
-        open_db().and_then(|db| crate::skill_source_entries::migrate(&db, &env, clock.now()))
-    {
-        tracing::warn!(
-            "overlordd: skill source entries not migrated: {}",
-            e.message()
-        );
-    }
+    migrate_skill_sources(&env, clock.as_ref(), &open_db);
     // Built before the children are loaded, so a failure leaves nothing to stop.
     let hooks: Arc<dyn Hooks> = Arc::new(MemoryHooks::of(&env)?);
     // The daemon's event bus, one per process: the supervisor's children publish into it as their frames land, and
@@ -546,7 +537,7 @@ async fn serve(
             Arc::clone(&hosting.rpc),
             events,
         )?;
-        // The scheduler's own handle, as TS's `start` connects one.
+        // The scheduler gets a db handle of its own.
         let scheduler = CronScheduler::new(
             shared(open_db()?),
             FireDeps {
@@ -559,78 +550,18 @@ async fn serve(
             serde_json::json!({ "jobs": jobs })
         );
         startup.run(open_db.as_ref(), &env, clock.as_ref()).await;
-        // Mimic: an older install's address and key taken once, then the models.yml omp reads written from what Mimic lists;
-        // both wait on the network, so not on the start.
-        tokio::spawn({
-            let env = env.clone();
-            async move { crate::mimic::sync::boot(&env).await }
-        });
-        // The mesh bridge: the central's sessions and its nodes' message each other over omp's IRC
-        // (`crate::mesh_bridge`, `crate::node::mesh_relay`).
-        let mesh_relaying = tokio::spawn({
-            let bridge = crate::mesh_bridge::MeshBridge::new(Arc::clone(&hosting.mesh), Arc::clone(&clock));
-            let relay = crate::node::mesh_relay::CentralMeshRelay::install(&rt.nodes, &bridge);
-            relay.run(Arc::clone(&clock))
-        });
-        // The Voice an older install kept in Vigie's prompt, carried into the Voice setting once; it waits on Vigie.
-        tokio::spawn(crate::prompts::voice::carry_legacy_at_boot(
-            env.clone(),
-            Arc::clone(&open_db),
-            Arc::clone(&clock),
-        ));
-        // Closed tickets' build caches (`target/`), freed on a detached thread while the start goes on.
-        crate::swarm::build_cache::sweep_at_boot(
-            Arc::clone(&open_db),
-            Arc::new(overlord_core::RealExec::new(env.clone())),
-        );
+        let mesh_relaying = spawn_boot_background(&env, &clock, &open_db, &hosting, &rt);
         // The API's own connection: one that cannot open ends overlordd, as an API that cannot bind does.
         let db = open_db()?;
         let mut parts = compose::parts(&rt);
-        // 11's `jobs` pass, from every seed the layers gave.
-        parts.passes.set(
-            PassName::Jobs,
-            Box::new(JobsPass::new(parts.seeds.clone())),
-        );
+        // The daemon's own `jobs` pass, from every seed the parts gave.
+        parts
+            .passes
+            .set(PassName::Jobs, Box::new(JobsPass::new(parts.seeds.clone())));
         let tables = std::mem::take(&mut parts.tables);
         let commit = read_pin(&version_file(&env)).commit;
-        // The user's omp, not a copy an earlier doctor downloaded, is the one sessions run on.
-        match crate::omp::unlink_downloaded_omp(&env) {
-            Ok(true) => tracing::info!("omp: removed bin/omp, a downloaded copy; sessions run the user's omp"),
-            Ok(false) => {}
-            Err(e) => tracing::warn!("omp: {e}"),
-        }
-        // Whether omp can run sessions, known before `/healthz` answers (an upgrade landing on a Mac without a usable
-        // omp must not see its commit there), then again every minute, so installing omp heals it without a restart.
-        crate::omp::refresh_readiness(&env).await;
-        tokio::spawn({
-            let (env, clock) = (env.clone(), Arc::clone(&clock));
-            async move {
-                loop {
-                    clock.sleep(crate::omp::READINESS_EVERY).await;
-                    crate::omp::refresh_readiness(&env).await;
-                }
-            }
-        });
-        // A tool off its pin in packaging/pins.lock, or a program the runtime execs and this host lacks (`rsync`,
-        // say), is a warning, never a refusal: probing runs each tool's version command, off the runtime's threads,
-        // and not at all under a test. The image installs everything pins.lock names; nothing else noticed an apt
-        // package missing from it until the feature that execs it failed.
-        if env.get("OVERLORD_UNDER_TEST").is_none() {
-            let env = env.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::doctor::host::warn_off_pin(&env);
-                crate::doctor::host::warn_missing_programs(&env);
-            });
-        }
-        // The plugins' marketplace moved out of the Overlord repository: an omp that added it from there is pointed at
-        // `plugins.marketplace` instead, its installed plugins kept (crate::plugins::marketplace).
-        if env.get("OVERLORD_UNDER_TEST").is_none() {
-            let env = env.clone();
-            tokio::task::spawn_blocking(move || {
-                let exec = overlord_core::RealExec::new(env.clone());
-                crate::plugins::marketplace::migrate_at_start(&env, &exec);
-            });
-        }
+        prepare_omp(&env, &clock).await;
+        spawn_host_probes(&env);
         // The API both UIs read and act through: one that cannot bind or build ends overlordd non-zero, so its
         // supervisor starts it again, where an overlordd without its API would run on and look healthy to launchd.
         let tables = JobTables::compose(tables)?;
@@ -647,32 +578,7 @@ async fn serve(
         let (daemon, consumers) = compose_loops(&rt, parts, tables, &scheduler)?;
         // The API port is bound: no other overlordd runs on this host, so what its consumers held is the dead run's.
         restart::take_back(&db, &hostname());
-        // Before `hosting.resume()` and the boot loop's restore: each legacy scout or triager home leaves the
-        // hosting (the entry dropped even when its stop failed) and its row is deleted, so neither starts it.
-        let forget = |pane: &str| {
-            if hosting.forget(pane) {
-                tracing::info!("overlordd: restart: the legacy home {pane} left the hosting");
-            }
-        };
-        match (rt.open_swarm)() {
-            Ok(swarm) => match crate::swarm::legacy::retire_legacy_roles(&swarm, &forget).await {
-                Ok(retired) if !retired.is_empty() => {
-                    tracing::info!(
-                        "overlordd: restart: {} legacy session(s) retired",
-                        retired.len()
-                    );
-                }
-                Ok(_) => {}
-                Err(e) => tracing::info!(
-                    "overlordd: restart: legacy sessions not retired: {}",
-                    e.message()
-                ),
-            },
-            Err(e) => tracing::info!(
-                "overlordd: restart: legacy sessions not retired: {}",
-                e.message()
-            ),
-        }
+        retire_legacy_homes(&rt, &hosting).await;
         // Bound, and only now: a relaunched omp child reaches `/api/mcp` at its start.
         hosting.resume();
         tracing::info!("overlordd: up, {consumers} consumers");
@@ -680,16 +586,7 @@ async fn serve(
         // upgrade's stop that no restart followed within `QUIESCE_GRACE`: overlordd then exits by itself and its
         // supervisor starts it again.
         let stop = async {
-            tokio::select! {
-                () = signal => {}
-                () = hosting.restart_requested() => tracing::info!(
-                    "overlordd: restart asked: exiting, so its supervisor starts it again and the boot resumes the sessions"
-                ),
-                () = hosting.quiesce_lapsed() => tracing::info!(
-                    "overlordd: no restart came within {} s of an upgrade's stop: exiting, so the next start resumes the sessions",
-                    crate::rpc::hosting::QUIESCE_GRACE.as_secs()
-                ),
-            }
+            stop_asked(signal, &hosting).await;
             hosting.close().await;
             // Before the server stops: each terminal's socket is told overlord stopped, and no shell outlives it.
             terminals.close_all().await;
@@ -706,6 +603,146 @@ async fn serve(
     hosting.close().await;
     tracing::info!("overlordd: stopped");
     ran
+}
+
+/// Before the sessions load and restore, so a role's first start reads the rewritten skill names; a failure never stops
+/// the start (the access guard reads an entry it finds as it always does).
+fn migrate_skill_sources(env: &Env, clock: &dyn Clock, open_db: &OpenDb) {
+    if let Err(e) =
+        open_db().and_then(|db| crate::skill_source_entries::migrate(&db, env, clock.now()))
+    {
+        tracing::warn!(
+            "overlordd: skill source entries not migrated: {}",
+            e.message()
+        );
+    }
+}
+
+/// The start's work that waits on the network or the disk and never on the start: Mimic's boot, the mesh relay (its
+/// task, which the run aborts at its end), the Voice carried from Vigie, and the closed tickets' build caches.
+fn spawn_boot_background(
+    env: &Env,
+    clock: &Arc<dyn Clock>,
+    open_db: &OpenDb,
+    hosting: &Hosting,
+    rt: &Runtime,
+) -> tokio::task::JoinHandle<()> {
+    // Mimic: an older install's address and key taken once, then the models.yml omp reads written from what Mimic lists;
+    // both wait on the network, so not on the start.
+    tokio::spawn({
+        let env = env.clone();
+        async move { crate::mimic::sync::boot(&env).await }
+    });
+    // The mesh bridge: the central's sessions and its nodes' message each other over omp's IRC
+    // (`crate::mesh_bridge`, `crate::node::mesh_relay`).
+    let mesh_relaying = tokio::spawn({
+        let bridge =
+            crate::mesh_bridge::MeshBridge::new(Arc::clone(&hosting.mesh), Arc::clone(clock));
+        let relay = crate::node::mesh_relay::CentralMeshRelay::install(&rt.nodes, &bridge);
+        relay.run(Arc::clone(clock))
+    });
+    // The Voice an older install kept in Vigie's prompt, carried into the Voice setting once; it waits on Vigie.
+    tokio::spawn(crate::prompts::voice::carry_legacy_at_boot(
+        env.clone(),
+        Arc::clone(open_db),
+        Arc::clone(clock),
+    ));
+    // Closed tickets' build caches (`target/`), freed on a detached thread while the start goes on.
+    crate::swarm::build_cache::sweep_at_boot(
+        Arc::clone(open_db),
+        Arc::new(overlord_core::RealExec::new(env.clone())),
+    );
+    mesh_relaying
+}
+
+/// The user's omp, not a copy an earlier doctor downloaded, is the one sessions run on. Whether omp can run sessions is
+/// known before `/healthz` answers (an upgrade landing on a Mac without a usable omp must not see its commit there),
+/// then again every minute, so installing omp heals it without a restart.
+async fn prepare_omp(env: &Env, clock: &Arc<dyn Clock>) {
+    match crate::omp::unlink_downloaded_omp(env) {
+        Ok(true) => {
+            tracing::info!("omp: removed bin/omp, a downloaded copy; sessions run the user's omp");
+        }
+        Ok(false) => {}
+        Err(e) => tracing::warn!("omp: {e}"),
+    }
+    crate::omp::refresh_readiness(env).await;
+    tokio::spawn({
+        let (env, clock) = (env.clone(), Arc::clone(clock));
+        async move {
+            loop {
+                clock.sleep(crate::omp::READINESS_EVERY).await;
+                crate::omp::refresh_readiness(&env).await;
+            }
+        }
+    });
+}
+
+/// The host checks that run off the runtime's threads, and not at all under a test.
+///
+/// A tool off its pin in packaging/pins.lock, or a program the runtime execs and this host lacks (`rsync`, say), is a
+/// warning, never a refusal: probing runs each tool's version command. The image installs everything `pins.lock` names;
+/// nothing else noticed an apt package missing from it until the feature that execs it failed.
+///
+/// The plugins' marketplace moved out of the Overlord repository: an omp that added it from there is pointed at
+/// `plugins.marketplace` instead, its installed plugins kept (`crate::plugins::marketplace`).
+fn spawn_host_probes(env: &Env) {
+    if env.get("OVERLORD_UNDER_TEST").is_some() {
+        return;
+    }
+    tokio::task::spawn_blocking({
+        let env = env.clone();
+        move || {
+            crate::doctor::host::warn_off_pin(&env);
+            crate::doctor::host::warn_missing_programs(&env);
+        }
+    });
+    let env = env.clone();
+    tokio::task::spawn_blocking(move || {
+        let exec = overlord_core::RealExec::new(env.clone());
+        crate::plugins::marketplace::migrate_at_start(&env, &exec);
+    });
+}
+
+/// Before `hosting.resume()` and the boot loop's restore: each legacy scout or triager home leaves the hosting (the
+/// entry dropped even when its stop failed) and its row is deleted, so neither starts it. A failure is logged, never
+/// the start's.
+async fn retire_legacy_homes(rt: &Runtime, hosting: &Hosting) {
+    let forget = |pane: &str| {
+        if hosting.forget(pane) {
+            tracing::info!("overlordd: restart: the legacy home {pane} left the hosting");
+        }
+    };
+    let retired = match (rt.open_swarm)() {
+        Ok(swarm) => crate::swarm::legacy::retire_legacy_roles(&swarm, &forget).await,
+        Err(e) => Err(e),
+    };
+    match retired {
+        Ok(retired) if !retired.is_empty() => tracing::info!(
+            "overlordd: restart: {} legacy session(s) retired",
+            retired.len()
+        ),
+        Ok(_) => {}
+        Err(e) => tracing::info!(
+            "overlordd: restart: legacy sessions not retired: {}",
+            e.message()
+        ),
+    }
+}
+
+/// Wait for what ends the run: the signal, the user's restart, or an upgrade's stop that no restart followed within
+/// `QUIESCE_GRACE`; the last two are logged, as overlordd then exits by itself and its supervisor starts it again.
+async fn stop_asked(signal: impl Future<Output = ()>, hosting: &Hosting) {
+    tokio::select! {
+        () = signal => {}
+        () = hosting.restart_requested() => tracing::info!(
+            "overlordd: restart asked: exiting, so its supervisor starts it again and the boot resumes the sessions"
+        ),
+        () = hosting.quiesce_lapsed() => tracing::info!(
+            "overlordd: no restart came within {} s of an upgrade's stop: exiting, so the next start resumes the sessions",
+            crate::rpc::hosting::QUIESCE_GRACE.as_secs()
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -842,7 +879,7 @@ mod tests {
     /// overlordd runs as many consumers as the settings row shows, whatever blanks lead the value.
     #[test]
     fn the_daemon_runs_the_consumer_count_its_settings_row_shows() {
-        let row = daemon_spec("capacity.job-consumers").unwrap();
+        let row = daemon_spec(crate::config::daemon::JOB_CONSUMERS).unwrap();
         for value in ["4", " 4", "\u{feff}4", "\u{85}4", "4x", "-1", "x"] {
             let env = Env::empty().with("OVERLORD_JOB_CONSUMERS", value);
             assert_eq!(

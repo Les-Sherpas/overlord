@@ -1,7 +1,7 @@
 //! Code an eval cell or a script runs: the shell commands it hands a process, and a merge it
 //! sends over HTTP itself.
 //!
-//! Offsets are bytes where TS's were UTF-16 units; they meet only on slices at character boundaries. A pattern with
+//! Offsets are bytes, and every slice falls on a character boundary. A pattern with
 //! a lookahead (`IDENTITY_WRITE`, `IDENTITY_KEY`, `GIT_CONFIG_WRITE`, `VAULT_SESSION_WRITE`) runs on `fancy_regex`,
 //! whose match can fail at run time (its backtrack limit): that is a `Stop::Probe`, so the caller falls back as it
 //! does for any failed read, never a pass.

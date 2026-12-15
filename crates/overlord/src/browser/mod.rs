@@ -14,12 +14,13 @@ use aws_lc_rs::hmac;
 use overlord_core::state::StateDir;
 use overlord_core::{Env, Error};
 
-use crate::api::token::ensure_browser_key;
+use crate::atomic_file::write_if_changed;
 use crate::config::daemon::daemon_setting;
 use crate::config::stored::stored_value;
 use crate::digest::hex;
-use crate::omp::{omp_dir, write_if_changed};
+use crate::omp::omp_dir;
 use crate::profile::Profile;
+use crate::secret_file::ensure_secret;
 use crate::session_access::access_profile;
 use crate::swarm::panes::key_slug;
 use overlord_db::Db;
@@ -86,6 +87,11 @@ fn hmac_key(key: &str) -> hmac::Key {
 
 fn proof_input(workspace: &str, session: &str) -> String {
     format!("{workspace}\n{session}")
+}
+
+/// The key the server browser's session proofs are signed with: 0600, minted on first use.
+pub fn ensure_browser_key(dir: &StateDir) -> Result<String, Error> {
+    ensure_secret(&dir.browser_key_file())
 }
 
 /// The proof of `session` of `workspace` under `key` (`<state>/browser-key`): lowercase hex HMAC-SHA256.
@@ -191,11 +197,7 @@ pub fn overlay_for_session(
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    write_if_changed(
-        &path,
-        overlay_text(&url).as_bytes(),
-        Some(std::os::unix::fs::PermissionsExt::from_mode(0o600)),
-    )?;
+    write_if_changed(&path, overlay_text(&url).as_bytes(), Some(0o600))?;
     Ok(Some(path))
 }
 

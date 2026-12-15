@@ -25,7 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -88,7 +88,7 @@ struct Taken {
     saved: u64,
 }
 
-/// What [`Taken::take`] did with one `seq`.
+/// What [`Taken::admit_seq`] did with one `seq`.
 #[derive(Debug, PartialEq, Eq)]
 enum Took {
     New,
@@ -99,7 +99,7 @@ enum Took {
 }
 
 impl Taken {
-    fn take(&mut self, seq: u64) -> Took {
+    fn admit_seq(&mut self, seq: u64) -> Took {
         if seq <= self.through || self.ahead.contains(&seq) {
             return Took::Again;
         }
@@ -304,7 +304,7 @@ impl Links {
         transcripts: std::path::PathBuf,
         central_key: Arc<CentralKey>,
     ) -> Result<Arc<Links>, Error> {
-        Links::of_release(clock, db, transcripts, central_key, super::follow::RELEASE)
+        Links::of_release(clock, db, transcripts, central_key, crate::build::RELEASE)
     }
 
     /// [`Links::new`] for a central running `release`.
@@ -317,7 +317,7 @@ impl Links {
     ) -> Result<Arc<Links>, Error> {
         let placed = PlacedSessions::load(Arc::clone(&db))?;
         let restored = {
-            let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+            let db = crate::locks::lock(&db);
             frames_taken(&db)?
         };
         let started = clock.now();
@@ -378,12 +378,7 @@ impl Links {
 
     /// The nodes' failed moves to the central's release reported since the last take, each once.
     pub fn take_upgrade_failures(&self) -> Vec<UpgradeFailure> {
-        std::mem::take(
-            &mut *self
-                .upgrade_failures
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+        std::mem::take(&mut *crate::locks::lock(&self.upgrade_failures))
     }
 
     /// [`Links::new`] on a fresh in-memory db of its own, with a fresh central key: for a test that does not read the
@@ -455,7 +450,7 @@ impl Links {
         if behind.is_empty() {
             return;
         }
-        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        let db = crate::locks::lock(&self.db);
         let saved = db.tx(|conn| -> Result<(), Error> {
             let mut stmt = conn.prepare(
                 "INSERT OR REPLACE INTO node_frames (node, taken_through) VALUES (?, ?)",
@@ -482,14 +477,11 @@ impl Links {
     }
 
     fn nodes(&self) -> MutexGuard<'_, BTreeMap<NodeId, NodeLink>> {
-        self.nodes.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.nodes)
     }
 
     fn next_generation(&self) -> u64 {
-        let mut generation = self
-            .generations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut generation = crate::locks::lock(&self.generations);
         *generation += 1;
         *generation
     }
@@ -550,19 +542,12 @@ impl Links {
     /// the challenge, its keys being gone.
     pub fn unlink(&self, node: &NodeId) {
         let link = self.nodes().remove(node);
-        let restored = self
-            .restored
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(node);
+        let restored = crate::locks::lock(&self.restored).remove(node);
         if let Some(conn) = link.as_ref().and_then(|link| link.conn.as_ref()) {
             conn.closed.notify_one();
         }
         if link.is_some() || restored.is_some() {
-            let forgot = self
-                .db
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+            let forgot = crate::locks::lock(&self.db)
                 .conn()
                 .execute("DELETE FROM node_frames WHERE node=?", [&node.0]);
             if let Err(e) = forgot {
@@ -582,7 +567,7 @@ impl Links {
         // A node that left is a fact the `nodes` and `waits` passes weigh (a wait on `node:<name>` is released, its
         // sessions parked): they run now instead of at the round's own wait.
         crate::daemon::events::publish(
-            &self.db.lock().unwrap_or_else(PoisonError::into_inner),
+            &crate::locks::lock(&self.db),
             crate::daemon::events::DaemonEvent::NodeMoved,
         );
     }
@@ -789,10 +774,7 @@ impl Links {
         session: &str,
         node: &NodeId,
     ) -> Result<UnboundedReceiver<SessionBody>, Error> {
-        let mut transfers = self
-            .transfers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut transfers = crate::locks::lock(&self.transfers);
         if transfers.contains_key(session) {
             return Err(Error::refused(format!(
                 "{session} is already moving: a transfer of its transcript is under way"
@@ -805,17 +787,14 @@ impl Links {
 
     /// The move of `session` is over, however it ended: the guard that says so is [`Moving`], dropped by its caller.
     fn end_move(&self, session: &str) {
-        self.moves
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(session);
+        crate::locks::lock(&self.moves).remove(session);
     }
 
     /// Claim the move of `session`: refused while one is under way, since a second would stop a session the first is
     /// carrying and then start it again somewhere else. The claim is dropped when the returned guard is, so every
     /// failing path of a move gives it back.
     pub fn begin_move(&self, session: &str) -> Result<Moving<'_>, Error> {
-        let mut moves = self.moves.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut moves = crate::locks::lock(&self.moves);
         if !moves.insert(session.to_owned()) {
             return Err(Error::refused(format!(
                 "{session} is already moving: one move of a session runs at a time"
@@ -829,18 +808,12 @@ impl Links {
 
     /// `session`'s transfer is over: its inbox is dropped, so a late frame of the node's is logged and dropped.
     pub fn transfer_done(&self, session: &str) {
-        self.transfers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(session);
+        crate::locks::lock(&self.transfers).remove(session);
     }
 
     /// The node's connection ended: every transfer waiting on it is closed, so a move fails rather than hanging.
     fn transfer_ended(&self, node: &NodeId) {
-        self.transfers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|_, (of, _)| of != node);
+        crate::locks::lock(&self.transfers).retain(|_, (of, _)| of != node);
     }
 
     /// Run one node's connection `wire` to its end: the sealed handshake (or a legacy node's unsealed one), then every
@@ -925,10 +898,7 @@ impl Links {
         {
             let mut nodes = self.nodes();
             let link = nodes.entry(node.clone()).or_insert_with(|| {
-                let saved = self
-                    .restored
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
+                let saved = crate::locks::lock(&self.restored)
                     .remove(&node)
                     .unwrap_or(0);
                 NodeLink {
@@ -963,7 +933,7 @@ impl Links {
             tokio::select! {
                 () = closed.notified() => break,
                 () = &mut check => {
-                    let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+                    let db = crate::locks::lock(db);
                     let live = registry::is_live(&db, &node);
                     drop(db);
                     if matches!(live, Ok(false)) {
@@ -974,7 +944,7 @@ impl Links {
                 }
                 text = wire.rx.recv() => {
                     let Some(text) = text else { break };
-                    match self.take(&node, generation, &text) {
+                    match self.handle_message(&node, generation, &text) {
                         Next::Go => {}
                         Next::Close => break,
                     }
@@ -1070,7 +1040,7 @@ impl Links {
             Some(handshake) => handshake.node_signed_bytes(),
             None => offer.challenge.signed_bytes(&answer.node),
         };
-        let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+        let db = crate::locks::lock(db);
         let known = registry::verify_signed(&db, &answer.node, &signed, &answer.signature)
             .and_then(|verified| {
                 Ok(if verified {
@@ -1120,7 +1090,7 @@ impl Links {
     }
 
     /// One message of `node`'s connection `generation`.
-    fn take(&self, node: &NodeId, generation: u64, text: &str) -> Next {
+    fn handle_message(&self, node: &NodeId, generation: u64, text: &str) -> Next {
         // Set by a frame that moved a fact the passes weigh; published once the nodes lock is released, below.
         let mut moved = false;
         let mut nodes = self.nodes();
@@ -1172,7 +1142,7 @@ impl Links {
             );
             return Next::Go;
         }
-        match link.taken.take(frame.seq) {
+        match link.taken.admit_seq(frame.seq) {
             Took::New => {}
             Took::Again => {
                 let through = link.taken.through;
@@ -1260,14 +1230,11 @@ impl Links {
                             failed.detail.as_deref().unwrap_or("no detail")
                         );
                         link.told_failure = Some(key);
-                        self.upgrade_failures
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .push(UpgradeFailure {
-                                name: link.name.clone(),
-                                running: link.hello.as_ref().and_then(|h| h.version.clone()),
-                                upgrade: failed.clone(),
-                            });
+                        crate::locks::lock(&self.upgrade_failures).push(UpgradeFailure {
+                            name: link.name.clone(),
+                            running: link.hello.as_ref().and_then(|h| h.version.clone()),
+                            upgrade: failed.clone(),
+                        });
                     }
                 }
                 link.load = Some((load, self.clock.now()));
@@ -1360,10 +1327,7 @@ impl Links {
             }
             Body::Session(session) => {
                 let name = session.session.clone();
-                let sent = self
-                    .transfers
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
+                let sent = crate::locks::lock(&self.transfers)
                     .get(&name)
                     .is_some_and(|(of, inbox)| of == node && inbox.send(session).is_ok());
                 if !sent {
@@ -1437,7 +1401,7 @@ impl Links {
         drop(nodes);
         if moved {
             crate::daemon::events::publish(
-                &self.db.lock().unwrap_or_else(PoisonError::into_inner),
+                &crate::locks::lock(&self.db),
                 crate::daemon::events::DaemonEvent::NodeMoved,
             );
         }

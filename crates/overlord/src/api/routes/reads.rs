@@ -33,7 +33,7 @@ use crate::usage::status::{MimicApi, MimicRead, StatusReader, UsageStatus};
 use crate::vigie::client::Request;
 use crate::vigie::forward;
 
-/// What the reads may be handed instead of their production default (TS `readStatus`), and the reader they build once
+/// What the reads may be handed instead of their production default, and the reader they build once
 /// per app.
 #[derive(Clone, Default)]
 pub struct ReadsSeams {

@@ -106,6 +106,7 @@ fn sequenced_text(db: &Db, slot: &Slot) -> Result<Option<String>, Error> {
     Ok((!parts.is_empty()).then(|| parts.join("; ")))
 }
 
+/// `seconds` as the nearest whole minute (rounded, negatives kept), for the lines a session reads.
 #[allow(
     clippy::as_conversions,
     clippy::cast_possible_truncation,

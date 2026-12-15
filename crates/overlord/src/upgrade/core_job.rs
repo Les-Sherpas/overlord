@@ -98,10 +98,7 @@ pub(super) async fn reload(
     forward: bool,
 ) -> Option<String> {
     let text = if forward { &plist.after } else { &plist.before };
-    let mut tmp = plist.path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &plist.path)) {
+    if let Err(e) = crate::atomic_file::write(&plist.path, text.as_bytes(), None) {
         return Some(format!(
             "{} could not be written ({e})",
             plist.path.display()

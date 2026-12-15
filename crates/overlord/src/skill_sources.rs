@@ -13,7 +13,7 @@ use overlord_core::{Env, Error};
 use serde_json::Value;
 
 use crate::locks::lock;
-use crate::omp::{contained, io_error, omp_dir, omp_program};
+use crate::omp::{contained, omp_dir, omp_program};
 
 /// The agent dir's own `skills/`: skills written there by Overlord's earlier releases, and removed by
 /// [`remove_legacy_shipped`].
@@ -151,7 +151,7 @@ impl<'a> Omp<'a> {
     /// listing in [`catalog_dir`].
     pub fn catalog(&self) -> Result<Vec<LoadedSkill>, Error> {
         let dir = catalog_dir(self.env);
-        std::fs::create_dir_all(&dir).map_err(|e| io_error(&dir, &e))?;
+        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, &e))?;
         parse_skills(&self.ok_in(&["skill", "list", "--json"], Some(&dir))?, true)
     }
 
@@ -323,14 +323,14 @@ pub fn remove_legacy_shipped(env: &Env) -> Result<(), Error> {
     let read = match std::fs::read_dir(&root) {
         Ok(read) => read,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(io_error(&root, &e)),
+        Err(e) => return Err(Error::io(&root, &e)),
     };
     for entry in read.flatten() {
         let path = entry.path();
         let stamped = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir())
             && path.join(".overlord-pin").is_file();
         if stamped {
-            std::fs::remove_dir_all(&path).map_err(|e| io_error(&path, &e))?;
+            std::fs::remove_dir_all(&path).map_err(|e| Error::io(&path, &e))?;
         }
     }
     Ok(())

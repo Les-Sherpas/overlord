@@ -19,53 +19,11 @@ use serde_json::{Map, Value, json};
 
 use super::Registry;
 use super::access::{Access, access_of, client_inputs};
-use crate::profile::Profile;
+/// Re-exported for `tests/lavish_cli.rs`, held by an open pull request; new code imports [`crate::profile::Role`].
+pub use crate::profile::Role;
 
-/// The role whose tools a caller sees.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Main,
-    Builder,
-    Documentalist,
-    Reviewer,
-    Orchestrator,
-    Sweeper,
-}
-
+/// The role's MCP wording.
 impl Role {
-    pub const ALL: [Role; 6] = [
-        Role::Main,
-        Role::Builder,
-        Role::Documentalist,
-        Role::Reviewer,
-        Role::Orchestrator,
-        Role::Sweeper,
-    ];
-
-    /// A session's profile as `caller::profile_in` reads it (and whether it is the main session); a session with no
-    /// row is a builder.
-    pub fn of(profile: Option<(Profile, bool)>) -> Role {
-        match profile {
-            Some((_, true)) => Role::Main,
-            Some((Profile::Reviewer, _)) => Role::Reviewer,
-            Some((Profile::Orchestrator, _)) => Role::Orchestrator,
-            Some((Profile::Sweeper, _)) => Role::Sweeper,
-            Some((Profile::Documentalist, _)) => Role::Documentalist,
-            Some((Profile::Lead | Profile::Worker, false)) | None => Role::Builder,
-        }
-    }
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Role::Main => "main",
-            Role::Builder => "builder",
-            Role::Documentalist => "documentalist",
-            Role::Reviewer => "reviewer",
-            Role::Orchestrator => "orchestrator",
-            Role::Sweeper => "sweeper",
-        }
-    }
-
     /// What `initialize` tells the model about its tools.
     pub const fn instructions(self) -> &'static str {
         match self {

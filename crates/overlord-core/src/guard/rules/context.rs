@@ -168,14 +168,13 @@ pub(crate) const FOUND: &str = "\u{0}found\u{0}";
 /// it gave by identity (`Rc::ptr_eq`).
 pub type Positional = Rc<RefCell<Option<Rc<[String]>>>>;
 
-/// The definitions a shell keeps as the interpreter runs: `Defs` with each function body shared and the positional
-/// parameters in a cell the root context shares.
+/// The definitions a shell keeps as the interpreter runs: `Defs` with each function body shared. The positional
+/// parameters are not here: they belong to a frame ([`Ctx::positional`]).
 #[derive(Clone, Debug, Default)]
 pub struct ShellDefs {
     pub aliases: BTreeMap<String, String>,
     pub functions: BTreeMap<String, Rc<Vec<Command>>>,
     pub vars: BTreeMap<String, String>,
-    pub positional: Positional,
     pub stripped: BTreeSet<String>,
     /// The rc's definitions that do not parse, with why (`Defs::unreadable`).
     pub unreadable: BTreeMap<String, String>,
@@ -192,7 +191,6 @@ impl From<&Defs> for ShellDefs {
                 .map(|(name, body)| (name.clone(), Rc::new(body.clone())))
                 .collect(),
             vars: d.vars.clone(),
-            positional: Rc::new(RefCell::new(d.positional.as_deref().map(Rc::from))),
             stripped: d.stripped.clone(),
             unreadable: d.unreadable.clone(),
         }
@@ -297,20 +295,14 @@ impl fmt::Debug for Seen<'_> {
     }
 }
 
-/// A copy whose maps and positional cell are its own.
-pub(crate) fn copy_defs(d: &ShellDefs) -> ShellDefs {
-    ShellDefs {
-        aliases: d.aliases.clone(),
-        functions: d.functions.clone(),
-        positional: Rc::new(RefCell::new(d.positional.borrow().clone())),
-        stripped: d.stripped.clone(),
-        vars: d.vars.clone(),
-        unreadable: d.unreadable.clone(),
-    }
+/// A frame's positional parameters, from the plain list `Defs` keeps.
+pub(crate) fn positional_of(d: &Defs) -> Positional {
+    Rc::new(RefCell::new(d.positional.as_deref().map(Rc::from)))
 }
 
-/// The session's definitions become the working copy's, after a command passed.
-pub(crate) fn replace_defs(into: &mut Defs, from: &ShellDefs) {
+/// The session's definitions become the working copy's, and its positional parameters the root frame's
+/// (`positional`), after a command passed.
+pub(crate) fn replace_defs(into: &mut Defs, from: &ShellDefs, positional: &Positional) {
     into.aliases.clone_from(&from.aliases);
     into.functions = from
         .functions
@@ -318,7 +310,7 @@ pub(crate) fn replace_defs(into: &mut Defs, from: &ShellDefs) {
         .map(|(name, body)| (name.clone(), body.as_ref().clone()))
         .collect();
     into.vars.clone_from(&from.vars);
-    into.positional = from.positional.borrow().as_deref().map(<[String]>::to_vec);
+    into.positional = positional.borrow().as_deref().map(<[String]>::to_vec);
     into.stripped.clone_from(&from.stripped);
 }
 
@@ -378,7 +370,7 @@ pub fn isolated<'a>(ctx: &Ctx<'a>, positional: ChildPositional) -> Ctx<'a> {
     Ctx {
         branches: Rc::new(RefCell::new(ctx.branches.borrow().clone())),
         aliases_written: Rc::new(RefCell::new(ctx.aliases_written.borrow().clone())),
-        defs: Rc::new(RefCell::new(copy_defs(&ctx.defs.borrow()))),
+        defs: Rc::new(RefCell::new(ctx.defs.borrow().clone())),
         depth: ctx.depth + 1,
         positional: Rc::new(RefCell::new(positional)),
         ..ctx.clone()
@@ -572,7 +564,7 @@ pub(crate) mod testing {
         run_text: fn(&str, &Ctx<'_>) -> Check,
     ) -> Ctx<'a> {
         let defs = Rc::new(RefCell::new(ShellDefs::default()));
-        let positional = Rc::clone(&defs.borrow().positional);
+        let positional = Rc::new(RefCell::new(None));
         Ctx {
             cwd: "/w".to_owned(),
             probe,

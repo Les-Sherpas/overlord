@@ -7,10 +7,7 @@ use crate::tests::api_support;
 use crate::tests::vigie_contract::assert_sent_fits;
 use crate::vigie::client::VIGIE_USER_CALLER;
 
-use std::sync::Arc;
-
 use crate::config::daemon::DaemonFile;
-use crate::config::{Slot, register_slot};
 use crate::vigie::config;
 use api_support::{As, Fixture, KEY, T0, app, audit_rows, send, sign_in};
 use axum::Router;
@@ -36,10 +33,6 @@ fn p() -> String {
 }
 
 async fn world() -> World {
-    register_slot(
-        Slot::Schedules,
-        Arc::new(crate::cron::settings::CronSettings),
-    );
     let f = Fixture::new();
     let mut deps = f.deps();
     deps.web = Some(Fixture::web(true));

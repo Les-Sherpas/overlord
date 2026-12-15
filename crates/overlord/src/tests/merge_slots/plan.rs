@@ -54,17 +54,14 @@ fn ordered(db: &Db, want: Want<'_>, at: f64) -> i64 {
 }
 
 fn attached(db: &Db, slot: i64, repo: &str, pr: i64, at: f64) {
-    attach(
-        db,
-        KEY,
-        slot,
+    let sha = head(u32::try_from(pr).unwrap());
+    let read = crate::merge::facts::HeadOf {
         repo,
-        "main",
         pr,
-        &head(u32::try_from(pr).unwrap()),
-        T0 + at,
-    )
-    .unwrap();
+        base: "main",
+        sha: &sha,
+    };
+    attach(db, KEY, slot, &read, T0 + at).unwrap();
 }
 
 fn made_ready(db: &Db, slot: i64, at: f64) {

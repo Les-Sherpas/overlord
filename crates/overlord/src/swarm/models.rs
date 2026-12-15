@@ -10,8 +10,8 @@ use overlord_core::{Env, Error};
 use serde_json::Value;
 
 use crate::catalog::{self, CatalogEntry, CatalogError, clamp_to, resolve_key, split};
+use crate::future::BoxFuture;
 use crate::model::thinking::ThinkingLevel;
-use crate::rpc::backend::BoxFuture;
 use crate::session_files::session::{SessionModel, record_model};
 
 /// The catalog keyed `provider/id`, each with the names of the thinking levels it serves.

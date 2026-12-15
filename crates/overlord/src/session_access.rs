@@ -18,10 +18,11 @@ use overlord_core::json::js_trim;
 use overlord_core::{Env, Error};
 use serde_json::Value;
 
+use crate::atomic_file::write_if_changed;
 use crate::config::row::AccessKind;
 use crate::config::stored::stored_value;
 use crate::digest::sha256_hex;
-use crate::omp::{OVERLORD_SERVER, omp_dir, write_if_changed};
+use crate::omp::{OVERLORD_SERVER, omp_dir};
 use crate::profile::Profile;
 use crate::swarm::panes::key_slug;
 use overlord_db::Db;
@@ -50,12 +51,9 @@ pub const fn skills_setting_id(profile: Profile) -> &'static str {
     }
 }
 
-/// The skills a worker, a reviewer, an orchestrator and a sweeper do not load by default: the documentalist's truth-first
-/// work runs on them (`templates/documentalist.toml`). The Lead keeps them.
-pub const DOCUMENTALIST_SKILLS: [&str; 2] = ["research", "cite-or-refuse"];
-
-/// What `sessions.skills.<profile>` holds while nothing is stored: the Lead and the documentalist start with every skill,
-/// which includes [`DOCUMENTALIST_SKILLS`]; every other profile starts with every skill but those.
+/// What `sessions.skills.<profile>` holds while nothing is stored: the Lead and the documentalist start with every skill;
+/// every other profile starts with every skill but `research` and `cite-or-refuse`, which the documentalist's
+/// truth-first work runs on (`templates/documentalist.toml`).
 pub const fn skills_default(profile: Profile) -> &'static str {
     match profile {
         Profile::Lead | Profile::Documentalist => "",
@@ -91,14 +89,6 @@ fn entry_matches(entry: &str, name: &str) -> bool {
         Some(prefix) => name.starts_with(prefix),
         None => entry == name,
     }
-}
-
-/// Whether a session of `profile` starts with the skill `name`, by the setting as `spec` holds it: an allow list names
-/// it (or a glob does), and no deny entry does.
-pub fn lets_skill_through(spec: &str, name: &str) -> bool {
-    let (allow, deny) = split(spec);
-    let matches = |entry: &&str| entry_matches(entry, name);
-    !deny.iter().any(matches) && (allow.is_empty() || allow.iter().any(matches))
 }
 
 /// What a `sessions.*` setting id lists: servers for `sessions.mcp.<profile>`, skills for `sessions.skills.<profile>`,
@@ -389,6 +379,17 @@ pub fn runs_saved_access(argv: &[String], saved: Option<&str>) -> bool {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// The skills [`skills_default`] keeps from every profile but the Lead and the documentalist.
+    const DOCUMENTALIST_SKILLS: [&str; 2] = ["research", "cite-or-refuse"];
+
+    /// Whether a session starts with the skill `name`, by the setting as `spec` holds it: an allow list names it (or a
+    /// glob does), and no deny entry does.
+    fn lets_skill_through(spec: &str, name: &str) -> bool {
+        let (allow, deny) = split(spec);
+        let matches = |entry: &&str| entry_matches(entry, name);
+        !deny.iter().any(matches) && (allow.is_empty() || allow.iter().any(matches))
+    }
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|n| (*n).to_owned()).collect()

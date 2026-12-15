@@ -5,7 +5,7 @@
 //! the child in the order the state changed) and awaits its answer outside it. `child` is the process side (spawn,
 //! frames, handshake, exit), [`store`] the file side (the store, orphans, the exited-mid-turn marker).
 //!
-//! Beyond TS (plan decisions 1–3): the watch tail lingers [`WATCH_LINGER`] after its last watcher leaves; a child's
+//! The watch tail lingers [`WATCH_LINGER`] after its last watcher leaves; a child's
 //! event filter always lets [`QUIET_EVENTS`] through, so the running tool calls are known ([`Supervisor::running_calls`],
 //! [`Supervisor::wait_quiet`]); every wait reads the injected [`Clock`].
 //!
@@ -261,7 +261,8 @@ type Reply = oneshot::Sender<Result<Value, Error>>;
 )]
 #[derive(Debug)]
 struct Entry {
-    /// TS compared entry objects: a new entry gets a new id.
+    /// This entry's identity: a new entry for the same session gets a new id, so a task holding an old entry's id (an
+    /// exit, a watch) never acts on its successor.
     id: u64,
     spec: SpawnSpec,
     label: String,
@@ -270,7 +271,8 @@ struct Entry {
     argv: Vec<String>,
     ready: bool,
     ready_at: Option<f64>,
-    session: Option<String>,
+    /// The session file the current or last child wrote to (its `sessionFile`); a start resumes from it.
+    session_file: Option<String>,
     settled: Option<bool>,
     context: Option<ContextUsage>,
     compacting: bool,
@@ -280,11 +282,13 @@ struct Entry {
     offered: Option<ReadyProtocol>,
     /// The RPC protocol agreed with the current child: v1 until its `ready` frame's offer is negotiated.
     protocol: Protocol,
+    /// An explicit stop is under way: its child's exit drops the entry. Not hibernation ([`Nap::Stopping`]).
     stopping: bool,
-    failing: Option<String>,
+    /// Why a start failed after its child was spawned; the child's exit backs it off as `start failed: <why>`.
+    start_error: Option<String>,
     attempts: u32,
     /// Why the supervisor stopped restarting it after [`RESTART_CAP`] fast deaths; a start clears it.
-    failed: Option<String>,
+    gave_up: Option<String>,
     /// Epoch seconds `tick` may start it again at.
     next_start_at: f64,
     pending: HashMap<String, Reply>,
@@ -315,7 +319,7 @@ impl Entry {
 
     /// Something to start it on again: a session file, a restore, or a brief.
     fn resumable(&self) -> bool {
-        self.session.is_some()
+        self.session_file.is_some()
             || self.spec.restore.is_some()
             || !self.spec.append_system_prompt.is_empty()
     }
@@ -326,7 +330,7 @@ impl Entry {
         self.child.is_some()
             && self.ready
             && !self.stopping
-            && self.failing.is_none()
+            && self.start_error.is_none()
             && self.forms.is_empty()
             && self.calls.is_empty()
             && self.pending.is_empty()
@@ -507,7 +511,7 @@ impl Supervisor {
             argv: Vec::new(),
             ready: false,
             ready_at: None,
-            session: None,
+            session_file: None,
             settled: None,
             context: None,
             compacting: false,
@@ -515,9 +519,9 @@ impl Supervisor {
             offered: None,
             protocol: Protocol::V1,
             stopping: false,
-            failing: None,
+            start_error: None,
             attempts: 0,
-            failed: None,
+            gave_up: None,
             next_start_at: f64::INFINITY,
             pending: HashMap::new(),
             last_stderr: Arc::new(Mutex::new(VecDeque::new())),
@@ -565,32 +569,27 @@ impl Supervisor {
         // the predicate is a db query, and the lock is never held across a call out.
         let mut claimed: BTreeSet<(String, String)> = BTreeSet::new();
         let mut unrecorded: Vec<Unrecorded> = Vec::new();
-        let kept: BTreeMap<String, StoredEntry> = kept
-            .into_iter()
-            .filter(|(session, stored)| {
-                match self.dropped(session, stored, &mut claimed) {
-                    Load::Keep => true,
-                    Load::Drop(why) => {
-                        self.log(&format!(
-                            "rpc: {session} is not resumed: {why} ({})",
-                            stored.session.as_deref().unwrap_or("no session file")
-                        ));
-                        false
-                    }
-                    // Its row is gone or retired: the same drop, said in the one line the ticket asks for, naming the
-                    // workspace it was of and its session file. Logged after the lock, below.
-                    Load::Unrecorded(no) => {
-                        unrecorded.push(Unrecorded {
-                            session: session.clone(),
-                            env: stored.spec.env.clone(),
-                            file: stored.session.clone(),
-                            no,
-                        });
-                        false
-                    }
+        let mut resumed: BTreeMap<String, StoredEntry> = BTreeMap::new();
+        for (session, stored) in kept {
+            match self.dropped(&session, &stored, &mut claimed) {
+                Load::Keep => {
+                    resumed.insert(session, stored);
                 }
-            })
-            .collect();
+                Load::Drop(why) => self.log(&format!(
+                    "rpc: {session} is not resumed: {why} ({})",
+                    stored.session.as_deref().unwrap_or("no session file")
+                )),
+                // Its row is gone or retired: the same drop, said in the one line the ticket asks for, naming the
+                // workspace it was of and its session file. Logged after the lock, below.
+                Load::Unrecorded(no) => unrecorded.push(Unrecorded {
+                    session,
+                    env: stored.spec.env,
+                    file: stored.session,
+                    no,
+                }),
+            }
+        }
+        let kept = resumed;
         let mut to_start = Vec::new();
         let mut asleep = Vec::new();
         let mut state = self.lock();
@@ -603,7 +602,7 @@ impl Supervisor {
             }
             entry.spec = stored.spec;
             entry.label = stored.label;
-            entry.session = stored.session;
+            entry.session_file = stored.session;
             if entry.resumable() {
                 if stored.hibernated {
                     entry.nap = Nap::Asleep;
@@ -696,7 +695,7 @@ impl Supervisor {
             let Some(entry) = state.entries.get(session).filter(|e| e.child.is_none()) else {
                 return false;
             };
-            (entry.spec.env.clone(), entry.session.clone())
+            (entry.spec.env.clone(), entry.session_file.clone())
         };
         let Some(no) = self.no_record(session, &env) else {
             return false;
@@ -723,7 +722,7 @@ impl Supervisor {
                 .entries
                 .iter()
                 .filter(|(_, e)| e.child.is_some() && !e.stopping)
-                .map(|(session, e)| (session.clone(), e.spec.env.clone(), e.session.clone()))
+                .map(|(session, e)| (session.clone(), e.spec.env.clone(), e.session_file.clone()))
                 .collect()
         };
         for (session, env, file) in running {
@@ -794,7 +793,7 @@ impl Supervisor {
                     StoredEntry {
                         label: e.label.clone(),
                         pid: e.pid,
-                        session: e.session.clone(),
+                        session: e.session_file.clone(),
                         spec: e.spec.clone(),
                         hibernated: e.nap == Nap::Asleep,
                     },
@@ -1149,7 +1148,7 @@ impl Supervisor {
             status: Some(SessionStatus {
                 running: entry.child.is_some() || dormant,
                 ready: entry.ready || dormant,
-                session: entry.session.clone(),
+                session: entry.session_file.clone(),
                 settled: entry.settled,
                 context: entry.context,
                 compacting: entry.compacting,
@@ -1158,7 +1157,7 @@ impl Supervisor {
                 argv: entry.argv.clone(),
                 asking: !entry.forms.is_empty(),
                 cwd,
-                failed: entry.failed.clone(),
+                failed: entry.gave_up.clone(),
             }),
         })
     }
@@ -1179,10 +1178,10 @@ impl Supervisor {
                 .unwrap_or(false);
         }
         let session_file = str_of(data, "sessionFile");
-        if session_file == entry.session {
+        if session_file == entry.session_file {
             return;
         }
-        entry.session = session_file;
+        entry.session_file = session_file;
         self.reset_watchers(entry, session, "the session file changed");
         self.persist(&state);
     }
@@ -1393,7 +1392,7 @@ impl Supervisor {
             pid,
             busy: state_data.get("isStreaming").and_then(Value::as_bool) == Some(true),
             queue: queue_of(state_data.get("queuedMessages")),
-            session: entry.session.clone(),
+            session: entry.session_file.clone(),
             resumed: resumed.is_some(),
         });
         let replay = resumed.unwrap_or_else(|| tail.all());
@@ -1543,7 +1542,7 @@ impl Supervisor {
                     "rpc {session}: it holds a form, so its turn is not over"
                 )));
             }
-            (entry.id, entry.session.clone())
+            (entry.id, entry.session_file.clone())
         };
         let before = self.get_state(session, id).await?;
         if before.get("isSettled").and_then(Value::as_bool) != Some(true) {
@@ -1961,7 +1960,7 @@ impl Supervisor {
             );
             entry.next_start_at = f64::INFINITY;
             self.log(&format!("rpc: {session} failed: {failed}; not restarted"));
-            entry.failed = Some(failed);
+            entry.gave_up = Some(failed);
             return;
         }
         let power = i32::try_from(entry.attempts.saturating_sub(1)).unwrap_or(i32::MAX);

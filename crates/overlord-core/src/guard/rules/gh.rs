@@ -308,7 +308,16 @@ const API_VALUES: &[&str] = &[
     "--hostname",
 ];
 
-fn api(args: &[String], ctx: &Ctx<'_>, words: &[String]) -> Check {
+/// `gh api`'s arguments: the method, the `-f`/`-F` fields as spelled (`key=value`, `key=@file`), the `--input` and
+/// the operands (the endpoint first).
+struct ApiArgv<'a> {
+    method: Option<String>,
+    fields: Vec<String>,
+    input: Option<String>,
+    pos: Vec<&'a str>,
+}
+
+fn parse_api_argv(args: &[String]) -> ApiArgv<'_> {
     let mut method: Option<String> = None;
     let mut field_args: Vec<String> = Vec::new();
     let mut input: Option<String> = None;
@@ -332,6 +341,24 @@ fn api(args: &[String], ctx: &Ctx<'_>, words: &[String]) -> Check {
         }
         i += 1;
     }
+    ApiArgv {
+        method,
+        fields: field_args,
+        input,
+        pos,
+    }
+}
+
+/// What a `gh api` call sends: each field by its key, every body (the fields' values, then the `--input`'s text) and
+/// whether one is `unknown`: read from stdin or a file this checker cannot read.
+struct ApiBodies {
+    field_map: BTreeMap<String, String>,
+    bodies: Vec<String>,
+    unknown: bool,
+}
+
+/// The bodies `call` sends, a `@file` field's and `--input`'s read through the probe, in argument order.
+fn read_api_bodies(call: &ApiArgv<'_>, ctx: &Ctx<'_>) -> Result<ApiBodies, Stop> {
     let mut field_map: BTreeMap<String, String> = BTreeMap::new();
     let mut bodies: Vec<String> = Vec::new();
     // A body read from stdin or a file this checker cannot read: unknown, so a write it would make is assumed.
@@ -345,7 +372,7 @@ fn api(args: &[String], ctx: &Ctx<'_>, words: &[String]) -> Check {
         unknown = unknown || text.is_none();
         Ok(text.unwrap_or_default())
     };
-    for f in &field_args {
+    for f in &call.fields {
         let (key, raw) = match f.find('=') {
             Some(eq) => (
                 f.get(..eq).unwrap_or_default(),
@@ -360,19 +387,34 @@ fn api(args: &[String], ctx: &Ctx<'_>, words: &[String]) -> Check {
         field_map.insert(key.to_owned(), value.clone());
         bodies.push(value);
     }
-    if let Some(input) = &input {
+    if let Some(input) = &call.input {
         bodies.push(read_body(input)?);
     }
-    let verb = method
+    Ok(ApiBodies {
+        field_map,
+        bodies,
+        unknown,
+    })
+}
+
+fn api(args: &[String], ctx: &Ctx<'_>, words: &[String]) -> Check {
+    let call = parse_api_argv(args);
+    let ApiBodies {
+        field_map,
+        bodies,
+        unknown,
+    } = read_api_bodies(&call, ctx)?;
+    let verb = call
+        .method
         .unwrap_or_else(|| {
-            if field_args.is_empty() && input.is_none() {
+            if call.fields.is_empty() && call.input.is_none() {
                 "GET".to_owned()
             } else {
                 "POST".to_owned()
             }
         })
         .to_uppercase();
-    let endpoint = pos.first().copied().unwrap_or("");
+    let endpoint = call.pos.first().copied().unwrap_or("");
     let graphql_read = endpoint == "graphql"
         && !unknown
         && !bodies.iter().any(|b| b.to_lowercase().contains("mutation"));

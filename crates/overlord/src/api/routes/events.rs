@@ -24,10 +24,10 @@ use crate::config::panel::internal_notices;
 use crate::store::sessions::session_file_of;
 use crate::store::sessions::{Session, find_session};
 
-/// TS `eventsAfter`'s refinement, in `z.prettifyError`'s words.
+/// Why the events' `after` is refused.
 const EVENTS_AFTER: &str =
     "after is neither a transcript cursor nor an event id this API handed out";
-/// TS `TranscriptQuery`'s refinement of `after`.
+/// Why the transcript's `after` is refused.
 const TRANSCRIPT_AFTER: &str = "after is not a cursor this API handed out";
 /// `before`'s refinement: a transcript's `before`, never with `after`.
 const TRANSCRIPT_BEFORE: &str = "before is not a cursor this API handed out";

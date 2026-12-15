@@ -592,3 +592,34 @@ async fn a_node_older_than_the_session_layer_is_sent_no_session_token() {
     );
     rig.node.abort();
 }
+
+#[test]
+fn a_refused_start_says_where_the_node_stands_in_its_move_to_the_central_release() {
+    use overlord_node_proto::{NodeUpgrade, NodeUpgradeState};
+
+    use super::upgrade_progress;
+
+    let at = |state, detail: Option<&str>| NodeUpgrade {
+        state,
+        version: "10.4.0".to_owned(),
+        detail: detail.map(str::to_owned),
+        at: 0.0,
+    };
+    assert_eq!(upgrade_progress(None), "it moves on its next connection");
+    assert_eq!(
+        upgrade_progress(Some(&at(NodeUpgradeState::Failed, Some("disk full")))),
+        "its move to 10.4.0 failed: disk full"
+    );
+    assert_eq!(
+        upgrade_progress(Some(&at(NodeUpgradeState::Failed, None))),
+        "its move to 10.4.0 failed: no detail"
+    );
+    assert_eq!(
+        upgrade_progress(Some(&at(NodeUpgradeState::Installing, None))),
+        "installing 10.4.0"
+    );
+    assert_eq!(
+        upgrade_progress(Some(&at(NodeUpgradeState::Restarting, None))),
+        "restarting into 10.4.0"
+    );
+}

@@ -27,7 +27,7 @@ pub enum Error {
     /// A request sent whose answer never came (a timeout, a connection dropped before the answer): it may have been
     /// carried out, so it is never retried blind. The API answers it 504.
     Unanswered(String),
-    /// Not a refusal: a bug or a failed syscall, which TS lets crash the process (exit 1).
+    /// Not a refusal: a bug or a failed syscall (exit 1).
     Internal(String),
 }
 
@@ -40,7 +40,7 @@ impl Error {
         }
     }
 
-    /// A refusal with its own exit code (TS subclasses of `Refused` with `exitCode` 2 or 3).
+    /// A refusal with its own exit code (2 or 3).
     pub fn refused_with(message: impl Into<String>, exit_code: i32) -> Error {
         Error::Refused {
             message: message.into(),

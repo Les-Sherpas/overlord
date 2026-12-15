@@ -24,7 +24,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 
 use super::{
     Gathered, Launches, MOVES, MoveDeps, Moved, OnMove, Place, Target, move_session, out_of_turn,
-    replica_path, still_belongs, take,
+    replica_path, still_belongs, stop_and_copy_transcript,
 };
 use crate::node::lease::{self, Holder};
 use crate::node::link::Links;
@@ -810,9 +810,10 @@ async fn a_move_refused_a_node_transfer_stops_nothing_and_restarts_nothing() {
         .transfer_inbox("S", &id)
         .expect("the first move registers");
 
-    let refused = take(&rig.deps, "S", &place, REPLICA, &file.to_string_lossy())
-        .await
-        .unwrap_err();
+    let refused =
+        stop_and_copy_transcript(&rig.deps, "S", &place, REPLICA, &file.to_string_lossy())
+            .await
+            .unwrap_err();
 
     assert!(
         refused.message().contains("S is already moving"),

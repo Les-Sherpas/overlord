@@ -20,7 +20,7 @@ use crate::api::{ApiError, Call, Reply, Shared, Target, ok, schema};
 use crate::locks::lock;
 use crate::swarm::sessions_life::{CreateSpec, CreatedWorkspace, create};
 
-/// What this group may be handed instead of its production default: TS's `fetchCatalog`.
+/// What this group may be handed instead of its production default: the model catalog's reader.
 #[derive(Default, Clone)]
 pub struct SetupSeams {
     pub fetch_catalog: Option<CatalogFn>,

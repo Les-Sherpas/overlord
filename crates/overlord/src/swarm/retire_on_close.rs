@@ -18,8 +18,9 @@ use overlord_core::{Error, RealExec};
 use super::Swarm;
 use super::build_cache::open_worktrees;
 use super::sessions_life::retire;
-use super::tickets::{CloseHook, HookFuture};
+use super::tickets::CloseHook;
 use super::worktree::{WorktreeRemoval, remove_clean_worktree};
+use crate::future::BoxFuture;
 use crate::locks::lock;
 use crate::profile::Profile;
 use crate::store::sessions::{read_session, session_load};
@@ -38,7 +39,7 @@ impl CloseHook for RetireSession {
         "retire-session"
     }
 
-    fn run<'a>(&'a self, swarm: &'a Swarm, key: &'a str, closed: &'a Closed) -> HookFuture<'a> {
+    fn run<'a>(&'a self, swarm: &'a Swarm, key: &'a str, closed: &'a Closed) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if !retire_holder(swarm, key, closed).await? {
                 return Ok(());

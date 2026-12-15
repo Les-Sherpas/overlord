@@ -70,7 +70,8 @@ fn new_start(header: &str) -> Option<u64> {
     plus.trim_start_matches('+').split(',').next()?.parse().ok()
 }
 
-/// Every added line of `patch` (a `git diff` or `git log -p`) that holds a form of a value `cleaner` holds.
+/// [`added_hit_lines`] without the lines' text.
+#[cfg(test)]
 pub fn added_hits(patch: &str, cleaner: &Cleaner) -> Vec<Hit> {
     added_hit_lines(patch, cleaner)
         .into_iter()
@@ -78,7 +79,8 @@ pub fn added_hits(patch: &str, cleaner: &Cleaner) -> Vec<Hit> {
         .collect()
 }
 
-/// [`added_hits`], each with the added line's text.
+/// Every added line of `patch` (a `git diff` or `git log -p`) that holds a form of a value `cleaner` holds, each with
+/// the added line's text.
 fn added_hit_lines<'p>(patch: &'p str, cleaner: &Cleaner) -> Vec<(Hit, &'p str)> {
     let mut hits = Vec::new();
     let mut file: Option<String> = None;

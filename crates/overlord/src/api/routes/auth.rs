@@ -15,8 +15,6 @@ use overlord_core::json::stringify;
 use serde_json::{Map, Value};
 use webauthn_rs::prelude::{AuthenticationResult, Passkey};
 
-use crate::api::auth::audit::{AuditEntry, audit};
-use crate::api::auth::base64url;
 use crate::api::auth::challenges::{ChallengeKind, consume_challenge, store_challenge};
 use crate::api::auth::enrolled::{enrolled_before, mark_enrolled};
 use crate::api::auth::passkey::{PasskeyError, RelyingParty, credential_key};
@@ -28,6 +26,8 @@ use crate::api::auth::sessions::{
     SESSION_SECONDS, Session, create_session, csrf_ok, revoke_all, same_token, session_count,
     sweep_sessions,
 };
+use crate::audit::{AuditEntry, audit};
+use crate::digest::base64url;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 

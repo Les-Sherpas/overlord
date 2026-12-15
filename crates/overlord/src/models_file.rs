@@ -88,14 +88,25 @@ pub fn load_providers(env: &Env) -> Result<Vec<ProviderConfig>, Error> {
 /// Held by each writer of `models.yml` from its read to its rename, so no write is lost to another in this process.
 static WRITE: Mutex<()> = Mutex::new(());
 
-pub(crate) fn writing() -> MutexGuard<'static, ()> {
-    lock(&WRITE)
+/// This process's one write of `models.yml` in progress: taken ([`writing`]) before the file is read, and the only way
+/// to write it ([`Writing::commit`]), so no writer can rename over the file without holding the lock.
+pub(crate) struct Writing {
+    held: MutexGuard<'static, ()>,
 }
 
-/// `text` becomes the file at `path` ([`crate::atomic_file::write`]), its directory created first.
-pub(crate) fn commit(path: &Path, text: &str) -> std::io::Result<()> {
-    std::fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))?;
-    crate::atomic_file::write(path, text.as_bytes(), None)
+pub(crate) fn writing() -> Writing {
+    Writing { held: lock(&WRITE) }
+}
+
+impl Writing {
+    /// `text` becomes the file at `path` ([`crate::atomic_file::write`]), its directory created first; the lock is
+    /// released once the file is renamed in place.
+    pub(crate) fn commit(self, path: &Path, text: &str) -> std::io::Result<()> {
+        let written = std::fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))
+            .and_then(|()| crate::atomic_file::write(path, text.as_bytes(), None));
+        drop(self.held);
+        written
+    }
 }
 
 /// `value` as a double-quoted YAML scalar.

@@ -1,8 +1,13 @@
-//! The merge guard's checker: whether a command line, or code an eval cell runs, would merge a
-//! pull request (only overlordd's land does), push to a protected branch, or (for anyone but the main session) touch another
-//! session's merge slot. Pure: every fact
-//! about the host — the checkout's branch, git and gh aliases, the shell's rc definitions, a script's text — comes
-//! through `Probe`.
+//! The guard's checker: whether a command line, or code an eval cell runs, would merge a pull request (only
+//! overlordd's land does), push to a protected branch, or (for anyone but the main session) touch another session's
+//! merge slot; and the rule families `rules/` holds beside them: password-manager reads (`vault`), GitHub API and HTTP
+//! writes (`gh`, `http`), session tools (`tools`), eval code (`code`), overlordd's own channels (`channels`), writes to
+//! files that run later (`writes`), launchers outside the session (`launchers`) and overlord's CLI (`overlord`).
+//!
+//! Every fact about the host — the checkout's branch, git and gh aliases, the shell's rc definitions, a script's text
+//! — comes through `Probe`. The checker has one effect, also through `Probe`: [`check_bash`] and [`check_code`]
+//! record the pushes to a protected branch a passing line makes ([`Probe::record_protected_push`], which spends an
+//! `ask-every-time` yes); only `classify_bash` checks without recording.
 //!
 //! A command is interpreted, not grepped: assignments, parameters and `$(echo …)` are expanded; wrappers (`env`,
 //! `sudo`, `xargs`, `timeout`…) and shells (`bash -c`, `eval`, `source`, a script file, text piped into a shell) are
@@ -12,8 +17,8 @@
 //!
 //! Left out (removed with the pipeline and the coordinator): the rules `pipeline-push`, `pipeline-pr`,
 //! `overlord-coordinator`, `overlord-coordinator-unproven`; `GuardGate`, `PipelineRef`; the probe methods `pipeline`,
-//! `sessionRole`, `coordinator`, `heldCoordinators`; `Verdict.detail`; `Who.key`. A probe read may fail
-//! (`ProbeError`), where TS let it throw.
+//! `sessionRole`, `coordinator`, `heldCoordinators`; `Verdict.detail`; `Who.key`. A probe read may fail: it is a
+//! `ProbeError`, never a panic.
 
 pub mod argv;
 pub mod builds;
@@ -32,7 +37,9 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 
 use self::rules::code::code_verdict;
-use self::rules::context::{Check, Ctx, Seen, ShellDefs, Stop, replace_defs};
+use self::rules::context::{
+    Check, Ctx, Positional, Seen, ShellDefs, Stop, positional_of, replace_defs,
+};
 use self::rules::dispatch::{run_script, run_text};
 use self::shell::{ParseLimits, Script, Segment, parse};
 
@@ -121,7 +128,7 @@ impl Rule {
     }
 }
 
-/// A refusal (TS `Verdict`): the rule's id, and the command as the rule saw it once unwrapped and expanded.
+/// A refusal: the rule's id, and the command as the rule saw it once unwrapped and expanded.
 /// `in_text`: it was found in a command substitution inside a double-quoted text argument (`--note "… $(cmd) …"`):
 /// bash runs it, so it is refused, but it reads as text the session quoted, never a command it meant.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,7 +138,7 @@ pub struct Hit {
     pub in_text: bool,
 }
 
-/// A probe read that failed: the checker cannot decide, and its caller falls back (TS: the probe threw).
+/// A probe read that failed: the checker cannot decide, and its caller falls back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeError(pub String);
 
@@ -301,7 +308,7 @@ pub struct Defs {
     pub functions: BTreeMap<String, Vec<shell::Command>>,
     pub vars: BTreeMap<String, String>,
     /// The shell's positional parameters (`$1`, `"$@"`): `None` until a `set` this checker read gives them, since the
-    /// session's shell keeps whatever was set before (TS `Positional.list`).
+    /// session's shell keeps whatever was set before.
     pub positional: Option<Vec<String>>,
     /// The identity variables this shell's environment no longer has (`unset`, or a child's `env -u`/`env -i`).
     pub stripped: BTreeSet<String>,
@@ -312,17 +319,10 @@ pub struct Defs {
 }
 
 impl Defs {
-    /// TS `emptyDefs`.
+    /// No definitions: a shell with nothing defined yet.
     pub fn empty() -> Defs {
         Defs::default()
     }
-}
-
-/// A git subcommand a command line runs, as the checker resolved it: global options read, aliases expanded.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GitCall {
-    pub sub: String,
-    pub args: Vec<String>,
 }
 
 /// Something a command line, or an eval cell, is about to do, as the interpreter resolved it.
@@ -458,7 +458,13 @@ pub fn check_bash(
     who: &Who<'_>,
     trace: Option<&mut Trace<'_>>,
 ) -> Result<Option<Hit>, ProbeError> {
-    traced_bash(command, cwd, probe, session, who, trace, Spend::Record)
+    let call = BashCall {
+        command,
+        cwd,
+        probe,
+        who,
+    };
+    traced_bash(&call, session, trace, Spend::Record)
 }
 
 /// `check_bash`'s verdict for a caller that only classifies the command and lets nothing run on it (`builds::launches`):
@@ -471,10 +477,24 @@ pub(crate) fn classify_bash(
     who: &Who<'_>,
     trace: Option<&mut Trace<'_>>,
 ) -> Result<Option<Hit>, ProbeError> {
-    traced_bash(command, cwd, probe, session, who, trace, Spend::Classify)
+    let call = BashCall {
+        command,
+        cwd,
+        probe,
+        who,
+    };
+    traced_bash(&call, session, trace, Spend::Classify)
 }
 
-/// Whether a passing verdict authorises the command to run now ([`record_spent`]) or only classifies it.
+/// One `bash` tool command to check: its text, where it runs, the host's facts and the caller.
+struct BashCall<'a> {
+    command: &'a str,
+    cwd: &'a str,
+    probe: &'a dyn Probe,
+    who: &'a Who<'a>,
+}
+
+/// Whether a passing verdict authorises the command to run now ([`record_protected_pushes`]) or only classifies it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Spend {
     Record,
@@ -482,40 +502,42 @@ enum Spend {
 }
 
 fn traced_bash(
-    command: &str,
-    cwd: &str,
-    probe: &dyn Probe,
+    call: &BashCall<'_>,
     session: &mut Defs,
-    who: &Who<'_>,
     trace: Option<&mut Trace<'_>>,
     spend: Spend,
 ) -> Result<Option<Hit>, ProbeError> {
     let mut trace = trace;
     let seen = trace.as_deref_mut().map(Seen::from_trace);
-    let check = bash_verdict(command, cwd, probe, session, who, seen.as_ref(), spend);
+    let check = bash_verdict(call, session, seen.as_ref(), spend);
     if let (Some(seen), Some(trace)) = (seen, trace) {
         seen.into_trace(trace);
     }
-    bounded(command, check)
+    bounded(call.command, check)
 }
 
 /// `check_bash`'s check, inside its bounds.
 fn bash_verdict(
-    command: &str,
-    cwd: &str,
-    probe: &dyn Probe,
+    call: &BashCall<'_>,
     session: &mut Defs,
-    who: &Who<'_>,
     seen: Option<&Seen<'_>>,
     spend: Spend,
 ) -> Check {
     let defs = Rc::new(RefCell::new(ShellDefs::from(&*session)));
-    let mut ctx = root_ctx(cwd, probe, Rc::clone(&defs), who, seen)?;
-    let verdict = run_script(&parse(command, ParseLimits::default())?, &mut ctx)?;
+    let positional = positional_of(session);
+    let mut ctx = root_ctx(
+        call.cwd,
+        call.probe,
+        Rc::clone(&defs),
+        Rc::clone(&positional),
+        call.who,
+        seen,
+    )?;
+    let verdict = run_script(&parse(call.command, ParseLimits::default())?, &mut ctx)?;
     if verdict.is_none() {
-        replace_defs(session, &defs.borrow());
+        replace_defs(session, &defs.borrow(), &positional);
         if spend == Spend::Record {
-            record_spent(&ctx)?;
+            record_protected_pushes(&ctx)?;
         }
     }
     Ok(verdict)
@@ -536,12 +558,12 @@ pub fn check_code(
     let mut trace = trace;
     let seen = trace.as_deref_mut().map(Seen::from_trace);
     let defs = Rc::new(RefCell::new(ShellDefs::from(session)));
-    let check = root_ctx(cwd, probe, defs, who, seen.as_ref())
+    let check = root_ctx(cwd, probe, defs, positional_of(session), who, seen.as_ref())
         .map_err(Stop::from)
         .and_then(|ctx| {
             let verdict = code_verdict(code, &ctx)?;
             if verdict.is_none() {
-                record_spent(&ctx)?;
+                record_protected_pushes(&ctx)?;
             }
             Ok(verdict)
         });
@@ -551,14 +573,9 @@ pub fn check_code(
     bounded(code, check)
 }
 
-/// Record what a command line that passed will run under the user's push ladder: its pushes to a protected branch. A
-/// line a later segment refuses, or a scratch evaluation, never gets here: nothing ran, so nothing is recorded and no
-/// yes is spent.
-fn record_spent(ctx: &Ctx<'_>) -> Result<(), Stop> {
-    record_protected_pushes(ctx)
-}
-
-/// Record the pushes to a protected branch, each branch of each repository once, in the order the line reaches them.
+/// Record what a command line that passed will run under the user's push ladder: its pushes to a protected branch,
+/// each branch of each repository once, in the order the line reaches them. A line a later segment refuses, or a
+/// scratch evaluation, never gets here: nothing ran, so nothing is recorded and no yes is spent.
 fn record_protected_pushes(ctx: &Ctx<'_>) -> Result<(), Stop> {
     let mut seen: Vec<(String, String)> = Vec::new();
     for (repo, branch) in ctx.protected_pushes.borrow().iter() {
@@ -597,15 +614,16 @@ fn bounded(text: &str, check: Check) -> Result<Option<Hit>, ProbeError> {
     }))
 }
 
-/// The context a check starts in: the session's definitions, the rc's, nothing expanded or checked out yet.
+/// The context a check starts in: the session's definitions and positional parameters, the rc's definitions, nothing
+/// expanded or checked out yet.
 fn root_ctx<'a>(
     cwd: &str,
     probe: &'a dyn Probe,
     defs: Rc<RefCell<ShellDefs>>,
+    positional: Positional,
     who: &'a Who<'a>,
     seen: Option<&'a Seen<'a>>,
 ) -> Result<Ctx<'a>, ProbeError> {
-    let positional = Rc::clone(&defs.borrow().positional);
     Ok(Ctx {
         protected_pushes: Rc::new(RefCell::new(Vec::new())),
         aliases_written: Rc::new(RefCell::new(BTreeMap::new())),

@@ -299,23 +299,23 @@ pub fn move_live_slots(
     })
 }
 
-/// Attach `repo#pr` to a slot: its head read off GitHub, the slot `preparing`. The caller asks the review once it knows
-/// the reviewer and what the pull request carries ([`ask_review`]). Refused for a slot
-/// that is called (merge it or wait), merged, cancelled, or one that already holds another pull request.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the slot, the repository, the base and the head GitHub read: one attach"
-)]
+/// Attach pull request `read.pr` of `read.repo` to a slot: its base and head (`read.sha`) read off GitHub, the slot
+/// `preparing`. The caller asks the review once it knows the reviewer and what the pull request carries
+/// ([`ask_review`]). Refused for a slot that is called (merge it or wait), merged, cancelled, or one that already holds
+/// another pull request.
 pub fn attach(
     db: &Db,
     key: &str,
     slot_no: i64,
-    repo: &str,
-    base: &str,
-    pr: i64,
-    head: &str,
+    read: &crate::merge::facts::HeadOf<'_>,
     now: f64,
 ) -> Result<Slot, Error> {
+    let &crate::merge::facts::HeadOf {
+        repo,
+        pr,
+        base,
+        sha: head,
+    } = read;
     db.tx(|_| {
         let s = live_or_refused(db, key, slot_no)?;
         if !crate::sha::is_sha40(head) {
@@ -468,7 +468,7 @@ pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result
             if matches!(s.state, SlotState::Preparing | SlotState::Expired | SlotState::Ordered) {
                 let s = set_state(db, &s, SlotState::Ready, None, now)?;
                 if let Some((reason, checks)) = &u.ci_override {
-                    crate::merge::ci::record_override(db, key, slot_no, checks)?;
+                    super::rows::set_ci_override(db, key, slot_no, checks)?;
                     event(db, key, slot_no, now, event_kind::CI_OVERRIDE, reason)?;
                 }
                 event(db, key, slot_no, now, event_kind::READY, &s.head_sha)?;

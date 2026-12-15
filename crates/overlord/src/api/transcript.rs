@@ -49,7 +49,7 @@ pub struct EntryCursor {
     pub offset: u64,
     pub line: u64,
     pub entry: Option<String>,
-    /// Entries past the cursor the client holds; 0 for none (TS: absent).
+    /// Entries past the cursor the client holds; 0 for none.
     pub held: usize,
 }
 

@@ -1,6 +1,6 @@
 //! Record every agent's session file in the db, so a restart resumes that conversation.
 //!
-//! The session host knows the path while the child lives: overlordd runs this every `SNAPSHOT_SECONDS`
+//! The session host knows the path while the child lives: overlordd runs this every `ROUND_INTERVAL`
 //! (`daemon::boot`). Only a session running the agent counts, and only in the home its row records: a row still naming
 //! a pane id no home has reads nothing until `restore` rewrites it. A home with no session, or gone, keeps the row it
 //! had.
@@ -11,8 +11,8 @@ use serde::Serialize;
 
 use super::Swarm;
 use crate::daemon::boot::Pass;
+use crate::future::BoxFuture;
 use crate::profile::Profile;
-use crate::rpc::backend::BoxFuture;
 use crate::session_host::{PROGRAM, SessionPane};
 use crate::store::sessions::{
     ListOptions, main_session, session_file_of, sessions, set_session_file, standing_sessions,

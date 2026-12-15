@@ -15,7 +15,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use overlord_core::state::{StateDir, hhmm};
 use overlord_core::version::{Pin, read_pin, version_file};
@@ -36,6 +36,7 @@ use super::store::{
 };
 use crate::config::stored::{AUTO_CHOICES, AUTO_DEFAULT, UPGRADE_AUTO};
 use crate::github_app::daemon::DaemonGithub;
+use crate::locks::lock;
 use crate::notice::{Notice, OVERLORD};
 use crate::pins::Store;
 use crate::rpc::backend::Backend;
@@ -49,9 +50,9 @@ const ADVISE: &str = "overlordd advise";
 pub const UPGRADE_CRON: &str = "upgrade-advise";
 pub const UPGRADE_SCHEDULE: &str = "*/5 * * * *";
 pub const PIN_SOURCE: &str = "upgrade";
-/// A handoff with neither an install nor a result from the upgrade job by then is reported failed.
 /// `upgrade.no-result-seconds` at its code default, in seconds: a handoff with no install and no result by then is
 /// reported failed.
+#[cfg(test)]
 #[allow(
     clippy::as_conversions,
     clippy::cast_precision_loss,
@@ -96,10 +97,6 @@ const CLOCK_SLACK_SECONDS: f64 = 60.0;
 /// Whether this daemon process has asked GitHub yet: its first pass always does.
 static CHECKED_SINCE_START: LazyLock<Arc<AtomicBool>> =
     LazyLock::new(|| Arc::new(AtomicBool::new(false)));
-
-fn lock(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// Rewrite one workspace's briefs: `overlord reinject`'s `rebrief`.
 pub type RebriefFn = Arc<dyn Fn(String) -> Fut<'static, Result<(), Error>> + Send + Sync>;
@@ -317,8 +314,8 @@ pub fn settle_open(
         Some(r) if r.code == 0 => {
             // The job exits 0 only once overlordd's /healthz reported the target: that is its install.
             if record_installed(db, Some(&open.target), &|_| true, now, by)?.is_some() {
-                // The row landed on the job's own result: that result is the event `NO_RESULT_SECONDS` waits for, so
-                // the advise pass runs now instead of at the round's own wait.
+                // The row landed on the job's own result: that result is the event `upgrade.no-result-seconds` waits
+                // for, so the advise pass runs now instead of at the round's own wait.
                 crate::daemon::events::publish(
                     db,
                     crate::daemon::events::DaemonEvent::UpgradeMoved,
@@ -362,17 +359,29 @@ pub fn settle_open(
     Ok(())
 }
 
-/// Arm, retarget, cancel, or fire the open row; every decision keeps at most one row open. `newer` is the newest
-/// release when it is past the installed version.
+/// What one advise pass knows when it decides what to do with the open row.
+struct AdviseFacts<'a> {
+    /// `upgrade.auto` is on and this host lets the upgrade job install.
+    auto: bool,
+    now: f64,
+    /// The newest release when it is past the installed version.
+    newer: Option<&'a str>,
+    installed: Option<&'a str>,
+}
+
+/// Arm, retarget, cancel, or fire the open row; every decision keeps at most one row open.
 async fn act(
     db: &Mutex<Db>,
     env: &Env,
-    auto: bool,
-    now: f64,
-    newer: Option<&str>,
-    installed: Option<&str>,
+    facts: AdviseFacts<'_>,
     hand: &HandOffFn,
 ) -> Result<Option<Upgrade>, Error> {
+    let AdviseFacts {
+        auto,
+        now,
+        newer,
+        installed,
+    } = facts;
     let fired = {
         let db = lock(db);
         let mut open = open_upgrade(&db)?;
@@ -539,10 +548,12 @@ pub async fn advise_pass(db: &Mutex<Db>, key: &str, deps: &AdviseDeps) -> Result
     let open = act(
         db,
         &deps.env,
-        auto,
-        deps.now,
-        newer.as_deref(),
-        installed.as_deref(),
+        AdviseFacts {
+            auto,
+            now: deps.now,
+            newer: newer.as_deref(),
+            installed: installed.as_deref(),
+        },
         &deps.hand_off,
     )
     .await?;

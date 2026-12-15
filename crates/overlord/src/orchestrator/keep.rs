@@ -15,9 +15,9 @@ use crate::config::stored::{
     SPAWN_BACKOFF_SECONDS, SPAWN_BACKOFF_SETTING, SWEEPER_ENABLED, stored_value,
 };
 use crate::daemon::boot::Pass;
+use crate::future::BoxFuture;
 use crate::locks::lock;
 use crate::profile::Profile;
-use crate::rpc::backend::BoxFuture;
 use crate::session_host::SessionPane;
 use crate::store::sessions::{Session, standing_sessions};
 use crate::store::stored::stored_seconds;
@@ -262,7 +262,7 @@ mod tests {
 
     use super::{KeepMemory, KeepOps, ORCHESTRATOR, keep_standing};
     use crate::config::stored::SPAWN_BACKOFF_SECONDS;
-    use crate::rpc::backend::BoxFuture;
+    use crate::future::BoxFuture;
     use crate::session_host::SessionPane;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
 

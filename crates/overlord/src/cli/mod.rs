@@ -1,4 +1,4 @@
-//! TS's CLI verbs (`verb`, `bareVerb`, `keyedVerb`, `runVerb`, `emit`, `refused`) as a registry over
+//! The CLI's verbs as a registry over
 //! `overlord_core::cli`'s tree (parsed by `clap`), and the command tree itself (`tree.rs`).
 //!
 //! The registry starts as the whole tree with every handler a stub; each verb's module replaces its stub in
@@ -137,6 +137,14 @@ pub struct Inputs {
 }
 
 impl Inputs {
+    /// The stdin and files an approval binds ([`crate::approvals::digest`]): the ones given, never this process's own.
+    pub fn bytes(&self) -> crate::approvals::CallBytes<'_> {
+        crate::approvals::CallBytes {
+            stdin: self.stdin.as_deref(),
+            files: &self.files,
+        }
+    }
+
     /// Stdin's bytes: the ones given, else none for a client's verb, else this process's own.
     pub fn stdin(&self) -> Result<Vec<u8>, Error> {
         if let Some(bytes) = &self.stdin {
@@ -471,7 +479,7 @@ fn collect_paths(group: &Group<Verb>, prefix: &[String], out: &mut Vec<Vec<Strin
 }
 
 impl Registry {
-    /// The TS tree at the baseline, every handler a stub.
+    /// The verb tree, every handler a stub.
     pub fn baseline(env: &Env) -> Registry {
         Registry {
             root: tree::baseline(env),
@@ -538,7 +546,7 @@ impl Registry {
         Ok(())
     }
 
-    /// Every visible group and leaf, `["overlord"]` first, in TS order.
+    /// Every visible group and leaf, `["overlord"]` first, in the tree's order.
     #[cfg(test)]
     pub fn paths(&self) -> Vec<Vec<String>> {
         let root = vec!["overlord".to_owned()];
@@ -626,7 +634,7 @@ pub struct Invocation {
     pub hand: crate::approvals::Hand,
 }
 
-/// Write `text` and answer `code`; a closed pipe answers 1, as a failed write would crash TS.
+/// Write `text` and answer `code`; a closed pipe answers 1: the output was not delivered.
 fn write_out(to: &mut dyn Write, text: &str, code: i32) -> i32 {
     match to.write_all(text.as_bytes()).and_then(|()| to.flush()) {
         Ok(()) => code,
@@ -752,7 +760,7 @@ fn prepare(call: LeafCall<'_>, kind: LeafKind, mut args: ParsedArgs) -> Result<C
             path: &shown,
             setting,
             typed,
-            inputs: &invocation.inputs,
+            inputs: invocation.inputs.bytes(),
             principal,
             hand: invocation.hand,
             key: key.as_deref(),
@@ -907,10 +915,6 @@ pub(crate) fn gate_forwarded(ctx: &mut Ctx, path: &str) -> Result<(), Error> {
 /// The registry `overlord` runs: the baseline with every ported verb's code and every Rust-only verb.
 pub fn registry(env: &Env) -> Result<Registry, Error> {
     let mut registry = Registry::baseline(env);
-    crate::config::register_slot(
-        crate::config::Slot::Schedules,
-        Arc::new(crate::cron::settings::CronSettings),
-    );
     registry.add_hidden(
         "daemon",
         LeafKind::Bare,

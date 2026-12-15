@@ -10,6 +10,10 @@
 //! A replica's commits travel as a `git bundle` of its `HEAD` ([`snapshot`]). Restoring one ([`restore_bundle`])
 //! fast-forwards the branch, or, when the branch moved on meanwhile, keeps the node's commits as the branch
 //! `node/<node>/<slug>` and merges nothing.
+//!
+//! The travel is protocol only so far: the node answers a `snapshot` op, but the central sends none, drops the
+//! `artifact` frames it would receive, and calls neither [`restore_bundle`] nor [`generated_list`] yet; their tests
+//! are their only callers.
 
 use std::collections::HashSet;
 use std::io::Read as _;

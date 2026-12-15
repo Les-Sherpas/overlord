@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use overlord_core::exec::{Call, Exec};
@@ -30,14 +30,37 @@ static EXACT_TICKET_REFSPEC: LazyLock<Option<Regex>> = LazyLock::new(|| {
 
 /// One lock per repository (by its physical path): every git call that writes the shared clone's `.git/config` or
 /// refs for a ticket's worktree runs under it, so parallel dispatches on one repo never meet git's own
-/// `could not lock config file`.
+/// `could not lock config file`. Process-wide, as git's own lock is: every [`super::Swarm`] of the process shares it. An
+/// entry lives while a [`RepoLock`] of it does.
 static REPO_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn repo_lock(repo: &str) -> Arc<Mutex<()>> {
+/// A handle on one repository's lock; the last handle dropped takes its entry out of [`REPO_LOCKS`].
+struct RepoLock {
+    key: PathBuf,
+    mutex: Arc<Mutex<()>>,
+}
+
+impl RepoLock {
+    fn hold(&self) -> MutexGuard<'_, ()> {
+        lock(&self.mutex)
+    }
+}
+
+impl Drop for RepoLock {
+    fn drop(&mut self) {
+        let mut locks = lock(&REPO_LOCKS);
+        // Under REPO_LOCKS no handle is being made: two references are the map's and this one.
+        if Arc::strong_count(&self.mutex) == 2 {
+            locks.remove(&self.key);
+        }
+    }
+}
+
+fn repo_lock(repo: &str) -> RepoLock {
     let key = physical_path(Path::new(repo));
-    let mut locks = lock(&REPO_LOCKS);
-    Arc::clone(locks.entry(key).or_default())
+    let mutex = Arc::clone(lock(&REPO_LOCKS).entry(key.clone()).or_default());
+    RepoLock { key, mutex }
 }
 
 /// One git call's answer, trimmed.
@@ -359,8 +382,8 @@ pub fn ticket_worktree(
         .map(|text| parse_command(&text))
         .transpose()?;
     let repo = work_tree_root(exec, repo_given)?;
-    let mutex = repo_lock(&repo);
-    let _held = lock(&mutex);
+    let repo_handle = repo_lock(&repo);
+    let _held = repo_handle.hold();
     let base_name = Path::new(&repo)
         .file_name()
         .map_or_default(|n| n.to_string_lossy().into_owned());
@@ -621,8 +644,8 @@ fn take_back(exec: &dyn Exec, repo: &str, before: &[String], candidates: &[Optio
 /// Take back a worktree [`ticket_worktree`] just made, branch included, when the dispatch that asked for it sent
 /// nothing. Best effort: the caller's own error is the one to report.
 pub fn discard_worktree(exec: &dyn Exec, w: &Worktree) {
-    let mutex = repo_lock(&w.repo);
-    let _held = lock(&mutex);
+    let repo_handle = repo_lock(&w.repo);
+    let _held = repo_handle.hold();
     discard_worktree_held(exec, w);
 }
 
@@ -653,8 +676,8 @@ const DIRTY_LINES: usize = 3;
 /// files, the build output among them, do not count). Never forced: git itself refuses a dirty one too. The branch is
 /// kept, so its commits stay reachable. Under the repository's lock, as every other worktree change.
 pub fn remove_clean_worktree(exec: &dyn Exec, repo: &str, path: &str) -> WorktreeRemoval {
-    let mutex = repo_lock(repo);
-    let _held = lock(&mutex);
+    let repo_handle = repo_lock(repo);
+    let _held = repo_handle.hold();
     let Some(listed) = worktrees_of(exec, repo) else {
         return WorktreeRemoval::Failed(format!("git lists no worktree of {repo}"));
     };
@@ -695,6 +718,19 @@ mod tests {
     use overlord_core::exec::Ran;
 
     use super::*;
+
+    #[test]
+    fn a_repository_s_lock_entry_lives_while_a_handle_does_and_handles_share_one_lock() {
+        let repo = "/nonexistent/overlord-repo-lock-entry-test";
+        let key = physical_path(Path::new(repo));
+        let first = repo_lock(repo);
+        let second = repo_lock(repo);
+        assert!(Arc::ptr_eq(&first.mutex, &second.mutex));
+        drop(first);
+        assert!(lock(&REPO_LOCKS).contains_key(&key));
+        drop(second);
+        assert!(!lock(&REPO_LOCKS).contains_key(&key));
+    }
 
     /// What [`Faulty`] does to the call whose argv holds its needle.
     enum Fault {

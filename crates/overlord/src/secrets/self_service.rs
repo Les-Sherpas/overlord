@@ -18,7 +18,9 @@ use overlord_db::Db;
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::Serialize;
 
-use super::store::{PutKind, SecretStore, hint_of, valid_name, valid_value, whole_seconds};
+use super::store::{
+    Journal, PutKind, SecretStore, hint_of, valid_name, valid_value, whole_seconds,
+};
 use super::{OVERLORD_SECRETS, PutOutcome, Scope, SecretRef};
 
 /// How long after an applied change the next one is refused (`secrets.cooldown-seconds`, `overlordd.json`): the
@@ -362,6 +364,16 @@ fn spend(conn: &Connection, target: (Scope, &str), action: Action) -> rusqlite::
     Ok(())
 }
 
+/// How [`apply_in_tx`] ended: the change made, or refused with the text the caller is told. A refusal still commits
+/// its audit row, so it is an outcome of the transaction, not an error that would roll it back.
+enum TxOutcome {
+    Applied(Applied),
+    Refused(String),
+}
+
+/// A sealed value to store and its hint; none for a clear.
+type SealedChange = Option<(Vec<u8>, Option<String>)>;
+
 /// The transaction: the grant, the cooldown, the write, the audit row. A refusal commits its audit row and nothing
 /// else, so the grant stays for the retry (a lapsed one goes).
 fn apply(
@@ -375,15 +387,7 @@ fn apply(
     let action = change.action();
     let ts = whole_seconds(asker.now);
     if let Err(unknown) = known(scope, name) {
-        record(
-            db.conn(),
-            ts,
-            (scope, "(unknown)"),
-            action,
-            asker.by,
-            None,
-            ("refused", "not a secret overlord reads itself"),
-        )?;
+        refuse_unknown(db, ts, scope, action, asker.by)?;
         return Err(unknown);
     }
     let sealed = match change {
@@ -396,65 +400,85 @@ fn apply(
         }
         Change::Clear => None,
     };
-    let target = (scope, name);
-    let outcome = db.tx(|conn| {
-        let grant: Option<(String, i64)> = conn
-            .query_row(
-                "SELECT granted_by, expires_ts FROM secret_tool_grant WHERE scope=? AND name=? AND action=?",
-                params![scope.name(), name, action.name()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let authorized_by = grant.as_ref().map(|(by, _)| by.as_str());
-        if let Some(refusal) = refusal_for(conn, env, grant.as_ref(), target, action, ts)? {
-            let text = refusal.text(env, scope, name, action);
-            record(
-                conn,
-                ts,
-                target,
-                action,
-                asker.by,
-                authorized_by,
-                ("refused", &text),
-            )?;
-            if matches!(refusal, Refusal::Expired) {
-                spend(conn, target, action)?;
-            }
-            return Ok::<_, Error>(Err(text));
-        }
-        spend(conn, target, action)?;
-        let applied = if let Some((sealed, hint)) = &sealed {
-            let put = SecretStore::write_on(
-                conn,
-                scope,
-                name,
-                sealed,
-                hint.as_deref(),
-                ts,
-                PutKind::Set,
-                asker.by,
-            )?;
-            if put == PutOutcome::Added {
-                Applied::Added
-            } else {
-                Applied::Rotated
-            }
-        } else {
-            SecretStore::remove_on(conn, scope, name, ts, asker.by)?;
-            Applied::Cleared
-        };
+    let outcome =
+        db.tx(|conn| apply_in_tx(conn, env, (scope, name), action, ts, asker.by, &sealed))?;
+    match outcome {
+        TxOutcome::Applied(applied) => Ok(applied),
+        TxOutcome::Refused(text) => Err(Error::refused(text)),
+    }
+}
+
+/// Audit a change to a secret the registry does not name: refused, under `(unknown)` so no caller-chosen name is kept.
+fn refuse_unknown(
+    db: &Db,
+    ts: i64,
+    scope: Scope,
+    action: Action,
+    by: &str,
+) -> rusqlite::Result<()> {
+    record(
+        db.conn(),
+        ts,
+        (scope, "(unknown)"),
+        action,
+        by,
+        None,
+        ("refused", "not a secret overlord reads itself"),
+    )
+}
+
+/// [`apply`]'s transaction on `conn`: the grant read, a refusal audited (a lapsed grant spent), else the grant spent,
+/// the write or the clear, and the applied audit row.
+fn apply_in_tx(
+    conn: &Connection,
+    env: &Env,
+    target: (Scope, &str),
+    action: Action,
+    ts: i64,
+    by: &str,
+    sealed: &SealedChange,
+) -> Result<TxOutcome, Error> {
+    let (scope, name) = target;
+    let grant: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT granted_by, expires_ts FROM secret_tool_grant WHERE scope=? AND name=? AND action=?",
+            params![scope.name(), name, action.name()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let authorized_by = grant.as_ref().map(|(by, _)| by.as_str());
+    if let Some(refusal) = refusal_for(conn, env, grant.as_ref(), target, action, ts)? {
+        let text = refusal.text(env, scope, name, action);
         record(
             conn,
             ts,
             target,
             action,
-            asker.by,
+            by,
             authorized_by,
-            ("applied", ""),
+            ("refused", &text),
         )?;
-        Ok(Ok(applied))
-    })?;
-    outcome.map_err(Error::refused)
+        if matches!(refusal, Refusal::Expired) {
+            spend(conn, target, action)?;
+        }
+        return Ok(TxOutcome::Refused(text));
+    }
+    spend(conn, target, action)?;
+    let journal = Journal { ts, by };
+    let applied = if let Some((sealed, hint)) = sealed {
+        let put =
+            SecretStore::write_on(conn, target, sealed, hint.as_deref(), PutKind::Set, journal)?;
+        if put == PutOutcome::Added {
+            Applied::Added
+        } else {
+            Applied::Rotated
+        }
+    } else {
+        SecretStore::remove_on(conn, target, journal)?;
+        Applied::Cleared
+    };
+    record(conn, ts, target, action, by, authorized_by, ("applied", ""))?;
+    Ok(TxOutcome::Applied(applied))
 }
 
 #[cfg(test)]

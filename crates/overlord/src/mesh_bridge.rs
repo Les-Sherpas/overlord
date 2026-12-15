@@ -31,7 +31,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::locks::lock;
-use crate::mesh::{DELIVERED, Mesh, MeshPeerFacts, TITLE, join_as, write_line};
+use crate::mesh::{DELIVERED, Mesh, MeshPeerFacts, Pending, TITLE, join_as, write_line};
 
 /// The lowest pid a proxy takes: above every pid a host hands out (Linux's `pid_max` tops at 2^22, macOS's at
 /// 99 999), so a proxy never takes a real omp's place on the mesh, which keys its peers by pid.
@@ -139,9 +139,6 @@ fn proxy_state(peer: &MeshPeer) -> Value {
     }})
 }
 
-/// The sends a proxy waits on, by id.
-type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>;
-
 /// One proxy's join.
 #[derive(Debug)]
 struct ProxyConn {
@@ -155,6 +152,33 @@ struct ProxyConn {
 impl Drop for ProxyConn {
     fn drop(&mut self) {
         self.reader.abort();
+    }
+}
+
+/// What a send through a proxy needs: its tunnel, its pending sends and its closed flag.
+type ProxyHandles = (
+    Arc<tokio::sync::Mutex<OwnedWriteHalf>>,
+    Pending,
+    Arc<AtomicBool>,
+);
+
+/// One send waiting on its receipt in a proxy's [`Pending`]: removed when dropped, so every exit of
+/// [`MeshBridge::deliver`] leaves the map as it found it (a receipt already took it out: removing is then a no-op).
+struct PendingEntry<'a> {
+    pending: &'a Pending,
+    id: String,
+}
+
+impl<'a> PendingEntry<'a> {
+    fn insert(pending: &'a Pending, id: String, tx: oneshot::Sender<Value>) -> PendingEntry<'a> {
+        lock(pending).insert(id.clone(), tx);
+        PendingEntry { pending, id }
+    }
+}
+
+impl Drop for PendingEntry<'_> {
+    fn drop(&mut self) {
+        lock(self.pending).remove(&self.id);
     }
 }
 
@@ -394,6 +418,35 @@ impl MeshBridge {
         })
     }
 
+    /// The open proxy of `from`, a session on another host, joined now when it has none or its tunnel closed: its
+    /// tunnel, its pending sends and its closed flag. `Err` is the reason [`MeshBridge::deliver`] fails with.
+    async fn ensure_proxy(&self, from: &str) -> Result<ProxyHandles, String> {
+        let mut proxies = self.proxies.lock().await;
+        let open = proxies
+            .get(from)
+            .is_some_and(|p| !p.conn.closed.load(Ordering::SeqCst));
+        if !open {
+            proxies.remove(from);
+            let peer = MeshPeer {
+                name: from.to_owned(),
+                cwd: String::new(),
+                status: "idle".to_owned(),
+            };
+            let keep = self.clock.now() + MADE_FOR_A_MESSAGE_KEEP_S;
+            if let Err(why) = self.join(&mut proxies, peer, keep).await {
+                return Err(format!("{from} could not join this host's mesh: {why}"));
+            }
+        }
+        let Some(proxy) = proxies.get(from) else {
+            return Err("the sender's proxy left the mesh".to_owned());
+        };
+        Ok((
+            Arc::clone(&proxy.conn.tunnel),
+            Arc::clone(&proxy.conn.pending),
+            Arc::clone(&proxy.conn.closed),
+        ))
+    }
+
     /// Deliver `irc`, a message from a session on another host, to the session of this host it names: from the
     /// sender's proxy, so the receiver reads it as the sender's and answers it there.
     pub async fn deliver(&self, irc: IrcBody) -> IrcResultBody {
@@ -411,40 +464,14 @@ impl MeshBridge {
                 format!("no session named {} is on this host's mesh", irc.to),
             );
         };
-        let (tunnel, pending, closed) = {
-            let mut proxies = self.proxies.lock().await;
-            let open = proxies
-                .get(&irc.from)
-                .is_some_and(|p| !p.conn.closed.load(Ordering::SeqCst));
-            if !open {
-                proxies.remove(&irc.from);
-                let peer = MeshPeer {
-                    name: irc.from.clone(),
-                    cwd: String::new(),
-                    status: "idle".to_owned(),
-                };
-                let keep = self.clock.now() + MADE_FOR_A_MESSAGE_KEEP_S;
-                if let Err(why) = self.join(&mut proxies, peer, keep).await {
-                    return failed(
-                        &irc.request,
-                        format!("{} could not join this host's mesh: {why}", irc.from),
-                    );
-                }
-            }
-            let Some(proxy) = proxies.get(&irc.from) else {
-                return failed(&irc.request, "the sender's proxy left the mesh");
-            };
-            (
-                Arc::clone(&proxy.conn.tunnel),
-                Arc::clone(&proxy.conn.pending),
-                Arc::clone(&proxy.conn.closed),
-            )
+        let (tunnel, pending, closed) = match self.ensure_proxy(&irc.from).await {
+            Ok(handles) => handles,
+            Err(why) => return failed(&irc.request, why),
         };
         let id = format!("b{}", self.seq.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = oneshot::channel();
-        lock(&pending).insert(id.clone(), tx);
+        let _waiting = PendingEntry::insert(&pending, id.clone(), tx);
         if closed.load(Ordering::SeqCst) {
-            lock(&pending).remove(&id);
             return failed(&irc.request, "the sender's proxy left the mesh");
         }
         let mut frame = json!({
@@ -457,7 +484,6 @@ impl MeshBridge {
         }
         if let Err(e) = write_line(&mut *tunnel.lock().await, &frame).await {
             closed.store(true, Ordering::SeqCst);
-            lock(&pending).remove(&id);
             return failed(&irc.request, format!("this host's mesh: send: {e}"));
         }
         let receipt = match tokio::time::timeout(DELIVER_WITHIN, rx).await {
@@ -466,7 +492,6 @@ impl MeshBridge {
                 return failed(&irc.request, "this host's mesh closed before the receipt");
             }
             Err(_) => {
-                lock(&pending).remove(&id);
                 return failed(
                     &irc.request,
                     format!(

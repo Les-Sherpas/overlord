@@ -10,15 +10,15 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::clock::clock_from_env;
-use overlord_core::exec::{Call, Exec};
-use overlord_core::json::js_trim;
+use overlord_core::exec::Exec;
+use overlord_core::github::account_token;
 use overlord_core::state::{GITHUB_DAEMON_APP_FILE, GITHUB_DAEMON_APP_KEY_FILE, StateDir};
 use overlord_core::{Clock, Env, Error};
 
-use super::{EnvGithub, GithubAppMinter, GithubHttp, Use};
+use super::{EnvGithub, GithubAppMinter, GithubHttp, TokenUse};
 
 /// What one `gh` call runs as: the `GH_TOKEN` it carries (none: the active `gh` account) and who that is, for a
 /// message. Its `Debug` never shows the token.
@@ -84,15 +84,7 @@ impl GhAuth {
 
 /// The `gh auth token` of `account`, refused naming the account when it is not signed in here.
 pub fn account_auth(exec: &dyn Exec, account: &str) -> Result<GhAuth, Error> {
-    let ran = exec.run(&Call::new(["gh", "auth", "token", "-u", account]));
-    let token = js_trim(&ran.out);
-    if ran.code != 0 || token.is_empty() {
-        return Err(Error::internal(format!(
-            "gh auth token -u {account} failed: {}",
-            js_trim(&ran.err)
-        )));
-    }
-    Ok(GhAuth::account(account, token.to_owned()))
+    account_token(exec, account).map(|token| GhAuth::account(account, token))
 }
 
 /// overlordd's GitHub identity: overlordd's own GitHub App when it is registered here, with the fallback to `gh` accounts.
@@ -137,7 +129,7 @@ impl DaemonGithub {
         let Ok(dir) = StateDir::resolve(env) else {
             return Arc::new(DaemonGithub::none());
         };
-        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut shared = crate::locks::lock(&SHARED);
         if let Some(github) = shared.get(dir.path()) {
             return Arc::clone(github);
         }
@@ -173,7 +165,7 @@ impl DaemonGithub {
         account: Option<String>,
     ) -> Result<GhAuth, Error> {
         if let Some(minter) = self.minter()?
-            && let Some(token) = minter.token_if_installed(repo, Use::Overlordd).await?
+            && let Some(token) = minter.token_if_installed(repo, TokenUse::Overlordd).await?
         {
             return Ok(GhAuth::app(minter.slug(), token.token));
         }
@@ -190,7 +182,7 @@ impl DaemonGithub {
     ) -> Result<GhAuth, Error> {
         if let Some(minter) = self.minter()?
             && let Some(token) = minter
-                .owner_token_if_installed(owner, Use::OverlorddRead)
+                .owner_token_if_installed(owner, TokenUse::OverlorddRead)
                 .await?
         {
             return Ok(GhAuth::app(minter.slug(), token.token));
@@ -225,7 +217,7 @@ impl DaemonGithub {
             return Ok(None);
         };
         Ok(minter
-            .token_if_installed(repo, Use::Overlordd)
+            .token_if_installed(repo, TokenUse::Overlordd)
             .await?
             .map(|token| GhAuth::app(minter.slug(), token.token)))
     }

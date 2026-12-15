@@ -28,7 +28,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use overlord_core::{Clock, Error};
@@ -286,7 +286,7 @@ struct Shared {
 
 impl Shared {
     fn outbox(&self) -> MutexGuard<'_, Outbox> {
-        self.outbox.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.outbox)
     }
 
     fn push(&self, body: Body) -> Result<u64, OutboxFull> {
@@ -591,7 +591,6 @@ fn ack_through(text: &str) -> Result<u64, Ended> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn connection(
     shared: &Shared,
     config: &UplinkConfig,
@@ -666,7 +665,7 @@ async fn connection(
             }
             message = wire.rx.recv() => {
                 let Some(text) = message else { return Ended::Linked };
-                take(shared, &text, &mut taken_in, inbound);
+                handle_message(shared, &text, &mut taken_in, inbound);
             }
         }
     }
@@ -675,7 +674,12 @@ async fn connection(
 /// One message of the central's: acknowledged and handed on, an ack applied, or refused with an `error` frame. A
 /// `spawn` whose spec lacks its session's layer (`bind::missing_layer`) is refused `malformed` before it is taken: the
 /// session would run with no Overlord extension and no `overlord` MCP tool, and the central hears why.
-fn take(shared: &Shared, text: &str, taken_in: &mut u64, inbound: &UnboundedSender<Frame>) {
+fn handle_message(
+    shared: &Shared,
+    text: &str,
+    taken_in: &mut u64,
+    inbound: &UnboundedSender<Frame>,
+) {
     let frame = match decode(text) {
         Ok(frame) => frame,
         Err(refusal) => {

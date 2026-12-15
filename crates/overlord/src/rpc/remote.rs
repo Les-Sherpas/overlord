@@ -27,8 +27,8 @@ use overlord_node_proto::session::{
     AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior,
 };
 use overlord_node_proto::{
-    AskApprovalBody, Body, NodeId, NodeUpgradeState, SendBody, SendMessage, SpawnBody, StopBody,
-    StopMode,
+    AskApprovalBody, Body, NodeId, NodeUpgrade, NodeUpgradeState, SendBody, SendMessage, SpawnBody,
+    StopBody, StopMode,
 };
 use serde_json::Value;
 
@@ -86,6 +86,27 @@ impl RemoteBackend {
         Some(status)
     }
 
+    /// `spec` as `placed`'s node runs it: its env bound to the central, its restore file mapped to the node's mirror,
+    /// its label kept, and the central-only fields (cwd, system prompt, config, plugin dirs) dropped.
+    fn node_spec(&self, spec: &SpawnSpec, placed: &PlacedView) -> Result<SpawnSpec, Error> {
+        let restore = spec.restore.as_deref().map(|restore| {
+            self.links
+                .mirrors
+                .on_node(&placed.node, restore)
+                .unwrap_or_else(|| restore.to_owned())
+        });
+        Ok(SpawnSpec {
+            cwd: None,
+            env: crate::bind::node_session_env(&spec.session, &spec.env)?,
+            label: spec.label.clone().or_else(|| Some(placed.label.clone())),
+            restore,
+            append_system_prompt: Vec::new(),
+            config: Vec::new(),
+            plugin_dirs: Vec::new(),
+            ..spec.clone()
+        })
+    }
+
     /// `session`'s placement, refused while it is parked: its node takes no frame until it is back.
     fn awake(&self, session: &str) -> Result<PlacedView, Error> {
         let placed = self.placed(session)?;
@@ -129,6 +150,70 @@ impl RemoteBackend {
             .placed
             .place(session, &live.id, &live.name, replica)
     }
+}
+
+/// Refuses a start of `session` on its placed node while that node cannot take it: the session still stopping or
+/// running there, the node on another release than the central's (`central_release`), or one older than the
+/// session layer.
+fn refuse_unless_startable(
+    session: &str,
+    placed: &PlacedView,
+    live: &[LiveNode],
+    central_release: &str,
+) -> Result<(), Error> {
+    if placed.stopping.is_some() {
+        return Err(Error::refused(format!(
+            "rpc {session} is stopping on node {}: start it again once its node reports it stopped",
+            placed.node_name
+        )));
+    }
+    if let Some(status) = placed.status.as_ref().filter(|s| s.running) {
+        return Err(Error::refused(format!(
+            "rpc {session} is still running on node {} (pid {})",
+            placed.node_name,
+            status.pid.unwrap_or_default()
+        )));
+    }
+    if let Some(node) = live
+        .iter()
+        .find(|n| n.id == placed.node && !n.on_central_release)
+    {
+        return Err(Error::refused(format!(
+            "node {} runs {} and the central {central_release}: it takes no session until it moved to the central's \
+             release ({})",
+            placed.node_name,
+            node.version().unwrap_or("another release"),
+            upgrade_progress(node.upgrade())
+        )));
+    }
+    let older = live
+        .iter()
+        .any(|n| n.id == placed.node && n.hello.as_ref().is_some_and(|h| h.caps.session_layer < 1));
+    if older {
+        return Err(Error::refused(format!(
+            "node {} predates the session layer: it would not bind OVERLORD_URL for {session}, whose merge guard \
+             and overlord MCP entry would then send its token to the node's own loopback; upgrade the node's \
+             overlord to this central's release",
+            placed.node_name
+        )));
+    }
+    Ok(())
+}
+
+/// Where a node stands in its move to the central's release, as a refused start says it.
+fn upgrade_progress(upgrade: Option<&NodeUpgrade>) -> String {
+    upgrade.map_or_else(
+        || "it moves on its next connection".to_owned(),
+        |u| match u.state {
+            NodeUpgradeState::Failed => format!(
+                "its move to {} failed: {}",
+                u.version,
+                u.detail.as_deref().unwrap_or("no detail")
+            ),
+            NodeUpgradeState::Installing => format!("installing {}", u.version),
+            NodeUpgradeState::Restarting => format!("restarting into {}", u.version),
+        },
+    )
 }
 
 /// A replica is a relative path inside the node's home: no `..`, not absolute, not empty.
@@ -210,72 +295,8 @@ impl Backend for RemoteBackend {
         Box::pin(async move {
             let session = &spec.session;
             let placed = self.awake(session)?;
-            if placed.stopping.is_some() {
-                return Err(Error::refused(format!(
-                    "rpc {session} is stopping on node {}: start it again once its node reports it stopped",
-                    placed.node_name
-                )));
-            }
-            if let Some(status) = placed.status.as_ref().filter(|s| s.running) {
-                return Err(Error::refused(format!(
-                    "rpc {session} is still running on node {} (pid {})",
-                    placed.node_name,
-                    status.pid.unwrap_or_default()
-                )));
-            }
-            let live = self.links.live();
-            if let Some(node) = live
-                .iter()
-                .find(|n| n.id == placed.node && !n.on_central_release)
-            {
-                return Err(Error::refused(format!(
-                    "node {} runs {} and the central {}: it takes no session until it moved to the central's \
-                     release ({})",
-                    placed.node_name,
-                    node.version().unwrap_or("another release"),
-                    self.links.release(),
-                    node.upgrade().map_or_else(
-                        || "it moves on its next connection".to_owned(),
-                        |u| match u.state {
-                            NodeUpgradeState::Failed => format!(
-                                "its move to {} failed: {}",
-                                u.version,
-                                u.detail.as_deref().unwrap_or("no detail")
-                            ),
-                            NodeUpgradeState::Installing => format!("installing {}", u.version),
-                            NodeUpgradeState::Restarting =>
-                                format!("restarting into {}", u.version),
-                        }
-                    )
-                )));
-            }
-            let older = live.into_iter().any(|n| {
-                n.id == placed.node && n.hello.as_ref().is_some_and(|h| h.caps.session_layer < 1)
-            });
-            if older {
-                return Err(Error::refused(format!(
-                    "node {} predates the session layer: it would not bind OVERLORD_URL for {session}, whose merge guard \
-                     and overlord MCP entry would then send its token to the node's own loopback; upgrade the node's \
-                     overlord to this central's release",
-                    placed.node_name
-                )));
-            }
-            let restore = spec.restore.as_deref().map(|restore| {
-                self.links
-                    .mirrors
-                    .on_node(&placed.node, restore)
-                    .unwrap_or_else(|| restore.to_owned())
-            });
-            let spec = SpawnSpec {
-                cwd: None,
-                env: crate::bind::node_session_env(session, &spec.env)?,
-                label: spec.label.clone().or_else(|| Some(placed.label.clone())),
-                restore,
-                append_system_prompt: Vec::new(),
-                config: Vec::new(),
-                plugin_dirs: Vec::new(),
-                ..spec.clone()
-            };
+            refuse_unless_startable(session, &placed, &self.links.live(), self.links.release())?;
+            let spec = self.node_spec(spec, &placed)?;
             let sent = self
                 .links
                 .call(

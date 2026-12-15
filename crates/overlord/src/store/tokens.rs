@@ -91,7 +91,8 @@ pub fn ever_issued(db: &Db, key: &str, session: &str) -> Result<bool, Error> {
         .is_some())
 }
 
-/// The token of a session whose child starts on it now: issued, every earlier one retired.
+/// Test fixture: a session's token issued at `now`, every earlier one retired.
+#[cfg(test)]
 pub fn mint_session_token(db: &Db, key: &str, session: &str, now: f64) -> Result<String, Error> {
     let token = issue_session_token(db, key, session, now)?;
     retire_session_tokens(db, key, session, &token, now)?;

@@ -24,7 +24,7 @@ use crate::swarm::launch::{
 };
 use crate::swarm::models::CatalogModels;
 use crate::swarm::panes::brief_dir;
-use crate::swarm::rebrief::{brief_drift, rebrief_held, rebrief_lock};
+use crate::swarm::rebrief::{brief_drift, rebrief, rebrief_held, rebrief_lock};
 use crate::swarm::rule_store::{SetRule, set_rule};
 use crate::swarm::rules::replace_rule;
 use crate::swarm::rules_pass::rules_pass;
@@ -466,6 +466,28 @@ async fn the_pass_skips_a_workspace_whose_rebrief_lock_is_held() {
     assert_eq!(rules_pass(&f.swarm).await.unwrap(), Vec::<String>::new());
     drop(fd);
     assert_eq!(f.version(), 1);
+}
+
+#[tokio::test]
+async fn a_rebrief_behind_a_held_lock_waits_without_parking_the_runtime_then_runs() {
+    let f = Fixture::new();
+    let brief = session(&f, "Ann", false, false);
+    stale(&brief);
+    let fd = open_lock_file(&rebrief_lock(KEY, &f.world.state_dir())).unwrap();
+    fd.lock().unwrap();
+    let rebriefing = rebrief(&f.swarm, KEY, false);
+    tokio::pin!(rebriefing);
+    // The test runtime has one thread: a flock taken on it would block this timer forever.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut rebriefing)
+            .await
+            .is_err(),
+        "the rebrief waits for the lock"
+    );
+    assert_eq!(f.version(), 1);
+    drop(fd);
+    rebriefing.await.unwrap();
+    assert_eq!(f.version(), 2);
 }
 
 #[tokio::test]

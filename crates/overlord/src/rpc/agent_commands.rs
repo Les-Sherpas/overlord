@@ -140,6 +140,55 @@ fn required_string(fields: &Fields, kind: &str, name: &str) -> Result<String, St
         .ok_or_else(|| format!("{kind}: {name} is missing"))
 }
 
+/// An optional `limit`: a positive integer.
+fn positive_limit(fields: &Fields, kind: &str) -> Result<Option<u64>, String> {
+    fields
+        .get("limit")
+        .map(|v| {
+            v.as_u64()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| format!("{kind}: limit is not a positive integer"))
+        })
+        .transpose()
+}
+
+/// A required `level`: one of [`THINKING_LEVELS`].
+fn thinking_level(fields: &Fields, kind: &str) -> Result<String, String> {
+    match fields.get("level").and_then(Value::as_str) {
+        Some(level) if THINKING_LEVELS.contains(&level) => Ok(level.to_owned()),
+        _ => Err(format!(
+            "{kind}: level is not one of {}",
+            THINKING_LEVELS.join(", ")
+        )),
+    }
+}
+
+/// A required `queue`: `steering` or `followUp`.
+fn queue_of(fields: &Fields, kind: &str) -> Result<QueuedMessageQueue, String> {
+    fields
+        .get("queue")
+        .and_then(Value::as_str)
+        .and_then(QueuedMessageQueue::parse)
+        .ok_or_else(|| format!("{kind}: queue is not \"steering\" or \"followUp\""))
+}
+
+/// An optional `summarize`: a boolean.
+fn summarize_of(fields: &Fields, kind: &str) -> Result<Option<bool>, String> {
+    match fields.get("summarize") {
+        None => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(format!("{kind}: summarize is not a boolean")),
+    }
+}
+
+/// A required `rank`: a non-negative integer.
+fn rank_of(fields: &Fields, kind: &str) -> Result<u64, String> {
+    fields
+        .get("rank")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("{kind}: rank is not a non-negative integer"))
+}
+
 /// An optional `images`, each checked as [`ImageContent`].
 fn images_of(fields: &Fields, kind: &str) -> Result<Vec<ImageContent>, String> {
     match fields.get("images") {
@@ -167,14 +216,7 @@ impl AgentCommand {
         match kind {
             "get_model_picker" => {
                 strict(fields, kind, &["query", "limit"])?;
-                let limit = match fields.get("limit") {
-                    None => None,
-                    Some(v) => Some(
-                        v.as_u64()
-                            .filter(|n| *n > 0)
-                            .ok_or_else(|| format!("{kind}: limit is not a positive integer"))?,
-                    ),
-                };
+                let limit = positive_limit(fields, kind)?;
                 Ok(AgentCommand::GetModelPicker {
                     query: optional_string(fields, kind, "query", EmptyString::Allowed)?,
                     limit,
@@ -186,17 +228,9 @@ impl AgentCommand {
             }
             "set_thinking_level" => {
                 strict(fields, kind, &["level"])?;
-                match fields.get("level").and_then(Value::as_str) {
-                    Some(level) if THINKING_LEVELS.contains(&level) => {
-                        Ok(AgentCommand::SetThinkingLevel {
-                            level: level.to_owned(),
-                        })
-                    }
-                    _ => Err(format!(
-                        "{kind}: level is not one of {}",
-                        THINKING_LEVELS.join(", ")
-                    )),
-                }
+                Ok(AgentCommand::SetThinkingLevel {
+                    level: thinking_level(fields, kind)?,
+                })
             }
             "compact" => {
                 strict(fields, kind, &["customInstructions"])?;
@@ -221,11 +255,7 @@ impl AgentCommand {
             }
             "navigate_tree" => {
                 strict(fields, kind, &["entryId", "summarize"])?;
-                let summarize = match fields.get("summarize") {
-                    None => None,
-                    Some(Value::Bool(b)) => Some(*b),
-                    Some(_) => return Err(format!("{kind}: summarize is not a boolean")),
-                };
+                let summarize = summarize_of(fields, kind)?;
                 Ok(AgentCommand::NavigateTree {
                     entry_id: required_string(fields, kind, "entryId")?,
                     summarize,
@@ -237,11 +267,7 @@ impl AgentCommand {
             }
             "remove_queued_message" => {
                 strict(fields, kind, &["message", "queue"])?;
-                let queue = fields
-                    .get("queue")
-                    .and_then(Value::as_str)
-                    .and_then(QueuedMessageQueue::parse)
-                    .ok_or_else(|| format!("{kind}: queue is not \"steering\" or \"followUp\""))?;
+                let queue = queue_of(fields, kind)?;
                 Ok(AgentCommand::RemoveQueuedMessage {
                     message: required_string(fields, kind, "message")?,
                     queue,
@@ -271,11 +297,9 @@ impl AgentCommand {
             }
             "composer_prediction_accepted" => {
                 strict(fields, kind, &["rank"])?;
-                let rank = fields
-                    .get("rank")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| format!("{kind}: rank is not a non-negative integer"))?;
-                Ok(AgentCommand::ComposerPredictionAccepted { rank })
+                Ok(AgentCommand::ComposerPredictionAccepted {
+                    rank: rank_of(fields, kind)?,
+                })
             }
             other => Err(format!(
                 "{} is not an agent command overlord forwards",
@@ -520,6 +544,38 @@ mod tests {
                 "type": "follow_up"
             }))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_malformed_field_is_refused_in_words_naming_the_command_and_the_field() {
+        let refusal = |v: Value| AgentCommand::parse(&v).unwrap_err();
+        assert_eq!(
+            refusal(json!({ "limit": 0, "type": "get_model_picker" })),
+            "get_model_picker: limit is not a positive integer"
+        );
+        assert_eq!(
+            refusal(json!({ "level": "huge", "type": "set_thinking_level" })),
+            format!(
+                "set_thinking_level: level is not one of {}",
+                THINKING_LEVELS.join(", ")
+            )
+        );
+        assert_eq!(
+            refusal(json!({ "message": "x", "queue": "later", "type": "remove_queued_message" })),
+            "remove_queued_message: queue is not \"steering\" or \"followUp\""
+        );
+        assert_eq!(
+            refusal(json!({ "entryId": "e1", "summarize": 1, "type": "navigate_tree" })),
+            "navigate_tree: summarize is not a boolean"
+        );
+        assert_eq!(
+            refusal(json!({ "rank": -1, "type": "composer_prediction_accepted" })),
+            "composer_prediction_accepted: rank is not a non-negative integer"
+        );
+        assert_eq!(
+            refusal(json!({ "rank": 0, "type": "get_composer_prediction" })),
+            "get_composer_prediction: unexpected key \"rank\""
         );
     }
 

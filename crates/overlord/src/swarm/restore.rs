@@ -30,9 +30,9 @@ use super::repo::workspace_cwd;
 use super::restart::{AdoptProfile, AdoptTarget, adopt_pane};
 use super::sessions_life::{main_label, session_label};
 use crate::daemon::boot::{Restore, RestoreOutcome};
+use crate::future::BoxFuture;
 use crate::profile::{Profile, profile_mark};
 use crate::role_models::launch_model;
-use crate::rpc::backend::BoxFuture;
 use crate::session_host::{Launch, SessionPane};
 use crate::store::sessions::{
     ListOptions, ListScope, main_session, node_sessions, sessions, set_session_file,

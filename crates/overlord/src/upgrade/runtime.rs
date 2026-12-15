@@ -88,7 +88,7 @@ pub struct Tool {
 }
 
 /// The bun row of a `pins.lock`'s text.
-pub fn bun_in(text: &str) -> Result<Tool, Error> {
+pub fn bun_pin_from_lock(text: &str) -> Result<Tool, Error> {
     let pins = crate::tool_pins::read(text)?;
     let bun = pins
         .iter()
@@ -111,7 +111,7 @@ fn last_lines(text: &str, n: usize) -> String {
 }
 
 /// Run one command of `name`; a non-zero exit refuses with the step's name and the command's last lines.
-pub(crate) async fn must(
+pub(crate) async fn run_step_or_refuse(
     exec: &dyn Exec,
     name: &str,
     argv: &[&str],
@@ -165,7 +165,7 @@ pub async fn ensure_bun(
         .map_err(fs_err)?;
     let zip = download.path().join("bun.zip");
     let zip_s = path_str(&zip);
-    must(
+    run_step_or_refuse(
         exec,
         "download",
         &["curl", "-fsSL", "-o", &zip_s, &tool.url],
@@ -174,7 +174,7 @@ pub async fn ensure_bun(
         timeout,
     )
     .await?;
-    let summed = must(
+    let summed = run_step_or_refuse(
         exec,
         "sha256",
         &["shasum", "-a", "256", &zip_s],
@@ -193,7 +193,7 @@ pub async fn ensure_bun(
         )));
     }
     let into = path_str(download.path());
-    must(
+    run_step_or_refuse(
         exec,
         "unzip",
         &["unzip", "-q", "-o", &zip_s, "-d", &into],
@@ -233,7 +233,7 @@ pub async fn smoke(dir: &Path, exec: &dyn Exec, timeout: Duration) -> Result<(),
     let dir_s = path_str(dir);
     let env = [("OVERLORD_INSTALL_DIR", dir_s.as_str())];
     let bin = path_str(&dir.join(TREE_OVERLORD));
-    must(
+    run_step_or_refuse(
         exec,
         "smoke",
         &[&bin, "version", "--no-fetch"],
@@ -295,7 +295,7 @@ pub fn pins_lock() -> Option<PathBuf> {
 }
 
 /// The bun row of `tree`'s own `pins.lock`, else of `fallback`'s: a version runs on the bun its release pins.
-fn bun_of(tree: &Path, fallback: Option<&Path>) -> Result<Tool, Error> {
+fn tree_bun(tree: &Path, fallback: Option<&Path>) -> Result<Tool, Error> {
     let own = tree.join(PINS_LOCK);
     let lock = if own.exists() {
         own
@@ -308,7 +308,8 @@ fn bun_of(tree: &Path, fallback: Option<&Path>) -> Result<Tool, Error> {
         })?
     };
     let text = std::fs::read_to_string(&lock).map_err(fs_err)?;
-    bun_in(&text).map_err(|e| Error::refused(format!("{}: {}", lock.display(), e.message())))
+    bun_pin_from_lock(&text)
+        .map_err(|e| Error::refused(format!("{}: {}", lock.display(), e.message())))
 }
 
 /// `tree/.bun` → `<root>/bun-<version>/bun`, relative, so it reads the same from `versions/<v>` and its `.tmp`.
@@ -457,7 +458,7 @@ async fn ready_tree(
     fallback: Option<&Path>,
 ) -> Result<(Option<String>, PathBuf), Error> {
     let commit = check_tree(dir, version)?;
-    let tool = bun_of(dir, fallback)?;
+    let tool = tree_bun(dir, fallback)?;
     let bun = ensure_bun(opts.root, &tool, opts.exec, step_timeout(opts.env)).await?;
     link_bun(dir, &tool)?;
     Ok((commit, bun))
@@ -521,14 +522,15 @@ mod tests {
 
     #[test]
     fn reads_the_bun_row_of_pins_lock_and_refuses_a_lock_without_one() {
-        let tool = bun_in(&format!(
+        let tool = bun_pin_from_lock(&format!(
             "# c\n\nbinary bun 1.4.4 {SUM} https://x/bun-v{{version}}/bun-darwin-aarch64.zip bin=bun\n"
         ))
         .unwrap();
         assert_eq!(tool.version, "1.4.4");
         assert_eq!(tool.url, "https://x/bun-v1.4.4/bun-darwin-aarch64.zip");
         assert_eq!(zip_stem(&tool.url), "bun-darwin-aarch64");
-        let err = bun_in(&format!("binary just 1.0.0 {SUM} https://x/just\n")).unwrap_err();
+        let err =
+            bun_pin_from_lock(&format!("binary just 1.0.0 {SUM} https://x/just\n")).unwrap_err();
         assert!(err.message().contains("has no bun row"));
     }
 

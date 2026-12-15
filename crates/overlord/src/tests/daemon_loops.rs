@@ -19,7 +19,7 @@ use crate::cron::scheduler::{CronScheduler, FireDeps};
 use crate::cron::seed::CronSeed;
 use crate::daemon::boot::{
     BootLoop, BootPasses, JobsPass, NewWorkspaceSeeds, OpenSwarm, PASS_ORDER, Pass, PassName,
-    RESTORE_RETRY, Restore, RestoreOutcome, SNAPSHOT_SECONDS, ScheduleSlot, Startup,
+    RESTORE_RETRY, ROUND_INTERVAL, Restore, RestoreOutcome, ScheduleSlot, Startup,
 };
 use crate::daemon::compose::{Runtime, early, parts};
 use crate::daemon::events::DaemonEvents;
@@ -389,11 +389,11 @@ async fn passes_run_only_once_restored_in_order_and_a_failing_pass_waits_the_ret
     settle().await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     clock.advance(Duration::from_secs(1));
-    // Restored on the second call: still no pass this round, the next is a SNAPSHOT_SECONDS away.
+    // Restored on the second call: still no pass this round, the next is a ROUND_INTERVAL away.
     until(|| calls.load(Ordering::SeqCst) == 2 && sleeping()).await;
     assert!(count(0));
     clock.advance(Duration::from_secs(
-        SNAPSHOT_SECONDS.as_secs().saturating_sub(1),
+        ROUND_INTERVAL.as_secs().saturating_sub(1),
     ));
     settle().await;
     assert!(count(0));
@@ -445,13 +445,13 @@ async fn a_workspace_that_failed_to_restore_keeps_the_loop_restoring() {
     let mut boot = BootLoop::new(passes, open_swarm(&world, &clock), Arc::new(clock.clone()));
     // A failed workspace: restored stays false, so the next round restores again, after the snapshot wait.
     boot.pass().await;
-    assert_eq!(boot.interval(), SNAPSHOT_SECONDS);
+    assert_eq!(boot.interval(), ROUND_INTERVAL);
     // A restore that throws: retried after RESTORE_RETRY.
     boot.pass().await;
     assert_eq!(boot.interval(), RESTORE_RETRY);
     boot.pass().await;
     assert_eq!(calls.load(Ordering::SeqCst), 3);
-    assert_eq!(boot.interval(), SNAPSHOT_SECONDS);
+    assert_eq!(boot.interval(), ROUND_INTERVAL);
     assert_eq!(*seen.lock().unwrap(), Vec::<PassName>::new());
     boot.pass().await;
     assert_eq!(*seen.lock().unwrap(), PASS_ORDER);
@@ -881,7 +881,7 @@ async fn restored_boot(
         .with_events(Arc::clone(events));
     // The first round restores (the default restore is instant); the next is a full one.
     boot.pass().await;
-    assert_eq!(boot.interval(), SNAPSHOT_SECONDS);
+    assert_eq!(boot.interval(), ROUND_INTERVAL);
     boot
 }
 
@@ -941,11 +941,11 @@ async fn the_full_round_still_runs_every_pass_after_a_partial_one() {
 
     events.publish(DaemonEvent::ToolResult);
     until(|| *seen.lock().unwrap() == [PassName::Hung]).await;
-    // The partial round leaves the full one where it was: SNAPSHOT_SECONDS after the restore, not after the event.
+    // The partial round leaves the full one where it was: ROUND_INTERVAL after the restore, not after the event.
     assert_eq!(clock.monotonic(), Duration::ZERO);
 
     seen.lock().unwrap().clear();
-    clock.advance(SNAPSHOT_SECONDS);
+    clock.advance(ROUND_INTERVAL);
     until(|| *seen.lock().unwrap() == PASS_ORDER).await;
     shutdown.send(()).unwrap();
     running.await.unwrap().unwrap();
@@ -1049,7 +1049,7 @@ async fn the_events_loop_drains_a_row_another_process_wrote_and_wakes_the_passes
 }
 
 /// The full round is never starved by events: a bus that always has something due (a tool result every few seconds)
-/// still lets every pass no event names run at `SNAPSHOT_SECONDS`.
+/// still lets every pass no event names run at `ROUND_INTERVAL`.
 #[tokio::test]
 async fn a_bus_that_always_has_work_still_runs_the_full_round_on_time() {
     let world = World::new();
@@ -1061,7 +1061,7 @@ async fn a_bus_that_always_has_work_still_runs_the_full_round_on_time() {
 
     // `Snapshot` weighs no event: only the full round runs it.
     let gap = crate::daemon::boot::PARTIAL_GAP;
-    let steps = SNAPSHOT_SECONDS.as_secs() / gap.as_secs() + 2;
+    let steps = ROUND_INTERVAL.as_secs() / gap.as_secs() + 2;
     for _ in 0..steps {
         events.publish(DaemonEvent::ToolResult);
         settle().await;

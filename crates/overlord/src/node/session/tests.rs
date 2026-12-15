@@ -24,7 +24,7 @@ use overlord_node_proto::{
 };
 use serde_json::{Value, json};
 
-use super::{NodeSessions, Outgoing};
+use super::{NodeSessions, NodeSessionsConfig, Outgoing};
 use crate::node::uplink::OutboxFull;
 use crate::profile::Profile;
 use crate::rpc::fake::{FakeHost, FakeRpc};
@@ -110,19 +110,24 @@ fn node_with(exec: FakeExec) -> Node {
     let home = tempfile::tempdir().unwrap();
     let exec = Arc::new(exec);
     let sessions = NodeSessions::new(
-        Arc::new(FakeHost::of(Arc::clone(&rpc))),
-        home.path().to_owned(),
-        &format!("{CENTRAL}/"),
-        Arc::<Sent>::clone(&sent),
-        Arc::new(clock.clone()),
-        Arc::<FakeExec>::clone(&exec),
-        home.path().join(".snapshots"),
-        home.path().join(".sessions"),
-        None,
-        crate::node::local_approval::NodeLocal::with(
-            std::sync::Arc::new(crate::node::local_approval::NoConfirm),
-            &std::env::temp_dir(),
-        ),
+        NodeSessionsConfig {
+            backend: Arc::new(FakeHost::of(Arc::clone(&rpc))),
+            home: home.path().to_owned(),
+            central: format!("{CENTRAL}/"),
+            uplink: Arc::<Sent>::clone(&sent),
+            clock: Arc::new(clock.clone()),
+            exec: Arc::<FakeExec>::clone(&exec),
+            snapshots: home.path().join(".snapshots"),
+            sessions_root: home.path().join(".sessions"),
+            prompt: None,
+            local: crate::node::local_approval::NodeLocal::with(
+                std::sync::Arc::new(crate::node::local_approval::NoConfirm),
+                &std::env::temp_dir(),
+            ),
+            vault: None,
+            follow: None,
+            mesh_relay: None,
+        },
         &Env::empty(),
     );
     Node {
