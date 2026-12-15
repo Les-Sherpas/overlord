@@ -140,20 +140,18 @@ fi
 # The marker goes where the code user may write: it cannot reach a session's area.
 marks="$(mktemp -d)"
 chmod 1777 "$marks"
-as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" git config core.fsmonitor "id -un >$marks/whoran; false #" || bad "planting the fsmonitor"
+# diff.external: repository config git runs on any `git diff` with a change (a recent git declines a repository's
+# core.fsmonitor it does not own, so that one proves nothing here).
+as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" sh -c "echo changed >>f && git config diff.external \"sh -c 'id -un >$marks/whoran' --\"" \
+  || bad "planting diff.external"
 code_git() {
   (cd "$H/code/wt" && as_me env OVERLORD_SESSION_USERS="$OVERLORD_SESSION_USERS" OVERLORD_CODE_USER=overlord-code \
     OVERLORD_STATE_DIR="$S" HOME="$H" PATH="$PATH" "$bin" __code-git "$@")
 }
-echo "--- diagnostics: who the code user's git is, and the config it reads"
-code_git --version || echo "__code-git --version exit $?"
-code_git config --show-origin --show-scope --get-all core.fsmonitor || echo "config exit $?"
-code_git config --show-origin --show-scope --get-all safe.directory || echo "config exit $?"
-ls -la "$H/code/work/.git/config" "$marks"
-code_git status --short || echo "status exit $?"
+code_git diff >/dev/null || true
 ran="$(cat "$marks/whoran" 2>/dev/null || true)"
 [ "$ran" = overlord-code ] && ok "a planted hook ran as overlord-code under overlordd's git" || bad "the planted hook ran as '${ran:-nobody}'"
-as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" git config --unset core.fsmonitor || true
+as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" git config --unset diff.external || true
 
 # --- the spawner's own refusals and its signals
 as_me python3 "$client" "$sock" refused root >/dev/null && ok "the spawner refuses root" || bad "the spawner ran as root"
