@@ -11,6 +11,8 @@ export type PendingAsk = {
   readonly created?: string | null;
   /** The main session's `ask` tool call it came from; none for a child's blocking form. */
   readonly call?: string | null;
+  /** The `card` tool's action card this row holds; its `html` is then the buttons as a form. */
+  readonly card?: unknown;
 };
 
 /**

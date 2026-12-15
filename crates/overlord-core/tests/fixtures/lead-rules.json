@@ -153,5 +153,282 @@
       "html": "<form><p name=\"go\">Ship it?</p></form>",
       "problem": "the form has no named control"
     }
+  ],
+  "action_card": [
+    {
+      "args": {
+        "title": "Plugin ready",
+        "body": "<p>hi</p>"
+      },
+      "problem": null
+    },
+    {
+      "args": {
+        "id": "tasks-panel",
+        "title": "Tasks panel v2",
+        "actions": [
+          {
+            "id": "go",
+            "label": "Ship it",
+            "default": true
+          },
+          {
+            "id": "wait",
+            "label": "Wait"
+          }
+        ]
+      },
+      "problem": null
+    },
+    {
+      "args": {
+        "title": "Install?",
+        "actions": [
+          {
+            "id": "install",
+            "label": "Install",
+            "default": true
+          },
+          {
+            "id": "revise",
+            "label": "Revise"
+          },
+          {
+            "id": "drop",
+            "label": "Drop it",
+            "danger": true
+          }
+        ]
+      },
+      "problem": null
+    },
+    {
+      "args": {
+        "title": "Plain",
+        "actions": []
+      },
+      "problem": null
+    },
+    {
+      "args": {
+        "title": ""
+      },
+      "problem": "the card has no title: give it one of 1 to 120 characters"
+    },
+    {
+      "args": {
+        "title": "   "
+      },
+      "problem": "the card has no title: give it one of 1 to 120 characters"
+    },
+    {
+      "args": {},
+      "problem": "the card has no title: give it one of 1 to 120 characters"
+    },
+    {
+      "args": {
+        "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "problem": "the title is over 120 characters: shorten it and put the rest in the body"
+    },
+    {
+      "args": {
+        "id": "Tasks Panel",
+        "title": "t"
+      },
+      "problem": "the id \"Tasks Panel\" is not kebab-case: use lowercase words joined by dashes, at most 64 characters"
+    },
+    {
+      "args": {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "t"
+      },
+      "problem": "the id \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" is not kebab-case: use lowercase words joined by dashes, at most 64 characters"
+    },
+    {
+      "args": {
+        "title": "t",
+        "body": 42
+      },
+      "problem": "the body is no string: pass the card's HTML as one string"
+    },
+    {
+      "args": {
+        "title": "t",
+        "actions": "go"
+      },
+      "problem": "actions is no list: pass [] or 2 to 3 actions"
+    },
+    {
+      "args": {
+        "title": "t",
+        "actions": [
+          {
+            "id": "go",
+            "label": "Go",
+            "default": true
+          }
+        ]
+      },
+      "problem": "a card has no action or 2 to 3 actions, not 1: add or drop actions"
+    },
+    {
+      "args": {
+        "title": "t",
+        "actions": [
+          {
+            "id": "go",
+            "label": "Ship it",
+            "default": true
+          },
+          {
+            "id": "wait",
+            "label": "Wait"
+          },
+          {
+            "id": "c",
+            "label": "C"
+          },
+          {
+            "id": "d",
+            "label": "D"
+          }
+        ]
+      },
+      "problem": "a card has no action or 2 to 3 actions, not 4: add or drop actions"
+    },
+    {
+      "args": {
+        "title": "t",
+        "actions": [
+          {
+            "id": "go",
+            "label": "Go",
+            "default": true
+          },
+          "wait"
+        ]
+      },
+      "problem": "action 2 is no object: pass {id, label, default?, danger?}"
+    },
+    {
+      "args": {
+        "title": "t",
+        "actions": [
+          {
+            "id": "Go",
+            "label": "Go",
+            "default": true
+          },
+          {
+            "id": "wait",
+            "label": "Wait"
+          }
+        ]
+      },
+      "problem": "action 1's id \"Go\" is not kebab-case: use lowercase words joined by dashes, at most 64 characters"
+    },
+    {
+      "args": {
+        "title": "t",
+        "actions": [
+          {
+            "id": "go",
+            "label": " ",
+            "default": true
+          },
+          {
+            "id": "wait",
+            "label": "Wait"
+          }
+        ]
+      },
+      "problem": "action 1 has no label: give it the button's words"
+    },
+    {
+      "args": {
+        "title": "t",
+        "actions": [
+          {
+            "id": "go",
+            "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "default": true
+          },
+          {
+            "id": "wait",
+            "label": "Wait"
+          }
+        ]
+      },
+      "problem": "action 1's label is over 40 characters: shorten it"
+    },
+    {
+      "args": {
+        "title": "t",
+        "actions": [
+          {
+            "id": "go",
+            "label": "Go",
+            "default": "yes"
+          },
+          {
+            "id": "wait",
+            "label": "Wait"
+          }
+        ]
+      },
+      "problem": "action 1's default is no boolean: pass true or false"
+    },
+    {
+      "args": {
+        "title": "t",
+        "actions": [
+          {
+            "id": "go",
+            "label": "Go",
+            "default": true
+          },
+          {
+            "id": "go",
+            "label": "Again"
+          }
+        ]
+      },
+      "problem": "the action id \"go\" is named twice: give each action its own id"
+    },
+    {
+      "args": {
+        "title": "t",
+        "actions": [
+          {
+            "id": "go",
+            "label": "Go"
+          },
+          {
+            "id": "wait",
+            "label": "Wait"
+          }
+        ]
+      },
+      "problem": "a card with actions has exactly one default, not 0: mark the recommended action \"default\": true"
+    },
+    {
+      "args": {
+        "title": "t",
+        "actions": [
+          {
+            "id": "go",
+            "label": "Go",
+            "default": true
+          },
+          {
+            "id": "wait",
+            "label": "Wait",
+            "default": true
+          }
+        ]
+      },
+      "problem": "a card with actions has exactly one default, not 2: mark the recommended action \"default\": true"
+    }
   ]
 }

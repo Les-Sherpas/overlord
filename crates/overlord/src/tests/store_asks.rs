@@ -5,8 +5,9 @@ use std::sync::Arc;
 use crate::rpc::backend::AskSink;
 use crate::store::asks::{
     Ask, AskKind, AskLine, AskRecord, AskState, MAX_TOOL_FORM, StoreAsks, ask_of, asks_by_request,
-    asks_of_session, gone_asks, gone_tool_asks, keep_ask, pending_ask_json, pending_asks,
-    raise_tool_ask, reopen_ask, settle_ask, tool_answer_text, undelivered_ask, withdraw_ask,
+    asks_of_session, card_answer_text, gone_asks, gone_tool_asks, keep_ask, pending_ask_json,
+    pending_asks, raise_card, raise_tool_ask, reopen_ask, settle_ask, tool_answer_text,
+    undelivered_ask, withdraw_ask,
 };
 use crate::store::sessions::{NewSession, add_worker};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};

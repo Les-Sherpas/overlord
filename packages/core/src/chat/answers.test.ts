@@ -24,6 +24,67 @@ const ANSWERED =
 const DISMISSED =
   "[ask k2] The user dismissed your ask without answering it. Don't ask it again unless something changed.";
 
+function card(call: string, buttons = true, id = "tasks"): TranscriptEntry {
+  return {
+    action_card: {
+      actions: buttons
+        ? [
+            { danger: false, default: true, id: "ship", label: "Ship it" },
+            { danger: false, default: false, id: "wait", label: "Wait" },
+          ]
+        : [],
+      id,
+      title: "Tasks v2",
+    },
+    at: 1,
+    call: { id: call, name: "card" },
+    id: "c",
+    key: "c:1",
+    role: "card",
+    text: "Tasks v2",
+    ts: null,
+  };
+}
+
+// The messages overlordd sends for a card (`card_answer_text`).
+const CLICKED = '[ask c1] Card "Tasks v2": the user chose "Ship it" (ship).';
+const CLICKED_WITH_NOTE =
+  '[ask c2] Card "Tasks v2": the user chose "Wait" (wait).\nTheir note: after the demo\nand the lunch';
+const CARD_DISMISSED =
+  '[ask c3] the user dismissed your card "Tasks v2" without choosing. Don\'t raise it again unless something changed.';
+
+describe("outcomesOf cards", () => {
+  it("reads a card's click, its note and its dismissal, and a card never supersedes an ask", () => {
+    const out = outcomesOf([
+      ask("k1"),
+      card("c1"),
+      card("c2"),
+      card("c3"),
+      user(CLICKED),
+      user(CLICKED_WITH_NOTE),
+      user(CARD_DISMISSED),
+    ]);
+    expect(out.answers.get("c1")).toEqual({ kind: "answered", lines: ['Chose "Ship it"'] });
+    expect(out.answers.get("c2")).toEqual({
+      kind: "answered",
+      lines: ['Chose "Wait"', "Note: after the demo\nand the lunch"],
+    });
+    expect(out.answers.get("c3")).toEqual({ kind: "dismissed" });
+    expect([...out.asked].sort()).toEqual(["c1", "c2", "c3", "k1"]);
+    expect(out.superseded.size).toBe(0);
+  });
+
+  it("a card raised again with its id revises the earlier one, whatever its call", () => {
+    const first = card("c1");
+    const again = card("c2");
+    expect([...outcomesOf([first, card("c3", true, "notes"), again]).revised]).toEqual(["c1"]);
+  });
+
+  it("a display-only card asks nothing, so no answer is placed on it", () => {
+    expect(outcomesOf([card("c1", false)]).asked.size).toBe(0);
+  });
+});
+
 describe("outcomesOf", () => {
   it("reads each ask's answer lines, or its dismissal, from the message that answers it", () => {
     const { answers } = outcomesOf([ask("k1"), ask("k2"), user(ANSWERED), user(DISMISSED)]);

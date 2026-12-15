@@ -20,7 +20,7 @@ use crate::secrets::age;
 use crate::telemetry::config as otel;
 
 /// The environment variables the file may set.
-pub const DAEMON_SETTINGS: [&str; 52] = [
+pub const DAEMON_SETTINGS: [&str; 53] = [
     "OVERLORD_JOB_CONSUMERS",
     "OVERLORD_BACKUP_TARGET",
     BACKUP_WORKSPACE,
@@ -51,6 +51,7 @@ pub const DAEMON_SETTINGS: [&str; 52] = [
     "OVERLORD_VIGIE_HOME",
     "OVERLORD_PLUGIN_DEV_DIRS",
     "OVERLORD_PLUGIN_MARKETPLACE",
+    crate::plugins::screenshot::CHROME_ENV,
     MCP_CHECK_EVERY,
     MCP_RELOAD_LIMIT,
     VERB_TIMEOUT,
@@ -463,6 +464,23 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
             Ok(daemon_setting(env, crate::plugins::dev::DEV_DIRS_ENV)?.unwrap_or_default())
         },
         check: |_, v| crate::plugins::dev::check_dev_dirs(v),
+        warning: None,
+        control: text_mono,
+        fallback: Some(String::new),
+    },
+    DaemonRow {
+        id: crate::plugins::screenshot::CHROME_ID,
+        name: crate::plugins::screenshot::CHROME_ENV,
+        section: Section::Panel,
+        label: "Chrome for plugin screenshots",
+        note: || {
+            "For every workspace on this Mac: the Chrome or Chromium `overlord plugin screenshot` renders a plugin's screens with, an absolute path or a program on PATH. Empty: the Chrome omp downloaded (~/.omp/puppeteer), else google-chrome or chromium on PATH.".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| {
+            Ok(daemon_setting(env, crate::plugins::screenshot::CHROME_ENV)?.unwrap_or_default())
+        },
+        check: |_, _| Ok(()),
         warning: None,
         control: text_mono,
         fallback: Some(String::new),

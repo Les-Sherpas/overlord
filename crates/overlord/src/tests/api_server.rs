@@ -16,7 +16,7 @@ use crate::rpc::backend::{Backend, BoxFuture, WatchStream};
 use crate::rpc::protocol::{Foreground, StatusReply};
 use crate::rpc::watch::WatchCursor;
 use crate::store::asks::{
-    Ask, AskState, add_ask, ask_of, gone_asks, keep_ask, raise_tool_ask, withdraw_ask,
+    Ask, AskState, add_ask, ask_of, gone_asks, keep_ask, raise_card, raise_tool_ask, withdraw_ask,
 };
 use crate::store::overrides::{ModelOverride, override_of, put_override};
 use crate::store::sessions::{NewSession, add_worker, session_load};

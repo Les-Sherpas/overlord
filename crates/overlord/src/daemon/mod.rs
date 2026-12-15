@@ -702,6 +702,12 @@ fn spawn_host_probes(env: &Env) {
         let exec = overlord_core::RealExec::new(env.clone());
         crate::plugins::marketplace::migrate_at_start(&env, &exec);
     });
+    // The personal plugin workspace and its authoring skill, as this release ships them (crate::plugins::personal).
+    let env = env.clone();
+    tokio::task::spawn_blocking(move || {
+        let exec = overlord_core::RealExec::new(env.clone());
+        crate::plugins::personal::seed(&env, &exec);
+    });
 }
 
 /// Before `hosting.resume()` and the boot loop's restore: each legacy scout or triager home leaves the hosting (the

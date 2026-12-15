@@ -178,6 +178,10 @@ const TABLE: &[Entry] = &[
     // Asks, read by the id their `[ask <id>]` message names.
     entry("ask show", MAIN),
     entry("ask list", MAIN),
+    // A plugin's author, the main session writing one included: check, lint and look at a folder.
+    entry("plugin check", MAIN),
+    entry("plugin lint", MAIN),
+    entry("plugin screenshot", MAIN),
     // Merge slots. A tool has no checkout whose `origin` names the repository: `repo` is required.
     shaped("merge order", BUILDER_MAIN, &[], &["repo"]),
     entry("merge attach", BUILDER_MAIN),

@@ -2,6 +2,9 @@
 //! - `overlord ask raise`, the hidden verb its `ask` tool calls: stdin one JSON request `{"call": <tool call id>,
 //!   "html": <form>}`, stdout `{"id": <ask id>}`. The ask is kept until the user answers it (`store::asks::raise_tool_ask`),
 //!   under that tool call id; only the workspace's main session, proven, may raise one.
+//! - `overlord ask card`, the hidden verb the `card` tool calls: stdin `{"call": <tool call id>, "args": <the call's
+//!   arguments>}`, stdout `{"id": <ask id, null for a display-only card>, "card": <the card as kept>}`
+//!   (`store::asks::raise_card`). Any session, proven, may show a card; only the main session's may carry buttons.
 //! - `ask show --id <id>` and `ask list`: an ask read back by that id, the one its `[ask <id>]` message names, so the
 //!   main session knows which question an answer or a dismissal settles without guessing. The workspace's main session,
 //!   the session that asked and the user read them; any other session is refused.
@@ -12,9 +15,10 @@ use overlord_db::Db;
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Keyed, LeafKind, Output, Registry};
-use crate::caller::{Caller, Gate, require_main};
+use crate::caller::{Caller, Gate, require_main, require_session};
 use crate::store::asks::{
-    AskLine, AskRecord, AskRow, asks_by_request, asks_of_session, raise_tool_ask,
+    AskLine, AskRecord, AskRow, CARD_GATE, asks_by_request, asks_of_session, raise_card,
+    raise_tool_ask,
 };
 use crate::store::sessions::{find_session, main_name};
 
@@ -134,5 +138,12 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
         "the main session's ask, kept for the user until they answer it (stdin: {\"call\": …, \"html\": …}; stdout: {\"id\": …})",
         Vec::new(),
         Handler::async_fn(ask_raise),
+    )?;
+    registry.add_hidden(
+        "ask card",
+        LeafKind::Keyed,
+        "a session's action card, shown in the chat; the main session's with buttons kept until the user clicks one (stdin: {\"call\": …, \"args\": …}; stdout: {\"id\": …, \"card\": …})",
+        Vec::new(),
+        Handler::async_fn(ask_card),
     )
 }

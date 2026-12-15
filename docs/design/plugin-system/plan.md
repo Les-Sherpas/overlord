@@ -19,6 +19,7 @@ T6  Decisions                                  ◀ T4
 T7  Chantiers                                 ◀ T4
 T8  Messages, Actions                          ◀ T6, T7
 T9  SDK, template, dev folders, plugin check   ◀ T1
+T10 agent-made plugins                         ◀ T2, T9
 ```
 
 Brief, Files, Artifacts, Notifications, Terminal and the item tabs are core and have no ticket (README section 10).
@@ -254,3 +255,23 @@ The ticket starts with the design rule's critique.
 
 This is proposed to the main session as an omp-side change. It is additive: a `schemaVersion` field and a documented
 JSON Schema for `omp plugin list --json`. It never blocks T1, which reads the current shape into a typed struct.
+
+## T10: Agent-made plugins
+
+**Depends:** T2, T9.
+
+**Files**
+
+- `crates/overlord/src/plugins/personal.rs` and `crates/overlord/templates/personal-plugins/`: the personal workspace,
+  seeded at overlordd's start, with its `AGENTS.md` and the `overlord-plugin` skill; its plugin folders added to
+  `dev_dirs` (README section 13).
+- `overlord plugin lint <dir>` and `overlord plugin screenshot <dir>`, and the tools `plugin_check`, `plugin_lint`,
+  `plugin_screenshot`.
+- The `card` tool: an action card in the chat, its buttons' answer back to the main session as a message.
+
+**Acceptance**
+
+- Seeding is idempotent, rewrites drifted template files, and keeps the user's plugin folders and git history.
+- A personal plugin with permissions is `needs_review`, its frame refused until the web user allows its exact grant
+  key, and no token caller can allow it.
+- A worker's card has no buttons.

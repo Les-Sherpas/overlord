@@ -1,7 +1,8 @@
 /**
- * How each of the main session's asks ended, read from the conversation itself, so a reload shows the same: overlordd sends
- * The user's answer to the main session as a message opening with `[ask <call id>]` (`crates/overlord/src/store/asks.rs`
- * `tool_answer_text`): their answers line by line, then the form data; or a dismissal.
+ * How each of the main session's asks and cards ended, read from the conversation itself, so a reload shows the same:
+ * overlordd sends the user's answer to the main session as a message opening with `[ask <call id>]`
+ * (`crates/overlord/src/store/asks.rs` `tool_answer_text`, `card_answer_text`): their answers line by line, then the form
+ * data; a card's click and note; or a dismissal.
  */
 import type { TranscriptEntry } from "@overlord/api/events";
 import type { PendingAsk } from "../asks/reply";
@@ -18,11 +19,20 @@ export function answeredCall(text: string): string | null {
   return MARKER.exec(text)?.[1] ?? null;
 }
 
+/** A card's click, as `card_answer_text` writes it: `Card "<title>": the user chose "<label>" (<action id>).`, then a note. */
+const CARD_CLICK =
+  /^Card ".*": the user chose "(.*)" \([a-z0-9-]+\)\.(?:\nTheir note: ([\s\S]*))?$/u;
+
 /** One answer message read: the answer lines above its data, or a dismissal. */
 function answerOf(text: string): Answer {
   const body = text.replace(MARKER, "");
-  if (/^[^\n]*dismissed your ask/u.test(body)) {
+  if (/^[^\n]*dismissed your (?:ask|card)/u.test(body)) {
     return { kind: "dismissed" };
+  }
+  const click = CARD_CLICK.exec(body);
+  if (click !== null) {
+    const [, label = "", note] = click;
+    return { kind: "answered", lines: [`Chose "${label}"`, ...(note ? [`Note: ${note}`] : [])] };
   }
   const [words = ""] = body.split("\n```json");
   const lines = words
@@ -44,8 +54,10 @@ export type AskOutcomes = {
    * with no row waiting was superseded by it.
    */
   readonly superseded: ReadonlySet<string>;
-  /** Every ask drawn, by call id: an answer to one of them is its card's to show. */
+  /** Every ask and card with buttons drawn, by call id: an answer to one of them is its card's to show. */
   readonly asked: ReadonlySet<string>;
+  /** The cards a later card of the same id revises: overlordd keeps only the newest one open. */
+  readonly revised: ReadonlySet<string>;
 };
 
 /** Every ask's outcome in `entries`. */
@@ -55,6 +67,8 @@ export function outcomesOf(entries: readonly TranscriptEntry[]): AskOutcomes {
   const superseded = new Set<string>();
   const open: string[] = [];
   const asked = new Set<string>();
+  const revised = new Set<string>();
+  const cardCalls = new Map<string, string>();
   let newest: string | null = null;
   for (const entry of entries) {
     if (entry.role === "ask" && entry.call !== undefined && entry.call !== null) {
@@ -64,6 +78,18 @@ export function outcomesOf(entries: readonly TranscriptEntry[]): AskOutcomes {
       newest = entry.call.id;
       open.push(entry.call.id);
       asked.add(entry.call.id);
+    } else if (entry.role === "card" && entry.call != null && entry.action_card != null) {
+      // A card with buttons waits for its click as an ask does, but another ask never supersedes it; only a card of its
+      // own id does, and it is then the newer one that stays open.
+      const earlier = cardCalls.get(entry.action_card.id);
+      if (earlier !== undefined) {
+        revised.add(earlier);
+      }
+      cardCalls.set(entry.action_card.id, entry.call.id);
+      if (entry.action_card.actions.length > 0) {
+        open.push(entry.call.id);
+        asked.add(entry.call.id);
+      }
     } else if (entry.role === "user") {
       for (const id of open) {
         followed.add(id);
@@ -75,7 +101,7 @@ export function outcomesOf(entries: readonly TranscriptEntry[]): AskOutcomes {
       }
     }
   }
-  return { answers, asked, followed, superseded };
+  return { answers, asked, followed, revised, superseded };
 }
 
 /**

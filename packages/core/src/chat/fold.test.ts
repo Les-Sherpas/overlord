@@ -896,6 +896,67 @@ describe("asks", () => {
   });
 });
 
+describe("action cards", () => {
+  const call = (id: string, args: string | Record<string, unknown>) => ({
+    arguments: args,
+    id,
+    name: "card",
+    type: "toolCall" as const,
+  });
+  const actions = [
+    { default: true, id: "ship", label: " Ship it " },
+    { id: "wait", label: "Wait" },
+  ];
+  const shown = {
+    content: [
+      call("a1", { actions, body: "<p>Ready</p>", id: "tasks", title: "Tasks v2" }),
+      call("a2", { title: "Report" }),
+      call("a3", { actions: [{ default: true, id: "ship", label: "Ship" }], title: "One action" }),
+      // Still streaming: its arguments are JSON text cut short.
+      call("a4", '{"title":"Tas'),
+    ],
+    role: "assistant",
+    timestamp: AT,
+  };
+
+  it("maps a card the shared rule accepts, with its id, body and buttons, and any other call to a tool line", () => {
+    expect(
+      messageEntries(shown).map((e) => [e.role, e.text, e.call?.id ?? null, e.action_card ?? null]),
+    ).toEqual([
+      [
+        "card",
+        "Tasks v2",
+        "a1",
+        {
+          actions: [
+            { danger: false, default: true, id: "ship", label: "Ship it" },
+            { danger: false, default: false, id: "wait", label: "Wait" },
+          ],
+          body: "<p>Ready</p>",
+          id: "tasks",
+          title: "Tasks v2",
+        },
+      ],
+      ["card", "Report", "a2", { actions: [], id: "a2", title: "Report" }],
+      ["tool", "card", "a3", null],
+      ["tool", "card", "a4", null],
+    ]);
+  });
+
+  it("draws no result for a shown card, and keeps a refused one's as a failed call", () => {
+    const result = (isError: boolean) => ({
+      content: [{ text: "r", type: "text" as const }],
+      isError,
+      role: "toolResult",
+      timestamp: AT + 1,
+      toolCallId: "a1",
+      toolName: "card",
+    });
+    expect(messageEntries(result(false))).toEqual([]);
+    expect(messageEntries(result(true)).map((e) => e.role)).toEqual(["result"]);
+  });
+});
+
 describe("ticket cards", () => {
   const call = (id: string, name: string, args: string | Record<string, unknown>) => ({
     arguments: args,

@@ -677,8 +677,18 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             ])),
         ])),
         ("plugin", group("plugin: tools for plugin authors", vec![
-            ("check", bare_verb("Check a plugin folder: its plugin.json against Agent Plugins 1.0.0 and its Overlord block against the plugin contract's schema, and that every screen's entry is a file inside web/. Prints {dir, ok, name, version, state, errors: [{pointer, message}]} with each problem as a JSON pointer into plugin.json; exits 1 unless the plugin is ok.", vec![
-                Opt::positional("dir").help("the plugin's folder, the one holding plugin.json"),
+            ("check", bare_verb("Check a plugin folder: plugin.json and its Overlord block against their schemas, every screen's entry a file in web/. Prints {dir, ok, name, version, state, errors: [{pointer, message}]}; exits 1 unless ok.", vec![
+                Opt::positional("dir").help("plugin folder"),
+            ])),
+            ("lint", bare_verb("Lint a plugin folder for what the sandbox or the house style refuses, with the check's errors. Prints {ok, findings: [{severity, rule, file, line?, message, fix}]}; exits 1 on any error.", vec![
+                Opt::positional("dir").help("plugin folder"),
+            ])),
+            ("screenshot", bare_verb("Render a plugin's screens to PNGs in a headless Chrome, as the dock frames them. Prints {dir, rendered, shots: [{screen, scheme, path, rendered}], errors}.", vec![
+                Opt::positional("dir").help("plugin folder"),
+                Opt::string("screen").help("one screen's id; default: all"),
+                Opt::string("scheme").choices(["light", "dark", "both"]).default_str("light").help("colour scheme"),
+                Opt::int("width").default_int(420).help("CSS pixels, 200 to 4000"),
+                Opt::int("height").default_int(800).help("CSS pixels, 200 to 4000"),
             ])),
         ])),
         ("api", group("api: a session's read-only look at overlordd's API, for a live check after a deploy", vec![
