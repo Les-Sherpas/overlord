@@ -1,0 +1,14 @@
+{
+  "notice": "task-link",
+  "version": 2,
+  "task": "example-task",
+  "event": "check-red",
+  "slot": 6,
+  "repo": "acme/widgets",
+  "pr": 41,
+  "head": "3333333333333333333333333333333333333333",
+  "check": "rust",
+  "url": "https://github.com/acme/widgets/actions/runs/1003/job/2004",
+  "failed_step": null,
+  "on": "push"
+}

@@ -1,0 +1,9 @@
+{
+  "notice": "task-link",
+  "version": 2,
+  "task": "example-task",
+  "event": "pr-closed",
+  "slot": 7,
+  "repo": "acme/widgets",
+  "pr": 42
+}

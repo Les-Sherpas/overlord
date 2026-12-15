@@ -3,6 +3,7 @@
 
 use super::github::{Commit, Run};
 use super::state::FlakyRun;
+use crate::notice::{CI_LOG_ORIGIN, UNTRUSTED_NOTE, untrusted};
 use crate::sha::short;
 use crate::watch429::ticket::plain;
 
@@ -168,7 +169,8 @@ fn jobs_section(f: &Failure) -> String {
     if f.jobs.is_empty() {
         return "No check of the run is red any more: read the run's page.".to_owned();
     }
-    f.jobs
+    let jobs = f
+        .jobs
         .iter()
         .map(|j| {
             let step = j
@@ -176,14 +178,15 @@ fn jobs_section(f: &Failure) -> String {
                 .as_deref()
                 .map_or_else(String::new, |s| format!(", step `{}`", plain(s)));
             format!(
-                "### {}{step}\n{}\n\n```\n{}\n```",
+                "### {}{step}\n{}\n\n{}",
                 plain(&j.name),
                 j.url,
-                plain(&j.excerpt)
+                untrusted(CI_LOG_ORIGIN, &format!("```\n{}\n```", plain(&j.excerpt)))
             )
         })
         .collect::<Vec<_>>()
-        .join("\n\n")
+        .join("\n\n");
+    format!("{UNTRUSTED_NOTE}\n\n{jobs}")
 }
 
 fn merges_section(since: &Since, failed: &Run) -> String {
@@ -416,7 +419,8 @@ mod tests {
         for part in [
             "on its first run and again on its restart: https://github.com/o/r/actions/runs/7",
             "### main / rust, step `test`\nhttps://github.com/o/r/actions/runs/7",
-            "test foo ... FAILED",
+            UNTRUSTED_NOTE,
+            "<untrusted origin=\"github-actions-log\">\n```\ntest foo ... FAILED\n```\n</untrusted>",
             "Last green run: https://github.com/o/r/actions/runs/5 at 1111111",
             "- 0000000 fix: change 1 (#1) (Ada)",
             "runs/6 at 2222222: main / web failed and passed on its restart",
