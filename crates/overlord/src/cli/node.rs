@@ -11,9 +11,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use overlord_core::Error;
 use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_core::state::StateDir;
+use overlord_core::{Env, Error};
 use overlord_db::Db;
 use overlord_node_proto::session::{SpawnSpec, StreamingBehavior};
 use overlord_node_proto::{
@@ -431,6 +431,7 @@ async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
     let launches = Arc::new(RowLaunches {
         db: Mutex::new(db),
         key: key.clone(),
+        env: ctx.env.clone(),
         now: ctx.now,
         tokens: Mutex::new(Vec::new()),
     });
@@ -516,12 +517,16 @@ fn movable(db: &Db, key: &str, session: &str) -> Result<(), Error> {
     }
 }
 
-/// What a moved session starts with: its row's profile and model, its session layer with a token issued for that start
-/// (the node completes it with the central's URL), and its row saying where it runs now. On a node a session runs with
-/// its session layer only, as `node spawn` starts one: the central's system prompt files are paths on the central.
+/// What a moved session starts with: its row's profile and model, its session layer with a token issued for that start,
+/// and its row saying where it runs now. On a node a session runs with its session layer only, as `node spawn` starts
+/// one: the node completes it with the central's URL as the node reaches it, and the central's system prompt files are
+/// paths on the central. Here it also gets `OVERLORD_URL` (`bind::session_env`): without it the `overlord` MCP entry
+/// (`${OVERLORD_URL}/api/mcp`) is no URL, and the session has no `mcp__overlord_*` tool.
 struct RowLaunches {
     db: Mutex<Db>,
     key: String,
+    /// overlordd's environment, which names the URL a session on this machine reaches it at.
+    env: Env,
     now: f64,
     /// Every token issued, the last the one the session runs on.
     tokens: Mutex<Vec<String>>,
@@ -546,7 +551,19 @@ impl Launches for RowLaunches {
         let mut spec = SpawnSpec::blank(session);
         spec.label = Some(session.to_owned());
         spec.model = model;
-        spec.env = crate::bind::session_layer(session, Some(profile), false, &self.key, &token);
+        spec.env = match on {
+            Place::Central => crate::bind::session_env(
+                session,
+                Some(profile),
+                false,
+                &self.key,
+                &self.env,
+                &token,
+            ),
+            Place::Node { .. } => {
+                crate::bind::session_layer(session, Some(profile), false, &self.key, &token)
+            }
+        };
         self.tokens
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -679,6 +696,7 @@ async fn revoke_verb(mut ctx: Ctx) -> Result<Output, Error> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use overlord_core::Env;
     use overlord_db::testdb;
 
     use std::sync::Mutex;
@@ -806,6 +824,7 @@ mod tests {
         let launches = RowLaunches {
             db: Mutex::new(db),
             key: KEY.to_owned(),
+            env: Env::empty(),
             now: 5.0,
             tokens: Mutex::new(Vec::new()),
         };
@@ -920,6 +939,7 @@ mod tests {
         let launches = RowLaunches {
             db: Mutex::new(db),
             key: KEY.to_owned(),
+            env: Env::empty().with("OVERLORD_URL", "http://127.0.0.1:7380"),
             now: 2.0,
             tokens: Mutex::new(Vec::new()),
         };
@@ -927,9 +947,15 @@ mod tests {
         let spec = launches.launch("Remote", &Place::Central).unwrap();
         let token = launches.tokens.lock().unwrap().last().unwrap().clone();
         assert_eq!(spec.model.as_deref(), Some("p/m"));
+        let mut want =
+            crate::bind::session_layer("Remote", Some(Profile::Worker), false, KEY, &token);
+        want.insert(
+            "OVERLORD_URL".to_owned(),
+            "http://127.0.0.1:7380".to_owned(),
+        );
         assert_eq!(
-            spec.env,
-            crate::bind::session_layer("Remote", Some(Profile::Worker), false, KEY, &token)
+            spec.env, want,
+            "a session moved back here reaches overlordd's `/api/mcp` at this machine's URL"
         );
         let db = launches.db.lock().unwrap();
         assert!(
@@ -943,7 +969,12 @@ mod tests {
             id: overlord_node_proto::NodeId("n-desk".to_owned()),
             name: "desk".to_owned(),
         };
-        launches.launch("Remote", &node).unwrap();
+        let on_node = launches.launch("Remote", &node).unwrap();
+        assert!(
+            !on_node.env.contains_key("OVERLORD_URL"),
+            "the node binds the URL it reaches the central at: {:?}",
+            on_node.env.keys()
+        );
         assert_eq!(
             node_sessions(&launches.db.lock().unwrap(), KEY).unwrap(),
             [("Remote".to_owned(), "desk".to_owned())].into()
