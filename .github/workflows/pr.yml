@@ -90,6 +90,10 @@ jobs:
         run: |
           . scripts/ci/linux-env-rust.sh
           just check-light
+      - name: just check-macos
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          just check-macos
       # What `just check`'s workspace clippy checks: every lint of every workspace target, any warning an error at the
       # end of the build (`build.warnings`). The Mac-only overlord-app's bin outside its tests is no test target, so it
       # is linted on its own.
