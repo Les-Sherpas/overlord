@@ -1,9 +1,7 @@
 //! git: the directory and branch a command line leaves, a push to a protected branch, and the orchestrator's one push:
 //! the renumber a land asked of it ([`orchestrator_push`]).
 //!
-//! Left out (removed with the pipeline): `judgePush`'s `pipelineHit("push", …)` calls; the protected-branch checks
-//! around them stay, and so do the probe reads before them. `physicalPath` is `Probe::physical_path`. A relative
-//! `TMPDIR`/`TMP` resolves against the command's directory, where node's `resolve(value)` took the process's.
+//! A relative `TMPDIR`/`TMP` resolves against the command's directory, not the process's.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -15,8 +13,9 @@ use crate::guard::target::in_scratch_area;
 use crate::guard::{RepoForm, Rule, Run, ScanKind};
 
 use super::context::{
-    Check, Ctx, HEADS_PREFIX, OPAQUE, SHORT_FLAGS, Stop, copy_defs, current_branch, deeper,
-    documentalist, hit, holds_git_config, is_protected, orchestrator, record, scratch, shell_line,
+    Check, Ctx, DefKey, HEADS_PREFIX, OPAQUE, SHORT_FLAGS, Stop, copy_defs, current_branch, deeper,
+    documentalist, hit, holds_git_config, is_protected, orchestrator, prefixed, record, scratch,
+    shell_line,
 };
 use super::expand::split_words;
 use super::writes::outside_main;
@@ -377,10 +376,7 @@ fn git_handed(args: &[String], ctx: &mut Ctx<'_>, mut handed: HandedConfig) -> C
         return Ok(None);
     }
     if documentalist(ctx.who) && refused_to_documentalist(sub, &cwd, ctx)? {
-        let words: Vec<String> = std::iter::once("git".to_owned())
-            .chain(args.iter().cloned())
-            .collect();
-        return Ok(Some(hit(Rule::DocumentalistDelivery, &words)));
+        return Ok(Some(hit(Rule::DocumentalistDelivery, &git_words(args))));
     }
     if outside_main(ctx.who)
         && (runs_command
@@ -389,7 +385,8 @@ fn git_handed(args: &[String], ctx: &mut Ctx<'_>, mut handed: HandedConfig) -> C
     {
         return Ok(Some(hit(Rule::GitControlWrite, &git_words(args))));
     }
-    let c = Ctx {
+    // git's own context, in its `-C` directory; `ctx` stays the shell's, whose line state the call writes.
+    let git_ctx = Ctx {
         cwd: cwd.clone(),
         ..ctx.clone()
     };
@@ -397,17 +394,17 @@ fn git_handed(args: &[String], ctx: &mut Ctx<'_>, mut handed: HandedConfig) -> C
         // The probe answers with the URLs this command is about to replace.
         ctx.remotes_written.set(true);
     }
-    let key = format!("git:{sub}");
+    let key = DefKey::GitAlias(sub.clone());
     if let Some(alias) = alias_of(sub, &key, &handed.aliases, &cwd, ctx)? {
-        let mut inner = deeper(&c, Some(key.as_str()), None);
+        let mut inner = deeper(&git_ctx, Some(key), None);
         if let Some(text) = alias.strip_prefix('!') {
             if handed.aliases.is_empty() && handed.injected.is_empty() {
-                return (c.run_text)(&shell_line(text, rest), &mut inner);
+                return (git_ctx.run_text)(&shell_line(text, rest), &mut inner);
             }
             let mut child = shell_alias_child(&inner, &handed);
-            return (c.run_text)(&shell_line(text, rest), &mut child);
+            return (git_ctx.run_text)(&shell_line(text, rest), &mut child);
         }
-        let mut words = split_words(&alias, &c)?;
+        let mut words = split_words(&alias, &git_ctx)?;
         words.extend_from_slice(rest);
         return git_handed(&words, &mut inner, handed);
     }
@@ -422,7 +419,7 @@ fn git_handed(args: &[String], ctx: &mut Ctx<'_>, mut handed: HandedConfig) -> C
     if refused_git.is_some() {
         return Ok(refused_git);
     }
-    subcommand(sub, args, rest, &c, !handed.injected.is_empty())
+    subcommand(sub, args, rest, &git_ctx, !handed.injected.is_empty())
 }
 
 /// What a shell alias runs in when its git call was handed config: `GIT_CONFIG_PARAMETERS` set, which refuses a push
@@ -434,7 +431,7 @@ fn shell_alias_child<'a>(inner: &Ctx<'a>, handed: &HandedConfig) -> Ctx<'a> {
         .insert("GIT_CONFIG_PARAMETERS".to_owned(), OPAQUE.to_owned());
     let mut aliases = inner.aliases_written.borrow().clone();
     for (name, value) in &handed.aliases {
-        aliases.insert(format!("git:{name}"), value.clone());
+        aliases.insert(DefKey::GitAlias(name.clone()), value.clone());
     }
     Ctx {
         defs: Rc::new(RefCell::new(defs)),
@@ -445,40 +442,44 @@ fn shell_alias_child<'a>(inner: &Ctx<'a>, handed: &HandedConfig) -> Ctx<'a> {
 
 /// `git <args>`, as a refusal shows it.
 fn git_words(args: &[String]) -> Vec<String> {
-    std::iter::once("git".to_owned())
-        .chain(args.iter().cloned())
-        .collect()
+    prefixed("git", args)
 }
 
 /// What `git <sub> <rest>` does to the line's state, and a push's verdict. `args` are git's own words, the global
 /// options included; `injected` whether they hand git config ([`GitGlobals::injected`]).
-fn subcommand(sub: &str, args: &[String], rest: &[String], c: &Ctx<'_>, injected: bool) -> Check {
+fn subcommand(
+    sub: &str,
+    args: &[String],
+    rest: &[String],
+    git_ctx: &Ctx<'_>,
+    injected: bool,
+) -> Check {
     match sub {
         "checkout" | "switch" => {
-            checkout(rest, c);
+            checkout(rest, git_ctx);
             Ok(None)
         }
         "worktree" => {
-            worktree(rest, c);
+            worktree(rest, git_ctx);
             Ok(None)
         }
         "config" => {
-            if orchestrator(c.who) && orchestrator_config_write(rest, c)? {
+            if orchestrator(git_ctx.who) && orchestrator_config_write(rest, git_ctx)? {
                 return Ok(Some(hit(Rule::OrchestratorPush, &git_words(args))));
             }
-            define_alias(rest, c)
+            define_alias(rest, git_ctx)
         }
         "push" | "send-pack" => {
             let words = git_words(args);
-            if injected || holds_git_config(c)? {
+            if injected || holds_git_config(git_ctx)? {
                 return Ok(Some(hit(Rule::GitConfigInjected, &words)));
             }
-            match push(rest, c, &words)? {
+            match push(rest, git_ctx, &words)? {
                 Some(refused) => Ok(Some(refused)),
-                None => secret_scan(ScanKind::Push, c),
+                None => secret_scan(ScanKind::Push, git_ctx),
             }
         }
-        "commit" => secret_scan(ScanKind::Commit, c),
+        "commit" => secret_scan(ScanKind::Commit, git_ctx),
         _ => Ok(None),
     }
 }
@@ -486,11 +487,11 @@ fn subcommand(sub: &str, args: &[String], rest: &[String], c: &Ctx<'_>, injected
 /// A session's `git commit` or `git push` whose change holds a value a credential grant handed out: refused under
 /// `secret-scan`, naming each `file:line` and what the value is, never the value. A command that is not a session's
 /// is not scanned.
-fn secret_scan(kind: ScanKind, c: &Ctx<'_>) -> Check {
-    if !c.who.is_session() {
+fn secret_scan(kind: ScanKind, git_ctx: &Ctx<'_>) -> Check {
+    if !git_ctx.who.is_session() {
         return Ok(None);
     }
-    let found = c.probe.vault_scan(&c.cwd, kind)?;
+    let found = git_ctx.probe.vault_scan(&git_ctx.cwd, kind)?;
     if found.is_empty() {
         return Ok(None);
     }
@@ -559,7 +560,7 @@ fn orchestrator_config_write(args: &[String], ctx: &Ctx<'_>) -> Result<bool, Sto
 /// command is never an alias, nor is an alias inside its own expansion.
 fn alias_of(
     sub: &str,
-    key: &str,
+    key: &DefKey,
     inline: &BTreeMap<String, String>,
     cwd: &str,
     ctx: &Ctx<'_>,
@@ -597,7 +598,7 @@ fn define_alias(args: &[String], ctx: &Ctx<'_>) -> Check {
     else {
         return Ok(None);
     };
-    let key = format!("git:{name}");
+    let key = DefKey::GitAlias(name.to_owned());
     if args.iter().any(|a| a == "--unset" || a == "--unset-all") {
         ctx.aliases_written.borrow_mut().remove(&key);
         return Ok(None);

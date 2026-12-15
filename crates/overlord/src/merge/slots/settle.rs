@@ -1,6 +1,6 @@
 //! Settling a slot from what GitHub says of its pull request.
 
-use super::rows::{Slot, SlotState, event};
+use super::rows::{Slot, SlotState, event, event_kind};
 use crate::sha::short;
 use overlord_core::Error;
 use overlord_db::Db;
@@ -104,13 +104,13 @@ pub(crate) const fn outside_settlement(
     if merged {
         (
             SlotState::Merged,
-            "merged-outside",
+            event_kind::MERGED_OUTSIDE,
             overlord_core::github::PrState::Merged,
         )
     } else {
         (
             SlotState::Cancelled,
-            "closed-outside",
+            event_kind::CLOSED_OUTSIDE,
             overlord_core::github::PrState::Closed,
         )
     }
@@ -152,7 +152,7 @@ impl Settled {
         match self {
             Settled::Merged { called: true } => Decision::state(
                 SlotState::Merged,
-                "merged",
+                event_kind::MERGED,
                 head,
                 None,
                 Some(overlord_core::github::PrState::Merged),
@@ -178,14 +178,17 @@ impl Settled {
                 None,
             ),
             Settled::HeadMoved { to, .. } => Decision {
-                kind: "head-moved",
+                kind: event_kind::HEAD_MOVED,
                 detail: to,
-                set: "head_sha=?1, reviewer=NULL, state='preparing'".to_owned(),
+                set: format!(
+                    "head_sha=?1, reviewer=NULL, state='{}'",
+                    SlotState::Preparing.as_str()
+                ),
                 value: Some(Cow::Borrowed(to)),
                 link: None,
             },
             Settled::HeadCompleted { to } => Decision {
-                kind: "head-completed",
+                kind: event_kind::HEAD_COMPLETED,
                 detail: to,
                 set: "head_sha=?1".to_owned(),
                 value: Some(Cow::Borrowed(to)),

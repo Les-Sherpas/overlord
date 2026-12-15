@@ -29,11 +29,12 @@ pub const HISTORY: usize = 50;
 pub enum CheckState {
     /// Queued or in progress; a legacy status's pending or expected; a run cancelled with no run of the same check
     /// replacing it on the commit (a newer push superseded it, main.yml's `concurrency` cancels it, or someone stopped
-    /// it), as `overlord_core::github::check_reads` reads it: no verdict, red or green.
+    /// it), or one GitHub marked stale, which a newer run supersedes; as `overlord_core::github::check_reads` reads
+    /// them: no verdict, red or green.
     Pending,
     /// Succeeded, neutral, or skipped (a job its `if` kept from running on this event).
     Success,
-    /// Failed, timed out, action required, stale, or a startup failure.
+    /// Failed, timed out, action required, or a startup failure.
     Failure,
     /// A legacy status's error.
     Error,
@@ -58,10 +59,10 @@ impl CheckState {
         }
         match conclusion? {
             "SUCCESS" | "NEUTRAL" | "SKIPPED" => Some(CheckState::Success),
-            "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "STALE" => {
+            "CANCELLED" | "STALE" => Some(CheckState::Pending),
+            "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => {
                 Some(CheckState::Failure)
             }
-            "CANCELLED" => Some(CheckState::Pending),
             _ => None,
         }
     }
@@ -538,6 +539,11 @@ mod tests {
             state(Some("CANCELLED")),
             CheckState::Pending,
             "a cancelled run no other run replaced is no verdict, red or green"
+        );
+        assert_eq!(
+            state(Some("STALE")),
+            CheckState::Pending,
+            "a run a newer one supersedes waits for that one, as the pull request reader does"
         );
         assert!(
             check(&run_item(

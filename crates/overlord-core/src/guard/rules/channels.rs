@@ -8,7 +8,7 @@ use regex::Regex;
 use crate::guard::path::{basename, resolve};
 use crate::guard::shell::Command;
 use crate::guard::{Probe, ProbeError, Rule, Who};
-use crate::redact::SPACE;
+use crate::json::SPACE;
 use crate::state::{API_PORT, CLIENT_FILE_TAIL, SECRET_FILES, STATE_TAIL};
 
 use super::context::{Check, Ctx, compile, guard_path, hit};

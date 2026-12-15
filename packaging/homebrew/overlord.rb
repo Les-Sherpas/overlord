@@ -26,15 +26,14 @@ cask "overlord" do
 
   app "Overlord.app"
 
-  # The app is Developer ID signed (release.yml fails otherwise) but not yet notarised: with the quarantine attribute
-  # Homebrew puts on every cask download, Gatekeeper refuses to open it. Drop this once releases are notarised.
-  # Then the runtime follows the app: the LaunchAgents run ~/.local/share/overlord/current, which no app replaces, so
-  # the app's `upgrade` queues this version for the upgrade job (it downloads it, restarts overlord on it, rolls back
+  # The app is Developer ID signed, notarised and stapled (release.yml fails otherwise), so Gatekeeper opens it with
+  # the quarantine attribute Homebrew puts on every cask download. The runtime follows the app: the LaunchAgents run
+  # ~/.local/share/overlord/current, which no app replaces, so the app's `upgrade` queues this version for the
+  # upgrade job (it downloads it, restarts overlord on it, rolls back
   # unless overlordd answers as it). It queues nothing before the first open, which installs the runtime, nor for a
   # runtime at this version or past it. A failed hand-off only warns: the app stays installed, and
   # `overlord upgrade --ref <version>` hands it off by hand.
   postflight_steps do
-    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Overlord.app"]
     run "{{appdir}}/Overlord.app/Contents/Resources/upgrade",
         args:           ["{{version}}"],
         must_succeed:   false,
@@ -59,8 +58,8 @@ cask "overlord" do
       ]
 
   caveats <<~EOS
-    Overlord downloads its runtime from Les-Sherpas/overlord, a private repository.
-    Before you open Overlord, sign gh in with a GitHub account that can read it:
+    Overlord downloads its runtime from the public Les-Sherpas/overlord repository with gh.
+    Before you open Overlord, sign gh in with any GitHub account:
       gh auth login
 
     Opening Overlord installs its background services, then opens its web app.

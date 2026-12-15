@@ -799,27 +799,120 @@ async fn revoke_signs_out_and_forgets_the_grant() {
     assert_eq!(refusal(&again), VaultRefusal::NoGrant);
 }
 
+const KEEPALIVE_CALL: &str = "op vault list --account USERUUID1 --cache=false";
+
 #[tokio::test]
-async fn an_open_1password_grant_runs_whoami_every_ten_minutes() {
+async fn an_open_1password_grant_asks_1password_every_ten_minutes_and_never_past_its_deadline() {
     let rig = holding().await;
     open(&rig, Provider::OnePassword).await;
-    until(|| rig.world.clock.sleepers() == 2).await;
-    assert!(!rig.world.log().contains("op whoami"));
+    let clock = &rig.world.clock;
+    // Only the grant's timer: an `op` call under way holds a sleep too (its timeout), which an advance would fire.
+    let timer_only = |at: u32| clock.deadlines() == [KEEPALIVE_EVERY * at];
+    until(|| timer_only(1)).await;
+    assert_eq!(cli_calls(&rig, KEEPALIVE_CALL), 0);
+    for at in 1..=5 {
+        clock.advance(KEEPALIVE_EVERY);
+        until(|| timer_only(at + 1)).await;
+    }
+    assert_eq!(cli_calls(&rig, KEEPALIVE_CALL), 5);
+    assert_eq!(cli_calls(&rig, "op whoami"), 0);
     rig.world.clock.advance(KEEPALIVE_EVERY);
-    until(|| rig.world.log().contains("op whoami --account USERUUID1")).await;
-    until(|| rig.world.clock.sleepers() == 2).await;
-    assert_eq!(rig.vault.facts().1.len(), 1);
+    until(|| rig.vault.facts().1.is_empty()).await;
+    assert_eq!(
+        cli_calls(&rig, KEEPALIVE_CALL),
+        5,
+        "no keepalive at or past the deadline"
+    );
 }
 
 #[tokio::test]
-async fn a_failed_keepalive_closes_the_grant_failed() {
+async fn a_failed_keepalive_closes_every_grant_on_the_session_failed() {
+    let mut rig = holding().await;
+    let mine = open(&rig, Provider::OnePassword).await;
+    let other = granted(
+        &rig.vault
+            .answer(grant_of(Provider::OnePassword, INTRUDER, &["GitHub"], 7200))
+            .await,
+    )
+    .0;
+    until(|| rig.world.clock.sleepers() == 2).await;
+    rig.world.sign_op_out();
+    rig.world.clock.advance(KEEPALIVE_EVERY);
+    let mut closed = vec![next_closed(&mut rig).await, next_closed(&mut rig).await];
+    closed.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut want = vec![(mine, ClosedWhy::Failed), (other, ClosedWhy::Failed)];
+    want.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(closed, want);
+    assert_eq!(rig.vault.facts().1, Vec::new());
+}
+
+/// 1Password drops the shared session mid-grant (its 30-minute idle expiry, the Mac asleep past it): the next call is
+/// refused `no_grant` saying the grant expired on the node, never with op's own error; every grant on the session
+/// closes `failed`; and the next grant asks the user again and signs in anew, rather than handing out the dead one.
+#[tokio::test]
+async fn a_session_1password_dropped_mid_grant_closes_it_and_the_next_grant_signs_in_after_an_approval()
+ {
+    let mut rig = holding().await;
+    let first = open(&rig, Provider::OnePassword).await;
+    titles(&rig.vault.answer(search(&first, "GitHub")).await);
+    rig.world.sign_op_out();
+    match rig.vault.answer(search(&first, "GitHub")).await {
+        VaultAnswer::Refused {
+            code: VaultRefusal::NoGrant,
+            detail,
+        } => {
+            assert!(detail.contains("expired on laptop"), "{detail}");
+            assert!(!detail.contains("not currently signed in"), "{detail}");
+        }
+        other => panic!("not refused no_grant: {other:?}"),
+    }
+    assert_eq!(
+        next_closed(&mut rig).await,
+        (first.clone(), ClosedWhy::Failed)
+    );
+    assert_eq!(rig.vault.facts().1, Vec::new());
+
+    let second = open(&rig, Provider::OnePassword).await;
+    assert_ne!(second, first);
+    assert_eq!(calls_starting(&rig, "approve"), 2);
+    assert_eq!(cli_calls(&rig, "op signin"), 2);
+    rig.world.sign_op_out();
+    let resolved = rig
+        .vault
+        .answer(resolve(&second, &["op://Private/GitHub/token"]))
+        .await;
+    assert_eq!(refusal(&resolved), VaultRefusal::NoGrant);
+    assert_eq!(next_closed(&mut rig).await, (second, ClosedWhy::Failed));
+}
+
+/// The same dead session while the grant is still listed open: a grant the session could reuse is not handed back,
+/// and a new grant does not ride the dead session either: the user approves and the node signs in again.
+#[tokio::test]
+async fn a_grant_on_a_session_1password_dropped_is_not_reused_nor_shared() {
+    let mut rig = holding().await;
+    let first = open(&rig, Provider::OnePassword).await;
+    rig.world.sign_op_out();
+    let (second, reused) = granted(&rig.vault.answer(grant(Provider::OnePassword, 1)).await);
+    assert!(!reused);
+    assert_ne!(second, first);
+    assert_eq!(next_closed(&mut rig).await, (first, ClosedWhy::Failed));
+    assert_eq!(calls_starting(&rig, "approve"), 2);
+    assert_eq!(cli_calls(&rig, "op signin"), 2);
+    let open: Vec<String> = rig.vault.facts().1.into_iter().map(|g| g.grant).collect();
+    assert_eq!(open, vec![second.clone()]);
+    titles(&rig.vault.answer(search(&second, "GitHub")).await);
+}
+
+/// The grant's timer runs on the monotonic clock, which a Mac's sleep stops: a call past `until_ts` on the wall
+/// clock is refused and closes the grant even though its timer has not fired.
+#[tokio::test]
+async fn a_grant_past_its_until_ts_on_the_wall_clock_is_closed_by_the_next_call() {
     let mut rig = holding().await;
     let id = open(&rig, Provider::OnePassword).await;
-    until(|| rig.world.clock.sleepers() == 2).await;
-    std::fs::remove_file(rig.world.home().join(".fake-op/session")).unwrap();
-    rig.world.clock.advance(KEEPALIVE_EVERY);
-    assert_eq!(next_closed(&mut rig).await, (id, ClosedWhy::Failed));
-    assert_eq!(rig.vault.facts().1, Vec::new());
+    rig.world.clock.jump_wall(Duration::from_secs(3600));
+    let answer = rig.vault.answer(search(&id, "GitHub")).await;
+    assert_eq!(refusal(&answer), VaultRefusal::NoGrant);
+    assert_eq!(next_closed(&mut rig).await, (id, ClosedWhy::Expired));
 }
 
 #[tokio::test]
@@ -827,7 +920,7 @@ async fn at_its_deadline_a_grant_signs_out_and_says_closed_expired() {
     let mut rig = holding().await;
     let op = open(&rig, Provider::OnePassword).await;
     let bw = open(&rig, Provider::Bitwarden).await;
-    until(|| rig.world.clock.sleepers() == 3).await;
+    until(|| rig.world.clock.sleepers() == 2).await;
     rig.world.clock.advance(Duration::from_secs(3600));
     let mut closed = vec![next_closed(&mut rig).await, next_closed(&mut rig).await];
     closed.sort_by(|a, b| a.0.cmp(&b.0));

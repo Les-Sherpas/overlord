@@ -1,7 +1,7 @@
 //! The web app's dependencies as overlordd builds them: the one subject, the passkey origin
 //! and RP ID, the proxy's address, and the enrollment password while this Overlord has never been enrolled.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_core::state::{StateDir, api_port};
@@ -12,6 +12,7 @@ use rusqlite::OptionalExtension as _;
 use super::auth::enrolled::enrolled_before;
 use super::token::{ensure_enroll_token, retire_enroll_token};
 use crate::config::daemon::daemon_setting;
+use crate::locks::lock;
 
 /// The first registration's password: `token()` answers `None` once enrolled or retired; retirement clears memory as
 /// well as the file.
@@ -31,14 +32,11 @@ impl Enroll {
     }
 
     pub fn token(&self) -> Option<String> {
-        self.token
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock(&self.token).clone()
     }
 
     pub fn retire(&self) -> Result<(), Error> {
-        *self.token.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *lock(&self.token) = None;
         match &self.dir {
             Some(dir) => retire_enroll_token(dir),
             None => Ok(()),

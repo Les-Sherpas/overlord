@@ -379,10 +379,6 @@ impl OutboxLoop {
         self
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Db> {
-        lock(&self.db)
-    }
-
     fn stopped(&self) -> bool {
         self.stop.as_ref().is_some_and(Stop::is_set)
     }
@@ -400,7 +396,7 @@ impl OutboxLoop {
             }
             let now = self.clock.now();
             let batch: Vec<Due> = {
-                let db = self.lock();
+                let db = lock(&self.db);
                 due(db.conn(), now)?
                     .into_iter()
                     .filter(|event| !tried.contains(&event.id))
@@ -426,7 +422,7 @@ impl OutboxLoop {
                 }
                 let now = self.clock.now();
                 let outcome = send(&vigie, &key, &event, now).await;
-                record(self.lock().conn(), &event, self.clock.now(), &outcome)?;
+                record(lock(&self.db).conn(), &event, self.clock.now(), &outcome)?;
                 tried.push(event.id);
                 sent += 1;
             }

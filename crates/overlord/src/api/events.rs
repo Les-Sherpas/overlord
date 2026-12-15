@@ -66,12 +66,13 @@ pub struct EventId {
     pub file: Option<EntryCursor>,
 }
 
-/// `<pid>.<seq>`, then `/<transcript cursor>` when there is a file cursor.
+/// `<pid>.<seq>`, then `/<transcript cursor>` when there is a file cursor: [`agent_id`] of an [`EventId`].
+#[cfg(test)]
 pub fn encode_event_id(id: &EventId) -> String {
     agent_id(id.watch, id.file.as_ref().map(encode_cursor).as_deref())
 }
 
-/// [`encode_event_id`] of a file cursor already encoded.
+/// An `agent` frame's id: `<pid>.<seq>`, then `/<file>` when there is a file cursor, already encoded.
 fn agent_id(watch: WatchCursor, file: Option<&str>) -> String {
     let watch = encode_watch_cursor(watch);
     match file {
@@ -80,7 +81,7 @@ fn agent_id(watch: WatchCursor, file: Option<&str>) -> String {
     }
 }
 
-/// The id `text` names; `None` for anything [`encode_event_id`] cannot have written.
+/// The id `text` names; `None` for anything [`agent_id`] cannot have written.
 pub fn decode_event_id(text: &str) -> Option<EventId> {
     let (watch, file) = match text.split_once('/') {
         Some((watch, file)) => (watch, Some(decode_cursor(file)?)),

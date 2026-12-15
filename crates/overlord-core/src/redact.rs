@@ -7,17 +7,13 @@
 //! `(?-u:\b)` does not, so a token touching one of those two may be masked here where TS leaves it. The mask only
 //! ever covers more, never less; no command overlord sees is expected to hold them.
 
-use crate::json::slice_utf16;
+use crate::json::{SPACE, slice_utf16};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 /// The most of a command a refusal shows, in UTF-16 units (JS `.length`).
 pub(crate) const COMMAND_MAX: usize = 300;
-
-/// JS `\s` (`WhiteSpace` and `LineTerminator`), as the inside of a character class.
-pub const SPACE: &str =
-    r"\t\n\x0B\x0C\r \xA0\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
 
 static SECRETS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     let s = format!("[{SPACE}]");

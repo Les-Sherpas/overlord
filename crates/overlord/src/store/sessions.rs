@@ -246,6 +246,19 @@ pub fn node_of_pane(db: &Db, pane: &str) -> Result<Option<String>, Error> {
         .optional()?)
 }
 
+/// True when `pane` runs some workspace's main session.
+pub fn is_main_pane(db: &Db, pane: &str) -> Result<bool, Error> {
+    let found: Option<i64> = db
+        .conn()
+        .query_row(
+            "SELECT 1 AS one FROM sessions WHERE main=1 AND pane=?1 LIMIT 1",
+            [pane],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
 fn no_session(key: &str, name: &str) -> Error {
     Error::refused(format!(
         "no session {} in workspace {}",
@@ -444,6 +457,18 @@ pub fn main_session(db: &Db, key: &str) -> Result<Session, Error> {
 /// The name of the workspace's main session.
 pub fn main_name(db: &Db, key: &str) -> Result<String, Error> {
     main_session(db, key).map(|s| s.name)
+}
+
+/// The name of the workspace's main session as recorded; `None` while it has none (no refusal, no workspace check).
+pub fn recorded_main_name(db: &Db, key: &str) -> Result<Option<String>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT name FROM sessions WHERE workspace=? AND main=1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// The workspace whose main session `name` is; none when it is no workspace's.
@@ -707,14 +732,8 @@ pub fn write_main(
     home: Option<&str>,
     now: f64,
 ) -> Result<Vec<(Train, Vec<Slot>)>, Error> {
+    let had = recorded_main_name(db, key)?;
     let conn = db.conn();
-    let had: Option<String> = conn
-        .query_row(
-            "SELECT name FROM sessions WHERE workspace=? AND main=1",
-            [key],
-            |r| r.get(0),
-        )
-        .optional()?;
     // Tickets follow the name, not the row: those of the old main session, and of a worker giving the name up, become
     // the main row's. The same agent goes on under the new name, so a call it was given stands, and their constraint
     // settles once that row is renamed or inserted: it waits for the commit, as does the `DELETE` below of a worker

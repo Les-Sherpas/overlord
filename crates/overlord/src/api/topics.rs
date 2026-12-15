@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use futures_util::future::join_all;
+use overlord_core::clock::to_ms;
 use serde_json::{Value, json};
 
 use super::reads::{agent_counts_json, roster, session_summaries, status_of};
@@ -253,7 +254,7 @@ pub async fn host_prints(deps: &Shared, tick: u64) -> Vec<(String, u64)> {
         fingerprint(&agent_counts_json(deps).await),
     ));
     if due(tick, MIMIC_EVERY) {
-        let state = match mimic_state(deps, deps.now() * 1000.0).await {
+        let state = match mimic_state(deps, to_ms(deps.now())).await {
             Ok(state) => serde_json::to_value(state).map_err(ApiError::from),
             Err(e) => Err(ApiError::from(e)),
         };

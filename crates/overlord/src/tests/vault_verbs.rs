@@ -362,6 +362,55 @@ async fn a_binary_attachment_reaches_its_file_byte_for_byte_and_env_refuses_it()
     s.node.task.abort();
 }
 
+/// 1Password dropped the node's session mid-grant (its 30-minute idle expiry): `search` says the grant expired on the
+/// node and to call `credential_grant` again, never op's own error, and `credential_grant` has the user approve a new
+/// grant instead of handing back the dead one, also while the central still lists it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_1password_signed_out_on_the_node_is_never_handed_back() {
+    let s = Suite::new().await;
+    let grant = [
+        "credential",
+        "grant",
+        "--items",
+        "GitHub",
+        "--duration",
+        "1h",
+        "--reason",
+        "deploy",
+    ];
+    let first = s.json("Ann", &grant);
+    s.json("Ann", &["credential", "search", "GitHub"]);
+
+    s.vault.sign_op_out();
+    let (code, out) = s.run("Ann", &["credential", "search", "GitHub"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        out.contains("call credential_grant again") && out.contains("expired on laptop"),
+        "{out}"
+    );
+    assert!(!out.contains("not currently signed in"), "{out}");
+
+    let second = s.json("Ann", &grant);
+    assert_eq!(second["reused"], false, "{second}");
+    assert_ne!(second["grant"], first["grant"]);
+    s.json("Ann", &["credential", "search", "GitHub"]);
+
+    s.vault.sign_op_out();
+    let third = s.json("Ann", &grant);
+    assert_eq!(third["reused"], false, "{third}");
+    assert_ne!(third["grant"], second["grant"]);
+    s.json("Ann", &["credential", "search", "GitHub"]);
+    let approvals = s
+        .vault
+        .platform
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("approve"))
+        .count();
+    assert_eq!(approvals, 3);
+    s.node.task.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn with_no_grant_open_search_and_run_say_to_ask_for_one() {
     let s = Suite::new().await;

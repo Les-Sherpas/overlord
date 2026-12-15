@@ -4,12 +4,9 @@
 //! `1002.0` keep the `.0` a JS number would drop. Scout cursors are stored as `str(float)` and compared numerically:
 //! the stored text must keep that spelling.
 
-#[cfg(test)]
-use crate::json::js_trim;
-use crate::json::shortest_digits;
+use overlord_core::json::{js_trim, shortest_digits};
 
 /// `text` after its leading ASCII digits, `None` when there are fewer than `min`.
-#[cfg(test)]
 fn skip_digits(text: &str, min: usize) -> Option<&str> {
     let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
     (text.len() - rest.len() >= min).then_some(rest)
@@ -59,9 +56,8 @@ fn to_usize(n: i64) -> usize {
     usize::try_from(n).unwrap_or(0)
 }
 
-/// `float(text)`, `None` where Python raises `ValueError`/`TypeError`. Only the tests read it, as the reference
+/// `float(text)`, `None` where Python raises `ValueError`/`TypeError`. The reference
 /// that pins what a Python float accepts.
-#[cfg(test)]
 pub fn float_or_null(text: Option<&str>) -> Option<f64> {
     let trimmed = js_trim(text?);
     if trimmed.is_empty() {
@@ -88,7 +84,6 @@ pub fn float_or_null(text: Option<&str>) -> Option<f64> {
 }
 
 /// `^[+-]?(?:\d[\d_]*(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$` (case-insensitive).
-#[cfg(test)]
 fn is_decimal(text: &str) -> bool {
     let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
     let rest = if let Some(fraction) = unsigned.strip_prefix('.') {

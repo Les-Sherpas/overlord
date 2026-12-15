@@ -12,7 +12,7 @@ use std::io::{self, BufRead as _, BufReader};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use overlord_core::state::StateDir;
 use overlord_core::version::agent_dir;
@@ -22,6 +22,7 @@ use super::IsolationConfig;
 use super::client::{SOCKET_NAME, SpawnerClient};
 use super::spawner::{Allowed, serve};
 use super::users::{UnixUser, UserDb};
+use crate::locks::lock;
 
 /// The spawner overlordd started at its boot: its stdin, held open for overlordd's life, and how its start went.
 static SPAWNER: OnceLock<Result<Mutex<Child>, String>> = OnceLock::new();
@@ -285,7 +286,7 @@ impl Isolation {
         if main {
             return self.user(&self.config.main_user).cloned();
         }
-        let _alone = self.leases.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = lock(&self.leases);
         if let Some(user) = self.leased_by(&self.area_of(session)) {
             return Ok(user.clone());
         }
@@ -580,7 +581,7 @@ impl Isolation {
     /// The session ended: its area becomes overlordd's alone (`0700`, overlordd's group), its `tmp/` goes, and a pool
     /// user's every process is killed before the user is leased again.
     pub fn release(&self, session: &str) {
-        let _alone = self.leases.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = lock(&self.leases);
         let area = self.area_of(session);
         let leased = self.leased_by(&area).map(|u| u.name.clone());
         let Ok(meta) = std::fs::symlink_metadata(&area) else {

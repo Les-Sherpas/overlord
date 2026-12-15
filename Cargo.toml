@@ -15,6 +15,7 @@ overlord-core = { path = "crates/overlord-core" }
 overlord-db = { path = "crates/overlord-db" }
 overlord-node-proto = { path = "crates/overlord-node-proto" }
 overlord-testkit = { path = "crates/overlord-testkit" }
+overlord-release-signature = { path = "crates/overlord-release-signature" }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: object keys print in insertion order, as JSON.stringify prints them.
 serde_json = { version = "1", features = ["preserve_order"] }

@@ -81,7 +81,7 @@ export function UpgradeDialog({
           </Button>
         </div>
         <p className="text-muted-foreground text-xs">
-          {checkedLine(status)} GitHub is asked every 6 hours.{" "}
+          {checkedLine(status)} GitHub is asked every 15 minutes.{" "}
           {status.host_managed ??
             "When on, an upgrade is announced 10 minutes before it starts. Upgrading restarts the app; sessions resume on their sessions."}
         </p>

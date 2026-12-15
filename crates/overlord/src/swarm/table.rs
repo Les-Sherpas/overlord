@@ -144,7 +144,7 @@ fn train_of(db: &Db, key: &str, slug: &str) -> Result<Option<i64>, Error> {
 
 pub fn table_json(db: &Db, key: &str, include_closed: bool, now: f64) -> Result<TableJson, Error> {
     let mut alerts: HashMap<String, Vec<TicketAlert>> = HashMap::new();
-    for a in open_alerts(db, key, None)? {
+    for a in open_alerts(db, key)? {
         alerts.entry(a.slug).or_default().push(TicketAlert {
             kind: a.kind,
             since: a.since,

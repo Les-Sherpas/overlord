@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use overlord_core::Error;
 use overlord_db::Db;
 
+use crate::locks::lock;
 use crate::notice::{Notice, Notify, tell};
 use crate::pins::{PinView, Store, UntilKind};
 use crate::profile::Profile;
@@ -132,7 +133,7 @@ pub async fn flush(
     sweeper: &str,
 ) -> Result<Told, Error> {
     let (pins, main, per_session) = {
-        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = lock(db);
         let pins = Store::new(&db, key).resolved_untold()?;
         if pins.is_empty() {
             return Ok(Told::default());
@@ -177,7 +178,7 @@ pub async fn flush(
     }
     let ids: Vec<String> = pins.iter().map(|p| p.id.clone()).collect();
     {
-        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = lock(db);
         Store::new(&db, key).mark_told(&ids, now)?;
     }
     Ok(Told { pins: ids, to })

@@ -7,8 +7,8 @@ use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::lines::LineReader;
 use overlord_core::Error;
-use overlord_core::lines::LineReader;
 use rustix::process::Signal;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -17,9 +17,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::process::{Exit, Launch, Spawned};
 use super::{
     BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, CUT_TURN_PROMPT, ChildRef, Entry, Mode, Nap,
-    QUIET_EVENTS, READY_TIMEOUT, Supervisor, exited_mid_turn, lock, str_of,
+    QUIET_EVENTS, READY_TIMEOUT, State, Supervisor, exited_mid_turn, str_of,
 };
 use crate::daemon::events::DaemonEvent;
+use crate::locks::lock;
 use crate::omp::OmpLaunch;
 use crate::rpc::frames::{FRAME_MAX, FrameDecoder, Protocol};
 use crate::rpc::protocol::{ReadyProtocol, negotiate_protocol, negotiated_v2};
@@ -123,6 +124,58 @@ fn typed(frame: &Map<String, Value>) -> bool {
         && frame.get("success").is_none_or(Value::is_boolean)
 }
 
+/// The frame's string field `key`.
+fn text_of(frame: &Map<String, Value>, key: &str) -> Option<String> {
+    frame.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// The child's `ready` frame: what it offers, and the handshake waiting on it is answered.
+fn ready_frame(entry: &mut Entry, frame: &Map<String, Value>) {
+    entry.composer_predictions =
+        frame.get("supportsComposerPredictions") == Some(&Value::Bool(true));
+    entry.offered = Some(ReadyProtocol::of(frame));
+    if let Some(waiter) = entry.ready_waiter.take() {
+        let _ = waiter.send(Ok(()));
+    }
+}
+
+/// The child's answer to a request: its `data`, or a refusal naming the command and the child's error.
+fn response_frame(entry: &mut Entry, session: &str, frame: &Map<String, Value>) {
+    let Some(reply) = text_of(frame, "id").and_then(|id| entry.pending.remove(&id)) else {
+        return;
+    };
+    let answer = if frame.get("success").and_then(Value::as_bool) == Some(true) {
+        Ok(frame.get("data").cloned().unwrap_or(Value::Null))
+    } else {
+        Err(Error::refused(format!(
+            "rpc {session} {}: {}",
+            text_of(frame, "command").unwrap_or_else(|| "?".to_owned()),
+            text_of(frame, "error").unwrap_or_else(|| "failed".to_owned())
+        )))
+    };
+    let _ = reply.send(answer);
+}
+
+/// One child, as its tasks and frames name it: the entry it was launched for, its own id, its pid.
+#[derive(Debug, Clone, Copy)]
+struct ChildIds {
+    entry_id: u64,
+    child_id: u64,
+    pid: u32,
+}
+
+/// A spawned child's ends, for its tasks: its exit, its pipes, the queue its stdin writer drains, the ring its stderr
+/// fills, and the sender its exit flips.
+struct ChildIo {
+    process: Exit,
+    stdin: Box<dyn AsyncWrite + Send + Unpin>,
+    queued: mpsc::UnboundedReceiver<String>,
+    stdout: Box<dyn AsyncRead + Send + Unpin>,
+    stderr: Box<dyn AsyncRead + Send + Unpin>,
+    stderr_ring: Arc<Mutex<VecDeque<String>>>,
+    exited: watch::Sender<bool>,
+}
+
 /// What a dialog frame asks of the ask sink, done once the lock is released.
 enum AskCall {
     Withdrawn(String),
@@ -178,6 +231,72 @@ impl Supervisor {
         omp: Option<&Result<OmpLaunch, Error>>,
     ) -> Result<Option<Launched>, Error> {
         let mut state = lock(&self.0.state);
+        // The home `move_session` leaves alone: a session moved into a worktree since removed starts there instead.
+        let home = state.known.get(session).map(|(cwd, _)| cwd.clone());
+        let Some(entry) = self.launchable(&mut state, session, mode)? else {
+            return Ok(None);
+        };
+        // A start of any kind ends a hibernation, or the end of one still trimming (which then marks nothing); a wake
+        // marks its own end once the start returns.
+        if matches!(entry.nap, Nap::Asleep | Nap::Stopping) {
+            entry.nap = Nap::Awake;
+        }
+        let respecced = self.refresh_access(entry, session, mode)?;
+        let resume = self.resumable(entry, session);
+        let cwd = self.launch_cwd(entry, session, home)?;
+        // A launch `would_spawn` did not foresee (a concurrent `start` on the same session): rare, so prepare omp here,
+        // under the lock, rather than drop a start.
+        let late;
+        let omp = if let Some(prepared) = omp {
+            prepared
+        } else {
+            late = crate::omp::ensure(&self.0.opts.env, self.overlord_exe(), true);
+            &late
+        };
+        // No child, so no exit to back off from: back off here, or `tick` retries at once.
+        let omp = match omp {
+            Ok(launch) => launch,
+            Err(e) => {
+                self.fail(entry, session, &format!("omp's setup: {e}"));
+                return Err(Error::refused(format!("rpc {session}: omp's setup: {e}")));
+            }
+        };
+        let mut argv = child_argv(&omp.argv, &entry.spec, resume.as_deref());
+        let launch = self.compose_launch(entry, session, omp, &mut argv, &cwd)?;
+        let spawned = self.spawn_launch(entry, session, &launch)?;
+        let child_id = self.next_id();
+        let ids = ChildIds {
+            entry_id: entry.id,
+            child_id,
+            pid: spawned.pid,
+        };
+        let (io, ready) = self.register_child(entry, session, ids, argv, spawned);
+        if respecced {
+            self.persist(&state);
+        }
+        drop(state);
+        self.changed();
+        self.wire(session, ids, io);
+        Ok(Some(Launched {
+            session: session.to_owned(),
+            entry_id: ids.entry_id,
+            child_id,
+            resume,
+            ready,
+        }))
+    }
+
+    /// The session's entry when a launch in `mode` spawns its child now; `None` when it starts nothing (a resume or a
+    /// tick on a session closing, gone, running or not due), refused for a start. A start's spec becomes the entry's,
+    /// and the stored launch, unless a child runs (refused here): a later failure (no home, omp's setup, the spawn)
+    /// keeps it, for a tick retries on it. A start is someone asking for the session again: a session the restarts
+    /// gave up on gets a fresh budget.
+    fn launchable<'s>(
+        &self,
+        state: &'s mut State,
+        session: &str,
+        mode: Mode<'_>,
+    ) -> Result<Option<&'s mut Entry>, Error> {
         if state.closing {
             return match mode {
                 Mode::Start(_) => Err(Error::refused(format!(
@@ -186,9 +305,6 @@ impl Supervisor {
                 Mode::Resume | Mode::Tick(_) => Ok(None),
             };
         }
-        // A start's spec becomes the entry's, and the stored launch, unless a child runs (refused below): a later
-        // failure (no home, omp's setup, the spawn) keeps it, for a tick retries on it. A start is someone asking for the
-        // session again: a session the restarts gave up on gets a fresh budget.
         if let Mode::Start(spec) = mode
             && let Some(entry) = state.entries.get_mut(session)
             && entry.child.is_none()
@@ -199,10 +315,8 @@ impl Supervisor {
             }
             entry.failed = None;
             entry.attempts = 0;
-            self.persist(&state);
+            self.persist(state);
         }
-        // The home `move_session` leaves alone: a session moved into a worktree since removed starts there instead.
-        let home = state.known.get(session).map(|(cwd, _)| cwd.clone());
         let Some(entry) = state.entries.get_mut(session) else {
             return match mode {
                 Mode::Start(_) => Err(Error::refused(format!("rpc {session} is not running"))),
@@ -224,35 +338,46 @@ impl Supervisor {
         {
             return Ok(None);
         }
-        // A start of any kind ends a hibernation, or the end of one still trimming (which then marks nothing); a wake
-        // marks its own end once the start returns.
-        if matches!(entry.nap, Nap::Asleep | Nap::Stopping) {
-            entry.nap = Nap::Awake;
+        Ok(Some(entry))
+    }
+
+    /// A start on the stored spec (a resume, a restart after an exit) gets the access the settings give now; a
+    /// `start` brought its own, built for it a moment ago. True when the spec's access changed, so the store is
+    /// rewritten.
+    fn refresh_access(
+        &self,
+        entry: &mut Entry,
+        session: &str,
+        mode: Mode<'_>,
+    ) -> Result<bool, Error> {
+        if matches!(mode, Mode::Start(_)) {
+            return Ok(false);
         }
-        // A start on the stored spec (a resume, a restart after an exit) gets the access the settings give now; a
-        // `start` brought its own, built for it a moment ago.
-        let mut respecced = false;
-        if !matches!(mode, Mode::Start(_))
-            && let Some(access) = &self.0.opts.access
-        {
-            match access(&entry.spec.env) {
-                Ok(Some(config)) => {
-                    respecced = config != entry.spec.config;
-                    entry.spec.config = config;
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    self.fail(entry, session, &format!("its access overlay: {e}"));
-                    return Err(Error::refused(format!(
-                        "rpc {session}: its access overlay: {e}"
-                    )));
-                }
+        let Some(access) = &self.0.opts.access else {
+            return Ok(false);
+        };
+        match access(&entry.spec.env) {
+            Ok(Some(config)) => {
+                let respecced = config != entry.spec.config;
+                entry.spec.config = config;
+                Ok(respecced)
+            }
+            Ok(None) => Ok(false),
+            Err(e) => {
+                self.fail(entry, session, &format!("its access overlay: {e}"));
+                Err(Error::refused(format!(
+                    "rpc {session}: its access overlay: {e}"
+                )))
             }
         }
-        // A recorded session is the live identity after the first handshake; the spec is the fallback before one.
+    }
+
+    /// The session the child resumes, if any. A recorded session is the live identity after the first handshake; the
+    /// spec is the fallback before one. The agent writes a session file only with its first answer, and `--resume` of
+    /// a path with no file behind it exits 1 on every restart: a session that never answered starts a fresh session
+    /// instead.
+    fn resumable(&self, entry: &mut Entry, session: &str) -> Option<String> {
         let recorded = entry.session.clone().or_else(|| entry.spec.restore.clone());
-        // The agent writes a session file only with its first answer, and `--resume` of a path with no file behind it
-        // exits 1 on every restart: a session that never answered starts a fresh session instead.
         let resume = recorded
             .clone()
             .filter(|r| !r.starts_with('/') || Path::new(r).exists());
@@ -262,7 +387,17 @@ impl Supervisor {
             ));
             entry.session = None;
         }
-        let Some(mut cwd) = entry.spec.cwd.clone() else {
+        resume
+    }
+
+    /// The directory the child starts in: the spec's, or its `home` when the spec's is gone (the spec then follows).
+    fn launch_cwd(
+        &self,
+        entry: &mut Entry,
+        session: &str,
+        home: Option<String>,
+    ) -> Result<String, Error> {
+        let Some(cwd) = entry.spec.cwd.clone() else {
             return Err(Error::refused(format!(
                 "rpc {session}: no home: openHome first"
             )));
@@ -274,37 +409,32 @@ impl Supervisor {
                 "rpc: {session}: {cwd} is gone; starting in its home {home}"
             ));
             entry.spec.cwd = Some(home.clone());
-            cwd = home;
+            return Ok(home);
         }
-        // A launch `would_spawn` did not foresee (a concurrent `start` on the same session): rare, so prepare omp here,
-        // under the lock, rather than drop a start.
-        let late;
-        let omp = if let Some(prepared) = omp {
-            prepared
-        } else {
-            late = crate::omp::ensure(&self.0.opts.env, self.overlord_exe(), true);
-            &late
-        };
-        // No child, so no exit to back off from: back off here, or `tick` retries at once.
-        let omp = match omp {
-            Ok(launch) => launch,
-            Err(e) => {
-                self.fail(entry, session, &format!("omp's setup: {e}"));
-                return Err(Error::refused(format!("rpc {session}: omp's setup: {e}")));
-            }
-        };
-        let mut argv = child_argv(&omp.argv, &entry.spec, resume.as_deref());
-        // Session isolation: the session's user, its area's HOME, TMPDIR and agent dir; a resumed transcript moved in.
+        Ok(cwd)
+    }
+
+    /// The child's launch: omp's and the spec's environment, and, under session isolation, the session's user, its
+    /// area's HOME, TMPDIR and agent dir, a resumed transcript moved in (`argv` rewritten for it); then its private
+    /// temp directory. A failure backs the entry off.
+    fn compose_launch<'a>(
+        &self,
+        entry: &mut Entry,
+        session: &str,
+        omp: &OmpLaunch,
+        argv: &'a mut [String],
+        cwd: &'a str,
+    ) -> Result<Launch<'a>, Error> {
         let mut run_as = None;
         let mut isolated_env = None;
         if let Some(users) = &self.0.opts.users {
-            let mut env = Launch::compose(&argv, &self.0.opts.env, &entry.spec.env, omp, &cwd).env;
+            let mut env = Launch::compose(argv, &self.0.opts.env, &entry.spec.env, omp, cwd).env;
             let main = entry
                 .spec
                 .env
                 .get("OVERLORD_MAIN")
                 .is_some_and(|m| m == "1");
-            match users.prepare(session, main, &mut env, &mut argv, &cwd) {
+            match users.prepare(session, main, &mut env, argv, cwd) {
                 Ok(user) => {
                     run_as = Some(user);
                     isolated_env = Some(env);
@@ -316,7 +446,8 @@ impl Supervisor {
                 }
             }
         }
-        let mut launch = Launch::compose(&argv, &self.0.opts.env, &entry.spec.env, omp, &cwd);
+        let argv: &'a [String] = argv;
+        let mut launch = Launch::compose(argv, &self.0.opts.env, &entry.spec.env, omp, cwd);
         if let Some(env) = isolated_env {
             launch.env = env;
             launch.run_as = run_as;
@@ -336,30 +467,50 @@ impl Supervisor {
                 }
             }
         }
+        Ok(launch)
+    }
+
+    /// Spawn `launch`; a failure backs the entry off.
+    fn spawn_launch(
+        &self,
+        entry: &mut Entry,
+        session: &str,
+        launch: &Launch<'_>,
+    ) -> Result<Spawned, Error> {
+        self.0.opts.processes.spawn(launch).map_err(|e| {
+            let why = format!(
+                "omp could not start ({}): {e}",
+                launch.argv.first().map_or("", String::as_str)
+            );
+            self.fail(entry, session, &why);
+            Error::refused(format!("rpc {session}: {why}"))
+        })
+    }
+
+    /// Point the entry at its new child (run with `argv`): not ready, on v1 and offering nothing until its own `ready`
+    /// frame says otherwise, the calls and watchers of the child it replaces dropped. Returns the child's ends for
+    /// [`Supervisor::wire`] and the receiver its `ready` frame answers.
+    fn register_child(
+        &self,
+        entry: &mut Entry,
+        session: &str,
+        ids: ChildIds,
+        argv: Vec<String>,
+        spawned: Spawned,
+    ) -> (ChildIo, oneshot::Receiver<Result<(), Error>>) {
         let Spawned {
             pid,
             stdin,
             stdout,
             stderr,
             exit: process,
-        } = match self.0.opts.processes.spawn(&launch) {
-            Ok(spawned) => spawned,
-            Err(e) => {
-                let why = format!(
-                    "omp could not start ({}): {e}",
-                    argv.first().map_or("", String::as_str)
-                );
-                self.fail(entry, session, &why);
-                return Err(Error::refused(format!("rpc {session}: {why}")));
-            }
-        };
-        let child_id = self.next_id();
+        } = spawned;
         let (lines, queued) = mpsc::unbounded_channel();
         let (exited_tx, exited) = watch::channel(false);
         let (ready_tx, ready) = oneshot::channel();
         let stderr_ring = Arc::new(Mutex::new(VecDeque::new()));
         entry.child = Some(ChildRef {
-            child_id,
+            child_id: ids.child_id,
             pid,
             reaped: false,
             stdin: lines,
@@ -370,57 +521,40 @@ impl Supervisor {
         entry.ready = false;
         entry.failing = None;
         entry.calls.clear();
-        // A new child starts on v1 and offers nothing until its own `ready` frame says otherwise.
         entry.offered = None;
         entry.protocol = Protocol::V1;
         entry.ready_waiter = Some(ready_tx);
         entry.last_stderr = Arc::clone(&stderr_ring);
-        let entry_id = entry.id;
         // A relaunch over a running child: its watchers watched the child this one replaces.
         self.reset_watchers(entry, session, "the session's agent was relaunched");
-        if respecced {
-            self.persist(&state);
-        }
-        drop(state);
-        self.changed();
-        self.wire(
-            session,
-            entry_id,
-            child_id,
-            pid,
+        let io = ChildIo {
             process,
             stdin,
             queued,
             stdout,
             stderr,
             stderr_ring,
-            exited_tx,
-        );
-        Ok(Some(Launched {
-            session: session.to_owned(),
-            entry_id,
-            child_id,
-            resume,
-            ready,
-        }))
+            exited: exited_tx,
+        };
+        (io, ready)
     }
 
     /// The child's four tasks: its stdin writer, its stdout frames, its stderr ring, and its exit.
-    #[allow(clippy::too_many_arguments)]
-    fn wire(
-        &self,
-        session: &str,
-        entry_id: u64,
-        child_id: u64,
-        pid: u32,
-        process: Exit,
-        mut stdin: Box<dyn AsyncWrite + Send + Unpin>,
-        mut queued: mpsc::UnboundedReceiver<String>,
-        stdout: Box<dyn AsyncRead + Send + Unpin>,
-        stderr: Box<dyn AsyncRead + Send + Unpin>,
-        stderr_ring: Arc<Mutex<VecDeque<String>>>,
-        exited: watch::Sender<bool>,
-    ) {
+    fn wire(&self, session: &str, ids: ChildIds, io: ChildIo) {
+        let ChildIds {
+            entry_id,
+            child_id,
+            pid,
+        } = ids;
+        let ChildIo {
+            process,
+            mut stdin,
+            mut queued,
+            stdout,
+            stderr,
+            stderr_ring,
+            exited,
+        } = io;
         let log = Arc::clone(&self.0.opts.log);
         let stderr_log = Arc::clone(&log);
         let stderr_name = session.to_owned();
@@ -450,7 +584,7 @@ impl Supervisor {
                     Ok(Some(line)) => {
                         let protocol = sup.protocol_of(&name, entry_id);
                         match decoder.push(&line, protocol) {
-                            Ok(Some(frame)) => sup.on_frame(&name, entry_id, child_id, pid, frame),
+                            Ok(Some(frame)) => sup.on_frame(&name, ids, frame),
                             Ok(None) => {}
                             Err(e) => {
                                 sup.stop_broken_stream(&name, entry_id, child_id, pid, &e);
@@ -794,16 +928,14 @@ impl Supervisor {
         }
     }
 
-    /// One logical frame of the child `child_id` (pid `pid`), which a relaunch may already have replaced: one line
-    /// under v1, the frame [`FrameDecoder`] reassembled from its chunks under v2.
-    fn on_frame(
-        &self,
-        session: &str,
-        entry_id: u64,
-        child_id: u64,
-        pid: u32,
-        frame: Map<String, Value>,
-    ) {
+    /// One logical frame of the child `ids.child_id` (pid `ids.pid`), which a relaunch may already have replaced: one
+    /// line under v1, the frame [`FrameDecoder`] reassembled from its chunks under v2.
+    fn on_frame(&self, session: &str, ids: ChildIds, frame: Map<String, Value>) {
+        let ChildIds {
+            entry_id,
+            child_id,
+            pid,
+        } = ids;
         let Some(kind) = frame.get("type").and_then(Value::as_str).map(str::to_owned) else {
             return;
         };
@@ -815,83 +947,35 @@ impl Supervisor {
                 return;
             };
             let current = entry.child.as_ref().is_some_and(|c| c.child_id == child_id);
-            if current && let Some(call) = frame.get("toolCallId").and_then(Value::as_str) {
-                let tracked = match kind.as_str() {
-                    "tool_execution_start" => entry.calls.insert(call.to_owned()),
-                    "tool_execution_end" => entry.calls.remove(call),
-                    _ => false,
-                };
-                if tracked {
-                    self.changed();
-                    entry.idle_since = self.0.opts.clock.now();
-                    // A tool call that ended: the call is no longer in flight, so a stall clock weighing it stops
-                    // now instead of at the round's own wait. Published after the lock is released, below.
-                    if kind == "tool_execution_end" {
-                        published = Some(DaemonEvent::ToolResult);
-                    }
-                }
+            if current {
+                published = self.track_call(entry, &kind, &frame);
             }
             if !typed(&frame) {
                 // A session event whose fields the schema types otherwise (`message` is an object on message frames).
                 self.relay(entry, session, pid, frame);
                 break 'locked None;
             }
-            let text = |key: &str| frame.get(key).and_then(Value::as_str).map(str::to_owned);
             match kind.as_str() {
                 "ready" => {
-                    entry.composer_predictions =
-                        frame.get("supportsComposerPredictions") == Some(&Value::Bool(true));
-                    entry.offered = Some(ReadyProtocol::of(&frame));
-                    if let Some(waiter) = entry.ready_waiter.take() {
-                        let _ = waiter.send(Ok(()));
-                    }
+                    ready_frame(entry, &frame);
                     None
                 }
                 "response" => {
-                    if let Some(reply) = text("id").and_then(|id| entry.pending.remove(&id)) {
-                        let answer = if frame.get("success").and_then(Value::as_bool) == Some(true)
-                        {
-                            Ok(frame.get("data").cloned().unwrap_or(Value::Null))
-                        } else {
-                            Err(Error::refused(format!(
-                                "rpc {session} {}: {}",
-                                text("command").unwrap_or_else(|| "?".to_owned()),
-                                text("error").unwrap_or_else(|| "failed".to_owned())
-                            )))
-                        };
-                        let _ = reply.send(answer);
-                    }
+                    response_frame(entry, session, &frame);
                     None
                 }
                 "prompt_result" => {
-                    let status = text("status");
-                    if status.as_deref() != Some("completed") {
-                        self.log(&format!(
-                            "rpc: {session} prompt {}: {}",
-                            status.unwrap_or_else(|| "?".to_owned()),
-                            text("error").unwrap_or_default()
-                        ));
-                    }
+                    self.log_prompt_result(session, &frame);
                     self.relay(entry, session, pid, frame);
                     None
                 }
                 "notice" => {
-                    if text("level").as_deref() == Some("error") {
-                        self.log(&format!(
-                            "rpc: {session} notice: {}",
-                            text("message").unwrap_or_default()
-                        ));
-                    }
+                    self.log_notice(session, &frame);
                     self.relay(entry, session, pid, frame);
                     None
                 }
                 "extension_error" => {
-                    self.log(&format!(
-                        "rpc: {session} extension_error: {} on {}: {}",
-                        text("extensionPath").unwrap_or_else(|| "?".to_owned()),
-                        text("event").unwrap_or_else(|| "?".to_owned()),
-                        text("error").unwrap_or_default()
-                    ));
+                    self.log_extension_error(session, &frame);
                     None
                 }
                 "extension_ui_request" => self.dialog(entry, session, pid, &frame),
@@ -914,6 +998,60 @@ impl Supervisor {
         if let Some(call) = call {
             self.ask_sink(session, entry_id, pid, call);
         }
+    }
+
+    /// A tool call of the current child starting or ending, under the lock: the entry's calls in flight follow it.
+    /// An ended call makes [`DaemonEvent::ToolResult`] due: the call is no longer in flight, so a stall clock weighing
+    /// it stops now instead of at the round's own wait.
+    fn track_call(
+        &self,
+        entry: &mut Entry,
+        kind: &str,
+        frame: &Map<String, Value>,
+    ) -> Option<DaemonEvent> {
+        let call = frame.get("toolCallId").and_then(Value::as_str)?;
+        let tracked = match kind {
+            "tool_execution_start" => entry.calls.insert(call.to_owned()),
+            "tool_execution_end" => entry.calls.remove(call),
+            _ => false,
+        };
+        if !tracked {
+            return None;
+        }
+        self.changed();
+        entry.idle_since = self.0.opts.clock.now();
+        (kind == "tool_execution_end").then_some(DaemonEvent::ToolResult)
+    }
+
+    /// A `prompt_result` that did not complete is logged.
+    fn log_prompt_result(&self, session: &str, frame: &Map<String, Value>) {
+        let status = text_of(frame, "status");
+        if status.as_deref() != Some("completed") {
+            self.log(&format!(
+                "rpc: {session} prompt {}: {}",
+                status.unwrap_or_else(|| "?".to_owned()),
+                text_of(frame, "error").unwrap_or_default()
+            ));
+        }
+    }
+
+    /// An error-level `notice` is logged.
+    fn log_notice(&self, session: &str, frame: &Map<String, Value>) {
+        if text_of(frame, "level").as_deref() == Some("error") {
+            self.log(&format!(
+                "rpc: {session} notice: {}",
+                text_of(frame, "message").unwrap_or_default()
+            ));
+        }
+    }
+
+    fn log_extension_error(&self, session: &str, frame: &Map<String, Value>) {
+        self.log(&format!(
+            "rpc: {session} extension_error: {} on {}: {}",
+            text_of(frame, "extensionPath").unwrap_or_else(|| "?".to_owned()),
+            text_of(frame, "event").unwrap_or_else(|| "?".to_owned()),
+            text_of(frame, "error").unwrap_or_default()
+        ));
     }
 
     /// A child's dialog, under the lock: a form waits for the host through the ask sink (called once the lock is

@@ -47,6 +47,7 @@ use crate::vocab::{Say, TermId, Vocabulary, vocabulary, word};
 
 /// `supervisor.incident-window-seconds`'s code default in seconds: how long a provider error stays live with a
 /// workspace that stored nothing.
+#[cfg(test)]
 #[allow(
     clippy::as_conversions,
     clippy::cast_precision_loss,

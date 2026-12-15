@@ -1,7 +1,7 @@
 //! The call: who may make it, what holds it (dependencies, review, `merge.auto-merge`, the base's other calls, shared changes) and how it is recorded.
 
 use super::reviews::{ReviewState, review_gate, review_label, review_state};
-use super::rows::{Slot, SlotState, event, json_list, slot_of_no, slots_where};
+use super::rows::{Slot, SlotState, event, event_kind, json_list, slot_of_no, slots_where};
 use super::transitions::{live_or_refused, minutes_to_seconds};
 use crate::merge::facts::{AsyncReview, HeadFacts, head_facts};
 use crate::merge::policy::{AutoMerge, auto_merge, deploys};
@@ -75,14 +75,28 @@ fn record_call(
 ) -> Result<Slot, Error> {
     let expires = now + minutes_to_seconds(ttl_minutes)?;
     db.conn().execute(
-        "UPDATE merge_slot SET state='called', called_ts=?1, expires_ts=?2, note=NULL, phase_ts=?1, updated_ts=?1,
+        "UPDATE merge_slot SET state=?6, called_ts=?1, expires_ts=?2, note=NULL, phase_ts=?1, updated_ts=?1,
                 async_review=?5, async_settled_ts=NULL
          WHERE workspace=?3 AND slot_no=?4",
-        params![now, expires, key, s.slot_no, async_review],
+        params![
+            now,
+            expires,
+            key,
+            s.slot_no,
+            async_review,
+            SlotState::Called.as_str()
+        ],
     )?;
-    event(db, key, s.slot_no, now, "called", &s.head_sha)?;
+    event(db, key, s.slot_no, now, event_kind::CALLED, &s.head_sha)?;
     if async_review {
-        event(db, key, s.slot_no, now, "called-before-review", &s.head_sha)?;
+        event(
+            db,
+            key,
+            s.slot_no,
+            now,
+            event_kind::CALLED_BEFORE_REVIEW,
+            &s.head_sha,
+        )?;
     }
     Ok(Slot {
         async_review,
@@ -91,7 +105,6 @@ fn record_call(
         called_ts: Some(now),
         expires_ts: Some(expires),
         note: None,
-        phase_ts: Some(now),
         updated_ts: now,
         ..s
     })
@@ -219,23 +232,19 @@ fn dependencies_merged(db: &Db, key: &str, slot: &Slot) -> Result<(), Error> {
     Ok(())
 }
 
-/// The kind of the event that records the user's approval of a call under `merge.auto-merge: ask`; its detail is the
-/// head approved.
-pub const APPROVED: &str = "approved";
-
 /// Whether the user approved a call of the slot's current head and no call was made since.
 pub fn approved(db: &Db, key: &str, slot: &Slot) -> Result<bool, Error> {
     let at: Option<f64> = db.conn().query_row(
         "SELECT MAX(ts) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND detail=?4",
-        params![key, slot.slot_no, APPROVED, slot.head_sha],
+        params![key, slot.slot_no, event_kind::APPROVED, slot.head_sha],
         |r| r.get(0),
     )?;
     let Some(at) = at else {
         return Ok(false);
     };
     let called: Option<f64> = db.conn().query_row(
-        "SELECT MAX(ts) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind='called'",
-        params![key, slot.slot_no],
+        "SELECT MAX(ts) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3",
+        params![key, slot.slot_no, event_kind::CALLED],
         |r| r.get(0),
     )?;
     Ok(called.is_none_or(|c| c < at))
@@ -260,7 +269,7 @@ pub fn approve(db: &Db, key: &str, slot_no: i64, now: f64) -> Result<Slot, Error
                 s.state.as_str()
             )));
         }
-        event(db, key, slot_no, now, APPROVED, &s.head_sha)?;
+        event(db, key, slot_no, now, event_kind::APPROVED, &s.head_sha)?;
         Ok(s)
     })
 }
@@ -366,8 +375,14 @@ pub fn low_risk_head(db: &Db, key: &str, slot: &Slot) -> Result<bool, Error> {
 fn base_disjoint(db: &Db, key: &str, slot: &Slot, depends: bool) -> Result<(), Error> {
     let others = slots_where(
         db,
-        "workspace=?1 AND repo=lower(?2) AND base=?3 AND state='called' AND slot_no<>?4",
-        &[&key, &slot.repo, &slot.base, &slot.slot_no],
+        "workspace=?1 AND repo=lower(?2) AND base=?3 AND state=?5 AND slot_no<>?4",
+        &[
+            &key,
+            &slot.repo,
+            &slot.base,
+            &slot.slot_no,
+            &SlotState::Called.as_str(),
+        ],
     )?;
     let Some(first) = others.first() else {
         return Ok(());

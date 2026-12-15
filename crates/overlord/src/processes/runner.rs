@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use overlord_core::Env;
 use overlord_core::exec::Abort;
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Signal, kill_process_group};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::time::{Instant, interval_at, timeout_at};
 
@@ -278,10 +278,7 @@ fn output_of(out: &Tail, err: &Tail) -> String {
 }
 
 fn kill_group(pid: Option<u32>) {
-    let group = pid
-        .and_then(|pid| i32::try_from(pid).ok())
-        .and_then(Pid::from_raw);
-    if let Some(group) = group {
+    if let Some(group) = pid.and_then(super::host::pid_of) {
         // The group is gone already: nothing to kill.
         let _ = kill_process_group(group, Signal::KILL);
     }

@@ -1,13 +1,14 @@
 //! What every rule reads: the interpreter's context, its frames and definitions, and
 //! the verdict helpers.
 //!
-//! TS's `{...ctx}` copies share some fields by reference and copy others: here the shared ones (`defs`, `branches`,
-//! `positional`, `remotes_written`, the trace) are `Rc` cells a `Clone` of `Ctx` shares, and the copied ones (`cwd`,
-//! `depth`, `expanding`) are plain values. The working definitions (`ShellDefs`) keep a function body
-//! behind an `Rc`, so a copy never deep-clones a body; `Defs` is their plain form at the API edge. A probe read may
-//! fail: every rule returns a `Check`, whose `Stop` carries either a parse past its bounds or the probe's error.
-//!
-//! Left out (removed with the pipeline): `PIPELINE_RULE`, `pipelineHit`.
+//! A `Clone` of `Ctx` shares every `Rc` cell and copies the plain values (`cwd`, `depth`, `expanding`). What a derived
+//! context shares is chosen per cell: what outlives the shell that made it (`written`, `protected_pushes`,
+//! `remotes_written`, the trace) is shared by every context of the command line; a context of the same shell
+//! ([`deeper`]) shares the rest too (`defs`, `positional`, `branches`, `aliases_written`), and a child process
+//! ([`isolated`]) gets its own copy of those, so nothing it does leaks back. The working definitions (`ShellDefs`) keep
+//! a function body behind an `Rc`, so a copy never deep-clones a body; `Defs` is their plain form at the API edge. A
+//! probe read may fail: every rule returns a `Check`, whose `Stop` carries either a parse past its bounds or the
+//! probe's error.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,7 +21,7 @@ use regex::Regex;
 use crate::guard::path::resolve;
 use crate::guard::shell::{Command, LimitKind, ParseError, ParseLimit};
 use crate::guard::{Defs, Hit, Policy, Probe, ProbeError, Rule, Run, Trace, Who};
-use crate::redact::SPACE;
+use crate::json::SPACE;
 
 /// `words` as one shell line: each quoted by `shlex` where the shell would split or expand it, joined by spaces. A NUL
 /// byte no shell word holds is quoted too (`allow_nul`), so the guard's own parser reads back what it was given.
@@ -40,11 +41,26 @@ pub(crate) fn shell_line(head: &str, args: &[String]) -> String {
     format!("{head} {}", shell_words(args.iter().map(String::as_str)))
 }
 
+/// `head` then `rest`, as one command line's words.
+pub(crate) fn prefixed(head: &str, rest: &[String]) -> Vec<String> {
+    std::iter::once(head.to_owned())
+        .chain(rest.iter().cloned())
+        .collect()
+}
+
 /// A rule's answer: a refusal, none, or a `Stop` that ends the whole check.
 pub type Check = Result<Option<Hit>, Stop>;
 
+/// What one reading of a command answers: `Skipped` when the command is not the reading's (a name that is no alias,
+/// no function, no wrapper), so the next reading takes it; else the verdict of what it runs, none when that passes.
+#[derive(Debug)]
+pub(crate) enum Reading {
+    Skipped,
+    Verdict(Option<Hit>),
+}
+
 /// What ends a check before any rule answers: a text the guard could not read, past its parse bounds or not parsing
-/// (the `parse-limit` verdict), or a probe read that failed (TS: the probe threw).
+/// (the `parse-limit` verdict), or a probe read that failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stop {
     Parse(ParseError),
@@ -147,13 +163,13 @@ pub(crate) const OPAQUE: &str = "\u{0}";
 /// opaque (it holds `OPAQUE`), and a `kill` of it is a kill by pattern.
 pub(crate) const FOUND: &str = "\u{0}found\u{0}";
 
-/// A frame's positional parameters (TS `Positional`, `{ list }`): `None` when unknown. Shared by the contexts of
-/// one frame, so a `set` in it is seen by all of them. The list is an `Rc`, as TS's array is an object: `source`
-/// tells a list its file's `set` or `shift` replaced from the one it gave by identity (`Rc::ptr_eq`).
+/// A frame's positional parameters: `None` when unknown. Shared by the contexts of one frame, so a `set` in it is
+/// seen by all of them. The list is an `Rc`: `source` tells a list its file's `set` or `shift` replaced from the one
+/// it gave by identity (`Rc::ptr_eq`).
 pub type Positional = Rc<RefCell<Option<Rc<[String]>>>>;
 
-/// The definitions a shell keeps as the interpreter runs (TS `Defs`): `Defs` with each function body shared and
-/// the positional parameters in a cell the root context shares.
+/// The definitions a shell keeps as the interpreter runs: `Defs` with each function body shared and the positional
+/// parameters in a cell the root context shares.
 #[derive(Clone, Debug, Default)]
 pub struct ShellDefs {
     pub aliases: BTreeMap<String, String>,
@@ -166,7 +182,7 @@ pub struct ShellDefs {
 }
 
 impl From<&Defs> for ShellDefs {
-    /// TS `copyDefs` of a plain `Defs`: the session's, or the rc's.
+    /// A working copy of a plain `Defs`: the session's, or the rc's.
     fn from(d: &Defs) -> ShellDefs {
         ShellDefs {
             aliases: d.aliases.clone(),
@@ -183,6 +199,16 @@ impl From<&Defs> for ShellDefs {
     }
 }
 
+/// A definition by its kind and name: one name may be a shell alias, a function, a git alias and a gh alias at once,
+/// each its own definition.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DefKey {
+    ShellAlias(String),
+    Function(String),
+    GitAlias(String),
+    GhAlias(String),
+}
+
 /// The interpreter's context.
 #[derive(Clone)]
 pub struct Ctx<'a> {
@@ -195,9 +221,9 @@ pub struct Ctx<'a> {
     pub positional: Positional,
     /// The branch each directory is on once this command's own `git checkout`s ran.
     pub branches: Rc<RefCell<BTreeMap<String, Option<String>>>>,
-    /// The git and gh aliases this command line wrote before the call that reads them, by `git:<name>` and
-    /// `gh:<name>`: the host's own config does not hold them yet.
-    pub aliases_written: Rc<RefCell<BTreeMap<String, String>>>,
+    /// The git and gh aliases this command line wrote before the call that reads them, by [`DefKey::GitAlias`] and
+    /// [`DefKey::GhAlias`]: the host's own config does not hold them yet.
+    pub aliases_written: Rc<RefCell<BTreeMap<DefKey, String>>>,
     /// The files this command line wrote, by absolute path: `Some(text)` when the writer is an `echo`, `printf` or
     /// `cat` of known text, `None` for any other writer (an append, `cp`, `curl -o`, `tee`…). Files outlive the shell
     /// that wrote them, so every context of the line, a child process's included, shares one map.
@@ -210,7 +236,7 @@ pub struct Ctx<'a> {
     pub zero: Rc<str>,
     pub depth: usize,
     /// Aliases and functions being expanded: one never expands inside itself.
-    pub expanding: BTreeSet<String>,
+    pub expanding: BTreeSet<DefKey>,
     /// Where each run is recorded and the policy that reads it; `None` when nothing records, as in the Guard.
     pub seen: Option<&'a Seen<'a>>,
     /// A `git config` or `git remote` write already ran on this command line, so the URLs `Probe` reads may be the
@@ -241,7 +267,7 @@ impl fmt::Debug for Ctx<'_> {
     }
 }
 
-/// A `Trace` as the contexts of one check share it (TS shares the object): the runs so far, and the policy that
+/// A `Trace` as the contexts of one check share it: the runs so far, and the policy that
 /// reads each.
 pub struct Seen<'a> {
     pub runs: RefCell<Vec<Run>>,
@@ -271,7 +297,7 @@ impl fmt::Debug for Seen<'_> {
     }
 }
 
-/// TS `copyDefs`: a copy whose maps and positional cell are its own.
+/// A copy whose maps and positional cell are its own.
 pub(crate) fn copy_defs(d: &ShellDefs) -> ShellDefs {
     ShellDefs {
         aliases: d.aliases.clone(),
@@ -283,7 +309,7 @@ pub(crate) fn copy_defs(d: &ShellDefs) -> ShellDefs {
     }
 }
 
-/// TS `replaceDefs`: the session's definitions become the working copy's, after a command passed.
+/// The session's definitions become the working copy's, after a command passed.
 pub(crate) fn replace_defs(into: &mut Defs, from: &ShellDefs) {
     into.aliases.clone_from(&from.aliases);
     into.functions = from
@@ -312,12 +338,12 @@ pub(crate) fn within_depth(ctx: &Ctx<'_>) -> Result<(), Stop> {
 /// expanded; `positional` gives it its own positional parameters, as a function call has.
 pub(crate) fn deeper<'a>(
     ctx: &Ctx<'a>,
-    name: Option<&str>,
+    name: Option<DefKey>,
     positional: Option<Vec<String>>,
 ) -> Ctx<'a> {
     let mut expanding = ctx.expanding.clone();
     if let Some(name) = name {
-        expanding.insert(name.to_owned());
+        expanding.insert(name);
     }
     Ctx {
         depth: ctx.depth + 1,
@@ -330,12 +356,24 @@ pub(crate) fn deeper<'a>(
     }
 }
 
+/// What a child process's positional parameters are.
+#[derive(Clone, Debug)]
+pub enum ChildPositional {
+    /// The parent's, as they are now.
+    Inherit,
+    /// Not known.
+    Unknown,
+    /// These.
+    Set(Vec<String>),
+}
+
 /// A child process's context: its own copy of the definitions and positional parameters, so nothing it does leaks
-/// back. `positional`: `None` inherits the parent's; `Some(None)`: the child's are unknown.
-pub fn isolated<'a>(ctx: &Ctx<'a>, positional: Option<Option<Vec<String>>>) -> Ctx<'a> {
+/// back.
+pub fn isolated<'a>(ctx: &Ctx<'a>, positional: ChildPositional) -> Ctx<'a> {
     let positional = match positional {
-        Some(list) => list.map(Rc::from),
-        None => ctx.positional.borrow().clone(),
+        ChildPositional::Set(list) => Some(Rc::from(list)),
+        ChildPositional::Unknown => None,
+        ChildPositional::Inherit => ctx.positional.borrow().clone(),
     };
     Ctx {
         branches: Rc::new(RefCell::new(ctx.branches.borrow().clone())),
@@ -353,7 +391,7 @@ pub fn scratch<'a>(ctx: &Ctx<'a>) -> Ctx<'a> {
     Ctx {
         seen: None,
         protected_pushes: Rc::new(RefCell::new(Vec::new())),
-        ..isolated(ctx, Some(None))
+        ..isolated(ctx, ChildPositional::Unknown)
     }
 }
 

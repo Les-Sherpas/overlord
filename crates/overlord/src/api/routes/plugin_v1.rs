@@ -6,6 +6,7 @@
 //! The workspace is the `project` query, as everywhere in the API.
 
 use axum::http::StatusCode;
+use overlord_core::clock::DAY_SECONDS;
 use overlord_core::state::iso;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -35,6 +36,33 @@ type Answer = Result<Reply, V1Failure>;
 
 /// Done pins stay readable this long after they were marked done.
 const DONE_PINS_DAYS: f64 = 7.0;
+
+/// The `x-overlord-permission` of an operation that needs no consent: it acts only on what the plugin is shown
+/// (`workspace.read`) or keeps (`storage`, `settings`), so its handler calls [`authorize`] with no
+/// [`PermissionKind`]. Every other operation names a `PermissionKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImplicitPermission {
+    WorkspaceRead,
+    Storage,
+    Settings,
+}
+
+impl ImplicitPermission {
+    pub const ALL: [ImplicitPermission; 3] = [
+        ImplicitPermission::WorkspaceRead,
+        ImplicitPermission::Storage,
+        ImplicitPermission::Settings,
+    ];
+
+    /// The permission as `x-overlord-permission` writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ImplicitPermission::WorkspaceRead => "workspace.read",
+            ImplicitPermission::Storage => "storage",
+            ImplicitPermission::Settings => "settings",
+        }
+    }
+}
 
 pub fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
@@ -289,7 +317,7 @@ fn workspace_checked(call: &Call, key: &str) -> Result<(), V1Failure> {
     path = "/plugin/v1/workspace",
     tag = "plugin-v1",
     params(Project),
-    extensions(("x-overlord-permission" = json!("workspace.read"))),
+    extensions(("x-overlord-permission" = json!(ImplicitPermission::WorkspaceRead.as_str()))),
     responses(
         (status = 200, description = "The workspace", body = WorkspaceV1),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
@@ -315,7 +343,7 @@ async fn workspace_get(call: Call, Query(Project { project }): Query<Project>) -
     path = "/plugin/v1/sessions",
     tag = "plugin-v1",
     params(Project),
-    extensions(("x-overlord-permission" = json!("sessions.read"))),
+    extensions(("x-overlord-permission" = json!(PermissionKind::SessionsRead.as_str()))),
     responses(
         (status = 200, description = "Every live session, the main one first", body = Vec<SessionV1>),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
@@ -370,7 +398,7 @@ struct SessionPath {
     path = "/plugin/v1/sessions/{session}/transcript",
     tag = "plugin-v1",
     params(("session" = String, Path, min_length = 1), Project),
-    extensions(("x-overlord-permission" = json!("transcript.read"))),
+    extensions(("x-overlord-permission" = json!(PermissionKind::TranscriptRead.as_str()))),
     responses(
         (status = 200, description = "The session's conversation, oldest first", body = TranscriptV1),
         (status = 400, description = "The path, the query or the plugin header does not fit", body = PluginV1Error),
@@ -439,7 +467,7 @@ fn ticket_v1(t: crate::swarm::table::TableTicket) -> TicketV1 {
     path = "/plugin/v1/tickets",
     tag = "plugin-v1",
     params(Project),
-    extensions(("x-overlord-permission" = json!("tickets.read"))),
+    extensions(("x-overlord-permission" = json!(PermissionKind::TicketsRead.as_str()))),
     responses(
         (status = 200, description = "The tickets", body = Vec<TicketV1>),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
@@ -469,7 +497,7 @@ struct SlugPath {
     path = "/plugin/v1/tickets/{slug}",
     tag = "plugin-v1",
     params(("slug" = String, Path, min_length = 1), Project),
-    extensions(("x-overlord-permission" = json!("tickets.read"))),
+    extensions(("x-overlord-permission" = json!(PermissionKind::TicketsRead.as_str()))),
     responses(
         (status = 200, description = "The ticket", body = TicketV1),
         (status = 400, description = "The path, the query or the plugin header does not fit", body = PluginV1Error),
@@ -534,7 +562,7 @@ fn pin_v1(p: PinView) -> PinV1 {
     path = "/plugin/v1/pins",
     tag = "plugin-v1",
     params(Project),
-    extensions(("x-overlord-permission" = json!("pins.read"))),
+    extensions(("x-overlord-permission" = json!(PermissionKind::PinsRead.as_str()))),
     responses(
         (status = 200, description = "Open pins, then recently done ones", body = Vec<PinV1>),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
@@ -546,7 +574,7 @@ async fn pins_list(call: Call, Query(Project { project }): Query<Project>) -> An
     authorize(&call, Some(PermissionKind::PinsRead)).await?;
     workspace_checked(&call, &project)?;
     let now = call.now();
-    let cutoff = iso(Some(now - DONE_PINS_DAYS * 86_400.0)).unwrap_or_default();
+    let cutoff = iso(Some(now - DONE_PINS_DAYS * DAY_SECONDS)).unwrap_or_default();
     let pins = Pins::new(&call.deps.db(), &project).list(true)?;
     let (open, done): (Vec<_>, Vec<_>) = pins.into_iter().partition(|p| p.done.is_none());
     let recent = done
@@ -570,7 +598,7 @@ struct IdPath {
     path = "/plugin/v1/pins/{id}/done",
     tag = "plugin-v1",
     params(("id" = String, Path, min_length = 1), Project),
-    extensions(("x-overlord-permission" = json!("pins.write"))),
+    extensions(("x-overlord-permission" = json!(PermissionKind::PinsWrite.as_str()))),
     responses(
         (status = 200, description = "The pin, done", body = PinV1),
         (status = 400, description = "The path, the query or the plugin header does not fit", body = PluginV1Error),
@@ -595,7 +623,7 @@ async fn pin_done(
     path = "/plugin/v1/pins/{id}/undone",
     tag = "plugin-v1",
     params(("id" = String, Path, min_length = 1), Project),
-    extensions(("x-overlord-permission" = json!("pins.write"))),
+    extensions(("x-overlord-permission" = json!(PermissionKind::PinsWrite.as_str()))),
     responses(
         (status = 200, description = "The pin, open again", body = PinV1),
         (status = 400, description = "The path, the query or the plugin header does not fit", body = PluginV1Error),
@@ -620,7 +648,7 @@ async fn pin_undone(
     path = "/plugin/v1/asks",
     tag = "plugin-v1",
     params(Project),
-    extensions(("x-overlord-permission" = json!("asks.read"))),
+    extensions(("x-overlord-permission" = json!(PermissionKind::AsksRead.as_str()))),
     responses(
         (status = 200, description = "The pending asks", body = Vec<AskV1>),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
@@ -738,7 +766,7 @@ fn todo_v1(t: schema::TodoListed) -> Result<TodoV1, V1Failure> {
     path = "/plugin/v1/todos",
     tag = "plugin-v1",
     params(TodosQuery),
-    extensions(("x-overlord-permission" = json!("todos.read"))),
+    extensions(("x-overlord-permission" = json!(PermissionKind::TodosRead.as_str()))),
     responses(
         (status = 200, description = "The first `limit` todos the filters match", body = TodosV1),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
@@ -789,7 +817,7 @@ async fn todos_list(call: Call, Query(q): Query<TodosQuery>) -> Answer {
     path = "/plugin/v1/artifacts",
     tag = "plugin-v1",
     params(Project),
-    extensions(("x-overlord-permission" = json!("artifacts.read"))),
+    extensions(("x-overlord-permission" = json!(PermissionKind::ArtifactsRead.as_str()))),
     responses(
         (status = 200, description = "The artifacts", body = Vec<ArtifactV1>),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
@@ -859,7 +887,7 @@ struct FileQuery {
     path = "/plugin/v1/files",
     tag = "plugin-v1",
     params(FileQuery),
-    extensions(("x-overlord-permission" = json!("files.read"))),
+    extensions(("x-overlord-permission" = json!(PermissionKind::FilesRead.as_str()))),
     responses(
         (status = 200, description = "The file's content", body = FileV1),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
@@ -1016,7 +1044,7 @@ fn storage_failure(e: storage::StorageError) -> V1Failure {
     path = "/plugin/v1/storage/keys",
     tag = "plugin-v1",
     params(StorageKeysQuery),
-    extensions(("x-overlord-permission" = json!("storage"))),
+    extensions(("x-overlord-permission" = json!(ImplicitPermission::Storage.as_str()))),
     responses(
         (status = 200, description = "The keys that start with `prefix`, in key order", body = StorageKeysV1),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
@@ -1050,7 +1078,7 @@ async fn storage_keys(call: Call, Query(q): Query<StorageKeysQuery>) -> Answer {
     path = "/plugin/v1/storage/value",
     tag = "plugin-v1",
     params(StorageKeyQuery),
-    extensions(("x-overlord-permission" = json!("storage"))),
+    extensions(("x-overlord-permission" = json!(ImplicitPermission::Storage.as_str()))),
     responses(
         (status = 200, description = "The value", body = StorageValueV1),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
@@ -1079,7 +1107,7 @@ async fn storage_get(call: Call, Query(q): Query<StorageKeyQuery>) -> Answer {
     tag = "plugin-v1",
     params(Project),
     request_body = StorageSetBody,
-    extensions(("x-overlord-permission" = json!("storage"))),
+    extensions(("x-overlord-permission" = json!(ImplicitPermission::Storage.as_str()))),
     responses(
         (status = 200, description = "Stored", body = StorageWrittenV1),
         (status = 400, description = "The body, the query or the plugin header does not fit, or the write would take the plugin past its 1 MiB in this workspace", body = PluginV1Error),
@@ -1115,7 +1143,7 @@ async fn storage_set(
     path = "/plugin/v1/storage/value",
     tag = "plugin-v1",
     params(StorageKeyQuery),
-    extensions(("x-overlord-permission" = json!("storage"))),
+    extensions(("x-overlord-permission" = json!(ImplicitPermission::Storage.as_str()))),
     responses(
         (status = 200, description = "Whether the key was there", body = StorageDeletedV1),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
@@ -1136,7 +1164,7 @@ async fn storage_delete(call: Call, Query(q): Query<StorageKeyQuery>) -> Answer 
     path = "/plugin/v1/settings",
     tag = "plugin-v1",
     params(Project),
-    extensions(("x-overlord-permission" = json!("settings"))),
+    extensions(("x-overlord-permission" = json!(ImplicitPermission::Settings.as_str()))),
     responses(
         (status = 200, description = "Each declared setting's value", body = SettingsV1),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
@@ -1188,7 +1216,7 @@ pub struct GithubGraphqlV1 {
     tag = "plugin-v1",
     params(Project),
     request_body = GithubGraphqlBody,
-    extensions(("x-overlord-permission" = json!("github.read"))),
+    extensions(("x-overlord-permission" = json!(PermissionKind::GithubRead.as_str()))),
     responses(
         (status = 200, description = "GitHub's `data`", body = GithubGraphqlV1),
         (status = 400, description = "The body, the query or the plugin header does not fit; the document is not one query (a mutation, a subscription, a second operation)", body = PluginV1Error),

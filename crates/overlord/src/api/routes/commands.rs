@@ -46,11 +46,6 @@ fn audit(verb: &'static str) -> Guard {
     audited(verb, Target::Param("id"))
 }
 
-/// The session the path names, in the query's workspace when it names one.
-fn session_of(call: &Call, name: &str, project: Option<&str>) -> Result<String, ApiError> {
-    rpc_session(&call.deps, name, project)
-}
-
 /// The model picker's query: the workspace, the typed text and how many rows.
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -323,7 +318,7 @@ async fn session_models(
     Query(q): Query<ModelsQuery>,
     Path(name): Path<String>,
 ) -> Result<Reply, ApiError> {
-    let session = session_of(&call, &name, q.project.as_deref())?;
+    let session = rpc_session(&call.deps, &name, q.project.as_deref())?;
     let command = AgentCommand::GetModelPicker {
         query: q.query,
         limit: q.limit.and_then(|n| u64::try_from(n).ok()),
@@ -409,7 +404,7 @@ async fn session_thinking(
     Query(MaybeProject { project }): Query<MaybeProject>,
     Path(name): Path<String>,
 ) -> Result<Reply, ApiError> {
-    let session = session_of(&call, &name, project.as_deref())?;
+    let session = rpc_session(&call.deps, &name, project.as_deref())?;
     let rpc = &call.deps.rpc;
     let (levels, state) = tokio::join!(
         rpc.command(&session, &AgentCommand::GetAvailableThinkingLevels),
@@ -453,7 +448,7 @@ async fn set_thinking(
     Json(body): Json<schema::ThinkingBody>,
 ) -> Result<Reply, ApiError> {
     call.user_only("only the user's chat sets the thinking level: no CLI verb does")?;
-    let session = session_of(&call, &name, project.as_deref())?;
+    let session = rpc_session(&call.deps, &name, project.as_deref())?;
     let level = wire_name(&body.level);
     let command = AgentCommand::SetThinkingLevel {
         level: level.clone(),
@@ -490,7 +485,7 @@ async fn session_compact(
     Json(body): Json<schema::CompactBody>,
 ) -> Result<Reply, ApiError> {
     call.user_only("only the user's chat compacts a session: no CLI verb does")?;
-    let session = session_of(&call, &name, project.as_deref())?;
+    let session = rpc_session(&call.deps, &name, project.as_deref())?;
     let custom = body.custom_instructions;
     let detail = custom.clone().unwrap_or_default();
     let command = AgentCommand::Compact {
@@ -558,7 +553,7 @@ async fn session_commands(
     Query(MaybeProject { project }): Query<MaybeProject>,
     Path(name): Path<String>,
 ) -> Result<Reply, ApiError> {
-    let session = session_of(&call, &name, project.as_deref())?;
+    let session = rpc_session(&call.deps, &name, project.as_deref())?;
     let command = AgentCommand::GetAvailableCommands;
     let data = call.deps.rpc.command(&session, &command).await?;
     ok(agent_answer::<schema::Commands>(&session, &command, data)?)
@@ -582,7 +577,7 @@ async fn session_tree(
     Query(MaybeProject { project }): Query<MaybeProject>,
     Path(name): Path<String>,
 ) -> Result<Reply, ApiError> {
-    let session = session_of(&call, &name, project.as_deref())?;
+    let session = rpc_session(&call.deps, &name, project.as_deref())?;
     ok(rewind_tree(call.deps.rpc.as_ref(), &session).await?)
 }
 
@@ -610,7 +605,7 @@ async fn navigate_tree(
     Json(body): Json<schema::NavigateBody>,
 ) -> Result<Reply, ApiError> {
     call.user_only("only the user's chat moves a session's leaf: no CLI verb does")?;
-    let session = session_of(&call, &name, project.as_deref())?;
+    let session = rpc_session(&call.deps, &name, project.as_deref())?;
     let entry_id = body.entry_id;
     let command = AgentCommand::NavigateTree {
         entry_id: entry_id.clone(),
@@ -654,7 +649,7 @@ async fn composer_prediction(
     Json(body): Json<schema::ComposerPredictionBody>,
 ) -> Result<Reply, ApiError> {
     call.user_only("only the user's chat shows next-message predictions: no CLI verb does")?;
-    let session = session_of(&call, &name, project.as_deref())?;
+    let session = rpc_session(&call.deps, &name, project.as_deref())?;
     let changes_state = matches!(body.event, schema::ComposerPredictionEvent::Accepted);
     let command = match body.event {
         schema::ComposerPredictionEvent::Subscribe => AgentCommand::GetComposerPrediction,
@@ -710,7 +705,7 @@ async fn session_files(
     Query(FilesQuery { project, q }): Query<FilesQuery>,
     Path(name): Path<String>,
 ) -> Result<Reply, ApiError> {
-    let session = session_of(&call, &name, project.as_deref())?;
+    let session = rpc_session(&call.deps, &name, project.as_deref())?;
     let home = session_home(call.deps.rpc.as_ref(), &session, &call.deps.env).await?;
     let files = home_files(&call.deps.env, home, &q).await;
     ok(schema::Files { files })

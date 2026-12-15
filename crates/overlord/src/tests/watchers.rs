@@ -738,8 +738,11 @@ async fn a_restart_keeps_the_schedule_and_resumes_the_cursor() {
     let db = Db::open(&overlord_db::path_in(world.dir.path()), &world.env).unwrap();
     assert_eq!(store::ensure_open(&db, T0 + 20.0).unwrap(), 0);
     assert_eq!(
-        store::due(&db, schedule, 2).unwrap(),
-        vec![(KEY.to_owned(), SLUG.to_owned())]
+        store::claim_due(&db, schedule, 2).unwrap(),
+        vec![store::Claimed {
+            workspace: KEY.to_owned(),
+            slug: SLUG.to_owned()
+        }]
     );
     world.append("m2", "assistant", "Working.", "2026-12-01T12:00:01Z");
     world.tick(&deps, schedule).await;

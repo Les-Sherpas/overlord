@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::Clock;
+use overlord_core::Clock;
 
 /// `POLL_MS`.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -43,7 +43,7 @@ mod tests {
     //! New tests (`poll.ts` has no TS test of its own): `poll_until` on a `FakeClock`, no real wait.
 
     use super::{POLL_INTERVAL, poll_until};
-    use crate::clock::{Clock, FakeClock};
+    use overlord_core::{Clock, FakeClock};
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 

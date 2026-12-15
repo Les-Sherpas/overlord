@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Publishes the overlord deb of one release to the apt repository https://apt.sherpas.com, suite `overlord`
-# (.woodpecker/linux-apt.yaml, once .github/workflows/release.yml's publish job attached overlord_X.Y.Z_amd64.deb to the
-# release). Twin: spare-cycles/mimic's .woodpecker/scripts/linux-apt.sh, the same logic with SUITE=mimic for
-# mimic-proxyd_X.Y.Z_{amd64,arm64}.deb; a change here belongs there too.
+# (.github/workflows/release.yml, job `servers`, once publish attached overlord_X.Y.Z_amd64.deb to the release). Twin:
+# Les-Sherpas/mimic's linux-apt.sh, the same logic with SUITE=mimic for mimic-proxyd_X.Y.Z_{amd64,arm64}.deb; a change
+# here belongs there too.
 #
 # The repository is the bucket APT_BUCKET (private, served through CloudFront). Its pool/<suite>/
 # holds the debs; this script syncs the pool down, adds the new debs, keeps the newest five versions per package and
@@ -12,84 +12,65 @@
 # debs from the pool. A deb already in the pool is replaced, so re-running for the same tag is harmless.
 # Two publishes on the same suite at once can each upload indexes that lack the other's deb: after the dists upload the
 # script reads back each architecture's Packages from the bucket and fails if the new deb is not listed (a lost race is
-# then visible, and re-running the pipeline fixes it).
+# then visible, and re-running the job fixes it).
 # Retention sorts versions with sort -V, which assumes plain X.Y.Z versions (release-please's tags).
 # Debs are immutable: a deb's name carries its package, version and architecture, so a publish never replaces one, and a
 # deb of that name already in the pool with other content fails the run (a packaging change needs a new version). Only
 # /dists is invalidated: no pool object changes under a cached index, and the pruned debs are removed only after it.
-# It runs on the pushed vX.Y.Z tag alone: the broker signs only for a tag pipeline, and only a tag that points at a
-# commit of main (CI_COMMIT_TAG and CI_COMMIT_SHA, which `sesame apt-sign` sends). The tag lands before release.yml has
-# built and attached the deb, so the script waits for it on the release (DEB_WAIT_SECONDS, default 2700) and fails if it
-# never comes. A release that missed its publish is published by restarting its tag pipeline.
-# The credential broker (SESAME_URL, SESAME_HANDLE: the sesame_client_publish secret, client overlord:publish, exposed
-# on tag events only) mints a 1 h installation token (Contents
-# read on this repository) for the wait and the download of the release's deb, which reaches gh alone; then ≤ 1 h
-# credentials of the AWS role apt-publisher; and its signing oracle (`sesame apt-sign`) signs Release with the apt key
-# (fingerprint below), which never leaves the broker. The handle leaves the environment before anything runs and is
-# passed to each of those three broker calls alone. The oracle's InRelease and Release.gpg are checked against the pinned
-# public key .woodpecker/sherpas-apt.asc (the one the servers trust) before anything is uploaded, and InRelease must
-# carry exactly the Release built here.
-# APT_DISTRIBUTION_ID (apt_cloudfront_distribution_id) is the CloudFront distribution in front of the bucket; held at the
-# placeholder UNSET it stops a publish before it uploads.
+# The credential broker's public listener (SESAME_URL, SESAME_AUTH=github-actions: the job's OIDC token proves the
+# workload overlord-release, federated to the `release` environment's subject) vends ≤ 1 h credentials of the AWS role
+# apt-publisher, and its signing oracle (`sesame apt-sign`) signs Release with the apt key (fingerprint below), which
+# never leaves the broker. The oracle takes the repository and the commit from the OIDC token and the tag from --tag,
+# and signs only when GitHub shows that tag pointing at that commit on protected main: a run's token names the tag's
+# commit on the push to main that cut it, and on a workflow_dispatch from the tag ref, never on one from a branch.
+# The oracle's InRelease and Release.gpg are checked against the pinned public key scripts/ci/sherpas-apt.asc (the one
+# the servers trust) before anything is uploaded, and InRelease must carry exactly the Release built here.
+# APT_DISTRIBUTION_ID is the CloudFront distribution in front of the bucket (the release environment's variable
+# APT_CLOUDFRONT_DISTRIBUTION_ID). A dry run (DRY_RUN=1) checks the deb and stops before any credential.
 set -euo pipefail
 
-[ "${CI_PIPELINE_EVENT:?}" = tag ] || { echo "FATAL: $CI_PIPELINE_EVENT is no event this ships on: only a tag pipeline publishes (restart the tag's pipeline)" >&2; exit 1; }
+[ "${CI_PIPELINE_EVENT:?}" = tag ] || { echo "FATAL: $CI_PIPELINE_EVENT is no event this ships on: only a tag run publishes" >&2; exit 1; }
 tag=${CI_COMMIT_TAG:?}
-: "${CI_COMMIT_SHA:?}"
-wait_seconds=${DEB_WAIT_SECONDS:-2700}
 version="${tag#v}"
 [[ $tag == v* && $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FATAL: $tag is not a vX.Y.Z tag" >&2; exit 1; }
-[[ $wait_seconds =~ ^[0-9]+$ ]] || { echo "FATAL: DEB_WAIT_SECONDS=$wait_seconds is not a number of seconds" >&2; exit 1; }
+if [ "${GITHUB_EVENT_NAME:?}" = workflow_dispatch ] && [ "${GITHUB_REF:?}" != "refs/tags/$tag" ]; then
+  echo "FATAL: this run was dispatched on $GITHUB_REF: the apt oracle signs a dispatched run only from the tag ref; dispatch release.yml on refs/tags/$tag" >&2
+  exit 1
+fi
+# The oracle reads the commit from the OIDC token; a CI_COMMIT_SHA would reach `sesame apt-sign` as --commit.
+unset CI_COMMIT_SHA
 
 suite=overlord
 package=overlord
 arches="amd64"
 signing_fpr=A6D2F762384B4A56BE2A6CD5AE031DE1B9198EFD
 repo=${CI_REPO:?}
-sesame=${CI_WORKSPACE:?}/.sesame/sesame
-: "${SESAME_HANDLE:?the sesame_client_publish secret is empty}"
-: "${APT_DISTRIBUTION_ID:?the apt_cloudfront_distribution_id secret is empty}"
+sesame=${RUNNER_TEMP:?}/sesame
+: "${APT_DISTRIBUTION_ID:?the release environment variable APT_CLOUDFRONT_DISTRIBUTION_ID is empty}"
 : "${APT_BUCKET:?APT_BUCKET is empty}"
-[ "$APT_DISTRIBUTION_ID" != UNSET ] || { echo "FATAL: the apt_cloudfront_distribution_id secret is the placeholder UNSET: nothing was published" >&2; exit 1; }
-
-# The handle leaves the environment now: each broker call gets it alone, so gh, dpkg-deb, apt-ftparchive and the
-# uploads never see it.
-handle=$SESAME_HANDLE
-unset SESAME_HANDLE
+publish=1
+case ${DRY_RUN:-} in '' | 0 | false) ;; *) publish=0 ;; esac
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-. .woodpecker/scripts/linux-gh.sh
-# Minted right before the wait and the download; gh gets it per call, nothing else sees it. The wait stays well inside
-# the token's hour.
-app_token=$(SESAME_HANDLE=$handle "$sesame" mint "$repo")
-gh() { GH_TOKEN=$app_token command gh "$@"; }
-# A deb not attached yet and a failing gh look alike to the loop, so gh's own error is printed on each try: a token or
-# network failure shows in the log instead of only as the final timeout.
-deadline=$((SECONDS + wait_seconds))
+# The deb this run built (publish attached it), or the one the release already carries.
+mkdir -p "$work/debs"
 for arch in $arches; do
   name="${package}_${version}_${arch}.deb"
-  until assets=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name') \
-    && grep -qxF "$name" <<<"$assets"; do
-    [ "$SECONDS" -lt "$deadline" ] \
-      || { echo "FATAL: release $tag lacks $name after ${wait_seconds}s: .github/workflows/release.yml did not attach it; once it has, restart this tag pipeline" >&2; exit 1; }
-    echo "waiting for $name on release $tag"
-    sleep 30
-  done
-done
-mkdir -p "$work/debs"
-gh release download "$tag" --repo "$repo" --dir "$work/debs" --pattern "${package}_${version}_*.deb"
-unset -f gh
-unset app_token
-for arch in $arches; do
-  deb="$work/debs/${package}_${version}_${arch}.deb"
-  [ -s "$deb" ] || { echo "FATAL: release $tag lacks ${package}_${version}_${arch}.deb: .github/workflows/release.yml did not attach it; once it has, restart this tag pipeline" >&2; exit 1; }
+  if [ -f "dist/deb/$name" ]; then
+    cp "dist/deb/$name" "$work/debs/"
+  else
+    gh release download "$tag" --repo "$repo" --dir "$work/debs" --pattern "$name"
+  fi
+  deb="$work/debs/$name"
+  [ -s "$deb" ] || { echo "FATAL: release $tag lacks $name" >&2; exit 1; }
   [ "$(dpkg-deb -f "$deb" Package)" = "$package" ] || { echo "FATAL: $deb is not $package" >&2; exit 1; }
   [ "$(dpkg-deb -f "$deb" Version)" = "$version" ] || { echo "FATAL: $deb is not version $version" >&2; exit 1; }
   [ "$(dpkg-deb -f "$deb" Architecture)" = "$arch" ] || { echo "FATAL: $deb is not $arch" >&2; exit 1; }
 done
+if [ "$publish" != 1 ]; then echo "dry run: $package $version checked, nothing published to $suite"; exit 0; fi
 
-aws_env=$(SESAME_HANDLE=$handle "$sesame" aws apt-publisher --export)
+aws_env=$("$sesame" aws apt-publisher --export)
 eval "$aws_env"
 unset aws_env
 export AWS_DEFAULT_REGION=eu-west-3
@@ -97,9 +78,9 @@ export AWS_DEFAULT_REGION=eu-west-3
 # The public key the servers trust, alone in a throwaway keyring: the oracle's signatures are verified against it.
 export GNUPGHOME="$work/gnupg"
 mkdir -m 0700 "$GNUPGHOME"
-gpg --batch --quiet --import .woodpecker/sherpas-apt.asc
+gpg --batch --quiet --import scripts/ci/sherpas-apt.asc
 fpr="$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
-[ "$fpr" = "$signing_fpr" ] || { echo "FATAL: .woodpecker/sherpas-apt.asc is $fpr, not $signing_fpr" >&2; exit 1; }
+[ "$fpr" = "$signing_fpr" ] || { echo "FATAL: scripts/ci/sherpas-apt.asc is $fpr, not $signing_fpr" >&2; exit 1; }
 # Prints the primary-key fingerprint of each valid signature gpg reports for its arguments, and nothing when gpg fails
 # or reports any bad, expired, revoked or unverifiable signature beside them.
 signers() {
@@ -175,11 +156,10 @@ done
     release . > "$work/Release"
 )
 mv "$work/Release" "dists/$suite/Release"
-# The broker signs, only once it has checked on GitHub that the tag points at CI_COMMIT_SHA on main; the private key
-# never reaches this step.
-SESAME_HANDLE=$handle "$sesame" apt-sign apt-signing-key --release "dists/$suite/Release" \
+# The broker signs, only once it has checked on GitHub that the tag points at the OIDC token's commit on main; the
+# private key never reaches this step.
+"$sesame" apt-sign apt-signing-key --tag "$tag" --release "dists/$suite/Release" \
   --inrelease "dists/$suite/InRelease" --release-gpg "dists/$suite/Release.gpg"
-unset handle
 [ "$(signers --verify "dists/$suite/Release.gpg" "dists/$suite/Release")" = "$signing_fpr" ] \
   || { echo "FATAL: Release.gpg from the oracle is not a valid signature of Release by $signing_fpr" >&2; exit 1; }
 [ "$(signers --yes -o "$work/InRelease.text" --decrypt "dists/$suite/InRelease")" = "$signing_fpr" ] \
@@ -208,7 +188,7 @@ for arch in $arches; do
       }
       if (p_ok && v_ok && a_ok) found = 1 }
     END { exit !found }' "$listed" \
-    || { echo "FATAL: $package $version ($arch) is not in s3://$APT_BUCKET/dists/$suite/main/binary-$arch/Packages: another publish overwrote the indexes; re-run this pipeline" >&2; exit 1; }
+    || { echo "FATAL: $package $version ($arch) is not in s3://$APT_BUCKET/dists/$suite/main/binary-$arch/Packages: another publish overwrote the indexes; re-run this job" >&2; exit 1; }
 done
 invalidation="$(aws cloudfront create-invalidation --distribution-id "$APT_DISTRIBUTION_ID" --paths "/dists/$suite/*" \
   --query Invalidation.Id --output text)"

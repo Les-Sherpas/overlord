@@ -23,12 +23,12 @@ use crate::config::stored::{
 };
 use crate::daemon::boot::Pass;
 use crate::locks::lock;
-use crate::orchestrator::keep::{PaneLife, backing_off, pane_alive, pane_life, seconds};
+use crate::orchestrator::keep::{PaneLife, backing_off, pane_alive, pane_life};
 use crate::profile::Profile;
 use crate::rpc::backend::BoxFuture;
 use crate::session_host::SessionPane;
 use crate::store::sessions::{Session, standing_sessions};
-use crate::store::stored::stored_int;
+use crate::store::stored::{stored_int, stored_seconds};
 use crate::store::workspaces::{is_stopped, list_workspaces};
 use crate::swarm::Swarm;
 use crate::swarm::sessions_life::retire_home;
@@ -90,8 +90,9 @@ pub async fn keep_pool(
             return Ok(Vec::new());
         }
         let size = stored_int(&db, key, POOL_SIZE, POOL_SIZE_DEFAULT)?.max(1);
-        let backoff = seconds(&db, key, SPAWN_BACKOFF_SETTING, SPAWN_BACKOFF_SECONDS)?;
-        let starved_backoff = seconds(&db, key, STARVED_BACKOFF_SETTING, STARVED_BACKOFF_SECONDS)?;
+        let backoff = stored_seconds(&db, key, SPAWN_BACKOFF_SETTING, SPAWN_BACKOFF_SECONDS)?;
+        let starved_backoff =
+            stored_seconds(&db, key, STARVED_BACKOFF_SETTING, STARVED_BACKOFF_SECONDS)?;
         let rows: Vec<Session> = standing_sessions(&db, key)?
             .into_iter()
             .filter(|a| a.profile == Some(Profile::Reviewer))

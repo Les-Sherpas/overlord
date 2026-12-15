@@ -4,7 +4,7 @@ An Overlord server (overlord-srv and every `overlord_servers` host of overlord-a
 project on its Linux host, with no resource cap on anything Overlord runs. It replaces overlord-ansible's server roles
 (`overlord`, `session_isolation`, `mimic_hub`, `vigie`, `tools`, `vaults`, `shell`, `sherpas_apt`, and Caddy in
 `edge`); what stays on the host is a small play (§7). Files: `docker/server/` (images, compose, scripts),
-`.woodpecker/linux-server-image.yaml` (publishing). The Mac/Colima stack (root `docker-compose.yml`, `docker/mem-guard`,
+`.github/workflows/release.yml` job `servers` and `scripts/ci/linux-server-image.sh` (publishing). The Mac/Colima stack (root `docker-compose.yml`, `docker/mem-guard`,
 `docker/disk-gc`, `docker/launchd/`) is a separate stack and keeps its caps and guards; nothing here uses them.
 
 ## 1. Principles
@@ -99,12 +99,13 @@ unless every root is a bind mount, prints one line per change, nothing when all 
 
 ## 6. Releases and upgrades
 
-A `vX.Y.Z` tag runs `.woodpecker/linux-server-image.yaml`: it waits for `release.yml` to attach the `overlord` deb and
-unpacks its `/opt/overlord` (overlordd's bytes are the apt release's), fetches the private releases the Dockerfile pins
-(proxyd, Vigie, omp; sha256-checked), builds `server` and `chrome` with kaniko, pushes them to private ECR (eu-west-3:
-`overlord-server`, `overlord-chrome`) under the tag and `latest` as the AWS role `image-push-overlord`, signs each
-digest with `awskms:///alias/overlord-release-signing` (role `overlord-signer`, no transparency log) and attests its
-SLSA provenance. Credentials come from the broker (client `overlord:publish`).
+A release's `servers` job (`.github/workflows/release.yml`, after `publish` attached the `overlord` deb) unpacks the
+deb's `/opt/overlord` (overlordd's bytes are the apt release's), fetches the private releases the Dockerfile pins
+(proxyd, Vigie, omp; sha256-checked), builds `server` and `chrome` with `docker build`, pushes them to private ECR
+(eu-west-3: `overlord-server`, `overlord-chrome`) under the tag and `latest` as the AWS role `image-push-overlord`,
+signs each digest with `awskms:///alias/overlord-release-signing` (role `overlord-signer`, no transparency log) and
+attests its SLSA provenance. Credentials come from the broker's public listener: the job's GitHub OIDC token proves the
+workload `overlord-release`, federated to `repo:Les-Sherpas@80389571/overlord@1494274056:environment:release`.
 
 `overlord-stack upgrade <vX.Y.Z|latest>` on the host: `sesame ecr-login ecr-pull-overlord` as the server's workload (the
 registry is that role's account, read from STS: no account number is configured anywhere),

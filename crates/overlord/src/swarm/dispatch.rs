@@ -5,12 +5,14 @@
 //! the dispatch body as its own; `--follows` appends the handoff of the ticket it follows (`swarm::handoff`).
 
 use std::path::Path;
+use std::sync::Mutex;
 
 use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::github::{origin_repo_of, repo_name};
 use overlord_core::json::{repr, slice_utf16};
 use overlord_core::placement::PlacementInputs;
+use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 use serde_json::{Map, Value, json};
 
@@ -24,6 +26,7 @@ use super::sessions_life::{TicketPlacing, retire, spawn_ticket_session};
 use super::spawn::NodePlace;
 use super::start::{clear_starting, mark_starting, set_pending, start_prompt, undelivered};
 use super::worktree::{Worktree, discard_worktree, ticket_worktree};
+use crate::locks::lock;
 use crate::merge::policy::gh_account;
 use crate::profile::Profile;
 use crate::store::sessions::{require_live, session_load};
@@ -56,12 +59,13 @@ pub struct Dispatch<'a> {
 }
 
 /// The dispatch line naming the `gh` account that sees the ticket's repository; empty when no account is known.
-fn gh_line(s: &Swarm, exec: &dyn Exec, key: &str, clone: &str) -> Result<String, Error> {
+/// The db is locked only once the clone's origin is read, never across that `git` call.
+fn gh_line(db: &Mutex<Db>, exec: &dyn Exec, key: &str, clone: &str) -> Result<String, Error> {
     let Some(github) = origin_repo_of(exec, Path::new(clone)) else {
         return Ok(String::new());
     };
     let repo = repo_name(&github);
-    let Some(account) = gh_account(&s.db(), key, &repo)? else {
+    let Some(account) = gh_account(&lock(db), key, &repo)? else {
         return Ok(String::new());
     };
     // The account switch is named, never run: the line forbids it.
@@ -217,7 +221,7 @@ fn compose_head(
         "{notice}Your directory: {directory}{replica_of} (repository `{base}`, branch {}). Your session runs in it once this ticket starts. Never touch `{}`, the shared checkout: nobody edits it.\n\n{}",
         worktree.branch,
         worktree.repo,
-        gh_line(s, exec, key, &worktree.repo)?
+        gh_line(&s.db, exec, key, &worktree.repo)?
     ))
 }
 
@@ -300,19 +304,35 @@ pub async fn dispatch(
         Some(follows) => handoff(&s.db(), key, follows, s.now())?,
         None => String::new(),
     };
-    dispatch_assigned(s, exec, key, d, &repo, &todos, &handoff).await
+    let job = Job {
+        s,
+        exec,
+        key,
+        d,
+        todos: &todos,
+        handoff: &handoff,
+    };
+    dispatch_assigned(job, &repo).await
 }
 
-/// A dispatch from its worktree on.
-async fn dispatch_assigned(
-    s: &Swarm,
-    exec: &dyn Exec,
-    key: &str,
-    d: &Dispatch<'_>,
-    repo: &str,
-    todos: &[String],
-    handoff: &str,
-) -> Result<Value, Error> {
+/// One dispatch under way: the swarm, the runner and the workspace, what is sent, and what rides with it.
+#[derive(Clone, Copy)]
+struct Job<'j> {
+    s: &'j Swarm,
+    exec: &'j dyn Exec,
+    key: &'j str,
+    d: &'j Dispatch<'j>,
+    /// The Vigie todos the ticket links ([`resolved_todos`]).
+    todos: &'j [String],
+    /// The handoff of the ticket it follows, at the end of the start prompt.
+    handoff: &'j str,
+}
+
+/// A dispatch from its worktree on; `repo` is the clone it works in.
+async fn dispatch_assigned(job: Job<'_>, repo: &str) -> Result<Value, Error> {
+    let Job {
+        s, exec, key, d, ..
+    } = job;
     // A worker's worktree first, then the prompt: a body naming a directory that does not exist yet would send a
     // session nowhere. A documentalist has none: it works in its own scratch directory, and reads the repository in
     // place.
@@ -334,28 +354,7 @@ async fn dispatch_assigned(
     } else {
         format!("folders/{}", d.slug)
     };
-    let placing = TicketPlacing {
-        inputs: d.placement,
-        replica: &replica,
-    };
-    let (to, spawned, on_node) = match d.to {
-        Some(to) => (to.to_owned(), false, None),
-        None => match spawn_ticket_session(s, key, d.model, d.profile, Some(placing)).await {
-            Ok(spawned) => {
-                let on_node = spawned.node.map(|node| NodePlace {
-                    node,
-                    replica: replica.clone(),
-                });
-                (spawned.name, true, on_node)
-            }
-            Err(e) => {
-                if let Some(worktree) = &worktree {
-                    discard_worktree(exec, worktree);
-                }
-                return Err(e);
-            }
-        },
-    };
+    let (to, spawned, on_node) = session_for(job, worktree.as_ref(), &replica).await?;
     let worktree = match worktree {
         Some(worktree) => worktree,
         None => scratch_place(s, &to, repo)?,
@@ -363,10 +362,8 @@ async fn dispatch_assigned(
     let placed = Placed {
         worktree: &worktree,
         on_node: on_node.as_ref(),
-        todos,
-        handoff,
     };
-    let out = dispatch_to(s, exec, key, d, &to, placed).await;
+    let out = dispatch_to(job, &to, placed).await;
     if out.is_err() && spawned {
         // Nothing was sent to it: the session this dispatch spawned ends with it.
         if let Err(e) = retire(s, key, &to).await {
@@ -376,14 +373,46 @@ async fn dispatch_assigned(
     out
 }
 
+/// The session the ticket goes to: `--to`'s, else one spawned for it (`true`), with the node it runs on and its
+/// `replica` there. A spawn that fails takes the worker's fresh `worktree` with it.
+async fn session_for(
+    job: Job<'_>,
+    worktree: Option<&Worktree>,
+    replica: &str,
+) -> Result<(String, bool, Option<NodePlace>), Error> {
+    let Job {
+        s, exec, key, d, ..
+    } = job;
+    if let Some(to) = d.to {
+        return Ok((to.to_owned(), false, None));
+    }
+    let placing = TicketPlacing {
+        inputs: d.placement,
+        replica,
+    };
+    match spawn_ticket_session(s, key, d.model, d.profile, Some(placing)).await {
+        Ok(spawned) => {
+            let on_node = spawned.node.map(|node| NodePlace {
+                node,
+                replica: replica.to_owned(),
+            });
+            Ok((spawned.name, true, on_node))
+        }
+        Err(e) => {
+            if let Some(worktree) = worktree {
+                discard_worktree(exec, worktree);
+            }
+            Err(e)
+        }
+    }
+}
+
 /// Where a dispatch's ticket goes, once its worktree and session are known.
 #[derive(Clone, Copy)]
 struct Placed<'p> {
     worktree: &'p Worktree,
     /// Set when the session runs on a node.
     on_node: Option<&'p NodePlace>,
-    todos: &'p [String],
-    handoff: &'p str,
 }
 
 /// What [`start`] sends and records: the [`Placed`] ticket, with the session's pane, the brief notice it carries and
@@ -395,25 +424,14 @@ struct Prepared<'p> {
     pane: Option<String>,
     notice: Option<Notice>,
     head: String,
-    todos: &'p [String],
-    handoff: &'p str,
 }
 
-/// The dispatch of `d` onto `to`, from its worktree on.
-async fn dispatch_to(
-    s: &Swarm,
-    exec: &dyn Exec,
-    key: &str,
-    d: &Dispatch<'_>,
-    to: &str,
-    placed: Placed<'_>,
-) -> Result<Value, Error> {
-    let Placed {
-        worktree,
-        on_node,
-        todos,
-        handoff,
-    } = placed;
+/// The dispatch onto `to`, from its worktree on.
+async fn dispatch_to(job: Job<'_>, to: &str, placed: Placed<'_>) -> Result<Value, Error> {
+    let Job {
+        s, exec, key, d, ..
+    } = job;
+    let Placed { worktree, on_node } = placed;
     let prepared = || -> Result<_, Error> {
         let session = session_load(&s.db(), key, to, s.now())?.session;
         let notice = brief_notice(&s.db(), key, to)?;
@@ -448,10 +466,8 @@ async fn dispatch_to(
         pane,
         notice,
         head,
-        todos,
-        handoff,
     };
-    let started = start(s, exec, key, d, to, &prepared).await;
+    let started = start(job, to, &prepared).await;
     let cleared = clear_starting(&s.db(), key, to, d.slug);
     let out = started?;
     cleared?;
@@ -470,18 +486,32 @@ async fn undo(s: &Swarm, exec: &dyn Exec, to: &str, moved: Option<&str>, worktre
     }
 }
 
+/// `result`, once [`undo`] ran when it is an error.
+async fn or_undo<T>(
+    job: Job<'_>,
+    to: &str,
+    moved: Option<&str>,
+    worktree: &Worktree,
+    result: Result<T, Error>,
+) -> Result<T, Error> {
+    if result.is_err() {
+        undo(job.s, job.exec, to, moved, worktree).await;
+    }
+    result
+}
+
 /// The ticket's record: the ticket, the `ticket.opened` event that links its todos in Vigie, the brief notice it carried
 /// as delivered. The ticket goes first,
 /// the one step that can be refused.
 fn record(
-    s: &Swarm,
-    key: &str,
+    job: Job<'_>,
     to: &str,
-    d: &Dispatch<'_>,
     worktree: &Worktree,
     notice: Option<&Notice>,
-    todos: &[String],
 ) -> Result<Ticket, Error> {
+    let Job {
+        s, key, d, todos, ..
+    } = job;
     let db = s.db();
     // The links are Vigie's: `ticket.opened` lands with the ticket, in its transaction, or not at all.
     let new = NewTicket {
@@ -507,83 +537,86 @@ fn record(
     Ok(subject)
 }
 
+/// Move `to` into its worktree before anything is typed. A move that does not take leaves it where it was, so nothing
+/// goes out and the worktree goes too; one that may have taken and cannot be undone keeps the worktree.
+async fn move_into_worktree(
+    job: Job<'_>,
+    to: &str,
+    pane: &str,
+    worktree: &Worktree,
+) -> Result<(), Error> {
+    let Err(e) = job.s.host.move_session(pane, &worktree.path).await else {
+        return Ok(());
+    };
+    if !surely_unmoved(&e) && !go_home(job.s, to, pane, &worktree.path).await {
+        return Err(Error::refused(format!(
+            "{to}'s move into {} may have taken ({}), and it could not be taken home. Nothing sent; the worktree stays, since the session may run in it: move the session home, remove the worktree and its branch, then dispatch again",
+            worktree.path,
+            e.message()
+        )));
+    }
+    discard(job.exec, worktree);
+    Err(Error::refused(format!(
+        "{to} could not be moved into {}: {}. Nothing sent, and the worktree is removed: dispatch again",
+        worktree.path,
+        e.message()
+    )))
+}
+
 /// A dispatch from its [`mark_starting`] on: the move, the ticket's record and its prompt. Every error leaves the
 /// session at home and no worktree, but a session that cannot leave one it may run in. A session on a node
 /// (`p.on_node`) started in its replica: it is never moved.
-async fn start(
-    s: &Swarm,
-    exec: &dyn Exec,
-    key: &str,
-    d: &Dispatch<'_>,
-    to: &str,
-    p: &Prepared<'_>,
-) -> Result<Value, Error> {
-    let Prepared {
-        worktree,
-        on_node,
-        ref pane,
-        ref notice,
-        ref head,
+async fn start(job: Job<'_>, to: &str, p: &Prepared<'_>) -> Result<Value, Error> {
+    let Job {
+        s,
+        key,
+        d,
         todos,
         handoff,
-    } = *p;
-    let pane = pane.as_deref();
-    let notice = notice.as_ref();
-    // Started now: a worker is moved into its worktree before anything is typed, and a move that does not take leaves
-    // it where it was, so nothing goes out and the worktree goes too. A documentalist is already in its own directory.
-    let ready = match pane {
+        ..
+    } = job;
+    let worktree = p.worktree;
+    // Started now: a worker is moved into its worktree before anything is typed. A documentalist is already in its own
+    // directory.
+    let ready = match p.pane.as_deref() {
         Some(pane) if ready_now(s, key, to, pane, d.slug).await => {
             fresh_for_ticket(s, key, to, Some(pane), d.slug).await;
-            if !is_scratch(worktree)
-                && !on_node
-                && let Err(e) = s.host.move_session(pane, &worktree.path).await
-            {
-                if !surely_unmoved(&e) && !go_home(s, to, pane, &worktree.path).await {
-                    return Err(Error::refused(format!(
-                        "{to}'s move into {} may have taken ({}), and it could not be taken home. Nothing sent; the worktree stays, since the session may run in it: move the session home, remove the worktree and its branch, then dispatch again",
-                        worktree.path,
-                        e.message()
-                    )));
-                }
-                discard(exec, worktree);
-                return Err(Error::refused(format!(
-                    "{to} could not be moved into {}: {}. Nothing sent, and the worktree is removed: dispatch again",
-                    worktree.path,
-                    e.message()
-                )));
+            if !is_scratch(worktree) && !p.on_node {
+                move_into_worktree(job, to, pane, worktree).await?;
             }
             Some(pane)
         }
         _ => None,
     };
-    let moved = ready.filter(|_| !on_node);
+    let moved = ready.filter(|_| !p.on_node);
     let body = async {
         let context = s
             .hooks
             .context_block(key, &format!("{}\n{}", d.title, slice_utf16(d.body, 500)))
             .await?;
-        Ok::<_, Error>(format!("{head}{}{handoff}{context}", d.body))
+        Ok::<_, Error>(format!("{}{}{handoff}{context}", p.head, d.body))
     }
     .await;
-    let body = match body {
-        Ok(body) => body,
-        Err(e) => {
-            undo(s, exec, to, moved, worktree).await;
-            return Err(e);
-        }
-    };
+    let body = or_undo(job, to, moved, worktree, body).await?;
     let text = start_prompt(d.slug, d.title, &body);
-    let subject = match record(s, key, to, d, worktree, notice, todos) {
-        Ok(subject) => subject,
-        Err(e) => {
-            undo(s, exec, to, moved, worktree).await;
-            return Err(e);
-        }
-    };
-    // Not started now, or a prompt refused (a turn began in between): it waits, and the minute pass starts it. A lost
-    // answer may hide a delivered prompt, so that one never waits: a second start would drop the first's session.
+    let recorded = record(job, to, worktree, p.notice.as_ref());
+    let subject = or_undo(job, to, moved, worktree, recorded).await?;
+    let started = deliver_start(job, to, ready, &text).await?;
+    start_result(subject, started, to, todos)
+}
+
+/// Prompt the session on `ready`'s pane with the start `text`: whether it started. Not started now, or a prompt refused
+/// (a turn began in between): it waits, and the minute pass starts it. A lost answer may hide a delivered prompt, so
+/// that one never waits: a second start would drop the first's session.
+async fn deliver_start(
+    job: Job<'_>,
+    to: &str,
+    ready: Option<&str>,
+    text: &str,
+) -> Result<bool, Error> {
+    let Job { s, key, d, .. } = job;
     let tried = match ready {
-        Some(pane) => Some(s.host.prompt(pane, &text).await),
+        Some(pane) => Some(s.host.prompt(pane, text).await),
         None => None,
     };
     let started = matches!(tried, Some(Ok(())));
@@ -605,8 +638,18 @@ async fn start(
         None => true,
     };
     if waits {
-        set_pending(&s.db(), key, d.slug, &text)?;
+        set_pending(&s.db(), key, d.slug, text)?;
     }
+    Ok(started)
+}
+
+/// What a dispatch answers: the ticket, whether it started, the session, and the todos it links.
+fn start_result(
+    subject: Ticket,
+    started: bool,
+    to: &str,
+    todos: &[String],
+) -> Result<Value, Error> {
     let mut out = Map::new();
     out.insert("subject".to_owned(), serde_json::to_value(subject)?);
     out.insert("started".to_owned(), started.into());

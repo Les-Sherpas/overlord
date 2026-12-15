@@ -14,11 +14,9 @@ use overlord_core::physical_path::physical_path;
 use overlord_core::{Env, Error};
 use regex::Regex;
 
+use super::repo::{GIT_TIMEOUT, run_git};
 use crate::config::daemon::daemon_setting;
 use crate::locks::lock;
-
-/// Ceiling on one git call, the fetch included: an unreachable remote costs a dispatch this, never a hang.
-const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The fetch refspec that maps every branch: a normal clone has it, a `--single-branch` one (overlord's) does not.
 const ALL_BRANCHES: &str = "+refs/heads/*:refs/remotes/origin/*";
@@ -50,9 +48,7 @@ struct Git {
 }
 
 fn git(exec: &dyn Exec, dir: &str, args: &[&str]) -> Git {
-    let mut call = vec!["git", "-C", dir];
-    call.extend_from_slice(args);
-    let ran = exec.run(&Call::new(call).timeout(GIT_TIMEOUT));
+    let ran = run_git(exec, dir, args, GIT_TIMEOUT);
     Git {
         code: ran.code,
         out: js_trim(&ran.out).to_owned(),

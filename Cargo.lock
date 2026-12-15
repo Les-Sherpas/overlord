@@ -3386,6 +3386,7 @@ dependencies = [
  "overlord-core",
  "overlord-db",
  "overlord-node-proto",
+ "overlord-release-signature",
  "overlord-testkit",
  "percent-encoding",
  "plist",
@@ -3412,6 +3413,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "tokio-util",
  "toml 1.2.3+spec-1.1.0",
  "tower",
  "tower-http 0.7.1",
@@ -3431,6 +3433,12 @@ dependencies = [
 [[package]]
 name = "overlord-app"
 version = "10.21.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "overlord-release-signature",
+ "tempfile",
+]
 
 [[package]]
 name = "overlord-core"
@@ -3439,7 +3447,6 @@ dependencies = [
  "brush-parser",
  "clap",
  "fancy-regex 0.20.2",
- "futures-core",
  "http",
  "jiff 1.0.3",
  "minijinja",
@@ -3454,7 +3461,6 @@ dependencies = [
  "shlex",
  "tempfile",
  "tokio",
- "tokio-util",
  "toml 1.2.3+spec-1.1.0",
  "url",
  "utoipa",
@@ -3480,6 +3486,15 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "overlord-release-signature"
+version = "10.21.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "tempfile",
 ]
 
 [[package]]

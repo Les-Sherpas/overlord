@@ -37,6 +37,7 @@ use super::release::{self, Release, holds};
 use super::runtime::{
     InstallOptions, install_release, is_version_dir, running_tree, step, step_timeout, swap_link,
 };
+use super::signature::ReleaseKey;
 use super::source::UpgradeSource;
 use super::store::{cancel as cancel_upgrade, fail, record_installed, request_now};
 use crate::rpc::supervisor::QUIET_BOUND;
@@ -570,12 +571,25 @@ pub type VigieFn = Arc<dyn Fn() -> Fut<'static, VigieSeen> + Send + Sync>;
 /// there is kept.
 pub type FetchFn = Arc<dyn Fn(SemVer) -> Fut<'static, Result<(), Error>> + Send + Sync>;
 
-/// [`FetchFn`] against GitHub: the release's tarball and `SHA256SUMS` downloaded with `gh` from the host's channel
-/// into a temp dir, then [`install_release`] into `root`.
-pub fn real_fetch(root: &Path, exec: Arc<dyn Exec>, env: Env, lock: Option<PathBuf>) -> FetchFn {
+/// [`FetchFn`] against GitHub: the release's tarball, `SHA256SUMS` and its signature downloaded with `gh` from the
+/// host's channel into a temp dir, the signature checked against `key` ([`release::download`]), then
+/// [`install_release`] into `root`.
+pub fn real_fetch(
+    root: &Path,
+    exec: Arc<dyn Exec>,
+    env: Env,
+    lock: Option<PathBuf>,
+    key: ReleaseKey,
+) -> FetchFn {
     let root = root.to_path_buf();
     Arc::new(move |version: SemVer| {
-        let (root, exec, env, lock) = (root.clone(), Arc::clone(&exec), env.clone(), lock.clone());
+        let (root, exec, env, lock, key) = (
+            root.clone(),
+            Arc::clone(&exec),
+            env.clone(),
+            lock.clone(),
+            key.clone(),
+        );
         Box::pin(async move {
             if root.join("versions").join(version.to_string()).exists() {
                 return Ok(());
@@ -589,7 +603,7 @@ pub fn real_fetch(root: &Path, exec: Arc<dyn Exec>, env: Env, lock: Option<PathB
                 let inside = env.clone();
                 tokio::task::spawn_blocking(move || {
                     let channel = host_channel(&inside)?;
-                    release::download(exec.as_ref(), &inside, None, channel, version, &into)
+                    release::download(exec.as_ref(), &inside, None, channel, version, &into, &key)
                 })
                 .await
                 .map_err(Error::internal)??
@@ -650,6 +664,7 @@ pub fn apply_deps(env: &Env) -> ApplyDeps {
             Arc::clone(&exec),
             env.clone(),
             super::runtime::pins_lock(),
+            ReleaseKey::pinned(),
         ),
         root,
         runner: Arc::clone(&exec),

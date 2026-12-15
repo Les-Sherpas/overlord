@@ -4,4 +4,6 @@
 pub mod cursor;
 pub mod entry;
 pub mod session;
+pub mod ticket_card;
 pub mod tools;
+pub mod transcript;

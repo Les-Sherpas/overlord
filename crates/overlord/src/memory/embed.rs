@@ -16,6 +16,7 @@ use super::local_model;
 use super::query::normalize;
 use crate::config::stored::{
     MEMORY_API_MODEL, MEMORY_API_MODEL_DEFAULT, MEMORY_EMBEDDER, MEMORY_EMBEDDERS, MEMORY_RERANK,
+    stored_value,
 };
 use crate::mimic::MimicError;
 use crate::mimic::config;
@@ -269,8 +270,7 @@ pub fn embedder_for(env: &Env, db: &Db, key: &str) -> Result<Arc<dyn Embedder>, 
 
 /// The reranker, or why there is none: `memory.rerank` off, or no ONNX Runtime library.
 pub fn reranker_for(env: &Env, db: &Db, key: &str) -> Result<Arc<dyn Reranker>, String> {
-    let on = stored_choice(db, key, MEMORY_RERANK, &["on", "off"], "on")
-        .map_err(|e| e.message().to_owned())?;
+    let on = stored_value(db, key, MEMORY_RERANK).map_err(|e| e.message().to_owned())?;
     if on == "off" {
         return Err(format!("{MEMORY_RERANK} is off"));
     }

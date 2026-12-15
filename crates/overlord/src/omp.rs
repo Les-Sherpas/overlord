@@ -21,8 +21,7 @@ use std::fs::Permissions;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use overlord_core::exec::{Call, Exec};
@@ -31,6 +30,7 @@ use overlord_core::version::{agent_dir, overlord_root};
 use overlord_core::{Env, Error, RealExec};
 use serde_json::{Map, Value, json};
 
+use crate::locks::lock;
 use crate::mcp_auth::strip_legacy_token_headers;
 
 /// The extensions, as shipped in `extension/`: `(relative path, source)`. Top-level files load with `-e`; `lib/` is
@@ -98,9 +98,6 @@ const OMP_CREDENTIAL_KEY_FILE: &str = "OMP_CREDENTIAL_KEY_FILE";
 
 /// omp's variable forcing credentials in `agent.db` to be encrypted (`1`), even in a store that holds only plaintext.
 const OMP_AUTH_ENCRYPT: &str = "OMP_AUTH_ENCRYPT";
-
-/// Names the temp files of concurrent `ensure` calls apart.
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The variable an omp child gets naming Overlord's executable: an absolute path an `mcp.json` entry can run as
 /// `${OVERLORD_EXE}`.
@@ -227,14 +224,14 @@ static READY: LazyLock<Mutex<Result<(), String>>> =
 
 /// The last [`refresh_readiness`] answer: what `/healthz` reports; never runs omp.
 pub fn ready() -> Result<(), String> {
-    READY.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    lock(&READY).clone()
 }
 
 /// Check omp again ([`readiness`]) and keep the answer for [`ready`]: a `warn` when it becomes unusable or the reason
 /// changes, an `info` when it becomes usable.
 pub async fn refresh_readiness(env: &Env) {
     let now = readiness(env).await;
-    let mut kept = READY.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut kept = lock(&READY);
     match (&*kept, &now) {
         (Ok(()), Ok(_)) => {}
         (_, Ok(version)) => tracing::info!("omp {version}: sessions can run"),
@@ -313,8 +310,8 @@ pub(crate) fn io_error(path: &Path, e: &std::io::Error) -> Error {
     Error::internal(format!("{}: {e}", path.display()))
 }
 
-/// Write `contents` to `path` unless it already holds them: through a temp file beside it, renamed over it, given
-/// `permissions` first when set.
+/// Write `contents` to `path` unless it already holds them ([`crate::atomic_file::write`]), given `permissions` when
+/// set.
 pub(crate) fn write_if_changed(
     path: &Path,
     contents: &[u8],
@@ -326,20 +323,8 @@ pub(crate) fn write_if_changed(
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(io_error(path, &e)),
     }
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temp = dir.join(format!(
-        ".{name}.{}.{}.tmp",
-        std::process::id(),
-        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = std::fs::write(&temp, contents)
-        .and_then(|()| permissions.map_or(Ok(()), |p| std::fs::set_permissions(&temp, p)))
-        .and_then(|()| std::fs::rename(&temp, path));
-    written.map_err(|e| {
-        let _ = std::fs::remove_file(&temp);
-        io_error(path, &e)
-    })
+    crate::atomic_file::write(path, contents, permissions.map(|p| p.mode()))
+        .map_err(|e| io_error(path, &e))
 }
 
 /// Where a write to `path` lands: the end of its chain of symlinks, which may not exist yet (a dangling link is created

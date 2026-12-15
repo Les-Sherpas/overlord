@@ -131,6 +131,12 @@ export function accessRowOf(
   return found === null ? null : { kind: found[1] as AccessKind, role: found[2] ?? "" };
 }
 
+/** The role a server-browser row allows: `sessions.browser.worker` is `worker`, an on/off switch, not a list. Null for any other row. */
+export function browserRowOf(row: Pick<SettingRow, "id">): { readonly role: string } | null {
+  const found = /^sessions\.browser\.(.+)$/u.exec(row.id);
+  return found === null ? null : { role: found[1] ?? "" };
+}
+
 /** The chips a field offers: the installed names, then the entries the list holds that are none of them. */
 export function accessOptions(installed: readonly string[], held: readonly string[]): string[] {
   return unique([...installed, ...held]);

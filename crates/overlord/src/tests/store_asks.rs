@@ -260,14 +260,14 @@ fn a_session_s_asks_list_the_open_ones_first_and_each_reads_as_a_record_and_a_li
 
     let record = AskRecord::from(rows[2].clone());
     assert_eq!(
-        (record.id.as_str(), record.state, record.kind),
+        (record.id.as_str(), record.outcome, record.kind),
         ("old", "answered", "form")
     );
     assert_eq!(record.answer, Some(json!({"name": "x"})));
     assert_eq!(record.answered_by.as_deref(), Some("user"));
     let line = AskLine::from(&rows[0]);
     assert_eq!(
-        (line.id.as_str(), line.state, line.excerpt.as_str()),
+        (line.id.as_str(), line.outcome, line.excerpt.as_str()),
         ("newest", "open", "Which name ?")
     );
 }
@@ -377,7 +377,7 @@ fn a_newer_tool_ask_supersedes_the_open_one_of_its_session_alone() {
         AskState::Pending
     );
     assert_eq!(
-        AskLine::from(&ask_of(&db, first).unwrap().unwrap()).state,
+        AskLine::from(&ask_of(&db, first).unwrap().unwrap()).outcome,
         "superseded"
     );
 }

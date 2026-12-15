@@ -14,6 +14,7 @@ import { Route as EnrollRouteImport } from './routes/enroll'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as SwResetRouteImport } from './routes/sw-reset'
 import { Route as AuthedIndexRouteImport } from './routes/_authed/index'
+import { Route as AuthedBrowserRouteImport } from './routes/_authed/browser'
 import { Route as AuthedInboxRouteImport } from './routes/_authed/inbox'
 import { Route as AuthedMemoryRouteImport } from './routes/_authed/memory'
 import { Route as AuthedProcessesRouteImport } from './routes/_authed/processes'
@@ -47,6 +48,11 @@ const SwResetRoute = SwResetRouteImport.update({
 const AuthedIndexRoute = AuthedIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => AuthedRoute,
+} as any)
+const AuthedBrowserRoute = AuthedBrowserRouteImport.update({
+  id: '/browser',
+  path: '/browser',
   getParentRoute: () => AuthedRoute,
 } as any)
 const AuthedInboxRoute = AuthedInboxRouteImport.update({
@@ -105,6 +111,7 @@ export interface FileRoutesByFullPath {
   '/enroll': typeof EnrollRoute
   '/login': typeof LoginRoute
   '/sw-reset': typeof SwResetRoute
+  '/browser': typeof AuthedBrowserRoute
   '/inbox': typeof AuthedInboxRoute
   '/memory': typeof AuthedMemoryRoute
   '/processes': typeof AuthedProcessesRoute
@@ -120,6 +127,7 @@ export interface FileRoutesByTo {
   '/enroll': typeof EnrollRoute
   '/login': typeof LoginRoute
   '/sw-reset': typeof SwResetRoute
+  '/browser': typeof AuthedBrowserRoute
   '/inbox': typeof AuthedInboxRoute
   '/memory': typeof AuthedMemoryRoute
   '/processes': typeof AuthedProcessesRoute
@@ -138,6 +146,7 @@ export interface FileRoutesById {
   '/enroll': typeof EnrollRoute
   '/login': typeof LoginRoute
   '/sw-reset': typeof SwResetRoute
+  '/_authed/browser': typeof AuthedBrowserRoute
   '/_authed/inbox': typeof AuthedInboxRoute
   '/_authed/memory': typeof AuthedMemoryRoute
   '/_authed/processes': typeof AuthedProcessesRoute
@@ -157,6 +166,7 @@ export interface FileRouteTypes {
     | '/enroll'
     | '/login'
     | '/sw-reset'
+    | '/browser'
     | '/inbox'
     | '/memory'
     | '/processes'
@@ -172,6 +182,7 @@ export interface FileRouteTypes {
     | '/enroll'
     | '/login'
     | '/sw-reset'
+    | '/browser'
     | '/inbox'
     | '/memory'
     | '/processes'
@@ -189,6 +200,7 @@ export interface FileRouteTypes {
     | '/enroll'
     | '/login'
     | '/sw-reset'
+    | '/_authed/browser'
     | '/_authed/inbox'
     | '/_authed/memory'
     | '/_authed/processes'
@@ -244,6 +256,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof AuthedIndexRouteImport
+      parentRoute: typeof AuthedRoute
+    }
+    '/_authed/browser': {
+      id: '/_authed/browser'
+      path: '/browser'
+      fullPath: '/browser'
+      preLoaderRoute: typeof AuthedBrowserRouteImport
       parentRoute: typeof AuthedRoute
     }
     '/_authed/inbox': {
@@ -320,6 +339,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface AuthedRouteChildren {
+  AuthedBrowserRoute: typeof AuthedBrowserRoute
   AuthedInboxRoute: typeof AuthedInboxRoute
   AuthedMemoryRoute: typeof AuthedMemoryRoute
   AuthedProcessesRoute: typeof AuthedProcessesRoute
@@ -334,6 +354,7 @@ interface AuthedRouteChildren {
 }
 
 const AuthedRouteChildren: AuthedRouteChildren = {
+  AuthedBrowserRoute: AuthedBrowserRoute,
   AuthedInboxRoute: AuthedInboxRoute,
   AuthedMemoryRoute: AuthedMemoryRoute,
   AuthedProcessesRoute: AuthedProcessesRoute,

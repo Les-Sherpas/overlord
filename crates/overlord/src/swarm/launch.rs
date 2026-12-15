@@ -220,9 +220,16 @@ pub fn launch_for(s: &Swarm, key: &str, who: &Starting<'_>) -> Result<Launch, Er
         brief,
     )?;
     let token = issue_session_token(&db, key, who.name, s.now())?;
-    let overlays = overlay_for(&db, &s.env, key, access_profile(who.main, who.profile))?;
-    let overlays = overlays
-        .iter()
+    let overlays = overlay_for(&db, &s.env, key, access_profile(who.main, who.profile))?
+        .into_iter()
+        .chain(crate::browser::overlay_for_session(
+            &db,
+            &s.env,
+            key,
+            who.name,
+            who.main,
+            who.profile,
+        )?)
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
     drop(db);

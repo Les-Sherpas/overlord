@@ -126,6 +126,8 @@ pub fn write_listed(env: &Env, url: &str, models: &[ModelInfo]) -> Result<Writte
 }
 
 /// The models the file lists under `mimic` (what the last write held), whoever wrote it; none when it has no such list.
+/// The tests' oracle: the daemon never reads the file back.
+#[cfg(test)]
 pub fn read_listed(env: &Env) -> Option<Vec<ModelInfo>> {
     let text = std::fs::read_to_string(file(env)).ok()?;
     let doc = YamlLoader::load_from_str(&text).ok()?.into_iter().next()?;

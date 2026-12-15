@@ -1,8 +1,7 @@
 //! What the programs a command line names do with their arguments: interpreters,
 //! wrappers, runners, kills.
 //!
-//! One change: `env --split-string` without `=` takes the next word as its text, as `-S` does (env's own syntax); TS
-//! read the flag itself as the text and spliced it back in place, looping forever.
+//! `env --split-string` without `=` takes the next word as its text, as `-S` does (env's own syntax).
 
 use std::sync::LazyLock;
 
@@ -498,18 +497,60 @@ const RUNNER_VALUES: &[&str] = &[
     "--call",
 ];
 
-/// The command a wrapper runs: its arguments past its own options. `None` (TS `undefined`) when `name` is not a
-/// wrapper; `Some(None)` (TS `null`) when this use runs nothing (`command -v`).
-pub fn unwrap(name: &str, args: &[String]) -> Option<Option<Vec<String>>> {
+/// What a command name does as a wrapper ([`unwrap`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wrapped {
+    /// `name` runs no other command of its own: read it as a program.
+    NotAWrapper,
+    /// A wrapper whose use here runs nothing (`command -v`).
+    RunsNothing,
+    /// A wrapper whose use runs this command.
+    Runs(Vec<String>),
+}
+
+impl Wrapped {
+    /// The command a wrapper runs, `None` when it runs nothing or `name` is no wrapper.
+    pub fn command(self) -> Option<Vec<String>> {
+        match self {
+            Wrapped::Runs(words) => Some(words),
+            Wrapped::NotAWrapper | Wrapped::RunsNothing => None,
+        }
+    }
+
+    fn of(command: Option<Vec<String>>) -> Wrapped {
+        command.map_or(Wrapped::RunsNothing, Wrapped::Runs)
+    }
+}
+
+/// The command a wrapper runs: its arguments past its own options.
+pub fn unwrap(name: &str, args: &[String]) -> Wrapped {
     if let Some(first) = runner(name) {
-        return runner_args(first, args).map(Some);
+        return runner_args(first, args).map_or(Wrapped::NotAWrapper, Wrapped::Runs);
     }
-    if let Some(wrapped) = extra_wrapper(name, args) {
-        return Some(wrapped);
+    match extra_wrapper(name, args) {
+        Wrapped::NotAWrapper => {}
+        wrapped => return wrapped,
     }
-    PLAIN_WRAPPERS
-        .contains(&name)
-        .then(|| plain_wrapper(name, args))
+    if PLAIN_WRAPPERS.contains(&name) {
+        return Wrapped::of(plain_wrapper(name, args));
+    }
+    Wrapped::NotAWrapper
+}
+
+/// The command each `-exec`, `-execdir`, `-ok` or `-okdir` in `find`'s `args` runs: the words after it up to the next
+/// `;` or `+`, else to the end. Each such word starts one, one inside an earlier command included.
+pub(crate) fn find_exec_bodies(args: &[String]) -> impl Iterator<Item = &[String]> {
+    args.iter()
+        .enumerate()
+        .filter(|(_, a)| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+        .map(|(at, _)| {
+            let body = args.get(at + 1..).unwrap_or_default();
+            let end = body
+                .iter()
+                .position(|a| a == ";" || a == "+")
+                .unwrap_or(body.len());
+            body.get(..end).unwrap_or_default()
+        })
 }
 
 /// Whether `name` is a program that runs another one named in its arguments, one [`unwrap`] reads.
@@ -827,19 +868,15 @@ fn option_value(args: &[String], names: &[&str]) -> Option<String> {
     value
 }
 
-/// The command the wrappers of [`EXTRA_WRAPPERS`] run; `None` when `name` is not one, `Some(None)` when this use runs
-/// nothing (`taskset -p`, `direnv allow`).
-#[expect(
-    clippy::option_option,
-    reason = "the three answers of `unwrap`: not a wrapper, one that runs nothing, its command"
-)]
-fn extra_wrapper(name: &str, args: &[String]) -> Option<Option<Vec<String>>> {
+/// The command the wrappers of [`EXTRA_WRAPPERS`] run; `NotAWrapper` when `name` is not one, `RunsNothing` when this
+/// use runs nothing (`taskset -p`, `direnv allow`).
+fn extra_wrapper(name: &str, args: &[String]) -> Wrapped {
     let has = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.as_str()));
-    let command = |words: Vec<String>| Some(Some(words));
+    let command = |words: Vec<String>| Wrapped::Runs(words);
     match name {
         "busybox" => {
             if args.first().is_none_or(|a| a.starts_with('-')) {
-                return Some(None);
+                return Wrapped::RunsNothing;
             }
             command(args.to_vec())
         }
@@ -848,7 +885,7 @@ fn extra_wrapper(name: &str, args: &[String]) -> Option<Option<Vec<String>>> {
                 a == "--pid" || (a.starts_with('-') && !a.starts_with("--") && a.contains('p'))
             });
             if pid {
-                return Some(None);
+                return Wrapped::RunsNothing;
             }
             command(after_options(args, &[], 1))
         }
@@ -885,14 +922,14 @@ fn extra_wrapper(name: &str, args: &[String]) -> Option<Option<Vec<String>>> {
                     0,
                 ));
             }
-            Some(None)
+            Wrapped::RunsNothing
         }
         "setpriv" => command(after_options(args, SETPRIV_VALUES, 0)),
         "prlimit" => command(after_options(args, &["-p", "--pid"], 0)),
         "numactl" => command(after_options(args, NUMACTL_VALUES, 0)),
         "chrt" => {
             if has(&["-p", "--pid"]) {
-                return Some(None);
+                return Wrapped::RunsNothing;
             }
             command(after_options(
                 args,
@@ -935,7 +972,7 @@ fn extra_wrapper(name: &str, args: &[String]) -> Option<Option<Vec<String>>> {
                 _ => rest,
             };
             if rest.is_empty() {
-                return Some(None);
+                return Wrapped::RunsNothing;
             }
             command(shell_text(&rest.join(" ")))
         }
@@ -945,7 +982,7 @@ fn extra_wrapper(name: &str, args: &[String]) -> Option<Option<Vec<String>>> {
         },
         "direnv" => match args.first().map(String::as_str) {
             Some("exec") => command(args.get(2..).unwrap_or_default().to_vec()),
-            _ => Some(None),
+            _ => Wrapped::RunsNothing,
         },
         "mise" | "asdf" => {
             let exec = match name {
@@ -953,7 +990,7 @@ fn extra_wrapper(name: &str, args: &[String]) -> Option<Option<Vec<String>>> {
                 _ => args.first().is_some_and(|a| a == "exec"),
             };
             if !exec {
-                return Some(None);
+                return Wrapped::RunsNothing;
             }
             let rest = args.get(1..).unwrap_or_default();
             if let Some(at) = rest.iter().position(|a| a == "--") {
@@ -970,9 +1007,9 @@ fn extra_wrapper(name: &str, args: &[String]) -> Option<Option<Vec<String>>> {
         }
         "nix-shell" => match option_value(args, &["--run", "--command"]) {
             Some(text) => command(shell_text(&text)),
-            None => Some(None),
+            None => Wrapped::RunsNothing,
         },
-        _ => None,
+        _ => Wrapped::NotAWrapper,
     }
 }
 
@@ -1091,7 +1128,8 @@ fn past_options(args: &[String], values: &[&str]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        IDENTITY, as_text, env_strips, forges_identity, kills_by_pattern, unwrap, xargs_placeholder,
+        IDENTITY, Wrapped, as_text, env_strips, forges_identity, kills_by_pattern, unwrap,
+        xargs_placeholder,
     };
 
     fn v(words: &[&str]) -> Vec<String> {
@@ -1104,55 +1142,55 @@ mod tests {
         // unwrap("env", ["FOO=1", "-u", "X", "git", "push"]) → ["git", "push"]
         assert_eq!(
             unwrap("env", &v(&["FOO=1", "-u", "X", "git", "push"])),
-            Some(Some(v(&["git", "push"])))
+            Wrapped::Runs(v(&["git", "push"]))
         );
         // unwrap("timeout", ["-k", "5", "30", "bun", "test"]) → ["bun", "test"]
         assert_eq!(
             unwrap("timeout", &v(&["-k", "5", "30", "bun", "test"])),
-            Some(Some(v(&["bun", "test"])))
+            Wrapped::Runs(v(&["bun", "test"]))
         );
         // unwrap("command", ["-v", "git"]) → null; unwrap("ls", []) → undefined
-        assert_eq!(unwrap("command", &v(&["-v", "git"])), Some(None));
-        assert_eq!(unwrap("ls", &[]), None);
+        assert_eq!(unwrap("command", &v(&["-v", "git"])), Wrapped::RunsNothing);
+        assert_eq!(unwrap("ls", &[]), Wrapped::NotAWrapper);
         // unwrap("env", ["-S", "git  push -f"]) → ["git", "push", "-f"]
         assert_eq!(
             unwrap("env", &v(&["-S", "git  push -f"])),
-            Some(Some(v(&["git", "push", "-f"])))
+            Wrapped::Runs(v(&["git", "push", "-f"]))
         );
         // unwrap("env", ["--split-string=gh pr merge"]) → ["gh", "pr", "merge"]
         assert_eq!(
             unwrap("env", &v(&["--split-string=gh pr merge"])),
-            Some(Some(v(&["gh", "pr", "merge"])))
+            Wrapped::Runs(v(&["gh", "pr", "merge"]))
         );
         // Deviation 6: TS looped forever on a bare `--split-string`; it takes the next word, as `-S` does.
         assert_eq!(
             unwrap("env", &v(&["--split-string", "gh pr merge"])),
-            Some(Some(v(&["gh", "pr", "merge"])))
+            Wrapped::Runs(v(&["gh", "pr", "merge"]))
         );
         // unwrap("flock", ["-w", "3", "/tmp/l", "-c", "git push"]) → ["sh", "-c", "git push"]
         assert_eq!(
             unwrap("flock", &v(&["-w", "3", "/tmp/l", "-c", "git push"])),
-            Some(Some(v(&["sh", "-c", "git push"])))
+            Wrapped::Runs(v(&["sh", "-c", "git push"]))
         );
         // unwrap("flock", ["/tmp/l", "git", "push"]) → ["git", "push"]
         assert_eq!(
             unwrap("flock", &v(&["/tmp/l", "git", "push"])),
-            Some(Some(v(&["git", "push"])))
+            Wrapped::Runs(v(&["git", "push"]))
         );
         // unwrap("pnpm", ["exec", "--filter", "x"]) → ["x"] (`--filter` takes no value in RUNNER_VALUES)
         assert_eq!(
             unwrap("pnpm", &v(&["exec", "--filter", "x"])),
-            Some(Some(v(&["x"])))
+            Wrapped::Runs(v(&["x"]))
         );
         // unwrap("pnpm", ["install"]) → undefined; unwrap("uvx", ["--from", "p", "tool", "-x"]) → ["tool", "-x"]
-        assert_eq!(unwrap("pnpm", &v(&["install"])), None);
+        assert_eq!(unwrap("pnpm", &v(&["install"])), Wrapped::NotAWrapper);
         assert_eq!(
             unwrap("uvx", &v(&["--from", "p", "tool", "-x"])),
-            Some(Some(v(&["tool", "-x"])))
+            Wrapped::Runs(v(&["tool", "-x"]))
         );
         // unwrap("env", ["-", "git"]) → ["git"]; unwrap("sudo", ["--", "rm"]) → ["rm"]
-        assert_eq!(unwrap("env", &v(&["-", "git"])), Some(Some(v(&["git"]))));
-        assert_eq!(unwrap("sudo", &v(&["--", "rm"])), Some(Some(v(&["rm"]))));
+        assert_eq!(unwrap("env", &v(&["-", "git"])), Wrapped::Runs(v(&["git"])));
+        assert_eq!(unwrap("sudo", &v(&["--", "rm"])), Wrapped::Runs(v(&["rm"])));
     }
 
     #[test]
@@ -1226,11 +1264,11 @@ mod tests {
     fn a_wrapper_runs_the_command_after_its_own_words() {
         assert_eq!(
             unwrap("command", &v(&["gh", "pr", "merge"])),
-            Some(Some(v(&["gh", "pr", "merge"])))
+            Wrapped::Runs(v(&["gh", "pr", "merge"]))
         );
         assert_eq!(
             unwrap("sudo", &v(&["FOO=1", "gh", "pr", "merge"])),
-            Some(Some(v(&["gh", "pr", "merge"])))
+            Wrapped::Runs(v(&["gh", "pr", "merge"]))
         );
     }
 

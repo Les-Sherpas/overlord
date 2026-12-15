@@ -49,6 +49,30 @@ export function terminalIdOf(tab: TerminalTab): string {
   return tab.slice(TERMINAL_PREFIX.length);
 }
 
+/** A server-browser tab's live view, keyed `browser:<id>`: opened from the Browser page, owned by no page. */
+export type BrowserTab = `browser:${string}`;
+
+export type DockBrowser = {
+  readonly key: BrowserTab;
+  readonly id: string;
+  readonly title: string;
+};
+
+const BROWSER_PREFIX = "browser:";
+
+export function browserTabOf(id: string): BrowserTab {
+  return `${BROWSER_PREFIX}${id}`;
+}
+
+export function isBrowserTab(tab: Tab): tab is BrowserTab {
+  return tab.startsWith(BROWSER_PREFIX);
+}
+
+/** The server-browser tab id a browser tab shows. */
+export function browserIdOf(tab: BrowserTab): string {
+  return tab.slice(BROWSER_PREFIX.length);
+}
+
 /** A live session's system prompt tab, keyed `prompt:<session>`, owned by no page. */
 export type PromptTab = `prompt:${string}`;
 
@@ -77,6 +101,7 @@ export type Tab =
   | "notifications"
   | ItemTab
   | TerminalTab
+  | BrowserTab
   | PromptTab
   | ScreenTab;
 
@@ -92,6 +117,11 @@ export function itemOf(state: DockState, tab: Tab): DockItem | null {
 /** The terminal a tab shows; null for any other tab. */
 export function terminalOf(state: DockState, tab: Tab): DockTerminal | null {
   return state.terminals.find((terminal) => terminal.key === tab) ?? null;
+}
+
+/** The server-browser tab a tab shows; null for any other tab. */
+export function browserOf(state: DockState, tab: Tab): DockBrowser | null {
+  return state.browsers.find((browser) => browser.key === tab) ?? null;
 }
 
 /** How the dock shows: a column beside the page, or a sheet over it (a phone, or a frame narrower than `DOCK_FITS_PX`). */
@@ -122,6 +152,8 @@ export type DockState = {
   readonly items: readonly DockItem[];
   /** The terminals opened, oldest first; persisted, so a reload attaches to their shells again. */
   readonly terminals: readonly DockTerminal[];
+  /** The server-browser tabs opened, oldest first; never persisted: a tab's id means nothing once the host restarts. */
+  readonly browsers: readonly DockBrowser[];
   /** The sessions whose system prompt has a tab, oldest first; persisted, a reload reads each again. */
   readonly prompts: readonly string[];
   /** The dock covers the page column (Files, Artifacts, a prompt and a screen that asks for it only). Not persisted. */
@@ -161,6 +193,11 @@ export type DockAction =
   /** Opens a terminal's tab and shows it. */
   | { readonly type: "open-terminal"; readonly terminal: DockTerminal; readonly mode: DockMode }
   | { readonly type: "close-terminal"; readonly key: TerminalTab }
+  /** Opens a server-browser tab and shows it, or, when open, refreshes its title and shows it. */
+  | { readonly type: "open-browser"; readonly browser: DockBrowser; readonly mode: DockMode }
+  /** Refreshes an open server-browser tab's title; shows nothing. */
+  | { readonly type: "sync-browser"; readonly browser: DockBrowser }
+  | { readonly type: "close-browser"; readonly key: BrowserTab }
   /** Opens `session`'s system prompt tab, or shows it when open. */
   | { readonly type: "open-prompt"; readonly session: string; readonly mode: DockMode }
   | { readonly type: "close-prompt"; readonly key: PromptTab }
@@ -197,6 +234,7 @@ export const FILE_HISTORY_LIMIT = 50;
 export const INITIAL: DockState = {
   active: "brief",
   artifact: null,
+  browsers: [],
   files: null,
   folded: false,
   full: false,
@@ -231,6 +269,7 @@ export function tabsOf(state: DockState, registry: ScreenRegistry): readonly Tab
     ...state.screens.open.filter((key) => registry.byKey.get(key)?.placement === "launcher"),
     ...state.items.map((item) => item.key),
     ...state.terminals.map((terminal) => terminal.key),
+    ...state.browsers.map((browser) => browser.key),
     ...state.prompts.map(promptTabOf),
     ...(state.artifact === null ? [] : (["artifacts"] as const)),
     ...(state.notifications ? (["notifications"] as const) : []),
@@ -370,6 +409,29 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
         ...state,
         active: state.active === action.key ? "brief" : state.active,
         terminals: state.terminals.filter((t) => t.key !== action.key),
+      };
+    case "open-browser": {
+      const browsers = state.browsers.some((b) => b.key === action.browser.key)
+        ? state.browsers.map((b) => (b.key === action.browser.key ? action.browser : b))
+        : [...state.browsers, action.browser];
+      return reveal({ ...state, browsers }, action.browser.key, action.mode);
+    }
+    case "sync-browser": {
+      const open = browserOf(state, action.browser.key);
+      return open === null || open.title === action.browser.title
+        ? state
+        : {
+            ...state,
+            browsers: state.browsers.map((b) =>
+              b.key === action.browser.key ? action.browser : b,
+            ),
+          };
+    }
+    case "close-browser":
+      return {
+        ...state,
+        active: state.active === action.key ? "brief" : state.active,
+        browsers: state.browsers.filter((b) => b.key !== action.key),
       };
     case "open-prompt": {
       const prompts = state.prompts.includes(action.session)

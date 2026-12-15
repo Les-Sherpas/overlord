@@ -1,6 +1,7 @@
 #!/bin/bash
-# `build-app.sh <out-dir>`: assemble <out-dir>/Overlord.app (its Mach-O main executable, crates/overlord-app,
-# Info.plist, and under Resources the launcher script it execs, the icon, the installer, the uninstaller and the cask's
+# `build-app.sh <out-dir>`: assemble <out-dir>/Overlord.app (its Mach-O main executable, crates/overlord-app, which
+# also verifies a release's signature for the installer before any of the release's code runs; Info.plist; and
+# under Resources the launcher script it execs, the icon, the installer, the uninstaller and the cask's
 # runtime upgrade), sign it ad hoc and verify the signature. The main executable must be Mach-O: LaunchServices refuses
 # to launch a bundle whose executable is a script (-10669 on macOS 26). No --deep: the bundle holds no nested code.
 # Prints only the app's path on stdout: cargo and codesign report on stderr.
