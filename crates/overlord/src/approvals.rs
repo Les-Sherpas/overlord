@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::caller::Principal;
+use crate::merge::ladder::{ADMIN_MERGE_LADDER, PROTECTED_PUSH_LADDER, Stance, stance};
 
 /// The bytes a call carried besides its words: what an approval binds with them.
 #[derive(Debug, Clone, Copy)]
@@ -208,6 +209,9 @@ pub fn gate(db: &Db, call: &Call<'_>) -> Result<(), Error> {
     let Some(why) = needs_approval(call.path, call.setting) else {
         return Ok(());
     };
+    if ladder_gives_nothing(db, call)? {
+        return Ok(());
+    }
     expire(db, call.now)?;
     let who = Requester::of(call.principal);
     let bound = digest(call.path, call.typed, call.inputs);
@@ -270,6 +274,21 @@ pub fn gate(db: &Db, call: &Call<'_>) -> Result<(), Error> {
         ),
         detail,
     ))
+}
+
+/// Whether `call` is a ladder's `ask` (`merge admin ask`, `merge push ask`) in a workspace whose ladder stands at no
+/// asking level: at `off` nothing waits on a yes and at `on` none is given, so the verb answers by itself and no card asks
+/// the user for a yes that would change nothing.
+fn ladder_gives_nothing(db: &Db, call: &Call<'_>) -> Result<bool, Error> {
+    let ladder = match call.path {
+        "merge admin ask" => ADMIN_MERGE_LADDER,
+        "merge push ask" => PROTECTED_PUSH_LADDER,
+        _ => return Ok(false),
+    };
+    let Some(key) = call.key else {
+        return Ok(false);
+    };
+    Ok(stance(ladder.level(db, key)?) != Stance::Ask)
 }
 
 /// Every approval of the last [`PENDING_FOR_SECONDS`], newest first; the ones past their time read `expired`.
@@ -346,10 +365,24 @@ pub fn decided_notice(approval: &Approval) -> (String, String) {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
     use overlord_core::Error;
+    use overlord_db::Db;
 
     use super::{Call, Hand, decide, gate, list, needs_approval, shown_words};
     use crate::caller::Principal;
     use crate::cli::Inputs;
+    use crate::config::stored::{ADMIN_MERGE, PROTECTED_PUSH};
+    use crate::store::stored::store_value;
+    use crate::store::workspaces::{WorkspaceFields, init_workspace};
+
+    /// Workspace `/w` with both ladders (`merge.admin`, `guard.push`) at `level`.
+    fn ladder_at(level: &str) -> Db {
+        let db = overlord_db::testdb();
+        init_workspace(&db, "/w", "Lead", 0.0, &WorkspaceFields::default()).unwrap();
+        for ladder in [ADMIN_MERGE, PROTECTED_PUSH] {
+            store_value(&db, "/w", ladder, level, 0.0).unwrap();
+        }
+        db
+    }
 
     fn words(w: &[&str]) -> Vec<String> {
         w.iter().map(|s| (*s).to_owned()).collect()
@@ -390,7 +423,7 @@ mod tests {
 
     #[test]
     fn the_main_sessions_call_waits_and_runs_once_after_the_users_click() {
-        let db = overlord_db::testdb();
+        let db = ladder_at("ask-every-time");
         let typed = words(&[
             "merge",
             "admin",
@@ -432,7 +465,7 @@ mod tests {
 
     #[test]
     fn an_approval_binds_the_exact_call_and_its_requester() {
-        let db = overlord_db::testdb();
+        let db = ladder_at("ask-every-time");
         let typed = words(&[
             "merge",
             "admin",
@@ -473,7 +506,7 @@ mod tests {
 
     #[test]
     fn a_denied_or_late_approval_runs_nothing_and_the_panel_runs_at_once() {
-        let db = overlord_db::testdb();
+        let db = ladder_at("ask-every-time");
         let typed = words(&[
             "merge",
             "admin",

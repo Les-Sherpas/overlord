@@ -23,7 +23,8 @@
 //! no Conventional Commit. A red check on the landing head settles as `ci-red` (`slots::settle`), whose notices
 //! `ci_red` sends. A merge GitHub's base branch policy blocks (a required code-owner review) goes back to `ready` and
 //! is the orchestrator's to raise, unless `merge.admin` lets overlord land past it for the slot's session
-//! (`admin_grants::allowed`), when the merge runs and is recorded as an admin merge. The step a land is at is the
+//! (`admin_grants::allowed`), when the merge runs as the owner's `github.accounts` account, the ruleset's bypass actor
+//! (`attach::policy_bypass_auth`), never overlordd's App, and is recorded on the ticket. The step a land is at is the
 //! slot's `note` (`landing: …`), what `merge_status` and the board show.
 
 use std::sync::Arc;
@@ -36,7 +37,8 @@ use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
 use super::attach::{
-    not_conventional, read_now, read_repo_now, repo_auth, squash_subject_required,
+    not_conventional, policy_bypass_auth, read_now, read_repo_now, repo_auth,
+    squash_subject_required,
 };
 use super::ci::{ci_gating, slot_ci, uncovered};
 use super::facts::head_facts;
@@ -605,7 +607,7 @@ async fn update(
             })
         }
         Asked::Conflict(why) => send_back(s, slot, &SendBack::Conflict(why), now).await,
-        Asked::Refused(why) => refused(s, slot, "update its branch", &why, now).await,
+        Asked::Refused(why) => refused(s, slot, "GitHub", "update its branch", &why, now).await,
     }
 }
 
@@ -661,6 +663,25 @@ async fn merge(
         None
     };
     let admin = view.merge_state_status == "BLOCKED";
+    let auth = if admin {
+        match policy_bypass_auth(&s.db, exec, key, &slot.repo).await {
+            Ok(bypass) => bypass,
+            Err(e) => {
+                return refused(
+                    s,
+                    slot,
+                    "overlord",
+                    "merge it past its base branch policy",
+                    e.message(),
+                    now,
+                )
+                .await;
+            }
+        }
+    } else {
+        auth
+    };
+    let merged_as = auth.who().to_owned();
     let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), slot.head_sha.clone());
     let asked = tokio::task::spawn_blocking(move || {
         merge_pr(
@@ -681,7 +702,15 @@ async fn merge(
             note_step(&db, slot, &format!("merged as {}", short(&sha)), now)?;
             event(&db, key, slot.slot_no, now, MERGED, &sha)?;
             if admin {
-                super::admin_grants::record_merge(&db, key, &slot.session, &slot.repo, pr, now)?;
+                super::admin_grants::record_merge(
+                    &db,
+                    key,
+                    &slot.session,
+                    &slot.repo,
+                    pr,
+                    &merged_as,
+                    now,
+                )?;
             }
             tracing::info!(
                 "overlordd: slots {key}: {} landed {} as {sha}",
@@ -691,7 +720,7 @@ async fn merge(
             Ok(())
         }
         Asked::Conflict(why) => send_back(s, slot, &SendBack::Conflict(why), now).await,
-        Asked::Refused(why) => refused(s, slot, "merge it", &why, now).await,
+        Asked::Refused(why) => refused(s, slot, "GitHub", "merge it", &why, now).await,
     }
 }
 
@@ -793,13 +822,20 @@ async fn blocked(s: &Swarm, slot: &Slot, now: f64) -> Result<(), Error> {
     Ok(())
 }
 
-/// GitHub refused what the land asked (`doing`): the slot stays called and the next round asks again; the orchestrator
-/// is told once per head and refusal.
-async fn refused(s: &Swarm, slot: &Slot, doing: &str, why: &str, now: f64) -> Result<(), Error> {
+/// `by` (GitHub, or overlord itself) refused what the land asked (`doing`): the slot stays called and the next round
+/// asks again; the orchestrator is told once per head and refusal.
+async fn refused(
+    s: &Swarm,
+    slot: &Slot,
+    by: &str,
+    doing: &str,
+    why: &str,
+    now: f64,
+) -> Result<(), Error> {
     let detail = format!("{} {why}", slot.head_sha);
     let first = {
         let db = s.db();
-        note_step(&db, slot, &format!("GitHub refused to {doing}: {why}"), now)?;
+        note_step(&db, slot, &format!("{by} refused to {doing}: {why}"), now)?;
         let first =
             !super::slots::event_logged(&db, &slot.workspace, slot.slot_no, REFUSED, &detail)?;
         if first {
@@ -809,7 +845,7 @@ async fn refused(s: &Swarm, slot: &Slot, doing: &str, why: &str, now: f64) -> Re
     };
     if first {
         let body = format!(
-            "slot {} (`{}`): GitHub refused to {doing} on {}: {why}. Overlord asks again each round until its call runs \
+            "slot {} (`{}`): {by} refused to {doing} on {}: {why}. Overlord asks again each round until its call runs \
              out; `merge_revoke` it if it cannot land.",
             slot.label(),
             slot.name(),

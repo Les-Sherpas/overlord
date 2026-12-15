@@ -13,7 +13,7 @@ Every call site was read (`crates/overlord/src`, `crates/overlord-core/src`). Be
 | A session (via `gh`, `git`) | push its branch, open/read/comment PRs, read checks and CI logs, read other repos' PRs | contents:write, pull_requests:write, checks:read, statuses:read, actions:read | `les-sherpas-overlord-agents` (§3-§5) |
 | A session, rarely | push a change under `.github/workflows` | workflows:write | `les-sherpas-overlord-agents`, on demand (§5) |
 | overlordd, merge slots (`merge/*`) | read PRs, checks, compare, trees, blobs, repo facts (`GET repos/R`) | contents:read, pull_requests:read, checks:read, statuses:read, administration:read, metadata | `les-sherpas-overlord` (§9) |
-| overlordd, land (`merge/land.rs`) | `update-branch`, `merge` (squash), close PR, `revertPullRequest` | contents:write, pull_requests:write, workflows:write; no ruleset bypass | `les-sherpas-overlord` (§9) |
+| overlordd, land (`merge/land.rs`) | `update-branch`, `merge` (squash), close PR, `revertPullRequest` | contents:write, pull_requests:write, workflows:write; no ruleset bypass | `les-sherpas-overlord` (§9); a merge past a blocking base policy that `merge.admin` allows: the owner's `github.accounts` account |
 | overlordd, `ci_main/*` | read main's history and checks, **rerun failed jobs**, job logs | actions:write, actions:read | `les-sherpas-overlord` (§9) |
 | overlordd, waits, release check, `guard facts --protected` | `gh pr view`, releases, commit/compare reads, repository facts | contents:read, administration:read | `les-sherpas-overlord` (§9) |
 | overlordd, plugin GraphQL route | arbitrary read query | any read | `les-sherpas-overlord`, owner-wide read (§9) |
@@ -97,7 +97,7 @@ Calls routed through it: merge slots (reads, facts, mass-deletion trees, sequenc
 
 Not routed (they run as a person, on the person's machine): `overlord upgrade` and `overlord version` on a Mac, `overlord doctor --fix` downloads, and sessions' own `gh`/`git` (§3-§5). `swarm/worktree.rs`'s `git fetch` uses the host's git credentials (SSH remotes on overlordd's host).
 
-No ruleset bypass (Loup, 2026-12-15): the App merges only what the base's rules allow. A pull request whose base requires a review the App cannot give (a code-owner review) is not merged by the land: `merge.admin`'s ladder sends it back, and a human merges it.
+No ruleset bypass (Loup, 2026-12-15): the App merges only what the base's rules allow. A pull request whose base requires a review the App cannot give (a code-owner review) is never merged as the App. When `merge.admin` lets the land past that policy (`off`, or a live yes under an asking level), the land merges it as the owner's `github.accounts` account (`merge::attach::policy_bypass_auth`). That account is the user's own identity and the ruleset's bypass actor (an org admin). An owner with no `github.accounts` entry is refused, and the orchestrator is told. Otherwise the ladder sends the pull request back to `ready`, and a human merges it.
 
 ### Registration and cutover (Loup; never a session)
 
@@ -105,5 +105,5 @@ No ruleset bypass (Loup, 2026-12-15): the App merges only what the base's rules 
 2. Exchange (overlordd's host, as its user): `scripts/github-app/exchange.sh --app overlordd XXXX` writes `github-app-overlordd.json` and `github-app-overlordd.pem`, 0600, and prints the App id and slug only.
 3. Install: `https://github.com/organizations/Les-Sherpas/settings/apps/<slug>/installations`, with the slug `exchange.sh` printed (also in `github-app-overlordd.json`; `les-sherpas-overlord` when GitHub kept the manifest's name) → **Install** → **All repositories** (overlordd lands and reads every Les-Sherpas repository a workspace names; a repository left out falls back to `github.accounts`).
 4. Restart overlordd. Check: the slots pass reads pull requests with no account token read in overlordd's log, and a land's merge commit is made by `<slug>[bot]`.
-5. `github.accounts` needs no change: the App wins wherever it is installed. Its `Les-Sherpas` entry only serves a repository the App is not installed on; drop it once step 6 is done.
-6. Then Loup can revoke the classic token of Loup's Les-Sherpas account in overlordd's `hosts.yml` and the interim fine-grained PAT of §8 step 5, and log that account out of `gh` on overlordd's host. Ephasme's token stays for the personal repositories only.
+5. `github.accounts` needs no change: the App wins wherever it is installed. Its `Les-Sherpas` entry also serves a repository the App is not installed on, and is who the land merges a policy-blocked pull request as when `merge.admin` allows it. Keep it while `merge.admin` is not `on`.
+6. Then Loup can revoke the interim fine-grained PAT of §8 step 5. Keep Loup's Les-Sherpas account signed in to `gh` on overlordd's host while `merge.admin` is not `on`: it is the ruleset's bypass actor for those merges. Ephasme's token stays for the personal repositories.

@@ -18,7 +18,7 @@ use super::policy::{MergeMethod, conventional_owners, gh_account, merge_account}
 use super::slots::{
     Slot, ask_review, event, event_logged, live_slots, slot_line, tell_orchestrator, tell_worker,
 };
-use crate::github_app::daemon::{DaemonGithub, GhAuth};
+use crate::github_app::daemon::{DaemonGithub, GhAuth, account_auth};
 use crate::notice::{Notify, OVERLORD};
 use crate::sha::short;
 use crate::store::task_links;
@@ -60,6 +60,23 @@ pub async fn merge_auth(
         merge_account(&lock(db), key, repo)?;
     }
     Ok(auth)
+}
+
+/// Who the land merges `repo`'s pull request as when its base branch policy blocks it and `merge.admin` lets the land past
+/// it: the owner's `github.accounts` account, the user's own identity, never overlordd's App. A ruleset lets only its
+/// bypass actors past (an organization admin, as the user is); the App is none, and GitHub refuses its merge (HTTP 405
+/// "At least 1 approving review is required"). Refused naming `github.accounts` when the owner maps to no account.
+pub async fn policy_bypass_auth(
+    db: &Arc<Mutex<Db>>,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    repo: &str,
+) -> Result<GhAuth, Error> {
+    let account = merge_account(&lock(db), key, repo)?;
+    let exec = Arc::clone(exec);
+    tokio::task::spawn_blocking(move || account_auth(exec.as_ref(), &account))
+        .await
+        .map_err(Error::internal)?
 }
 
 /// `repo` as GitHub reads it now, as [`repo_auth`]: its canonical name, default branch and merge method. Never kept:

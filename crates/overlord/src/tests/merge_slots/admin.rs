@@ -109,13 +109,6 @@ fn a_request_gives_nothing_and_is_refused_where_the_level_has_nothing_to_ask() {
             "{}",
             refused.error()
         );
-        let given = admin_approved(
-            &s,
-            Some(MAIN),
-            "ask",
-            &["--repo", REPO, "--pr", "971", "--session", ANN],
-        );
-        assert_eq!(given.code, 1, "{fixed}: {}", given.out);
     }
     level(&s, "ask-every-time");
     let asked = admin(&s, Some(ANN), "request", &["--repo", REPO, "--pr", "971"]);

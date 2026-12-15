@@ -101,15 +101,15 @@ impl FakeGithub {
     }
 }
 
-struct Rig {
-    github: DaemonGithub,
+pub(crate) struct Rig {
+    pub(crate) github: DaemonGithub,
     fake: Arc<FakeGithub>,
     clock: FakeClock,
     _dir: tempfile::TempDir,
 }
 
 /// overlordd with overlordd's own GitHub App registered, installed where `installed` says.
-fn rig(installed: &[&'static str]) -> Rig {
+pub(crate) fn rig(installed: &[&'static str]) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let (info, pem) = (dir.path().join("app.json"), dir.path().join("app.pem"));
     std::fs::write(&info, r#"{"app_id":"9","slug":"les-sherpas-overlord"}"#).unwrap();

@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use super::{Ctx, Handler, Keyed, Output, Registry};
 use crate::caller::{Caller, Gate, require_main_or_user, require_session};
-use crate::config::stored::{TICKET_TTL_MAX, TICKET_TTL_MIN};
+use crate::config::stored::{ADMIN_MERGE, PROTECTED_PUSH, TICKET_TTL_MAX, TICKET_TTL_MIN};
 use crate::github_app::daemon::DaemonGithub;
 use crate::locks::lock;
 use crate::merge::attach::{
@@ -1610,7 +1610,8 @@ async fn tell_train_orchestrator(
 
 /// `merge admin ask`: the main session, on the user's word, or the user gives `session` a yes for one pull request (under
 /// `ask-every-time`) or its repository (under the two lasting levels). A session never gives itself one
-/// (`merge admin request` is what it calls); refused under `on` and `off`.
+/// (`merge admin request` is what it calls). Under `off` it gives nothing and answers that no yes or approval is
+/// needed (the land merges past the policy by itself); refused under `on`.
 async fn admin_ask(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
     let repo = ctx.required("repo")?.to_owned();
@@ -1624,11 +1625,29 @@ async fn admin_ask(mut ctx: Ctx) -> Result<Output, Error> {
         .unwrap_or_else(|| "the user".to_owned());
     let given = {
         let db = k.db();
+        if stance(admin_grants::level(&db, &k.key)?) == Stance::Allow {
+            return Ok(no_yes_needed(
+                ADMIN_MERGE,
+                &format!(
+                    "overlord's land merges {repo}#{pr} past its base branch policy by itself and records the \
+                     skipped review on its ticket"
+                ),
+            ));
+        }
         admin_grants::grant(&db, &k.key, &repo, pr, &session, &by, ctx.now)?
     };
     Ok(Output::Json(
         serde_json::to_value(given).map_err(Error::internal)?,
     ))
+}
+
+/// A ladder `ask`'s answer at `off`: no yes is given and none, nor the user's approval, is needed.
+fn no_yes_needed(setting: &str, what: &str) -> Output {
+    Output::Json(serde_json::json!({
+        "level": "off",
+        "approval_needed": false,
+        "note": format!("`{setting}` is `off`: no yes and no approval is needed; {what}."),
+    }))
 }
 
 /// `merge admin request`: a session asks the main session for a `--admin` yes on its pull request; the request is
@@ -1746,7 +1765,7 @@ fn admin_status(ctx: &Ctx) -> Result<Output, Error> {
 
 /// `merge push ask`: the main session, on the user's word, or the user gives `session` a yes to `git push` to a
 /// protected `branch` of `repo` ([`push_grants`]). A session never gives itself one (`merge push request` is what it
-/// calls); refused under `on` and `off`.
+/// calls). Under `off` it gives nothing and answers that no yes or approval is needed; refused under `on`.
 async fn push_ask(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
     let repo = ctx.required("repo")?.to_owned();
@@ -1760,6 +1779,12 @@ async fn push_ask(mut ctx: Ctx) -> Result<Output, Error> {
         .unwrap_or_else(|| "the user".to_owned());
     let given = {
         let db = k.db();
+        if stance(push_grants::level(&db, &k.key)?) == Stance::Allow {
+            return Ok(no_yes_needed(
+                PROTECTED_PUSH,
+                &format!("{session}'s plain push to {branch} of {repo} already goes through"),
+            ));
+        }
         push_grants::grant(&db, &k.key, &repo, &branch, &session, &by, ctx.now)?
     };
     Ok(Output::Json(
