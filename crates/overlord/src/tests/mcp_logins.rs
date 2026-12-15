@@ -166,7 +166,7 @@ fn pin_levels(f: &Fixture) -> Vec<(String, Level)> {
         .collect()
 }
 
-/// Every role starts with exactly `servers`: an unset role starts with every server of `mcp.json`.
+/// Every role starts with exactly `servers`, whatever its default.
 fn start_roles_with(db: &overlord_db::Db, servers: &str) {
     for profile in Profile::ALL {
         store_value(db, KEY, mcp_setting_id(profile), servers, T0).unwrap();
@@ -178,7 +178,7 @@ async fn logged_out_servers_a_role_starts_with_share_one_medium_pin_that_survive
  {
     let f = fixture_of(&["apify", "slack", "stripe-athome", "medicap"]);
     let db = f.open_db();
-    // An unset role starts with every server: every role is set to start with two of the four.
+    // The unset Lead starts with every server: every role is set to start with two of the four.
     start_roles_with(&db, "apify,slack");
     let out = [
         refused("apify"),

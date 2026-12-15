@@ -17,9 +17,9 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Loader2, Shuffle } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef } from "react";
+import { PageHeader } from "@/components/page/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { PageHeader } from "@/features/shell/PageHeader";
 import { ConfigureStep } from "./ConfigureStep";
 import { Field } from "./Field";
 import { ModelPart } from "./ModelPart";
@@ -31,13 +31,13 @@ const SLOW_S = 60;
 
 /** One part of the form: its number, its title and what it is for on the left, its controls on the right. */
 function Part({
-  n,
+  step,
   title,
   description,
   grow = false,
   children,
 }: {
-  readonly n: number;
+  readonly step: number;
   /** Takes the panel's free height, its content centred in it. */
   readonly grow?: boolean;
   readonly title: string;
@@ -55,7 +55,7 @@ function Part({
           aria-hidden
           className="grid size-6 shrink-0 place-items-center rounded-sm border border-accent-border bg-accent font-mono font-semibold text-accent-foreground text-xs tabular-nums"
         >
-          {n}
+          {step}
         </span>
         <div className="flex min-w-0 flex-col gap-0.5">
           <h2 className="font-semibold text-base" id={id}>
@@ -135,7 +135,7 @@ function SetupForm({
       <Part
         description="overlord runs every session through Mimic, the one model gateway. Give it Mimic's address and key."
         grow
-        n={1}
+        step={1}
         title="Connect Mimic"
       >
         <ModelPart model={model} models={form.models} onModel={form.setPicked} query={check} />
@@ -146,7 +146,7 @@ function SetupForm({
             Its project is <span className="font-mono">{project}</span>.
           </>
         }
-        n={2}
+        step={2}
         title={`Name the ${word(NO_VOCAB, "workspace")}`}
       >
         <Field

@@ -46,6 +46,7 @@ mod subject_cli;
 mod vault_verbs;
 mod verb_support;
 
+mod api_approvals;
 mod api_artifacts;
 mod api_auth;
 mod api_auth_guards;

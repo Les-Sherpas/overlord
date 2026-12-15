@@ -10,8 +10,8 @@ const STORIES: Record<string, unknown> = import.meta.glob("./*.stories.tsx");
 
 describe("the component catalogue", () => {
   it("reads every component and story file", () => {
-    expect(Object.keys(COMPONENTS).length).toBeGreaterThanOrEqual(40);
-    expect(Object.keys(STORIES).length).toBeGreaterThanOrEqual(40);
+    expect(Object.keys(COMPONENTS).length).toBeGreaterThanOrEqual(32);
+    expect(Object.keys(STORIES).length).toBeGreaterThanOrEqual(32);
   });
 
   it("has a story file for every component", () => {

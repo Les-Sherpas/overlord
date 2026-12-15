@@ -909,6 +909,71 @@ async fn a_stack_switches_a_common_rule_off_for_one_role_and_resets_to_the_shipp
     assert!(a.assembly("sweeper").await.contains("<rule id=\"voice\">"));
 }
 
+/// A role's prompt is what every session of it runs with: the bearer and a client token, which a session can read off
+/// the host, neither set a stack nor create a part (409, nothing written); previews stay theirs; the user's signed-in
+/// panel does both.
+#[tokio::test]
+async fn only_the_users_signed_in_panel_sets_a_stack_or_creates_a_part() {
+    let a = api();
+    let stack = json!([
+        { "part": "common", "disabledRules": ["voice"] },
+        { "part": "merge" },
+        { "part": "peers" },
+        { "part": "sweeper" },
+    ]);
+    let user = crate::store::tokens::mint_user_token(&a.f.open_db(), "laptop", T0).unwrap();
+    let project = format!("project={}", KEY.replace('/', "%2F"));
+    let stack_set =
+        json!({ "includes": stack, "confirm": { "revision": 0, "roles": ["sweeper"] } });
+    let part =
+        json!({ "id": "house", "title": "House", "roles": [{ "role": "sweeper", "position": 2 }] });
+    for who in [As::Bearer, As::Header(format!("Bearer {user}"))] {
+        let preview = send(
+            &a.app,
+            Method::POST,
+            &format!("/api/roles/sweeper/stack/preview?{project}"),
+            &who,
+            Some(&json!({ "includes": stack }).to_string()),
+        )
+        .await;
+        assert_eq!(preview.status, StatusCode::OK, "{}", preview.text);
+        for (method, path, body) in [
+            (Method::PUT, "/roles/sweeper/stack", &stack_set),
+            (Method::POST, "/parts", &part),
+        ] {
+            let refused = send(
+                &a.app,
+                method,
+                &format!("/api{path}?{project}"),
+                &who,
+                Some(&body.to_string()),
+            )
+            .await;
+            assert_eq!(
+                refused.status,
+                StatusCode::CONFLICT,
+                "{path}: {}",
+                refused.text
+            );
+            assert_eq!(
+                refused.error(),
+                "only the user's signed-in panel changes a role's prompt: Settings → Roles"
+            );
+        }
+    }
+    assert_eq!(
+        a.get("/roles").await["roles"][5]["stackEdited"],
+        json!(false)
+    );
+    assert_eq!(
+        a.call(Method::GET, "/parts/house", None).await.status,
+        StatusCode::NOT_FOUND
+    );
+    a.ok(Method::PUT, "/roles/sweeper/stack", Some(stack_set))
+        .await;
+    a.ok(Method::POST, "/parts", Some(part)).await;
+}
+
 /// A role's assembly is its prompt file and the same text cut into labelled pieces, after its MCP server's texts: the
 /// fixed section first and locked, every other piece naming what a write edits.
 #[tokio::test]

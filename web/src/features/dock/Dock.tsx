@@ -15,6 +15,7 @@ import {
 import { cn } from "cn";
 import { AnimatePresence } from "motion/react";
 import {
+  type ComponentType,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -25,11 +26,12 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { BriefTab } from "@/features/brief/Brief";
 import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SessionPromptTab } from "@/features/prompts/SessionPromptTab";
-import { DockSlot } from "@/features/table/panelParts";
 import { TerminalView } from "@/features/terminal/TerminalView";
 import { useDock } from "./DockProvider";
+import { DockSlot } from "./DockSlot";
 import { DockTabs, panelId, tabId } from "./DockTabs";
 import { ArtifactsTab } from "./tabs/ArtifactsTab";
+import { type BuiltinTab, isBuiltinTab } from "./tabs/builtin";
 import { FilesTab } from "./tabs/FilesTab";
 import { NotificationsTab } from "./tabs/NotificationsTab";
 
@@ -105,31 +107,32 @@ function ItemHost({ tab }: { readonly tab: ItemTab }) {
   return <div className="flex min-h-0 flex-1 flex-col" ref={ref} />;
 }
 
+/** The body of each built-in tab (its strip entry is `BUILTIN_TABS`): a new built-in tab fails to compile until it has one. */
+const BODIES: Readonly<Record<BuiltinTab, ComponentType>> = {
+  artifacts: ArtifactsTab,
+  brief: BriefTab,
+  files: FilesTab,
+  notifications: NotificationsTab,
+};
+
 function BodyOf({ tab }: { readonly tab: Tab }) {
   const { registry } = useDock();
+  if (isBuiltinTab(tab)) {
+    const Body = BODIES[tab];
+    return <Body />;
+  }
   if (isScreenTab(tab)) {
     const screen = registry.byKey.get(tab);
     return screen === undefined ? null : <PluginFrame screen={screen} />;
   }
-  switch (tab) {
-    case "artifacts":
-      return <ArtifactsTab />;
-    case "brief":
-      return <BriefTab />;
-    case "files":
-      return <FilesTab />;
-    case "notifications":
-      return <NotificationsTab />;
-    default:
-      if (isTerminalTab(tab)) {
-        return <TerminalView id={terminalIdOf(tab)} />;
-      }
-      return isPromptTab(tab) ? (
-        <SessionPromptTab session={promptSessionOf(tab)} />
-      ) : (
-        <ItemHost tab={tab} />
-      );
+  if (isTerminalTab(tab)) {
+    return <TerminalView id={terminalIdOf(tab)} />;
   }
+  return isPromptTab(tab) ? (
+    <SessionPromptTab session={promptSessionOf(tab)} />
+  ) : (
+    <ItemHost tab={tab} />
+  );
 }
 
 /** The strip and one body per open tab, all mounted: a hidden tab keeps its scroll, its file and its frame. */

@@ -187,20 +187,31 @@ describe("overlord-clean", () => {
     expect(fake.gets).toBe(1);
   });
 
-  it("leaves the result as it is with one warning when overlordd cannot be reached", async () => {
+  it("withholds every text block with one warning when overlordd cannot be reached", async () => {
     const fake = overlordd(true);
     const url = fake.url;
     servers.pop()?.stop(true);
     const loaded = load(url);
     const { ctx, said } = notices();
-    expect(await loaded.handler?.(result("token=hunter2hunter2"), ctx)).toBeUndefined();
-    expect(await loaded.handler?.(result("token=hunter2hunter2"), ctx)).toBeUndefined();
+    const image: Block = { data: "AAAA", mimeType: "image/png", type: "image" };
+    const event = result("token=hunter2hunter2", "more");
+    event.content.push(image);
+    const patch = await loaded.handler?.(event, ctx);
+    expect(patch?.content).toHaveLength(3);
+    for (const block of [patch?.content?.[0], patch?.content?.[1]]) {
+      expect(block?.type === "text" && block.text).toContain(
+        "overlordd could not clean this result",
+      );
+      expect(block?.type === "text" && block.text).not.toContain("hunter2");
+    }
+    expect(patch?.content?.[2]).toEqual(image);
+    expect(await loaded.handler?.(result("token=hunter2hunter2"), ctx)).toBeDefined();
     expect(said).toHaveLength(1);
     expect(said[0]?.level).toBe("warning");
-    expect(said[0]?.text).toContain("results pass as they are");
+    expect(said[0]?.text).toContain("results are withheld");
   });
 
-  it("leaves the result as it is with a warning when the cleaner fails while active", async () => {
+  it("withholds the text blocks when the cleaner fails or answers unreadable texts while active", async () => {
     let failing = false;
     const server = Bun.serve({
       fetch: (req) =>
@@ -214,11 +225,22 @@ describe("overlord-clean", () => {
     servers.push(server);
     const loaded = load(`http://127.0.0.1:${server.port}`);
     const { ctx, said } = notices();
-    expect(await loaded.handler?.(result("a"), ctx)).toBeUndefined();
-    expect(said).toHaveLength(1);
-    failing = true;
-    expect(await loaded.handler?.(result("a"), ctx)).toBeUndefined();
-    expect(said).toHaveLength(1);
+    for (const _ of [0, 1]) {
+      const patch = await loaded.handler?.(result("a"), ctx);
+      expect(patch?.content).toEqual([
+        { text: expect.stringContaining("it was withheld"), type: "text" },
+      ]);
+      expect(said).toHaveLength(1);
+      failing = true;
+    }
+  });
+
+  it("lets a result pass untouched only when overlordd said cleaning is inactive", async () => {
+    const fake = overlordd(false);
+    const loaded = load(fake.url);
+    const { ctx, said } = notices();
+    expect(await loaded.handler?.(result("token=hunter2hunter2"), ctx)).toBeUndefined();
+    expect(said).toEqual([]);
   });
 
   it("warns again after overlordd was back in between", async () => {
@@ -236,14 +258,14 @@ describe("overlord-clean", () => {
     let clock = 0;
     const loaded = load(`http://127.0.0.1:${server.port}`, () => clock);
     const { ctx, said } = notices();
-    await loaded.handler?.(result("a"), ctx);
+    expect(await loaded.handler?.(result("a"), ctx)).toBeDefined();
     expect(said).toHaveLength(1);
     up = true;
     clock += 6000;
-    await loaded.handler?.(result("a"), ctx);
+    expect(await loaded.handler?.(result("a"), ctx)).toBeUndefined();
     expect(said).toHaveLength(1);
     up = false;
-    await loaded.handler?.(result("a"), ctx);
+    expect(await loaded.handler?.(result("a"), ctx)).toBeDefined();
     expect(said).toHaveLength(2);
   });
 

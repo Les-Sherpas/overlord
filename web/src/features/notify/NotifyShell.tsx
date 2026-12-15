@@ -5,8 +5,8 @@ import { askKey } from "@overlord/core/notify/centre";
 import { firstSentence } from "@overlord/core/notify/words";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { useDock } from "@/features/dock/DockProvider";
+import { notifications } from "@/lib/notify";
 import { toggleCentre } from "./Bell";
-import { notifications } from "./notify";
 
 /**
  * A session's question as it arrives pops up as a decision: who asks and what; Answer opens the centre, whose Needs

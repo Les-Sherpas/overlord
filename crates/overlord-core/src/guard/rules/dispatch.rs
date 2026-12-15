@@ -9,27 +9,29 @@ use std::rc::Rc;
 
 use crate::guard::path::{basename, resolve, tilde};
 use crate::guard::shell::{Command, ParseLimits, Script, Segment, Word, literal, parse};
-use crate::guard::{Hit, Rule, Run};
+use crate::guard::{FileKind, Hit, Rule, Run};
 use crate::json::js_integer;
 
 use super::channels::{host_barred, host_files, host_reach, names_host_file};
 use super::code::code_verdict;
 use super::context::{
-    Check, Ctx, FOUND, IDENTITY, OPAQUE, Stop, assignment, deeper, guard_path, hit,
-    injects_git_config, isolated, record, shell_line, within_depth,
+    COMMAND_ENV, Check, Ctx, FOUND, IDENTITY, OPAQUE, Stop, assignment, deeper, guard_path, hit,
+    injects_git_config, isolated, record, relocates_git, shell_line, within_depth,
 };
-use super::expand::{fed_found, fields, output_found, process_texts, stdin_text};
+use super::expand::{fed_found, fields, output_found, process_texts, stdin_text, stdout_text};
 use super::gh::{gh, hub};
 use super::git::git;
 use super::http::http;
 use super::launchers::launches_unseen;
 use super::overlord::overlord;
 use super::programs::{
-    AS_TEXT, HTTP, JS, PYTHON, SHELLS, as_text, env_strips, forges_identity, kills_by_pattern,
-    runs_code, sets_git_config, starts_harness, unwrap, xargs_placeholder,
+    AS_TEXT, HTTP, JS, PYTHON, SHELLS, as_text, env_strips, forges_identity, is_text_only,
+    is_wrapper, kills_by_pattern, runs_code, sets_git_config, starts_harness, unwrap,
+    written_operands, xargs_placeholder,
 };
 use super::tools::{TOOL_COMMANDS, tool_input, tool_verdict};
 use super::vault::{assigns_vault_session, expands_vault_session, sets_vault_session, vault_habit};
+use super::writes::{controls_git, outside_main};
 
 /// The flags whose value is prose: a note, a body, a title, a reason, a status line.
 const TEXT_FLAGS: &[&str] = &[
@@ -173,6 +175,8 @@ fn substitutions<'a>(word: &'a [Segment], quoted: bool, out: &mut Vec<(&'a Scrip
 
 /// The command itself, once its substitutions ran: its redirections, its assignments, then the program it runs.
 fn run_outer(cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
+    let words = fields(&cmd.words, ctx)?;
+    let leading = words.iter().take_while(|w| assignment(w).is_some()).count();
     for word in &cmd.writes {
         // `> >(cmd)` writes into a process, not a file.
         if word
@@ -181,6 +185,10 @@ fn run_outer(cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
         {
             continue;
         }
+        let printed = match words.get(leading..) {
+            Some(head) if !head.is_empty() => stdout_text(head, cmd, ctx)?,
+            _ => None,
+        };
         for path in fields(std::slice::from_ref(word), ctx)? {
             let refused = record(
                 ctx,
@@ -191,9 +199,11 @@ fn run_outer(cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
             if refused.is_some() {
                 return Ok(refused);
             }
+            if let Some(refused) = redirected_write(&path, printed.clone(), &words, ctx)? {
+                return Ok(Some(refused));
+            }
         }
     }
-    let words = fields(&cmd.words, ctx)?;
     let read = fields(&cmd.reads, ctx)?;
     if !read.is_empty() {
         let files = host_files(ctx.probe)?;
@@ -211,10 +221,11 @@ fn run_outer(cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
             return Ok(Some(hit(Rule::SessionHostReach, &shown)));
         }
     }
-    let mut assigned: Vec<(String, String)> = Vec::new();
-    while let Some(pair) = words.get(assigned.len()).and_then(|w| assignment(w)) {
-        assigned.push(pair);
-    }
+    let assigned: Vec<(String, String)> = words
+        .iter()
+        .take_while(|w| assignment(w).is_some())
+        .filter_map(|w| assignment(w))
+        .collect();
     let start = assigned.len();
     if assigned
         .iter()
@@ -227,6 +238,9 @@ fn run_outer(cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
     if assigned.iter().any(|(name, _)| injects_git_config(name)) {
         return Ok(Some(hit(Rule::GitConfigInjected, &words)));
     }
+    if let Some(refused) = assigned_verdict(&assigned, &words, ctx)? {
+        return Ok(Some(refused));
+    }
     if let Some(refused) = assigns_vault_session(&assigned) {
         return Ok(Some(refused));
     }
@@ -235,6 +249,83 @@ fn run_outer(cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
         return Ok(None);
     }
     dispatch(words.get(start..).unwrap_or_default(), cmd, ctx)
+}
+
+/// A redirection into `path` for a session outside main: refused when it writes git hooks or git, gh or ssh config;
+/// otherwise remembered as written on this line, with `printed` as its text when it is known.
+fn redirected_write(path: &str, printed: Option<String>, words: &[String], ctx: &Ctx<'_>) -> Check {
+    if outside_main(ctx.who) && controls_git(path, &ctx.cwd, ctx.probe)? {
+        let shown: Vec<String> = words
+            .iter()
+            .cloned()
+            .chain(["> ".to_owned() + path])
+            .collect();
+        return Ok(Some(hit(Rule::GitControlWrite, &shown)));
+    }
+    note_write(path, printed, ctx)?;
+    Ok(None)
+}
+
+/// Remembers that this command line writes `path`: its text when `printed` is known and nothing else wrote or holds
+/// the file (an append to a file already there would not be that text), unknown otherwise.
+fn note_write(path: &str, printed: Option<String>, ctx: &Ctx<'_>) -> Result<(), Stop> {
+    let home = ctx.probe.env("HOME")?;
+    let absolute = resolve(&ctx.cwd, &tilde(path, home.as_deref()));
+    // A host that cannot tell what is there (a node read from the central) leaves the text unknown, never the write refused.
+    let fresh = |ctx: &Ctx<'_>| {
+        !ctx.written.borrow().contains_key(&absolute)
+            && matches!(
+                ctx.probe.file_kind(&absolute),
+                Ok(FileKind::Missing | FileKind::Binary)
+            )
+    };
+    let known = printed.filter(|_| fresh(ctx));
+    ctx.written.borrow_mut().insert(absolute, known);
+    Ok(())
+}
+
+/// A program that writes the files its arguments name (`tee`, `cp`, `curl -o`, `sed -i`…): refused for a session outside
+/// main when one is git hooks or git, gh or ssh config; each is remembered as written on this line, its text unknown.
+fn writing_program(name: &str, rest: &[String], words: &[String], ctx: &Ctx<'_>) -> Check {
+    for target in written_operands(name, rest) {
+        if target == "-" {
+            continue;
+        }
+        if outside_main(ctx.who) && controls_git(&target, &ctx.cwd, ctx.probe)? {
+            return Ok(Some(hit(Rule::GitControlWrite, words)));
+        }
+        if !matches!(name, "chmod" | "touch") {
+            note_write(&target, None, ctx)?;
+        }
+    }
+    Ok(None)
+}
+
+/// The variables a command line assigns (`X=v cmd`, `export X=v`, `env X=v cmd`): refused when one moves git's or gh's
+/// config to a value other than the session's own, or holds a command line (`GIT_PAGER`, `GIT_SSH_COMMAND`…) that is
+/// itself refused.
+fn assigned_verdict(pairs: &[(String, String)], words: &[String], ctx: &Ctx<'_>) -> Check {
+    for (name, value) in pairs {
+        if relocates_git(name) && ctx.probe.env(name)?.as_deref() != Some(value.as_str()) {
+            return Ok(Some(hit(Rule::GitConfigInjected, words)));
+        }
+    }
+    for (name, value) in pairs {
+        if !COMMAND_ENV.contains(&name.as_str()) || value.is_empty() {
+            continue;
+        }
+        let scratch = Ctx {
+            seen: None,
+            ..isolated(ctx, None)
+        };
+        if let Some(verdict) = run_text(value, &scratch)? {
+            return Ok(Some(Hit {
+                matched: words.join(" "),
+                ..verdict
+            }));
+        }
+    }
+    Ok(None)
 }
 
 /// The programs an unresolved command word is checked as: each guarded one.
@@ -250,7 +341,9 @@ fn unresolved(head: &str, rest: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Chec
             seen: None,
             ..isolated(ctx, None)
         };
-        if let Some(verdict) = dispatch(&prefixed(program, rest), cmd, &mut guess)? {
+        if let Some(verdict) = dispatch(&prefixed(program, rest), cmd, &mut guess)?
+            .filter(|verdict| verdict.rule != Rule::GhAdmin)
+        {
             return Ok(Some(Hit {
                 rule: verdict.rule,
                 matched: prefixed(&shown(head), rest).join(" "),
@@ -261,27 +354,28 @@ fn unresolved(head: &str, rest: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Chec
     Ok(None)
 }
 
-fn declare_builtin(rest: &[String], words: &[String], ctx: &Ctx<'_>) -> Option<Hit> {
+fn declare_builtin(rest: &[String], words: &[String], ctx: &Ctx<'_>) -> Check {
     let pairs: Vec<Option<(String, String)>> = rest.iter().map(|a| assignment(a)).collect();
     if pairs
         .iter()
         .flatten()
         .any(|(name, _)| IDENTITY.contains(&name.as_str()))
     {
-        return Some(hit(Rule::IdentityForge, words));
+        return Ok(Some(hit(Rule::IdentityForge, words)));
     }
     // `export GIT_DIR` exports a value set before as much as `export GIT_DIR=x` does.
     if rest.iter().zip(&pairs).any(|(word, pair)| match pair {
         Some((name, _)) => injects_git_config(name),
         None => injects_git_config(word),
     }) {
-        return Some(hit(Rule::GitConfigInjected, words));
+        return Ok(Some(hit(Rule::GitConfigInjected, words)));
     }
-    ctx.defs
-        .borrow_mut()
-        .vars
-        .extend(pairs.into_iter().flatten());
-    None
+    let assigned: Vec<(String, String)> = pairs.into_iter().flatten().collect();
+    if let Some(refused) = assigned_verdict(&assigned, words, ctx)? {
+        return Ok(Some(refused));
+    }
+    ctx.defs.borrow_mut().vars.extend(assigned);
+    Ok(None)
 }
 
 fn shift_builtin(rest: &[String], ctx: &Ctx<'_>) {
@@ -330,7 +424,8 @@ fn builtin(
             Ok(None)
         }
         "export" | "declare" | "typeset" | "local" | "readonly" => {
-            Ok(declare_builtin(rest, words, ctx).or_else(|| sets_vault_session(name, rest)))
+            declare_builtin(rest, words, ctx)
+                .map(|verdict| verdict.or_else(|| sets_vault_session(name, rest)))
         }
         // A variable read from found PIDs, or looping over them, holds them.
         "read" => read_builtin(rest, cmd, ctx)
@@ -561,6 +656,15 @@ fn dispatch(words: &[String], cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
     if let Some(verdict) = builtin(&name, rest, words, cmd, ctx) {
         return verdict;
     }
+    if let Some(refused) = writing_program(&name, rest, words, ctx)? {
+        return Ok(Some(refused));
+    }
+    if matches!(name.as_str(), "env" | "sudo" | "doas") {
+        let pairs: Vec<(String, String)> = rest.iter().filter_map(|a| assignment(a)).collect();
+        if let Some(refused) = assigned_verdict(&pairs, words, ctx)? {
+            return Ok(Some(refused));
+        }
+    }
     if HTTP.contains(&name.as_str()) {
         if let Some(reached) = host_reach(&name, rest, words, cmd, ctx)? {
             return Ok(Some(reached));
@@ -616,12 +720,121 @@ fn dispatch(words: &[String], cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
         return shell(rest, cmd, ctx);
     }
     if runs_code(&name) {
-        return interpreter(&name, rest, ctx);
+        return interpreter(&name, rest, cmd, ctx);
     }
-    if head.contains('/') {
-        return run_file(Some(head), &isolated(ctx, Some(Some(rest.to_vec()))));
+    let started = if head.contains('/') {
+        run_path_head(head, rest, cmd, ctx)?
+    } else if is_text_only(&name) {
+        None
+    } else {
+        run_named_program(head, rest, cmd, ctx)?
+    };
+    if started.is_some() {
+        return Ok(started);
+    }
+    unknown_wrapper(&name, rest, cmd, ctx)
+}
+
+/// Whether the checker reads `name` as a program it knows: a guarded one, a shell, an interpreter, a wrapper.
+fn knows_program(name: &str) -> bool {
+    GUARDED_PROGRAMS.contains(&name)
+        || SHELLS.contains(&name)
+        || HTTP.contains(&name)
+        || AS_TEXT.contains(&name)
+        || is_wrapper(name)
+        || runs_code(name)
+        || matches!(name, "busybox" | "xargs" | "eval" | "source")
+}
+
+/// A program whose file is really another one (a link or a copy named otherwise: `/tmp/hg` to `/usr/bin/gh`): the
+/// command as that program reads it. `shown` is the name the command used.
+fn real_program(path: &str, shown: &str, rest: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Check {
+    let physical = ctx.probe.physical_path(path)?;
+    let real = basename(&physical);
+    if real == shown || !knows_program(&real) {
+        return Ok(None);
+    }
+    let mut argv = prefixed(&real, rest);
+    if real == "busybox" {
+        argv.insert(1, shown.to_owned());
+    }
+    dispatch(&argv, cmd, &mut isolated(ctx, None))
+}
+
+/// A bare program name the checker does not know: where `PATH` finds it, read as the program that file really is.
+fn run_named_program(name: &str, rest: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Check {
+    match ctx.probe.program_path(name)? {
+        Some(path) => real_program(&path, name, rest, cmd, ctx),
+        None => Ok(None),
+    }
+}
+
+/// A program run by its path: a script is read, a binary is the program it really is; one a command of this line wrote
+/// or one too big to read is a script nobody read.
+fn run_path_head(head: &str, rest: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Check {
+    let child = isolated(ctx, Some(Some(rest.to_vec())));
+    match load_script(head, ctx)? {
+        Loaded::Text(text) => run_script_text(&text, &child),
+        Loaded::Unread => Ok(opaque_script(head, ctx)),
+        Loaded::Missing => Ok(None),
+        Loaded::Binary => real_program(&resolve(&ctx.cwd, head), &basename(head), rest, cmd, ctx),
+    }
+}
+
+/// A program this checker does not know that takes another program on its command line (`unknownwrap --flag gh pr
+/// merge 1`): the line from each guarded program's name on, read as that program, in a context that records nothing.
+fn unknown_wrapper(name: &str, rest: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Check {
+    if is_text_only(name) {
+        return Ok(None);
+    }
+    for (at, word) in rest.iter().enumerate() {
+        if !GUARDED_PROGRAMS.contains(&basename(word).as_str()) {
+            continue;
+        }
+        let mut tail = Ctx {
+            seen: None,
+            ..isolated(ctx, None)
+        };
+        let tail_words = rest.get(at..).unwrap_or_default();
+        if let Some(verdict) = dispatch(tail_words, cmd, &mut tail)? {
+            return Ok(Some(Hit {
+                matched: prefixed(name, rest).join(" "),
+                in_text: false,
+                ..verdict
+            }));
+        }
     }
     Ok(None)
+}
+
+/// A script nobody can read, refused for a session outside main (`opaque-script`).
+fn opaque_script(shown_path: &str, ctx: &Ctx<'_>) -> Option<Hit> {
+    outside_main(ctx.who).then(|| hit(Rule::OpaqueScript, &[shown(shown_path)]))
+}
+
+/// What a script path holds, as this command line sees it.
+enum Loaded {
+    Text(String),
+    /// Nothing at the path yet, and no command of this line wrote it.
+    Missing,
+    /// Text the checker cannot read: past the probe's cap, or written by a command of this line whose text is unknown.
+    Unread,
+    Binary,
+}
+
+/// The file at `path`: the text this line wrote there first, else what the host has.
+fn load_script(path: &str, ctx: &Ctx<'_>) -> Result<Loaded, Stop> {
+    let absolute = resolve(&ctx.cwd, path);
+    let written = ctx.written.borrow().get(&absolute).cloned();
+    if let Some(known) = written {
+        return Ok(known.map_or(Loaded::Unread, Loaded::Text));
+    }
+    Ok(match ctx.probe.file_kind(&absolute)? {
+        FileKind::Text(text) => Loaded::Text(text),
+        FileKind::Missing => Loaded::Missing,
+        FileKind::Large => Loaded::Unread,
+        FileKind::Binary => Loaded::Binary,
+    })
 }
 
 /// `xargs COMMAND…`: the command, run with what xargs reads appended to it, or, under `-I`, in place of its placeholder
@@ -804,6 +1017,7 @@ fn find_exec(args: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Check {
 /// would let a command through unread; the reverse only refuses a syntax check.
 fn shell(args: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Check {
     let mut inline = false;
+    let mut stdin_script = false;
     let mut noexec = false;
     let mut noexec_untrusted = false;
     let mut i = 0;
@@ -838,6 +1052,9 @@ fn shell(args: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Check {
         if set && cluster.contains('c') {
             inline = true;
         }
+        if set && cluster.contains('s') && !cluster.contains('c') {
+            stdin_script = true;
+        }
         if cluster.contains('n') {
             noexec = set;
         }
@@ -861,12 +1078,25 @@ fn shell(args: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Check {
             first,
             &named(args.get(i + 1).map_or("bash", String::as_str)),
         ),
+        Some(_) if stdin_script => shell_stdin(cmd, ctx),
         Some(first) => run_operand(Some(first), cmd, &named(first)),
-        None => match stdin_text(cmd, ctx)? {
-            Some(text) => run_text(&text, &isolated(ctx, Some(Some(Vec::new())))),
-            None => Ok(None),
-        },
+        None => shell_stdin(cmd, ctx),
     }
+}
+
+/// A shell that reads its script from stdin: the text it is fed, or the file it is redirected from. What a pipe or a
+/// process feeds it that this checker cannot read is a script nobody read.
+fn shell_stdin(cmd: &Command, ctx: &Ctx<'_>) -> Check {
+    if let Some(text) = stdin_text(cmd, ctx)? {
+        return run_text(&text, &isolated(ctx, Some(Some(Vec::new()))));
+    }
+    if let Some(path) = fields(&cmd.reads, ctx)?.first() {
+        return run_operand(Some(path), cmd, &isolated(ctx, Some(Some(Vec::new()))));
+    }
+    if cmd.piped_from.is_some() {
+        return Ok(opaque_script("stdin", ctx));
+    }
+    Ok(None)
 }
 
 /// Whether a script path is the shell's own stdin.
@@ -887,20 +1117,25 @@ fn run_operand(path: Option<&String>, cmd: &Command, ctx: &Ctx<'_>) -> Check {
         };
     }
     if path.contains(OPAQUE) {
-        return run_process_texts(cmd, ctx);
+        return run_process_texts(path, cmd, ctx);
     }
     run_file(Some(path), ctx)
 }
 
-/// The scripts the command's process substitutions print, run in turn up to the first refusal.
-fn run_process_texts(cmd: &Command, ctx: &Ctx<'_>) -> Check {
-    for text in process_texts(cmd, ctx)? {
+/// The scripts the command's process substitutions print, run in turn up to the first refusal. A script some
+/// substitution or word prints that this checker cannot read is a script nobody read.
+fn run_process_texts(path: &str, cmd: &Command, ctx: &Ctx<'_>) -> Check {
+    let (texts, resolved) = process_texts(cmd, ctx)?;
+    for text in texts {
         let verdict = run_text(&text, ctx)?;
         if verdict.is_some() {
             return Ok(verdict);
         }
     }
-    Ok(None)
+    if resolved {
+        return Ok(None);
+    }
+    Ok(opaque_script(path, ctx))
 }
 
 /// `CODE_SHEBANG`, `python|node|bun|deno|perl|ruby|php`.
@@ -910,23 +1145,30 @@ fn code_shebang(line: &str) -> bool {
         .any(|name| line.contains(name))
 }
 
-/// A script file: shell text, or code for `check_code` when its shebang names an interpreter.
+/// A script file: shell text, or code for `check_code` when its shebang names an interpreter. For a session outside
+/// main one that is missing, too big to read or written unread by this line is `opaque-script`.
 fn run_file(path: Option<&String>, ctx: &Ctx<'_>) -> Check {
     let Some(path) = path else {
         return Ok(None);
     };
-    let Some(text) = ctx.probe.read_file(&resolve(&ctx.cwd, path))? else {
-        return Ok(None);
-    };
+    match load_script(path, ctx)? {
+        Loaded::Text(text) => run_script_text(&text, ctx),
+        Loaded::Unread | Loaded::Missing => Ok(opaque_script(path, ctx)),
+        Loaded::Binary => Ok(None),
+    }
+}
+
+/// A script's text: code for `check_code` when its shebang names an interpreter, shell text otherwise.
+fn run_script_text(text: &str, ctx: &Ctx<'_>) -> Check {
     let shebang = if text.starts_with("#!") {
         text.split('\n').next().unwrap_or_default()
     } else {
         ""
     };
     if code_shebang(shebang) {
-        return code_verdict(&text, ctx);
+        return code_verdict(text, ctx);
     }
-    run_text(&text, ctx)
+    run_text(text, ctx)
 }
 
 /// `OVERLORD_MAIN`, `(?:^|/)cli/main\.ts$`.
@@ -938,8 +1180,10 @@ fn overlord_main(file: &str) -> bool {
 enum Entry<'a> {
     /// Inline code (`python -c`, `node -e`).
     Code(&'a str),
-    /// A module of the interpreter's path (`python -m`), or stdin (`-`): nothing on the line this checker reads.
+    /// A module of the interpreter's path (`python -m`): nothing on the line this checker reads.
     Elsewhere,
+    /// The program is read from stdin (`python -`).
+    Stdin,
     /// A script file: the word at this index, its arguments after it.
     Script(usize),
 }
@@ -954,7 +1198,7 @@ fn python_entry(args: &[String]) -> Entry<'_> {
             continue;
         }
         if a == "-" {
-            return Entry::Elsewhere;
+            return Entry::Stdin;
         }
         let Some(cluster) = a
             .strip_prefix('-')
@@ -1008,6 +1252,9 @@ fn js_entry(args: &[String], start: usize) -> Entry<'_> {
             i += 2;
             continue;
         }
+        if a == "-" {
+            return Entry::Stdin;
+        }
         if !a.starts_with('-') {
             break;
         }
@@ -1016,7 +1263,7 @@ fn js_entry(args: &[String], start: usize) -> Entry<'_> {
     Entry::Script(i)
 }
 
-fn interpreter(name: &str, args: &[String], ctx: &Ctx<'_>) -> Check {
+fn interpreter(name: &str, args: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Check {
     let entry = if PYTHON.is_match(name) {
         python_entry(args)
     } else {
@@ -1027,20 +1274,44 @@ fn interpreter(name: &str, args: &[String], ctx: &Ctx<'_>) -> Check {
     let i = match entry {
         Entry::Code(code) => return code_verdict(code, &isolated(ctx, None)),
         Entry::Elsewhere => return Ok(None),
+        Entry::Stdin => return interpreter_stdin(cmd, ctx),
         Entry::Script(i) => i,
     };
     let Some(file) = args.get(i) else {
-        return Ok(None);
+        return if cmd.piped_from.is_some() || !cmd.reads.is_empty() {
+            interpreter_stdin(cmd, ctx)
+        } else {
+            Ok(None)
+        };
     };
     let after = args.get(i + 1..).unwrap_or_default();
     // overlord's own CLI run through bun (`bun …/src/cli/main.ts merge enqueue`) is `overlord`.
     if overlord_main(file) {
         return overlord(after, ctx);
     }
-    match ctx.probe.read_file(&resolve(&ctx.cwd, file))? {
-        Some(text) => code_verdict(&text, &isolated(ctx, Some(Some(after.to_vec())))),
-        None => Ok(None),
+    match load_script(file, ctx)? {
+        Loaded::Text(text) => code_verdict(&text, &isolated(ctx, Some(Some(after.to_vec())))),
+        Loaded::Unread => Ok(opaque_script(file, ctx)),
+        Loaded::Missing | Loaded::Binary => Ok(None),
     }
+}
+
+/// An interpreter reading its program from stdin: the text it is fed, or the file it is redirected from; what a pipe
+/// feeds it that this checker cannot read is a script nobody read.
+fn interpreter_stdin(cmd: &Command, ctx: &Ctx<'_>) -> Check {
+    if let Some(text) = stdin_text(cmd, ctx)? {
+        return code_verdict(&text, &isolated(ctx, None));
+    }
+    if let Some(path) = fields(&cmd.reads, ctx)?.first() {
+        return match ctx.probe.read_file(&resolve(&ctx.cwd, path))? {
+            Some(text) => code_verdict(&text, &isolated(ctx, None)),
+            None => Ok(opaque_script(path, ctx)),
+        };
+    }
+    if cmd.piped_from.is_some() {
+        return Ok(opaque_script("stdin", ctx));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

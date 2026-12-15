@@ -38,7 +38,22 @@ use serde_json::Value;
 
 use super::config;
 use super::sign::Refusal;
-use crate::notice::{Notice, Notify, OVERLORD, tell_main};
+use crate::notice::{Notice, Notify, OVERLORD, UNTRUSTED_NOTE, tell_main, untrusted};
+
+/// A scout report's `source` as a plain token for a notice's header: lowercased, only `[a-z0-9_-]` kept, `unknown`
+/// when nothing is left. The report's text, Vigie's model summary of what others wrote, never reaches the header.
+fn source_token(source: &str) -> String {
+    let token: String = source
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
+        .collect();
+    if token.is_empty() {
+        "unknown".to_owned()
+    } else {
+        token
+    }
+}
 
 /// How long `vigie_inbox` keeps a row, in seconds, from `vigie.inbox-keep-days` (`overlordd.json`): the inbox is
 /// host-wide (no workspace column), so a stored setting per workspace would be a column it does not have.
@@ -294,13 +309,17 @@ async fn effect(
     match event.kind.as_str() {
         "scan.report" => {
             let d: Report = parsed(event)?;
-            let (head, rest) = d.text.split_once('\n').unwrap_or((&d.text, ""));
-            let subject = format!("{}: {head}", d.source);
+            let source = source_token(&d.source);
+            let subject = format!("scout report from {source}");
+            let body = format!(
+                "{UNTRUSTED_NOTE}\n{}",
+                untrusted(&format!("vigie-scout:{source}"), &d.text)
+            );
             let notice = Notice {
                 tag: "scout",
                 subject: &subject,
                 from: OVERLORD,
-                body: rest,
+                body: &body,
             };
             tell_home(db, notify, env, &notice).await
         }

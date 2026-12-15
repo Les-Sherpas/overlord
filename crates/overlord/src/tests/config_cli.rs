@@ -128,11 +128,31 @@ impl Suite {
         verb: &str,
         args: &[&str],
     ) -> Ran {
+        self.send(session, extra, stdin, verb, args, true)
+    }
+
+    /// The first call of a verb the user must approve: no approval is made.
+    fn first_call(&self, session: &str, verb: &str, args: &[&str]) -> Ran {
+        self.send(session, &[], None, verb, args, false)
+    }
+
+    fn send(
+        &self,
+        session: &str,
+        extra: &[(&str, &str)],
+        stdin: Option<&str>,
+        verb: &str,
+        args: &[&str],
+        approved: bool,
+    ) -> Ran {
         let mut cli = verb_support::Cli::new(&self.world);
         cli.args(["config", verb, "--project", KEY])
             .args(args)
             .env("OVERLORD_SESSION", session)
             .stdin(stdin.unwrap_or_default());
+        if approved {
+            cli.approved();
+        }
         for (k, v) in extra {
             cli.env(k, v);
         }
@@ -163,6 +183,10 @@ impl Suite {
 fn a_cli_set_and_unset_record_the_setting_the_actor_and_the_outcome() {
     let s = Suite::new();
     let stored = "capacity.scale-in";
+    let waiting = s.first_call(MAIN, "set", &["--id", "backup.target", "--value", "h:/x"]);
+    assert_eq!(waiting.code, 2, "{} {}", waiting.out, waiting.err);
+    assert_eq!(waiting.json()["approval"], json!(1));
+    assert!(s.audit().iter().all(|r| r.1 != "setting.set"));
     let set = s.run(MAIN, "set", &["--id", stored, "--value", "7"]);
     assert_eq!(set.code, 0, "{} {}", set.out, set.err);
     let row = |verb: &str| {
@@ -499,11 +523,13 @@ fn only_the_user_authorizes_a_secret_change() {
     let s = Suite::new();
     let mut cli = verb_support::Cli::new(&s.world);
     cli.args(["secret", "authorize", "--scope", "perso", "NTFY_TOKEN"])
-        .env("OVERLORD_SESSION", MAIN);
+        .env("OVERLORD_SESSION", MAIN)
+        .approved();
     let by_main = cli.run();
     assert_ne!(by_main.code, 0, "{} {}", by_main.stdout, by_main.stderr);
     let mut cli = verb_support::Cli::new(&s.world);
-    cli.args(["secret", "authorize", "--scope", "perso", "NTFY_TOKEN"]);
+    cli.args(["secret", "authorize", "--scope", "perso", "NTFY_TOKEN"])
+        .approved();
     let by_user = cli.run();
     assert_eq!(by_user.code, 0, "{} {}", by_user.stdout, by_user.stderr);
     let done = s.run(

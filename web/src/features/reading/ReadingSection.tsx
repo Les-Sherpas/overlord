@@ -3,7 +3,7 @@ import { RadioGroup } from "@base-ui/react/radio-group";
 import { DEFAULT_READING, type Reading } from "@overlord/core/reading/reading";
 import { RotateCcwIcon } from "lucide-react";
 import { useId } from "react";
-import { Markdown } from "@/components/Markdown";
+import { Markdown, NoImage } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { resetReading, setReading, useReading } from "./reading";
 
@@ -99,11 +99,6 @@ launchctl kickstart -k gui/$(id -u)/io.spare-cycles.overlord.core && sleep 3 && 
 \`\`\`
 
 Le texte français garde ses accents, ses « guillemets » et son œuvre.`;
-
-/** The sample has no picture; `Markdown` takes the component that would draw one. */
-function NoImage() {
-  return null;
-}
 
 /** One choice among a few, as a row of segments: a radio group, so the arrow keys move between them. */
 function Segments<V extends string>({

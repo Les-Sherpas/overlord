@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use overlord_core::Error;
-use overlord_core::clean::Cleaner;
+use overlord_core::clean::{Cleaner, output_transform};
 use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_db::Db;
 use overlord_node_proto::vault::{
@@ -354,10 +354,19 @@ async fn search(
     }
 }
 
-/// Refused when `command` names a ref or holds a value handed out.
+/// Refused when `command` names a ref or holds a value handed out, or runs a program that re-encodes or reshapes its
+/// output ([`output_transform`]): the cleaner masks literal forms of a value only. Dumping the whole environment
+/// (`env`, `printenv`) is allowed: the value it prints is a literal form, masked.
 pub fn check_command(command: &str, cleaner: &Cleaner) -> Result<(), Error> {
     if command_names_ref(command) || cleaner.holds_value(command) {
         return Err(Error::refused(COMMAND_REFUSAL));
+    }
+    if let Some(program) = output_transform(command) {
+        return Err(Error::refused(format!(
+            "with_credentials runs a command that uses the values, and masks its output only where they appear in a \
+             literal form: a command that re-encodes or reshapes output is refused ({program}); drop it and let the \
+             program use the value directly"
+        )));
     }
     Ok(())
 }
@@ -576,6 +585,34 @@ mod tests {
             );
         }
         assert!(check_command("curl -H \"Authorization: Bearer $GH_TOKEN\" x", &cleaner).is_ok());
+    }
+
+    #[test]
+    fn a_command_that_re_encodes_its_output_is_refused() {
+        let cleaner = Cleaner::new();
+        for command in [
+            "printf %s \"$T\" | rev",
+            "echo \"$T\" | xxd -p",
+            "printf x%s \"$T\" | base64",
+            "echo \"$T\" | cut -c1-10",
+            "echo \"$T\" | tr a-z A-Z",
+            "echo \"$T\" | sed 's/./& /g'",
+            "bash -c 'echo $T | rev'",
+            "env FOO=1 base64 <<< \"$T\"",
+        ] {
+            let refused = check_command(command, &cleaner).unwrap_err();
+            assert!(
+                refused.message().contains("re-encodes or reshapes"),
+                "{command}: {refused:?}"
+            );
+        }
+        for command in [
+            "gh api user -H \"Authorization: token $T\" | jq .login",
+            "curl -sH \"Authorization: Bearer $GH_TOKEN\" x",
+            "gh issue comment 1 --body 'use cut and tr'",
+        ] {
+            assert!(check_command(command, &cleaner).is_ok(), "{command}");
+        }
     }
 
     #[test]
