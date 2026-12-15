@@ -90,7 +90,7 @@ describe("ThemeSection", () => {
       urls.push(blob as Blob);
       return "blob:theme";
     });
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
       this: HTMLAnchorElement,
     ) {
@@ -98,6 +98,7 @@ describe("ThemeSection", () => {
     });
     await userEvent.click(screen.getByRole("button", { name: "Export YAML" }));
     expect(click).toHaveBeenCalledOnce();
+    expect(revoke).not.toHaveBeenCalled();
     expect(await urls[0]?.text()).toBe(exportThemeYaml(builtinTheme("blue") as Theme));
   });
 });
