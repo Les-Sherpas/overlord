@@ -1,0 +1,161 @@
+#!/bin/bash
+# The `setup` service (docker/server/compose.yml): runs once before every other service at each `docker compose up`,
+# as root with CHOWN, DAC_OVERRIDE, FOWNER, SETUID and SETGID only, and puts the host's data in the shape the services
+# expect: what overlord-ansible's roles base, overlord, session_isolation (isolation.yml), mimic_hub, vigie and shell did
+# to the data on every apply. Idempotent: prints one line per change, nothing when everything is in place.
+#
+# Environment (compose passes /etc/overlord/overlord.env and the stack's .env):
+#   OVERLORD_BACKUP_TARGET, OVERLORD_BACKUP_WORKSPACE, OVERLORD_BACKUP_RECIPIENT, SOPS_AGE_KEY_FILE   the off-host backup
+#   VIGIE_ENABLED (1), VIGIE_INIT (1: make an empty Vigie when none), VIGIE_HOME (a workspace key), VIGIE_LISTEN
+set -euo pipefail
+
+lib=/usr/local/lib/overlord-server
+share=/usr/local/share/overlord-server
+H=/var/lib/overlord
+S=$H/.local/state/overlord
+SESSIONS=/var/lib/overlord-sessions
+SLOTS=/var/lib/overlord-slots
+CODE_HOME=/var/lib/overlord-code
+pool=$(seq -f 'overlord-s%02g' 1 32)
+
+say() { printf 'setup: %s\n' "$*"; }
+as_overlord() { setpriv --reuid overlord --regid overlord --init-groups -- env HOME="$H" "$@"; }
+
+# dir <path> <owner> <group> <mode>: makes it, or sets what differs.
+dir() {
+  local path=$1 owner=$2 group=$3 mode=$4
+  if [ ! -d "$path" ]; then
+    install -d -o "$owner" -g "$group" -m "$mode" "$path"
+    say "made $path"
+    return
+  fi
+  [ -L "$path" ] && { echo "setup: $path is a symlink; refusing to change it" >&2; exit 1; }
+  local now
+  now=$(stat -c '%U:%G %a' "$path")
+  if [ "$now" != "$owner:$group $(printf '%o' "$((8#$mode))")" ]; then
+    chown "$owner:$group" "$path"
+    chmod "$mode" "$path"
+    say "$path: $now -> $owner:$group $mode"
+  fi
+}
+
+# if_present <path> <group> <mode>: owner overlord, that group and mode, only when the path exists.
+if_present() {
+  local path=$1 group=$2 mode=$3
+  [ -e "$path" ] && [ ! -L "$path" ] || return 0
+  if [ "$(stat -c '%U:%G %a' "$path")" != "overlord:$group $(printf '%o' "$((8#$mode))")" ]; then
+    chown "overlord:$group" "$path"
+    chmod "$mode" "$path"
+    say "$path: overlord:$group $mode"
+  fi
+}
+
+tree() { "$lib/share-tree.sh" "$@"; }
+
+for m in "$H" "$SESSIONS" "$SLOTS" "$CODE_HOME" /var/lib/mimic /var/lib/overlord-chrome /run/overlord-chrome /var/lib/caddy \
+  /var/lib/overlord-tmp; do
+  mountpoint -q "$m" || { echo "setup: $m is not a bind mount of the host: run the stack's compose.yml" >&2; exit 1; }
+done
+
+# --- overlordd's home: traversable by session users (0711), secrets 0600 in 0700 directories (isolation.yml)
+for d in "$H" "$H/.local" "$H/.local/share" "$H/.local/share/overlord" "$H/.local/state" "$S" "$H/.config" \
+  "$S/sessions" "$S/workspaces"; do
+  dir "$d" overlord overlord 0711
+done
+for d in "$H/.ssh" "$H/.config/gh" "$H/.config/sops" "$S/node-transcripts"; do dir "$d" overlord overlord 0700; done
+if_present "$H/.config/sops/age" overlord 0700
+if_present "$H/.config/sops/age/keys.txt" overlord 0600
+if_present "$H/.config/gh/hosts.yml" overlord 0600
+if_present "$H/.gitconfig" overlord 0644
+if_present "$H/.herdr" overlord 0711
+if_present "$H/.omp" overlord 0711
+if_present "$H/.local/share/overlord/omp" overlord 0755
+if_present "$H/.local/share/overlord/omp/credential.key" overlord-main 0640
+if_present "$H/.local/share/overlord/omp/root" overlord 0711
+if_present "$H/.local/share/overlord/omp/root/run" overlord 0711
+if_present "$H/.local/share/overlord/agent" overlord-main 2770
+[ -d "$H/.local/share/overlord/omp/root/run" ] && dir "$H/.local/share/overlord/omp/root/run/daemon" overlord overlord-agents 2770
+for f in "$S"/state.db* "$S"/api-token "$S"/mimic-key "$S"/woodpecker.token "$S"/vigie-* "$S"/web-enroll-token \
+  "$S"/session-host.json; do
+  [ -f "$f" ] && [ ! -L "$f" ] && if_present "$f" overlord 0600
+done
+while IFS= read -r -d '' f; do if_present "$f" overlord 0600; done \
+  < <(find "$H/.ssh" -maxdepth 1 -type f ! -name '*.pub' -print0)
+
+# --- the session accounts' places
+dir "$SESSIONS" overlord overlord 0711
+dir "$SESSIONS/.shared" overlord overlord-agents 0750
+dir "$SLOTS" root root 0755
+dir "$CODE_HOME" overlord-code overlord-code 0750
+for u in overlord-main $pool; do dir "$SLOTS/$u" "$u" "$u" 0750; done
+[ -f "$SESSIONS/.shared/mimic-gateway-key" ] && if_present "$SESSIONS/.shared/mimic-gateway-key" overlord-agents 0640
+
+# --- what sessions do not reach, closed to others; what they share, shared (isolation.yml, in its order)
+tree private-except "$H" code .herdr .local .config .cargo .rustup .bun .omp .agents .gitconfig .zshrc opt
+tree private-except "$H/.local" share state bin ci-tools
+tree private-except "$H/.local/share" overlord swiftly uv
+tree private-except "$H/.local/state" overlord
+tree private-except "$H/.config"
+tree private-except "$H/.herdr" worktrees
+tree private-except "$H/.omp" plugins natives marketplaces.json
+tree group overlord-main rw setgid "$H/.local/share/overlord/agent"
+tree group overlord-agents rw setgid "$H/code"
+tree group overlord-agents rw setgid "$H/.herdr/worktrees"
+tree shared-repos "$H/code/work"
+tree group overlord-agents r - "$H/.cargo" --skip credentials --skip credentials.toml
+for d in "$H/.rustup" "$H/.bun" "$H/.agents" "$H/.omp/plugins" "$H/.omp/natives" "$H/.omp/marketplaces.json"; do
+  tree group overlord-agents r - "$d"
+done
+for d in "$H/.cargo/registry" "$H/.cargo/git" "$H/.bun/install/cache"; do tree group overlord-agents rw setgid "$d"; done
+tree private-contents "$S/sessions"
+tree private-contents "$S/workspaces"
+
+# --- overlordd's shell (roles/shell): the image's zshrc, root's, read by overlord
+if ! cmp -s "$share/zshrc" "$H/.zshrc" 2>/dev/null; then
+  install -o root -g overlord -m 0644 "$share/zshrc" "$H/.zshrc"
+  say "wrote $H/.zshrc"
+fi
+
+# --- the other services' state
+dir /var/lib/mimic mimic mimic 0750
+dir /var/lib/mimic/state mimic mimic 0700
+dir /var/lib/overlord-chrome overlord-chrome overlord-cdp 0700
+dir /run/overlord-chrome overlord-chrome overlord-cdp 0750
+dir /var/lib/caddy caddy caddy 0700
+dir /var/lib/overlord-tmp root root 1777
+
+# --- overlordd's own settings file: the off-host backup and Vigie (roles/overlord, roles/vigie), merged, never a secret
+settings=(
+  "OVERLORD_BACKUP_TARGET=${OVERLORD_BACKUP_TARGET:-}"
+  "backup.workspace=${OVERLORD_BACKUP_WORKSPACE:-}"
+  "OVERLORD_BACKUP_RECIPIENT=${OVERLORD_BACKUP_RECIPIENT:-}"
+  "SOPS_AGE_KEY_FILE=${SOPS_AGE_KEY_FILE:-}"
+)
+vigie_listen=${VIGIE_LISTEN:-127.0.0.1:8790}
+if [ "${VIGIE_ENABLED:-0}" = 1 ]; then
+  settings+=(OVERLORD_VIGIE_ENABLED=on "OVERLORD_VIGIE_URL=http://$vigie_listen" "OVERLORD_VIGIE_HOME=${VIGIE_HOME:-}")
+fi
+dir "$H/.config/overlord" overlord overlord 0700
+changed=$(as_overlord python3 "$lib/daemon-settings.py" "$H/.config/overlord/overlordd.json" "${settings[@]}")
+[ -z "$changed" ] || say "merged backup and Vigie settings into $H/.config/overlord/overlordd.json"
+
+# --- Vigie (roles/vigie): its state, a fresh one when asked, its MCP servers, the pairing with overlordd
+if [ "${VIGIE_ENABLED:-0}" = 1 ]; then
+  vstate=$H/.local/state/vigie vconfig=$H/.config/vigie
+  [ -x /usr/local/bin/vigie ] || { echo "setup: VIGIE_ENABLED=1, but this image has no Vigie" >&2; exit 1; }
+  if [ ! -f "$vstate/vigie.db" ]; then
+    [ "${VIGIE_INIT:-0}" = 1 ] || {
+      echo "setup: no Vigie database at $vstate/vigie.db and VIGIE_INIT is not 1: copy the Vigie this host takes over first" >&2
+      exit 1
+    }
+    as_overlord /usr/local/bin/vigie init >/dev/null
+    say "made a fresh Vigie (vigie init)"
+  fi
+  if [ ! -f "$vconfig/mcp.json" ]; then
+    out=$(as_overlord python3 "$lib/vigie-seed.py" "$vconfig" "$H/.local/share/overlord/agent/mcp.json" \
+      "$H/.config/sops/age/keys.txt")
+    [ -z "$out" ] || say "seeded Vigie's MCP servers and age recipient"
+  fi
+  out=$(as_overlord python3 "$lib/vigie-pair.py" "$vstate" "$S")
+  [ -z "$out" ] || say "paired overlordd with Vigie: $(echo "$out" | tr '\n' ' ')"
+fi

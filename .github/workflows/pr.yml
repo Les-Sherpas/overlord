@@ -142,6 +142,9 @@ jobs:
         run: cargo build --locked -p overlord --bin overlord
       - name: sessions cannot read overlordd's secrets
         run: bash scripts/ci/linux-isolation.sh target/debug/overlord
+      # The same boundary inside the server's compose stack: its image, its compose.yml, the real overlordd and spawner.
+      - name: the compose stack keeps sessions out of overlordd's secrets, with no resource limit
+        run: bash docker/server/ci-isolation.sh target/debug/overlord
 
   web:
     name: web

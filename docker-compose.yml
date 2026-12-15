@@ -1,4 +1,6 @@
-# Overlord on any Docker host. Deploy, and every upgrade after it, from this directory:
+# Overlord on a Mac (Colima) or any small Docker host, with caps and guards sized for a laptop. An Overlord server (a
+# Linux host of overlord-ansible) runs docker/server/compose.yml instead: no caps, host network, session isolation
+# (docs/specs/2026-12-15-server-compose-stack.md). Deploy, and every upgrade after it, from this directory:
 #
 #   docker compose up -d --build
 #

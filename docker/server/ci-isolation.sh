@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# The stack's proof (docs/specs/2026-12-15-server-compose-stack.md), on a throwaway Linux host with Docker and sudo
+# (`pr / isolation`): builds the server image around the given overlord binary, runs the stack's own compose.yml (setup,
+# then overlordd: the real daemon, its real spawner), and checks from outside and inside the container that
+#   - the container is what compose.yml says and no more: not privileged, read-only root, cap_add SETUID SETGID KILL,
+#     no CPU, memory, swap or pids limit, the host's network;
+#   - overlordd holds no capability, its spawner exactly the three, both under umask 0007;
+#   - a session user reads none of the files overlordd made in its state dir, nor lists it; the spawner runs commands as
+#     a pool user (uid, no capability, no new privileges), signals and reaps them, and refuses overlordd's own user;
+#   - nothing in the state dir is readable by others.
+# Usage: ci-isolation.sh <overlord binary>. Leaves the host's /var/lib/overlord* as it made them (a throwaway host).
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+bin=$(realpath "${1:?usage: ci-isolation.sh <overlord binary>}")
+project=$(mktemp -d)
+fail=0
+ok() { printf 'ok   %s\n' "$1"; }
+bad() { printf 'FAIL %s\n' "$1"; fail=1; }
+
+# --- the pins and the account ids, in seconds, before a build that would take minutes to fail on them
+"$here/check-pins"
+
+# --- the image, around this build's binary (the release's comes from its deb); no private releases (vendor/ empty)
+install -d "$here/dist/bin" "$here/dist/web/dist"
+install -m 0755 "$bin" "$here/dist/bin/overlord"
+echo '<!doctype html><title>ci</title>' >"$here/dist/web/dist/index.html"
+printf '{"version":"0.0.0-ci","tag":null,"commit":null}\n' >"$here/dist/version.json"
+docker build --progress=plain --target server -t overlord-server:ci "$here" 2>&1 | tail -40
+ok "built the server image"
+
+# --- the host, as the host play leaves it
+for d in /var/lib/overlord /var/lib/overlord-sessions /var/lib/overlord-slots /var/lib/overlord-code /var/lib/overlord-tmp \
+  /var/lib/mimic /var/lib/overlord-chrome /run/overlord-chrome /var/lib/caddy /etc/overlord; do
+  sudo install -d -m 0755 "$d"
+done
+sudo chown 1000:1000 /var/lib/overlord
+sudo tee /etc/overlord/overlord.env >/dev/null <<'EOF'
+OVERLORD_INSTALL_DIR=/opt/overlord
+OVERLORD_ROOT=/var/lib/overlord/.local/share/overlord
+OVERLORD_STATE_DIR=/var/lib/overlord/.local/state/overlord
+OVERLORD_API_HOST=127.0.0.1
+OVERLORD_API_PORT=7380
+OVERLORD_WEB_ORIGINS=http://localhost:7380
+OVERLORD_WEB_RP_ID=localhost
+OVERLORD_MIMIC_URL=http://127.0.0.1:8080
+HOME=/var/lib/overlord
+PATH=/usr/local/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+EOF
+cp "$here/compose.yml" "$project/compose.yml"
+printf 'OVERLORD_SESSION_POOL_SIZE=2\n' >"$project/host.env"
+printf 'OVERLORD_SERVER_IMAGE=overlord-server:ci\nOVERLORD_CHROME_IMAGE=\n' >"$project/images.env"
+compose() { docker compose --project-directory "$project" -f "$project/compose.yml" --env-file "$project/host.env" --env-file "$project/images.env" "$@"; }
+S=/var/lib/overlord/.local/state/overlord
+
+# --- setup, then overlordd alone (the CI image has no Mimic hub)
+compose up setup >"$project/setup.log" 2>&1 || { cat "$project/setup.log"; bad "setup failed"; exit 1; }
+ok "setup ran ($(grep -c 'setup:' "$project/setup.log") changes)"
+out=$(compose run --rm --no-deps setup 2>&1 | grep 'setup:' || true)
+[ -z "$out" ] && ok "setup a second time changes nothing" || bad "setup a second time changed: $out"
+compose up -d --no-deps overlord
+for _ in $(seq 60); do curl -fs -o /dev/null http://127.0.0.1:7380/healthz && break; sleep 1; done
+curl -fsS -o /dev/null http://127.0.0.1:7380/healthz && ok "overlordd answers on the host's loopback (host network)" \
+  || { compose logs overlord | tail -50; bad "overlordd never answered"; exit 1; }
+c=$(compose ps -q overlord)
+
+# --- the container itself
+inspect() { docker inspect --format "$1" "$c"; }
+[ "$(inspect '{{.HostConfig.Privileged}}')" = false ] && ok "not privileged" || bad "privileged"
+[ "$(inspect '{{.HostConfig.ReadonlyRootfs}}')" = true ] && ok "read-only root filesystem" || bad "writable root filesystem"
+[ "$(inspect '{{.HostConfig.NetworkMode}}')" = host ] && ok "host network" || bad "network $(inspect '{{.HostConfig.NetworkMode}}')"
+caps=$(inspect '{{range .HostConfig.CapAdd}}{{println .}}{{end}}' | sed -n 's/^\(CAP_\)\{0,1\}\([A-Z_]\{1,\}\)$/\2/p' | sort | tr '\n' ' ')
+[ "$caps" = "KILL SETGID SETUID " ] && ok "cap_add is SETUID SETGID KILL" || bad "cap_add: $caps"
+[ "$(inspect '{{.HostConfig.CapDrop}}')" = "[ALL]" ] && ok "cap_drop ALL" || bad "cap_drop: $(inspect '{{.HostConfig.CapDrop}}')"
+limits=$(docker inspect "$c" | python3 -c '
+import json, sys
+h = json.load(sys.stdin)[0]["HostConfig"]
+set_ = {k: h.get(k) for k in ("NanoCpus", "CpuQuota", "CpuShares", "CpuPeriod", "Memory", "MemorySwap", "MemoryReservation",
+    "PidsLimit", "BlkioWeight", "BlkioWeightDevice", "BlkioDeviceReadBps", "BlkioDeviceWriteBps", "BlkioDeviceReadIOps",
+    "BlkioDeviceWriteIOps") if h.get(k)}
+print(" ".join(f"{k}={v}" for k, v in sorted(set_.items())))')
+[ -z "$limits" ] && ok "no CPU, memory, swap, pids or IO limit" || bad "limits: $limits"
+[ "$(inspect '{{range .HostConfig.Ulimits}}{{if eq .Name "nofile"}}{{.Soft}}{{end}}{{end}}')" = 1048576 ] && ok "nofile 1048576" || bad "nofile"
+inspect '{{range .HostConfig.SecurityOpt}}{{println .}}{{end}}' | grep -qx 'no-new-privileges:true' && ok "no-new-privileges" || bad "no no-new-privileges"
+[ "$(inspect '{{.HostConfig.IpcMode}}')" = host ] && ok "the host's /dev/shm (ipc host)" || bad "ipc $(inspect '{{.HostConfig.IpcMode}}')"
+
+# --- overlordd and its spawner, from the host's /proc
+status_of() { sudo cat "/proc/$1/status"; }
+field() { awk -v f="$1:" '$1 == f {print $2}'; }
+daemon=$(pgrep -f '^/opt/overlord/bin/overlord daemon' | head -1)
+spawner=$(pgrep -f '^/opt/overlord/bin/overlord __spawner' | head -1 || true)
+[ -n "$daemon" ] || { bad "no overlordd process"; exit 1; }
+st=$(status_of "$daemon")
+[ "$(field Uid <<<"$st")" = 1000 ] && ok "overlordd runs as uid 1000" || bad "overlordd uid $(field Uid <<<"$st")"
+for set in CapPrm CapEff CapAmb; do
+  [ "$(field $set <<<"$st")" = 0000000000000000 ] && ok "overlordd $set empty" || bad "overlordd $set $(field $set <<<"$st")"
+done
+[ "$(field Umask <<<"$st")" = 0007 ] && ok "overlordd umask 0007" || bad "overlordd umask $(field Umask <<<"$st")"
+if [ -n "$spawner" ]; then
+  st=$(status_of "$spawner")
+  [ "$(field CapAmb <<<"$st")" = 00000000000000e0 ] && ok "the spawner holds SETUID SETGID KILL ambient, nothing else" \
+    || bad "the spawner's CapAmb $(field CapAmb <<<"$st")"
+  [ "$(field NoNewPrivs <<<"$st")" = 1 ] && ok "the spawner has no new privileges" || bad "the spawner NoNewPrivs"
+else
+  bad "no spawner process: overlordd started no isolation"
+fi
+
+# --- a session user against overlordd's files
+as() { docker exec -u "$1" "$c" "${@:2}"; }
+made=$(as overlord find "$S" -maxdepth 1 -type f -printf '%f\n' | sort | tr '\n' ' ')
+[ -n "$made" ] && ok "overlordd made its state files: $made" || bad "the state dir holds no file"
+for f in $made; do
+  err=$(as overlord-s01 cat "$S/$f" 2>&1 >/dev/null || true)
+  case $err in *"Permission denied"*) ok "s01 cannot read $f (EACCES)" ;; *) bad "s01 reads $f: ${err:-no error}" ;; esac
+done
+err=$(as overlord-s01 ls "$S" 2>&1 >/dev/null || true)
+case $err in *"Permission denied"*) ok "s01 cannot list the state dir" ;; *) bad "s01 lists the state dir: ${err:-no error}" ;; esac
+err=$(as overlord-main cat "$S/api-token" 2>&1 >/dev/null || true)
+case $err in *"Permission denied"*) ok "main cannot read api-token (EACCES)" ;; *) bad "main reads api-token: ${err:-no error}" ;; esac
+open=$(as overlord find "$S" -xdev \( -type f -o -type d \) -perm /o+r -print | grep -v -x "$S" || true)
+[ -z "$open" ] && ok "nothing under the state dir is readable by others" || bad "readable by others: $open"
+
+# --- the real spawner, through its socket, as overlordd's user
+sudo install -m 0644 "$here/../../scripts/ci/spawner_client.py" /var/lib/overlord-tmp/spawner_client.py
+client() { docker exec -i -u overlord "$c" python3 /tmp/spawner_client.py "$S/spawner.sock" "$@"; }
+[ "$(client spawn overlord-s01 / -- id -un </dev/null)" = overlord-s01 ] && ok "the spawner runs a command as overlord-s01" \
+  || bad "the spawner did not run as overlord-s01"
+st=$(client spawn overlord-s01 / -- cat /proc/self/status </dev/null)
+for set in CapInh CapPrm CapEff CapAmb; do
+  [ "$(field $set <<<"$st")" = 0000000000000000 ] && ok "a session's $set is empty" || bad "a session's $set $(field $set <<<"$st")"
+done
+err=$(client spawn overlord-s01 / -- cat "$S/api-token" </dev/null 2>&1 >/dev/null || true)
+case $err in *"Permission denied"*) ok "a spawned session cannot read api-token (EACCES)" ;; *) bad "a spawned session reads api-token: ${err:-no error}" ;; esac
+client refused overlord </dev/null >/dev/null && ok "the spawner refuses overlordd's own user" || bad "the spawner ran as overlordd's user"
+client signal-sleeper overlord-s02 </dev/null && ok "a session's child is signalled through the spawner" || bad "signals"
+client reap overlord-s02 </dev/null && ok "a reap kills every process of the pool user (the container's /proc)" || bad "reap"
+
+compose down --timeout 20 >/dev/null 2>&1 || true
+exit "$fail"
