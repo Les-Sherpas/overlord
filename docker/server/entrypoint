@@ -69,6 +69,8 @@ case $role in
     ;;
   caddy)
     umask 0077
+    # Checked here, not by compose: a `:?` there would refuse every command of a stack without the edge profile.
+    [ -n "${OVERLORD_FQDN:-}" ] || { echo "caddy: OVERLORD_FQDN is empty: the host play sets it in host.env" >&2; exit 1; }
     # Caddy's default data and config dirs under HOME (~/.local/share/caddy: the certificates), as its unit had them.
     export HOME=/var/lib/caddy
     cd /var/lib/caddy
