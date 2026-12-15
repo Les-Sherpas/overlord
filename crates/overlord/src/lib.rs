@@ -21,6 +21,7 @@ pub mod date_parse;
 pub mod digest;
 pub mod doctor;
 pub mod footprint;
+pub mod github_broker;
 pub mod guard;
 pub mod hindsight;
 pub mod isolation;

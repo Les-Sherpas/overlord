@@ -19,6 +19,7 @@ mod doctor;
 pub mod enroll;
 pub(crate) mod guard;
 mod jobs;
+pub mod github;
 pub mod lavish;
 mod lifecycle;
 mod mcp_auth;
