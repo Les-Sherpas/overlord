@@ -9,6 +9,7 @@ pub mod api;
 pub mod approvals;
 pub mod backup;
 pub mod bind;
+pub mod browser;
 pub mod caller;
 pub mod catalog;
 pub mod ci_main;

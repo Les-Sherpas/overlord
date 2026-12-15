@@ -1,0 +1,1117 @@
+//! The CDP multiplexer: one upstream connection to Chrome (through the browser host's socket), many sessions' omp
+//! connections, the live view's own CDP sessions. Pure state, no IO: each call returns the messages to send
+//! ([`Out`]); `browser::gateway` does the sending. The rules are `docs/specs/2026-12-15-server-chrome.md`'s:
+//!
+//! - every omp connection gets its own browser-target CDP session (`Target.attachToBrowserTarget`); its commands without
+//!   a `sessionId` go there, and what comes back on it reaches that connection alone, without the `sessionId`;
+//! - a tab (a target) belongs to the session that created it, a popup to its opener's owner, a target of a browser
+//!   context to that context's creator; a session sees, attaches to and acts on its own targets only;
+//! - the methods in [`refusal`] are refused, whatever the session;
+//! - a tab the user took over holds its owner's messages to it until the user hands it back.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+use serde_json::{Map, Value, json};
+
+/// One omp connection of a session.
+pub type ConnId = u64;
+/// One live view of a tab.
+pub type ViewerId = u64;
+
+/// What to send after a call.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Out {
+    /// To Chrome.
+    Upstream(Value),
+    /// To an omp connection.
+    Client(ConnId, Value),
+    /// To a live view.
+    Viewer(ViewerId, ViewerOut),
+    /// The tabs, their titles, owners or holders changed: the live views and the tab list read them again.
+    Changed,
+}
+
+/// What a live view is sent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ViewerOut {
+    /// A screencast frame, base64 JPEG, and the page's size in CSS pixels; [`Mux::ack`] it with `ack` once sent.
+    Frame {
+        data: String,
+        width: f64,
+        height: f64,
+        ack: i64,
+    },
+    /// The tab closed, or the browser went away.
+    Gone(String),
+}
+
+/// A tab as the live view and the tab list read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    /// The session that drives it; none for a tab the user opened, or one from before overlordd's start.
+    pub owner: Option<String>,
+    /// The user took it over.
+    pub held: bool,
+}
+
+/// What the user's input in a live view is, forwarded as `Input.dispatch*` while they hold the tab.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Input {
+    Mouse {
+        event: String,
+        x: f64,
+        y: f64,
+        button: String,
+        click_count: i64,
+        modifiers: i64,
+    },
+    Wheel {
+        x: f64,
+        y: f64,
+        delta_x: f64,
+        delta_y: f64,
+        modifiers: i64,
+    },
+    Key {
+        event: String,
+        key: String,
+        code: String,
+        text: Option<String>,
+        key_code: Option<i64>,
+        modifiers: i64,
+    },
+    Text(String),
+}
+
+#[derive(Debug, Clone)]
+struct Target {
+    kind: String,
+    title: String,
+    url: String,
+    owner: Option<String>,
+}
+
+#[derive(Debug)]
+struct Conn {
+    session: String,
+    /// Its browser-target CDP session, once Chrome answered the attach.
+    browser_session: Option<String>,
+    /// What it sent before that.
+    early: Vec<Value>,
+}
+
+#[derive(Debug)]
+struct Viewer {
+    target: String,
+    cdp_session: Option<String>,
+    /// Chrome accepted its `Page.startScreencast`: a page still loading refuses it, asked again once it loaded.
+    casting: bool,
+}
+
+#[derive(Debug)]
+enum Pending {
+    /// An omp connection's command: its own id, and the `sessionId` it sent (none: its browser session).
+    Client {
+        conn: ConnId,
+        id: Value,
+        session_id: Option<String>,
+        method: String,
+        /// The `targetId` it named.
+        target: Option<String>,
+    },
+    ConnBrowser(ConnId),
+    DiscoveryAttach,
+    ViewerAttach(ViewerId),
+    ViewerCast(ViewerId),
+    Version,
+    Ignore,
+}
+
+/// The tab ids a creation in flight would own, and whose.
+#[derive(Debug)]
+struct Creating {
+    session: String,
+    upstream_id: u64,
+}
+
+/// How many destroyed targets keep their owner, so a late `targetDestroyed` still reaches the owner.
+const GONE_KEPT: usize = 512;
+
+/// The multiplexer's whole state. A new one per upstream connection: Chrome's sessions die with it.
+#[derive(Debug, Default)]
+pub struct Mux {
+    next_id: u64,
+    next_conn: ConnId,
+    next_viewer: ViewerId,
+    pending: HashMap<u64, Pending>,
+    targets: BTreeMap<String, Target>,
+    gone: VecDeque<(String, Option<String>)>,
+    contexts: HashMap<String, String>,
+    conns: HashMap<ConnId, Conn>,
+    browser_sessions: HashMap<String, ConnId>,
+    /// An omp connection's page (or nested) CDP session: its connection and the tab it belongs to.
+    children: HashMap<String, (ConnId, String)>,
+    discovery: Option<String>,
+    creating: Option<Creating>,
+    create_queue: VecDeque<(ConnId, Value)>,
+    /// The tabs the user holds: the viewer holding it and the owner's messages held meanwhile, by connection.
+    held: HashMap<String, (ViewerId, Vec<(ConnId, Value)>)>,
+    viewers: HashMap<ViewerId, Viewer>,
+    viewer_sessions: HashMap<String, ViewerId>,
+    version: Option<Value>,
+}
+
+/// Why a method is refused to every session, whatever its params; none: it may pass on its params.
+pub fn refusal(method: &str) -> Option<&'static str> {
+    match method {
+        "Target.attachToBrowserTarget" | "Target.exposeDevToolsProtocol" => Some(
+            "a session's connection is a browser session already; a second one would see every session's tabs",
+        ),
+        "Target.sendMessageToTarget"
+        | "Target.setRemoteLocations"
+        | "Target.openDevTools"
+        | "Tethering.bind"
+        | "Browser.executeBrowserCommand"
+        | "PWA.install" => Some("not available on the server browser"),
+        "DOM.setFileInputFiles" => Some(
+            "uploads are not available on the server browser: it reads its own disk, never the session's",
+        ),
+        m if m.starts_with("Extensions.") => {
+            Some("the server browser's extensions are not a session's")
+        }
+        "Browser.close" | "Browser.crash" | "Browser.crashGpuProcess" => {
+            Some("the server browser is shared: a session never closes it")
+        }
+        "Storage.getCookies"
+        | "Storage.setCookies"
+        | "Storage.clearCookies"
+        | "Network.getAllCookies"
+        | "Network.getCookies"
+        | "Network.setCookie"
+        | "Network.setCookies"
+        | "Network.deleteCookies"
+        | "Network.clearBrowserCookies" => Some(
+            "the server browser's cookies are the user's sign-ins: a session uses them through pages, never reads or writes the jar",
+        ),
+        _ => None,
+    }
+}
+
+/// URL schemes a session never opens: the browser's own files and pages.
+fn refused_url(url: &str) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    [
+        "file:",
+        "chrome:",
+        "chrome-untrusted:",
+        "devtools:",
+        "view-source:",
+        "chrome-extension:",
+    ]
+    .iter()
+    .any(|scheme| lower.starts_with(scheme))
+}
+
+fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+impl Mux {
+    /// A fresh multiplexer and what to send Chrome first: the browser's version, and the discovery session.
+    pub fn start() -> (Mux, Vec<Out>) {
+        let mut mux = Mux {
+            next_id: 1,
+            next_conn: 1,
+            next_viewer: 1,
+            ..Mux::default()
+        };
+        let version = mux.request(Pending::Version, "Browser.getVersion", json!({}), None);
+        let attach = mux.request(
+            Pending::DiscoveryAttach,
+            "Target.attachToBrowserTarget",
+            json!({}),
+            None,
+        );
+        (mux, vec![version, attach])
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn request(
+        &mut self,
+        pending: Pending,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+    ) -> Out {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.pending.insert(id, pending);
+        let mut msg = json!({ "id": id, "method": method, "params": params });
+        if let (Some(session), Some(obj)) = (session, msg.as_object_mut()) {
+            obj.insert("sessionId".into(), Value::String(session.to_owned()));
+        }
+        Out::Upstream(msg)
+    }
+
+    /// `Browser.getVersion`'s answer, once Chrome gave it.
+    pub fn version(&self) -> Option<&Value> {
+        self.version.as_ref()
+    }
+
+    /// The open tabs (page targets), with their owners and whether the user holds them.
+    pub fn tabs(&self) -> Vec<Tab> {
+        self.targets
+            .iter()
+            .filter(|(_, t)| t.kind == "page")
+            .map(|(id, t)| Tab {
+                id: id.clone(),
+                title: t.title.clone(),
+                url: t.url.clone(),
+                owner: t.owner.clone(),
+                held: self.held.contains_key(id),
+            })
+            .collect()
+    }
+
+    /// The tab `id`, when open.
+    pub fn tab(&self, id: &str) -> Option<Tab> {
+        self.tabs().into_iter().find(|t| t.id == id)
+    }
+
+    fn owner_of(&self, target: &str) -> Option<&str> {
+        match self.targets.get(target) {
+            Some(t) => t.owner.as_deref(),
+            None => self
+                .gone
+                .iter()
+                .find(|(id, _)| id == target)
+                .and_then(|(_, owner)| owner.as_deref()),
+        }
+    }
+
+    /// The target `info` names, recorded at its first sight with the owner the rules give it; updated after.
+    fn see_target(&mut self, info: &Value) -> Option<String> {
+        let id = str_of(info, "targetId")?.to_owned();
+        let kind = str_of(info, "type").unwrap_or_default().to_owned();
+        let title = str_of(info, "title").unwrap_or_default().to_owned();
+        let url = str_of(info, "url").unwrap_or_default().to_owned();
+        if let Some(t) = self.targets.get_mut(&id) {
+            t.title = title;
+            t.url = url;
+            return Some(id);
+        }
+        let owner = str_of(info, "openerId")
+            .and_then(|opener| self.owner_of(opener))
+            .map(str::to_owned)
+            .or_else(|| {
+                str_of(info, "browserContextId").and_then(|ctx| self.contexts.get(ctx).cloned())
+            })
+            .or_else(|| {
+                (kind == "page")
+                    .then(|| self.creating.as_ref().map(|c| c.session.clone()))
+                    .flatten()
+            });
+        self.targets.insert(
+            id.clone(),
+            Target {
+                kind,
+                title,
+                url,
+                owner,
+            },
+        );
+        Some(id)
+    }
+
+    fn forget_target(&mut self, id: &str) {
+        if let Some(t) = self.targets.remove(id) {
+            self.gone.push_back((id.to_owned(), t.owner));
+            while self.gone.len() > GONE_KEPT {
+                self.gone.pop_front();
+            }
+        }
+    }
+
+    // ── omp connections ─────────────────────────────────────────────────────────────────────────────────────────
+
+    /// A session's omp connected: its id, and the attach of its browser session.
+    pub fn connect(&mut self, session: &str) -> (ConnId, Vec<Out>) {
+        let conn = self.next_conn;
+        self.next_conn += 1;
+        self.conns.insert(
+            conn,
+            Conn {
+                session: session.to_owned(),
+                browser_session: None,
+                early: Vec::new(),
+            },
+        );
+        let attach = self.request(
+            Pending::ConnBrowser(conn),
+            "Target.attachToBrowserTarget",
+            json!({}),
+            None,
+        );
+        (conn, vec![attach])
+    }
+
+    /// The connection went: its CDP sessions are detached, its queued and held messages dropped. Its session's tabs
+    /// stay open and its.
+    pub fn disconnect(&mut self, conn: ConnId) -> Vec<Out> {
+        let Some(c) = self.conns.remove(&conn) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let children: Vec<String> = self
+            .children
+            .iter()
+            .filter(|(_, (owner, _))| *owner == conn)
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        for sid in children {
+            self.children.remove(&sid);
+            if let Some(bs) = &c.browser_session {
+                out.push(self.request(
+                    Pending::Ignore,
+                    "Target.detachFromTarget",
+                    json!({ "sessionId": sid }),
+                    Some(&bs.clone()),
+                ));
+            }
+        }
+        if let Some(bs) = &c.browser_session {
+            self.browser_sessions.remove(bs);
+            out.push(self.request(
+                Pending::Ignore,
+                "Target.detachFromTarget",
+                json!({ "sessionId": bs }),
+                None,
+            ));
+        }
+        for p in self.pending.values_mut() {
+            if matches!(p, Pending::Client { conn: c, .. } | Pending::ConnBrowser(c) if *c == conn)
+            {
+                *p = Pending::Ignore;
+            }
+        }
+        self.create_queue.retain(|(c, _)| *c != conn);
+        for (_, queue) in self.held.values_mut() {
+            queue.retain(|(c, _)| *c != conn);
+        }
+        out
+    }
+
+    fn error_to(conn: ConnId, id: &Value, session_id: Option<&str>, message: &str) -> Out {
+        let mut msg = json!({ "id": id, "error": { "code": -32000, "message": message } });
+        if let (Some(sid), Some(obj)) = (session_id, msg.as_object_mut()) {
+            obj.insert("sessionId".into(), Value::String(sid.to_owned()));
+        }
+        Out::Client(conn, msg)
+    }
+
+    /// Why `conn`'s `params` name what is not its session's; none when they name only its own.
+    fn foreign_param(
+        &self,
+        conn: ConnId,
+        session: &str,
+        method: &str,
+        params: &Value,
+    ) -> Option<String> {
+        if let Some(target) = str_of(params, "targetId")
+            && self.targets.get(target).and_then(|t| t.owner.as_deref()) != Some(session)
+        {
+            return Some(format!("no tab {target} of session {session}"));
+        }
+        if let Some(sid) = str_of(params, "sessionId")
+            && self.children.get(sid).is_none_or(|(c, _)| *c != conn)
+        {
+            return Some(format!("no session {sid} of this connection"));
+        }
+        if let Some(ctx) = str_of(params, "browserContextId")
+            && self.contexts.get(ctx).map(String::as_str) != Some(session)
+        {
+            return Some(format!("no browser context {ctx} of session {session}"));
+        }
+        if str_of(params, "url").is_some_and(refused_url) {
+            return Some(
+                "the server browser opens web pages only, never its own files or pages".to_owned(),
+            );
+        }
+        if method.ends_with(".setDownloadBehavior") && params.get("downloadPath").is_some() {
+            return Some("downloads are not available on the server browser".to_owned());
+        }
+        if method == "Input.dispatchDragEvent"
+            && params
+                .pointer("/data/files")
+                .and_then(Value::as_array)
+                .is_some_and(|files| !files.is_empty())
+        {
+            return Some(
+                "dropping files is not available on the server browser: it reads its own disk, never the session's"
+                    .to_owned(),
+            );
+        }
+        None
+    }
+
+    /// One message from `conn`'s omp.
+    pub fn client(&mut self, conn: ConnId, msg: Value) -> Vec<Out> {
+        let Some(c) = self.conns.get_mut(&conn) else {
+            return Vec::new();
+        };
+        let Some(browser_session) = c.browser_session.clone() else {
+            c.early.push(msg);
+            return Vec::new();
+        };
+        let session = c.session.clone();
+        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+        let method = str_of(&msg, "method").unwrap_or_default().to_owned();
+        let session_id = str_of(&msg, "sessionId").map(str::to_owned);
+        let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+        if let Some(why) = refusal(&method) {
+            return vec![Self::error_to(conn, &id, session_id.as_deref(), why)];
+        }
+        // The tab the message acts on: its page session's, or the browser-level command's `targetId`.
+        let tab = match &session_id {
+            Some(sid) => match self.children.get(sid) {
+                Some((owner, tab)) if *owner == conn => Some(tab.clone()),
+                _ => {
+                    return vec![Self::error_to(
+                        conn,
+                        &id,
+                        session_id.as_deref(),
+                        &format!("Session with given id not found: {sid}"),
+                    )];
+                }
+            },
+            None => str_of(&params, "targetId").map(str::to_owned),
+        };
+        if let Some(why) = self.foreign_param(conn, &session, &method, &params) {
+            return vec![Self::error_to(conn, &id, session_id.as_deref(), &why)];
+        }
+        if method == "Target.createTarget" && self.creating.is_some() {
+            self.create_queue.push_back((conn, msg));
+            return Vec::new();
+        }
+        let mut params = params;
+        if method == "Target.createTarget"
+            && let Some(obj) = params.as_object_mut()
+        {
+            // Each session's tab is a window of its own: a background tab paints no frame for the live view.
+            obj.entry("newWindow").or_insert(Value::Bool(true));
+        }
+        let upstream_id = self.next_id;
+        self.next_id += 1;
+        self.pending.insert(
+            upstream_id,
+            Pending::Client {
+                conn,
+                id,
+                session_id: session_id.clone(),
+                method: method.clone(),
+                target: str_of(&params, "targetId").map(str::to_owned),
+            },
+        );
+        let mut forward = Map::new();
+        forward.insert("id".into(), json!(upstream_id));
+        forward.insert("method".into(), Value::String(method.clone()));
+        forward.insert("params".into(), params);
+        forward.insert(
+            "sessionId".into(),
+            Value::String(session_id.unwrap_or(browser_session)),
+        );
+        if method == "Target.createTarget" {
+            self.creating = Some(Creating {
+                session,
+                upstream_id,
+            });
+        }
+        let forward = Value::Object(forward);
+        if let Some(tab) = tab
+            && let Some((_, queue)) = self.held.get_mut(&tab)
+        {
+            queue.push((conn, forward));
+            return Vec::new();
+        }
+        vec![Out::Upstream(forward)]
+    }
+
+    // ── Chrome's messages ───────────────────────────────────────────────────────────────────────────────────────
+
+    /// One message from Chrome.
+    pub fn upstream(&mut self, msg: Value) -> Vec<Out> {
+        match msg.get("id").and_then(Value::as_u64) {
+            Some(id) => self.response(id, msg),
+            None => self.event(msg),
+        }
+    }
+
+    fn response(&mut self, id: u64, msg: Value) -> Vec<Out> {
+        let Some(pending) = self.pending.remove(&id) else {
+            return Vec::new();
+        };
+        let result = msg.get("result");
+        let mut out = Vec::new();
+        if self.creating.as_ref().is_some_and(|c| c.upstream_id == id) {
+            out.extend(self.created(result.and_then(|r| str_of(r, "targetId"))));
+        }
+        match pending {
+            Pending::Ignore => {}
+            Pending::Version => self.version = result.cloned(),
+            Pending::DiscoveryAttach => {
+                if let Some(sid) = result.and_then(|r| str_of(r, "sessionId")) {
+                    self.discovery = Some(sid.to_owned());
+                    out.push(self.request(
+                        Pending::Ignore,
+                        "Target.setDiscoverTargets",
+                        json!({ "discover": true }),
+                        Some(sid),
+                    ));
+                }
+            }
+            Pending::ConnBrowser(conn) => {
+                let Some(sid) = result
+                    .and_then(|r| str_of(r, "sessionId"))
+                    .map(str::to_owned)
+                else {
+                    return out;
+                };
+                let Some(c) = self.conns.get_mut(&conn) else {
+                    out.push(self.request(
+                        Pending::Ignore,
+                        "Target.detachFromTarget",
+                        json!({ "sessionId": sid }),
+                        None,
+                    ));
+                    return out;
+                };
+                c.browser_session = Some(sid.clone());
+                let early = std::mem::take(&mut c.early);
+                self.browser_sessions.insert(sid, conn);
+                for m in early {
+                    out.extend(self.client(conn, m));
+                }
+            }
+            Pending::ViewerAttach(viewer) => {
+                let Some(sid) = result
+                    .and_then(|r| str_of(r, "sessionId"))
+                    .map(str::to_owned)
+                else {
+                    out.push(Out::Viewer(
+                        viewer,
+                        ViewerOut::Gone("the tab could not be watched".into()),
+                    ));
+                    return out;
+                };
+                match self.viewers.get_mut(&viewer) {
+                    Some(v) => {
+                        v.cdp_session = Some(sid.clone());
+                        self.viewer_sessions.insert(sid.clone(), viewer);
+                        out.push(self.request(
+                            Pending::Ignore,
+                            "Page.enable",
+                            json!({}),
+                            Some(&sid),
+                        ));
+                        // The user types into a page whose window may not hold the display's focus (one window per
+                        // session's tab): the page behaves as focused while watched.
+                        out.push(self.request(
+                            Pending::Ignore,
+                            "Emulation.setFocusEmulationEnabled",
+                            json!({ "enabled": true }),
+                            Some(&sid),
+                        ));
+                        out.push(self.start_cast(viewer, &sid));
+                    }
+                    None => out.push(self.detach_from_discovery(&sid)),
+                }
+            }
+            Pending::ViewerCast(viewer) => {
+                if let Some(v) = self.viewers.get_mut(&viewer)
+                    && result.is_none()
+                {
+                    v.casting = false;
+                }
+            }
+            Pending::Client {
+                conn,
+                id,
+                session_id,
+                method,
+                target,
+            } => {
+                let Some(session) = self.conns.get(&conn).map(|c| c.session.clone()) else {
+                    return out;
+                };
+                let mut reply = msg;
+                if let Some(obj) = reply.as_object_mut() {
+                    obj.insert("id".into(), id);
+                    match &session_id {
+                        Some(sid) => {
+                            obj.insert("sessionId".into(), Value::String(sid.clone()));
+                        }
+                        None => {
+                            obj.remove("sessionId");
+                        }
+                    }
+                    if let Some(result) = obj.get_mut("result") {
+                        self.filter_result(conn, &session, &method, target, result);
+                    }
+                }
+                out.push(Out::Client(conn, reply));
+            }
+        }
+        out
+    }
+
+    /// A creation answered (`target`: the tab it made, none on a refusal): the tab is its creator's, and the next
+    /// queued creation goes.
+    fn created(&mut self, target: Option<&str>) -> Vec<Out> {
+        let mut out = Vec::new();
+        if let (Some(target), Some(creating)) = (target, self.creating.take()) {
+            match self.targets.get_mut(target) {
+                Some(t) => t.owner = Some(creating.session),
+                None => {
+                    self.targets.insert(
+                        target.to_owned(),
+                        Target {
+                            kind: "page".into(),
+                            title: String::new(),
+                            url: String::new(),
+                            owner: Some(creating.session),
+                        },
+                    );
+                }
+            }
+            out.push(Out::Changed);
+        }
+        self.creating = None;
+        while self.creating.is_none()
+            && let Some((next, queued)) = self.create_queue.pop_front()
+        {
+            out.extend(self.client(next, queued));
+        }
+        out
+    }
+
+    /// A command's result as `session` may read it: only its own targets and contexts, its attaches recorded.
+    fn filter_result(
+        &mut self,
+        conn: ConnId,
+        session: &str,
+        method: &str,
+        target: Option<String>,
+        result: &mut Value,
+    ) {
+        match method {
+            "Target.getTargets" => {
+                if let Some(Value::Array(infos)) = result.get_mut("targetInfos") {
+                    for info in infos.iter() {
+                        self.see_target(info);
+                    }
+                    infos.retain(|info| {
+                        str_of(info, "targetId").and_then(|id| self.owner_of(id)) == Some(session)
+                    });
+                }
+            }
+            "Target.getBrowserContexts" => {
+                if let Some(Value::Array(ids)) = result.get_mut("browserContextIds") {
+                    ids.retain(|id| {
+                        id.as_str()
+                            .and_then(|ctx| self.contexts.get(ctx))
+                            .map(String::as_str)
+                            == Some(session)
+                    });
+                }
+            }
+            "Target.createBrowserContext" => {
+                if let Some(ctx) = str_of(result, "browserContextId") {
+                    self.contexts.insert(ctx.to_owned(), session.to_owned());
+                }
+            }
+            "Target.attachToTarget" => {
+                // The target was checked to be the session's when the command passed; its `attachedToTarget` event,
+                // which Chrome sends first, usually recorded the attach already.
+                if let (Some(sid), Some(target)) = (str_of(result, "sessionId"), target) {
+                    self.children
+                        .entry(sid.to_owned())
+                        .or_insert((conn, target));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn detach_from_discovery(&mut self, sid: &str) -> Out {
+        let discovery = self.discovery.clone();
+        self.request(
+            Pending::Ignore,
+            "Target.detachFromTarget",
+            json!({ "sessionId": sid }),
+            discovery.as_deref(),
+        )
+    }
+
+    fn event(&mut self, msg: Value) -> Vec<Out> {
+        let Some(sid) = str_of(&msg, "sessionId").map(str::to_owned) else {
+            return Vec::new();
+        };
+        let method = str_of(&msg, "method").unwrap_or_default().to_owned();
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        if self.discovery.as_deref() == Some(sid.as_str()) {
+            return self.discovery_event(&method, &params);
+        }
+        if let Some(&viewer) = self.viewer_sessions.get(&sid) {
+            return self.viewer_event(viewer, &sid, &method, &params);
+        }
+        if let Some(&conn) = self.browser_sessions.get(&sid) {
+            return self.conn_browser_event(conn, &sid, &method, &params, msg);
+        }
+        if let Some((conn, tab)) = self.children.get(&sid).cloned() {
+            if method == "Target.attachedToTarget"
+                && let Some(child) = str_of(&params, "sessionId")
+            {
+                if let Some(info) = params.get("targetInfo")
+                    && let Some(id) = self.see_target(info)
+                    && let Some(t) = self.targets.get_mut(&id)
+                    && t.owner.is_none()
+                {
+                    t.owner = self.conns.get(&conn).map(|c| c.session.clone());
+                }
+                self.children.insert(child.to_owned(), (conn, tab));
+            }
+            if method == "Target.detachedFromTarget"
+                && let Some(child) = str_of(&params, "sessionId")
+            {
+                self.children.remove(child);
+            }
+            return vec![Out::Client(conn, msg)];
+        }
+        Vec::new()
+    }
+
+    fn discovery_event(&mut self, method: &str, params: &Value) -> Vec<Out> {
+        match method {
+            "Target.targetCreated" | "Target.targetInfoChanged" => {
+                if let Some(info) = params.get("targetInfo") {
+                    self.see_target(info);
+                }
+                vec![Out::Changed]
+            }
+            "Target.targetDestroyed" => {
+                let Some(id) = str_of(params, "targetId").map(str::to_owned) else {
+                    return Vec::new();
+                };
+                self.forget_target(&id);
+                let mut out = vec![Out::Changed];
+                self.held.remove(&id);
+                let watching: Vec<ViewerId> = self
+                    .viewers
+                    .iter()
+                    .filter(|(_, v)| v.target == id)
+                    .map(|(viewer, _)| *viewer)
+                    .collect();
+                for viewer in watching {
+                    if let Some(v) = self.viewers.remove(&viewer)
+                        && let Some(sid) = v.cdp_session
+                    {
+                        self.viewer_sessions.remove(&sid);
+                    }
+                    out.push(Out::Viewer(
+                        viewer,
+                        ViewerOut::Gone("the tab closed".into()),
+                    ));
+                }
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn start_cast(&mut self, viewer: ViewerId, sid: &str) -> Out {
+        if let Some(v) = self.viewers.get_mut(&viewer) {
+            v.casting = true;
+        }
+        self.request(
+            Pending::ViewerCast(viewer),
+            "Page.startScreencast",
+            json!({ "format": "jpeg", "quality": 70, "maxWidth": 1440, "maxHeight": 900 }),
+            Some(sid),
+        )
+    }
+
+    fn viewer_event(
+        &mut self,
+        viewer: ViewerId,
+        sid: &str,
+        method: &str,
+        params: &Value,
+    ) -> Vec<Out> {
+        if matches!(method, "Page.loadEventFired" | "Page.frameStoppedLoading")
+            && self.viewers.get(&viewer).is_some_and(|v| !v.casting)
+        {
+            return vec![self.start_cast(viewer, sid)];
+        }
+        if method != "Page.screencastFrame" {
+            return Vec::new();
+        }
+        let meta = params.get("metadata").cloned().unwrap_or(Value::Null);
+        let num = |key: &str| meta.get(key).and_then(Value::as_f64).unwrap_or_default();
+        vec![Out::Viewer(
+            viewer,
+            ViewerOut::Frame {
+                data: str_of(params, "data").unwrap_or_default().to_owned(),
+                width: num("deviceWidth"),
+                height: num("deviceHeight"),
+                ack: params
+                    .get("sessionId")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_default(),
+            },
+        )]
+    }
+
+    fn conn_browser_event(
+        &mut self,
+        conn: ConnId,
+        browser_session: &str,
+        method: &str,
+        params: &Value,
+        mut msg: Value,
+    ) -> Vec<Out> {
+        let Some(session) = self.conns.get(&conn).map(|c| c.session.clone()) else {
+            return Vec::new();
+        };
+        let own = |mux: &Mux, id: Option<&str>| {
+            id.and_then(|id| mux.owner_of(id)) == Some(session.as_str())
+        };
+        let forward = match method {
+            "Target.targetCreated" | "Target.targetInfoChanged" => {
+                let id = params
+                    .get("targetInfo")
+                    .and_then(|info| self.see_target(info));
+                own(self, id.as_deref())
+            }
+            "Target.targetDestroyed" | "Target.targetCrashed" => {
+                own(self, str_of(params, "targetId"))
+            }
+            "Target.attachedToTarget" => {
+                let id = params
+                    .get("targetInfo")
+                    .and_then(|info| self.see_target(info));
+                let child = str_of(params, "sessionId").map(str::to_owned);
+                match (own(self, id.as_deref()), child) {
+                    (true, Some(child)) => {
+                        self.children.insert(child, (conn, id.unwrap_or_default()));
+                        true
+                    }
+                    (false, Some(child)) => {
+                        return vec![self.request(
+                            Pending::Ignore,
+                            "Target.detachFromTarget",
+                            json!({ "sessionId": child }),
+                            Some(browser_session),
+                        )];
+                    }
+                    _ => false,
+                }
+            }
+            "Target.detachedFromTarget" => match str_of(params, "sessionId") {
+                Some(child) if self.children.get(child).is_some_and(|(c, _)| *c == conn) => {
+                    self.children.remove(child);
+                    true
+                }
+                _ => false,
+            },
+            "Target.receivedMessageFromTarget" => false,
+            _ => true,
+        };
+        if !forward {
+            return Vec::new();
+        }
+        if let Some(obj) = msg.as_object_mut() {
+            obj.remove("sessionId");
+        }
+        vec![Out::Client(conn, msg)]
+    }
+
+    // ── the live view ───────────────────────────────────────────────────────────────────────────────────────────
+
+    /// A live view of tab `target`: its id, and its attach; none when no such tab is open.
+    pub fn watch(&mut self, target: &str) -> Option<(ViewerId, Vec<Out>)> {
+        let discovery = self.discovery.clone()?;
+        if self.targets.get(target).is_none_or(|t| t.kind != "page") {
+            return None;
+        }
+        let viewer = self.next_viewer;
+        self.next_viewer += 1;
+        self.viewers.insert(
+            viewer,
+            Viewer {
+                target: target.to_owned(),
+                cdp_session: None,
+                casting: false,
+            },
+        );
+        let attach = self.request(
+            Pending::ViewerAttach(viewer),
+            "Target.attachToTarget",
+            json!({ "targetId": target, "flatten": true }),
+            Some(&discovery),
+        );
+        Some((viewer, vec![attach]))
+    }
+
+    /// The live view closed: its screencast stops, and a tab it held is handed back.
+    pub fn unwatch(&mut self, viewer: ViewerId) -> Vec<Out> {
+        let mut out = self.release(viewer);
+        if let Some(v) = self.viewers.remove(&viewer)
+            && let Some(sid) = v.cdp_session
+        {
+            self.viewer_sessions.remove(&sid);
+            out.push(self.detach_from_discovery(&sid));
+        }
+        out
+    }
+
+    /// The live view sent frame `ack` on: the next one may come.
+    pub fn ack(&mut self, viewer: ViewerId, ack: i64) -> Vec<Out> {
+        let Some(sid) = self
+            .viewers
+            .get(&viewer)
+            .and_then(|v| v.cdp_session.clone())
+        else {
+            return Vec::new();
+        };
+        vec![self.request(
+            Pending::Ignore,
+            "Page.screencastFrameAck",
+            json!({ "sessionId": ack }),
+            Some(&sid),
+        )]
+    }
+
+    /// The user takes the viewed tab over: its owner's messages to it are held from now on, and it comes to the front.
+    pub fn take(&mut self, viewer: ViewerId) -> Vec<Out> {
+        let Some(target) = self.viewers.get(&viewer).map(|v| v.target.clone()) else {
+            return Vec::new();
+        };
+        self.held
+            .entry(target.clone())
+            .or_insert_with(|| (viewer, Vec::new()));
+        let discovery = self.discovery.clone();
+        vec![
+            self.request(
+                Pending::Ignore,
+                "Target.activateTarget",
+                json!({ "targetId": target }),
+                discovery.as_deref(),
+            ),
+            Out::Changed,
+        ]
+    }
+
+    /// The user hands the tab back: what its owner sent meanwhile goes to Chrome, in order.
+    pub fn release(&mut self, viewer: ViewerId) -> Vec<Out> {
+        let Some(target) = self.viewers.get(&viewer).map(|v| v.target.clone()) else {
+            return Vec::new();
+        };
+        match self.held.get(&target) {
+            Some((holder, _)) if *holder == viewer => {}
+            _ => return Vec::new(),
+        }
+        let Some((_, queued)) = self.held.remove(&target) else {
+            return Vec::new();
+        };
+        let mut out: Vec<Out> = queued
+            .into_iter()
+            .map(|(_, msg)| Out::Upstream(msg))
+            .collect();
+        out.push(Out::Changed);
+        out
+    }
+
+    /// The user's input on the viewed tab, forwarded only while this view holds it.
+    pub fn input(&mut self, viewer: ViewerId, input: Input) -> Vec<Out> {
+        let Some(v) = self.viewers.get(&viewer) else {
+            return Vec::new();
+        };
+        let holds = self
+            .held
+            .get(&v.target)
+            .is_some_and(|(holder, _)| *holder == viewer);
+        let Some(sid) = v.cdp_session.clone().filter(|_| holds) else {
+            return Vec::new();
+        };
+        let (method, params) = match input {
+            Input::Mouse {
+                event,
+                x,
+                y,
+                button,
+                click_count,
+                modifiers,
+            } => (
+                "Input.dispatchMouseEvent",
+                json!({ "type": event, "x": x, "y": y, "button": button, "clickCount": click_count, "modifiers": modifiers }),
+            ),
+            Input::Wheel {
+                x,
+                y,
+                delta_x,
+                delta_y,
+                modifiers,
+            } => (
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": delta_x, "deltaY": delta_y, "modifiers": modifiers }),
+            ),
+            Input::Key {
+                event,
+                key,
+                code,
+                text,
+                key_code,
+                modifiers,
+            } => {
+                let mut params =
+                    json!({ "type": event, "key": key, "code": code, "modifiers": modifiers });
+                if let Some(obj) = params.as_object_mut() {
+                    if let Some(text) = text {
+                        obj.insert("text".into(), Value::String(text));
+                    }
+                    if let Some(key_code) = key_code {
+                        obj.insert("windowsVirtualKeyCode".into(), json!(key_code));
+                    }
+                }
+                ("Input.dispatchKeyEvent", params)
+            }
+            Input::Text(text) => ("Input.insertText", json!({ "text": text })),
+        };
+        vec![self.request(Pending::Ignore, method, params, Some(&sid))]
+    }
+
+    /// The tab a live view shows.
+    pub fn watched(&self, viewer: ViewerId) -> Option<&str> {
+        self.viewers.get(&viewer).map(|v| v.target.as_str())
+    }
+
+    /// Every live view, and every omp connection, as Chrome went away.
+    pub fn connections(&self) -> (Vec<ConnId>, Vec<ViewerId>) {
+        (
+            self.conns.keys().copied().collect(),
+            self.viewers.keys().copied().collect(),
+        )
+    }
+
+    /// Whether `conn` is open.
+    pub fn has_conn(&self, conn: ConnId) -> bool {
+        self.conns.contains_key(&conn)
+    }
+}
+
+#[cfg(test)]
+#[path = "mux_tests.rs"]
+mod tests;

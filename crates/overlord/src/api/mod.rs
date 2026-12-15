@@ -145,6 +145,8 @@ pub struct ApiDeps {
     pub mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>,
     /// The user's open terminals (`api::routes::terminals`); overlordd ends them as it stops.
     pub terminals: Arc<crate::terminal::Terminals>,
+    /// The server's Chrome and the sessions' and live views' connections to it (`crate::browser`); off without `browser.socket`.
+    pub browser: Arc<crate::browser::gateway::Browser>,
     /// The nodes' uplinks (`/node/v1/uplink`, distributed Overlord): who is connected, and what they last said.
     pub nodes: Arc<crate::node::link::Links>,
     /// Where `POST /api/github/token` gets a session's GitHub token (`github_broker::source_for_daemon`).
@@ -200,7 +202,14 @@ impl ApiDeps {
             &swarm.env,
             Arc::new(overlord_core::RealExec::new(swarm.env.clone())),
         );
+        let browser = Arc::new(crate::browser::gateway::Browser::new(
+            crate::browser::config(&swarm.env)
+                .ok()
+                .flatten()
+                .map(|c| c.socket),
+        ));
         ApiDeps {
+            browser,
             github_tokens,
             terminals,
             started_ts,
@@ -369,6 +378,11 @@ pub fn daemon_app(
     deps.seams.panel.footprint_running = footprint_running;
     deps.seams.health = HealthCheck(Arc::new(crate::omp::ready));
     let terminals = Arc::clone(&deps.terminals);
+    if let Err(e) =
+        crate::browser::http::start(Arc::clone(&deps.browser), Arc::clone(&deps.db), &deps.env)
+    {
+        tracing::warn!("browser: not started: {}", e.message());
+    }
     Ok((serve_app(deps, commit), terminals))
 }
 

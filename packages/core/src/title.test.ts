@@ -7,6 +7,7 @@ describe("a page's title", () => {
     ["/tasks", "Tasks"],
     ["/inbox", "Inbox"],
     ["/processes", "Processes"],
+    ["/browser", "Browser"],
     ["/schedules", "Schedules"],
     ["/settings", "Settings"],
     ["/", "Chat"],
