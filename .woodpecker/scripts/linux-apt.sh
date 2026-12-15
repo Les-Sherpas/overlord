@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Publishes the overlord deb of one release to the apt repository https://apt.sherpas.com, suite `overlord`
-# (release.yml's apt job, once publish attached overlord_X.Y.Z_amd64.deb to the release). Twin: spare-cycles/mimic's
-# .woodpecker/scripts/linux-apt.sh, the same logic with SUITE=mimic for mimic-proxyd_X.Y.Z_{amd64,arm64}.deb; a change
-# here belongs there too.
+# (.woodpecker/linux-apt.yaml, once .github/workflows/release.yml's publish job attached overlord_X.Y.Z_amd64.deb to the
+# release). Twin: spare-cycles/mimic's .woodpecker/scripts/linux-apt.sh, the same logic with SUITE=mimic for
+# mimic-proxyd_X.Y.Z_{amd64,arm64}.deb; a change here belongs there too.
 #
 # The repository is the bucket APT_BUCKET (private, served through CloudFront). Its pool/<suite>/
 # holds the debs; this script syncs the pool down, adds the new debs, keeps the newest five versions per package and
-# architecture, rebuilds the indexes (Packages, Packages.gz per architecture; Release), signs them (InRelease, and
+# architecture, rebuilds the indexes (Packages, Packages.gz per architecture; Release), has them signed (InRelease, and
 # Release.gpg detached and armored), then publishes in an order that never leaves cached indexes pointing at a missing
 # deb: the pool without --delete, dists/, a check, the invalidation (waited for), and only then the removal of the pruned
 # debs from the pool. A deb already in the pool is replaced, so re-running for the same tag is harmless.
@@ -17,66 +17,98 @@
 # Debs are immutable: a deb's name carries its package, version and architecture, so a publish never replaces one, and a
 # deb of that name already in the pool with other content fails the run (a packaging change needs a new version). Only
 # /dists is invalidated: no pool object changes under a cached index, and the pruned debs are removed only after it.
-#   tag event  the vX.Y.Z tag the workflow checked out; publishes unless DRY_RUN is set (1): the pool is read and the
-#              indexes built and printed, nothing is uploaded.
-# The workflow's mint step left a token reading this repository (ci-token.sh): it downloads the release's deb.
-# APT_SIGNING_KEY (apt_signing_key) is the armored private key of the
-# signing key, fingerprint below. APT_AWS_ACCESS_KEY_ID and APT_AWS_SECRET_ACCESS_KEY (apt_aws_access_key_id,
-# apt_aws_secret_access_key) are the publishing IAM user; APT_DISTRIBUTION_ID (apt_cloudfront_distribution_id) is the
-# CloudFront distribution in front of the bucket. A secret held at the placeholder UNSET stops a publish before it
-# uploads. A dry run still reads the pool, so it needs the AWS keys.
+# It runs on the pushed vX.Y.Z tag alone: the broker signs only for a tag pipeline, and only a tag that points at a
+# commit of main (CI_COMMIT_TAG and CI_COMMIT_SHA, which `sesame apt-sign` sends). The tag lands before release.yml has
+# built and attached the deb, so the script waits for it on the release (DEB_WAIT_SECONDS, default 2700) and fails if it
+# never comes. A release that missed its publish is published by restarting its tag pipeline.
+# The credential broker (SESAME_URL, SESAME_HANDLE: the sesame_client_publish secret, client overlord:publish, exposed
+# on tag events only) mints a 1 h installation token (Contents
+# read on this repository) for the wait and the download of the release's deb, which reaches gh alone; then ≤ 1 h
+# credentials of the AWS role apt-publisher; and its signing oracle (`sesame apt-sign`) signs Release with the apt key
+# (fingerprint below), which never leaves the broker. The handle leaves the environment before anything runs and is
+# passed to each of those three broker calls alone. The oracle's InRelease and Release.gpg are checked against the pinned
+# public key .woodpecker/sherpas-apt.asc (the one the servers trust) before anything is uploaded, and InRelease must
+# carry exactly the Release built here.
+# APT_DISTRIBUTION_ID (apt_cloudfront_distribution_id) is the CloudFront distribution in front of the bucket; held at the
+# placeholder UNSET it stops a publish before it uploads.
 set -euo pipefail
 
-publish=1
-case ${CI_PIPELINE_EVENT:?} in
-  tag)
-    tag=${CI_COMMIT_TAG:?}
-    case ${DRY_RUN:-} in '' | 0 | false) ;; *) publish=0 ;; esac
-    ;;
-  *) echo "FATAL: $CI_PIPELINE_EVENT is no event this ships on" >&2; exit 1 ;;
-esac
+[ "${CI_PIPELINE_EVENT:?}" = tag ] || { echo "FATAL: $CI_PIPELINE_EVENT is no event this ships on: only a tag pipeline publishes (restart the tag's pipeline)" >&2; exit 1; }
+tag=${CI_COMMIT_TAG:?}
+: "${CI_COMMIT_SHA:?}"
+wait_seconds=${DEB_WAIT_SECONDS:-2700}
 version="${tag#v}"
 [[ $tag == v* && $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FATAL: $tag is not a vX.Y.Z tag" >&2; exit 1; }
+[[ $wait_seconds =~ ^[0-9]+$ ]] || { echo "FATAL: DEB_WAIT_SECONDS=$wait_seconds is not a number of seconds" >&2; exit 1; }
 
 suite=overlord
 package=overlord
 arches="amd64"
 signing_fpr=A6D2F762384B4A56BE2A6CD5AE031DE1B9198EFD
-repo=$CI_REPO
-: "${APT_SIGNING_KEY:?the apt_signing_key secret is empty}"
-: "${APT_AWS_ACCESS_KEY_ID:?the apt_aws_access_key_id secret is empty}"
-: "${APT_AWS_SECRET_ACCESS_KEY:?the apt_aws_secret_access_key secret is empty}"
+repo=${CI_REPO:?}
+sesame=${CI_WORKSPACE:?}/.sesame/sesame
+: "${SESAME_HANDLE:?the sesame_client_publish secret is empty}"
 : "${APT_DISTRIBUTION_ID:?the apt_cloudfront_distribution_id secret is empty}"
 : "${APT_BUCKET:?APT_BUCKET is empty}"
-if [ "$publish" = 1 ]; then
-  for secret in APT_SIGNING_KEY APT_AWS_ACCESS_KEY_ID APT_AWS_SECRET_ACCESS_KEY APT_DISTRIBUTION_ID; do
-    [ "${!secret}" != UNSET ] || { echo "FATAL: the ${secret} secret is the placeholder UNSET: nothing was published" >&2; exit 1; }
-  done
-fi
+[ "$APT_DISTRIBUTION_ID" != UNSET ] || { echo "FATAL: the apt_cloudfront_distribution_id secret is the placeholder UNSET: nothing was published" >&2; exit 1; }
+
+# The handle leaves the environment now: each broker call gets it alone, so gh, dpkg-deb, apt-ftparchive and the
+# uploads never see it.
+handle=$SESAME_HANDLE
+unset SESAME_HANDLE
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-export AWS_ACCESS_KEY_ID=$APT_AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY=$APT_AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION=eu-west-3
-
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-token.sh"
-GH_TOKEN=$(ci_token release-read)
-export GH_TOKEN
+. .woodpecker/scripts/linux-gh.sh
+# Minted right before the wait and the download; gh gets it per call, nothing else sees it. The wait stays well inside
+# the token's hour.
+app_token=$(SESAME_HANDLE=$handle "$sesame" mint "$repo")
+gh() { GH_TOKEN=$app_token command gh "$@"; }
+# A deb not attached yet and a failing gh look alike to the loop, so gh's own error is printed on each try: a token or
+# network failure shows in the log instead of only as the final timeout.
+deadline=$((SECONDS + wait_seconds))
+for arch in $arches; do
+  name="${package}_${version}_${arch}.deb"
+  until assets=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name') \
+    && grep -qxF "$name" <<<"$assets"; do
+    [ "$SECONDS" -lt "$deadline" ] \
+      || { echo "FATAL: release $tag lacks $name after ${wait_seconds}s: .github/workflows/release.yml did not attach it; once it has, restart this tag pipeline" >&2; exit 1; }
+    echo "waiting for $name on release $tag"
+    sleep 30
+  done
+done
 mkdir -p "$work/debs"
 gh release download "$tag" --repo "$repo" --dir "$work/debs" --pattern "${package}_${version}_*.deb"
+unset -f gh
+unset app_token
 for arch in $arches; do
   deb="$work/debs/${package}_${version}_${arch}.deb"
-  [ -s "$deb" ] || { echo "FATAL: release $tag lacks ${package}_${version}_${arch}.deb: .github/workflows/release.yml did not attach it; re-run it (manual, TAG=$tag)" >&2; exit 1; }
+  [ -s "$deb" ] || { echo "FATAL: release $tag lacks ${package}_${version}_${arch}.deb: .github/workflows/release.yml did not attach it; once it has, restart this tag pipeline" >&2; exit 1; }
   [ "$(dpkg-deb -f "$deb" Package)" = "$package" ] || { echo "FATAL: $deb is not $package" >&2; exit 1; }
   [ "$(dpkg-deb -f "$deb" Version)" = "$version" ] || { echo "FATAL: $deb is not version $version" >&2; exit 1; }
   [ "$(dpkg-deb -f "$deb" Architecture)" = "$arch" ] || { echo "FATAL: $deb is not $arch" >&2; exit 1; }
 done
 
-# The signing key: imported into a throwaway keyring, and only when it is the one the servers trust.
+aws_env=$(SESAME_HANDLE=$handle "$sesame" aws apt-publisher --export)
+eval "$aws_env"
+unset aws_env
+export AWS_DEFAULT_REGION=eu-west-3
+
+# The public key the servers trust, alone in a throwaway keyring: the oracle's signatures are verified against it.
 export GNUPGHOME="$work/gnupg"
 mkdir -m 0700 "$GNUPGHOME"
-printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --quiet --import
-fpr="$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
-[ "$fpr" = "$signing_fpr" ] || { echo "FATAL: the signing key is $fpr, not $signing_fpr" >&2; exit 1; }
+gpg --batch --quiet --import .woodpecker/sherpas-apt.asc
+fpr="$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
+[ "$fpr" = "$signing_fpr" ] || { echo "FATAL: .woodpecker/sherpas-apt.asc is $fpr, not $signing_fpr" >&2; exit 1; }
+# Prints the primary-key fingerprint of each valid signature gpg reports for its arguments, and nothing when gpg fails
+# or reports any bad, expired, revoked or unverifiable signature beside them.
+signers() {
+  local status
+  status="$(gpg --batch --status-fd 1 "$@" 2>/dev/null)" || return 0
+  awk '$1 == "[GNUPG:]" && $2 ~ /^(BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|NO_PUBKEY)$/ { bad = 1 }
+    $1 == "[GNUPG:]" && $2 == "VALIDSIG" { fpr = fpr $12 "\n" }
+    END { if (!bad) printf "%s", fpr }' <<<"$status"
+}
 
 # The pool: what the bucket holds, plus the new debs. A deb of a name already there must be the same bytes.
 sha() { sha256sum "$1" | awk '{ print $1 }'; }
@@ -129,7 +161,8 @@ for arch in $arches; do
   gzip -9 -n -c "$dir/Packages" > "$dir/Packages.gz"
 done
 
-# Release lists the indexes' hashes, so it is written after them and outside the tree it hashes.
+# Release lists the indexes' hashes, so it is written after them and outside the tree it hashes. Its Suite and Codename
+# are the suite the broker's grant names for this repository: the oracle refuses any other.
 (
   cd "dists/$suite"
   apt-ftparchive \
@@ -142,19 +175,22 @@ done
     release . > "$work/Release"
 )
 mv "$work/Release" "dists/$suite/Release"
-gpg --batch --yes --local-user "$fpr" --clearsign -o "dists/$suite/InRelease" "dists/$suite/Release"
-gpg --batch --yes --local-user "$fpr" --armor --detach-sign -o "dists/$suite/Release.gpg" "dists/$suite/Release"
-gpg --batch --verify "dists/$suite/InRelease"
-gpg --batch --verify "dists/$suite/Release.gpg" "dists/$suite/Release"
+# The broker signs, only once it has checked on GitHub that the tag points at CI_COMMIT_SHA on main; the private key
+# never reaches this step.
+SESAME_HANDLE=$handle "$sesame" apt-sign apt-signing-key --release "dists/$suite/Release" \
+  --inrelease "dists/$suite/InRelease" --release-gpg "dists/$suite/Release.gpg"
+unset handle
+[ "$(signers --verify "dists/$suite/Release.gpg" "dists/$suite/Release")" = "$signing_fpr" ] \
+  || { echo "FATAL: Release.gpg from the oracle is not a valid signature of Release by $signing_fpr" >&2; exit 1; }
+[ "$(signers --yes -o "$work/InRelease.text" --decrypt "dists/$suite/InRelease")" = "$signing_fpr" ] \
+  || { echo "FATAL: InRelease from the oracle is not validly signed by $signing_fpr" >&2; exit 1; }
+cmp -s "$work/InRelease.text" "dists/$suite/Release" \
+  || { echo "FATAL: InRelease from the oracle does not carry the Release built here" >&2; exit 1; }
 echo "== dists/$suite/Release"
 cat "dists/$suite/Release"
 echo "== pool/$suite"
 ls -l "pool/$suite"
 
-if [ "$publish" = 0 ]; then
-  echo "dry run: the indexes of $tag are built and signed, nothing uploaded"
-  exit 0
-fi
 # The pool first, without --delete: a client that reads the new indexes finds their debs already there, and the old
 # indexes still cached by CloudFront keep finding theirs.
 aws s3 sync --no-progress "pool/$suite/" "s3://$APT_BUCKET/pool/$suite/"
