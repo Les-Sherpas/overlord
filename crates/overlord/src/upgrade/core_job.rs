@@ -107,8 +107,21 @@ pub(super) async fn reload(
             plist.path.display()
         ));
     }
+    reload_job(launchctl, clock, env, &job_label(env, "core"), &plist.path).await
+}
+
+/// Reload the launchd job `label` of this user's domain on `plist`: bootout, the job gone, enable, bootstrap; the
+/// failure's words, or `None`. launchd reads a plist when the job is bootstrapped, so a changed program (or a job
+/// disabled or booted out) never takes effect through `kickstart` alone.
+pub(super) async fn reload_job(
+    launchctl: &dyn Exec,
+    clock: &dyn Clock,
+    env: &Env,
+    label: &str,
+    plist: &Path,
+) -> Option<String> {
     let domain = launchd_domain();
-    let target = format!("{domain}/{}", job_label(env, "core"));
+    let target = format!("{domain}/{label}");
     let _ = step(
         launchctl,
         &["launchctl", "bootout", &target],
@@ -141,7 +154,7 @@ pub(super) async fn reload(
         step_timeout(env),
     )
     .await;
-    let path = plist.path.to_string_lossy();
+    let path = plist.to_string_lossy();
     let ran = step(
         launchctl,
         &["launchctl", "bootstrap", &domain, &path],
