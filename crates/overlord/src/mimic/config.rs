@@ -22,8 +22,6 @@ pub const NODE_URL_SETTING: &str = "OVERLORD_MIMIC_NODE_URL";
 pub const URL_ROW: &str = "mimic.url";
 pub const KEY_ROW: &str = "mimic.key";
 pub const NODE_URL_ROW: &str = "mimic.node_url";
-/// What the setup form offers first.
-pub const SETUP_DEFAULT_URL: &str = "http://localhost:8787";
 
 /// Mimic as configured: where it answers and the key it takes.
 #[derive(Clone, PartialEq, Eq)]

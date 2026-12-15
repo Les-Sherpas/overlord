@@ -45,7 +45,7 @@ mod vigie;
 use std::io::Write;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use overlord_core::cli::argv::{ArgValue, Opt, Opts, ParsedArgs};
 use overlord_core::cli::{
@@ -58,6 +58,7 @@ use overlord_db::Db;
 use serde_json::{Map, Value};
 
 use crate::caller::{Caller, Principal};
+use crate::locks::lock;
 use crate::rpc::backend::Backend;
 
 /// How a leaf runs.
@@ -275,6 +276,11 @@ impl Ctx {
     }
 }
 
+/// A 2xx HTTP status: the request did what it asked.
+pub(crate) fn is_success(status: u16) -> bool {
+    (200..300).contains(&status)
+}
+
 /// A handler's serializable answer, printed as JSON.
 pub(crate) fn json(value: impl serde::Serialize) -> Result<Output, Error> {
     Ok(Output::Json(serde_json::to_value(value)?))
@@ -300,7 +306,7 @@ impl Keyed {
     }
 
     pub(crate) fn db(&self) -> MutexGuard<'_, Db> {
-        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.db)
     }
 }
 
@@ -452,6 +458,7 @@ fn find<'a>(group: &'a Group<Verb>, path: &[&str]) -> Option<&'a Command<Verb>> 
     }
 }
 
+#[cfg(test)]
 fn collect_paths(group: &Group<Verb>, prefix: &[String], out: &mut Vec<Vec<String>>) {
     for entry in group.visible() {
         let mut path = prefix.to_vec();
@@ -532,6 +539,7 @@ impl Registry {
     }
 
     /// Every visible group and leaf, `["overlord"]` first, in TS order.
+    #[cfg(test)]
     pub fn paths(&self) -> Vec<Vec<String>> {
         let root = vec!["overlord".to_owned()];
         let mut out = vec![root.clone()];
@@ -591,9 +599,16 @@ impl Registry {
         match resolve(&self.root, "overlord", argv, width) {
             Resolved::Help(text) => write_out(out, &text, 0),
             Resolved::Usage(text) => write_out(err, &text, 2),
-            Resolved::Run { path, leaf, args } => run_leaf(
-                &self.root, &path, leaf, args, argv, env, exec, invocation, width, out, err,
-            ),
+            Resolved::Run { path, leaf, args } => {
+                let call = LeafCall {
+                    path: &path,
+                    typed: argv,
+                    env,
+                    exec,
+                    invocation,
+                };
+                run_leaf(&self.root, leaf, args, call, width, out, err)
+            }
         }
     }
 }
@@ -633,26 +648,28 @@ impl Drop for Unsink {
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the dispatcher's parts, each used once"
-)]
-fn run_leaf(
-    root: &Group<Verb>,
-    path: &[String],
-    leaf: &Leaf<Verb>,
-    args: ParsedArgs,
-    typed: &[String],
-    env: &Env,
+/// A resolved leaf's run: its path (`overlord` first), the words typed, and who runs it with what.
+struct LeafCall<'a> {
+    path: &'a [String],
+    typed: &'a [String],
+    env: &'a Env,
     exec: Arc<dyn Exec>,
     invocation: Invocation,
+}
+
+fn run_leaf(
+    root: &Group<Verb>,
+    leaf: &Leaf<Verb>,
+    args: ParsedArgs,
+    call: LeafCall<'_>,
     width: usize,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
     let verb = &leaf.data;
+    let path = call.path;
     // A client's verb: what it logs is the client's stderr, from this thread and every one of its runtime's.
-    let sink = invocation.principal.is_some().then(LogSink::default);
+    let sink = call.invocation.principal.is_some().then(LogSink::default);
     set_log_sink(sink.clone());
     // Cleared however the verb ends, a panic included: overlordd's blocking threads are reused.
     let unsink = Unsink;
@@ -665,7 +682,7 @@ fn run_leaf(
             .map_err(Error::from)
             .and_then(|runtime| runtime.block_on(run))
     };
-    let result = prepare(path, verb.kind, args, typed, env, exec, invocation).and_then(|ctx| {
+    let result = prepare(call, verb.kind, args).and_then(|ctx| {
         let shown = shown(path);
         match &verb.handler {
             Handler::Stub => Err(Error::internal(format!("`{shown}` has no code"))),
@@ -675,7 +692,7 @@ fn run_leaf(
     });
     drop(unsink);
     if let Some(sink) = sink {
-        let logged = std::mem::take(&mut *sink.lock().unwrap_or_else(PoisonError::into_inner));
+        let logged = std::mem::take(&mut *lock(&sink));
         if write_out(err, &logged, 0) != 0 {
             return 1;
         }
@@ -703,87 +720,45 @@ fn run_leaf(
 
 /// `runVerb`'s first half: the db for `Db` and `Keyed` leaves, the workspace key for `Keyed` ones (`--project`, else
 /// the principal's own workspace, else the session's); then, for a principal, the leaf's access class.
-fn prepare(
-    path: &[String],
-    kind: LeafKind,
-    mut args: ParsedArgs,
-    typed: &[String],
-    env: &Env,
-    exec: Arc<dyn Exec>,
-    invocation: Invocation,
-) -> Result<Ctx, Error> {
+fn prepare(call: LeafCall<'_>, kind: LeafKind, mut args: ParsedArgs) -> Result<Ctx, Error> {
+    let LeafCall {
+        path,
+        typed,
+        env,
+        exec,
+        invocation,
+    } = call;
     let clock = clock_from_env(env)?;
-    let open = || -> Result<Db, Error> {
-        let dir = StateDir::resolve(env)?;
-        Db::open(&overlord_db::path_in(dir.path()), env)
-    };
     let db = match kind {
         LeafKind::Bare => None,
-        LeafKind::Db | LeafKind::Keyed => Some(open()?),
+        LeafKind::Db | LeafKind::Keyed => Some(open_db(env)?),
     };
     let key = match (&db, kind) {
-        (Some(db), LeafKind::Keyed) => {
-            let own = match &invocation.principal {
-                Some(Principal::Session { workspace, .. }) => Some(workspace.as_str()),
-                _ => None,
-            };
-            let project = args.str("project").filter(|p| !p.is_empty()).or(own);
-            let key = crate::resolve::workspace_of(db, project, env)?;
-            args.insert("key", ArgValue::Str(key.clone()));
-            Some(key)
-        }
+        (Some(db), LeafKind::Keyed) => Some(workspace_key(
+            db,
+            &mut args,
+            invocation.principal.as_ref(),
+            env,
+        )?),
         _ => None,
     };
     if let Some(principal) = &invocation.principal {
         let shown = shown(path);
-        let class = access::access_of(&shown).unwrap_or(access::Access::Local);
-        let opened;
-        let db_for_check = match &db {
-            Some(db) => Some(db),
-            None if class == access::Access::Main => {
-                opened = open()?;
-                Some(&opened)
-            }
-            None => None,
-        };
-        access::check_access(&shown, class, principal, db_for_check, key.as_deref())?;
+        check_access(&shown, principal, db.as_ref(), key.as_deref(), env)?;
         let setting = matches!(shown.as_str(), "config set" | "config unset")
             .then(|| args.str("id"))
             .flatten();
-        if invocation.hand == crate::approvals::Hand::Token
-            && crate::approvals::needs_approval(&shown, setting).is_some()
-        {
-            let opened;
-            let db = if let Some(db) = &db {
-                db
-            } else {
-                opened = open()?;
-                &opened
-            };
-            // Only the main session among sessions may run these at all: any other is refused by the verb's own gate,
-            // and a card for a call that cannot run would only put a worker's words in front of the user.
-            let main_or_not_a_session = match principal {
-                Principal::Session { name, workspace } => {
-                    crate::caller::profile_in(db, workspace, name)?.is_some_and(|(_, main)| main)
-                }
-                Principal::User | Principal::System => true,
-            };
-            if main_or_not_a_session {
-                crate::approvals::gate(
-                    db,
-                    &crate::approvals::Call {
-                        path: &shown,
-                        setting,
-                        typed,
-                        inputs: &invocation.inputs,
-                        principal,
-                        hand: invocation.hand,
-                        key: key.as_deref(),
-                        now: clock.now(),
-                    },
-                )?;
-            }
-        }
+        let call = crate::approvals::Call {
+            path: &shown,
+            setting,
+            typed,
+            inputs: &invocation.inputs,
+            principal,
+            hand: invocation.hand,
+            key: key.as_deref(),
+            now: clock.now(),
+        };
+        gate_approval(&call, db.as_ref(), env)?;
     }
     let shown = shown(path);
     if crate::vigie::verbs::takes_todo_id(&shown)
@@ -807,6 +782,84 @@ fn prepare(
         inputs: invocation.inputs,
         rpc: invocation.rpc,
     })
+}
+
+/// overlordd's db, opened for one verb.
+fn open_db(env: &Env) -> Result<Db, Error> {
+    let dir = StateDir::resolve(env)?;
+    Db::open(&overlord_db::path_in(dir.path()), env)
+}
+
+/// A keyed leaf's workspace: `--project`, else the principal's own workspace, else the session's; recorded in `args`
+/// as `key`.
+fn workspace_key(
+    db: &Db,
+    args: &mut ParsedArgs,
+    principal: Option<&Principal>,
+    env: &Env,
+) -> Result<String, Error> {
+    let own = match principal {
+        Some(Principal::Session { workspace, .. }) => Some(workspace.as_str()),
+        _ => None,
+    };
+    let project = args.str("project").filter(|p| !p.is_empty()).or(own);
+    let key = crate::resolve::workspace_of(db, project, env)?;
+    args.insert("key", ArgValue::Str(key.clone()));
+    Ok(key)
+}
+
+/// The leaf's access class admits `principal`; a `Main` class reads the db, opened here for a leaf that opens none.
+fn check_access(
+    shown: &str,
+    principal: &Principal,
+    db: Option<&Db>,
+    key: Option<&str>,
+    env: &Env,
+) -> Result<(), Error> {
+    let class = access::access_of(shown).unwrap_or(access::Access::Local);
+    let opened;
+    let db = match db {
+        Some(db) => Some(db),
+        None if class == access::Access::Main => {
+            opened = open_db(env)?;
+            Some(&opened)
+        }
+        None => None,
+    };
+    access::check_access(shown, class, principal, db, key)
+}
+
+/// A verb that acts for the user, sent with a token rather than by the user's panel, waits for the user's yes
+/// ([`crate::approvals::gate`]); the db is opened here for a leaf that opens none.
+fn gate_approval(
+    call: &crate::approvals::Call<'_>,
+    db: Option<&Db>,
+    env: &Env,
+) -> Result<(), Error> {
+    if call.hand != crate::approvals::Hand::Token
+        || crate::approvals::needs_approval(call.path, call.setting).is_none()
+    {
+        return Ok(());
+    }
+    let opened;
+    let db = if let Some(db) = db {
+        db
+    } else {
+        opened = open_db(env)?;
+        &opened
+    };
+    // Only the main session among sessions may run these at all: any other is refused by the verb's own gate, and a
+    // card for a call that cannot run would only put a worker's words in front of the user.
+    let main_or_not_a_session = match call.principal {
+        Principal::Session { name, workspace } => {
+            crate::caller::profile_in(db, workspace, name)?.is_some_and(|(_, main)| main)
+        }
+        Principal::User | Principal::System => true,
+    };
+    if !main_or_not_a_session {
+        return Ok(());
+    }
+    crate::approvals::gate(db, call)
 }
 
 /// `emit`: JSON pretty-printed, text as is, nothing for an empty text; a raw leaf's own stdout and stderr as written.

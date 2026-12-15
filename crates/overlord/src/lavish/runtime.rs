@@ -13,14 +13,15 @@ use std::time::Duration;
 use overlord_core::exec::{Exec, RealExec};
 use overlord_core::http::HttpClient;
 use overlord_core::{Clock, Env, Error};
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Signal, kill_process};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::sync::{oneshot, watch};
 
 use super::adapter;
-use super::capability::{Capabilities, Grant};
+use super::capability::Grant;
 use super::status::{self, Status};
 use super::tools::Tools;
+use crate::capability::Capabilities;
 use crate::locks::lock;
 use crate::tool_pins::{self, Kind};
 
@@ -150,7 +151,7 @@ impl Spawner for ProcessSpawner {
             let _ = tx.send(code);
         });
         let signal: Arc<dyn Fn(Sig) + Send + Sync> = Arc::new(move |sig| {
-            if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+            if let Some(pid) = crate::processes::host::pid_of(pid) {
                 let _ = kill_process(
                     pid,
                     match sig {

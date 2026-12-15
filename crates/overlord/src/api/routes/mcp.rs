@@ -23,7 +23,7 @@ use crate::api::gate::{BodyCap, audited};
 use crate::api::http::{ApiError, ok};
 use crate::api::{Call, Principal, Reply, Shared, Target, schema};
 use crate::caller;
-use crate::cli::tools::{ListedTool, Role, Tool, for_session, tools};
+use crate::cli::tools::{Built, ListedTool, Role, Tool, for_session, tools};
 use crate::cli::{Inputs, Invocation};
 use crate::telemetry::mcp_analytics;
 
@@ -101,7 +101,7 @@ fn tool_result(texts: &[String], is_error: bool) -> schema::McpResult {
 }
 
 /// The session a token proves, with its workspace; none for any other caller.
-fn session_of(call: &Call) -> Option<(String, String)> {
+fn token_session(call: &Call) -> Option<(String, String)> {
     match &call.principal {
         Some(Principal::Child { session, workspace }) => Some((session.clone(), workspace.clone())),
         _ => None,
@@ -150,7 +150,7 @@ async fn answer(call: Call, RawBody(body): RawBody) -> Result<Reply, ApiError> {
         .and_then(Value::as_str)
         .unwrap_or_default();
     let params = object.get("params").cloned().unwrap_or(Value::Null);
-    let session = session_of(&call);
+    let session = token_session(&call);
     let role = match &session {
         Some((name, workspace)) => {
             let found = caller::profile_in(&call.deps.db(), workspace, name)?;
@@ -160,44 +160,10 @@ async fn answer(call: Call, RawBody(body): RawBody) -> Result<Reply, ApiError> {
     };
     let catalogue = tools(&call.deps.env)?;
     match method {
-        "initialize" => {
-            let asked = params
-                .get("protocolVersion")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let version = PROTOCOLS
-                .into_iter()
-                .find(|p| *p == asked)
-                .unwrap_or(PROTOCOLS[0]);
-            let instructions = role.map_or(
-                "overlord's tools are a workspace session's: this caller is none, so it has none.",
-                Role::instructions,
-            );
-            Ok(rpc(
-                &id,
-                schema::McpResult::Initialized(schema::McpInitialized {
-                    protocol_version: version.to_owned(),
-                    capabilities: schema::McpCapabilities {
-                        tools: schema::McpEmpty {},
-                    },
-                    server_info: schema::McpServerInfo {
-                        name: "overlord".to_owned(),
-                        version: env!("CARGO_PKG_VERSION").to_owned(),
-                    },
-                    instructions: instructions.to_owned(),
-                }),
-            )?
-            .unaudited(true))
-        }
+        "initialize" => Ok(rpc(&id, initialized(&params, role))?.unaudited(true)),
         "ping" => Ok(rpc(&id, schema::McpResult::Empty(schema::McpEmpty {}))?.unaudited(true)),
         "tools/list" => {
-            let vigie = crate::vigie::config::enabled(&call.deps.env)?;
-            let listed: Vec<ListedTool> = role.map_or_else(Vec::new, |role| {
-                let session = session.as_ref().map(|(name, _)| name.as_str());
-                for_session(catalogue, role, vigie, on_node(&call, session))
-                    .map(Tool::listed)
-                    .collect()
-            });
+            let listed = listed_tools(&call, session.as_ref(), role, catalogue)?;
             Ok(rpc(
                 &id,
                 schema::McpResult::Tools(schema::McpToolList { tools: listed }),
@@ -205,32 +171,82 @@ async fn answer(call: Call, RawBody(body): RawBody) -> Result<Reply, ApiError> {
             .unaudited(true))
         }
         "tools/call" => {
-            let name = params
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let tracked = call.deps.mcp_analytics.as_deref().map(|analytics| {
-                mcp_analytics::start_call(
-                    analytics,
-                    name,
-                    session.as_ref().map(|(s, _)| s.as_str()),
-                )
-            });
-            let answered = call_tool(&call, &params, session, role, catalogue).await;
-            if let Some(tracked) = tracked {
-                let failure = match &answered {
-                    Ok(answer) => answer.failed.then(|| answer.said.join("\n")),
-                    Err(e) => Some(e.message().to_owned()),
-                };
-                mcp_analytics::finish_call(tracked, failure);
-            }
-            let answer = answered?;
+            let answer = tracked_call_tool(&call, &params, session, role, catalogue).await?;
             Ok(rpc(&id, tool_result(&answer.said, answer.failed))?
                 .refused(answer.failed)
                 .detail(answer.detail))
         }
         _ => Ok(rpc_error(&id, -32601, &format!("no method `{method}`"))?.unaudited(true)),
     }
+}
+
+/// `initialize`'s result: the revision asked when this server answers in it, else its first; the role's instructions.
+fn initialized(params: &Value, role: Option<Role>) -> schema::McpResult {
+    let asked = params
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let version = PROTOCOLS
+        .into_iter()
+        .find(|p| *p == asked)
+        .unwrap_or(PROTOCOLS[0]);
+    let instructions = role.map_or(
+        "overlord's tools are a workspace session's: this caller is none, so it has none.",
+        Role::instructions,
+    );
+    schema::McpResult::Initialized(schema::McpInitialized {
+        protocol_version: version.to_owned(),
+        capabilities: schema::McpCapabilities {
+            tools: schema::McpEmpty {},
+        },
+        server_info: schema::McpServerInfo {
+            name: "overlord".to_owned(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+        },
+        instructions: instructions.to_owned(),
+    })
+}
+
+/// `tools/list`'s tools: the role's, and the node-only ones when the session runs on a node; none without a role.
+fn listed_tools(
+    call: &Call,
+    session: Option<&(String, String)>,
+    role: Option<Role>,
+    catalogue: &[Tool],
+) -> Result<Vec<ListedTool>, ApiError> {
+    let vigie = crate::vigie::config::enabled(&call.deps.env)?;
+    Ok(role.map_or_else(Vec::new, |role| {
+        let session = session.map(|(name, _)| name.as_str());
+        for_session(catalogue, role, vigie, on_node(call, session))
+            .map(Tool::listed)
+            .collect()
+    }))
+}
+
+/// [`call_tool`], reported to MCP Analytics while it is on: the tool, the session, and the failure text when it failed.
+async fn tracked_call_tool(
+    call: &Call,
+    params: &Value,
+    session: Option<(String, String)>,
+    role: Option<Role>,
+    catalogue: &[Tool],
+) -> Result<ToolAnswer, ApiError> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let tracked = call.deps.mcp_analytics.as_deref().map(|analytics| {
+        mcp_analytics::start_call(analytics, name, session.as_ref().map(|(s, _)| s.as_str()))
+    });
+    let answered = call_tool(call, params, session, role, catalogue).await;
+    if let Some(tracked) = tracked {
+        let failure = match &answered {
+            Ok(answer) => answer.failed.then(|| answer.said.join("\n")),
+            Err(e) => Some(e.message().to_owned()),
+        };
+        mcp_analytics::finish_call(tracked, failure);
+    }
+    answered
 }
 
 /// A `tools/call`'s answer: the text blocks the model reads, whether the verb refused or failed, the audit row's detail.
@@ -240,6 +256,45 @@ struct ToolAnswer {
     detail: String,
 }
 
+/// The tool a `tools/call` names and the verb it builds from its arguments, for `session` of `role`; else why the
+/// call is refused, in the words the model reads. `on_node` is asked only of a node-only tool.
+fn pick_tool<'c>(
+    params: &Value,
+    session: &str,
+    role: Role,
+    catalogue: &'c [Tool],
+    vigie: bool,
+    on_node: impl FnOnce() -> bool,
+) -> Result<(&'c Tool, Built), String> {
+    let name = params["name"].as_str().unwrap_or_default();
+    let Some(tool) = catalogue
+        .iter()
+        .find(|t| t.name == name && (vigie || !crate::vigie::verbs::is_vigie_leaf(t.path)))
+    else {
+        return Err(format!("no tool `{name}`"));
+    };
+    if tool.node_only && !on_node() {
+        return Err(format!(
+            "`{name}` is a session's that runs on a node, and {session} runs on the central: a machine change is asked \
+             where the machine is, by the session placed on it"
+        ));
+    }
+    if !tool.roles.contains(&role) {
+        return Err(format!(
+            "`{name}` is not a {}'s tool (you are {session})",
+            role.name()
+        ));
+    }
+    let empty = Map::new();
+    let args = match &params["arguments"] {
+        Value::Object(args) => args,
+        Value::Null => &empty,
+        _ => return Err(format!("`{name}`'s arguments are an object")),
+    };
+    let built = tool.build(args, session)?;
+    Ok((tool, built))
+}
+
 async fn call_tool(
     call: &Call,
     params: &Value,
@@ -247,7 +302,6 @@ async fn call_tool(
     role: Option<Role>,
     catalogue: &[Tool],
 ) -> Result<ToolAnswer, ApiError> {
-    let name = params["name"].as_str().unwrap_or_default();
     let refuse = |why: String| {
         Ok(ToolAnswer {
             said: vec![why.clone()],
@@ -259,32 +313,10 @@ async fn call_tool(
         return refuse("overlord's tools are a workspace session's, by its token".to_owned());
     };
     let vigie = crate::vigie::config::enabled(&call.deps.env)?;
-    let Some(tool) = catalogue
-        .iter()
-        .find(|t| t.name == name && (vigie || !crate::vigie::verbs::is_vigie_leaf(t.path)))
-    else {
-        return refuse(format!("no tool `{name}`"));
-    };
-    if tool.node_only && !on_node(call, Some(&session)) {
-        return refuse(format!(
-            "`{name}` is a session's that runs on a node, and {session} runs on the central: a machine change is asked \
-             where the machine is, by the session placed on it"
-        ));
-    }
-    if !tool.roles.contains(&role) {
-        return refuse(format!(
-            "`{name}` is not a {}'s tool (you are {session})",
-            role.name()
-        ));
-    }
-    let empty = Map::new();
-    let args = match &params["arguments"] {
-        Value::Object(args) => args,
-        Value::Null => &empty,
-        _ => return refuse(format!("`{name}`'s arguments are an object")),
-    };
-    let built = match tool.build(args, &session) {
-        Ok(built) => built,
+    let (tool, built) = match pick_tool(params, &session, role, catalogue, vigie, || {
+        on_node(call, Some(&session))
+    }) {
+        Ok(picked) => picked,
         Err(why) => return refuse(why),
     };
     let invocation = Invocation {

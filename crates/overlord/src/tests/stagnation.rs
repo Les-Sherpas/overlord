@@ -216,7 +216,7 @@ impl Fixture {
     }
 
     fn alerts(&self) -> Vec<String> {
-        open_alerts(&self.db.lock().unwrap(), KEY, None)
+        open_alerts(&self.db.lock().unwrap(), KEY)
             .unwrap()
             .into_iter()
             .filter(|a| a.kind == "stagnant")

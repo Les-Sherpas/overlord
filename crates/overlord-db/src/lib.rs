@@ -6,6 +6,7 @@
 //! check refuses it. Any other (the live db, from code outside the install) opens only at exactly that version
 //! (`require_schema`).
 
+mod citation;
 pub mod history;
 pub mod ids;
 pub mod migrations;

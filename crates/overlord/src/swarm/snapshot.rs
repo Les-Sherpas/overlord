@@ -6,6 +6,7 @@
 //! had.
 
 use overlord_core::Error;
+use overlord_db::Db;
 use serde::Serialize;
 
 use super::Swarm;
@@ -44,14 +45,13 @@ struct Watched {
 }
 
 /// Every workspace's main session, workers and standing sessions, in `created_ts, key` order.
-fn watched(s: &Swarm) -> Result<Vec<(String, Vec<Watched>)>, Error> {
-    let db = s.db();
-    let keys = workspace_keys(&db)?;
+fn watched(db: &Db) -> Result<Vec<(String, Vec<Watched>)>, Error> {
+    let keys = workspace_keys(db)?;
     let mut out = Vec::new();
     for key in keys {
-        let mut rows = vec![main_session(&db, &key)?];
-        rows.extend(sessions(&db, &key, ListOptions::default())?);
-        rows.extend(standing_sessions(&db, &key)?);
+        let mut rows = vec![main_session(db, &key)?];
+        rows.extend(sessions(db, &key, ListOptions::default())?);
+        rows.extend(standing_sessions(db, &key)?);
         let watched = rows
             .into_iter()
             .map(|r| Watched {
@@ -69,7 +69,8 @@ fn watched(s: &Swarm) -> Result<Vec<(String, Vec<Watched>)>, Error> {
 /// Record the session each session's own home runs, where it changed.
 pub async fn snapshot(s: &Swarm) -> Result<Vec<Recorded>, Error> {
     let mut recorded = Vec::new();
-    for (key, sessions) in watched(s)? {
+    let workspaces = watched(&s.db())?;
+    for (key, sessions) in workspaces {
         for session in sessions {
             let mut p = None;
             if let Some(pane) = session.pane.as_deref().filter(|p| !p.is_empty()) {

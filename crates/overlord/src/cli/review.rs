@@ -8,7 +8,7 @@ use overlord_db::Db;
 use super::{Ctx, Handler, Keyed, Output, Registry};
 use crate::caller::{Gate, require_main, require_session};
 use crate::merge::slots::{
-    NewVerdict, SlotState, Verdict, record_verdict, reviewed_slot_of_pr, slot_of_pr,
+    NewVerdict, Review, Slot, SlotState, Verdict, record_verdict, reviewed_slot_of_pr, slot_of_pr,
     tell_orchestrator, tell_worker,
 };
 use crate::notice::RpcNotify;
@@ -149,30 +149,7 @@ async fn verdict(mut ctx: Ctx) -> Result<Output, Error> {
         Choice::Record { verdict, severe } => (verdict, severe),
     };
 
-    let (main_session, reviewer, slug) = {
-        let db = k.db();
-        let main = main_name(&db, &k.key)?;
-        let (reviewer, slug) = reviewer_for(&db, &k.key, &repo, pr, id.as_deref())?;
-        (main, reviewer, slug)
-    };
-    let who = match &reviewer {
-        None => format!("only {main_session} records it while no reviewer is assigned"),
-        Some(r) => format!("only {r}, this PR's reviewer, or {main_session} records it"),
-    };
-    if k.caller.claimed_session().is_none() {
-        return Err(Error::refused(format!("no session identity here: {who}")));
-    }
-    let gate = Gate {
-        does: "records a verdict",
-        instead: "only this PR's reviewer or the main session records it",
-    };
-    let mut caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
-    if caller == main_session {
-        caller = require_main(&k.db, &k.key, &gate, &k.caller)?;
-    }
-    if Some(caller.as_str()) != reviewer.as_deref() && caller != main_session {
-        return Err(Error::refused(format!("{who} (you are {caller})")));
-    }
+    let (caller, main_session, slug) = verdict_author(&k, &repo, pr, id.as_deref())?;
     let (out, ticket) = {
         let db = k.db();
         if let Some(slug) = slug.as_deref()
@@ -202,28 +179,8 @@ async fn verdict(mut ctx: Ctx) -> Result<Output, Error> {
         });
         (out, ticket)
     };
-    // A verdict on the head a ticket waits with is the orchestrator's cue; changes are its session's work too. Best
-    // effort: the verdict is recorded, and `merge status` shows it.
     if let Some(t) = ticket {
-        let body = format!(
-            "{caller}'s verdict on `{}` {}: **{}**.\n\n{}",
-            t.name(),
-            crate::sha::short(&sha),
-            out.verdict.as_str(),
-            out.note
-        );
-        if let Err(e) = tell_orchestrator(&k.db, &notify, &t, Some(&caller), &body).await {
-            tracing::info!("review verdict: orchestrator: {}", e.message());
-        }
-        if out.verdict == Verdict::Changes {
-            let fix = format!(
-                "{body}\n\nFix them, push, `merge_update` the slot with its new `head`, get your gate green, \
-                 then `merge_update` it with `ready: true`."
-            );
-            if let Err(e) = tell_worker(&k.db, &notify, &t, Some(&caller), &fix).await {
-                tracing::info!("review verdict: session: {}", e.message());
-            }
-        }
+        tell_verdict(&k, &notify, &t, &caller, &sha, &out).await;
     }
     // Best effort: overlordd's tick dispatches anyway.
     if let Err(e) =
@@ -234,6 +191,72 @@ async fn verdict(mut ctx: Ctx) -> Result<Output, Error> {
     serde_json::to_value(out)
         .map(Output::Json)
         .map_err(Error::internal)
+}
+
+/// Who records this verdict: the calling session when it is this PR's reviewer or the main session, proven as such.
+/// Returns the caller, the main session's name and the reviewed ticket's slug, if any.
+fn verdict_author(
+    k: &Keyed,
+    repo: &str,
+    pr: i64,
+    id: Option<&str>,
+) -> Result<(String, String, Option<String>), Error> {
+    let (main_session, reviewer, slug) = {
+        let db = k.db();
+        let main = main_name(&db, &k.key)?;
+        let (reviewer, slug) = reviewer_for(&db, &k.key, repo, pr, id)?;
+        (main, reviewer, slug)
+    };
+    let who = match &reviewer {
+        None => format!("only {main_session} records it while no reviewer is assigned"),
+        Some(r) => format!("only {r}, this PR's reviewer, or {main_session} records it"),
+    };
+    if k.caller.claimed_session().is_none() {
+        return Err(Error::refused(format!("no session identity here: {who}")));
+    }
+    let gate = Gate {
+        does: "records a verdict",
+        instead: "only this PR's reviewer or the main session records it",
+    };
+    let mut caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    if caller == main_session {
+        caller = require_main(&k.db, &k.key, &gate, &k.caller)?;
+    }
+    if Some(caller.as_str()) != reviewer.as_deref() && caller != main_session {
+        return Err(Error::refused(format!("{who} (you are {caller})")));
+    }
+    Ok((caller, main_session, slug))
+}
+
+/// A verdict on the head a ticket waits with is the orchestrator's cue; changes are its session's work too. Best
+/// effort: the verdict is recorded, and `merge status` shows it.
+async fn tell_verdict(
+    k: &Keyed,
+    notify: &RpcNotify,
+    t: &Slot,
+    caller: &str,
+    sha: &str,
+    out: &Review,
+) {
+    let body = format!(
+        "{caller}'s verdict on `{}` {}: **{}**.\n\n{}",
+        t.name(),
+        crate::sha::short(sha),
+        out.verdict.as_str(),
+        out.note
+    );
+    if let Err(e) = tell_orchestrator(&k.db, notify, t, Some(caller), &body).await {
+        tracing::info!("review verdict: orchestrator: {}", e.message());
+    }
+    if out.verdict == Verdict::Changes {
+        let fix = format!(
+            "{body}\n\nFix them, push, `merge_update` the slot with its new `head`, get your gate green, \
+             then `merge_update` it with `ready: true`."
+        );
+        if let Err(e) = tell_worker(&k.db, notify, t, Some(caller), &fix).await {
+            tracing::info!("review verdict: session: {}", e.message());
+        }
+    }
 }
 
 /// `--full-review`: the delta review of `sha` its caller holds becomes a full review; the reply says what to review now.

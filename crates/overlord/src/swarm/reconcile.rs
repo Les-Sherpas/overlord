@@ -42,7 +42,7 @@ use crate::rpc::backend::BoxFuture;
 use crate::session_files::entry::{newest_turn, newest_worktree};
 use crate::session_host::{PROGRAM, SessionPane};
 use crate::store::sessions::{record_pane_read, set_last_activity};
-use crate::store::stored::stored_int;
+use crate::store::stored::stored_seconds;
 use crate::store::tickets::{HEAD_TICKET_SQL, HELD_OPEN_TICKET_SQL};
 use crate::store::workspaces::workspace_keys;
 use crate::vocab::{Say, StateKind, TermId, Vocabulary, state_word, vocabulary, word};
@@ -69,24 +69,13 @@ impl Clocks {
     /// The workspace's five values, each falling back to its code default.
     pub(crate) fn read(db: &Db, key: &str) -> Result<Clocks, Error> {
         Ok(Clocks {
-            stall: seconds(db, key, STALL_HELD_SETTING, STALL_HELD_SECONDS)?,
-            wait_stall: seconds(db, key, WAIT_STALL_SETTING, WAIT_STALL_SECONDS)?,
-            nudge: seconds(db, key, TICKET_NUDGE_SETTING, TICKET_NUDGE_SECONDS)?,
-            no_turn: seconds(db, key, NO_TURN_SETTING, NO_TURN_SECONDS)?,
-            no_turn_red: seconds(db, key, NO_TURN_RED_SETTING, NO_TURN_RED_SECONDS)?,
+            stall: stored_seconds(db, key, STALL_HELD_SETTING, STALL_HELD_SECONDS)?,
+            wait_stall: stored_seconds(db, key, WAIT_STALL_SETTING, WAIT_STALL_SECONDS)?,
+            nudge: stored_seconds(db, key, TICKET_NUDGE_SETTING, TICKET_NUDGE_SECONDS)?,
+            no_turn: stored_seconds(db, key, NO_TURN_SETTING, NO_TURN_SECONDS)?,
+            no_turn_red: stored_seconds(db, key, NO_TURN_RED_SETTING, NO_TURN_RED_SECONDS)?,
         })
     }
-}
-
-/// A whole number of seconds setting as `f64`: the supervisor's clocks are seconds, and every one of them is far
-/// below `2^53`.
-#[allow(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "ages in seconds, far below f64's exact range"
-)]
-fn seconds(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64, Error> {
-    Ok(stored_int(db, key, id, fallback)? as f64)
 }
 
 /// Whether the ticket `s` (an unaliased-to-`s` `subjects` row) was started: a fact of its session's work on record, or
@@ -381,8 +370,8 @@ async fn commit_ts(exec: &dyn Exec, worktree: Option<&str>) -> Option<f64> {
 }
 
 /// A wait buys silence, not forever: past its ceiling the ticket is a stall the main session hears of.
-fn held_stall(s: &Row, session: &str, now: f64, clocks: Clocks) -> Option<Fact> {
-    let since = s.wait_since.filter(|_| s.waiting)?;
+fn held_stall(ticket: &Row, session: &str, now: f64, clocks: Clocks) -> Option<Fact> {
+    let since = ticket.wait_since.filter(|_| ticket.waiting)?;
     (now - since >= clocks.wait_stall).then(|| Fact {
         detail: format!(
             "{session}'s wait has been open since {}",
@@ -393,7 +382,7 @@ fn held_stall(s: &Row, session: &str, now: f64, clocks: Clocks) -> Option<Fact> 
 }
 
 /// One held ticket's facts this pass: its stall, or what ended it, and whether its session was nudged.
-struct Claim {
+struct StallClaim {
     stall: Option<Fact>,
     by: String,
     nudged: bool,
@@ -421,7 +410,7 @@ fn forget_watch(db: &Db, key: &str, session: &str, slug: &str) -> Result<(), Err
 /// An idle session is nudged once past its nudge clock; activity under it forgets the watch. Whether it nudged.
 async fn maybe_nudge(
     c: &Ctx<'_>,
-    s: &Row,
+    ticket: &Row,
     session: &str,
     idle: f64,
     since: f64,
@@ -432,12 +421,12 @@ async fn maybe_nudge(
             .conn()
             .query_row(
                 "SELECT nudged_ts FROM idle_watches WHERE workspace=? AND session=? AND slug=?",
-                [c.key, session, s.slug.as_str()],
+                [c.key, session, ticket.slug.as_str()],
                 |r| r.get(0),
             )
             .optional()?;
         if idle < c.clocks.nudge {
-            forget_watch(&db, c.key, session, &s.slug)?;
+            forget_watch(&db, c.key, session, &ticket.slug)?;
             return Ok(false);
         }
         nudged.flatten()
@@ -453,11 +442,11 @@ async fn maybe_nudge(
         state_word(&c.v, StateKind::Ticket, "assigned", None)
     );
     let notice = Notice {
-        tag: &s.slug,
-        subject: if s.title.is_empty() {
-            &s.slug
+        tag: &ticket.slug,
+        subject: if ticket.title.is_empty() {
+            &ticket.slug
         } else {
-            &s.title
+            &ticket.title
         },
         from: OVERLORD,
         body: &body,
@@ -466,7 +455,7 @@ async fn maybe_nudge(
         tracing::info!(
             "reconcile: {} {}: {session} not nudged, tried again next pass: {}",
             c.key,
-            s.slug,
+            ticket.slug,
             e.message()
         );
         return Ok(false);
@@ -474,12 +463,12 @@ async fn maybe_nudge(
     c.s.db().conn().execute(
         "INSERT INTO idle_watches (workspace, session, slug, nudged_ts) VALUES (?,?,?,?)
          ON CONFLICT(workspace, session, slug) DO UPDATE SET nudged_ts=excluded.nudged_ts",
-        rusqlite::params![c.key, session, s.slug, c.now],
+        rusqlite::params![c.key, session, ticket.slug, c.now],
     )?;
     tracing::info!(
         "reconcile: {} {}: nudged {session}, idle since {}",
         c.key,
-        s.slug,
+        ticket.slug,
         iso(Some(since)).unwrap_or_default()
     );
     Ok(true)
@@ -491,45 +480,45 @@ async fn maybe_nudge(
 /// nudged nor stalled by the work.
 async fn claim(
     c: &Ctx<'_>,
-    s: &Row,
+    ticket: &Row,
     session: &str,
     view: Option<&SessionView>,
     commit: Option<f64>,
-) -> Result<Claim, Error> {
+) -> Result<StallClaim, Error> {
     let active = view.and_then(|v| v.active.as_ref());
     let last = newest(&[
-        (Some(s.created_ts), "claim"),
+        (Some(ticket.created_ts), "claim"),
         (
             active.map(|a| a.ts),
             active.map_or("turn", |a| a.by.as_str()),
         ),
         (commit, "commit"),
-        (s.wait_released_ts, "wait"),
+        (ticket.wait_released_ts, "wait"),
     ])
     .unwrap_or(Dated {
-        ts: s.created_ts,
+        ts: ticket.created_ts,
         by: "claim".to_owned(),
     });
     let live = view.map_or(Live::Gone, |v| v.live);
-    if live == Live::Working || s.waiting {
-        forget_watch(&c.s.db(), c.key, session, &s.slug)?;
-        let by = if s.waiting { "wait" } else { "working" };
-        return Ok(Claim {
-            stall: held_stall(s, session, c.now, c.clocks),
+    if live == Live::Working || ticket.waiting {
+        forget_watch(&c.s.db(), c.key, session, &ticket.slug)?;
+        let by = if ticket.waiting { "wait" } else { "working" };
+        return Ok(StallClaim {
+            stall: held_stall(ticket, session, c.now, c.clocks),
             by: by.to_owned(),
             nudged: false,
         });
     }
-    if s.in_merge {
-        forget_watch(&c.s.db(), c.key, session, &s.slug)?;
-        return Ok(Claim {
+    if ticket.in_merge {
+        forget_watch(&c.s.db(), c.key, session, &ticket.slug)?;
+        return Ok(StallClaim {
             stall: None,
             by: "merge slot".to_owned(),
             nudged: false,
         });
     }
     let idle = c.now - last.ts;
-    let nudged = live != Live::Gone && maybe_nudge(c, s, session, idle, last.ts).await?;
+    let nudged = live != Live::Gone && maybe_nudge(c, ticket, session, idle, last.ts).await?;
     let stall = (idle >= c.clocks.stall).then(|| Fact {
         detail: format!(
             "{session} {} since {}",
@@ -538,7 +527,7 @@ async fn claim(
         ),
         since: last.ts,
     });
-    Ok(Claim {
+    Ok(StallClaim {
         stall,
         by: last.by,
         nudged,
@@ -547,16 +536,16 @@ async fn claim(
 
 /// A wait overlord released and its mail should have woken, but the session sits idle and took no turn since.
 fn wait_released(
-    s: &Row,
+    ticket: &Row,
     held: bool,
     view: Option<&SessionView>,
     now: f64,
     clocks: Clocks,
 ) -> Option<Fact> {
-    let session = s.session.as_deref()?;
-    let released = s.wait_released_ts?;
+    let session = ticket.session.as_deref()?;
+    let released = ticket.wait_released_ts?;
     let view = view?;
-    if s.closed
+    if ticket.closed
         || !held
         || view.live != Live::Idle
         || view.active.as_ref().map_or(0.0, |a| a.ts) >= released
@@ -581,22 +570,22 @@ struct NoTurn {
     by: String,
 }
 
-fn no_turn(s: &Row, view: Option<&SessionView>, now: f64, clocks: Clocks) -> NoTurn {
+fn no_turn(ticket: &Row, view: Option<&SessionView>, now: f64, clocks: Clocks) -> NoTurn {
     let quiet = |by: &str| NoTurn {
         warn: None,
         red: None,
         by: by.to_owned(),
     };
-    if s.closed {
+    if ticket.closed {
         return quiet("closed");
     }
-    if s.session.is_none() {
+    if ticket.session.is_none() {
         return quiet("unassigned");
     }
-    if s.started {
+    if ticket.started {
         return quiet("started");
     }
-    let silent = now - s.created_ts;
+    let silent = now - ticket.created_ts;
     if silent < clocks.no_turn {
         return quiet("assignment");
     }
@@ -607,11 +596,11 @@ fn no_turn(s: &Row, view: Option<&SessionView>, now: f64, clocks: Clocks) -> NoT
     let fact = Fact {
         detail: format!(
             "assigned {}; pane {} {}; {last}",
-            iso(Some(s.created_ts)).unwrap_or_default(),
+            iso(Some(ticket.created_ts)).unwrap_or_default(),
             view.and_then(|v| v.pane_id.as_deref()).unwrap_or("none"),
             view.map_or(Live::Gone, |v| v.live).as_str()
         ),
-        since: s.created_ts,
+        since: ticket.created_ts,
     };
     if silent >= clocks.no_turn_red {
         NoTurn {
@@ -658,30 +647,32 @@ pub struct ReconcileOutcome {
 /// whose session's pane only just went (`settling`) is left as it was.
 async fn reconcile_ticket(
     c: &Ctx<'_>,
-    s: &Row,
+    ticket: &Row,
     views: &HashMap<String, SessionView>,
     turns: &HashMap<String, String>,
     out: &mut ReconcileOutcome,
 ) -> Result<(), Error> {
-    let view = s.session.as_deref().and_then(|a| views.get(a));
+    let view = ticket.session.as_deref().and_then(|a| views.get(a));
     if view.is_some_and(|v| v.settling) {
         return Ok(());
     }
-    let turn_here = s
+    let turn_here = ticket
         .session
         .as_deref()
-        .is_some_and(|a| turns.get(a) == Some(&s.slug));
-    let held = !s.closed && s.session.is_some() && ((s.head && s.started) || turn_here);
+        .is_some_and(|a| turns.get(a) == Some(&ticket.slug));
+    let held = !ticket.closed
+        && ticket.session.is_some()
+        && ((ticket.head && ticket.started) || turn_here);
     let mut stall = None;
-    let mut by = if s.closed {
+    let mut by = if ticket.closed {
         "closed".to_owned()
-    } else if s.session.is_none() {
+    } else if ticket.session.is_none() {
         "unassigned".to_owned()
     } else {
         "queued".to_owned()
     };
-    if let (true, Some(session)) = (held, s.session.as_deref()) {
-        let commit = commit_ts(c.exec, s.worktree.as_deref()).await;
+    if let (true, Some(session)) = (held, ticket.session.as_deref()) {
+        let commit = commit_ts(c.exec, ticket.worktree.as_deref()).await;
         // A turn on another of its tickets reads idle here.
         let seen = view.map(|v| SessionView {
             live: if v.live == Live::Working && !turn_here {
@@ -691,20 +682,20 @@ async fn reconcile_ticket(
             },
             ..v.clone()
         });
-        let claimed = claim(c, s, session, seen.as_ref(), commit).await?;
+        let claimed = claim(c, ticket, session, seen.as_ref(), commit).await?;
         stall = claimed.stall;
         by = claimed.by;
-        out.live.push(s.slug.clone());
+        out.live.push(ticket.slug.clone());
         if claimed.nudged {
-            out.nudged.push(s.slug.clone());
+            out.nudged.push(ticket.slug.clone());
         }
     }
-    let silent = no_turn(s, view, c.now, c.clocks);
+    let silent = no_turn(ticket, view, c.now, c.clocks);
     let facts = [
         (SubjectAlertKind::Stall, stall, by.as_str()),
         (
             SubjectAlertKind::WaitReleased,
-            wait_released(s, held, view, c.now, c.clocks),
+            wait_released(ticket, held, view, c.now, c.clocks),
             by.as_str(),
         ),
         (
@@ -722,14 +713,14 @@ async fn reconcile_ticket(
         let moved = record_alert(
             &c.s.db(),
             c.key,
-            &s.slug,
+            &ticket.slug,
             kind,
             fact.as_ref(),
             c.now,
             cleared_by,
         )?;
         if let Some(moved) = moved {
-            let entry = format!("{}:{}", s.slug, kind.as_str());
+            let entry = format!("{}:{}", ticket.slug, kind.as_str());
             match moved {
                 super::alerts::Moved::Opened => out.opened.push(entry),
                 super::alerts::Moved::Cleared => out.cleared.push(entry),
@@ -739,7 +730,7 @@ async fn reconcile_ticket(
             tracing::info!(
                 "reconcile: {} {}: {} {}{tail}",
                 c.key,
-                s.slug,
+                ticket.slug,
                 kind.as_str(),
                 moved.as_str()
             );

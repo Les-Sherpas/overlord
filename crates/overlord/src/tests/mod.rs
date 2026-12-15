@@ -141,6 +141,7 @@ mod sweeper;
 mod telemetry;
 mod telemetry_pass;
 mod terminals;
+mod ticket_card;
 mod ticket_lookups;
 mod tickets;
 mod upgrade_apt_packaging;

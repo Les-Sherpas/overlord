@@ -11,20 +11,20 @@
 //!
 //! Hibernation ([`SupervisorOptions::hibernate_after`]): a child idle that long (no turn, no form, no running tool call,
 //! no request in flight, no watcher nor lingering tail) is stopped, its entry and session file kept, its build output
-//! trimmed ([`trim`]); the store marks it, so a boot leaves it stopped. Anything addressed to it later resumes it on its
+//! trimmed ([`crate::trim`]); the store marks it, so a boot leaves it stopped. Anything addressed to it later resumes it on its
 //! session file first, one child for every concurrent use ([`Supervisor::awake`]); the main session never hibernates.
 
 mod child;
 mod hibernate;
+mod lines;
 pub mod process;
 pub mod store;
 pub mod tmpdir;
-pub mod trim;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use overlord_core::{Clock, Env, Error};
@@ -34,7 +34,6 @@ use tokio::sync::{mpsc, oneshot, watch};
 use hibernate::{home_paths, own_homes, trim_off_lock};
 use process::Processes;
 use store::{StoredEntry, exited_mid_turn, orphan_alive, read_store, write_store};
-use trim::Descend;
 
 use super::agent_commands::AgentCommand;
 use super::backend::{AskSink, Backend, BoxFuture, WatchStream};
@@ -42,8 +41,10 @@ use super::frames::Protocol;
 use super::protocol::{Foreground, ReadyProtocol, StatusReply};
 use super::watch::{EventTail, Queue, WatchCursor, WatchFrame};
 use crate::daemon::events::{DaemonEvent, DaemonEvents};
+use crate::locks::lock;
 use crate::mesh::Irc;
 use crate::store::sessions::NoRecord;
+use crate::trim::Descend;
 use overlord_node_proto::session::{
     AskReply, ContextUsage, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior,
 };
@@ -392,8 +393,13 @@ fn spawn(future: impl Future<Output = ()> + Send + 'static) {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+/// The session's entry once its child finished its handshake; refused otherwise.
+fn ready_entry<'a>(state: &'a State, session: &str) -> Result<&'a Entry, Error> {
+    state
+        .entries
+        .get(session)
+        .filter(|e| e.ready && e.child.is_some())
+        .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))
 }
 
 /// A response's `data` field as a string, when it is one.
@@ -1511,12 +1517,39 @@ impl Supervisor {
 
     /// The session's entry id, when its child finished its handshake; refused otherwise.
     fn ready(&self, session: &str) -> Result<u64, Error> {
-        self.lock()
-            .entries
-            .get(session)
-            .filter(|e| e.ready && e.child.is_some())
-            .map(|e| e.id)
-            .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))
+        ready_entry(&self.lock(), session).map(|e| e.id)
+    }
+
+    /// The child's `get_state` answer.
+    async fn get_state(&self, session: &str, id: u64) -> Result<Value, Error> {
+        self.request(
+            session,
+            Some(id),
+            json!({ "type": "get_state" }),
+            COMMAND_TIMEOUT,
+        )
+        .await
+    }
+
+    /// A ready child between turns, for an in-place switch (`what` names it for [`Supervisor::awake`]): its entry id
+    /// and session file. Refused while it holds a form or its `get_state` does not read settled.
+    async fn settled(&self, session: &str, what: &str) -> Result<(u64, Option<String>), Error> {
+        self.awake(session, what).await?;
+        let (id, session_file) = {
+            let state = self.lock();
+            let entry = ready_entry(&state, session)?;
+            if !entry.forms.is_empty() {
+                return Err(Error::refused(format!(
+                    "rpc {session}: it holds a form, so its turn is not over"
+                )));
+            }
+            (entry.id, entry.session.clone())
+        };
+        let before = self.get_state(session, id).await?;
+        if before.get("isSettled").and_then(Value::as_bool) != Some(true) {
+            return Err(Error::refused(format!("rpc {session}: mid-turn")));
+        }
+        Ok((id, session_file))
     }
 
     /// The child's pid and argv, while it runs; a hibernated session is resumed first, so its pid is the one it runs.
@@ -1595,32 +1628,7 @@ impl Supervisor {
     /// `new_session` aborts the turn; `overlord-peers` vetoes a switch while a turn runs, which covers one started
     /// between the two requests and which the agent answers `cancelled`. Returns the new session file.
     pub async fn fresh_session(&self, session: &str) -> Result<String, Error> {
-        self.awake(session, "a fresh session").await?;
-        let (id, parent) = {
-            let state = self.lock();
-            let entry = state
-                .entries
-                .get(session)
-                .filter(|e| e.ready && e.child.is_some())
-                .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))?;
-            if !entry.forms.is_empty() {
-                return Err(Error::refused(format!(
-                    "rpc {session}: it holds a form, so its turn is not over"
-                )));
-            }
-            (entry.id, entry.session.clone())
-        };
-        let before = self
-            .request(
-                session,
-                Some(id),
-                json!({ "type": "get_state" }),
-                COMMAND_TIMEOUT,
-            )
-            .await?;
-        if before.get("isSettled").and_then(Value::as_bool) != Some(true) {
-            return Err(Error::refused(format!("rpc {session}: mid-turn")));
-        }
+        let (id, parent) = self.settled(session, "a fresh session").await?;
         let mut command = json!({ "type": "new_session" });
         if let (Some(parent), Some(map)) = (parent, command.as_object_mut()) {
             map.insert("parentSession".to_owned(), Value::from(parent));
@@ -1633,14 +1641,7 @@ impl Supervisor {
                 "rpc {session}: the session refused the switch, a turn started"
             )));
         }
-        let after = self
-            .request(
-                session,
-                Some(id),
-                json!({ "type": "get_state" }),
-                COMMAND_TIMEOUT,
-            )
-            .await?;
+        let after = self.get_state(session, id).await?;
         let Some(session_file) = str_of(&after, "sessionFile") else {
             return Err(Error::refused(format!(
                 "rpc {session}: no session file after new_session"
@@ -1655,33 +1656,7 @@ impl Supervisor {
     /// back; refused unless that is `dir`. The entry's spec then runs in `dir`, so a crash restart stays there. Refused
     /// while it runs a turn or holds a form. Returns the cwd read back.
     pub async fn move_session(&self, session: &str, dir: &str) -> Result<String, Error> {
-        self.awake(session, "a move").await?;
-        let id = {
-            let state = self.lock();
-            let entry = state
-                .entries
-                .get(session)
-                .filter(|e| e.ready && e.child.is_some())
-                .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))?;
-            if !entry.forms.is_empty() {
-                return Err(Error::refused(format!(
-                    "rpc {session}: it holds a form, so its turn is not over"
-                )));
-            }
-            entry.id
-        };
-        let get_state = || {
-            self.request(
-                session,
-                Some(id),
-                json!({ "type": "get_state" }),
-                COMMAND_TIMEOUT,
-            )
-        };
-        let before = get_state().await?;
-        if before.get("isSettled").and_then(Value::as_bool) != Some(true) {
-            return Err(Error::refused(format!("rpc {session}: mid-turn")));
-        }
+        let (id, _) = self.settled(session, "a move").await?;
         self.request(
             session,
             Some(id),
@@ -1714,7 +1689,7 @@ impl Supervisor {
             }
             self.persist(&state);
         }
-        match get_state().await {
+        match self.get_state(session, id).await {
             Ok(after) => self.record_session(session, id, &after, true),
             Err(e) => self.log(&format!(
                 "rpc: {session}: moved to {dir}, its session file unread: {}",

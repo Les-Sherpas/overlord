@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use overlord_core::Error;
 use overlord_core::jobs::JOBS;
+use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 use serde_json::{Map, Value, json};
 
@@ -27,11 +28,10 @@ struct Target {
 }
 
 /// The key's live workers, then each standing session, with the pane the db records.
-fn sessions_of(s: &Swarm, key: &str) -> Result<Vec<(String, Option<String>)>, Error> {
-    let db = s.db();
-    Ok(sessions(&db, key, ListOptions::default())?
+fn sessions_of(db: &Db, key: &str) -> Result<Vec<(String, Option<String>)>, Error> {
+    Ok(sessions(db, key, ListOptions::default())?
         .into_iter()
-        .chain(standing_sessions(&db, key)?)
+        .chain(standing_sessions(db, key)?)
         .map(|a| (a.name, a.pane))
         .collect())
 }
@@ -41,7 +41,8 @@ async fn targets_of(s: &Swarm, key: &str) -> Result<Vec<Target>, Error> {
     let main = main_session(&s.db(), key)?;
     let mut targets = Vec::new();
     let mut seen = BTreeSet::new();
-    for (session, pane) in sessions_of(s, key)? {
+    let recorded = sessions_of(&s.db(), key)?;
+    for (session, pane) in recorded {
         let Some(pane) = pane.filter(|p| !p.is_empty()) else {
             continue;
         };

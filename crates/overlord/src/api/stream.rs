@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use axum::response::sse::{Event, Sse};
@@ -21,6 +21,7 @@ use super::routes::panel::Processes;
 use super::schema::StreamChanged;
 use super::topics::{backstop, host_prints, is_artifact_topic, is_session_topic, workspace_prints};
 use super::{ApiError, Shared};
+use crate::locks::lock;
 
 /// How often the fingerprints are taken while a stream is open.
 pub const TICK: Duration = Duration::from_secs(1);
@@ -154,10 +155,7 @@ impl ChangeHub {
     }
 
     fn watched(&self) -> MutexGuard<'_, Watched> {
-        self.0
-            .watched
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.0.watched)
     }
 
     /// Whether the tick runs now.

@@ -121,6 +121,24 @@ async fn the_last_request_is_mimics_for_the_agents_conversation_and_get_state_is
     fake.set_requests(Some(json!({ "requests": [] })));
     assert_eq!(get(&api, &path).await.json(), json!({ "request": null }));
     assert_eq!(get_states(&f), 2);
+    // A child that stopped drops its conversation: the same session file run again is asked again.
+    let mut stopped = running("/s/cid-2.jsonl");
+    stopped.running = false;
+    f.rpc
+        .0
+        .lock()
+        .unwrap()
+        .children
+        .insert(WORKER.to_owned(), Some(stopped));
+    assert_eq!(get(&api, &path).await.status, StatusCode::CONFLICT);
+    f.rpc
+        .0
+        .lock()
+        .unwrap()
+        .children
+        .insert(WORKER.to_owned(), Some(running("/s/cid-2.jsonl")));
+    assert_eq!(get(&api, &path).await.json(), json!({ "request": null }));
+    assert_eq!(get_states(&f), 3);
 }
 
 #[tokio::test]

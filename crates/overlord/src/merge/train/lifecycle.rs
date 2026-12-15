@@ -10,7 +10,7 @@ use super::{
     Train, TrainState, assembling_of, members_of_train, register_carried, requeue_carried,
     train_of_id, train_of_pr, train_of_slot_no,
 };
-use crate::merge::slots::{Slot, SlotState, drop_carried_depends, event, slot_of_no};
+use crate::merge::slots::{Slot, SlotState, drop_carried_depends, event, event_kind, slot_of_no};
 use crate::store::sessions::{GONE_SECONDS, read_session};
 
 /// Write and return the train row of slot `slot`: the one recorded (reopened, or re-pointed to `slot`), else a new one
@@ -357,7 +357,7 @@ pub fn end_train(
         )?;
         let ended = train_of_id(db, key, id)?.unwrap_or(row);
         if let Some(slot_no) = ended.slot_no {
-            event(db, key, slot_no, now, "train-ended", note)?;
+            event(db, key, slot_no, now, event_kind::TRAIN_ENDED, note)?;
         }
         Ok((ended, out))
     })

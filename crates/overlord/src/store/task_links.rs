@@ -42,6 +42,56 @@ impl How {
     }
 }
 
+/// Where a link stands, as `task_links.state` stores it: `pending` until its merge slot's pull request exists, then
+/// GitHub's word for it (`open`, `merged`, `closed`), or `refused`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkState {
+    Pending,
+    Open,
+    Merged,
+    Closed,
+    Refused,
+}
+
+impl LinkState {
+    pub const ALL: [LinkState; 5] = [
+        LinkState::Pending,
+        LinkState::Open,
+        LinkState::Merged,
+        LinkState::Closed,
+        LinkState::Refused,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            LinkState::Pending => "pending",
+            LinkState::Open => "open",
+            LinkState::Merged => "merged",
+            LinkState::Closed => "closed",
+            LinkState::Refused => "refused",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<LinkState> {
+        LinkState::ALL.into_iter().find(|s| s.as_str() == word)
+    }
+
+    /// Still to land: pending, or open on GitHub ([`left_links`]'s rule).
+    pub fn is_left(self) -> bool {
+        matches!(self, LinkState::Pending | LinkState::Open)
+    }
+}
+
+impl From<PrState> for LinkState {
+    fn from(state: PrState) -> LinkState {
+        match state {
+            PrState::Open => LinkState::Open,
+            PrState::Merged => LinkState::Merged,
+            PrState::Closed => LinkState::Closed,
+        }
+    }
+}
+
 /// One pull request the rule gives to a ticket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claim {
@@ -169,7 +219,7 @@ pub fn upsert(db: &Db, key: &str, row: &Row<'_>, now: f64) -> Result<(), Error> 
                 row.slug,
                 row.repo,
                 row.pr,
-                state_word(row.state),
+                LinkState::from(row.state).as_str(),
                 row.head,
                 row.how.as_str(),
                 row.slot_no,
@@ -196,24 +246,6 @@ pub fn upsert(db: &Db, key: &str, row: &Row<'_>, now: f64) -> Result<(), Error> 
     })
 }
 
-fn state_word(state: PrState) -> &'static str {
-    match state {
-        PrState::Open => "open",
-        PrState::Merged => "merged",
-        PrState::Closed => "closed",
-    }
-}
-
-/// The state a `task_links.state` word names; `None` for `pending` and `refused`, which name no state on GitHub.
-pub fn state_of(word: &str) -> Option<PrState> {
-    match word {
-        "open" => Some(PrState::Open),
-        "merged" => Some(PrState::Merged),
-        "closed" => Some(PrState::Closed),
-        _ => None,
-    }
-}
-
 /// One recorded pull request of a ticket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recorded {
@@ -227,11 +259,11 @@ pub struct Recorded {
 /// The pull requests recorded for `slug`, by repository then number; a link with no pull request yet is not one.
 pub fn recorded(db: &Db, key: &str, slug: &str) -> Result<Vec<Recorded>, Error> {
     let mut stmt = db.conn().prepare(
-        "SELECT repo, pr, state = 'open', branch FROM task_links
+        "SELECT repo, pr, state = ?3, branch FROM task_links
           WHERE workspace=?1 AND slug=?2 AND pr IS NOT NULL ORDER BY repo, pr",
     )?;
     let rows = stmt
-        .query_map(params![key, slug], |r| {
+        .query_map(params![key, slug, LinkState::Open.as_str()], |r| {
             Ok(Recorded {
                 repo: r.get(0)?,
                 number: r.get(1)?,
@@ -345,8 +377,18 @@ pub fn insert_pending(
 ) -> Result<(), Error> {
     db.conn().execute(
         "INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, slot_no, seen_ts)
-         VALUES (?1, ?2, lower(?3), ?4, ?5, NULL, 'pending', 'merge-slot', ?6, ?7)",
-        params![key, slug, repo, base, branch, slot_no, now],
+         VALUES (?1, ?2, lower(?3), ?4, ?5, NULL, ?6, ?7, ?8, ?9)",
+        params![
+            key,
+            slug,
+            repo,
+            base,
+            branch,
+            LinkState::Pending.as_str(),
+            How::MergeSlot.as_str(),
+            slot_no,
+            now
+        ],
     )?;
     Ok(())
 }
@@ -356,8 +398,8 @@ pub fn pending_of_slot(db: &Db, key: &str, slot_no: i64) -> Result<Option<Pendin
     Ok(db
         .conn()
         .query_row(
-            "SELECT repo, branch FROM task_links WHERE workspace=?1 AND slot_no=?2 AND state='pending'",
-            params![key, slot_no],
+            "SELECT repo, branch FROM task_links WHERE workspace=?1 AND slot_no=?2 AND state=?3",
+            params![key, slot_no, LinkState::Pending.as_str()],
             |r| {
                 Ok(Pending {
                     repo: r.get(0)?,
@@ -372,8 +414,8 @@ pub fn pending_of_slot(db: &Db, key: &str, slot_no: i64) -> Result<Option<Pendin
 /// caller's transaction.
 pub fn drop_pending(db: &Db, key: &str, slot_no: i64) -> Result<(), Error> {
     db.conn().execute(
-        "DELETE FROM task_links WHERE workspace=?1 AND slot_no=?2 AND state='pending'",
-        params![key, slot_no],
+        "DELETE FROM task_links WHERE workspace=?1 AND slot_no=?2 AND state=?3",
+        params![key, slot_no, LinkState::Pending.as_str()],
     )?;
     Ok(())
 }
@@ -451,7 +493,7 @@ pub fn settle_slot_link(
 ) -> Result<(), Error> {
     db.conn().execute(
         "UPDATE task_links SET state=?1, seen_ts=?2 WHERE workspace=?3 AND slot_no=?4 AND pr IS NOT NULL",
-        params![state_word(state), now, key, slot_no],
+        params![LinkState::from(state).as_str(), now, key, slot_no],
     )?;
     Ok(())
 }
@@ -512,6 +554,8 @@ pub fn link_of_pr(
 }
 
 /// The link of task `slug`'s pull request `pr`, in whichever repository; the oldest when several repositories have one.
+/// Only `swarm::waiting_on`'s tests read a link this way.
+#[cfg(test)]
 pub fn link_of_task_pr(db: &Db, key: &str, slug: &str, pr: i64) -> Result<Option<i64>, Error> {
     Ok(db
         .conn()
@@ -534,12 +578,12 @@ pub struct Left {
 /// The links of task `slug` still to land: pending, or open (`open_link_sql!`), oldest first.
 pub fn left_links(db: &Db, key: &str, slug: &str) -> Result<Vec<Left>, Error> {
     let mut stmt = db.conn().prepare(concat!(
-        "SELECT p.repo, p.branch, p.pr FROM task_links p WHERE p.workspace=?1 AND p.slug=?2 AND (p.state='pending' OR (",
+        "SELECT p.repo, p.branch, p.pr FROM task_links p WHERE p.workspace=?1 AND p.slug=?2 AND (p.state=?3 OR (",
         open_link_sql!(),
         ")) ORDER BY p.link_id"
     ))?;
     let rows = stmt
-        .query_map(params![key, slug], |r| {
+        .query_map(params![key, slug, LinkState::Pending.as_str()], |r| {
             Ok(Left {
                 repo: r.get(0)?,
                 branch: r.get(1)?,
@@ -573,7 +617,7 @@ pub fn merged_since(db: &Db, key: &str, since: f64) -> Result<Vec<MergedLink>, E
         ", p.pr, p.slot_no, p.merge_sha,
                 EXISTS (SELECT 1 FROM subjects s WHERE s.workspace=p.workspace AND s.slug=p.slug AND s.closed_ts IS NULL)
            FROM task_links p
-          WHERE p.workspace=?1 AND p.state='merged' AND p.merge_sha IS NOT NULL AND p.slot_no IS NOT NULL
+          WHERE p.workspace=?1 AND p.state=?3 AND p.merge_sha IS NOT NULL AND p.slot_no IS NOT NULL
             AND p.pr IS NOT NULL
             AND (SELECT MAX(e.ts) FROM merge_event e WHERE e.workspace=p.workspace AND e.slot_no=p.slot_no
                    AND e.kind IN ",
@@ -582,7 +626,7 @@ pub fn merged_since(db: &Db, key: &str, since: f64) -> Result<Vec<MergedLink>, E
           ORDER BY p.link_id"
     ))?;
     let rows = stmt
-        .query_map(params![key, since], |r| {
+        .query_map(params![key, since, LinkState::Merged.as_str()], |r| {
             Ok(MergedLink {
                 slug: r.get(0)?,
                 repo: r.get(1)?,
@@ -606,10 +650,9 @@ pub struct LinkRow {
     pub base: String,
     pub branch: String,
     pub pr: Option<i64>,
-    /// `pending`, `open`, `merged`, `closed` or `refused`, as stored; a link a merge slot settled as merged reads
-    /// `merged`, one it settled as closed on GitHub `closed` (`open_link_sql!`). `pending` and `open` are exactly the
-    /// links still to land ([`left_links`]).
-    pub state: String,
+    /// As stored; a link a merge slot settled as merged reads `merged`, one it settled as closed on GitHub `closed`
+    /// (`open_link_sql!`). `pending` and `open` are exactly the links still to land ([`left_links`]).
+    pub state: LinkState,
     pub slot_no: Option<i64>,
     pub merge_sha: Option<String>,
 }
@@ -617,7 +660,7 @@ pub struct LinkRow {
 impl LinkRow {
     /// Still to land: pending, or open on GitHub ([`left_links`]'s rule, read off the row).
     pub fn left(&self) -> bool {
-        self.state == "pending" || self.state == "open"
+        self.state.is_left()
     }
 }
 
@@ -641,6 +684,7 @@ macro_rules! link_row_sql {
 }
 
 fn link_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LinkRow> {
+    let state: String = r.get(6)?;
     Ok(LinkRow {
         link_id: r.get(0)?,
         slug: r.get(1)?,
@@ -648,7 +692,13 @@ fn link_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LinkRow> {
         base: r.get(3)?,
         branch: r.get(4)?,
         pr: r.get(5)?,
-        state: r.get(6)?,
+        state: LinkState::parse(&state).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                6,
+                rusqlite::types::Type::Text,
+                format!("not a link state: {state}").into(),
+            )
+        })?,
         slot_no: r.get(7)?,
         merge_sha: r.get(8)?,
     })
@@ -684,13 +734,15 @@ pub fn links_of_tasks(db: &Db, key: &str, slugs: &[String]) -> Result<Vec<LinkRo
 pub fn merged_links(db: &Db, key: &str, slug: &str) -> Result<Vec<(String, i64)>, Error> {
     let mut stmt = db.conn().prepare(concat!(
         "SELECT p.repo, p.pr FROM task_links p WHERE p.workspace=?1 AND p.slug=?2 AND p.pr IS NOT NULL
-           AND (p.state='merged' OR ",
+           AND (p.state=?3 OR ",
         crate::merge::slots::link_merged_by_slot_sql!(),
         ")
          ORDER BY p.link_id"
     ))?;
     let rows = stmt
-        .query_map(params![key, slug], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map(params![key, slug, LinkState::Merged.as_str()], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -708,9 +760,14 @@ pub(crate) fn link_slot(db: &Db, key: &str, slot_no: i64) {
     db.conn()
         .execute(
             "INSERT OR IGNORE INTO task_links (workspace, slug, repo, base, branch, pr, state, how, slot_no, seen_ts)
-             SELECT workspace, slug, repo, base, '', pr, 'open', 'merge-slot', slot_no, 0
+             SELECT workspace, slug, repo, base, '', pr, ?3, ?4, slot_no, 0
                FROM merge_slot WHERE workspace=?1 AND slot_no=?2 AND pr IS NOT NULL",
-            params![key, slot_no],
+            params![
+                key,
+                slot_no,
+                LinkState::Open.as_str(),
+                How::MergeSlot.as_str()
+            ],
         )
         .unwrap_or_else(|e| panic!("link slot {slot_no}: {e}"));
 }
@@ -825,6 +882,11 @@ mod tests {
             .unwrap();
         let rows = links_of_tasks(&db, "w", &["t".to_owned()]).unwrap();
         let states: Vec<&str> = rows.iter().map(|r| r.state.as_str()).collect();
+        assert!(
+            LinkState::ALL
+                .into_iter()
+                .all(|s| LinkState::parse(s.as_str()) == Some(s))
+        );
         assert_eq!(
             states,
             ["open", "merged", "closed", "pending", "merged", "refused"]

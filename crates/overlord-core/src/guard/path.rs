@@ -1,6 +1,6 @@
-//! node's `path.resolve(cwd, p)` and `path.basename(p)` as the guard's TS calls them (`src/guard/**`): lexical, on
-//! POSIX paths, no filesystem read. Left out: node's fallback to `process.cwd()` for a relative `cwd` (the guard
-//! always passes an absolute one) and `basename`'s suffix argument (never used).
+//! `resolve(cwd, p)` and `basename(p)`, as node's `path.resolve` and `path.basename` compute them: lexical, on POSIX
+//! paths, no filesystem read. `cwd` is always absolute (no fallback to the process's directory), and `basename` takes
+//! no suffix.
 
 /// `path` against `cwd`: an absolute `path` as it is, else `cwd/path`; `.` and `..` folded (`..` stays at the root),
 /// no trailing slash but on `/` itself. An empty `path` gives `cwd`, normalized.

@@ -14,7 +14,7 @@ use crate::merge::ci::is_ignored;
 use crate::merge::gh::ignored_checks;
 use crate::merge::slots::{SlotState, review_gate, review_label, slot_of_no};
 use crate::store::task_link_checks::{LinkCheck, checks_of, checks_of_tasks, usual_seconds};
-use crate::store::task_links::{LinkRow, links_of_tasks};
+use crate::store::task_links::{LinkRow, LinkState, links_of_tasks};
 
 /// A failed check of a link's head.
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
@@ -193,7 +193,7 @@ fn view_of(db: &Db, key: &str, row: LinkRow, checks: LinkChecks) -> Result<TaskL
         base: row.base,
         branch: row.branch,
         pr: row.pr,
-        state: row.state,
+        state: row.state.as_str().to_owned(),
         merge_sha: row.merge_sha,
     })
 }
@@ -219,7 +219,7 @@ pub fn task_links(
     for row in links_of_tasks(db, key, slugs)? {
         let (task, any_left) = by_task.entry(row.slug.clone()).or_default();
         *any_left |= row.left();
-        task.all_merged |= row.state == "merged";
+        task.all_merged |= row.state == LinkState::Merged;
         let of_repo = usual.get(&row.repo);
         let view = checks_view(checks.remove(&row.link_id), &ignored, |name| {
             of_repo.and_then(|checks| checks.get(name)).copied()

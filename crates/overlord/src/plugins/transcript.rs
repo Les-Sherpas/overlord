@@ -8,7 +8,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::api::transcript::{Role, Transcript, TranscriptEntry};
+use crate::api::transcript::Transcript;
+use crate::session_files::transcript::{Role, TranscriptEntry};
 
 /// What a transcript entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]

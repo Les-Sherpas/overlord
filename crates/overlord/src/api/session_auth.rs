@@ -2,7 +2,7 @@
 //! session's cookie, rotated at half-life), and the guard a session's mutation passes: a listed origin, the session's
 //! CSRF token, the per-address and per-session action buckets.
 
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, OnceLock};
 
 use axum::http::StatusCode;
 use overlord_core::Env;
@@ -11,6 +11,7 @@ use super::auth::limits::Limiter;
 use super::auth::sessions::{SESSION_SECONDS, Session, same_token, session_for};
 use super::http::{Call, Principal, Refusal};
 use super::web::{WebDeps, configured_origins};
+use crate::locks::lock;
 use crate::store::tokens::{TokenOwner, token_owner};
 
 /// The buckets every browser mutation spends, the ceremonies' own, and the origins CORS and the guards accept.
@@ -105,10 +106,7 @@ pub fn ip_of(call: &Call, guards: &WebGuards, web: &WebDeps) -> Option<String> {
         .map(|ip| ip.strip_prefix("::ffff:").unwrap_or(ip).to_owned());
     let forwarded = call.header("x-forwarded-for");
     if forwarded.is_some() && web.trusted_proxy.is_none() {
-        let mut warned = guards
-            .warned_proxy
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut warned = lock(&guards.warned_proxy);
         if !*warned {
             *warned = true;
             tracing::info!(

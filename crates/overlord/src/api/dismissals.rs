@@ -6,16 +6,18 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use overlord_core::Error;
 use overlord_core::state::StateDir;
+
+use crate::locks::lock;
 
 /// Held across each read-modify-write of a dismissals file.
 static WRITING: Mutex<()> = Mutex::new(());
 
 fn writing() -> MutexGuard<'static, ()> {
-    WRITING.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&WRITING)
 }
 
 /// The workspace's dismissals file: its key without the outer slashes, the inner ones dashes.
@@ -35,7 +37,9 @@ pub fn read_dismissed(dir: &StateDir, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// Replaced whole, through a temp file: a reader never sees half a set.
+/// Replaced whole, through a temp file: a reader never sees half a set. Production writes through [`dismiss`]
+/// and [`forget_cleared`]; tests seed the file with this.
+#[cfg(test)]
 pub fn write_dismissed(dir: &StateDir, key: &str, dismissed: &[String]) -> Result<(), Error> {
     let _writing = writing();
     replace(dir, key, dismissed)

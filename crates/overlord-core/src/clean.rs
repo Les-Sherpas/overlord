@@ -19,7 +19,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::guard::path::basename;
 use crate::guard::rules::context::assignment;
-use crate::guard::rules::programs::{SHELLS, unwrap};
+use crate::guard::rules::programs::{SHELLS, Wrapped, find_exec_bodies, unwrap};
 use crate::guard::shell::{Command, ParseLimits, Script, Segment, literal, parse};
 
 /// What every match becomes.
@@ -361,8 +361,10 @@ fn transform_in_words(words: &[String], cmd: &Command, depth: usize) -> Option<S
     let (head, rest) = words.get(start..)?.split_first()?;
     let name = basename(head);
     let name = name.as_str();
-    if let Some(unwrapped) = unwrap(name, rest) {
-        return unwrapped.and_then(|inner| transform_in_words(&inner, cmd, depth + 1));
+    match unwrap(name, rest) {
+        Wrapped::NotAWrapper => {}
+        Wrapped::RunsNothing => return None,
+        Wrapped::Runs(inner) => return transform_in_words(&inner, cmd, depth + 1),
     }
     if TRANSFORMS.contains(&name) {
         return Some(name.to_owned());
@@ -417,23 +419,7 @@ fn transform_in_shell(args: &[String], cmd: &Command, fish: bool, depth: usize) 
 
 /// `find ... -exec PROGRAM ARGS ;` (also `-execdir`, `-ok`, `-okdir`) runs PROGRAM.
 fn transform_in_find(args: &[String], cmd: &Command, depth: usize) -> Option<String> {
-    let mut at = 0;
-    while let Some(arg) = args.get(at) {
-        at += 1;
-        if matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
-            let inner: Vec<String> = args
-                .get(at..)
-                .unwrap_or_default()
-                .iter()
-                .take_while(|a| !matches!(a.as_str(), ";" | "+"))
-                .cloned()
-                .collect();
-            if let found @ Some(_) = transform_in_words(&inner, cmd, depth + 1) {
-                return found;
-            }
-        }
-    }
-    None
+    find_exec_bodies(args).find_map(|body| transform_in_words(body, cmd, depth + 1))
 }
 
 #[cfg(test)]

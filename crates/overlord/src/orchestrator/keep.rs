@@ -20,7 +20,7 @@ use crate::profile::Profile;
 use crate::rpc::backend::BoxFuture;
 use crate::session_host::SessionPane;
 use crate::store::sessions::{Session, standing_sessions};
-use crate::store::stored::stored_int;
+use crate::store::stored::stored_seconds;
 use crate::store::workspaces::{is_stopped, list_workspaces};
 use crate::swarm::Swarm;
 use crate::swarm::spawn::{SpecialSpawn, spawn_special};
@@ -54,16 +54,6 @@ pub const SWEEPER: Standing = Standing {
     profile: Profile::Sweeper,
     wanted: sweeper_on,
 };
-
-/// A whole number of seconds setting as `f64`: every backoff of a standing keeper is seconds, far below `2^53`.
-#[allow(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "a stored number of seconds, far below f64's exact range"
-)]
-pub(crate) fn seconds(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64, Error> {
-    Ok(stored_int(db, key, id, fallback)? as f64)
-}
 
 /// Whether a standing session's pane is alive, from the session host's answer to its `status` (none: the session has
 /// no pane, so it is not). An error is the session host's silence, which says nothing of the pane.
@@ -141,7 +131,7 @@ pub async fn keep_standing(
         let row: Option<Session> = standing_sessions(&db, key)?
             .into_iter()
             .find(|a| a.profile == Some(standing.profile));
-        let backoff = seconds(&db, key, SPAWN_BACKOFF_SETTING, SPAWN_BACKOFF_SECONDS)?;
+        let backoff = stored_seconds(&db, key, SPAWN_BACKOFF_SETTING, SPAWN_BACKOFF_SECONDS)?;
         (row, (standing.wanted)(&db, key)?, backoff)
     };
     let mut out = Vec::new();

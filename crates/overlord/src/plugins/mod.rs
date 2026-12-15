@@ -25,7 +25,7 @@ pub mod transcript;
 use frame::PluginGrant;
 use overlord_core::Env;
 
-use crate::lavish::capability::Capabilities;
+use crate::capability::Capabilities;
 
 /// The plugin contract's major version this build serves.
 pub const CONTRACT_MAJOR: u32 = 1;

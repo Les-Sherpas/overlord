@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use overlord_core::Error;
+use overlord_core::clock::to_ms;
 use overlord_core::http::encode_uri_component;
 use overlord_core::state::StateDir;
 
@@ -19,12 +20,13 @@ use crate::api::http::{ApiError, Call, Reply, Shared, ok};
 use crate::api::reads::{AgentCounts, SessionStatusView, agent_counts_json, session_status};
 use crate::api::schema::{self, MaybeProject, Project};
 use crate::api::{ApiDeps, dismissals};
+use crate::locks::lock;
 use crate::mimic::Reads;
 use crate::mimic::requests::{ServedRequest, last_request};
 use crate::mimic::state::MimicState;
 use crate::rpc::agent_commands::AgentCommand;
 use crate::store::workspaces::{WorkspaceListing, list_workspaces};
-use crate::swarm::alerts::current_alerts;
+use crate::swarm::alerts::{PaneRead, alerts_now};
 use crate::swarm::panel_read::{PanelRead, panel_read};
 use crate::swarm::table::{TableTicket, table_json};
 use crate::usage::status::{MimicApi, MimicRead, StatusReader, UsageStatus};
@@ -80,7 +82,7 @@ pub(crate) async fn snapshot(deps: &Shared, project: &str) -> Result<Snapshot, A
     let at = deps.now();
     let panel = panel_read(&deps.swarm, project, at).await?;
     let dir = StateDir::resolve(&deps.env)?;
-    let live: BTreeSet<String> = current_alerts(&deps.swarm, project, at, false)
+    let live: BTreeSet<String> = alerts_now(&deps.swarm, project, at, PaneRead::ReadOnly)
         .await?
         .into_iter()
         .map(|alert| alert.key)
@@ -190,20 +192,21 @@ pub struct LastRequest {
 }
 
 /// The id omp sends Mimic for `session`'s conversation: the cached one while its child runs the same session file,
-/// else `get_state`'s `sessionId`, cached.
+/// else `get_state`'s `sessionId`, cached. A session whose child no longer runs leaves the cache.
 async fn conversation_id(deps: &ApiDeps, session: &str) -> Result<String, Error> {
-    let file = deps
+    let cache = &deps.seams.reads.conversations;
+    let running = deps
         .rpc
         .status(session)
         .await?
         .status
         .filter(|s| s.running)
-        .and_then(|s| s.session)
-        .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))?;
-    let cache = &deps.seams.reads.conversations;
-    let held = cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .and_then(|s| s.session);
+    let Some(file) = running else {
+        lock(cache).remove(session);
+        return Err(Error::refused(format!("rpc {session} is not running")));
+    };
+    let held = lock(cache)
         .get(session)
         .filter(|c| c.file == file)
         .map(|c| c.id.clone());
@@ -217,16 +220,13 @@ async fn conversation_id(deps: &ApiDeps, session: &str) -> Result<String, Error>
         .filter(|id| !id.is_empty())
         .ok_or_else(|| Error::refused(format!("rpc {session}: get_state answered no sessionId")))?
         .to_owned();
-    cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(
-            session.to_owned(),
-            Conversation {
-                file,
-                id: id.clone(),
-            },
-        );
+    lock(cache).insert(
+        session.to_owned(),
+        Conversation {
+            file,
+            id: id.clone(),
+        },
+    );
     Ok(id)
 }
 
@@ -495,7 +495,7 @@ async fn usage_status(call: Call, Query(_): Query<Project>) -> Result<Reply, Api
 /// `GET /usage/status`'s answer, which the change stream's `usage` topic fingerprints.
 pub(crate) async fn usage_json(deps: &ApiDeps) -> Result<UsageStatus, ApiError> {
     let reader = status_reader(deps);
-    Ok(reader.read(deps.now() * 1000.0).await)
+    Ok(reader.read(to_ms(deps.now())).await)
 }
 
 #[utoipa::path(
@@ -537,7 +537,7 @@ pub(crate) async fn mimic_state(
 )]
 async fn mimic(call: Call, Query(_): Query<Project>) -> Result<Reply, ApiError> {
     // The workspace stays a required query, as for the usage status, though Mimic is the host's.
-    ok(mimic_state(&call.deps, call.now() * 1000.0).await?)
+    ok(mimic_state(&call.deps, to_ms(call.now())).await?)
 }
 
 #[utoipa::path(

@@ -6,7 +6,7 @@
 //! Once no session works in it any more (its holder retired, or it had none) and no open ticket records it, the closed
 //! ticket's git worktree goes too ([`remove_clean_worktree`]) when it is clean: nothing uncommitted, nothing untracked;
 //! its branch stays. A dirty one is kept, its build output trimmed (`CACHEDIR.TAG`-signed directories,
-//! [`crate::rpc::supervisor::trim`]), and a log line says why.
+//! [`crate::trim`]), and a log line says why.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,9 +22,9 @@ use super::tickets::{CloseHook, HookFuture};
 use super::worktree::{WorktreeRemoval, remove_clean_worktree};
 use crate::locks::lock;
 use crate::profile::Profile;
-use crate::rpc::supervisor::trim::{self, Descend};
 use crate::store::sessions::{read_session, session_load};
 use crate::store::tickets::Closed;
+use crate::trim::{self, Descend};
 
 /// The close hook that retires the closed ticket's worker session, then removes its clean worktree. `exec` runs git:
 /// none means the real one.
