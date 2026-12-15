@@ -30,8 +30,8 @@ holds no secret but runs in it too: its GitHub OIDC token, whose subject is
 `repo:Les-Sherpas/overlord:environment:release` only in that environment, proves the credential broker's workload
 `overlord-release` (sesame's public listener, `SESAME_AUTH=github-actions`), which vends its AWS roles and read tokens.
 `scripts/gha-trust.test.ts` fails the gate when a job references a secret outside it or in its job `env`, when the
-release signs ad hoc or builds Overlord.app without its Developer ID and notarising scripts (notarisation runs once the
-`MACOS_NOTARY_*` secrets exist), and when a release job attaches files without attesting their
+release signs ad hoc, builds Overlord.app without its Developer ID and notarising scripts and its `stapler validate` and
+`spctl --assess` checks, or keeps a path that skips them, and when a release job attaches files without attesting their
 build provenance. The rust gates run `cargo deny check advisories sources` (`deny.toml`). Everything else uses the workflow's own token, read-only by default, with a
 job-level `permissions` where a job writes (`release / release-pr` opens the release pull request with it, so the
 repository setting "Allow GitHub Actions to create and approve pull requests" stays on; `release / release-gates`

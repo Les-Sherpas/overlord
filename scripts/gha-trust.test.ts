@@ -254,14 +254,18 @@ env -i bun gh-app-token.ts --repo o/r --out .ci-tokens/release-read`),
       name: "identity",
       run: 'codesign --force --sign "$sha" --options runtime "$app"',
     };
+    const checks = {
+      name: "check",
+      run: 'xcrun stapler validate "$app"\nspctl --assess --type execute "$app"',
+    };
     expect(
       check({
         "release.yml": {
           on: { push: { branches: ["main"] } },
           jobs: {
-            shipped: { steps: [build, sign, notarize, identity] },
-            "ad-hoc": { steps: [build, adHoc] },
-            "signed-only": { steps: [build, sign] },
+            shipped: { steps: [build, sign, notarize, identity, checks] },
+            "ad-hoc": { steps: [build, adHoc, checks] },
+            "signed-only": { steps: [build, sign, checks] },
           },
         },
         "pr.yml": { on: { pull_request: {} }, jobs: { macos: { steps: [build, adHoc] } } },

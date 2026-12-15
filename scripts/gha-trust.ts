@@ -22,9 +22,11 @@
  * - No job puts a secret in its own `env`: every step would get it, the ones running third-party code (apt-get, a
  *   build) included. A secret goes in the `env` of the one step that spends it.
  * - The release workflow signs nothing ad hoc (`--sign -`), and the job that builds Overlord.app (`build-app.sh`)
- *   signs it with the Developer ID (`developer-id-sign.sh`) and runs the notarising script (`notarize.sh`, which the
- *   workflow skips with a notice until the notary secrets exist): Macs install what it ships, and an ad hoc app is one
- *   anybody could have built.
+ *   signs it with the Developer ID (`developer-id-sign.sh`), notarises and staples it (`notarize.sh`) and checks the
+ *   ticket (`stapler validate`) and Gatekeeper's verdict (`spctl --assess`): Macs install what it ships, an ad hoc app
+ *   is one anybody could have built, and an unnotarised one Gatekeeper refuses. No fallback ships without them: a step
+ *   running one has no `if` or `continue-on-error`, never swallows its failure (`|| true`), and no script reads the
+ *   `MACOS_NOTARY_*` variables, which only `notarize.sh` reads, so none can branch on whether the key is set.
  * - The release workflow attests the build provenance (`actions/attest-build-provenance`) in every job that attaches
  *   files to the release (`gh release upload`, `gh-release-asset.ts`).
  *
@@ -73,6 +75,10 @@ const AD_HOC_SIGN = /--sign\s+-(?:\s|$)/mu;
 const APP_BUILD = "build-app.sh";
 const APP_SIGN = "developer-id-sign.sh";
 const APP_NOTARIZE = "notarize.sh";
+const APP_NOTARY_CHECKS = ["stapler validate", "spctl --assess"];
+const NOTARY_GATES = [APP_NOTARIZE, ...APP_NOTARY_CHECKS];
+const NOTARY_SECRET_READ = /\$\{?MACOS_NOTARY_/u;
+const SWALLOWED_FAILURE = /\|\|\s*(?:true|:)\s*(?:#.*)?$/u;
 const RELEASE_ATTACH = /gh release upload|gh-release-asset\.ts/u;
 const ATTEST_USES = /^actions\/attest-build-provenance@/u;
 
@@ -145,6 +151,13 @@ export function trustViolations(workflows: ReadonlyMap<string, unknown>): string
             if (!runs.some((run) => run.includes(needed))) {
               violations.push(
                 `${where} builds Overlord.app but never runs ${needed}: a release app is Developer ID signed and notarised, or the release fails. Run packaging/release/${needed} on it.`,
+              );
+            }
+          }
+          for (const check of APP_NOTARY_CHECKS) {
+            if (!runs.some((run) => run.includes(check))) {
+              violations.push(
+                `${where} builds Overlord.app but never runs \`${check}\` on it: a release app's stapled ticket and Gatekeeper's verdict are checked, or the release fails. Run \`xcrun stapler validate\` and \`spctl --assess --type execute\` on the unpacked app.`,
               );
             }
           }
