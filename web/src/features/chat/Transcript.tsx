@@ -23,6 +23,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useReading } from "@/features/reading/reading";
 import { TableEmpty } from "@/features/table/TableEmpty";
 import { scrollBehavior } from "@/lib/motion";
+import { ActionCard } from "./ActionCard";
 import { AskCard } from "./AskCard";
 import { CiteSelection } from "./CiteSelection";
 import { FLASH } from "./flash";
@@ -250,6 +251,21 @@ function SessionRow({
           html={entry.text}
           pending={pendingByCall.get(call)}
           project={project}
+        />
+      </Anchored>
+    );
+  }
+  if (entry.role === "card" && entry.action_card !== undefined) {
+    const call = entry.call?.id ?? "";
+    return (
+      <Anchored navKey={row.key}>
+        <ActionCard
+          act={act}
+          answer={outcomes.answers.get(call)}
+          card={entry.action_card}
+          followed={outcomes.followed.has(call)}
+          pending={pendingByCall.get(call)}
+          revised={outcomes.revised.has(call)}
         />
       </Anchored>
     );

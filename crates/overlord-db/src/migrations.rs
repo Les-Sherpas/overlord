@@ -1309,6 +1309,17 @@ END;",
              DELETE FROM web_challenges WHERE kind IN ('login', 'register');",
         )
     },
+    // 109: the `card` tool's action cards are kept in `asks` too (`overlord::store::asks::raise_card`), their `html`
+    // the card as JSON, so `asks.kind` admits `card`.
+    &|c: &Connection| {
+        edit_table_sql(
+            c,
+            "asks",
+            "CHECK (kind IN ('form','tool'))",
+            "CHECK (kind IN ('form','tool','card'))",
+            109,
+        )
+    },
 ];
 
 /// Step 107's deletion and table.

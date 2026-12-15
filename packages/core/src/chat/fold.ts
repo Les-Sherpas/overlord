@@ -14,6 +14,7 @@ import type {
   TranscriptEntry,
 } from "@overlord/api/events";
 import { z } from "zod";
+import { type ActionCard, actionCardOf, CARD } from "./action-card";
 import { ASK, formProblem } from "./ask";
 import { type IrcSent, type IrcTo, ircSentOf } from "./irc";
 import { type Card, cardLine, cardOf, TICKET_CARD } from "./ticket-card";
@@ -858,14 +859,34 @@ function ticketCardOf(block: AgentBlock): Card | null {
     : null;
 }
 
+/** The card a `card` call shows; null for any other block, a refused one, or one still streaming. */
+function actionCardOfBlock(block: AgentBlock): ActionCard | null {
+  return block.type === "toolCall" && block.name === CARD
+    ? actionCardOf(argsOf(block.arguments), block.id ?? "")
+    : null;
+}
+
 type Base = Pick<TranscriptEntry, "at" | "id" | "key" | "ts">;
 
-/** A call the chat draws as its own entry, an ask or a ticket card, in place of its tool line; null otherwise. */
+/** A call the chat draws as its own entry, an ask, an action card or a ticket card, in place of its tool line; null otherwise. */
 function shownOf(block: AgentBlock, base: Base): TranscriptEntry | null {
   const call = { id: block.id ?? "" };
   const html = askOf(block);
   if (html !== null) {
     return { ...base, call: { ...call, name: ASK }, role: "ask", text: html };
+  }
+  const action = actionCardOfBlock(block);
+  if (action !== null) {
+    return {
+      ...base,
+      action_card: {
+        ...action,
+        actions: action.actions.map((a) => ({ ...a })),
+      },
+      call: { ...call, name: CARD },
+      role: "card",
+      text: action.title,
+    };
   }
   const card = ticketCardOf(block);
   return card === null
@@ -882,7 +903,10 @@ function shownOf(block: AgentBlock, base: Base): TranscriptEntry | null {
 /** A tool result's entry; none for a shown ask's or card's, which its card replaces, or one that names no call. */
 function resultEntries(m: AgentMessage, base: Base): TranscriptEntry[] {
   // A shown ask's or card's result says nothing the user needs: its card replaces it. A refused one stays, as a failed call.
-  if ((m.toolName === ASK || m.toolName === TICKET_CARD) && m.isError !== true) {
+  if (
+    (m.toolName === ASK || m.toolName === CARD || m.toolName === TICKET_CARD) &&
+    m.isError !== true
+  ) {
     return [];
   }
   const images = imagesOf(m.content);

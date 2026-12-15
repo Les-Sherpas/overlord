@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "overlord-authoring",
+  "version": "1.0.0",
+  "description": "The overlord-plugin skill: how an agent writes, checks and revises an Overlord plugin in the personal plugin workspace."
+}

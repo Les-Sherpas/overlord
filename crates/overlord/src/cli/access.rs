@@ -28,7 +28,6 @@ pub fn access_of(path: &str) -> Option<Access> {
         "version"
         | "upgrade"
         | "doctor"
-        | "plugin check"
         | "notify-sync"
         | "job stats"
         | "job dead"
@@ -131,6 +130,12 @@ pub fn access_of(path: &str) -> Option<Access> {
         // The main session and the session that asked read an ask; the handler refuses any other session.
         | "ask show"
         | "ask list"
+        // Any session shows a card; the verb refuses buttons on any but the main session's (`store::asks::raise_card`).
+        | "ask card"
+        // A plugin's author checks, lints and renders a folder; each reads that folder and writes nothing of the user's.
+        | "plugin check"
+        | "plugin lint"
+        | "plugin screenshot"
         // The caller's own ask, refused unless it is a session placed on a node (checked in the verb).
         | "node ask-approval"
         // The user's password manager: the verbs admit the user, builders and the main session, and refuse every other
@@ -288,7 +293,7 @@ pub fn client_inputs(path: &str) -> ClientInputs {
             secret: true,
             ..none
         },
-        "ask raise" => ClientInputs {
+        "ask raise" | "ask card" => ClientInputs {
             stdin: true,
             ..none
         },

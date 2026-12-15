@@ -6,6 +6,8 @@
 //! its skills and MCP servers load too, which is omp's own loader), and the `plugin-dev:<id>` change topic moves whenever a
 //! file under its `web/` or its `plugin.json` changes, which makes an open frame load again. It is not `plugin:<id>`,
 //! the plugin's storage and settings topic: a frame writing its storage must not reload itself.
+//!
+//! The plugin folders of the personal workspace ([`super::personal`]) are dev folders too, with no setting written.
 
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -13,6 +15,7 @@ use std::time::UNIX_EPOCH;
 use overlord_core::{Env, Error};
 use serde_json::{Value, json};
 
+use super::personal::{personal_root, plugin_folders};
 use crate::config::daemon::daemon_setting;
 
 /// The setting's id, as `overlord config set` takes it.
@@ -63,10 +66,23 @@ fn parse(value: &str, home: &Path) -> Vec<PathBuf> {
 }
 
 /// The folders `plugins.dev_dirs` names, in its order.
-pub fn dev_dirs(env: &Env) -> Result<Vec<PathBuf>, Error> {
+pub fn configured_dev_dirs(env: &Env) -> Result<Vec<PathBuf>, Error> {
     let value = daemon_setting(env, DEV_DIRS_ENV)?.unwrap_or_default();
     check_dev_dirs(&value)?;
     Ok(parse(&value, &env.home()))
+}
+
+/// Every dev folder: the configured ones, then each plugin folder of the personal workspace that none of them names.
+pub fn dev_dirs(env: &Env) -> Result<Vec<PathBuf>, Error> {
+    let mut dirs = configured_dev_dirs(env)?;
+    if let Some(root) = personal_root(env) {
+        for dir in plugin_folders(&root) {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    Ok(dirs)
 }
 
 /// What a dev root's change topic is a print of: the name, size and modification time of its `plugin.json` and of every

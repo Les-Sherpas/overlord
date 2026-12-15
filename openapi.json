@@ -17085,6 +17085,32 @@
           }
         }
       },
+      "ActionCard": {
+        "type": "object",
+        "description": "What a `card` call shows. `id` is the card's own when the call named one, else the tool call's: a card raised again\nwith the same id revises the open one.",
+        "required": [
+          "id",
+          "title",
+          "actions"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CardAction"
+            }
+          }
+        }
+      },
       "AgentCounts": {
         "type": "object",
         "description": "Every workspace's sessions, how many of their omp agents run, and how many subagents (`task` children) those agents\nrun now; `subagents` is null when omp's agent mesh cannot say.",
@@ -17408,7 +17434,7 @@
       },
       "AskJson": {
         "type": "object",
-        "description": "A pending ask as the API and the panel show it: what to ask, and whose. `call` is the main session's `ask` tool call it\ncame from, so the chat draws it in place; a native form has none.",
+        "description": "A pending ask as the API and the panel show it: what to ask, and whose. `call` is the main session's `ask` or `card`\ntool call it came from, so the chat draws it in place; a native form has none. A card's `html` is a form of its\nbuttons ([`card_form_html`]), for the places that answer any ask as a form; the chat draws `card` itself.",
         "required": [
           "session",
           "call",
@@ -17437,6 +17463,9 @@
           },
           "id": {
             "type": "integer"
+          },
+          "card": {
+            "$ref": "#/components/schemas/ActionCard"
           }
         }
       },
@@ -17856,6 +17885,32 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "CardAction": {
+        "type": "object",
+        "description": "One host-drawn button.",
+        "required": [
+          "id",
+          "label",
+          "default",
+          "danger"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "default": {
+            "type": "boolean",
+            "description": "The recommended action: drawn as the primary button."
+          },
+          "danger": {
+            "type": "boolean",
+            "description": "An action that destroys or cannot be undone: drawn as a destructive button."
           }
         }
       },
@@ -26723,6 +26778,10 @@
                     "$ref": "#/components/schemas/Card",
                     "description": "What a ticket card names."
                   },
+                  "action_card": {
+                    "$ref": "#/components/schemas/ActionCard",
+                    "description": "What a `card` call's action card shows: its title, HTML body and buttons."
+                  },
                   "error": {
                     "type": "boolean",
                     "description": "A result that reports its tool failed (`Some` on every result)."
@@ -31033,6 +31092,10 @@
           "card": {
             "$ref": "#/components/schemas/Card",
             "description": "What a ticket card names."
+          },
+          "action_card": {
+            "$ref": "#/components/schemas/ActionCard",
+            "description": "What a `card` call's action card shows: its title, HTML body and buttons."
           },
           "error": {
             "type": "boolean",

@@ -5,8 +5,9 @@ use std::sync::Arc;
 use crate::rpc::backend::AskSink;
 use crate::store::asks::{
     Ask, AskKind, AskLine, AskRecord, AskState, MAX_TOOL_FORM, StoreAsks, ask_of, asks_by_request,
-    asks_of_session, gone_asks, gone_tool_asks, keep_ask, pending_ask_json, pending_asks,
-    raise_tool_ask, reopen_ask, settle_ask, tool_answer_text, undelivered_ask, withdraw_ask,
+    asks_of_session, card_answer_text, gone_asks, gone_tool_asks, keep_ask, pending_ask_json,
+    pending_asks, raise_card, raise_tool_ask, reopen_ask, settle_ask, tool_answer_text,
+    undelivered_ask, withdraw_ask,
 };
 use crate::store::sessions::{NewSession, add_worker};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -486,4 +487,234 @@ fn the_supervisors_sink_keeps_the_mains_form_withdraws_it_and_loses_it_with_its_
     assert_eq!(state("a"), (AskState::Cancelled, Some(T0 + 60.0)));
     assert_eq!(state("b"), (AskState::Gone, Some(T0 + 60.0)));
     assert_eq!(asks_by_request(&db, "c").unwrap(), vec![]);
+}
+
+fn card_args(id: &str, title: &str, actions: bool) -> serde_json::Map<String, serde_json::Value> {
+    let mut args = json!({"id": id, "title": title, "body": "<p>Look</p>"});
+    if actions {
+        args["actions"] = json!([
+            {"id": "ship", "label": "Ship it", "default": true},
+            {"id": "wait", "label": "Wait"}
+        ]);
+    }
+    args.as_object().cloned().unwrap()
+}
+
+#[test]
+fn the_main_sessions_card_with_buttons_is_kept_as_a_card_ask_and_lists_like_any_ask() {
+    let db = world();
+    let raised = raise_card(
+        &db,
+        "Lead",
+        "call-1",
+        &card_args("tasks", "Tasks v1", true),
+        T0,
+    )
+    .unwrap();
+    let id = raised.id.unwrap();
+    let row = ask_of(&db, id).unwrap().unwrap();
+    assert_eq!(
+        (row.kind, row.state, row.request.as_str()),
+        (AskKind::Card, AskState::Pending, "call-1")
+    );
+    assert_eq!(row.action_card(), Some(raised.card.clone()));
+    let pending = pending_ask_json(&db, &["Lead".to_owned()]).unwrap();
+    assert_eq!(pending[0].call.as_deref(), Some("call-1"));
+    assert_eq!(
+        pending[0].card.as_ref().map(|c| c.id.as_str()),
+        Some("tasks")
+    );
+    assert!(
+        pending[0]
+            .html
+            .contains("name=\"action\" value=\"ship\" checked"),
+        "{}",
+        pending[0].html
+    );
+    let record = AskRecord::from(row.clone());
+    assert_eq!((record.kind, record.outcome), ("card", "open"));
+    assert_eq!(AskLine::from(&row).excerpt, "Tasks v1");
+    assert_eq!(
+        raise_card(
+            &db,
+            "Lead",
+            "call-1",
+            &card_args("tasks", "Tasks v1", true),
+            T0 + 1.0
+        )
+        .unwrap()
+        .id,
+        Some(id),
+        "a retried call keeps its row"
+    );
+}
+
+#[test]
+fn a_card_raised_again_with_its_id_is_revised_in_place_and_other_ids_open_beside_it() {
+    let db = world();
+    let first = raise_card(
+        &db,
+        "Lead",
+        "call-1",
+        &card_args("tasks", "Tasks v1", true),
+        T0,
+    )
+    .unwrap()
+    .id;
+    let other = raise_card(
+        &db,
+        "Lead",
+        "call-2",
+        &card_args("notes", "Notes", true),
+        T0 + 1.0,
+    )
+    .unwrap()
+    .id;
+    let revised = raise_card(
+        &db,
+        "Lead",
+        "call-3",
+        &card_args("tasks", "Tasks v2", true),
+        T0 + 2.0,
+    )
+    .unwrap()
+    .id;
+    assert_eq!(revised, first);
+    assert_ne!(other, first);
+    let open = pending_asks(&db, &["Lead".to_owned()]).unwrap();
+    let titles: Vec<(String, String)> = open
+        .iter()
+        .map(|a| (a.request.clone(), a.action_card().unwrap().title))
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            ("call-3".to_owned(), "Tasks v2".to_owned()),
+            ("call-2".to_owned(), "Notes".to_owned())
+        ]
+    );
+    // A tool ask beside the cards supersedes none of them.
+    raise_tool_ask(&db, "Lead", "call-4", "<p>q</p>", T0 + 3.0).unwrap();
+    assert_eq!(pending_asks(&db, &["Lead".to_owned()]).unwrap().len(), 3);
+    // A display-only revision closes the open card of its id: nothing to answer any more.
+    let shown = raise_card(
+        &db,
+        "Lead",
+        "call-5",
+        &card_args("tasks", "Tasks shipped", false),
+        T0 + 4.0,
+    )
+    .unwrap();
+    assert_eq!(shown.id, None);
+    assert_eq!(
+        ask_of(&db, first.unwrap()).unwrap().unwrap().state,
+        AskState::Superseded
+    );
+}
+
+#[test]
+fn a_worker_shows_display_only_cards_and_is_refused_buttons() {
+    let db = world();
+    let shown = raise_card(
+        &db,
+        "Ann",
+        "call-1",
+        &card_args("tasks", "Tasks", false),
+        T0,
+    )
+    .unwrap();
+    assert_eq!((shown.id, shown.card.title.as_str()), (None, "Tasks"));
+    let refused = raise_card(&db, "Ann", "call-2", &card_args("tasks", "Tasks", true), T0)
+        .unwrap_err()
+        .message()
+        .to_owned();
+    assert!(
+        refused.contains("only the main session asks Loup; mail your question to it"),
+        "{refused}"
+    );
+    assert_eq!(
+        pending_asks(&db, &["Ann".to_owned(), "Lead".to_owned()]).unwrap(),
+        vec![]
+    );
+    let bad = raise_card(&db, "Lead", "call-3", &card_args("Bad Id", "t", true), T0)
+        .unwrap_err()
+        .message()
+        .to_owned();
+    assert!(
+        bad.starts_with("the card is not shown: the id \"Bad Id\" is not kebab-case"),
+        "{bad}"
+    );
+}
+
+#[test]
+fn a_cards_answer_names_the_button_the_note_and_a_dismissal_and_refuses_an_unknown_button() {
+    let db = world();
+    let raised = raise_card(
+        &db,
+        "Lead",
+        "call-1",
+        &card_args("tasks", "Tasks v1", true),
+        T0,
+    )
+    .unwrap();
+    let card = raised.card;
+    let chose = |data: serde_json::Value| card_answer_text("call-1", &card, data.as_object());
+    assert_eq!(
+        chose(json!({"action": "ship"})).unwrap(),
+        "[ask call-1] Card \"Tasks v1\": the user chose \"Ship it\" (ship)."
+    );
+    assert_eq!(
+        chose(json!({"action": "wait", "note": "  after lunch  "})).unwrap(),
+        "[ask call-1] Card \"Tasks v1\": the user chose \"Wait\" (wait).\nTheir note: after lunch"
+    );
+    assert_eq!(
+        card_answer_text("call-1", &card, None).unwrap(),
+        "[ask call-1] the user dismissed your card \"Tasks v1\" without choosing. Don't raise it again unless something changed."
+    );
+    assert!(chose(json!({"action": "drop"})).is_err());
+    assert!(chose(json!({"action": "ship", "note": "x".repeat(4_001)})).is_err());
+    let id = raised.id.unwrap();
+    settle_ask(&db, id, AskState::Cancelled, None, Some("user"), T0 + 1.0).unwrap();
+    assert_eq!(ask_of(&db, id).unwrap().unwrap().outcome(), "dismissed");
+}
+
+#[test]
+fn a_card_whose_click_never_reached_the_main_session_is_open_again() {
+    let db = world();
+    let id = raise_card(
+        &db,
+        "Lead",
+        "call-1",
+        &card_args("tasks", "Tasks", true),
+        T0,
+    )
+    .unwrap()
+    .id
+    .unwrap();
+    raise_card(
+        &db,
+        "Lead",
+        "call-2",
+        &card_args("notes", "Notes", true),
+        T0 + 1.0,
+    )
+    .unwrap();
+    settle_ask(
+        &db,
+        id,
+        AskState::Answered,
+        Some(r#"{"action":"ship"}"#),
+        Some("user"),
+        T0 + 2.0,
+    )
+    .unwrap();
+    reopen_ask(&db, id).unwrap();
+    let row = ask_of(&db, id).unwrap().unwrap();
+    assert_eq!(
+        (row.state, row.answer),
+        (AskState::Pending, None),
+        "a card of another id is no newer card of its own"
+    );
+    gone_tool_asks(&db, "Lead").unwrap();
+    assert_eq!(pending_asks(&db, &["Lead".to_owned()]).unwrap(), vec![]);
 }

@@ -519,11 +519,11 @@ async fn logged_extensions(fake: &Fake, last: &str) -> Logs {
 async fn the_extensions_the_child_runs_are_logged_and_the_missing_ones_named_with_what_is_lost() {
     let all = Fake::new().with(
         "FAKE_AGENT_COMMANDS",
-        "overlord-ask,other-ext,overlord-merge-guard,skill:x,overlord-processes,overlord-ticket-card,overlord-peers,overlord-clean",
+        "overlord-ask,other-ext,overlord-card,overlord-merge-guard,skill:x,overlord-processes,overlord-ticket-card,overlord-peers,overlord-clean",
     );
     let logs = logged_extensions(
         &all,
-        "rpc: ProbeAgent extensions loaded: overlord-ask, overlord-merge-guard, overlord-processes, overlord-ticket-card, overlord-peers, overlord-clean",
+        "rpc: ProbeAgent extensions loaded: overlord-ask, overlord-card, overlord-merge-guard, overlord-processes, overlord-ticket-card, overlord-peers, overlord-clean",
     )
     .await;
     assert!(!logs.lines().iter().any(|l| l.contains("MISSING")));

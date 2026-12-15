@@ -4821,6 +4821,33 @@ fn step_105_admits_superseded_and_supersedes_the_open_tool_asks_a_newer_one_foll
     );
 }
 
+/// Step 109: `asks.kind` admits `card`, and an ask kept before it reads back unchanged.
+#[test]
+fn step_109_admits_card_asks() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..108]).unwrap();
+    c.execute_batch(
+        "INSERT INTO asks (id, session, pid, request, html, created_ts, state, kind) VALUES
+           (1, 'Lead', 0, 'a', '<form></form>', 1, 'pending', 'tool');",
+    )
+    .unwrap();
+    let card = "INSERT INTO asks (id, session, pid, request, html, created_ts, kind) VALUES (2, 'Lead', 0, 'b', '{}', 2, 'card')";
+    assert!(c.execute(card, []).is_err(), "the kind is the step's");
+    migrate(&c, MIGRATIONS).unwrap();
+    c.execute(card, []).unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT id || ' ' || kind || ' ' || state FROM asks ORDER BY id"
+        ),
+        ["1 tool pending", "2 card pending"]
+    );
+    assert!(
+        c.execute("UPDATE asks SET kind = 'note' WHERE id = 2", [])
+            .is_err()
+    );
+}
+
 /// Step 106: a link's stored check keeps its row, not queued and with no GitHub times until the next read writes them,
 /// and `check_durations` refuses a negative duration.
 #[test]

@@ -6,14 +6,20 @@
 //!   closes the older as `superseded`, which no answer settles any more.
 //! - `form`: the agent's native, blocking form, which overlordd's supervisor adds when a main session's child raises
 //!   it; a child's exit (or overlordd's own restart, which takes every child with it) leaves it `gone`.
+//! - `card`: the `card` tool's action card with buttons, kept through `overlord ask card` ([`raise_card`]), its `html` the
+//!   card as JSON. A session holds one open card per card id: the same id raised again revises it in place, under the
+//!   newest call; cards of other ids stay open beside it. Its answer is the button the user clicked ([`card_answer_text`]).
+//!   A card without buttons is display-only and never kept.
 //!
 //! Any other session's ask is never kept ([`keep_ask`], [`raise_tool_ask`]): only the main session puts questions to the user.
 //!
 //! Layer 10: the coordinator is gone, so a non-main session's question goes to its workspace's main session alone (TS also
 //! named each attached ticket's coordinator).
 
+use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
+use overlord_core::json::repr;
 use overlord_core::state::iso;
 use overlord_core::{Clock, Error};
 use overlord_db::Db;
@@ -24,6 +30,9 @@ use serde::Serialize;
 use super::sessions::{find_session, main_name, workspace_of_main};
 use crate::locks::lock;
 use crate::rpc::backend::AskSink;
+use crate::session_files::action_card::{
+    ActionCard, MAX_NOTE, action_card_of, action_card_problem,
+};
 use overlord_node_proto::session::Ask as RaisedAsk;
 
 /// A child's `ask` tool form, waiting for the host: the child that raised it (pid) and the agent's id for the request.
@@ -68,12 +77,13 @@ impl AskState {
     }
 }
 
-/// How an ask waits: the agent's native form blocks its child's tool call, the main session's `ask` tool returned at
-/// once.
+/// How an ask waits: the agent's native form blocks its child's tool call, the main session's `ask` and `card` tools
+/// returned at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AskKind {
     Form,
     Tool,
+    Card,
 }
 
 impl AskKind {
@@ -81,15 +91,16 @@ impl AskKind {
         match self {
             AskKind::Form => "form",
             AskKind::Tool => "tool",
+            AskKind::Card => "card",
         }
     }
 
-    /// The stored word read back: any word but `tool` reads as a `form`, the column's default.
+    /// The stored word read back: any word but `tool` and `card` reads as a `form`, the column's default.
     fn from_stored(text: &str) -> AskKind {
-        if text == AskKind::Tool.as_str() {
-            AskKind::Tool
-        } else {
-            AskKind::Form
+        match text {
+            "tool" => AskKind::Tool,
+            "card" => AskKind::Card,
+            _ => AskKind::Form,
         }
     }
 }
@@ -120,7 +131,7 @@ impl AskRow {
         match self.state {
             AskState::Pending => "open",
             AskState::Answered => "answered",
-            AskState::Cancelled if self.kind == AskKind::Tool || self.answered_by.is_some() => {
+            AskState::Cancelled if self.kind != AskKind::Form || self.answered_by.is_some() => {
                 "dismissed"
             }
             AskState::Cancelled => "withdrawn",
@@ -128,10 +139,18 @@ impl AskRow {
             AskState::Superseded => "superseded",
         }
     }
+
+    /// The action card a `card` ask holds; none for any other kind.
+    pub fn action_card(&self) -> Option<ActionCard> {
+        (self.kind == AskKind::Card)
+            .then(|| serde_json::from_str(&self.html).ok())
+            .flatten()
+    }
 }
 
-/// A pending ask as the API and the panel show it: what to ask, and whose. `call` is the main session's `ask` tool call it
-/// came from, so the chat draws it in place; a native form has none.
+/// A pending ask as the API and the panel show it: what to ask, and whose. `call` is the main session's `ask` or `card`
+/// tool call it came from, so the chat draws it in place; a native form has none. A card's `html` is a form of its
+/// buttons ([`card_form_html`]), for the places that answer any ask as a form; the chat draws `card` itself.
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct AskJson {
     pub session: String,
@@ -141,6 +160,9 @@ pub struct AskJson {
     pub created: Option<String>,
     pub html: String,
     pub id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub card: Option<ActionCard>,
 }
 
 const COLUMNS: &str =
@@ -241,12 +263,16 @@ pub fn pending_asks(db: &Db, sessions: &[String]) -> Result<Vec<AskRow>, Error> 
 pub fn pending_ask_json(db: &Db, sessions: &[String]) -> Result<Vec<AskJson>, Error> {
     Ok(pending_asks(db, sessions)?
         .into_iter()
-        .map(|a| AskJson {
-            call: (a.kind == AskKind::Tool).then_some(a.request),
-            session: a.session,
-            created: iso(Some(a.created_ts)),
-            html: a.html,
-            id: a.id,
+        .map(|a| {
+            let card = a.action_card();
+            AskJson {
+                html: card.as_ref().map_or(a.html, card_form_html),
+                card,
+                call: (a.kind != AskKind::Form).then_some(a.request),
+                session: a.session,
+                created: iso(Some(a.created_ts)),
+                id: a.id,
+            }
         })
         .collect())
 }
@@ -328,7 +354,9 @@ impl From<&AskRow> for AskLine {
             id: row.request.clone(),
             outcome: row.outcome(),
             created: iso(Some(row.created_ts)),
-            excerpt: excerpt(&row.html),
+            excerpt: row
+                .action_card()
+                .map_or_else(|| excerpt(&row.html), |card| excerpt(&card.title)),
         }
     }
 }
@@ -448,16 +476,184 @@ pub fn raise_tool_ask(
     })
 }
 
-/// A settled `tool` ask whose answer never reached the main session: pending again, so the user can send it once more;
-/// superseded instead when its session asked a newer `tool` ask meanwhile.
+/// What a non-main session is told when its card asks the user something.
+pub const CARD_GATE: &str = "only the main session asks Loup; mail your question to it, or raise the card without actions to only show it";
+
+/// A `card` call kept: its ask's row id, none for a display-only card (nothing to answer), and the card as kept.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RaisedCard {
+    pub id: Option<i64>,
+    pub card: ActionCard,
+}
+
+/// Keep `session`'s `card` tool call `call` (its arguments `args`) until the user clicks one of its buttons. The card's
+/// rule refuses what the transcript would not draw ([`action_card_problem`]). A card with buttons is the main
+/// session's alone ([`CARD_GATE`]); a display-only card is any session's and kept by none, except that the main session's
+/// closes its open card of the same id as `superseded`, which needs no answer any more. A card raised with the id of
+/// its session's open card revises it in place: same row, the newest call and card. A call kept already (the tool
+/// retried) keeps its row.
+pub fn raise_card(
+    db: &Db,
+    session: &str,
+    call: &str,
+    args: &serde_json::Map<String, serde_json::Value>,
+    now: f64,
+) -> Result<RaisedCard, Error> {
+    if call.trim().is_empty() {
+        return Err(Error::refused("the card names no tool call"));
+    }
+    if let Some(problem) = action_card_problem(args) {
+        return Err(Error::refused(format!("the card is not shown: {problem}")));
+    }
+    let card = action_card_of(Some(args), call)
+        .ok_or_else(|| Error::internal("a card the rule passes reads back"))?;
+    let main = workspace_of_main(db, session)?.is_some();
+    if !main {
+        if card.actions.is_empty() {
+            return Ok(RaisedCard { id: None, card });
+        }
+        return Err(Error::refused(format!(
+            "{session} is no workspace's main session: {CARD_GATE}"
+        )));
+    }
+    let json = serde_json::to_string(&card).map_err(Error::internal)?;
+    let id = db.atomically(|| -> Result<Option<i64>, Error> {
+        let kept: Option<i64> = db
+            .conn()
+            .query_row(
+                "SELECT id FROM asks WHERE session=? AND request=? AND kind=?",
+                rusqlite::params![session, call, AskKind::Card.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if kept.is_some() {
+            return Ok(kept);
+        }
+        let open: Option<i64> = db
+            .conn()
+            .query_row(
+                "SELECT id FROM asks WHERE session=? AND kind=? AND state=? AND json_extract(html, '$.id')=?",
+                rusqlite::params![
+                    session,
+                    AskKind::Card.as_str(),
+                    AskState::Pending.as_str(),
+                    card.id
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match (open, card.actions.is_empty()) {
+            (None, true) => Ok(None),
+            (Some(open), true) => {
+                db.conn().execute(
+                    "UPDATE asks SET state=?, answered_ts=? WHERE id=?",
+                    rusqlite::params![AskState::Superseded.as_str(), now, open],
+                )?;
+                Ok(None)
+            }
+            (Some(open), false) => {
+                db.conn().execute(
+                    "UPDATE asks SET request=?, html=? WHERE id=?",
+                    rusqlite::params![call, json, open],
+                )?;
+                Ok(Some(open))
+            }
+            (None, false) => {
+                db.conn().execute(
+                    "INSERT INTO asks (session, pid, request, html, created_ts, kind) VALUES (?,0,?,?,?,?)",
+                    rusqlite::params![session, call, json, now, AskKind::Card.as_str()],
+                )?;
+                Ok(Some(db.conn().last_insert_rowid()))
+            }
+        }
+    })?;
+    Ok(RaisedCard { id, card })
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A card's buttons as a form (`action`, one radio per button, the default checked; an optional `note`), for the
+/// places that answer any pending ask as a form: their data is what the chat's buttons post.
+pub fn card_form_html(card: &ActionCard) -> String {
+    let mut radios = String::new();
+    for a in &card.actions {
+        let _ = write!(
+            radios,
+            "<label><input type=\"radio\" name=\"action\" value=\"{}\"{}> {}</label>",
+            escape_html(&a.id),
+            if a.default { " checked" } else { "" },
+            escape_html(&a.label)
+        );
+    }
+    format!(
+        "<form><fieldset><legend>{}</legend>{radios}</fieldset><label>Note (optional) <textarea name=\"note\"></textarea></label></form>",
+        escape_html(&card.title)
+    )
+}
+
+/// The message the main session gets for the user's click on its card `card`, raised by call `call`
+/// ([`answer_marker`]): the button's label and id, and the user's note when they wrote one. `data` is `{action, note?}`;
+/// `None` is a dismissal. Refused for an action the card has not, or a note past [`MAX_NOTE`].
+pub fn card_answer_text(
+    call: &str,
+    card: &ActionCard,
+    data: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Result<String, Error> {
+    let marker = answer_marker(call);
+    let Some(data) = data else {
+        return Ok(format!(
+            "{marker} the user dismissed your card \"{}\" without choosing. Don't raise it again unless something changed.",
+            card.title
+        ));
+    };
+    let chosen = data
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let action = card.action(chosen).ok_or_else(|| {
+        Error::refused(format!(
+            "the card \"{}\" has no action {}",
+            card.title,
+            repr(chosen)
+        ))
+    })?;
+    let note = data
+        .get("note")
+        .and_then(serde_json::Value::as_str)
+        .map_or("", str::trim);
+    if note.encode_utf16().count() > MAX_NOTE {
+        return Err(Error::refused(format!(
+            "the note is over {MAX_NOTE} characters"
+        )));
+    }
+    let chose = format!(
+        "{marker} Card \"{}\": the user chose \"{}\" ({}).",
+        card.title, action.label, action.id
+    );
+    Ok(if note.is_empty() {
+        chose
+    } else {
+        format!("{chose}\nTheir note: {note}")
+    })
+}
+
+/// A settled `tool` or `card` ask whose answer never reached the main session: pending again, so the user can send it
+/// once more; superseded instead when its session asked a newer `tool` ask meanwhile, or a newer card of the same id.
 pub fn reopen_ask(db: &Db, id: i64) -> Result<(), Error> {
     db.conn().execute(
         "UPDATE asks SET answer=NULL, answered_by=NULL, answered_ts=NULL,
-           state = CASE WHEN EXISTS (SELECT 1 FROM asks n WHERE n.session = asks.session AND n.kind = ?1 AND n.id > asks.id)
+           state = CASE WHEN EXISTS (SELECT 1 FROM asks n WHERE n.session = asks.session AND n.kind = asks.kind
+                                       AND n.id > asks.id
+                                       AND (asks.kind <> ?1 OR json_extract(n.html, '$.id') = json_extract(asks.html, '$.id')))
                         THEN ?2 ELSE ?3 END
          WHERE id=?4",
         rusqlite::params![
-            AskKind::Tool.as_str(),
+            AskKind::Card.as_str(),
             AskState::Superseded.as_str(),
             AskState::Pending.as_str(),
             id
@@ -553,14 +749,15 @@ pub fn gone_asks(db: &Db, now: f64, child: Option<(&str, i64)>) -> Result<(), Er
     Ok(())
 }
 
-/// The main session's own pending asks, once her conversation moved to another session: gone, never answered.
+/// The main session's own pending asks and cards, once her conversation moved to another session: gone, never answered.
 pub fn gone_tool_asks(db: &Db, main_session: &str) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE asks SET state=? WHERE session=? AND kind=? AND state=?",
+        "UPDATE asks SET state=? WHERE session=? AND kind IN (?,?) AND state=?",
         rusqlite::params![
             AskState::Gone.as_str(),
             main_session,
             AskKind::Tool.as_str(),
+            AskKind::Card.as_str(),
             AskState::Pending.as_str()
         ],
     )?;

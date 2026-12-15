@@ -34,14 +34,21 @@ export function clearDrafts(): void {
  */
 export function useAskDraft(
   project: string,
-  ask: { readonly id: number; readonly html: string; readonly call?: string | null },
+  ask: {
+    readonly id: number;
+    readonly html: string;
+    readonly call?: string | null;
+    readonly card?: unknown;
+  },
 ): {
   readonly parts: readonly AskPart[];
   readonly setPart: (at: number, next: AskPart) => void;
   readonly drop: () => void;
 } {
   const [parts, setParts] = useState<readonly AskPart[]>(
-    () => drafts.get(project)?.get(ask.id) ?? parseAsk(ask.html, { other: ask.call != null }),
+    () =>
+      drafts.get(project)?.get(ask.id) ??
+      parseAsk(ask.html, { other: ask.call != null && ask.card == null }),
   );
   const setPart = (at: number, next: AskPart) => {
     const nextParts = parts.map((p, i) => (i === at ? next : p));
