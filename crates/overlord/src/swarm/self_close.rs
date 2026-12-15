@@ -22,9 +22,9 @@ use crate::config::stored::{
 };
 use crate::daemon::Loop;
 use crate::daemon::boot::OpenSwarm;
-use crate::merge::slots::SlotState;
+use crate::merge::slots::ticket_live_slot_sql;
 use crate::store::stored::stored_int;
-use crate::store::tickets;
+use crate::store::tickets::{self, OPEN_TICKET_SQL};
 use crate::store::workspaces::workspace_keys;
 
 /// How often the loop looks: a close lands at most this late after its idle wait ran out.
@@ -39,13 +39,12 @@ fn closable_documentalist(db: &Db, key: &str, now: f64, idle: f64) -> Result<Vec
     let mut stmt = db.conn().prepare(&format!(
         "SELECT s.slug
            FROM subjects s JOIN sessions a ON a.workspace=s.workspace AND a.name=s.session
-          WHERE s.workspace=?1 AND s.closed_ts IS NULL AND a.profile='documentalist'
+          WHERE s.workspace=?1 AND {OPEN_TICKET_SQL} AND a.profile='documentalist'
             AND NOT EXISTS (SELECT 1 FROM task_links p WHERE p.workspace=s.workspace AND p.slug=s.slug AND p.pr IS NOT NULL)
             AND ?2 - MAX(s.created_ts, COALESCE(a.last_activity_ts, 0)) >= ?3
-            AND NOT EXISTS (SELECT 1 FROM merge_slot o WHERE o.workspace=s.workspace AND o.slug=s.slug
-                              AND o.state IN {live})
+            AND NOT {live_slot}
           ORDER BY s.slug",
-        live = SlotState::LIVE_SQL
+        live_slot = ticket_live_slot_sql()
     ))?;
     let slugs = stmt
         .query_map(rusqlite::params![key, now, idle], |r| r.get(0))?

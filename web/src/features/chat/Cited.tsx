@@ -13,12 +13,12 @@ import { clockTime } from "@overlord/core/time";
 import { cn } from "cn";
 import { ArrowUpRightIcon, QuoteIcon, XIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { CommentField } from "@/components/cite/CommentField";
 import { Markdown, NoImage } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { useArtifactOpener } from "@/features/artifacts/opener";
 import { scrollBehavior } from "@/lib/motion";
 import { ChipText } from "./Chip";
-import { CommentField } from "./CommentField";
 import { userScrolls } from "./useStickToBottom";
 
 /** Characters an excerpt shows before "More": in a sent message, and in the composer, where it is clamped tighter. */

@@ -14,6 +14,7 @@ import {
   useSkillsPage,
 } from "@overlord/core/settings/skills";
 import { useState } from "react";
+import { Callout } from "@/components/panel/Callout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,7 +26,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { Callout } from "./Callout";
 import { ManageMarketplaces } from "./MarketplacesPane";
 import { ROW_LIST } from "./Row";
 

@@ -3,6 +3,7 @@
 
 use super::*;
 
+use crate::locks::lock;
 use crate::merge::slots::count_events;
 
 impl Suite {
@@ -20,7 +21,7 @@ impl Suite {
                 })
             })
             .collect();
-        let mut views = self.gh.views.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut views = lock(&self.gh.views);
         let view = views
             .get_mut(&format!("{}#{pr}", REPO.to_lowercase()))
             .expect("`pr` first");

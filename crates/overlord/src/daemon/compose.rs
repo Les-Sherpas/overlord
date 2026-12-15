@@ -12,7 +12,7 @@
 //!   `jobs` pass is 11's: `daemon::main` sets it from the final `parts.seeds`.
 
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use overlord_core::{Clock, Env, Error};
 use overlord_db::Db;
@@ -23,6 +23,8 @@ use super::boot::{BootPasses, NewWorkspaceSeeds, OpenSwarm, ScheduleSlot, Startu
 use super::events::DaemonEvents;
 use crate::backup::schedule::ensure_backup_schedule;
 use crate::jobs::JobHandler;
+use crate::locks::lock;
+use crate::processes::loop_::RankedFor;
 use crate::rpc::backend::Backend;
 use crate::swarm::hooks::Hooks;
 
@@ -171,7 +173,7 @@ pub async fn early(env: &Env, clock: &Arc<dyn Clock>) -> Early {
         "backup",
         Box::new(|db, env, now| {
             Box::pin(async move {
-                let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+                let db = lock(&db);
                 ensure_backup_schedule(&db, &env, now).map(Value::String)
             })
         }),
@@ -181,7 +183,7 @@ pub async fn early(env: &Env, clock: &Arc<dyn Clock>) -> Early {
         "supervisor",
         Box::new(|db, _env, now| {
             Box::pin(async move {
-                let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+                let db = lock(&db);
                 crate::supervisor::handlers::seed_supervisor(&db, now)
             })
         }),
@@ -191,7 +193,7 @@ pub async fn early(env: &Env, clock: &Arc<dyn Clock>) -> Early {
         "upgrade",
         Box::new(|db, env, now| {
             Box::pin(async move {
-                let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+                let db = lock(&db);
                 crate::upgrade::handlers::ensure_upgrade_schedule(&db, &env, now).map(Value::String)
             })
         }),
@@ -201,7 +203,7 @@ pub async fn early(env: &Env, clock: &Arc<dyn Clock>) -> Early {
         "artifacts",
         Box::new(|db, env, now| {
             Box::pin(async move {
-                let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+                let db = lock(&db);
                 crate::lavish::clean::ensure_artifacts_schedule(&db, &env, now).map(Value::String)
             })
         }),
@@ -368,7 +370,11 @@ pub fn parts(rt: &Runtime) -> Parts {
     // The processing queue: one admission pass a second over what sessions and gates asked to run.
     parts.loops.push(Box::new(move |rt| {
         Ok(Box::new(crate::processes::loop_::ProcessLoop::overlordd(
-            rt, &footprint,
+            &rt.env,
+            Arc::clone(&rt.clock),
+            Arc::clone(&rt.rpc),
+            rt.open_db.as_ref(),
+            footprint_door(rt, &footprint),
         )?))
     }));
     // Tickets close themselves on their own clock: no GitHub read or mail call stands before a close.
@@ -391,4 +397,20 @@ pub fn parts(rt: &Runtime) -> Parts {
         )))
     }));
     parts
+}
+
+/// The process pass's ranking: each request's repository has its commands ranked by a model, through the analyses
+/// `footprint` runs, asked again only when their files move.
+fn footprint_door(rt: &Runtime, footprint: &crate::footprint::runner::Runner) -> RankedFor {
+    use crate::footprint::ranked_for::{DoorOptions, FootprintDoor, git_root_of};
+    let now_clock = Arc::clone(&rt.clock);
+    let exec: Arc<dyn overlord_core::Exec> =
+        Arc::new(overlord_core::exec::RealExec::new(rt.env.clone()));
+    let door = FootprintDoor::new(DoorOptions {
+        want: Some(footprint.want_fn()),
+        running: footprint.running_fn(),
+        now: Arc::new(move || now_clock.now()),
+        root_of: git_root_of(exec),
+    });
+    Box::new(move |db, request| door.ranked_for(db, request))
 }

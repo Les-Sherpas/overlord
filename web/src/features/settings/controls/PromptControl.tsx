@@ -3,6 +3,7 @@ import type { ControlProps } from "@overlord/core/settings/control";
 import { type Prompt, usePromptEditor } from "@overlord/core/settings/prompt";
 import { description, warningText } from "@overlord/core/settings/rows";
 import { useId } from "react";
+import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,7 +15,6 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { Callout } from "../Callout";
 
 /**
  * A default system prompt: its state in the row's column (the shipped default, or overridden) and an editor in a

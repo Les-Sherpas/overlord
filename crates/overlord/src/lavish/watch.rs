@@ -4,7 +4,9 @@
 //! panel costs nothing.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+
+use crate::locks::lock;
 
 /// Seconds one frame keeps its artifact watched: two of the viewer's one-minute keep-alives.
 pub const WATCH_FOR: f64 = 120.0;
@@ -18,15 +20,12 @@ pub struct Watch {
 impl Watch {
     /// Records a frame of `workspace`'s artifact `id` at `now`.
     pub fn touch(&self, workspace: &str, id: &str, now: f64) {
-        self.framed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((workspace.to_owned(), id.to_owned()), now);
+        lock(&self.framed).insert((workspace.to_owned(), id.to_owned()), now);
     }
 
     /// `workspace`'s artifacts framed within [`WATCH_FOR`] of `now`, sorted; every older frame is forgotten.
     pub fn live(&self, workspace: &str, now: f64) -> Vec<String> {
-        let mut framed = self.framed.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut framed = lock(&self.framed);
         framed.retain(|_, at| now - *at <= WATCH_FOR);
         let mut ids: Vec<String> = framed
             .keys()

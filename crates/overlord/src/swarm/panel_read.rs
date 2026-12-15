@@ -22,7 +22,7 @@ use crate::config::row::{PANEL_INTERVAL_DEFAULT, PanelFlag, USAGE_RESET_DEFAULT,
 use crate::config::stored::USAGE_RESET;
 use crate::cron::index::listing;
 use crate::cron::row::ScheduleRow;
-use crate::session_files::entry::{Entry, as_entry, entry_ts, fields, object_of, tail_lines};
+use crate::session_files::entry::{Entry, as_entry, entry_ts, message_of, object_of, tail_lines};
 use crate::store::asks::{AskJson, pending_ask_json};
 use crate::store::sessions::{ListOptions, list_sessions, main_session, standing_sessions};
 use crate::store::stored::{stored_choice, stored_int};
@@ -162,7 +162,7 @@ struct MainCall {
 }
 
 fn calls_of(e: &Entry) -> Vec<MainCall> {
-    let Some(Value::Array(content)) = fields(e).get("content") else {
+    let Some(Value::Array(content)) = message_of(e).get("content") else {
         return Vec::new();
     };
     content
@@ -191,19 +191,19 @@ fn calls_of(e: &Entry) -> Vec<MainCall> {
 }
 
 fn role(e: &Entry) -> Option<&str> {
-    fields(e).get("role").and_then(Value::as_str)
+    message_of(e).get("role").and_then(Value::as_str)
 }
 
 fn answered(entries: &[Entry], from: usize, id: &str) -> bool {
     entries.iter().skip(from + 1).any(|e| {
         role(e) == Some("toolResult")
-            && fields(e).get("toolCallId").and_then(Value::as_str) == Some(id)
+            && message_of(e).get("toolCallId").and_then(Value::as_str) == Some(id)
     })
 }
 
 fn ended(e: &Entry) -> bool {
     role(e) == Some("assistant")
-        && fields(e).get("stopReason").and_then(Value::as_str) != Some("toolUse")
+        && message_of(e).get("stopReason").and_then(Value::as_str) != Some("toolUse")
 }
 
 fn is_turn(e: &Entry) -> bool {

@@ -8,7 +8,7 @@ import { useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { AskRow } from "@/features/home/NeedsYou";
+import { AskRow } from "@/features/asks/AskRow";
 import { WorkspacePage } from "@/features/workspace/Page";
 import { notifications, useNotifications } from "@/lib/notify";
 import { Details } from "./Details";

@@ -14,6 +14,7 @@ import {
   sharedPositions,
 } from "@overlord/core/prompts/sharedParts";
 import { useContext, useId, useState } from "react";
+import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -24,7 +25,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Callout } from "../Callout";
 import { useChangeFlow } from "./ChangeFlow";
 
 const CHOICE =

@@ -68,6 +68,120 @@ function WatcherLineView({
   );
 }
 
+/** A row's name, and its session's state beside it. */
+function NameCell({ row, vocab }: { readonly row: RoleRow; readonly vocab: Vocab }) {
+  const { name, session } = row;
+  return (
+    <span className="inline-flex items-center gap-2">
+      <span className="font-medium">{name}</span>
+      {session === null ? null : <StatusBadge status={session.status} vocab={vocab} />}
+    </span>
+  );
+}
+
+/** The model a row runs: the watchers', or its session's own or the workspace's. */
+function ModelCell({ row, vocab }: { readonly row: RoleRow; readonly vocab: Vocab }) {
+  const { session: facts, watchers } = row;
+  if (watchers !== null) {
+    return (
+      <span className="block max-w-64 truncate text-muted-foreground" title={watchers.model}>
+        {watchers.model}
+      </span>
+    );
+  }
+  if (facts === null) {
+    return DASH;
+  }
+  const workspace = word(vocab, "workspace");
+  if (facts.model === null) {
+    return <span className="text-subtle-foreground">{`${workspace} default`}</span>;
+  }
+  return (
+    <span
+      className="block max-w-64 truncate text-muted-foreground"
+      title={facts.inherited ? `${facts.model} (the ${workspace}'s)` : facts.model}
+    >
+      {facts.model}
+      {facts.inherited ? <span className="text-subtle-foreground">{` · ${workspace}`}</span> : null}
+    </span>
+  );
+}
+
+/** What a row is doing: the watchers' summary and tickets, or its session's work and the trains it drives. */
+function DoingCell({
+  now,
+  row,
+  ticketLink,
+  vocab,
+}: {
+  readonly now: number;
+  readonly row: RoleRow;
+  readonly ticketLink: (slug: string) => InAppLink;
+  readonly vocab: Vocab;
+}) {
+  const { session: facts, watchers } = row;
+  if (watchers !== null) {
+    return (
+      <span className="block">
+        <span className="text-muted-foreground">{watchersSummary(watchers, vocab, now)}</span>
+        {watchers.lines.map((line) => (
+          <WatcherLineView key={line.slug} line={line} link={ticketLink(line.slug)} now={now} />
+        ))}
+      </span>
+    );
+  }
+  if (facts === null) {
+    return DASH;
+  }
+  return (
+    <span className="block">
+      <span className="text-muted-foreground">{facts.doing}</span>
+      {facts.trains.map((train) => (
+        <span className="mt-1 block text-xs" key={`train:${train.id}`}>
+          <span className={train.stale ? "text-warn" : "text-muted-foreground"}>
+            {trainLine(train)}
+          </span>
+          <span className="block text-subtle-foreground">{train.waiting}</span>
+          {facts.carried
+            .filter((t) => t.train === train.id)
+            .map((t) => (
+              <span className="block pl-3 text-subtle-foreground" key={t.slot}>
+                {carriageLine(t)}
+              </span>
+            ))}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** A job's last run and its error, or a session's last activity. */
+function RunCell({ now, row }: { readonly now: number; readonly row: RoleRow }) {
+  const { detail, run, session } = row;
+  if (run === null) {
+    const active = session?.active ?? null;
+    return active === null ? (
+      DASH
+    ) : (
+      <span className="whitespace-nowrap text-muted-foreground">active {ago(active, now)}</span>
+    );
+  }
+  return (
+    <>
+      <span
+        className={`whitespace-nowrap ${
+          run.phase === "error" ? "text-destructive" : "text-muted-foreground"
+        }`}
+      >
+        {run.phase === "never" ? "never run" : `${run.phase} ${ago(run.at, now)}`}
+      </span>
+      {detail === "" ? null : (
+        <span className="mt-1 block max-w-96 text-xs break-words text-destructive">{detail}</span>
+      )}
+    </>
+  );
+}
+
 /**
  * The Roles & jobs table's columns: the kind (grouping only), the row's name (a standing session's with its live
  * state), the source a scout watches, a standing session's or the watchers' model and what it is doing (the watchers:
@@ -100,15 +214,7 @@ export function roleColumns({
     },
     {
       accessorFn: (r) => r.name,
-      cell: ({ row }) => {
-        const { name, session } = row.original;
-        return (
-          <span className="inline-flex items-center gap-2">
-            <span className="font-medium">{name}</span>
-            {session === null ? null : <StatusBadge status={session.status} vocab={vocab} />}
-          </span>
-        );
-      },
+      cell: ({ row }) => <NameCell row={row.original} vocab={vocab} />,
       enableHiding: false,
       id: "name",
       meta: { label: "Name", primary: true, search: true },
@@ -137,34 +243,7 @@ export function roleColumns({
         }
         return r.session === null ? "" : (r.session.model ?? `${word(vocab, "workspace")} default`);
       },
-      cell: ({ row }) => {
-        const { session: facts, watchers } = row.original;
-        if (watchers !== null) {
-          return (
-            <span className="block max-w-64 truncate text-muted-foreground" title={watchers.model}>
-              {watchers.model}
-            </span>
-          );
-        }
-        if (facts === null) {
-          return DASH;
-        }
-        const workspace = word(vocab, "workspace");
-        if (facts.model === null) {
-          return <span className="text-subtle-foreground">{`${workspace} default`}</span>;
-        }
-        return (
-          <span
-            className="block max-w-64 truncate text-muted-foreground"
-            title={facts.inherited ? `${facts.model} (the ${workspace}'s)` : facts.model}
-          >
-            {facts.model}
-            {facts.inherited ? (
-              <span className="text-subtle-foreground">{` · ${workspace}`}</span>
-            ) : null}
-          </span>
-        );
-      },
+      cell: ({ row }) => <ModelCell row={row.original} vocab={vocab} />,
       id: "model",
       meta: {
         aside: true,
@@ -178,47 +257,9 @@ export function roleColumns({
     {
       accessorFn: (r) =>
         r.watchers === null ? (r.session?.doing ?? "") : watchersSummary(r.watchers, vocab, now),
-      cell: ({ row }) => {
-        const { session: facts, watchers } = row.original;
-        if (watchers !== null) {
-          return (
-            <span className="block">
-              <span className="text-muted-foreground">{watchersSummary(watchers, vocab, now)}</span>
-              {watchers.lines.map((line) => (
-                <WatcherLineView
-                  key={line.slug}
-                  line={line}
-                  link={ticketLink(line.slug)}
-                  now={now}
-                />
-              ))}
-            </span>
-          );
-        }
-        if (facts === null) {
-          return DASH;
-        }
-        return (
-          <span className="block">
-            <span className="text-muted-foreground">{facts.doing}</span>
-            {facts.trains.map((train) => (
-              <span className="mt-1 block text-xs" key={`train:${train.id}`}>
-                <span className={train.stale ? "text-warn" : "text-muted-foreground"}>
-                  {trainLine(train)}
-                </span>
-                <span className="block text-subtle-foreground">{train.waiting}</span>
-                {facts.carried
-                  .filter((t) => t.train === train.id)
-                  .map((t) => (
-                    <span className="block pl-3 text-subtle-foreground" key={t.slot}>
-                      {carriageLine(t)}
-                    </span>
-                  ))}
-              </span>
-            ))}
-          </span>
-        );
-      },
+      cell: ({ row }) => (
+        <DoingCell now={now} row={row.original} ticketLink={ticketLink} vocab={vocab} />
+      ),
       id: "doing",
       meta: { aside: true, headerSortOnly: true, label: "Doing" },
       sortFn: "text",
@@ -230,35 +271,7 @@ export function roleColumns({
         }
         return (r.session?.active ?? null) === null ? "" : "active";
       },
-      cell: ({ row }) => {
-        const { detail, run, session } = row.original;
-        if (run === null) {
-          const active = session?.active ?? null;
-          return active === null ? (
-            DASH
-          ) : (
-            <span className="whitespace-nowrap text-muted-foreground">
-              active {ago(active, now)}
-            </span>
-          );
-        }
-        return (
-          <>
-            <span
-              className={`whitespace-nowrap ${
-                run.phase === "error" ? "text-destructive" : "text-muted-foreground"
-              }`}
-            >
-              {run.phase === "never" ? "never run" : `${run.phase} ${ago(run.at, now)}`}
-            </span>
-            {detail === "" ? null : (
-              <span className="mt-1 block max-w-96 text-xs break-words text-destructive">
-                {detail}
-              </span>
-            )}
-          </>
-        );
-      },
+      cell: ({ row }) => <RunCell now={now} row={row.original} />,
       filterFn: oneOf,
       id: "run",
       meta: {

@@ -13,7 +13,7 @@ use overlord_core::Error;
 use overlord_db::Db;
 use serde_json::Value;
 
-use crate::session_files::entry::{as_entry, content_of, entry_ts, fields};
+use crate::session_files::entry::{as_entry, content_of, entry_ts, message_of};
 
 /// The longest chunk, in characters: ~300 tokens, well inside the embedder's 512.
 pub const CHUNK_CHARS: usize = 500;
@@ -247,7 +247,7 @@ fn message_text(entry: &serde_json::Map<String, Value>) -> Option<(String, Strin
     if entry.get("type").and_then(Value::as_str) != Some("message") {
         return None;
     }
-    let message = fields(entry);
+    let message = message_of(entry);
     let role = message.get("role").and_then(Value::as_str)?;
     if role != "user" && role != "assistant" {
         return None;

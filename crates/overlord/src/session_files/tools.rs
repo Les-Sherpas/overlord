@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
-use super::entry::{as_entry, content_of, entry_ts, fields, tail_lines};
+use super::entry::{as_entry, content_of, entry_ts, message_of, tail_lines};
 
 /// One tool call of the tail, oldest first.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,8 +38,8 @@ impl ToolCall {
     }
 }
 
-fn text_of(m: &Map<String, Value>) -> String {
-    content_of(m)
+fn text_of(message: &Map<String, Value>) -> String {
+    content_of(message)
         .into_iter()
         .filter(|p| p.get("type").and_then(Value::as_str) == Some("text"))
         .filter_map(|p| p.get("text").and_then(Value::as_str))
@@ -62,10 +62,10 @@ pub fn tool_calls(path: &Path) -> Vec<ToolCall> {
         let Some(ts) = entry_ts(&e) else {
             continue;
         };
-        let m = fields(&e);
-        match m.get("role").and_then(Value::as_str) {
+        let message = message_of(&e);
+        match message.get("role").and_then(Value::as_str) {
             Some("assistant") => {
-                for p in content_of(m) {
+                for p in content_of(message) {
                     if p.get("type").and_then(Value::as_str) != Some("toolCall") {
                         continue;
                     }
@@ -90,7 +90,7 @@ pub fn tool_calls(path: &Path) -> Vec<ToolCall> {
                 }
             }
             Some("toolResult") => {
-                let Some(at) = m
+                let Some(at) = message
                     .get("toolCallId")
                     .and_then(Value::as_str)
                     .and_then(|id| by_id.get(id))
@@ -100,8 +100,11 @@ pub fn tool_calls(path: &Path) -> Vec<ToolCall> {
                 if let Some(call) = calls.get_mut(*at) {
                     call.result = Some(ToolResult {
                         ts,
-                        text: text_of(m),
-                        is_error: m.get("isError").and_then(Value::as_bool).unwrap_or(false),
+                        text: text_of(message),
+                        is_error: message
+                            .get("isError")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                     });
                 }
             }
@@ -123,9 +126,10 @@ pub fn working_since(path: &Path) -> Option<f64> {
         .filter_map(|l| as_entry(l))
         .collect();
     let ended = entries.iter().rposition(|e| {
-        let f = fields(e);
-        f.get("role").and_then(Value::as_str) == Some("assistant")
-            && f.get("stopReason")
+        let message = message_of(e);
+        message.get("role").and_then(Value::as_str) == Some("assistant")
+            && message
+                .get("stopReason")
                 .and_then(Value::as_str)
                 .is_some_and(|r| TURN_ENDS.contains(&r))
     });

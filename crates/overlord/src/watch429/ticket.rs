@@ -9,7 +9,6 @@ use overlord_core::Error;
 use overlord_core::state::iso_millis;
 use overlord_core::template::{Values, render};
 use overlord_db::Db;
-use rusqlite::OptionalExtension as _;
 
 use super::episodes::{Episode, settle};
 use super::sources::{Kind, SOURCES};
@@ -139,20 +138,10 @@ pub struct OpenTicket {
 
 /// The newest 429 ticket not closed, or none.
 pub fn open_ticket(db: &Db, workspace: &str) -> Result<Option<OpenTicket>, Error> {
-    Ok(db
-        .conn()
-        .query_row(
-            "SELECT slug, session FROM subjects WHERE workspace=? AND slug LIKE ? AND closed_ts IS NULL
-             ORDER BY created_ts DESC LIMIT 1",
-            [workspace, &format!("{SLUG_PREFIX}%")],
-            |r| {
-                Ok(OpenTicket {
-                    slug: r.get(0)?,
-                    session: r.get(1)?,
-                })
-            },
-        )
-        .optional()?)
+    Ok(
+        crate::store::tickets::newest_open_with_prefix(db, workspace, SLUG_PREFIX)?
+            .map(|(slug, session)| OpenTicket { slug, session }),
+    )
 }
 
 /// What a 429 ticket's dispatch sends: to a fresh session the dispatch spawns on `model`.

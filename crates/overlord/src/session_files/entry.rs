@@ -118,23 +118,23 @@ fn str_of(v: Option<&Value>) -> Option<&str> {
     v.and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
-/// The message object of a `type: message` entry, whose runtime fields some entries keep at the top.
-pub fn fields(e: &Entry) -> &Entry {
+/// The message object of a `type: message` entry; the entry itself when it keeps its runtime fields at the top.
+pub fn message_of(e: &Entry) -> &Entry {
     e.get("message").and_then(object_of).unwrap_or(e)
 }
 
-/// Whether the entry (its fields) carries a `stopReason` at all: results and keepalives do not.
-fn has_stop_reason(f: &Entry) -> bool {
-    f.contains_key("stopReason")
+/// Whether the message carries a `stopReason` at all: results and keepalives do not.
+fn has_stop_reason(message: &Entry) -> bool {
+    message.contains_key("stopReason")
 }
 
 /// The provider's error text when the entry ended its turn on one, trimmed.
-fn provider_error(f: &Entry) -> Option<String> {
-    if f.get("stopReason").and_then(Value::as_str) != Some("error") {
+fn provider_error(message: &Entry) -> Option<String> {
+    if message.get("stopReason").and_then(Value::as_str) != Some("error") {
         return None;
     }
-    str_of(f.get("errorMessage"))
-        .or_else(|| str_of(f.get("error")))
+    str_of(message.get("errorMessage"))
+        .or_else(|| str_of(message.get("error")))
         .map(|msg| msg.trim().to_owned())
 }
 
@@ -171,26 +171,26 @@ fn http_status(msg: &str) -> Option<i64> {
 }
 
 /// The entry's `errorStatus` when it is a number, else the `HTTP <nnn>` its message names; `None` for neither (or 0).
-fn status_of(f: &Entry, msg: &str) -> Option<i64> {
-    if let Some(s) = f.get("errorStatus").filter(|s| s.is_number()) {
+fn status_of(message: &Entry, msg: &str) -> Option<i64> {
+    if let Some(s) = message.get("errorStatus").filter(|s| s.is_number()) {
         return s.as_i64();
     }
     http_status(msg).filter(|&n| n > 0)
 }
 
-/// How many consecutive error entries carrying `message` end at index `from`, and when the first started.
-fn run_of(entries: &[Entry], from: usize, message: &str) -> (u32, Option<f64>) {
+/// How many consecutive error entries carrying `error` end at index `from`, and when the first started.
+fn run_of(entries: &[Entry], from: usize, error: &str) -> (u32, Option<f64>) {
     let mut retries = 0;
     let mut since = None;
     for e in entries.iter().take(from + 1).rev() {
-        let f = fields(e);
-        let Some(msg) = provider_error(f) else {
-            if has_stop_reason(f) {
+        let message = message_of(e);
+        let Some(msg) = provider_error(message) else {
+            if has_stop_reason(message) {
                 break; // a clean turn ends the run
             }
             continue; // results and keepalives between the errors
         };
-        if slice_utf16(&msg, MAX_MESSAGE) != message {
+        if slice_utf16(&msg, MAX_MESSAGE) != error {
             break;
         }
         retries += 1;
@@ -208,21 +208,23 @@ pub fn tail_error(path: &Path, now: f64, window: f64) -> Option<ProviderError> {
         .filter_map(|l| as_entry(l))
         .collect();
     // The last entry that ends a turn, either way: a result or keepalive written after an error must not hide it.
-    let at = entries.iter().rposition(|e| has_stop_reason(fields(e)))?;
+    let at = entries
+        .iter()
+        .rposition(|e| has_stop_reason(message_of(e)))?;
     let last = entries.get(at)?;
-    let f = fields(last);
-    let raw = provider_error(f)?;
+    let message = message_of(last);
+    let raw = provider_error(message)?;
     if entry_ts(last).is_some_and(|ts| now - ts > window) {
         return None;
     }
-    let message = slice_utf16(&raw, MAX_MESSAGE);
-    let (retries, since) = run_of(&entries, at, message);
+    let error = slice_utf16(&raw, MAX_MESSAGE);
+    let (retries, since) = run_of(&entries, at, error);
     Some(ProviderError {
-        message: message.to_owned(),
-        model: str_of(f.get("model"))
+        message: error.to_owned(),
+        model: str_of(message.get("model"))
             .or_else(|| str_of(last.get("model")))
             .map(str::to_owned),
-        status: status_of(f, &raw),
+        status: status_of(message, &raw),
         retries,
         since,
     })
@@ -286,14 +288,14 @@ pub struct IrcSent {
 /// A `write` tool result whose `details.message` is omp's typed send record (`op: send`, `toLabel`, `receipts`), with a
 /// receipt saying the receiver's agent has it.
 fn irc_sent(e: &Entry) -> Option<IrcSent> {
-    let m = fields(e);
-    if m.get("role").and_then(Value::as_str) != Some("toolResult")
-        || m.get("toolName").and_then(Value::as_str) != Some("write")
-        || m.get("isError").and_then(Value::as_bool) == Some(true)
+    let message = message_of(e);
+    if message.get("role").and_then(Value::as_str) != Some("toolResult")
+        || message.get("toolName").and_then(Value::as_str) != Some("write")
+        || message.get("isError").and_then(Value::as_bool) == Some(true)
     {
         return None;
     }
-    let send = m
+    let send = message
         .get("details")
         .and_then(object_of)?
         .get("message")
@@ -355,7 +357,7 @@ pub fn irc_traffic(path: &Path) -> IrcTraffic {
         if text.contains(PROGRESS_QUERY)
             && let Some(e) = as_entry(text)
         {
-            collect_progress_calls(fields(&e), &mut progress_ids);
+            collect_progress_calls(message_of(&e), &mut progress_ids);
         }
         if (text.contains(IRC_INCOMING) || text.contains("toLabel") || has_send_marker(text))
             && let Some(e) = as_entry(text)
@@ -363,7 +365,7 @@ pub fn irc_traffic(path: &Path) -> IrcTraffic {
             if let Some(m) = irc_received(&e) {
                 traffic.received.push(m);
             } else if let Some(s) = irc_sent(&e)
-                && !fields(&e)
+                && !message_of(&e)
                     .get("toolCallId")
                     .and_then(Value::as_str)
                     .is_some_and(|id| progress_ids.contains(id))
@@ -385,9 +387,9 @@ fn has_send_marker(text: &str) -> bool {
     text.contains("\"op\":\"send\"") || text.contains("\"op\": \"send\"")
 }
 
-/// Every `write` of an `agent://…?progress` target among `m`'s tool calls (a message's fields), by its call id.
-fn collect_progress_calls(m: &Entry, ids: &mut std::collections::HashSet<String>) {
-    for part in content_of(m) {
+/// Every `write` of an `agent://…?progress` target among `message`'s tool calls, by its call id.
+fn collect_progress_calls(message: &Entry, ids: &mut std::collections::HashSet<String>) {
+    for part in content_of(message) {
         if part.get("type").and_then(Value::as_str) != Some("toolCall")
             || part.get("name").and_then(Value::as_str) != Some("write")
         {
@@ -406,8 +408,9 @@ fn collect_progress_calls(m: &Entry, ids: &mut std::collections::HashSet<String>
 }
 
 /// The objects of a message's `content` array; `[]` when it has none.
-pub fn content_of(m: &Entry) -> Vec<&Entry> {
-    m.get("content")
+pub fn content_of(message: &Entry) -> Vec<&Entry> {
+    message
+        .get("content")
         .and_then(Value::as_array)
         .map_or_default(|c| c.iter().filter_map(object_of).collect())
 }
@@ -459,11 +462,11 @@ pub fn newest_worktree(path: &Path, worktrees: &[String]) -> Option<String> {
         if e.get("type").and_then(Value::as_str) != Some("message") {
             continue;
         }
-        let m = fields(&e);
-        if m.get("role").and_then(Value::as_str) != Some("assistant") {
+        let message = message_of(&e);
+        if message.get("role").and_then(Value::as_str) != Some("assistant") {
             continue;
         }
-        for p in content_of(m).into_iter().rev() {
+        for p in content_of(message).into_iter().rev() {
             if p.get("type").and_then(Value::as_str) != Some("toolCall") {
                 continue;
             }

@@ -6,12 +6,13 @@
 //! claim nothing proves: the caller is nobody, refused wherever a session or the user is needed. A shell with no spawn-time
 //! name is the user's (on overlordd's host, or the panel's session).
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::json::js_trim;
 use overlord_core::{Env, Error};
 use overlord_db::Db;
 
+use crate::locks::lock;
 use crate::profile::Profile;
 use crate::store::sessions::{main_name, read_session};
 use crate::store::workspaces::{assert_workspace, list_workspaces};
@@ -66,10 +67,6 @@ impl Caller {
             None => spawned_session(&self.env),
         }
     }
-}
-
-fn lock(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Refused unless the caller's principal is `agent`: a spawn-time name alone proves nothing.

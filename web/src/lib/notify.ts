@@ -12,31 +12,8 @@ import {
   type NotifyState,
 } from "@overlord/core/notify/notify";
 import { reasonParts } from "@overlord/core/notify/words";
-import type { StringStore } from "@overlord/core/stringStore";
 import { useSyncExternalStore } from "react";
-
-/** This tab's session storage, read and written without throwing (private mode or a full store refuses). */
-export const tabStore: StringStore = {
-  read: (key) => {
-    try {
-      return window.sessionStorage.getItem(key);
-    } catch {
-      return null;
-    }
-  },
-  write: (key, value) => {
-    try {
-      if (value === null) {
-        window.sessionStorage.removeItem(key);
-      } else {
-        window.sessionStorage.setItem(key, value);
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  },
-};
+import { tabStore } from "@/lib/storage";
 
 export const notifications = createNotifyStore({
   now: () => Date.now(),

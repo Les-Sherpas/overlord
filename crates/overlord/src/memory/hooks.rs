@@ -4,8 +4,6 @@
 //! nothing. Hooks stay off for test keys (`/test/…`) and under `OVERLORD_HINDSIGHT=off`, whatever the backend. A
 //! recall for a dispatch is best-effort: it logs `memory: skipped recall for dispatch: …` and answers nothing.
 
-use std::sync::PoisonError;
-
 use overlord_core::json::stringify;
 use overlord_core::{Env, Error};
 use serde_json::{Map, Value};
@@ -18,6 +16,7 @@ use crate::hindsight::bank::{CONTEXT_FACTS, TIMEOUT, hooks_enabled};
 use crate::hindsight::handlers::queue_retain;
 use crate::hindsight::hooks::{HindsightHooks, outcome_item};
 use crate::jobs::queue::enqueue;
+use crate::locks::lock;
 use crate::rpc::backend::BoxFuture;
 use crate::store::tickets::Closed;
 use crate::swarm::Swarm;
@@ -153,7 +152,7 @@ impl CloseHook for RetainOutcome {
 
     fn run<'a>(&'a self, swarm: &'a Swarm, key: &'a str, closed: &'a Closed) -> HookFuture<'a> {
         Box::pin(async move {
-            let db = swarm.db.lock().unwrap_or_else(PoisonError::into_inner);
+            let db = lock(&swarm.db);
             match backend(&db, key) {
                 Ok(Backend::Hindsight) => {
                     queue_retain(

@@ -6,12 +6,13 @@
 //! a listing in an agent dir of its own that turns nothing off ([`Omp::catalog`]). No skill file is written or copied here.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::exec::{Call, Exec, Ran};
 use overlord_core::{Env, Error};
 use serde_json::Value;
 
+use crate::locks::lock;
 use crate::omp::{contained, io_error, omp_dir, omp_program};
 
 /// The agent dir's own `skills/`: skills written there by Overlord's earlier releases, and removed by
@@ -51,9 +52,7 @@ fn update_disabled(
     omp: &Omp<'_>,
     change: impl FnOnce(&[String]) -> Option<Vec<String>>,
 ) -> Result<(), Error> {
-    let _held = DISABLED_WRITE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let _held = lock(&DISABLED_WRITE);
     if let Some(next) = change(&omp.disabled()?) {
         omp.set_disabled(&next)?;
     }

@@ -27,6 +27,74 @@ const COLUMNS: &str = "slug, id, title, body, session, level, repo, worktree, br
 /// The queue order: oldest first, the slug breaking a tie.
 const FIFO: &str = "created_ts, slug";
 
+/// The ticket `s` (a `subjects` row under that alias) is open: not closed yet. The one definition of an open ticket for
+/// queries that alias `subjects` as `s`.
+pub const OPEN_TICKET_SQL: &str = "s.closed_ts IS NULL";
+
+/// The ticket `s` is open and a session holds it.
+macro_rules! held_open_ticket_sql {
+    () => {
+        "s.session IS NOT NULL AND s.closed_ts IS NULL"
+    };
+}
+pub(crate) use held_open_ticket_sql;
+
+/// The ticket `s` is its session's head: no open ticket of the same session (`o`) is older, the slug breaking a tie
+/// ([`FIFO`]). The ticket its session runs; the rest wait behind it.
+macro_rules! head_ticket_sql {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM subjects o WHERE o.workspace=s.workspace AND o.session=s.session
+                  AND o.closed_ts IS NULL
+                  AND (o.created_ts < s.created_ts OR (o.created_ts = s.created_ts AND o.slug < s.slug)))"
+    };
+}
+pub(crate) use head_ticket_sql;
+
+/// [`held_open_ticket_sql!`] as a constant, for `format!`.
+pub const HELD_OPEN_TICKET_SQL: &str = held_open_ticket_sql!();
+/// [`head_ticket_sql!`] as a constant, for `format!`.
+pub const HEAD_TICKET_SQL: &str = head_ticket_sql!();
+
+/// Workspace `key`'s open tickets as `(slug, worktree)`, oldest first ([`FIFO`]).
+pub fn open_tickets(db: &Db, key: &str) -> Result<Vec<(String, Option<String>)>, Error> {
+    let mut stmt = db.conn().prepare(
+        "SELECT slug, worktree FROM subjects WHERE workspace=? AND closed_ts IS NULL ORDER BY created_ts, slug",
+    )?;
+    let rows = stmt
+        .query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The worktrees open tickets record, in every workspace, each once, as stored (empty ones left out).
+pub fn open_worktrees_everywhere(db: &Db) -> Result<Vec<String>, Error> {
+    let mut stmt = db.conn().prepare(
+        "SELECT DISTINCT worktree FROM subjects WHERE closed_ts IS NULL AND worktree IS NOT NULL AND worktree != ''",
+    )?;
+    let rows = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Workspace `key`'s newest open ticket whose slug starts with `prefix`, as `(slug, session)`. `prefix` is a `LIKE`
+/// pattern's start: `%` and `_` in it match as wildcards.
+pub fn newest_open_with_prefix(
+    db: &Db,
+    key: &str,
+    prefix: &str,
+) -> Result<Option<(String, Option<String>)>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT slug, session FROM subjects WHERE workspace=? AND slug LIKE ? AND closed_ts IS NULL
+             ORDER BY created_ts DESC LIMIT 1",
+            [key, &format!("{prefix}%")],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
 /// A ticket as every verb prints it: its row and its session's place, in this key order.
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct Ticket {
@@ -672,13 +740,6 @@ pub fn unassign(db: &Db, key: &str, slug: &str, now: f64) -> Result<Ticket, Erro
     crate::watcher::store::pause(db, key, slug)?;
     get(db, key, slug)
 }
-
-/// When the ticket `s` (a `subjects` row under that alias) last merged a pull request: the newest `merged`,
-/// `merged-outside` or `merged-in-train` event of any of its `merged` merge slots; NULL while none merged. What the
-/// supervisor's idle nudge (`supervisor::tickets`) and a closing ticket's final state read.
-pub const MERGED_TS_SQL: &str = "(SELECT MAX(e.ts) FROM merge_slot q JOIN merge_event e
-     ON e.workspace=q.workspace AND e.slot_no=q.slot_no AND e.kind IN ('merged','merged-outside','merged-in-train')
-   WHERE q.workspace=s.workspace AND q.slug=s.slug AND q.state='merged')";
 
 /// Close an open ticket for good: `closed_ts` set once, never cleared. Refused on a closed one. `why` is what the
 /// close records (`subject close`: `closed by <by>`; 13a's loop: the facts it read); no notice is mailed. Joins the

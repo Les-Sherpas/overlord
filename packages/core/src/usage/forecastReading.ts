@@ -1,8 +1,6 @@
-import { LOCALE } from "../time";
+import { HOUR_MS, LOCALE } from "../time";
 import { type Forecast, type ForecastPoint, type ForecastRefill, forecastMoment } from "./forecast";
 import { countdown } from "./mimic-status";
-
-const HOUR_MS = 3_600_000;
 
 /** Clamps an instant into the horizon. The scrub's readings, cursor stops and words live in this module. */
 const clampTo = (forecast: Forecast, at: number): number =>

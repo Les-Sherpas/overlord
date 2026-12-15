@@ -55,6 +55,58 @@ pub const SWEEPER: Standing = Standing {
     wanted: sweeper_on,
 };
 
+/// A whole number of seconds setting as `f64`: every backoff of a standing keeper is seconds, far below `2^53`.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a stored number of seconds, far below f64's exact range"
+)]
+pub(crate) fn seconds(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64, Error> {
+    Ok(stored_int(db, key, id, fallback)? as f64)
+}
+
+/// Whether a standing session's pane is alive, from the session host's answer to its `status` (none: the session has
+/// no pane, so it is not). An error is the session host's silence, which says nothing of the pane.
+pub(crate) async fn pane_alive(
+    status: Option<BoxFuture<'_, Option<SessionPane>>>,
+) -> Result<bool, Error> {
+    match status {
+        Some(status) => Ok(status.await?.is_some()),
+        None => Ok(false),
+    }
+}
+
+/// What one tick's pane read makes of a standing session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaneLife {
+    Alive,
+    /// Gone on this tick only: one session host hiccup never respawns it.
+    Suspect,
+    /// Gone on this tick and the last: it is dead.
+    Dead,
+}
+
+/// Fold this tick's pane read of `id` into `suspect` (the ids whose pane read gone on the last tick): gone twice in a
+/// row means dead, and a dead or alive id leaves the set.
+pub(crate) fn pane_life(suspect: &mut HashSet<String>, id: &str, alive: bool) -> PaneLife {
+    if alive {
+        suspect.remove(id);
+        return PaneLife::Alive;
+    }
+    if suspect.insert(id.to_owned()) {
+        return PaneLife::Suspect;
+    }
+    suspect.remove(id);
+    PaneLife::Dead
+}
+
+/// Whether `id`'s last spawn failed (`failed` holds when) less than `backoff` seconds before `now`: no try yet.
+pub(crate) fn backing_off(failed: &HashMap<String, f64>, id: &str, now: f64, backoff: f64) -> bool {
+    failed
+        .get(id)
+        .is_some_and(|failed_at| now - failed_at < backoff)
+}
+
 /// What the keeper remembers between ticks, for the daemon's life; keyed by workspace.
 #[derive(Debug, Default, Clone)]
 pub struct KeepMemory {
@@ -81,11 +133,6 @@ pub async fn keep_standing(
     ops: &dyn KeepOps,
     memory: &mut KeepMemory,
 ) -> Result<Vec<String>, Error> {
-    #[allow(
-        clippy::as_conversions,
-        clippy::cast_precision_loss,
-        reason = "a stored number of seconds, far below f64's exact range"
-    )]
     let (row, wanted, backoff) = {
         let db = lock(db);
         if is_stopped(&db, key)? {
@@ -94,42 +141,29 @@ pub async fn keep_standing(
         let row: Option<Session> = standing_sessions(&db, key)?
             .into_iter()
             .find(|a| a.profile == Some(standing.profile));
-        let backoff = stored_int(&db, key, SPAWN_BACKOFF_SETTING, SPAWN_BACKOFF_SECONDS)? as f64;
+        let backoff = seconds(&db, key, SPAWN_BACKOFF_SETTING, SPAWN_BACKOFF_SECONDS)?;
         (row, (standing.wanted)(&db, key)?, backoff)
     };
     let mut out = Vec::new();
     if let Some(row) = &row {
-        let pane = match &row.pane {
-            Some(pane) => match ops.status(pane).await {
-                Ok(found) => found,
-                // The session host did not answer: nothing is known of the pane, so nothing moves this tick.
-                Err(e) => {
-                    tracing::info!(
-                        "orchestrator {key}: status of {}: {}",
-                        row.name,
-                        e.message()
-                    );
-                    return Ok(out);
-                }
-            },
-            None => None,
+        let alive = match pane_alive(row.pane.as_deref().map(|pane| ops.status(pane))).await {
+            Ok(alive) => alive,
+            // The session host did not answer: nothing is known of the pane, so nothing moves this tick.
+            Err(e) => {
+                tracing::info!(
+                    "orchestrator {key}: status of {}: {}",
+                    row.name,
+                    e.message()
+                );
+                return Ok(out);
+            }
         };
-        if pane.is_some() {
-            memory.suspect.remove(key);
+        if pane_life(&mut memory.suspect, key, alive) != PaneLife::Dead {
             return Ok(out);
         }
-        if memory.suspect.insert(key.to_owned()) {
-            return Ok(out);
-        }
-        memory.suspect.remove(key);
         out.push(format!("{}: pane gone", row.name));
     }
-    if !wanted {
-        return Ok(out);
-    }
-    if let Some(failed_at) = memory.failed.get(key)
-        && now - failed_at < backoff
-    {
+    if !wanted || backing_off(&memory.failed, key, now, backoff) {
         return Ok(out);
     }
     match ops.spawn(key).await {
@@ -472,5 +506,28 @@ mod tests {
         let mut memory = KeepMemory::default();
         assert_eq!(fake.tick(&mut memory, T0).await, Vec::<String>::new());
         assert_eq!(fake.names(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_pane_is_dead_only_when_gone_twice_in_a_row() {
+        use super::{PaneLife, pane_life};
+        let mut suspect = std::collections::HashSet::new();
+        assert_eq!(pane_life(&mut suspect, "w:1", false), PaneLife::Suspect);
+        assert_eq!(pane_life(&mut suspect, "w:1", true), PaneLife::Alive);
+        assert!(suspect.is_empty(), "a live read clears the suspicion");
+        assert_eq!(pane_life(&mut suspect, "w:1", false), PaneLife::Suspect);
+        assert_eq!(pane_life(&mut suspect, "w:2", false), PaneLife::Suspect);
+        assert_eq!(pane_life(&mut suspect, "w:1", false), PaneLife::Dead);
+        assert_eq!(suspect.len(), 1, "a dead id leaves the set: {suspect:?}");
+        assert_eq!(pane_life(&mut suspect, "w:1", false), PaneLife::Suspect);
+    }
+
+    #[test]
+    fn a_failed_spawn_backs_off_for_exactly_its_backoff() {
+        use super::backing_off;
+        let failed = std::collections::HashMap::from([("w".to_owned(), 100.0)]);
+        assert!(backing_off(&failed, "w", 129.0, 30.0));
+        assert!(!backing_off(&failed, "w", 130.0, 30.0));
+        assert!(!backing_off(&failed, "other", 100.0, 30.0));
     }
 }

@@ -667,6 +667,61 @@ fn a_real_move_settles_head_moved_drops_the_reviewer_and_asks_the_review_again()
 }
 
 #[test]
+fn a_settlement_writes_its_state_note_and_event_only_on_the_row_it_read() {
+    use crate::merge::slots::SlotState;
+    let s = Suite::new();
+    let red = s.ready("fix-one", 10, SHA, &[]);
+    let closed = s.ready("fix-two", 11, HEAD2, &[]);
+    let db = s.db();
+    let live = slot_of_no(&db, KEY, red).unwrap().unwrap();
+    let checks = vec![overlord_core::github::CiCheck {
+        name: "test".to_owned(),
+        ..Default::default()
+    }];
+    let ci_red = Settled::CiRed {
+        head: SHA.to_owned(),
+        checks: checks.clone(),
+    };
+    assert!(settle(&db, KEY, &live, &ci_red, T0 + 60.0).unwrap());
+    let after = slot_of_no(&db, KEY, red).unwrap().unwrap();
+    assert_eq!(
+        (
+            after.state,
+            after.note.clone(),
+            after.phase_ts,
+            after.updated_ts
+        ),
+        (
+            SlotState::Preparing,
+            Some(format!(
+                "CI red on {}: {}",
+                crate::sha::short(SHA),
+                crate::merge::ci::names(&checks)
+            )),
+            Some(T0 + 60.0),
+            T0 + 60.0
+        )
+    );
+    assert_eq!(count_events(&db, KEY, red, "ci-red").unwrap(), 1);
+    // The row `live` read has changed since: a second settlement from it writes nothing.
+    assert!(!settle(&db, KEY, &live, &Settled::Expired, T0 + 70.0).unwrap());
+    assert_eq!(
+        slot_of_no(&db, KEY, red).unwrap().unwrap().state,
+        SlotState::Preparing
+    );
+    assert_eq!(count_events(&db, KEY, red, "expired").unwrap(), 0);
+
+    let live = slot_of_no(&db, KEY, closed).unwrap().unwrap();
+    assert!(settle(&db, KEY, &live, &Settled::Closed, T0 + 80.0).unwrap());
+    let after = slot_of_no(&db, KEY, closed).unwrap().unwrap();
+    assert_eq!(
+        (after.state, after.note, after.head_sha.as_str()),
+        (SlotState::Cancelled, None, HEAD2)
+    );
+    assert!(crate::merge::slots::event_logged(&db, KEY, closed, "closed-outside", HEAD2).unwrap());
+}
+
+#[test]
 fn a_call_waits_for_the_slots_it_depends_on_to_merge() {
     let s = Suite::new();
     let first = s.callable("fix-one", 10, SHA, &["a.rs"], &[]);

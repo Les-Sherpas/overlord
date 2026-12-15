@@ -5,6 +5,7 @@ import { cleanup, configure } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import { notifications } from "@/lib/notify";
 import { composerDrafts } from "../features/chat/drafts";
+import { transcriptDepths } from "../features/chat/transcriptDepths";
 import { browserHtmlParser } from "../htmlParser";
 import { webPlatform } from "../platform";
 import { FakeEventSource } from "./fakeEventSource";
@@ -28,11 +29,13 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   notifications.clear();
-  // Each test opens a fresh page: no chat's draft from the one before.
+  // Each test opens a fresh page in a fresh tab: no chat's draft or loaded depth from the one before.
   // The scripts' tests run under node: no page, no drafts.
   if (typeof window !== "undefined") {
     window.localStorage.clear();
+    window.sessionStorage.clear();
     composerDrafts.clearVisit();
+    transcriptDepths.clearVisit();
   }
   const missed = takeUnmatched();
   if (missed.length > 0) {

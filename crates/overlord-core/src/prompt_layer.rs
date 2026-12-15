@@ -355,6 +355,66 @@ fn longest_increasing(positions: &[(usize, usize)]) -> BTreeSet<usize> {
     kept
 }
 
+/// Where the workspace's own rules read last by default start in `rules`: the longest run at their end, from index
+/// `after_kept` on, of rules `shipped_at` (the shipped rules' positions, by id) does not hold, reading in id order.
+/// `rules.len()` when there is none.
+fn tail_start(rules: &[Rule], shipped_at: &BTreeMap<&str, usize>, after_kept: usize) -> usize {
+    let mut tail_from = rules.len();
+    while let Some(i) = tail_from.checked_sub(1)
+        && i >= after_kept
+        && rules
+            .get(i)
+            .is_some_and(|r| !shipped_at.contains_key(r.id.as_str()))
+        && rules
+            .get(i + 1)
+            .is_none_or(|next| rules.get(i).is_some_and(|r| r.id < next.id))
+    {
+        tail_from = i;
+    }
+    tail_from
+}
+
+/// The row of repo rule `s` read as `r` at `place`; none when it reads as shipped, where shipped.
+fn repo_row(shipped: &PromptDoc, r: &Rule, s: &Rule, place: Place) -> Option<RuleLayer> {
+    let row = RuleLayer {
+        text: (r.body != s.body).then(|| r.body.clone()),
+        examples: (r.examples != s.examples).then(|| r.examples.clone()),
+        when: (r.when != s.when).then_some(RuleWhen::of(r.when)),
+        base_after: shipped_place(shipped, &r.id),
+        ..RuleLayer::bare(&r.id, Origin::Repo, place)
+    };
+    let changed = row.text.is_some()
+        || row.examples.is_some()
+        || row.when.is_some()
+        || row.place != Place::Shipped;
+    changed.then_some(row)
+}
+
+/// The row of the workspace's own rule `r` at `place`.
+fn workspace_row(r: &Rule, place: Place) -> RuleLayer {
+    RuleLayer {
+        text: Some(r.body.clone()),
+        examples: (!r.examples.is_empty()).then(|| r.examples.clone()),
+        when: r.when.map(|w| RuleWhen::of(Some(w))),
+        ..RuleLayer::bare(&r.id, Origin::Workspace, place)
+    }
+}
+
+/// The rows that turn off each shipped rule `target` does not read, in shipped order.
+fn dropped_rows(shipped: &PromptDoc, target: &PromptDoc) -> Vec<RuleLayer> {
+    let read: BTreeSet<&str> = target.rules.iter().map(|r| r.id.as_str()).collect();
+    shipped
+        .rules
+        .iter()
+        .filter(|s| !read.contains(s.id.as_str()))
+        .map(|s| RuleLayer {
+            active: false,
+            base_after: shipped_place(shipped, &s.id),
+            ..RuleLayer::bare(&s.id, Origin::Repo, Place::Shipped)
+        })
+        .collect()
+}
+
 /// The layer that turns `shipped` into `target`: [`apply`]`(shipped, &delta(shipped, target)) == target`. A block or
 /// rule `target` reads as `shipped` does gets no row. The rows' metadata (hashes, times) is left for the store to set.
 pub fn delta(shipped: &PromptDoc, target: &PromptDoc) -> Layer {
@@ -380,78 +440,33 @@ pub fn delta(shipped: &PromptDoc, target: &PromptDoc) -> Layer {
         .collect();
     let kept = longest_increasing(&in_repo);
     // The workspace's own rules after the last kept one, when they read in id order, are read last by default.
-    let after_kept = kept.last().map_or(0, |&k| k + 1);
-    let mut tail_from = target.rules.len();
-    while let Some(i) = tail_from.checked_sub(1)
-        && i >= after_kept
-        && target
-            .rules
-            .get(i)
-            .is_some_and(|r| !at.contains_key(r.id.as_str()))
-        && target
-            .rules
-            .get(i + 1)
-            .is_none_or(|next| target.rules.get(i).is_some_and(|r| r.id < next.id))
-    {
-        tail_from = i;
-    }
+    let tail_from = tail_start(&target.rules, &at, kept.last().map_or(0, |&k| k + 1));
     let mut rows: Vec<RuleLayer> = Vec::new();
     for (i, r) in target.rules.iter().enumerate() {
         let after_previous = match i.checked_sub(1).and_then(|p| target.rules.get(p)) {
             None => Place::First,
             Some(prev) => Place::After(prev.id.clone()),
         };
-        match at
+        let repo_rule = at
             .get(r.id.as_str())
-            .and_then(|&pos| shipped.rules.get(pos))
-        {
-            Some(s) => {
-                let place = if kept.contains(&i) {
-                    Place::Shipped
-                } else {
-                    after_previous
-                };
-                let row = RuleLayer {
-                    text: (r.body != s.body).then(|| r.body.clone()),
-                    examples: (r.examples != s.examples).then(|| r.examples.clone()),
-                    when: (r.when != s.when).then_some(RuleWhen::of(r.when)),
-                    base_after: shipped_place(shipped, &r.id),
-                    ..RuleLayer::bare(&r.id, Origin::Repo, place)
-                };
-                if row.text.is_some()
-                    || row.examples.is_some()
-                    || row.when.is_some()
-                    || row.place != Place::Shipped
-                {
-                    rows.push(row);
-                }
-            }
-            None => rows.push(RuleLayer {
-                text: Some(r.body.clone()),
-                examples: (!r.examples.is_empty()).then(|| r.examples.clone()),
-                when: r.when.map(|w| RuleWhen::of(Some(w))),
-                ..RuleLayer::bare(
-                    &r.id,
-                    Origin::Workspace,
-                    if i >= tail_from {
-                        Place::Shipped
-                    } else {
-                        after_previous
-                    },
-                )
-            }),
+            .and_then(|&pos| shipped.rules.get(pos));
+        let in_place = if repo_rule.is_some() {
+            kept.contains(&i)
+        } else {
+            i >= tail_from
+        };
+        let place = if in_place {
+            Place::Shipped
+        } else {
+            after_previous
+        };
+        if let Some(s) = repo_rule {
+            rows.extend(repo_row(shipped, r, s, place));
+        } else {
+            rows.push(workspace_row(r, place));
         }
     }
-    let read: BTreeSet<&str> = target.rules.iter().map(|r| r.id.as_str()).collect();
-    for s in &shipped.rules {
-        if !read.contains(s.id.as_str()) {
-            rows.push(RuleLayer {
-                active: false,
-                base_after: shipped_place(shipped, &s.id),
-                ..RuleLayer::bare(&s.id, Origin::Repo, Place::Shipped)
-            });
-        }
-    }
+    rows.extend(dropped_rows(shipped, target));
     rows.sort_by(|a, b| a.id.cmp(&b.id));
     Layer {
         header: block(&target.header, &shipped.header),
@@ -776,5 +791,29 @@ mod tests {
                 place
             );
         }
+    }
+
+    #[test]
+    fn tail_start_is_the_end_run_of_workspace_rules_in_id_order_after_the_kept_ones() {
+        let rules = |ids: &[&str]| ids.iter().map(|id| rule(id, "b")).collect::<Vec<_>>();
+        let shipped_at = std::collections::BTreeMap::from([("s1", 0), ("s2", 1)]);
+        // w1 < w2 at the end: both read last.
+        assert_eq!(
+            super::tail_start(&rules(&["s1", "s2", "w1", "w2"]), &shipped_at, 2),
+            2
+        );
+        // w2 before w1: only the last is in id order.
+        assert_eq!(
+            super::tail_start(&rules(&["s1", "w2", "w1"]), &shipped_at, 1),
+            2
+        );
+        // A shipped rule last: no tail.
+        assert_eq!(super::tail_start(&rules(&["w1", "s1"]), &shipped_at, 0), 2);
+        // Never before the last kept rule.
+        assert_eq!(
+            super::tail_start(&rules(&["w1", "w2", "s1", "w3"]), &shipped_at, 3),
+            3
+        );
+        assert_eq!(super::tail_start(&rules(&["w1", "w2"]), &shipped_at, 0), 0);
     }
 }

@@ -424,18 +424,7 @@ pub fn finalize(db: &Db, key: &str, slug: &str, by: &str, now: f64) -> Result<()
     let Some(row) = row(db, key, slug)? else {
         return Ok(());
     };
-    let merged: Option<(i64, i64)> = db
-        .conn()
-        .query_row(
-            "SELECT q.slot_no, q.pr FROM merge_slot q JOIN merge_event e
-               ON e.workspace=q.workspace AND e.slot_no=q.slot_no
-              AND e.kind IN ('merged','merged-outside','merged-in-train')
-             WHERE q.workspace=?1 AND q.slug=?2 AND q.state='merged' AND q.pr IS NOT NULL
-             ORDER BY e.ts DESC, e.id DESC LIMIT 1",
-            [key, slug],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
+    let merged = crate::merge::slots::newest_merged_slot(db, key, slug)?;
     let note: Option<String> = db
         .conn()
         .query_row(
@@ -449,9 +438,13 @@ pub fn finalize(db: &Db, key: &str, slug: &str, by: &str, now: f64) -> Result<()
         Some((slot_no, _)) => db
             .conn()
             .query_row(
-                "SELECT detail FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind='merged-in-train'
+                "SELECT detail FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3
                  ORDER BY id DESC LIMIT 1",
-                rusqlite::params![key, slot_no],
+                rusqlite::params![
+                    key,
+                    slot_no,
+                    crate::merge::slots::event_kind::MERGED_IN_TRAIN
+                ],
                 |r| r.get(0),
             )
             .optional()?,

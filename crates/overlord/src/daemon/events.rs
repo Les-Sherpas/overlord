@@ -20,7 +20,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -28,6 +28,7 @@ use rusqlite::params;
 
 use super::Wake;
 use super::boot::PassName;
+use crate::locks::lock;
 
 /// How often overlordd drains the cross-process rows [`publish`] appended: the same second as the cron listener's
 /// poll, so an event a verb in a session's own process published reaches the passes about as fast as one the
@@ -186,7 +187,7 @@ impl DaemonEvents {
     /// more, not once per event (`Wake` is a `Notify`).
     pub fn publish(&self, event: DaemonEvent) {
         let (passes, jobs) = {
-            let mut due = self.due.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut due = lock(&self.due);
             due.passes.extend(event.passes());
             let supervisor = event.supervisor();
             let upgrade = event.upgrade();
@@ -208,28 +209,18 @@ impl DaemonEvents {
     ///
     /// [`take_jobs`]: DaemonEvents::take_jobs
     pub fn take_passes(&self) -> BTreeSet<PassName> {
-        std::mem::take(
-            &mut self
-                .due
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .passes,
-        )
+        std::mem::take(&mut lock(&self.due).passes)
     }
 
     /// The passes an event made due, without clearing them: a partial round inside
     /// [`PARTIAL_GAP`](super::boot::PARTIAL_GAP) waits rather than run, and must not lose the work.
     pub fn due_passes(&self) -> BTreeSet<PassName> {
-        self.due
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .passes
-            .clone()
+        lock(&self.due).passes.clone()
     }
 
     /// The job passes an event made due, cleared: the supervisor's own pass, the upgrade advise's, the sweeper's.
     pub fn take_jobs(&self) -> (bool, bool, bool) {
-        let mut due = self.due.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut due = lock(&self.due);
         let taken = (due.supervisor, due.upgrade, due.sweeper);
         due.supervisor = false;
         due.upgrade = false;
@@ -249,11 +240,7 @@ impl DaemonEvents {
 
     /// Whether anything is due right now: what a test asserts an event did without advancing the clock.
     pub fn pending(&self) -> bool {
-        !self
-            .due
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_empty()
+        !lock(&self.due).is_empty()
     }
 }
 

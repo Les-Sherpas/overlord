@@ -23,7 +23,6 @@ use crate::profile::Profile;
 use crate::reviewer::requests::{describe_request, held_by, take_back_from};
 use crate::role_models::launch_model;
 use crate::rpc::backend::BoxFuture;
-use crate::rpc::supervisor::STOP_TIMEOUT;
 use crate::session_files::session::SessionModel;
 use crate::session_host::{AgentProcess, Launch, PROGRAM, SessionPane, agent_pid, argv_model};
 use crate::store::overrides::drop_override;
@@ -35,47 +34,10 @@ use crate::store::sessions::{
 /// Seconds a launch on a session file that is missing gets, before one fresh retry: the agent exits at once on it.
 const FRESH_WINDOW: f64 = 5.0;
 
-/// The seam replacing `kill(2)`: SIGTERM one pid.
-pub type StopFn = dyn Fn(u32) -> Result<(), Error> + Send + Sync;
+pub mod stop_agent;
 
-/// The production stop: `kill(2)` with SIGTERM.
-pub fn sigterm(pid: u32) -> Result<(), Error> {
-    let raw = i32::try_from(pid).map_err(|_| Error::internal(format!("pid {pid} out of range")))?;
-    let pid = rustix::process::Pid::from_raw(raw)
-        .ok_or_else(|| Error::internal(format!("pid {pid} is no process")))?;
-    rustix::process::kill_process(pid, rustix::process::Signal::TERM)
-        .map_err(|e| Error::refused(format!("kill {raw}: {e}")))
-}
-
-/// [`STOP_TIMEOUT`] in seconds: how long a relaunch waits for the old agent to exit and the new one to come back.
-pub fn stop_timeout() -> f64 {
-    STOP_TIMEOUT.as_secs_f64()
-}
-
-/// SIGTERM `pid`, then wait until the host reports no session in `pane`: true once it is gone, false when it is still
-/// there `timeout` seconds later. The caller words the refusal.
-pub async fn stop_and_wait(
-    s: &Swarm,
-    pane: &str,
-    pid: u32,
-    timeout: f64,
-    stop: &StopFn,
-) -> Result<bool, Error> {
-    stop(pid)?;
-    let deadline = s.now() + timeout;
-    while s
-        .host
-        .status(pane)
-        .await?
-        .is_some_and(|p| p.session.is_some())
-    {
-        if s.now() >= deadline {
-            return Ok(false);
-        }
-        s.clock.sleep(Duration::from_secs(1)).await;
-    }
-    Ok(true)
-}
+/// Re-exported for importers that predate [`stop_agent`] (`cli/subject.rs`, tests).
+pub use stop_agent::{StopFn, sigterm, stop_and_wait, stop_timeout};
 
 /// A value the refusal messages quote: the quoted text, or `None` when absent. The format is the messages' established
 /// wording, kept byte for byte.
@@ -122,7 +84,8 @@ impl CatalogSource for FixedCatalog {
 /// `SetModelOptions`.
 #[derive(Clone, Default)]
 pub struct SetModelOptions {
-    /// Seconds to wait for an agent to stop and to come back; [`STOP_TIMEOUT`] when none.
+    /// Seconds to wait for an agent to stop and to come back; [`STOP_TIMEOUT`](crate::rpc::supervisor::STOP_TIMEOUT)
+    /// when none.
     pub timeout: Option<f64>,
     /// The seam replacing `kill(2)`; [`sigterm`] when none.
     pub stop: Option<Arc<StopFn>>,
@@ -489,18 +452,14 @@ async fn stop_and_relaunch(
     if let Some(record) = record {
         persist(s, run.key, run.name, record, &run.target)?;
     }
-    let (back, recorded) = relaunch(
-        s,
-        run.key,
-        run.name,
-        &run.target,
-        &run.pane_id,
-        launched,
-        &run.session,
-        timeout,
-        want,
-    )
-    .await?;
+    let seat = Seat {
+        key: run.key,
+        name: run.name,
+        target: &run.target,
+        pane: &run.pane_id,
+        session: &run.session,
+    };
+    let (back, recorded) = relaunch(s, &seat, launched, timeout, want).await?;
     tracing::info!(
         "set-model {} in {} to {}, pid {}",
         run.name,
@@ -715,18 +674,14 @@ pub async fn restart_session(
         persist(s, key, name, model, &target)?;
     }
     let timeout = options.timeout.unwrap_or_else(stop_timeout);
-    let (back, recorded) = relaunch(
-        s,
+    let seat = Seat {
         key,
         name,
-        &target,
-        &pane_id,
-        &launched,
-        &session,
-        timeout,
-        want.as_ref(),
-    )
-    .await?;
+        target: &target,
+        pane: &pane_id,
+        session: &session,
+    };
+    let (back, recorded) = relaunch(s, &seat, &launched, timeout, want.as_ref()).await?;
     tracing::info!(
         "restart {name} in {pane_id} on {}, pid {}",
         if launched.is_empty() {
@@ -775,21 +730,33 @@ async fn alert_launch(s: &Swarm, key: &str, name: &str, pane: &str, why: &str) {
     }
 }
 
-/// Start the agent on `session` and `model` in `pane`, no agent having the session open, and wait for it. The session
-/// first records `want`, so a later resume of it without `--model` runs that model. One it cannot record still gets its
-/// agent, then the call fails, naming that risk.
-#[allow(clippy::too_many_arguments)]
+/// The session a [`relaunch`] starts again: named fields, since all but `target` are text a swap would not catch.
+struct Seat<'a> {
+    key: &'a str,
+    name: &'a str,
+    target: &'a Target,
+    pane: &'a str,
+    /// The agent's session file.
+    session: &'a str,
+}
+
+/// Start the agent on the seat's session and `model` in its pane, no agent having the session open, and wait for it.
+/// The session first records `want`, so a later resume of it without `--model` runs that model. One it cannot record
+/// still gets its agent, then the call fails, naming that risk.
 async fn relaunch(
     s: &Swarm,
-    key: &str,
-    name: &str,
-    target: &Target,
-    pane: &str,
+    seat: &Seat<'_>,
     model: &str,
-    session: &str,
     timeout: f64,
     want: Option<&SessionModel>,
 ) -> Result<(AgentProcess, Vec<String>), Error> {
+    let Seat {
+        key,
+        name,
+        target,
+        pane,
+        session,
+    } = *seat;
     // The agent writes no session file before its first assistant message, so a session path can name a file that was
     // never there: nothing can resume from it, and it has no model to record.
     let missing = !Path::new(session).exists();

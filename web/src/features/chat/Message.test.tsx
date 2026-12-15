@@ -12,7 +12,7 @@ import {
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { FileOpener } from "@/features/files/links";
+import { FileOpener } from "@/components/fileLinks";
 import { Message, Said, When } from "./Message";
 
 /** A session's message on a page at `url`, in a chat that opens files through `open` (none: outside a chat). */
