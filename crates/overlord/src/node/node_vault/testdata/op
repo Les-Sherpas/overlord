@@ -1,8 +1,10 @@
 #!/bin/sh
-# A fake `op` for the node vault's tests: one account, a fixed vault of three items, the session in
-# $HOME/.fake-op/session. It refuses a wrong master password (read from stdin, as `op signin` reads it), refuses every
-# vault call whose OP_SESSION_USERUUID1 is not the token it issued, and logs each call's argv and the NAMES of its
-# environment, never a value, to $FAKE_VAULT_LOG.
+# A fake `op` for the node vault's tests: one account, a fixed vault of three items, the session 1Password holds in
+# $HOME/.fake-op/session (a test deletes it to model 1Password signing the session out after 30 idle minutes). It
+# refuses a wrong master password (read from stdin, as `op signin` reads it), refuses every vault call whose
+# OP_SESSION_USERUUID1 is not the token it issued or whose session 1Password dropped, and logs each call's argv and the
+# NAMES of its environment, never a value, to $FAKE_VAULT_LOG. `whoami` asks nothing of 1Password, as the real one:
+# it answers for a dropped session too.
 password=op-master-Correct-Horse-7731
 token=opsession-TOKEN-8a7f1c2e9b
 names=$(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort | tr '\n' ' ')
@@ -37,8 +39,13 @@ signin)
   echo "$token"
   ;;
 whoami)
-  need_session
+  [ "${OP_SESSION_USERUUID1:-}" = "$token" ] || { echo "[ERROR] You are not currently signed in." >&2; exit 1; }
   echo '{"url":"my.1password.com","email":"user@example.com","user_uuid":"USERUUID1"}'
+  ;;
+vault)
+  need_session
+  [ "$2" = list ] || { echo "[ERROR] unexpected vault $2" >&2; exit 2; }
+  echo '[{"id":"v1","name":"Private"},{"id":"v2","name":"Work"},{"id":"v3","name":"Loup Shared"}]'
   ;;
 signout)
   need_session

@@ -2,19 +2,24 @@
 //! run here, in the node daemon, each in its own task, each answered by one `vault_result` on the uplink.
 //!
 //! - `grant`: a call without a session or items is refused `invalid`. A grant of the provider open already for the
-//!   same session, covering every item asked and with refs left, is answered as it is (`reused`). Else the user
+//!   same session, covering every item asked and with refs left, is answered as it is (`reused`) once the vault
+//!   session's keepalive passes ([`NodeVault::live_shared_session`]). Else the user
 //!   approves through the platform ([`VaultPlatform::approve`], Touch ID on a Mac) a text the node writes
 //!   ([`approval_text`]), which reads the stored master password; with none stored, a native prompt asks for it
 //!   ([`VaultPlatform::ask`]). The node signs in itself ([`onepassword`], [`bitwarden`]) and keeps the vault session
 //!   token in this process; a password typed in that signs in is stored, a stored one that fails is asked once and
 //!   retried once. The open grants of one provider share its vault session, which signs out when the last of them
-//!   closes. One approval at a time: a second grant meanwhile is `busy`.
+//!   closes. A vault session that stopped working closes every grant on it (`failed`): the next grant signs in again,
+//!   under its own approval; the node never signs in without one. One approval at a time: a second grant meanwhile is
+//!   `busy`.
 //! - `search`, `resolve` and `revoke` answer only the session the grant belongs to: another session's grant is
 //!   `no_grant`, as one not open. `search`: refs only, never a value, of the items the grant covers. `resolve`: each
 //!   ref's value, the only answer that carries one, for refs of covered items only (`out_of_scope`), at most
 //!   [`GRANT_REFS_MAX`] over the grant's life: past it the grant closes `exhausted`.
-//! - `revoke`, and by itself at the deadline, on a failed keepalive (1Password's `op whoami` every
-//!   [`KEEPALIVE_EVERY`]) or at [`NodeVault::close_all`]: the grant closes and `closed` goes to the central.
+//! - `revoke`, and by itself at its `until_ts` (on the wall clock: a Mac's sleep stops the monotonic clock its timer
+//!   runs on), on a failed keepalive ([`onepassword::keepalive`] every [`KEEPALIVE_EVERY`]), when 1Password answers a
+//!   `search` or `resolve` that its session is gone (that call is refused `no_grant`, "expired on the node"), or at
+//!   [`NodeVault::close_all`]: the grant closes and `closed` goes to the central.
 //!
 //! What the node can grant is probed at start and every [`PROBE_EVERY`] ([`NodeVault::run_probes`]): the CLI on the
 //! daemon's `PATH`, its account, and the platform's approval; the node's `load` carries it ([`NodeVault::facts`]).
@@ -50,13 +55,15 @@ use overlord_node_proto::vault::{
 use self::bitwarden::BwAccount;
 use self::cli::{Clis, Tool};
 use self::matching::{Scope, Seen, ref_item};
+use self::onepassword::OpFailed;
 use self::platform::{Approval, AskKind, Asked, VaultPlatform};
 use self::secret::Secret;
 use super::session::Outgoing;
 
 /// How often the node probes what it can grant.
 pub const PROBE_EVERY: Duration = Duration::from_mins(5);
-/// How often an open 1Password grant runs `op whoami`: 1Password drops a session after 30 idle minutes.
+/// How often an open 1Password grant runs its keepalive ([`onepassword::keepalive`]): 1Password drops a session after
+/// 30 idle minutes.
 pub const KEEPALIVE_EVERY: Duration = Duration::from_mins(10);
 /// The longest reason a grant takes, in characters.
 pub const REASON_MAX_CHARS: usize = 200;
@@ -457,18 +464,29 @@ impl NodeVault {
         }
     }
 
-    /// An open grant `session` may take again for `items` of `provider`: its own, covering every item, refs left.
-    fn reusable(&self, provider: Provider, session: &str, items: &[String]) -> Option<GrantInfo> {
-        self.state()
+    /// An open grant `session` may take again for `items` of `provider`: its own, covering every item, refs left,
+    /// before its `until_ts`, on a vault session whose keepalive passes.
+    async fn reusable(
+        &self,
+        provider: Provider,
+        session: &str,
+        items: &[String],
+    ) -> Option<GrantInfo> {
+        let now = self.clock.now();
+        let found = self
+            .state()
             .grants
             .values()
             .find(|open| {
                 open.info.provider == provider
                     && open.info.session == session
                     && open.resolved < GRANT_REFS_MAX
+                    && open.info.until_ts > now
                     && items_cover(&open.info.items, items)
             })
-            .map(|open| open.info.clone())
+            .map(|open| open.info.clone())?;
+        self.live_shared_session(provider).await?;
+        Some(found)
     }
 
     /// The vault session the open grants of `provider` share, when one is open.
@@ -478,6 +496,79 @@ impl NodeVault {
             .values()
             .find(|open| open.info.provider == provider)
             .map(|open| Arc::clone(&open.vault_session))
+    }
+
+    /// The vault session `provider`'s open grants share, once its keepalive passes. One whose keepalive fails is gone:
+    /// every grant on it closes `failed` ([`NodeVault::session_gone`]), and none is answered.
+    async fn live_shared_session(&self, provider: Provider) -> Option<Arc<VaultSession>> {
+        let shared = self.shared_session(provider)?;
+        match self.keepalive(&shared).await {
+            Ok(()) => Some(shared),
+            Err(failed) => {
+                self.session_gone(&shared, &failed).await;
+                None
+            }
+        }
+    }
+
+    /// The keepalive of `vault_session`: 1Password's ([`onepassword::keepalive`]); a Bitwarden session has none.
+    async fn keepalive(&self, vault_session: &VaultSession) -> Result<(), OpFailed> {
+        match vault_session {
+            VaultSession::Op { account, token } => {
+                onepassword::keepalive(&self.clis, account, token).await
+            }
+            VaultSession::Bw { .. } => Ok(()),
+        }
+    }
+
+    /// `vault_session` stopped working (`failed`, 1Password's word or the keepalive's): every grant on it closes
+    /// `failed` and it signs out, best effort. Their timers are left to end themselves at their next wake.
+    async fn session_gone(&self, vault_session: &Arc<VaultSession>, failed: &OpFailed) {
+        let gone: Vec<String> = {
+            let mut state = self.state();
+            let ids: Vec<String> = state
+                .grants
+                .iter()
+                .filter(|(_, open)| Arc::ptr_eq(&open.vault_session, vault_session))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &ids {
+                state.grants.remove(id);
+            }
+            ids
+        };
+        let Some(first) = gone.first() else {
+            return;
+        };
+        tracing::warn!(
+            "node vault: the {} session of grants {} stopped working: {failed}",
+            vault_session.provider().as_str(),
+            gone.join(", ")
+        );
+        self.sign_out(first, Arc::clone(vault_session)).await;
+        for grant in gone {
+            self.send(
+                None,
+                VaultAnswer::Closed {
+                    grant,
+                    why: ClosedWhy::Failed,
+                },
+            );
+        }
+    }
+
+    /// `grant` is past its `until_ts` on the wall clock: it closes `expired` now, since its timer may lag behind a
+    /// Mac's sleep. True when it closed.
+    async fn close_if_past(&self, grant: &str) -> bool {
+        let past = self
+            .state()
+            .grants
+            .get(grant)
+            .is_some_and(|open| self.clock.now() >= open.info.until_ts);
+        if past {
+            self.close_by_itself(grant, ClosedWhy::Expired).await;
+        }
+        past
     }
 
     /// Mark an approval under way; none when one is already.
@@ -502,7 +593,7 @@ impl NodeVault {
             return refused(VaultRefusal::Invalid, problem);
         }
         let items: Vec<String> = items.iter().map(|item| item.trim().to_owned()).collect();
-        if let Some(open) = self.reusable(provider, session, &items) {
+        if let Some(open) = self.reusable(provider, session, &items).await {
             return VaultAnswer::Granted {
                 grant: open,
                 reused: true,
@@ -533,7 +624,7 @@ impl NodeVault {
             );
         };
         // Recheck under the mark: a grant the session can reuse may have opened while this one was checked.
-        if let Some(open) = self.reusable(provider, session, &items) {
+        if let Some(open) = self.reusable(provider, session, &items).await {
             return VaultAnswer::Granted {
                 grant: open,
                 reused: true,
@@ -565,7 +656,7 @@ impl NodeVault {
                 );
             }
         };
-        let vault_session = if let Some(shared) = self.shared_session(provider) {
+        let vault_session = if let Some(shared) = self.live_shared_session(provider).await {
             shared
         } else {
             let (password, from_item) = match stored {
@@ -728,40 +819,37 @@ impl NodeVault {
                 watch: None,
             },
         );
-        let watch = tokio::spawn(Arc::clone(self).watch(
-            id.clone(),
-            provider,
-            Duration::from_secs(u64::from(duration_s)),
-        ));
+        let watch = tokio::spawn(Arc::clone(self).watch(id.clone(), provider, info.until_ts));
         if let Some(open) = self.state().grants.get_mut(&id) {
             open.watch = Some(watch.abort_handle());
         }
         info
     }
 
-    /// The grant's timers: its deadline, and for 1Password its keepalive.
-    async fn watch(self: Arc<Self>, grant: String, provider: Provider, lasts: Duration) {
-        let mut deadline = self.clock.sleep(lasts);
+    /// The grant's timer: it closes `expired` at `until_ts`, and a 1Password one runs its vault session's keepalive
+    /// every [`KEEPALIVE_EVERY`] until then, never past it; a failed one closes every grant on the session
+    /// ([`NodeVault::session_gone`]). Each wake reads the wall clock again: the timer runs on the monotonic clock,
+    /// which a Mac's sleep stops.
+    async fn watch(self: Arc<Self>, grant: String, provider: Provider, until_ts: f64) {
         loop {
-            let keepalive: platform::Pending<'static, ()> = match provider {
-                Provider::OnePassword => self.clock.sleep(KEEPALIVE_EVERY),
-                Provider::Bitwarden => Box::pin(std::future::pending()),
+            let left = Duration::try_from_secs_f64(until_ts - self.clock.now()).unwrap_or_default();
+            if left.is_zero() {
+                self.close_by_itself(&grant, ClosedWhy::Expired).await;
+                return;
+            }
+            let keeps_alive = provider == Provider::OnePassword && left > KEEPALIVE_EVERY;
+            self.clock
+                .sleep(if keeps_alive { KEEPALIVE_EVERY } else { left })
+                .await;
+            if !keeps_alive || self.close_if_past(&grant).await {
+                continue;
+            }
+            let Some(vault_session) = self.vault_session_of(&grant) else {
+                return;
             };
-            tokio::select! {
-                () = &mut deadline => {
-                    self.close_by_itself(&grant, ClosedWhy::Expired).await;
-                    return;
-                }
-                () = keepalive => {
-                    let Some(vault_session) = self.vault_session_of(&grant) else { return };
-                    if let VaultSession::Op { account, token } = vault_session.as_ref()
-                        && let Err(why) = onepassword::keepalive(&self.clis, account, token).await
-                    {
-                        tracing::warn!("node vault: grant {grant}'s 1Password session failed: {why}");
-                        self.close_by_itself(&grant, ClosedWhy::Failed).await;
-                        return;
-                    }
-                }
+            if let Err(failed) = self.keepalive(&vault_session).await {
+                self.session_gone(&vault_session, &failed).await;
+                return;
             }
         }
     }
@@ -902,7 +990,26 @@ impl NodeVault {
         }
     }
 
+    /// 1Password answered a call in `grant`'s `vault_session` that the session is gone: every grant on it closes
+    /// `failed`, and the call is refused `no_grant` with 1Password's own error kept out of it.
+    async fn expired_on_node(
+        &self,
+        grant: &str,
+        vault_session: &Arc<VaultSession>,
+        failed: &OpFailed,
+    ) -> VaultAnswer {
+        self.session_gone(vault_session, failed).await;
+        refused(
+            VaultRefusal::NoGrant,
+            format!(
+                "grant {grant} expired on {}: 1Password signed its session out",
+                self.node
+            ),
+        )
+    }
+
     async fn search(&self, grant: &str, session: Option<&str>, query: &str) -> VaultAnswer {
+        self.close_if_past(grant).await;
         let (vault_session, scope) = {
             let mut state = self.state();
             match self.own(&mut state, grant, session) {
@@ -918,7 +1025,12 @@ impl NodeVault {
         }
         let found = match vault_session.as_ref() {
             VaultSession::Op { account, token } => {
-                onepassword::search(&self.clis, account, token, query, &scope).await
+                match onepassword::search(&self.clis, account, token, query, &scope).await {
+                    Err(failed) if failed.signed_out => {
+                        return self.expired_on_node(grant, &vault_session, &failed).await;
+                    }
+                    found => found.map_err(|failed| failed.why),
+                }
             }
             VaultSession::Bw { token } => bitwarden::search(&self.clis, token, query, &scope).await,
         };
@@ -941,6 +1053,7 @@ impl NodeVault {
     }
 
     async fn resolve(&self, grant: &str, session: Option<&str>, refs: &[String]) -> VaultAnswer {
+        self.close_if_past(grant).await;
         let (vault_session, spent) = {
             let mut state = self.state();
             let open = match self.own(&mut state, grant, session) {
@@ -1000,7 +1113,12 @@ impl NodeVault {
         };
         let values = match vault_session.as_ref() {
             VaultSession::Op { account, token } => {
-                onepassword::resolve(&self.clis, account, token, refs).await
+                match onepassword::resolve(&self.clis, account, token, refs).await {
+                    Err(failed) if failed.signed_out => {
+                        return self.expired_on_node(grant, &vault_session, &failed).await;
+                    }
+                    values => values.map_err(|failed| failed.why),
+                }
             }
             VaultSession::Bw { token } => bitwarden::resolve(&self.clis, token, refs).await,
         };
