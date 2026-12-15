@@ -81,7 +81,16 @@ pub fn added_hits(patch: &str, cleaner: &Cleaner) -> Vec<Hit> {
 
 /// `git <args>` in `cwd`: its stdout, or `None` when it fails.
 async fn git(cwd: &Path, args: &[&str]) -> Result<Option<String>, Error> {
-    let out = tokio::process::Command::new("git")
+    // Under session isolation the checkout is a session's: its `git` runs as the code user (`RealExec`'s rule).
+    let mut command = match std::env::var(overlord_core::exec::CODE_GIT_VAR) {
+        Ok(exe) if !exe.is_empty() => {
+            let mut command = tokio::process::Command::new(exe);
+            command.arg("__code-git");
+            command
+        }
+        _ => tokio::process::Command::new("git"),
+    };
+    let out = command
         .arg("--no-pager")
         .arg("-C")
         .arg(cwd)

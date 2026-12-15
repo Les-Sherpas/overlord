@@ -16,6 +16,7 @@ import {
 import { description } from "@overlord/core/settings/rows";
 import { capitalise } from "@overlord/core/text";
 import { useId } from "react";
+import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -27,8 +28,10 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Callout } from "./Callout";
+import { isOneOf } from "@/lib/oneOf";
 import { ScheduleBuilder } from "./ScheduleBuilder";
+
+const EDITOR_TABS: readonly EditorTab[] = ["builder", "advanced"];
 
 function EditorBody({
   row,
@@ -62,7 +65,10 @@ function EditorBody({
           {description(row)} Times are {SCHEDULE_ZONE}.
         </DialogDescription>
       </DialogHeader>
-      <Tabs onValueChange={(tab) => editor.setTab(tab as EditorTab)} value={editor.tab}>
+      <Tabs
+        onValueChange={(tab) => (isOneOf(EDITOR_TABS, tab) ? editor.setTab(tab) : undefined)}
+        value={editor.tab}
+      >
         <TabsList>
           <TabsTrigger value="builder">Guided</TabsTrigger>
           <TabsTrigger value="advanced">Advanced</TabsTrigger>

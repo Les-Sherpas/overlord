@@ -12,6 +12,7 @@ use crate::notice::{Notice, Notify, tell};
 use crate::pins::{PinView, Store, UntilKind};
 use crate::profile::Profile;
 use crate::store::sessions::{ListOptions, ListScope, list_sessions, main_name};
+use crate::store::tickets::ticket_session_of;
 
 /// The most words of a message (rule `quiet`).
 pub const WORDS_MAX: usize = 30;
@@ -27,13 +28,18 @@ fn haystack(pin: &PinView) -> String {
     parts.join(" ").to_lowercase()
 }
 
-/// The sessions holding the ticket or the pull request `pin` ends on, whether or not it is still open.
+/// The sessions holding the ticket or the pull request `pin` ends on, whether or not it is still open; none for an
+/// unassigned ticket.
 fn owners(db: &Db, key: &str, pin: &PinView) -> Result<Vec<String>, Error> {
     let Some(until) = &pin.until else {
         return Ok(Vec::new());
     };
     let sql = match until.kind {
-        UntilKind::Ticket => "SELECT session FROM subjects WHERE workspace=?1 AND slug=?2",
+        UntilKind::Ticket => {
+            return Ok(ticket_session_of(db, key, &until.reference)?
+                .into_iter()
+                .collect());
+        }
         UntilKind::Pr => {
             "SELECT session FROM merge_slot WHERE workspace=?1 AND (repo || '#' || pr)=lower(?2)"
         }

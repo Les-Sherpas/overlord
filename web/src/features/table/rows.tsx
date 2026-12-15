@@ -17,7 +17,7 @@ import type { ListColumn, ListRow, ListTable } from "./listTypes";
 import { PrimaryControl } from "./PrimaryControl";
 
 /** The word a column's `aside` cell carries before it on a phone's second line, for its `row` (`foldLabel`). */
-export function foldLabelOf<T extends RowData>(column: ListColumn<T>, row: T): string | undefined {
+function foldLabelOf<T extends RowData>(column: ListColumn<T>, row: T): string | undefined {
   const label = column.columnDef.meta?.foldLabel;
   // `Col<T>` types a label's row as the table's own, which `row` is.
   const word = typeof label === "function" ? (label as (row: T) => string)(row) : label;
@@ -26,7 +26,7 @@ export function foldLabelOf<T extends RowData>(column: ListColumn<T>, row: T): s
 }
 
 /** Whether a click landed on a control of its own inside the row (a link, a button, a menu), not on the row itself. */
-export function onControl(event: MouseEvent): boolean {
+function onControl(event: MouseEvent): boolean {
   const target = event.target instanceof Element ? event.target : null;
   return (
     target?.closest("a, button, input, [role='menuitem'], [role='checkbox']") != null &&
@@ -106,7 +106,7 @@ const ATTENTION: Readonly<Record<AttentionTone, string>> = {
 };
 
 /** A changed row's soft fill, by the tone of what it changed to. */
-export type FlashTone = "ok" | "warn" | "destructive" | "outline";
+type FlashTone = "ok" | "warn" | "destructive" | "outline";
 
 const FLASH: Readonly<Record<FlashTone, string>> = {
   destructive: "bg-destructive-soft hover:bg-destructive-soft",

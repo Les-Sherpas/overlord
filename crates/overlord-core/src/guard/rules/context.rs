@@ -2,14 +2,14 @@
 //! the verdict helpers.
 //!
 //! TS's `{...ctx}` copies share some fields by reference and copy others: here the shared ones (`defs`, `branches`,
-//! `positional`, the trace) are `Rc<RefCell<…>>` cells a `Clone` of `Ctx` shares, and the copied ones (`cwd`, `depth`,
-//! `expanding`, `remotes_written`) are plain values. The working definitions (`ShellDefs`) keep a function body
+//! `positional`, `remotes_written`, the trace) are `Rc` cells a `Clone` of `Ctx` shares, and the copied ones (`cwd`,
+//! `depth`, `expanding`) are plain values. The working definitions (`ShellDefs`) keep a function body
 //! behind an `Rc`, so a copy never deep-clones a body; `Defs` is their plain form at the API edge. A probe read may
 //! fail: every rule returns a `Check`, whose `Stop` carries either a parse past its bounds or the probe's error.
 //!
 //! Left out (removed with the pipeline): `PIPELINE_RULE`, `pipelineHit`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
@@ -213,9 +213,11 @@ pub struct Ctx<'a> {
     pub expanding: BTreeSet<String>,
     /// Where each run is recorded and the policy that reads it; `None` when nothing records, as in the Guard.
     pub seen: Option<&'a Seen<'a>>,
-    /// A `git config` or `git remote` write already ran in this shell, so the URLs `Probe` reads may be the ones it
-    /// is about to replace: a scratch-repository push cannot be told from a real one after that.
-    pub remotes_written: bool,
+    /// A `git config` or `git remote` write already ran on this command line, so the URLs `Probe` reads may be the
+    /// ones it is about to replace: a scratch-repository push cannot be told from a real one after that. The write
+    /// lands in a config file, which outlives the shell that made it, so every context of the line shares the flag:
+    /// an `eval`, a `bash -c` child and a `!` alias's shell included.
+    pub remotes_written: Rc<Cell<bool>>,
     /// The interpreter's own reading of shell text, for a rule that finds a command line inside another (an alias, a
     /// `!` alias, a process call in code): through the context, so no rule module names the interpreter.
     pub run_text: fn(&str, &Ctx<'_>) -> Check,
@@ -453,7 +455,7 @@ pub(crate) fn current_branch(ctx: &Ctx<'_>) -> Result<Option<String>, Stop> {
 /// A probe and a context for the rule modules' unit tests; the end-to-end cases are the rules test's.
 #[cfg(test)]
 pub(crate) mod testing {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet};
     use std::rc::Rc;
 
@@ -538,7 +540,7 @@ pub(crate) mod testing {
             depth: 0,
             expanding: BTreeSet::new(),
             seen: None,
-            remotes_written: false,
+            remotes_written: Rc::new(Cell::new(false)),
             run_text,
         }
     }

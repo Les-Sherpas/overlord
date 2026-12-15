@@ -4,8 +4,8 @@ import { NO_VOCAB } from "@overlord/api/vocab";
 import { LOCALE, msOf } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
 import { Link, useLocation } from "@tanstack/react-router";
+import { Callout } from "@/components/panel/Callout";
 import { buttonVariants } from "@/components/ui/button";
-import { Callout } from "@/features/settings/Callout";
 
 /** The day a passkey was added (`Dec 15, 2026`). */
 const ADDED_DAY = new Intl.DateTimeFormat(LOCALE, {

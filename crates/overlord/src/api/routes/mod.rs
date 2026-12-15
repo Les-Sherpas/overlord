@@ -8,6 +8,7 @@ pub mod auth;
 pub mod commands;
 pub mod events;
 pub mod files;
+pub mod github;
 pub mod host_alerts;
 pub mod mcp;
 pub mod mcp_auth;
@@ -52,6 +53,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(node_approvals::router())
         .merge(approvals::router())
         .merge(vault::router())
+        .merge(github::router())
         .merge(settings::router())
         .merge(setup::router())
         .merge(sources::router())

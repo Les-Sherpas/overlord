@@ -26,11 +26,11 @@ import { PART_HEADING } from "./Row";
 import { type Reveal, RolesPane } from "./roles/RolesPane";
 import { Skills } from "./Skills";
 
-function Count({ n }: { readonly n: number }) {
+function Count({ count }: { readonly count: number }) {
   return (
     <span className="font-normal text-muted-foreground tabular-nums">
       <span className="sr-only">, </span>
-      {n}
+      {count}
     </span>
   );
 }
@@ -89,7 +89,7 @@ function Fold({
           className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-data-panel-open:rotate-90"
         />
         <span className="min-w-0 truncate font-medium">{part.title}</span>
-        <Count n={part.shown.length} />
+        <Count count={part.shown.length} />
       </CollapsibleTrigger>
       <CollapsibleContent hiddenUntilFound={true}>
         <div className="pt-2">{list}</div>

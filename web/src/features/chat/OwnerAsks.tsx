@@ -3,10 +3,10 @@ import type { Vocab } from "@overlord/api/vocab";
 import type { PanelLink } from "@overlord/core/panel/context";
 import { word } from "@overlord/core/vocab";
 import { useRouter } from "@tanstack/react-router";
-import { NeedsBand } from "@/features/home/NeedsBand";
-import { AskRow } from "@/features/home/NeedsYou";
+import { focusComposer } from "@/components/cite/composerFocus";
+import { AskRow } from "@/features/asks/AskRow";
+import { NeedsBand } from "@/features/asks/NeedsBand";
 import { WorkspacePage } from "@/features/workspace/Page";
-import { focusComposer } from "./composerFocus";
 
 /**
  * The questions of this chat's own session that its conversation holds no card for (a worker's blocking form), in the warn
