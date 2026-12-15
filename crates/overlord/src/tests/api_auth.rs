@@ -273,13 +273,10 @@ async fn a_non_ascii_redirect_returns_to_the_root() {
 }
 
 #[tokio::test]
-async fn the_shipped_placeholder_client_refuses_the_trip_to_google() {
-    // No real client yet: the constants in api/auth/google.rs name it, or an environment does.
+async fn an_unconfigured_client_refuses_the_trip_to_google() {
+    // A client override that names nothing: no trip to Google, whose `invalid_client` page explains nothing.
     let s = Server::with(None, |_, deps| {
-        deps.env = deps
-            .env
-            .clone()
-            .with("OVERLORD_GOOGLE_CLIENT_ID", "OVERLORD_SHIPPED_CLIENT_ID");
+        deps.env = deps.env.clone().with("OVERLORD_GOOGLE_CLIENT_ID", "");
     });
     let started = s.start(LOCAL, None).await;
     assert_eq!(location(&started), "/login?error=unconfigured");

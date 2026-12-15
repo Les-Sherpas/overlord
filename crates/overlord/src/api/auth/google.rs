@@ -15,12 +15,13 @@ use serde_json::Value;
 
 use crate::digest::{base64url, random_bytes, sha256};
 
-/// The shipped client's id. A placeholder until the loopback client is registered in Google Cloud Console; until then
-/// `OVERLORD_GOOGLE_CLIENT_ID` carries the real one.
-const CLIENT_ID: &str = "OVERLORD_SHIPPED_CLIENT_ID";
-/// The shipped client's secret, a placeholder as [`CLIENT_ID`]. A loopback client's secret is no secret: it ships in
-/// every binary, and the PKCE verifier is what binds a code to the server that asked for it.
-const CLIENT_SECRET: &str = "OVERLORD_SHIPPED_CLIENT_SECRET";
+/// The shipped client's id: the `app-overlord` loopback client of the `Les-Sherpas` project, registered for the
+/// redirect URIs `http://localhost` and `http://127.0.0.1` whose port Google ignores. `OVERLORD_GOOGLE_CLIENT_ID`
+/// overrides it.
+const CLIENT_ID: &str = "707520511435-21e7hr93ck4mfco4a0ml65gpa65mdc16.apps.googleusercontent.com";
+/// The shipped client's secret as [`CLIENT_ID`]. A loopback client's secret is no secret: it ships in every binary,
+/// and the PKCE verifier is what binds a code to the server that asked for it.
+const CLIENT_SECRET: &str = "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";
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
