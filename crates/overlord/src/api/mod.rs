@@ -147,6 +147,8 @@ pub struct ApiDeps {
     pub terminals: Arc<crate::terminal::Terminals>,
     /// The nodes' uplinks (`/node/v1/uplink`, distributed Overlord): who is connected, and what they last said.
     pub nodes: Arc<crate::node::link::Links>,
+    /// Where `POST /api/github/token` gets a session's GitHub token (`github_broker::source_for_daemon`).
+    pub github_tokens: Arc<dyn crate::github_broker::GithubTokenSource>,
 }
 
 impl std::fmt::Debug for ApiDeps {
@@ -194,7 +196,12 @@ impl ApiDeps {
                 ))),
             ),
         ));
+        let github_tokens = crate::github_broker::source_for_daemon(
+            &swarm.env,
+            Arc::new(overlord_core::RealExec::new(swarm.env.clone())),
+        );
         ApiDeps {
+            github_tokens,
             terminals,
             started_ts,
             db: Arc::clone(&swarm.db),

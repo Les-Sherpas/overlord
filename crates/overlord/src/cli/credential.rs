@@ -405,6 +405,7 @@ fn run_of(ctx: &Ctx, cwd: PathBuf) -> Result<Run, Error> {
             .map_err(Error::refused)?,
         cwd,
         timeout: Duration::from_secs(timeout_s),
+        run_as: None,
     })
 }
 
@@ -455,7 +456,11 @@ async fn run_verb(mut ctx: Ctx) -> Result<Output, Error> {
         Ok(RunDir::SessionHome(session)) => session_home(rpc.as_ref(), &session, &env).await,
         Err(e) => Err(e),
     };
-    let prepared = cwd.and_then(|cwd| run_of(&ctx, cwd));
+    let prepared = cwd.and_then(|cwd| run_of(&ctx, cwd)).and_then(|mut run| {
+        run.run_as =
+            crate::isolation::credential_run_as(&env, asker(&k).ok().flatten().as_deref())?;
+        Ok(run)
+    });
     let grant = ctx.args.str("grant").map(str::to_owned);
     drop(ctx);
     let ran = match prepared {
