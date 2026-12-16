@@ -1,5 +1,5 @@
-//! The Schedules section of `overlord config get`: the cron table's rows, each written
-//! through its own `cron` verb.
+//! The Schedules section of `overlord config get`: the cron table's system rows, each written
+//! through its own `cron` verb. The user's own schedules (`cron::user`) are the Schedules page's, not a setting.
 
 use overlord_core::Error;
 use overlord_core::json::stringify;
@@ -7,12 +7,16 @@ use overlord_db::Db;
 use serde_json::Value;
 
 use super::row::{format_row, rows_of};
+use super::user::SCHEDULE_ACTION;
 use crate::config::row::{Applies, Control, Section, Setting, Toggle, VALUE};
 
-/// Two rows per schedule: its cron expression (text) and its switch (`cron.<name>.enabled`).
+/// Two rows per system schedule: its cron expression (text) and its switch (`cron.<name>.enabled`).
 pub fn cron_rows(db: &Db, key: &str) -> Result<Vec<Setting>, Error> {
     let mut out = Vec::new();
-    for row in rows_of(db, key)? {
+    for row in rows_of(db, key)?
+        .into_iter()
+        .filter(|r| r.action != SCHEDULE_ACTION)
+    {
         let stored = format_row(&row)?
             .remove("args")
             .unwrap_or_else(|| Value::Object(serde_json::Map::new()));

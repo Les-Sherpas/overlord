@@ -101,6 +101,7 @@ fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error>
         crate::browser::setting_id(Profile::Documentalist),
         TITLES_ENABLED,
         TITLES_MODEL,
+        super::stored::SCHEDULES_MODEL,
         MEMORY_BACKEND,
         MEMORY_SESSIONS,
         MEMORY_EMBEDDER,

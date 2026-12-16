@@ -4,13 +4,15 @@
 use overlord_core::compare::compare_strings;
 
 /// The declared actions.
-pub const JOB_ACTIONS: [&str; 6] = [
+pub const JOB_ACTIONS: [&str; 7] = [
     "backup.run",
     "supervisor.pass",
     "hindsight.retain",
     "memory.index",
     "upgrade.advise",
     "artifacts.clean",
+    // A user schedule's firing (`cron::dispatch`).
+    "schedule.dispatch",
 ];
 
 /// [`JOB_ACTIONS`] sorted, as the refusals list them.

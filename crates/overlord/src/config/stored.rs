@@ -118,6 +118,9 @@ pub const TITLES_ENABLED: &str = "navigator.titles";
 pub const TITLES_MODEL: &str = "navigator.model";
 /// A cheap model for a few words per message.
 pub const TITLES_MODEL_DEFAULT: &str = "mimic/claude-haiku-5-5";
+/// User schedules: the model that reads a schedule written in words as a crontab expression (`cron::explain`).
+pub const SCHEDULES_MODEL: &str = "schedules.model";
+pub const SCHEDULES_MODEL_DEFAULT: &str = "mimic/claude-haiku-5-5";
 /// The workspace's memory (`crate::memory`): `local` (the default) is the in-process hybrid index over the workspace's
 /// own records, `hindsight` the remote Hindsight bank of `<agent dir>/mcp.json`, `off` nothing at all.
 pub const MEMORY_BACKEND: &str = "memory.backend";

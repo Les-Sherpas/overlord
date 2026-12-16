@@ -82,6 +82,7 @@ pub struct Seams {
     pub plugins: routes::plugins::PluginsSeams,
     pub upgrade: routes::upgrade::UpgradeSeams,
     pub titles: routes::titles::TitlesSeams,
+    pub schedules: routes::schedules::SchedulesSeams,
     pub stream: routes::stream::StreamSeams,
     /// Whether sessions can run, as `/healthz` reports it.
     pub health: HealthCheck,

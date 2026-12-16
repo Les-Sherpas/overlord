@@ -10536,6 +10536,797 @@
         }
       }
     },
+    "/api/schedules": {
+      "get": {
+        "tags": [
+          "schedules"
+        ],
+        "responses": {
+          "200": {
+            "description": "The user's schedules by name, each with its newest runs, and the roles a schedule dispatches to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulesList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "responses": {
+          "200": {
+            "description": "The schedule added, enabled as the body says",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSchedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: not the user's panel, a taken name, a bad cron or model",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserScheduleInput"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/schedules/{name}": {
+      "put": {
+        "tags": [
+          "schedules"
+        ],
+        "responses": {
+          "200": {
+            "description": "The schedule as changed (its name stays; the body's is ignored)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSchedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace or schedule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: not the user's panel, a system schedule, a bad cron or model",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserScheduleInput"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "tags": [
+          "schedules"
+        ],
+        "responses": {
+          "200": {
+            "description": "The schedule removed, with its runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleRemoved"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace or schedule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: not the user's panel, a system schedule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/schedules/{name}/pause": {
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "responses": {
+          "200": {
+            "description": "The schedule, paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSchedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace or schedule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: not the user's panel, a system schedule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/schedules/{name}/resume": {
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "responses": {
+          "200": {
+            "description": "The schedule, enabled: an agent's proposal is the user's from now on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSchedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace or schedule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: not the user's panel, a system schedule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/schedules/{name}/run": {
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "responses": {
+          "200": {
+            "description": "The run queued now, outside the schedule: its job dispatches the ticket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleRunNow"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace or schedule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: not the user's panel, a system schedule, a paused one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/schedules/explain": {
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "responses": {
+          "200": {
+            "description": "The text as a crontab expression (kept as is when it already is one, else read by the model), in words, with its next five runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronExplain"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The text could not be read as a schedule, or the model's reading is no valid cron",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CronExplainInput"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/auth/google/start": {
       "get": {
         "tags": [
@@ -18876,6 +19667,58 @@
           }
         }
       },
+      "CronExplain": {
+        "type": "object",
+        "description": "A schedule read from the user's text, with its preview.",
+        "required": [
+          "schedule",
+          "source",
+          "words",
+          "next"
+        ],
+        "properties": {
+          "schedule": {
+            "type": "string",
+            "description": "The crontab expression, Europe/Paris: what a schedule saves."
+          },
+          "source": {
+            "$ref": "#/components/schemas/CronSource"
+          },
+          "words": {
+            "type": "string",
+            "description": "The expression in English words."
+          },
+          "next": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The next fire times, ISO on the Europe/Paris clock."
+          }
+        }
+      },
+      "CronExplainInput": {
+        "type": "object",
+        "description": "Text to read as a schedule.",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1
+          }
+        }
+      },
+      "CronSource": {
+        "type": "string",
+        "description": "Where an explained schedule's expression came from.",
+        "enum": [
+          "cron",
+          "model"
+        ]
+      },
       "DashboardCell": {
         "type": "object",
         "description": "One dashboard card's place on the grid of 2 columns: its first cell and its size, in whole cells.",
@@ -26947,6 +27790,51 @@
           "no_commit"
         ]
       },
+      "ScheduleProfile": {
+        "type": "string",
+        "description": "The profile of the session a schedule's ticket is dispatched to.",
+        "enum": [
+          "worker",
+          "documentalist"
+        ]
+      },
+      "ScheduleRemoved": {
+        "type": "object",
+        "description": "The schedule removed.",
+        "required": [
+          "removed"
+        ],
+        "properties": {
+          "removed": {
+            "type": "string"
+          }
+        }
+      },
+      "ScheduleRole": {
+        "type": "object",
+        "description": "A role a schedule can dispatch to.",
+        "required": [
+          "id",
+          "label",
+          "about",
+          "default_model"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ScheduleProfile"
+          },
+          "label": {
+            "type": "string"
+          },
+          "about": {
+            "type": "string"
+          },
+          "default_model": {
+            "type": "string",
+            "description": "The model a schedule with no model of its own runs on now."
+          }
+        }
+      },
       "ScheduleRow": {
         "type": "object",
         "description": "A schedule as the panel and `cron list` print it: its stored row and its next run. Vigie's schedules (`GET\n/v1/schedules`) have this same shape, in the same order.",
@@ -27007,6 +27895,94 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ScheduleRun": {
+        "type": "object",
+        "description": "One run of a schedule: the ticket and session it dispatched, or why it failed.",
+        "required": [
+          "id",
+          "at",
+          "status",
+          "ticket",
+          "session",
+          "error"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "at": {
+            "type": "string",
+            "description": "When it ran (ISO)."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ScheduleRunStatus"
+          },
+          "ticket": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ScheduleRunNow": {
+        "type": "object",
+        "description": "A run fired now: the schedule and the job it queued.",
+        "required": [
+          "schedule",
+          "job"
+        ],
+        "properties": {
+          "schedule": {
+            "$ref": "#/components/schemas/UserSchedule"
+          },
+          "job": {
+            "type": "string"
+          }
+        }
+      },
+      "ScheduleRunStatus": {
+        "type": "string",
+        "description": "How one run of a schedule ended.",
+        "enum": [
+          "dispatched",
+          "failed"
+        ]
+      },
+      "SchedulesList": {
+        "type": "object",
+        "description": "The user's schedules and the roles one can dispatch to.",
+        "required": [
+          "schedules",
+          "roles"
+        ],
+        "properties": {
+          "schedules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserSchedule"
+            }
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScheduleRole"
+            }
           }
         }
       },
@@ -32287,6 +33263,136 @@
             "items": {
               "$ref": "#/components/schemas/UserApproval"
             }
+          }
+        }
+      },
+      "UserSchedule": {
+        "type": "object",
+        "description": "A user schedule as the panel, the CLI and the tools show it.",
+        "required": [
+          "name",
+          "title",
+          "schedule",
+          "profile",
+          "model",
+          "prompt",
+          "enabled",
+          "proposed_by",
+          "created",
+          "updated",
+          "last_run",
+          "next_run",
+          "runs"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "schedule": {
+            "type": "string",
+            "description": "The crontab expression, Europe/Paris."
+          },
+          "profile": {
+            "$ref": "#/components/schemas/ScheduleProfile"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null`: the role's model at run time."
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "proposed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The session whose add or edit waits for the user to enable it."
+          },
+          "created": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "string"
+          },
+          "last_run": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_run": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it fires next (ISO, Europe/Paris); `null` while paused."
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScheduleRun"
+            },
+            "description": "Newest first."
+          }
+        }
+      },
+      "UserScheduleInput": {
+        "type": "object",
+        "description": "A schedule as the panel's form sends it.",
+        "required": [
+          "title",
+          "schedule",
+          "profile",
+          "prompt",
+          "enabled"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "One line, at most 80 characters.",
+            "maxLength": 80,
+            "minLength": 1
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The schedule's id (`^[a-z0-9][a-z0-9-]{0,39}$`); absent or null: from the title. Ignored by an edit."
+          },
+          "schedule": {
+            "type": "string",
+            "description": "The crontab expression, Europe/Paris, as `/schedules/explain` answered it.",
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "profile": {
+            "$ref": "#/components/schemas/ScheduleProfile"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`provider/id`; absent or null: the role's model at run time."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "What each run's ticket asks.",
+            "minLength": 1
+          },
+          "enabled": {
+            "type": "boolean"
           }
         }
       },

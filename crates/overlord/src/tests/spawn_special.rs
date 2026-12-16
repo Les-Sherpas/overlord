@@ -44,6 +44,7 @@ mod orchestrator_keep;
 mod placement_guard;
 mod placement_nodes;
 mod reviewers_pass;
+mod schedules;
 
 const KEY: &str = "/test/spawn";
 const T: f64 = 1_800_000_000.0;

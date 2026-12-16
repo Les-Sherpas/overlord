@@ -13,6 +13,7 @@ import {
 } from "@overlord/core/dock/state";
 import { cn } from "cn";
 import {
+  CalendarClockIcon,
   GlobeIcon,
   ListTodoIcon,
   PanelRightCloseIcon,
@@ -159,7 +160,9 @@ function tabView(dock: DockApi, tab: Tab): TabView {
     close: () => dock.items.close(tab),
     closable: true,
     icon:
-      item === null ? null : item.channels[0] === undefined ? (
+      item === null ? null : item.kind === "schedule" ? (
+        <CalendarClockIcon aria-hidden="true" className={ICON} />
+      ) : item.channels[0] === undefined ? (
         <ListTodoIcon aria-hidden="true" className={ICON} />
       ) : (
         <SourceMark channel={item.channels[0]} decorative={true} />
