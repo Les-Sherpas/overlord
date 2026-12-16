@@ -2,6 +2,34 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [12.0.0](https://github.com/Les-Sherpas/overlord/compare/v11.0.0...v12.0.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **dashboard:** the dock's Brief tab is now the Dashboard (a stored Brief tab reads as the Dashboard); plugin contract 1.5 adds screen `card` and the `init` frame's `surface`
+* **keep-in-mind:** the sweeper role, its settings and schedule, `pin resolve`, the `keepKind` pin option and the pin fields `keep_kind`, `evidence`, `resolved_by` are gone; close a note with `pin done`, or let its `until` or expiry end it.
+
+### Features
+
+* **auth:** a Web application Google client returns to the web origin, no paste ([#214](https://github.com/Les-Sherpas/overlord/issues/214)) ([559a674](https://github.com/Les-Sherpas/overlord/commit/559a6744efbe4b69f63ecf29c864cad01bd9dcbc))
+* **chat:** only the queue and steering messages sit above the composer ([#215](https://github.com/Les-Sherpas/overlord/issues/215)) ([f0e4791](https://github.com/Les-Sherpas/overlord/commit/f0e4791ff5d8759b55ecdc1e093a4cf44a3d7fb4))
+* **dashboard:** a Dashboard of cards replaces Keep in mind; questions move to a head button ([#220](https://github.com/Les-Sherpas/overlord/issues/220)) ([427c716](https://github.com/Les-Sherpas/overlord/commit/427c716c993860571df4cf267e3021a002670da2))
+* **keep-in-mind:** remove the sweeper ([#216](https://github.com/Les-Sherpas/overlord/issues/216)) ([dfc4b37](https://github.com/Les-Sherpas/overlord/commit/dfc4b37629c4875a84b8d61598367008de807a77))
+* **migrations:** migration 110 removes the sweeper's rows, tables, settings and pin columns ([#216](https://github.com/Les-Sherpas/overlord/issues/216)) ([dfc4b37](https://github.com/Les-Sherpas/overlord/commit/dfc4b37629c4875a84b8d61598367008de807a77))
+* **panel:** Messages page, the inbound messages waiting on a reply ([#197](https://github.com/Les-Sherpas/overlord/issues/197)) ([2203a1b](https://github.com/Les-Sherpas/overlord/commit/2203a1b010ae2c8366a796864ab0fbadb40dabf8))
+* **plugins:** agents write, check and revise plugins from chat, and show cards ([#205](https://github.com/Les-Sherpas/overlord/issues/205)) ([e897569](https://github.com/Les-Sherpas/overlord/commit/e89756911f136dbe18a2295a9d011930f2401596))
+* **server:** guide the first Claude account on a compose stack ([#211](https://github.com/Les-Sherpas/overlord/issues/211)) ([57ea814](https://github.com/Les-Sherpas/overlord/commit/57ea814b5cec1368ea37dac4d39fcc971a98820e))
+* **stack:** personal plugin workspace writable by sessions (overlord-agents, setgid) ([#213](https://github.com/Les-Sherpas/overlord/issues/213)) ([0787fe7](https://github.com/Les-Sherpas/overlord/commit/0787fe74699ba90bb97ba7139e30544b45c3893d))
+
+
+### Bug Fixes
+
+* **ci:** read main's post-merge CI again (history query missing a brace) ([#218](https://github.com/Les-Sherpas/overlord/issues/218)) ([9717b5d](https://github.com/Les-Sherpas/overlord/commit/9717b5db14180da63ae121787684e39c4e271b8b))
+* **isolation:** sessions share workspace dirs and the agent mesh token; pool 0 runs git itself ([#219](https://github.com/Les-Sherpas/overlord/issues/219)) ([005fda4](https://github.com/Les-Sherpas/overlord/commit/005fda4ec7ca859468e6e20e12e3e66923f284cb))
+* **omp:** keep group access on the shared agent dir under isolation ([#210](https://github.com/Les-Sherpas/overlord/issues/210)) ([c57c5b0](https://github.com/Les-Sherpas/overlord/commit/c57c5b06c5fe8c2bb2aaa97d7e1949d6a7c27993))
+* **settings:** list github.user and reviewers.queue-minutes in config get ([#217](https://github.com/Les-Sherpas/overlord/issues/217)) ([4991bf7](https://github.com/Les-Sherpas/overlord/commit/4991bf7222d9e2bb8c57005d7d7a45d4d6af7293))
+
 ## [11.0.0](https://github.com/Les-Sherpas/overlord/compare/v10.22.1...v11.0.0) (2026-12-15)
 
 
