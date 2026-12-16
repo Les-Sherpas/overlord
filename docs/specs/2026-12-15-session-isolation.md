@@ -51,6 +51,14 @@ extensions with their `lib/`, the `--append-system-prompt` files. When the sessi
 `0700 overlord:overlord` and kills every process of the pool user: the slot's next tenant cannot reach the previous
 one's transcripts. No `GIT_CONFIG_*` variable is set (the guard refuses a push under one).
 
+A session that starts in overlordd's own directory under its state dir (`sessions/<name>`, `workspaces/<key>`) gets it
+`2770`, group `overlord-agents`, never the session user's: a workspace's directory is where its main session and its
+special roles all start, each as its own user, and a session's own directory outlives its lease (resumed, it may run as
+another pool user). The host's setup shares what overlordd or an earlier user left inside (`share-tree.sh group
+overlord-agents rw setgid`), as root. Before any session starts, overlordd makes the agent mesh's token
+(`<daemon dir>/token`) its own, `0640 overlord:overlord-agents`: omp makes it `0600` of its maker, which no other
+session user could read.
+
 omp's own hardening would reset an agent dir to owner-only `0700` and `agent.db` to `0600` on every open. That reaches
 the shared agent dir (owner `overlord`, group `overlord-main`): an omp overlordd runs there — the MCP login child of
 Settings, as the owner — would lock every main session out until the host setup re-ran. Under isolation every contained

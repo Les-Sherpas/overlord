@@ -89,6 +89,8 @@ if_present "$H/.local/share/overlord/omp/root" overlord 0711
 if_present "$H/.local/share/overlord/omp/root/run" overlord 0711
 dir "$H/.local/share/overlord/agent" overlord overlord-main 2770
 [ -d "$H/.local/share/overlord/omp/root/run" ] && dir "$H/.local/share/overlord/omp/root/run/daemon" overlord overlord-agents 2770
+# The agent mesh's token, which every session's omp reads to join the mesh: omp makes it 0600 of its maker.
+if_present "$H/.local/share/overlord/omp/root/run/daemon/token" overlord-agents 0640
 # The personal plugin workspace (decisions D25): overlordd seeds it, every session writes it (its contents below).
 dir "$S/plugins" overlord overlord 0711
 dir "$S/plugins/personal" overlord overlord-agents 2770
@@ -119,6 +121,13 @@ tree group overlord-main rw setgid "$H/.local/share/overlord/agent"
 tree group overlord-agents rw setgid "$H/code"
 tree group overlord-agents rw setgid "$H/.herdr/worktrees"
 tree group overlord-agents rw setgid "$S/plugins/personal"
+# The agent mesh's daemon dir (its store, its logs), shared by every session; the token above stays read-only.
+tree group overlord-agents rw setgid "$H/.local/share/overlord/omp/root/run/daemon" --skip token
+# overlordd's session and workspace dirs: several sessions, each its own user, start in a workspace's, and a session's
+# outlives its lease; overlordd shares each with the agents' group, and what overlordd or an earlier user left inside
+# is shared here.
+while IFS= read -r -d '' d; do tree group overlord-agents rw setgid "$d"; done \
+  < <(find "$S/sessions" "$S/workspaces" -mindepth 1 -maxdepth 1 -type d -print0)
 tree shared-repos "$H/code/work"
 tree group overlord-agents r - "$H/.cargo" --skip credentials --skip credentials.toml
 for d in "$H/.rustup" "$H/.bun" "$H/.agents" "$H/.omp/plugins" "$H/.omp/natives" "$H/.omp/marketplaces.json"; do

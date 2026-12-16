@@ -191,5 +191,26 @@ role_reaches overlord-chrome:overlord-cdp /var/lib/overlord-chrome docker run --
   --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges:true \
   -v /var/lib/overlord-chrome:/var/lib/overlord-chrome -v "$probe:/opt/overlord/bin/overlord:ro" overlord-server:ci chrome
 
+# --- isolation off (OVERLORD_SESSION_POOL_SIZE=0), the lever a host flips back: overlordd runs git itself, since
+# `overlord __code-git` refuses to run without isolation
+environ_of() { sudo cat "/proc/$1/environ" | tr '\0' '\n'; }
+grep -qx 'OVERLORD_CODE_GIT=/opt/overlord/bin/overlord' < <(environ_of "$daemon") \
+  && ok "isolation on: overlordd's git runs as the code user (OVERLORD_CODE_GIT)" || bad "isolation on: no OVERLORD_CODE_GIT"
+OVERLORD_SESSION_POOL_SIZE=0 compose up -d --no-deps overlord
+for _ in $(seq 60); do curl -fs -o /dev/null http://127.0.0.1:7380/healthz && break; sleep 1; done
+off=$(pgrep -f '^/opt/overlord/bin/overlord daemon' | head -1 || true)
+if [ -z "$off" ] || [ "$off" = "$daemon" ]; then
+  compose logs overlord | tail -30
+  bad "overlordd did not restart with isolation off"
+else
+  env_off=$(environ_of "$off")
+  grep -q '^OVERLORD_CODE_GIT=' <<<"$env_off" && bad "isolation off, yet OVERLORD_CODE_GIT is set: every git fails" \
+    || ok "isolation off: overlordd runs git itself (no OVERLORD_CODE_GIT)"
+  grep -q '^OVERLORD_SESSION_USERS=' <<<"$env_off" && bad "isolation off, yet OVERLORD_SESSION_USERS is set" \
+    || ok "isolation off: no session pool"
+  pgrep -f '^/opt/overlord/bin/overlord __spawner' >/dev/null && bad "isolation off, yet a spawner runs" \
+    || ok "isolation off: no spawner"
+fi
+
 compose down --timeout 20 >/dev/null 2>&1 || true
 exit "$fail"
