@@ -50,8 +50,8 @@ struct Entry<G> {
 }
 
 pub struct Capabilities<G> {
-    /// How long a minted capability opens, from `lavish.capability-ttl-seconds`, fixed when the runtime starts.
-    ttl: f64,
+    /// Where `lavish.capability-ttl-seconds` is read, at each mint and lookup; none for the code default's [`TTL`].
+    env: Option<Env>,
     held: Mutex<HashMap<String, Entry<G>>>,
 }
 
@@ -59,7 +59,7 @@ impl<G> Capabilities<G> {
     /// The capabilities of a runtime built with `env`.
     pub fn of_env(env: &Env) -> Capabilities<G> {
         Capabilities {
-            ttl: ttl(env),
+            env: Some(env.clone()),
             held: Mutex::default(),
         }
     }
@@ -69,7 +69,7 @@ impl<G> Default for Capabilities<G> {
     /// A test's or a probe's: the code default's TTL.
     fn default() -> Self {
         Capabilities {
-            ttl: TTL,
+            env: None,
             held: Mutex::default(),
         }
     }
@@ -81,12 +81,19 @@ impl<G> std::fmt::Debug for Capabilities<G> {
     }
 }
 
+impl<G> Capabilities<G> {
+    /// How long a capability opens now: a changed `lavish.capability-ttl-seconds` holds from the next mint or lookup.
+    fn ttl(&self) -> f64 {
+        self.env.as_ref().map_or(TTL, ttl)
+    }
+}
+
 impl<G: Clone> Capabilities<G> {
     /// A capability for `grant`, bound to `web_session` (the id of the user's web session): 32 random bytes, base64url.
     pub fn mint(&self, grant: G, web_session: &str, now: f64) -> Result<String, Error> {
         let cap = base64url(&random_bytes(32)?);
         let mut held = lock(&self.held);
-        held.retain(|_, entry| entry.minted + self.ttl > now);
+        held.retain(|_, entry| entry.minted + self.ttl() > now);
         while held.len() >= MAX_HELD {
             let oldest = held
                 .iter()
@@ -115,7 +122,7 @@ impl<G: Clone> Capabilities<G> {
             let entry = held.get(cap)?;
             (entry.grant.clone(), entry.web_session.clone(), entry.minted)
         };
-        if minted + self.ttl <= now {
+        if minted + self.ttl() <= now {
             return None;
         }
         live_session(db, &session, now).ok().flatten()?;
@@ -175,6 +182,21 @@ mod tests {
         assert_eq!(caps.lookup(&cap, 100.0 + TTL + 1.0, &db), None);
         revoke_all(&db, "user").unwrap();
         assert_eq!(caps.lookup(&cap, 101.0, &db), None);
+    }
+
+    #[test]
+    fn a_changed_ttl_holds_for_the_next_lookup_without_a_restart() {
+        let db = testdb();
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::empty().with("HOME", home.path().to_str().unwrap());
+        let (_cookie, session) = create_session(&db, "user", 100.0).unwrap();
+        let caps = Capabilities::of_env(&env);
+        let cap = caps.mint(grant(), &session.id, 100.0).unwrap();
+        assert_eq!(caps.lookup(&cap, 200.0, &db), Some(grant()));
+        crate::config::daemon::DaemonFile::of(&env)
+            .write(crate::config::daemon::CAPABILITY_TTL, "50")
+            .unwrap();
+        assert_eq!(caps.lookup(&cap, 200.0, &db), None);
     }
 
     #[test]

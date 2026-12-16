@@ -743,3 +743,64 @@ fn the_app_source_without_a_registered_app_says_how_to_register_it() {
     std::fs::write(dir.path().join(super::APP_KEY_FILE), keys().pkcs1_pem).unwrap();
     assert!(super::app_source(dir.path(), Arc::new(FakeClock::new(NOW))).is_ok());
 }
+
+#[tokio::test]
+async fn switching_the_broker_to_app_after_registering_one_mints_the_next_token_from_it_without_a_restart()
+ {
+    use crate::config::daemon::DaemonFile;
+    use crate::github_broker::{
+        GithubTokenSource as _, LiveTokenSource, TOKEN_SOURCE_SETTING, TokenRequest,
+        TokenSourceKind, check_token_source,
+    };
+    use overlord_core::exec::Ran;
+    use overlord_core::{Env, FakeExec};
+
+    let home = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let env = Env::empty()
+        .with("HOME", home.path().to_str().unwrap())
+        .with("OVERLORD_STATE_DIR", state.path().to_str().unwrap());
+    let clock = FakeClock::new(NOW);
+    let http: Arc<dyn GithubHttp> = Arc::new(FakeGithub {
+        seen: Mutex::new(Vec::new()),
+        answer: honest(clock.clone()),
+    });
+    let source = LiveTokenSource::new(
+        env.clone(),
+        Arc::new(FakeExec::new().on("auth token -u octocat", Ran::ok("gho_abc\n"))),
+        Arc::new(move |dir| {
+            let minter =
+                GithubAppMinter::from_state_dir(dir, Arc::clone(&http), Arc::new(clock.clone()))?
+                    .ok_or_else(|| overlord_core::Error::refused("no App registered"))?;
+            let source: Arc<dyn crate::github_broker::GithubTokenSource> = Arc::new(minter);
+            Ok(source)
+        }),
+    );
+    let ask = TokenRequest {
+        session: "Ann".to_owned(),
+        repo: "acme/app".to_owned(),
+        account: "octocat".to_owned(),
+        workflows: false,
+        main_session: false,
+    };
+
+    assert!(
+        check_token_source(&env, "app").is_err(),
+        "no App registered yet"
+    );
+    std::fs::write(state.path().join(super::APP_FILE), r#"{"app_id":"1"}"#).unwrap();
+    std::fs::write(state.path().join(super::APP_KEY_FILE), keys().pkcs1_pem).unwrap();
+    check_token_source(&env, "app").unwrap();
+
+    assert_eq!(
+        source.issue(&ask).await.unwrap().source,
+        TokenSourceKind::Account
+    );
+    DaemonFile::of(&env)
+        .write(TOKEN_SOURCE_SETTING, "app")
+        .unwrap();
+    let issued = source.issue(&ask).await.unwrap();
+    assert_eq!(issued.source, TokenSourceKind::App);
+    assert_eq!(issued.token, "ghs_app");
+    assert!(issued.expires_at.is_some());
+}
