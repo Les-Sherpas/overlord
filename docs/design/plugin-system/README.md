@@ -316,6 +316,7 @@ The boundary in v1 is the sandbox plus the bridge host, and nothing else:
 | `network` `{origins: string[]}` | none: it adds the origins to the frame's `img-src` and `connect-src` | none | Chantiers (avatars) |
 | `links` `{origins: string[]}` | the `openUrl` action, to these origins only: https ones, or the host's own loopback over http with a port (`http://localhost:4387`, contract 1.4) | none | Chantiers, Actions (`https://github.com`), Decisions (`http://localhost:4387`, the user's lavish-axi) |
 | `chat.cite` | the `cite` action | none | none of the five; for a future Brief or Files |
+| `ecluse.read` | `ecluse.queues` (contract 1.7): `{configured, error, queues}`, each queue of the workspace's `merge.ecluse-repos` with its health, its entries in order (each with its queue checks on its candidate) and its last landings and ejections. overlordd reads écluse at `merge.ecluse-url` with the host's `ecluse-token`, which never reaches the frame; écluse unreachable is `error`, not a failure | none: the screen polls | écluse (in Les-Sherpas/overlord-plugins) |
 | `storage` (implicit, no consent) | `storage.get`, `storage.set`, `storage.delete`, `storage.list` (≤ 1 MiB per plugin per workspace) | `plugin:<id>` | Chantiers (cache), Actions (snooze) |
 | `settings` (implicit, read only) | `settings.get` | `plugin:<id>` | Chantiers |
 
@@ -377,7 +378,7 @@ Both stay possible as contract minors later, because the server already checks g
 
 | Tier | Kinds | Words shown |
 |---|---|---|
-| Workspace, read | `sessions.read`, `tickets.read`, `pins.read`, `asks.read`, `todos.read`, `artifacts.read` | "Read your sessions, tickets, Brief and messages in this workspace" (one line per kind) |
+| Workspace, read | `sessions.read`, `tickets.read`, `pins.read`, `asks.read`, `todos.read`, `artifacts.read`, `ecluse.read` | "Read your sessions, tickets, Brief and messages in this workspace" (one line per kind) |
 | Conversations | `transcript.read` | "Read what the main session (or any session) says and does, live" |
 | Act | `pins.write`, `chat.cite` | "Mark Brief items done", "Put citations in your message box" |
 | Outside Overlord | `github.read`, `files.read`, `network`, `links` | "Read anything GitHub account `<account>` can read" (one line per account the owners select), "Read these files on this Mac: `<paths>`", "Send requests to and load content from `<origins>`: data this plugin reads can be sent there", "Open pages on `<origins>`: data this plugin reads can be put in the address" |

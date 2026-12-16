@@ -385,6 +385,9 @@ pub struct Rig {
     pub no_sandbox: bool,
     /// Names the PNGs, so a second run never reads the first's.
     pub stamp: String,
+    /// What the fake host answers each operation the plugin may call, by operation name; an operation not here
+    /// answers empty (`[]` for a `.list`, else `null`).
+    pub answers: serde_json::Map<String, Value>,
 }
 
 /// The web build's kit folder, as `frame.rs` serves it.
@@ -512,6 +515,7 @@ impl One<'_> {
                 "loadToken": loaded,
                 "init": init,
                 "operations": operations,
+                "answers": self.rig.answers,
             }),
             host_served: AtomicBool::new(false),
             ready: AtomicBool::new(false),

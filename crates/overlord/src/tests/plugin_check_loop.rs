@@ -624,6 +624,7 @@ impl Stage {
             out_dir: self.out.clone(),
             no_sandbox,
             stamp: "7".to_owned(),
+            answers: serde_json::Map::new(),
         }
     }
 }
@@ -717,15 +718,12 @@ async fn the_host_page_is_served_once_to_its_token_and_the_frame_gets_the_docks_
         &json!([{ "kind": "network", "origins": ["https://cdn.example.com"] }, { "kind": "tickets.read" }]),
     );
     let chrome = Arc::new(FakeChrome::new());
-    capture(
-        &stage.rig(&chrome, false),
-        &stage.root,
-        Some("main"),
-        &[Scheme::Dark],
-        (420, 800),
-    )
-    .await
-    .unwrap();
+    let mut rig = stage.rig(&chrome, false);
+    rig.answers
+        .insert("tickets.list".to_owned(), json!([{ "slug": "s" }]));
+    capture(&rig, &stage.root, Some("main"), &[Scheme::Dark], (420, 800))
+        .await
+        .unwrap();
     let visits = chrome.visits.lock().unwrap();
     let visit = &visits[0];
     assert_eq!(
@@ -764,6 +762,11 @@ async fn the_host_page_is_served_once_to_its_token_and_the_frame_gets_the_docks_
     );
     assert_eq!(init["grants"], json!(["network", "tickets.read"]));
     assert_eq!(visit.config["operations"]["tickets.list"], "tickets.read");
+    assert_eq!(
+        visit.config["answers"],
+        json!({ "tickets.list": [{ "slug": "s" }] }),
+        "--answers reaches the host page, which answers the call with it"
+    );
     assert!(
         visit.config["frame"]
             .as_str()
@@ -1034,6 +1037,7 @@ async fn real_chrome_renders_the_sdk_template_in_both_schemes() {
         out_dir: out.path().to_owned(),
         no_sandbox: rustix::process::geteuid().is_root(),
         stamp: "1".to_owned(),
+        answers: serde_json::Map::new(),
     };
     let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-sdk/template");
     let report = capture(

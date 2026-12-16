@@ -94,6 +94,9 @@ pub enum Permission {
     /// Read the workspace's artifacts.
     #[serde(rename = "artifacts.read")]
     ArtifactsRead,
+    /// Read the queues of écluse, the merge queue, for the workspace's `merge.ecluse-repos` (contract 1.7).
+    #[serde(rename = "ecluse.read")]
+    EcluseRead,
     /// Read what the GitHub account of each owner can read.
     #[serde(rename = "github.read")]
     GithubRead { owners: GithubOwners },
@@ -143,6 +146,8 @@ pub enum PermissionKind {
     TodosRead,
     #[serde(rename = "artifacts.read")]
     ArtifactsRead,
+    #[serde(rename = "ecluse.read")]
+    EcluseRead,
     #[serde(rename = "github.read")]
     GithubRead,
     #[serde(rename = "files.read")]
@@ -167,6 +172,7 @@ impl PermissionKind {
             PermissionKind::AsksRead => "asks.read",
             PermissionKind::TodosRead => "todos.read",
             PermissionKind::ArtifactsRead => "artifacts.read",
+            PermissionKind::EcluseRead => "ecluse.read",
             PermissionKind::GithubRead => "github.read",
             PermissionKind::FilesRead => "files.read",
             PermissionKind::Network => "network",
@@ -187,6 +193,7 @@ impl Permission {
             Permission::AsksRead => PermissionKind::AsksRead,
             Permission::TodosRead => PermissionKind::TodosRead,
             Permission::ArtifactsRead => PermissionKind::ArtifactsRead,
+            Permission::EcluseRead => PermissionKind::EcluseRead,
             Permission::GithubRead { .. } => PermissionKind::GithubRead,
             Permission::FilesRead { .. } => PermissionKind::FilesRead,
             Permission::Network { .. } => PermissionKind::Network,

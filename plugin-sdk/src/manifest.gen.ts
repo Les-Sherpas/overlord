@@ -100,6 +100,9 @@ export type Permission =
       kind: "artifacts.read";
     }
   | {
+      kind: "ecluse.read";
+    }
+  | {
       kind: "github.read";
       owners: GithubOwners;
     }

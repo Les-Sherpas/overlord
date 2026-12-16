@@ -19,6 +19,10 @@ use crate::api::http::{Call, Reply, Shared, Target, ok};
 use crate::api::schema::{self, Project};
 use crate::lavish::store::{self, ArtifactState};
 use crate::lavish::waiting::{LavishSessions, state_file};
+use crate::merge::ecluse::{
+    EcluseCheck, EcluseEjectReason, EcluseEntry, EcluseEntryState, EcluseQueue, WorkspaceQueues,
+    workspace_queues,
+};
 use crate::pins::{PinKind, PinView, Store as Pins, UntilKind};
 use crate::plugins::api::{PluginV1Error, V1Failure, authorize};
 use crate::plugins::bridge::PluginBridgeErrorCode;
@@ -90,6 +94,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(session_transcript)))
         .routes(read().on(routes!(github_graphql)))
         .routes(read().on(routes!(files_read)))
+        .routes(read().on(routes!(ecluse_queues)))
 }
 
 /// The workspace this plugin screen is shown in.
@@ -853,6 +858,156 @@ async fn artifacts_list(call: Call, Query(Project { project }): Query<Project>) 
         })
         .collect::<Vec<_>>();
     Ok(ok(artifacts)?)
+}
+
+/// What the workspace sees of écluse, the merge queue (contract 1.7).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EcluseQueuesV1 {
+    /// Whether écluse lands any repository of the workspace (`merge.ecluse-repos` names one); false: `queues` is empty
+    /// and `error` none.
+    pub configured: bool,
+    /// Why écluse could not be read (unreachable, no token on this host, an answer that does not fit); `queues` is then
+    /// empty.
+    #[schema(required = true)]
+    pub error: Option<String>,
+    /// The queues of the workspace's écluse repositories, in écluse's order.
+    pub queues: Vec<EcluseQueueV1>,
+}
+
+/// One écluse queue: a repository's base branch.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EcluseQueueV1 {
+    /// `owner/name`.
+    pub repo: String,
+    pub base: String,
+    /// How many entries are tested together now.
+    pub depth: u32,
+    /// The depth its configuration sets: a lower `depth` is écluse's own, after red builds.
+    pub configured_depth: u32,
+    pub paused: bool,
+    /// Why the queue stopped by itself; none while it runs.
+    #[schema(required = true)]
+    pub halted: Option<String>,
+    /// Consecutive red builds.
+    pub reds: u32,
+    /// The check names (`*` any run of characters) a candidate must pass; empty: every check on it.
+    pub queue_checks: Vec<String>,
+    /// When écluse's last pass over the queue went through, epoch seconds; none before the first.
+    #[schema(required = true)]
+    pub last_pass_ok_ts: Option<f64>,
+    /// Why the last pass failed, when it did.
+    #[schema(required = true)]
+    pub last_pass_error: Option<String>,
+    /// Queued, building and passed entries in queue order: the first lands first.
+    pub entries: Vec<EcluseEntryV1>,
+    /// The last landed or ejected entries, newest first (at most 20).
+    pub recent: Vec<EcluseEntryV1>,
+}
+
+/// One pull request in an écluse queue.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EcluseEntryV1 {
+    pub id: i64,
+    pub pr: u64,
+    /// The squash commit's subject écluse merges it with.
+    pub title: String,
+    pub state: EcluseEntryState,
+    /// The pull request head it was queued at.
+    pub head_sha: String,
+    /// The cumulative commit its checks run on (it, on the entries ahead of it); none while queued.
+    #[schema(required = true)]
+    pub candidate: Option<String>,
+    /// When that candidate was pushed, epoch seconds.
+    #[schema(required = true)]
+    pub build_started_ts: Option<f64>,
+    /// Why it left without landing.
+    #[schema(required = true)]
+    pub eject_reason: Option<EcluseEjectReason>,
+    /// The red checks with their links, the conflicting paths, or GitHub's words.
+    #[schema(required = true)]
+    pub detail: Option<String>,
+    /// Who queued it: `label`, or `api:<token>` and for whom.
+    pub requested_by: String,
+    /// When it was queued, epoch seconds.
+    pub created_ts: f64,
+    /// Its last change, epoch seconds: for a landed or ejected one, when it left.
+    pub updated_ts: f64,
+    /// The queue's checks on its candidate as écluse last read them; empty without a candidate.
+    pub checks: Vec<EcluseCheck>,
+}
+
+fn ecluse_entry_v1(e: EcluseEntry) -> EcluseEntryV1 {
+    EcluseEntryV1 {
+        id: e.id,
+        pr: e.pr,
+        title: e.title,
+        state: e.state,
+        head_sha: e.head_sha,
+        candidate: e.candidate,
+        build_started_ts: e.build_started,
+        eject_reason: e.eject_reason,
+        detail: e.detail,
+        requested_by: e.requested_by,
+        created_ts: e.created,
+        updated_ts: e.updated,
+        checks: e.checks,
+    }
+}
+
+fn ecluse_queue_v1(q: EcluseQueue) -> EcluseQueueV1 {
+    let (last_pass_ok_ts, last_pass_error) =
+        q.health.map_or((None, None), |h| (h.last_ok, h.last_error));
+    EcluseQueueV1 {
+        repo: q.repo,
+        base: q.base,
+        depth: q.depth,
+        configured_depth: q.configured_depth,
+        paused: q.paused,
+        halted: q.halted,
+        reds: q.reds,
+        queue_checks: q.queue_checks,
+        last_pass_ok_ts,
+        last_pass_error,
+        entries: q.entries.into_iter().map(ecluse_entry_v1).collect(),
+        recent: q.recent.into_iter().rev().map(ecluse_entry_v1).collect(),
+    }
+}
+
+/// The queues of écluse, the merge queue, for the repositories the workspace's `merge.ecluse-repos` names (contract 1.7)
+#[utoipa::path(
+    get,
+    path = "/plugin/v1/ecluse/queues",
+    tag = "plugin-v1",
+    params(Project),
+    extensions(("x-overlord-permission" = json!(PermissionKind::EcluseRead.as_str()))),
+    responses(
+        (status = 200, description = "The queues; `configured` false when écluse lands no repository of the workspace, `error` why écluse could not be read", body = EcluseQueuesV1),
+        (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
+        (status = 403, description = "The plugin lacks `ecluse.read`, is not loaded, or needs the user's review", body = PluginV1Error),
+        (status = 404, description = "No such workspace", body = PluginV1Error)
+    )
+)]
+async fn ecluse_queues(call: Call, Query(Project { project }): Query<Project>) -> Answer {
+    authorize(&call, Some(PermissionKind::EcluseRead)).await?;
+    workspace_checked(&call, &project)?;
+    let answer = match workspace_queues(&call.deps.db, &call.deps.env, &project).await? {
+        WorkspaceQueues::NotConfigured => EcluseQueuesV1 {
+            configured: false,
+            error: None,
+            queues: Vec::new(),
+        },
+        WorkspaceQueues::Unreadable(why) => EcluseQueuesV1 {
+            configured: true,
+            error: Some(why),
+            queues: Vec::new(),
+        },
+        WorkspaceQueues::Read(queues) => EcluseQueuesV1 {
+            configured: true,
+            error: None,
+            queues: queues.into_iter().map(ecluse_queue_v1).collect(),
+        },
+    };
+    Ok(ok(answer)?)
 }
 
 /// A file the plugin's `files.read` permission declares, as read now (contract 1.4).

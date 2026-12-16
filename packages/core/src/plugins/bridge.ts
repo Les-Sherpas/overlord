@@ -25,7 +25,7 @@ import type { ScreenBadge } from "../dock/state";
 export type HostMessage = z.infer<typeof zPluginBridgeToHost>;
 
 /** The contract this host serves. */
-export const CONTRACT = { major: 1, minor: 6 } as const;
+export const CONTRACT = { major: 1, minor: 7 } as const;
 
 /** The longest sub-title a tab keeps. */
 export const SUBTITLE_MAX = 40;

@@ -8,7 +8,7 @@ import type {
 } from "./contract.gen.ts";
 
 /** The contract version this SDK describes, and the one `fakeHost` serves by default. */
-export const CONTRACT: { readonly major: 1; readonly minor: 6 } = { major: 1, minor: 6 };
+export const CONTRACT: { readonly major: 1; readonly minor: 7 } = { major: 1, minor: 7 };
 
 /** A row of a screen, as `cite` and `citeButton` take it (contract 1.6). */
 export type CiteRow = {

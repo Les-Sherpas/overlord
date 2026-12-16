@@ -12,6 +12,7 @@
 //! `waiting_on_user` and `waiting_since_ts`, the `openArtifact` action, and `links` origins on the host's own loopback
 //! (`http://localhost:<port>`, `http://127.0.0.1:<port>`).
 //! Contract 1.6: the `cite` action (a row of the screen cited in the main session's composer, under `chat.cite`).
+//! Contract 1.7: `ecluse.queues`, the merge queue écluse's queues, under `ecluse.read`.
 
 use std::collections::BTreeMap;
 
@@ -100,6 +101,8 @@ pub enum PluginOperation {
     GithubGraphql,
     #[serde(rename = "files.read")]
     FilesRead,
+    #[serde(rename = "ecluse.queues")]
+    EcluseQueues,
 }
 
 /// A live signal a screen may subscribe to (README section 6): the reads it makes are stale. A topic carries no data, so

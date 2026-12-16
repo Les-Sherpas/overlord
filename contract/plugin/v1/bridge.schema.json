@@ -448,7 +448,8 @@
         "settings.get",
         "sessions.transcript",
         "github.graphql",
-        "files.read"
+        "files.read",
+        "ecluse.queues"
       ]
     },
     "PluginBridgeToFrame": {
@@ -889,6 +890,20 @@
             "kind": {
               "type": "string",
               "const": "artifacts.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read the queues of écluse, the merge queue, for the workspace's `merge.ecluse-repos` (contract 1.7).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ecluse.read"
             }
           },
           "required": [
