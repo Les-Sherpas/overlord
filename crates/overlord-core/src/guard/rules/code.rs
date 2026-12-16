@@ -82,6 +82,8 @@ static GIT_CONFIG_WRITE: LazyLock<fancy_regex::Regex> =
 /// gh it spawns reads it from (`env_write`).
 static GIT_RELOCATE_WRITE: LazyLock<fancy_regex::Regex> =
     LazyLock::new(|| env_write(&format!("(?:{})", GIT_RELOCATE_ENV.join("|"))));
+/// `git` or `gh` as a word of its own (`github`, `ghost` do not match).
+static GIT_OR_GH_WORD: LazyLock<Regex> = LazyLock::new(|| compile(r"(?-u:\b)(?:git|gh)(?-u:\b)"));
 /// A path of git hooks, git, gh or ssh config named in a string.
 static CONTROL_PATH: LazyLock<Regex> = LazyLock::new(|| {
     compile(r"\.git/(?:hooks|config)|\.gitconfig|\.config/(?:git|gh)|\.ssh/|/etc/(?:gitconfig|ssh)")
@@ -169,7 +171,14 @@ pub(crate) fn code_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
             line_at(code, write.start()).to_owned(),
         )));
     }
-    for pattern in [&GIT_CONFIG_WRITE, &GIT_RELOCATE_WRITE] {
+    let relocation_matters = can_run_git_or_gh(code, ctx);
+    for (pattern, applies) in [
+        (&GIT_CONFIG_WRITE, true),
+        (&GIT_RELOCATE_WRITE, relocation_matters),
+    ] {
+        if !applies {
+            continue;
+        }
         if let Some(write) = fancy_find(pattern, code)? {
             return Ok(Some(hit(
                 Rule::GitConfigInjected,
@@ -197,6 +206,19 @@ pub(crate) fn code_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
         return Ok(Some(verdict));
     }
     Ok(http_merge_hit(code))
+}
+
+/// Whether the code, or the arguments it is run with, names git or gh: only then does moving HOME (or another
+/// [`GIT_RELOCATE_ENV`] variable) for a child relocate config a git or gh push reads. Unknown arguments count as
+/// naming them.
+fn can_run_git_or_gh(code: &str, ctx: &Ctx<'_>) -> bool {
+    if GIT_OR_GH_WORD.is_match(code) {
+        return true;
+    }
+    match ctx.positional.borrow().as_deref() {
+        None => true,
+        Some(args) => args.iter().any(|a| GIT_OR_GH_WORD.is_match(a)),
+    }
 }
 
 /// The first process call (`subprocess.run([...])`, `execSync("…")`) whose environment names an identity variable,
