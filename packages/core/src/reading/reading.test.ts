@@ -58,6 +58,16 @@ describe("the stored Reading setting", () => {
     expect("prompt" in stored).toBe(false);
   });
 
+  it("keeps a stored interface text size apart from the chat's, M for an older choice or an unknown size", () => {
+    expect(parseReading(JSON.stringify({ font: "mono", size: "s", ui: "xl" }))).toEqual({
+      ...DEFAULT_READING,
+      size: "s",
+      ui: "xl",
+    });
+    expect(parseReading(JSON.stringify({ size: "l" })).ui).toBe("m");
+    expect(parseReading(JSON.stringify({ ui: "xxl" })).ui).toBe("m");
+  });
+
   it("proposes the next message unless a stored choice turned it off", () => {
     expect(parseReading(JSON.stringify({ size: "s" })).suggest).toBe("on");
     expect(parseReading(JSON.stringify({ suggest: "off" })).suggest).toBe("off");

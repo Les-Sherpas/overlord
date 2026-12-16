@@ -237,7 +237,7 @@ describe("the Reading pane", () => {
     expect(shown).toEqual({
       alert: undefined,
       heading: "Reading",
-      lead: "How this browser sets the chat's text and what its message box proposes.",
+      lead: "How this browser sets the chat's text, the interface's, and what the message box proposes.",
     });
   });
 });

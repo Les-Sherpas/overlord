@@ -14,6 +14,17 @@ describe("the stored Reading setting", () => {
     setReading({ size: "m" });
     expect(localStorage.getItem(READING_KEY)).toBeNull();
   });
+
+  it("stores the interface text size without touching the chat's", () => {
+    setReading({ ui: "xs" });
+    expect(readingNow()).toEqual({ ...DEFAULT_READING, ui: "xs" });
+    expect(JSON.parse(localStorage.getItem(READING_KEY) ?? "null")).toMatchObject({
+      size: "m",
+      ui: "xs",
+    });
+    setReading({ ui: "m" });
+    expect(localStorage.getItem(READING_KEY)).toBeNull();
+  });
 });
 
 describe("drawing the Reading setting", () => {
@@ -24,6 +35,15 @@ describe("drawing the Reading setting", () => {
     expect(root.getAttribute("data-reading-spacing")).toBe("relaxed");
     applyReading(DEFAULT_READING, root);
     expect([...root.attributes].map((a) => a.name)).toEqual([]);
+  });
+
+  it("draws the interface text size as its own attribute, which index.css maps to --ui-text-scale", () => {
+    const root = document.createElement("html");
+    applyReading({ ...DEFAULT_READING, ui: "xl" }, root);
+    expect(root.getAttribute("data-reading-ui")).toBe("xl");
+    expect(root.hasAttribute("data-reading-size")).toBe(false);
+    applyReading(DEFAULT_READING, root);
+    expect(root.hasAttribute("data-reading-ui")).toBe(false);
   });
 
   it("is full width by default: Fluid draws no attribute, a capped width draws its own", () => {

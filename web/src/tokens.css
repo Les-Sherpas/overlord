@@ -127,9 +127,12 @@
 
   --radius: 0.25rem;
 
-  /* What every font size is multiplied by (`tokens/typography.ts`, `TYPE_SCALE`): the text scale, the chat's sizes and
-     the Reading setting's steps. Spacing, icons and control heights do not read it. */
-  --type-scale: 1.15;
+  /* What every font size is multiplied by (`tokens/typography.ts`, `TYPE_SCALE`). `--type-scale`, read by the
+     text scale and the interface's literal sizes, includes Settings → Reading's interface text size (`--ui-text-scale`,
+     `index.css`); `--chat-type-scale`, read by the chat's sizes, floors and Reading steps, does not, so the chat
+     follows its own text size alone. Spacing, icons and control heights read neither. */
+  --chat-type-scale: 1.15;
+  --type-scale: calc(1.15 * var(--ui-text-scale, 1));
 
   /* One outer height, border included, for every control in a header bar (page header, panel and dialog headers,
      the toolbars in them): 32px, a finger's 44px on a touch screen. Utilities: `h-header-control`,
@@ -242,7 +245,7 @@
   --elevation-2: 0 8px 20px -8px rgb(22 26 33 / 0.28), 0 0 0 1px rgb(22 26 33 / 0.04);
   --elevation-3: 0 20px 40px -12px rgb(22 26 33 / 0.36), 0 0 0 1px rgb(22 26 33 / 0.06);
 
-  --chat-size: calc(1rem / 1.2 * var(--type-scale));
+  --chat-size: calc(1rem / 1.2 * var(--chat-type-scale));
   --chat-leading: 1.6;
   --chat-para: 1em;
   --measure-em: 36;
@@ -251,8 +254,8 @@
   --reading-adjust: ex-height 0.5;
   --chat-text: calc(var(--chat-size) * var(--os-text-scale, 1));
   --chat-label: calc(var(--chat-text) * 0.875);
-  --chat-meta: max(calc(0.6875rem * var(--type-scale)), calc(var(--chat-text) * 0.75));
-  --chat-micro: max(calc(0.6875rem * var(--type-scale)), calc(var(--chat-text) * 0.6875));
+  --chat-meta: max(calc(0.6875rem * var(--chat-type-scale)), calc(var(--chat-text) * 0.75));
+  --chat-micro: max(calc(0.6875rem * var(--chat-type-scale)), calc(var(--chat-text) * 0.6875));
 
   color-scheme: light;
 }

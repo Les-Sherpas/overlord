@@ -75,9 +75,14 @@ closed away folded. The icon rail is one item wide plus two insets. Utilities: \
     },
     { values: { radius: baseRadius } },
     {
-      comment: `What every font size is multiplied by (\`tokens/typography.ts\`, \`TYPE_SCALE\`): the text scale, the chat's sizes and
-the Reading setting's steps. Spacing, icons and control heights do not read it.`,
-      values: { "type-scale": String(TYPE_SCALE) },
+      comment: `What every font size is multiplied by (\`tokens/typography.ts\`, \`TYPE_SCALE\`). \`--type-scale\`, read by the
+text scale and the interface's literal sizes, includes Settings → Reading's interface text size (\`--ui-text-scale\`,
+\`index.css\`); \`--chat-type-scale\`, read by the chat's sizes, floors and Reading steps, does not, so the chat
+follows its own text size alone. Spacing, icons and control heights read neither.`,
+      values: {
+        "chat-type-scale": String(TYPE_SCALE),
+        "type-scale": `calc(${TYPE_SCALE} * var(--ui-text-scale, 1))`,
+      },
     },
     {
       comment: `One outer height, border included, for every control in a header bar (page header, panel and dialog headers,
