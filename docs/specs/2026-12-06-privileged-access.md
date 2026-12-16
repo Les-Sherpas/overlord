@@ -135,7 +135,9 @@ again within one heartbeat.
 `credential_grant(provider?, items, duration?, reason)`, verb `credential grant`:
 
 1. `items`: 1 to 16, each 1 to 200 characters: an item's title or id (`GitHub`), or for 1Password a vault's name or id,
-   `/`, and an item's title or id (`Private/GitHub`). `duration`: `5m` to `360m` in minutes, or `1h` to `6h` in whole
+   `/`, and an item's title or id (`Private/GitHub`). A ref of an item (`op://Private/GitHub/token`, `bw://<id>/password`)
+   names that whole item: the central and the node keep it as `Private/GitHub` (`<id>`), each item once, and that is
+   what the approval shows and the grant reports. `duration`: `5m` to `360m` in minutes, or `1h` to `6h` in whole
    hours; default `15m`. `reason`: 1 to 200 characters. `provider`: `1password` or `bitwarden`; none means either.
    Anything else is refused before any node is asked.
 2. The grant belongs to the caller as the central authenticated it: the session, or `user` from the user's shell; never

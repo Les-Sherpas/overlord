@@ -316,8 +316,27 @@ fn it_flags_what_applies_live_and_what_waits_for_a_restart() {
     assert_eq!(consumers.applies, Applies::Restart);
     assert_eq!(
         consumers.note,
-        "For every workspace on this Mac: how many queued jobs (scans, backups, syncs) run at once."
+        "For every workspace on this Mac: how many queued jobs (scans, backups, syncs) run at once. Read when overlordd \
+         starts: a change holds only once overlordd restarts, which ends every session."
     );
+    let token_source = ws.row("github.token-source");
+    assert_eq!(token_source.applies, Applies::Live);
+    assert!(
+        token_source.note.contains("no restart"),
+        "{}",
+        token_source.note
+    );
+    let host_restart_rows = ws.rows().into_iter().filter(|r| {
+        r.applies == Applies::Restart && crate::config::daemon::daemon_spec(&r.id).is_some()
+    });
+    for row in host_restart_rows {
+        assert!(
+            row.note.contains("restart"),
+            "{} waits for a restart but its note does not say so: {:?}",
+            row.id,
+            row.note
+        );
+    }
     assert_eq!(ws.row("capacity.scale-in").applies, Applies::Live);
     assert_eq!(ws.row("panel.interval").applies, Applies::Live);
 }
@@ -1804,13 +1823,12 @@ pub(crate) const TIMEOUT_DAEMON: [(&str, i64); 20] = {
     ]
 };
 
-/// The 4 timeout rows whose reader runs once, when a daemon starts, rather than at each use: it reads its value then,
+/// The 3 timeout rows whose reader runs once, when a daemon starts, rather than at each use: it reads its value then,
 /// so the page must say `restart` and not `live`.
-const TIMEOUT_RESTART: [&str; 4] = [
+const TIMEOUT_RESTART: [&str; 3] = [
     "nodes.approval-request-ttl-seconds",
     "nodes.approval-run-seconds",
     "rpc.compact-timeout-seconds",
-    "lavish.capability-ttl-seconds",
 ];
 
 /// What a test sets a timeout row to: its default plus 7, so no reader can pass by returning the default.

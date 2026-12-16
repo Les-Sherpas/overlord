@@ -15,6 +15,7 @@ const TITLES: readonly (readonly [RegExp, string | ((v: Vocab) => string)])[] = 
   [/^\/settings/u, "Settings"],
   [/^\/login/u, "Sign in"],
   [/^\/setup/u, "Set up"],
+  [/^\/artifact\//u, "Artifact"],
   [/^\/$/u, "Chat"],
 ];
 

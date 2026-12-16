@@ -224,6 +224,7 @@ const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
     Stored(CI_STALE_AFTER_SETTING),
     Stored(crate::merge::gh::IGNORED_CHECKS),
     Stored(crate::merge::policy::GITHUB_ACCOUNTS),
+    Daemon(crate::github_broker::TOKEN_SOURCE_SETTING),
     Stored(crate::merge::policy::GITHUB_USER),
     Stored(crate::merge::policy::CONVENTIONAL_OWNERS),
     Stored(crate::merge::policy::DEPLOYS),

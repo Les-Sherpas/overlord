@@ -24,6 +24,7 @@ import { Route as AuthedSchedulesRouteImport } from './routes/_authed/schedules'
 import { Route as AuthedSettingsRouteImport } from './routes/_authed/settings'
 import { Route as AuthedSetupRouteImport } from './routes/_authed/setup'
 import { Route as AuthedTasksRouteImport } from './routes/_authed/tasks'
+import { Route as ArtifactIdRouteImport } from './routes/artifact.$id'
 import { Route as AuthedSessionsIndexRouteImport } from './routes/_authed/sessions.index'
 import { Route as AuthedSessionsNameRouteImport } from './routes/_authed/sessions.$name'
 
@@ -101,6 +102,11 @@ const AuthedTasksRoute = AuthedTasksRouteImport.update({
   path: '/tasks',
   getParentRoute: () => AuthedRoute,
 } as any)
+const ArtifactIdRoute = ArtifactIdRouteImport.update({
+  id: '/artifact/$id',
+  path: '/artifact/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthedSessionsIndexRoute = AuthedSessionsIndexRouteImport.update({
   id: '/sessions/',
   path: '/sessions/',
@@ -127,6 +133,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof AuthedSettingsRoute
   '/setup': typeof AuthedSetupRoute
   '/tasks': typeof AuthedTasksRoute
+  '/artifact/$id': typeof ArtifactIdRoute
   '/sessions/$name': typeof AuthedSessionsNameRoute
   '/sessions/': typeof AuthedSessionsIndexRoute
 }
@@ -144,6 +151,7 @@ export interface FileRoutesByTo {
   '/settings': typeof AuthedSettingsRoute
   '/setup': typeof AuthedSetupRoute
   '/tasks': typeof AuthedTasksRoute
+  '/artifact/$id': typeof ArtifactIdRoute
   '/': typeof AuthedIndexRoute
   '/sessions/$name': typeof AuthedSessionsNameRoute
   '/sessions': typeof AuthedSessionsIndexRoute
@@ -164,6 +172,7 @@ export interface FileRoutesById {
   '/_authed/settings': typeof AuthedSettingsRoute
   '/_authed/setup': typeof AuthedSetupRoute
   '/_authed/tasks': typeof AuthedTasksRoute
+  '/artifact/$id': typeof ArtifactIdRoute
   '/_authed/': typeof AuthedIndexRoute
   '/_authed/sessions/$name': typeof AuthedSessionsNameRoute
   '/_authed/sessions/': typeof AuthedSessionsIndexRoute
@@ -185,6 +194,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/setup'
     | '/tasks'
+    | '/artifact/$id'
     | '/sessions/$name'
     | '/sessions/'
   fileRoutesByTo: FileRoutesByTo
@@ -202,6 +212,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/setup'
     | '/tasks'
+    | '/artifact/$id'
     | '/'
     | '/sessions/$name'
     | '/sessions'
@@ -221,6 +232,7 @@ export interface FileRouteTypes {
     | '/_authed/settings'
     | '/_authed/setup'
     | '/_authed/tasks'
+    | '/artifact/$id'
     | '/_authed/'
     | '/_authed/sessions/$name'
     | '/_authed/sessions/'
@@ -230,6 +242,7 @@ export interface RootRouteChildren {
   AuthedRoute: typeof AuthedRouteWithChildren
   LoginRoute: typeof LoginRoute
   SwResetRoute: typeof SwResetRoute
+  ArtifactIdRoute: typeof ArtifactIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -339,6 +352,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedTasksRouteImport
       parentRoute: typeof AuthedRoute
     }
+    '/artifact/$id': {
+      id: '/artifact/$id'
+      path: '/artifact/$id'
+      fullPath: '/artifact/$id'
+      preLoaderRoute: typeof ArtifactIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_authed/sessions/': {
       id: '/_authed/sessions/'
       path: '/sessions'
@@ -397,6 +417,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthedRoute: AuthedRouteWithChildren,
   LoginRoute: LoginRoute,
   SwResetRoute: SwResetRoute,
+  ArtifactIdRoute: ArtifactIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

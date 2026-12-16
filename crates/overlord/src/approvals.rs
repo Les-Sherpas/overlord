@@ -65,6 +65,29 @@ pub fn needs_approval(path: &str, setting: Option<&str>) -> Option<&'static str>
     })
 }
 
+/// What the approval card says the call needs the user for ([`needs_approval`]), and, for a `config set|unset` of a
+/// setting that does not hold when written, when it will: the user learns it before approving, never after.
+pub fn approval_why(path: &str, setting: Option<&str>) -> Option<String> {
+    let why = needs_approval(path, setting)?;
+    let waits = setting.and_then(|id| {
+        if let Some(spec) = crate::config::daemon::daemon_spec(id) {
+            return (spec.applies == crate::config::row::Applies::Restart).then(|| {
+                format!(
+                    "Approving writes {id}, but it does not apply now. {}",
+                    crate::config::daemon::restart_note(spec)
+                )
+            });
+        }
+        crate::session_access::access_kind(id).map(|_| {
+            format!("Approving writes {id}; it applies to the sessions started after it, not the running ones")
+        })
+    });
+    Some(match waits {
+        Some(waits) => format!("{why}. {waits}"),
+        None => why.to_owned(),
+    })
+}
+
 /// Who asked: a session, the user's client token, or the bearer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Requester {
@@ -206,7 +229,7 @@ pub fn gate(db: &Db, call: &Call<'_>) -> Result<(), Error> {
     if call.hand == Hand::Panel {
         return Ok(());
     }
-    let Some(why) = needs_approval(call.path, call.setting) else {
+    let Some(why) = approval_why(call.path, call.setting) else {
         return Ok(());
     };
     if ladder_gives_nothing(db, call)? {
@@ -367,7 +390,7 @@ mod tests {
     use overlord_core::Error;
     use overlord_db::Db;
 
-    use super::{Call, Hand, decide, gate, list, needs_approval, shown_words};
+    use super::{Call, Hand, approval_why, decide, gate, list, needs_approval, shown_words};
     use crate::caller::Principal;
     use crate::cli::Inputs;
     use crate::config::stored::{ADMIN_MERGE, PROTECTED_PUSH};
@@ -571,6 +594,20 @@ mod tests {
         ] {
             assert_eq!(needs_approval(path, setting), None, "{path}");
         }
+    }
+
+    #[test]
+    fn the_card_says_before_approval_when_a_setting_will_not_apply_at_once() {
+        let live = approval_why("config set", Some("github.token-source")).unwrap();
+        assert!(!live.contains("does not apply now"), "{live}");
+        let restart = approval_why("config set", Some("otel.enabled")).unwrap();
+        assert!(restart.contains("does not apply now"), "{restart}");
+        assert!(restart.contains("overlordd restarts"), "{restart}");
+        let next_sessions = approval_why("config set", Some("sessions.mcp.worker")).unwrap();
+        assert!(
+            next_sessions.contains("sessions started after"),
+            "{next_sessions}"
+        );
     }
 
     #[test]
