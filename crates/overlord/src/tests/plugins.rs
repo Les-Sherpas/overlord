@@ -106,12 +106,26 @@ fn a_screen_is_a_card_only_when_it_declares_one() {
             size: manifest::CardSize::M
         })
     );
+    let Checked::Ok(large) = manifest::check(&with(|b| {
+        b["contract"]["minor"] = json!(6);
+        b["screens"][0]["card"] = json!({ "size": "l" });
+    })) else {
+        panic!("valid block with card size l");
+    };
+    assert_eq!(
+        large.screens[0].card,
+        Some(manifest::CardDecl {
+            size: manifest::CardSize::L
+        })
+    );
 }
 
 #[test]
-fn a_card_size_other_than_s_or_m_is_a_pointer_into_plugin_json() {
+fn a_card_size_other_than_s_m_or_l_is_a_pointer_into_plugin_json() {
     for card in [
-        json!({ "size": "l" }),
+        json!({ "size": "xl" }),
+        json!({ "size": "auto" }),
+        json!({ "size": 200 }),
         json!({}),
         json!({ "size": "s", "wide": true }),
     ] {
@@ -520,6 +534,22 @@ fn the_frames_the_web_posts_fit_the_bridge_schema() {
     let open = json!({ "to_host": { "v": 1, "kind": "action", "token": "t", "id": 9,
         "action": { "a": "openUrl", "url": "https://github.com/x" } }, "to_frame": samples["to_frame"] });
     assert!(validator.is_valid(&open));
+    let cite = json!({ "v": 1, "kind": "action", "token": "t", "id": 13,
+        "action": { "a": "cite", "ref": "deploy-2", "title": "Ship the API", "facts": ["unlocks billing"] } });
+    let frame = json!({ "to_host": cite, "to_frame": samples["to_frame"] });
+    assert!(validator.is_valid(&frame), "contract 1.6: {cite}");
+    for to_host in [
+        json!({ "v": 1, "kind": "action", "token": "t", "id": 14,
+            "action": { "a": "cite", "ref": "has space", "title": "x", "facts": [] } }),
+        json!({ "v": 1, "kind": "action", "token": "t", "id": 15,
+            "action": { "a": "cite", "ref": "r", "title": "", "facts": [] } }),
+    ] {
+        let frame = json!({ "to_host": to_host, "to_frame": samples["to_frame"] });
+        assert!(
+            !validator.is_valid(&frame),
+            "a cite with a bad ref or an empty title is refused: {to_host}"
+        );
+    }
     for to_host in [
         json!({ "v": 1, "kind": "action", "token": "t", "id": 11,
             "action": { "a": "openArtifact", "id": "art-k3j9x2qd" } }),

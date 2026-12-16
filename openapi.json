@@ -18083,7 +18083,7 @@
       },
       "CardDecl": {
         "type": "object",
-        "description": "A screen that also draws as a card of the dashboard (contract 1.5): the same entry, told `surface: \"card\"` in `init`.",
+        "description": "A screen that also draws as a card of the dashboard (contract 1.5; size `l` 1.6): the same entry, told\n`surface: \"card\"` in `init`.",
         "required": [
           "size"
         ],
@@ -18109,7 +18109,8 @@
         "description": "How tall a screen's dashboard card is: the frame under the card's head, in CSS pixels.",
         "enum": [
           "s",
-          "m"
+          "m",
+          "l"
         ]
       },
       "CatalogInstallView": {
@@ -23672,6 +23673,43 @@
                 "type": "string",
                 "enum": [
                   "openArtifact"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Puts a citation of one of the screen's rows in the main session's composer, as the dashboard's own Cite does,\nnever sending it: its handle is `%<plugin>/<screen>#<ref>` (needs `chat.cite`; contract 1.6).",
+            "required": [
+              "ref",
+              "title",
+              "facts",
+              "a"
+            ],
+            "properties": {
+              "ref": {
+                "type": "string",
+                "description": "The row's handle within the screen: letters, digits, `.`, `_`, `:` and `-`.",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
+              },
+              "title": {
+                "type": "string",
+                "description": "One line naming the row, as the user sees it.",
+                "maxLength": 300,
+                "minLength": 1
+              },
+              "facts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The row's facts as the user sees them, one per line, quoted under the title.",
+                "maxItems": 20
+              },
+              "a": {
+                "type": "string",
+                "enum": [
+                  "cite"
                 ]
               }
             }

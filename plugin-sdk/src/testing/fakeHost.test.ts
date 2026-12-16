@@ -149,6 +149,15 @@ it("openUrl and openArtifact record what opened, and refuse an ungranted origin 
   expect((await refusalOf(fakeHost().openArtifact("a1"))).code).toBe("permission_denied");
 });
 
+it("cite records the rows cited and is refused without chat.cite", async () => {
+  const host = fakeHost({ grants: [{ kind: "chat.cite" }] });
+  await host.cite({ ref: "a", title: "A", facts: ["f"] });
+  expect(host.cited).toEqual([{ facts: ["f"], ref: "a", title: "A" }]);
+  expect((await refusalOf(fakeHost().cite({ ref: "a", title: "A" }))).code).toBe(
+    "permission_denied",
+  );
+});
+
 it("the kit view shares the fake's state and rejects with the same refusals", async () => {
   const host = fakeHost();
   await host.kit.setSubtitle("from the kit");

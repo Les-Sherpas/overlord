@@ -98,6 +98,7 @@ static TOPICS: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 static OPEN_URL: LazyLock<Regex> = LazyLock::new(|| re(r"\.openUrl\s*\("));
 static OPEN_ARTIFACT: LazyLock<Regex> = LazyLock::new(|| re(r"\.openArtifact\s*\("));
+static CITE: LazyLock<Regex> = LazyLock::new(|| re(r"\.cite\s*\("));
 static HEX: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?:^|[^&\w#])(#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3}))\b"));
 static FUNC_COLOUR: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b(?:rgba?|hsla?)\([^)]*\)"));
@@ -375,6 +376,18 @@ impl Linter<'_> {
                     (text, m.start()),
                     "`openArtifact` needs the `artifacts.read` permission".to_owned(),
                     "add {\"kind\": \"artifacts.read\"} to the permissions",
+                );
+            }
+        }
+        if !self.has("chat.cite") {
+            for m in CITE.find_iter(text) {
+                self.error(
+                    "operation-permission",
+                    file,
+                    (text, m.start()),
+                    "`cite` needs the `chat.cite` permission: the host answers permission_denied"
+                        .to_owned(),
+                    "add {\"kind\": \"chat.cite\"} to the permissions",
                 );
             }
         }

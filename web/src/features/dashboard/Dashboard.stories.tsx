@@ -35,14 +35,14 @@ const QUIET = {
   table: { ...fixture.table, subjects: [] },
 };
 
-/** The reference plugin's screen, opted in as a medium card. */
-const WITH_CARD = {
+/** The reference plugin's screen, opted in as a card of `size`. */
+const withCard = (size: "s" | "m" | "l") => ({
   ...REFERENCE_VIEW,
   plugins: REFERENCE_VIEW.plugins.map((plugin) => ({
     ...plugin,
-    screens: plugin.screens.map((screen) => ({ ...screen, card: { size: "m" } })),
+    screens: plugin.screens.map((screen) => ({ ...screen, card: { size } })),
   })),
-};
+});
 
 const PLUGINS_OFF = { ...REFERENCE_VIEW, plugins: [] };
 
@@ -86,7 +86,19 @@ export const WithAPluginCard: Story = {
   parameters: {
     api: {
       "GET /api/dashboard/layout": NO_LAYOUT,
-      "GET /api/plugins": WITH_CARD,
+      "GET /api/plugins": withCard("m"),
+      "GET /api/snapshot": BUSY,
+      "POST /api/plugins/reference/screens/main/frame": NEVER_ANSWERED,
+    },
+  },
+};
+
+/** A large card: three rows of the grid, for a list whose rows wrap. */
+export const WithALargePluginCard: Story = {
+  parameters: {
+    api: {
+      "GET /api/dashboard/layout": NO_LAYOUT,
+      "GET /api/plugins": withCard("l"),
       "GET /api/snapshot": BUSY,
       "POST /api/plugins/reference/screens/main/frame": NEVER_ANSWERED,
     },
@@ -112,7 +124,7 @@ const atWidth = (width: number): Story => ({
   parameters: {
     api: {
       "GET /api/dashboard/layout": ARRANGED,
-      "GET /api/plugins": WITH_CARD,
+      "GET /api/plugins": withCard("m"),
       "GET /api/snapshot": BUSY,
       "POST /api/plugins/reference/screens/main/frame": NEVER_ANSWERED,
       "PUT /api/dashboard/layout": ARRANGED,

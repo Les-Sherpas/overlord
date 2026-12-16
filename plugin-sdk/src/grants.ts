@@ -197,10 +197,13 @@ export function linkAllowed(grants: readonly Permission[], url: string): boolean
 
 /** What `actionDenied` reads of a `PluginBridgeAction`: its name, and the page `openUrl` opens. */
 export type ActionToCheck =
-  | { readonly a: "setBadge" | "setSubtitle" | "openArtifact" }
+  | { readonly a: "setBadge" | "setSubtitle" | "openArtifact" | "cite" }
   | { readonly a: "openUrl"; readonly url: string };
 
-/** The refusal for `action`: `openArtifact` needs `artifacts.read`, `openUrl` a `links` origin; badge and subtitle are open to all. */
+/**
+ * The refusal for `action`: `openArtifact` needs `artifacts.read`, `cite` needs `chat.cite`, `openUrl` a `links` origin;
+ * badge and subtitle are open to all.
+ */
 export function actionDenied(
   grants: readonly Permission[],
   action: ActionToCheck,
@@ -215,6 +218,13 @@ export function actionDenied(
         : {
             code: "permission_denied",
             message: "openArtifact needs the artifacts.read permission, which was not allowed.",
+          };
+    case "cite":
+      return grants.some((grant) => grant.kind === "chat.cite")
+        ? null
+        : {
+            code: "permission_denied",
+            message: "cite needs the chat.cite permission, which was not allowed.",
           };
     case "openUrl":
       return linkAllowed(grants, action.url)

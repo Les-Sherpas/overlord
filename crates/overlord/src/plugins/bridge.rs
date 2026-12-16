@@ -11,6 +11,7 @@
 //! Contract 1.4: `files.read` (a file the plugin's `files.read` permission declares), `artifacts.list`'s
 //! `waiting_on_user` and `waiting_since_ts`, the `openArtifact` action, and `links` origins on the host's own loopback
 //! (`http://localhost:<port>`, `http://127.0.0.1:<port>`).
+//! Contract 1.6: the `cite` action (a row of the screen cited in the main session's composer, under `chat.cite`).
 
 use std::collections::BTreeMap;
 
@@ -41,6 +42,23 @@ pub enum PluginBridgeAction {
     OpenUrl { url: String },
     /// Opens the workspace's artifact `id` in the dock's Artifacts tab (needs `artifacts.read`; contract 1.4).
     OpenArtifact { id: String },
+    /// Puts a citation of one of the screen's rows in the main session's composer, as the dashboard's own Cite does,
+    /// never sending it: its handle is `%<plugin>/<screen>#<ref>` (needs `chat.cite`; contract 1.6).
+    Cite {
+        /// The row's handle within the screen: letters, digits, `.`, `_`, `:` and `-`.
+        #[serde(rename = "ref")]
+        #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"))]
+        #[schema(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")]
+        reference: String,
+        /// One line naming the row, as the user sees it.
+        #[schemars(length(min = 1, max = 300))]
+        #[schema(min_length = 1, max_length = 300)]
+        title: String,
+        /// The row's facts as the user sees them, one per line, quoted under the title.
+        #[schemars(length(max = 20))]
+        #[schema(max_items = 20)]
+        facts: Vec<String>,
+    },
 }
 
 /// An operation of `/api/plugin/v1` a frame may call, named as the contract names it.

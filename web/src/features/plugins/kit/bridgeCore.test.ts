@@ -202,6 +202,52 @@ describe("the plugin kit", () => {
     await expect(done).rejects.toMatchObject({ code: "permission_denied" });
   });
 
+  it("cite posts the row as a cite action, and settles with the host's answer", async () => {
+    const done = plugin().cite({ ref: "deploy-2", title: "Ship the API" });
+    const [sent] = parent.postMessage.mock.calls.at(-1) as [{ id: number }];
+    expect(sent).toMatchObject({
+      action: { a: "cite", facts: [], ref: "deploy-2", title: "Ship the API" },
+      kind: "action",
+    });
+    fromHost({ id: sent.id, kind: "result", ok: true, v: 1, value: null });
+    await expect(done).resolves.toBeUndefined();
+  });
+
+  it("citeButton draws a Cite button whose click cites its row, reads Cited once the host took it, and shows a refusal", async () => {
+    // The kit builds a real button from this page's document; the SDK's type names only what it uses of one.
+    const button = plugin().citeButton({
+      facts: ["unlocks billing"],
+      ref: "r1",
+      title: "Row one",
+    }) as unknown as HTMLButtonElement;
+    expect(button.className).toBe("overlord-cite");
+    expect(button.textContent).toBe("Cite");
+    button.click();
+    const [sent] = parent.postMessage.mock.calls.at(-1) as [{ id: number }];
+    expect(sent).toMatchObject({
+      action: { a: "cite", facts: ["unlocks billing"], ref: "r1", title: "Row one" },
+    });
+    fromHost({ id: sent.id, kind: "result", ok: true, v: 1, value: null });
+    await vi.waitFor(() => expect(button.textContent).toBe("Cited"));
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+
+    const refused = plugin().citeButton({
+      ref: "r2",
+      title: "Row two",
+    }) as unknown as HTMLButtonElement;
+    refused.click();
+    const [second] = parent.postMessage.mock.calls.at(-1) as [{ id: number }];
+    fromHost({
+      error: { code: "permission_denied", message: "cite needs chat.cite" },
+      id: second.id,
+      kind: "result",
+      ok: false,
+      v: 1,
+    });
+    await vi.waitFor(() => expect(refused.getAttribute("title")).toBe("cite needs chat.cite"));
+    expect(refused.textContent).toBe("Cite");
+  });
+
   it("asks the host to open a url, and settles with its answer", async () => {
     const done = plugin().openUrl("https://github.com/x");
     const [sent] = parent.postMessage.mock.calls.at(-1) as [{ id: number }];

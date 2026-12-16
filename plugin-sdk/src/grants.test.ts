@@ -106,6 +106,11 @@ describe("actionDenied", () => {
       code: "permission_denied",
       message: expect.stringContaining("artifacts.read"),
     });
+    expect(actionDenied([{ kind: "chat.cite" }], { a: "cite" })).toBeNull();
+    expect(actionDenied([], { a: "cite" })).toMatchObject({
+      code: "permission_denied",
+      message: expect.stringContaining("chat.cite"),
+    });
     const links: Permission[] = [{ kind: "links", origins: ["https://github.com"] }];
     expect(actionDenied(links, { a: "openUrl", url: "https://github.com/x" })).toBeNull();
     expect(actionDenied(links, { a: "openUrl", url: "https://evil.example/" })).toMatchObject({

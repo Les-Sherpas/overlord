@@ -102,9 +102,13 @@ pub enum CardSize {
     /// 176 px: a small chart or a short list.
     #[serde(rename = "m")]
     M,
+    /// 352 px: a list of a dozen rows, each wrapping over a few lines (contract 1.6).
+    #[serde(rename = "l")]
+    L,
 }
 
-/// A screen that also draws as a card of the dashboard (contract 1.5): the same entry, told `surface: "card"` in `init`.
+/// A screen that also draws as a card of the dashboard (contract 1.5; size `l` 1.6): the same entry, told
+/// `surface: "card"` in `init`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardDecl {

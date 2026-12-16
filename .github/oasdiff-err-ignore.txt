@@ -209,3 +209,5 @@ DELETE /api/roles/{role}/stack removed the enum value `sweeper` of the request p
 PUT /api/roles/{role}/stack removed the enum value `sweeper` from the `path` request parameter `role`
 PUT /api/roles/{role}/stack removed the enum value `sweeper` of the request property `confirm/roles/items`
 POST /api/roles/{role}/stack/preview removed the enum value `sweeper` from the `path` request parameter `role`
+GET /api/plugins added the new `l` enum value to the `plugins/items/screens/items/card/oneOf[#/components/schemas/CardDecl]/size` response property for the response status `200`
+POST /api/plugins/{id}/allow added the new `l` enum value to the `screens/items/card/oneOf[#/components/schemas/CardDecl]/size` response property for the response status `200`
