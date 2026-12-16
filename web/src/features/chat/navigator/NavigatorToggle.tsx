@@ -1,6 +1,5 @@
 import type { Reading } from "@overlord/core/reading/reading";
 import { MapIcon, TableOfContentsIcon } from "lucide-react";
-import { Toggle } from "@/components/ui/toggle";
 import { setReading, useReading } from "@/features/reading/reading";
 import { readStored, writeStored } from "@/lib/storage";
 
@@ -30,22 +29,4 @@ export function useNavigatorSwitch() {
     }
   };
   return { Icon, on: navigator !== "off", set };
-}
-
-/** The chat head's navigator toggle: pressed while the conversation shows its navigator, with its icon. */
-export function NavigatorToggle() {
-  const { Icon, on, set } = useNavigatorSwitch();
-  return (
-    <Toggle
-      aria-label="Navigator"
-      className="w-header-control px-0 text-muted-foreground"
-      onPressedChange={set}
-      pressed={on}
-      size="header"
-      title="Navigator"
-      variant="outline"
-    >
-      <Icon aria-hidden="true" />
-    </Toggle>
-  );
 }

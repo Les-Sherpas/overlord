@@ -1,14 +1,12 @@
 import type { TableTicket } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
 import { word } from "@overlord/core/vocab";
-import { ListTreeIcon, ScrollTextIcon, SquareTerminalIcon } from "lucide-react";
+import { SquareTerminalIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { type PopoverHandle, PopoverTrigger } from "@/components/ui/popover";
-import { Toggle } from "@/components/ui/toggle";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
 import { NotLive } from "./NotLive";
-import { NavigatorToggle } from "./navigator/NavigatorToggle";
 import { TaskLabel } from "./TaskLink";
 
 /**
@@ -61,21 +59,17 @@ export function ChatTitle({
 }
 
 /**
- * The right of the chat head, off a phone: the queue's count, a lost stream, and the chat's own controls (the navigator,
- * a terminal, the system prompt when a dock holds it, and Details).
+ * The right of the chat head, off a phone: the queue's count, a lost stream and the Terminal, an icon alone. The
+ * navigator, the system prompt and Details are rows of the composer's "…" door.
  */
 export function ChatActions({
-  details,
   notLive,
-  onDetails,
   project,
   queued,
   session,
 }: {
-  readonly details: boolean;
   /** The stream is lost while the session runs. */
   readonly notLive: boolean;
-  readonly onDetails: (details: boolean) => void;
   readonly project: string;
   /** How many messages the agent holds in its queue. */
   readonly queued: number;
@@ -87,40 +81,16 @@ export function ChatActions({
     <span className="ml-auto flex shrink-0 items-center gap-x-3">
       {queued > 0 ? <span className="tabular-nums">{queued} queued</span> : null}
       {notLive ? <NotLive /> : null}
-      <NavigatorToggle />
       <Button
         aria-label="Open a terminal"
         className="text-muted-foreground"
         onClick={() => void openTerminal(session === dock?.main ? {} : { session })}
-        size="header"
+        size="icon-header"
+        title="Terminal"
         variant="outline"
       >
         <SquareTerminalIcon aria-hidden="true" />
-        Terminal
       </Button>
-      {dock === null ? null : (
-        <Button
-          aria-label={`Open ${session}'s system prompt`}
-          className="text-muted-foreground"
-          onClick={() => dock.prompts.open(session)}
-          size="icon-header"
-          title="System prompt"
-          variant="outline"
-        >
-          <ScrollTextIcon aria-hidden="true" />
-        </Button>
-      )}
-      <Toggle
-        aria-label="Details"
-        className="text-muted-foreground"
-        onPressedChange={onDetails}
-        pressed={details}
-        size="header"
-        variant="outline"
-      >
-        <ListTreeIcon aria-hidden="true" />
-        Details
-      </Toggle>
     </span>
   );
 }

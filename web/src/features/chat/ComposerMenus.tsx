@@ -126,20 +126,23 @@ const SWITCH_ROW = "min-h-8 gap-2 rounded-md text-[13px] [&_svg:not([class*='siz
 const HEADING = "px-2 pt-1.5 pb-1 text-[11px] font-semibold tracking-[0.025em] uppercase";
 
 /**
- * The chat's view, where a phone keeps it: its head has no room for the desk's Navigator, Terminal and Details buttons,
- * so they are rows of the "…" door, under the thumb.
+ * The chat's view, rows of the "…" door at every size: Details, the Navigator and the system prompt, and the Terminal
+ * where the head has no button for it (a phone's).
  */
 export function ChatViewItems({
   details,
   onDetails,
   project,
   session,
+  terminal,
 }: {
   /** Whether every run of thinking and tool calls is drawn open. */
   readonly details: boolean;
   readonly onDetails: (on: boolean) => void;
   readonly project: string;
   readonly session: string;
+  /** Offer Open a terminal: the head carries no Terminal button of its own. */
+  readonly terminal: boolean;
 }) {
   const navigator = useNavigatorSwitch();
   const openTerminal = useOpenTerminal(project);
@@ -167,13 +170,15 @@ export function ChatViewItems({
         <navigator.Icon />
         Navigator
       </DropdownMenuCheckboxItem>
-      <DropdownMenuItem
-        className={ROW}
-        onClick={() => void openTerminal(session === main ? {} : { session })}
-      >
-        <SquareTerminalIcon />
-        Open a terminal
-      </DropdownMenuItem>
+      {terminal ? (
+        <DropdownMenuItem
+          className={ROW}
+          onClick={() => void openTerminal(session === main ? {} : { session })}
+        >
+          <SquareTerminalIcon />
+          Open a terminal
+        </DropdownMenuItem>
+      ) : null}
       {dock === null ? null : (
         <DropdownMenuItem className={ROW} onClick={() => dock.prompts.open(session)}>
           <ScrollTextIcon />
@@ -185,8 +190,8 @@ export function ChatViewItems({
 }
 
 /**
- * The "…" door: the conversation's actions (the model and thinking live in their own chips), and on a phone the chat's
- * `view` above them. Rewind and summarise open their dialogs; Start a new conversation is last, apart from them by a
+ * The "…" door: the conversation's actions (the model and thinking live in their own chips), and the chat's `view`
+ * above them. Rewind and summarise open their dialogs; Start a new conversation is last, apart from them by a
  * rule. A stopped session takes no conversation action, so only the view is offered then; while the session does not
  * answer (`live` false) its actions are greyed and the view still works.
  */

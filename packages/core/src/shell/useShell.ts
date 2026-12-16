@@ -5,6 +5,7 @@ import { shown, snapshotQuery } from "@overlord/api/snapshot";
 import { todosOn as todosShown, todosSummaryQuery } from "@overlord/api/todos";
 import type { Vocab } from "@overlord/api/vocab";
 import { useQuery } from "@tanstack/react-query";
+import { openNotesCount } from "../notes/lists";
 import { runningRoles } from "../roles/rows";
 import { runningTickets } from "../sessions/rows";
 import { sessionAttention } from "../sessions/status";
@@ -20,6 +21,8 @@ export type ShellView = {
   readonly main: string | null;
   readonly mainAsks: number;
   readonly mainBound: boolean | undefined;
+  /** The open notes and documents (`openNotesCount`); null while pins are off. */
+  readonly notes: number | null;
   /** The roles and jobs at work now (`runningRoles`); null while the Roles & jobs section is hidden. */
   readonly rolesRunning: number | null;
   /** The tickets running now (`runningTickets`). */
@@ -36,6 +39,7 @@ function shellView(snapshot: Snapshot): ShellView {
     // The main session's asks, as the Sessions panel counts them: the ones its home block says wait on the user.
     mainAsks: panel.asks.filter((a) => a.session === panel.table.workspace.main).length,
     mainBound: panel.status?.main_bound,
+    notes: openNotesCount(snapshot),
     rolesRunning: shown(snapshot, "roles") ? runningRoles(panel) : null,
     running: runningTickets(panel),
     todosOn: todosShown(snapshot),
@@ -62,6 +66,7 @@ function joined(parts: readonly (string | null)[]): string | null {
 export type RailPage =
   | "/tasks"
   | "/inbox"
+  | "/notes"
   | "/messages"
   | "/processes"
   | "/browser"
@@ -85,7 +90,8 @@ export type RailLink = {
 
 /**
  * The rail's links under the workspace, each with the count it shows: the tickets running now, with the sessions
- * stopped or stalled in the danger tone beside them; the Inbox with the new todos waiting on the user; the Messages
+ * stopped or stalled in the danger tone beside them; the Inbox with the new todos waiting on the user; the Notes with
+ * the open notes and documents of the main session and the workspace's jobs; the Messages
  * waiting on a reply, which carry no count; the processes on this Mac; the server browser, which carries no count; the
  * standing roles and jobs at work now; the schedules, which carry no count.
  *
@@ -134,6 +140,14 @@ function useRailLinks(
       label: "Inbox",
       tip: null,
       to: "/inbox",
+      words: null,
+    },
+    {
+      alarm: 0,
+      count: view?.notes ?? null,
+      label: "Notes",
+      tip: null,
+      to: "/notes",
       words: null,
     },
     {

@@ -13,6 +13,7 @@ import { SessionChat } from "@/features/chat/SessionChat";
 import { DockFrame } from "@/features/dock/Dock";
 import { DockToggle } from "@/features/dock/DockToggle";
 import { NotifyLayer } from "@/features/notify/NotifyLayer";
+import { QuestionsButton } from "@/features/questions/QuestionsButton";
 import { postFailure, postNotice } from "@/lib/notify";
 import { withDock } from "../../../.storybook/dock";
 import { MainOffline } from "./MainOffline";
@@ -33,6 +34,7 @@ const MAIN: MainState = { asks: 1, name: "Lead", state: "Idle", tone: "idle" };
 const LINKS: readonly RailLink[] = [
   { alarm: 1, count: 3, label: "Tasks", tip: null, to: "/tasks", words: null },
   { alarm: 0, count: 2, label: "Inbox", tip: null, to: "/inbox", words: null },
+  { alarm: 0, count: 3, label: "Notes", tip: null, to: "/notes", words: null },
   { alarm: 0, count: 1, label: "Processes", tip: null, to: "/processes", words: null },
   { alarm: 0, count: 2, label: "Roles & jobs", tip: null, to: "/roles", words: null },
   { alarm: 0, count: null, label: "Schedules", tip: null, to: "/schedules", words: null },
@@ -99,7 +101,7 @@ function Notices() {
 }
 
 /**
- * The home as the shell draws it: the rail, the main session's chat, its Brief beside it, the footer strip. `alarms`
+ * The home as the shell draws it: the rail, the main session's chat, its dock beside it, the footer strip. `alarms`
  * adds everything that can call for the owner at once: the not-answering and main-offline banners, and pop-ups.
  */
 function Window({
@@ -134,7 +136,9 @@ function Window({
             workspace="Brisk Harbor"
           />
           <SidebarInset className="min-w-0 overflow-clip">
-            <HeaderEdgeContext value={{ bell: null, dockToggle: <DockToggle /> }}>
+            <HeaderEdgeContext
+              value={{ bell: null, dockToggle: <DockToggle />, questions: <QuestionsButton /> }}
+            >
               <DockFrame>
                 <div className="min-h-0 flex-1 overflow-y-auto" style={{ padding: PAGE_MARGIN }}>
                   <SessionChat project={PROJECT} session="Lead" />
@@ -207,7 +211,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** The home: the main session's chat with a conversation, the composer, the Brief in the dock. */
+/** The home: the main session's chat with a conversation, the composer, the Questions button in the head. */
 export const Chat: Story = {};
 
 /** The same in the dark. */
@@ -394,5 +398,5 @@ const EVERYTHING = {
 /** On a phone with everything at once: rule one's case (`scripts/chat-room.ts`). */
 export const OnAPhoneEverythingAtOnce: Story = homeWith(EVERYTHING);
 
-/** At the desk with everything at once, the Brief open in the dock beside the chat: rule one's case at the desk. */
+/** At the desk with everything at once, the Questions list one tap away: rule one's case at the desk. */
 export const AtTheDeskEverythingAtOnce: Story = homeWith({ ...EVERYTHING, phone: false });

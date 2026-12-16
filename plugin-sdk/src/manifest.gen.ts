@@ -61,6 +61,13 @@ export type IconName =
  */
 export type Placement = "resident" | "launcher";
 /**
+ * How tall a screen's dashboard card is: the frame under the card's head, in CSS pixels.
+ *
+ * This interface was referenced by `ManifestV1`'s JSON-Schema
+ * via the `definition` "CardSize".
+ */
+export type CardSize = "s" | "m";
+/**
  * What a plugin may be allowed to do.
  *
  * This interface was referenced by `ManifestV1`'s JSON-Schema
@@ -230,6 +237,19 @@ export interface ScreenDecl {
    * The screen may take the dock's Full screen.
    */
   fill?: boolean;
+  /**
+   * The screen also shows as a card of the dashboard, drawn at this size (contract 1.5).
+   */
+  card?: CardDecl | null;
+}
+/**
+ * A screen that also draws as a card of the dashboard (contract 1.5): the same entry, told `surface: "card"` in `init`.
+ *
+ * This interface was referenced by `ManifestV1`'s JSON-Schema
+ * via the `definition` "CardDecl".
+ */
+export interface CardDecl {
+  size: CardSize;
 }
 /**
  * One choice of a [`SettingDecl::Choice`] setting.

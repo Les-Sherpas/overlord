@@ -12,6 +12,7 @@ import type {
   PluginHostInfo,
   PluginOperation,
   PluginSessionEvent,
+  PluginSurface,
   PluginThemeTokens,
   PluginTopic,
 } from "../contract.gen.ts";
@@ -30,6 +31,8 @@ export type FakeHostOptions = {
   readonly host?: Partial<PluginHostInfo>;
   /** The permissions the user allowed, as the manifest declares them; what they do not allow is refused. Default: none. */
   readonly grants?: readonly Permission[];
+  /** What the screen is drawn as: a dock tab, or a dashboard card (contract 1.5). Default: `tab`. */
+  readonly surface?: PluginSurface;
   /** The workspace's main session, the one a `transcript.read` of `main` covers. Default: none. */
   readonly main?: string;
   /** The answer to each operation the screen calls; calling one not here fails the test. */
@@ -104,6 +107,7 @@ function initOf(options: FakeHostOptions, grants: readonly Permission[]): KitIni
       workspace: { name: options.workspace ?? "Workspace" },
       ...options.plugin,
     },
+    surface: options.surface ?? "tab",
     theme: options.theme ?? DEFAULT_THEME,
     v: 1,
   };

@@ -95,7 +95,7 @@ export function promptSessionOf(tab: PromptTab): string {
 export type ScreenTab = `screen:${string}`;
 
 export type Tab =
-  | "brief"
+  | "dashboard"
   | "files"
   | "artifacts"
   | "notifications"
@@ -109,7 +109,7 @@ export function isScreenTab(tab: string): tab is ScreenTab {
   return tab.startsWith("screen:");
 }
 
-/** The item a tab shows; null for Brief, Files, Artifacts, Notifications and a terminal. */
+/** The item a tab shows; null for Dashboard, Files, Artifacts, Notifications and a terminal. */
 export function itemOf(state: DockState, tab: Tab): DockItem | null {
   return state.items.find((item) => item.key === tab) ?? null;
 }
@@ -140,7 +140,7 @@ export type DockState = {
   readonly folded: boolean;
   /** The column's width in pixels, null until the user drags it; persisted. */
   readonly width: number | null;
-  /** The tab shown; persisted. An item tab is restored as `brief`: its page is gone after a reload. */
+  /** The tab shown; persisted. An item tab is restored as `dashboard`: its page is gone after a reload. */
   readonly active: Tab;
   /** The Files tab's history; null while no file was opened; persisted. */
   readonly files: FileHistory | null;
@@ -232,7 +232,7 @@ export const PAGE_MIN_PX = 400;
 export const FILE_HISTORY_LIMIT = 50;
 
 export const INITIAL: DockState = {
-  active: "brief",
+  active: "dashboard",
   artifact: null,
   browsers: [],
   files: null,
@@ -260,10 +260,10 @@ function fillsCore(tab: Tab): boolean {
   return tab === "files" || tab === "artifacts" || isPromptTab(tab);
 }
 
-/** The strip's tabs: Brief, Files, the resident plugin screens, the launcher screens opened, the items, the terminals, Artifacts, Notifications. */
+/** The strip's tabs: Dashboard, Files, the resident plugin screens, the launcher screens opened, the items, the terminals, Artifacts, Notifications. */
 export function tabsOf(state: DockState, registry: ScreenRegistry): readonly Tab[] {
   return [
-    "brief",
+    "dashboard",
     ...(state.files === null ? [] : (["files"] as const)),
     ...registry.resident.map((screen) => screen.key),
     ...state.screens.open.filter((key) => registry.byKey.get(key)?.placement === "launcher"),
@@ -276,9 +276,9 @@ export function tabsOf(state: DockState, registry: ScreenRegistry): readonly Tab
   ];
 }
 
-/** The tab that shows: the active one, else Brief when its tab is not in the strip. */
+/** The tab that shows: the active one, else the Dashboard when its tab is not in the strip. */
 export function activeOf(state: DockState, tabs: readonly Tab[]): Tab {
-  return tabs.includes(state.active) ? state.active : "brief";
+  return tabs.includes(state.active) ? state.active : "dashboard";
 }
 
 /** The file the Files tab shows; null with no history. */
@@ -342,7 +342,7 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
     case "close-files":
       return {
         ...state,
-        active: state.active === "files" ? "brief" : state.active,
+        active: state.active === "files" ? "dashboard" : state.active,
         files: null,
         full: state.active === "files" ? false : state.full,
       };
@@ -351,7 +351,7 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
     case "close-artifacts":
       return {
         ...state,
-        active: state.active === "artifacts" ? "brief" : state.active,
+        active: state.active === "artifacts" ? "dashboard" : state.active,
         artifact: null,
         full: state.active === "artifacts" ? false : state.full,
       };
@@ -360,7 +360,7 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
     case "close-notifications":
       return {
         ...state,
-        active: state.active === "notifications" ? "brief" : state.active,
+        active: state.active === "notifications" ? "dashboard" : state.active,
         notifications: false,
       };
     case "url": {
@@ -389,13 +389,13 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
     case "close-item":
       return {
         ...state,
-        active: state.active === action.key ? "brief" : state.active,
+        active: state.active === action.key ? "dashboard" : state.active,
         items: state.items.filter((item) => item.key !== action.key),
       };
     case "drop-items":
       return {
         ...state,
-        active: itemOf(state, state.active)?.kind === action.kind ? "brief" : state.active,
+        active: itemOf(state, state.active)?.kind === action.kind ? "dashboard" : state.active,
         items: state.items.filter((item) => item.kind !== action.kind),
       };
     case "open-terminal": {
@@ -407,7 +407,7 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
     case "close-terminal":
       return {
         ...state,
-        active: state.active === action.key ? "brief" : state.active,
+        active: state.active === action.key ? "dashboard" : state.active,
         terminals: state.terminals.filter((t) => t.key !== action.key),
       };
     case "open-browser": {
@@ -430,7 +430,7 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
     case "close-browser":
       return {
         ...state,
-        active: state.active === action.key ? "brief" : state.active,
+        active: state.active === action.key ? "dashboard" : state.active,
         browsers: state.browsers.filter((b) => b.key !== action.key),
       };
     case "open-prompt": {
@@ -442,7 +442,7 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
     case "close-prompt":
       return {
         ...state,
-        active: state.active === action.key ? "brief" : state.active,
+        active: state.active === action.key ? "dashboard" : state.active,
         prompts: state.prompts.filter((session) => promptTabOf(session) !== action.key),
       };
     case "open-screen": {
@@ -459,7 +459,7 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
     case "close-screen":
       return {
         ...state,
-        active: state.active === action.key ? "brief" : state.active,
+        active: state.active === action.key ? "dashboard" : state.active,
         full: state.active === action.key ? false : state.full,
         screens: { ...state.screens, open: state.screens.open.filter((key) => key !== action.key) },
       };
@@ -492,7 +492,7 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
       const kept = (keys: readonly ScreenTab[]) => keys.filter((key) => live.has(key));
       return {
         ...state,
-        active: isScreenTab(state.active) && !live.has(state.active) ? "brief" : state.active,
+        active: isScreenTab(state.active) && !live.has(state.active) ? "dashboard" : state.active,
         screenStatus: Object.fromEntries(
           Object.entries(state.screenStatus).filter(([key]) => live.has(key)),
         ),
@@ -608,7 +608,7 @@ export function restore(raw: string | null): DockState {
     };
     const live = tabsOf(restored, NO_SCREENS);
     const tab = live.find((candidate) => candidate === active);
-    return { ...restored, active: tab ?? (isScreenTab(active) ? active : "brief") };
+    return { ...restored, active: tab ?? (isScreenTab(active) ? active : "dashboard") };
   } catch {
     return INITIAL;
   }

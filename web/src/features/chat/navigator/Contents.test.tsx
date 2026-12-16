@@ -80,11 +80,11 @@ describe("the contents", () => {
       render(<Contents current={0} jump={vi.fn()} lines={long.lines} titles={new Map()} />);
       screen.getAllByRole("button")[0]?.focus();
       await userEvent.keyboard("{End}");
-      expect((document.activeElement as HTMLElement | null)?.dataset["line"]).toBe(
+      expect((document.activeElement as HTMLElement | null)?.dataset.line).toBe(
         String(long.lines.length - 1),
       );
       await userEvent.keyboard("{Home}");
-      expect((document.activeElement as HTMLElement | null)?.dataset["line"]).toBe("0");
+      expect((document.activeElement as HTMLElement | null)?.dataset.line).toBe("0");
     } finally {
       vi.restoreAllMocks();
     }
@@ -247,7 +247,7 @@ describe("the contents' spine", () => {
       );
       const rows = screen.getAllByRole("button");
       // One left padding for every row: no moment is pushed right of its section.
-      expect(new Set(rows.map((r) => r.dataset["node"]))).toEqual(new Set(["section", "moment"]));
+      expect(new Set(rows.map((r) => r.dataset.node))).toEqual(new Set(["section", "moment"]));
       expect(new Set(rows.map((r) => r.className.match(/\bpl-\S+/u)?.[0]))).toEqual(
         new Set(["pl-3"]),
       );

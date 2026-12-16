@@ -42,7 +42,7 @@ function logWithRows() {
   const el = document.createElement("div");
   for (const mark of outline.marks) {
     const row = document.createElement("div");
-    row.dataset["navKey"] = mark.key;
+    row.dataset.navKey = mark.key;
     el.append(row);
   }
   const scrollTo = vi.fn();

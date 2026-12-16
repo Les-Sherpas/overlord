@@ -21,6 +21,7 @@ import { ShellDock } from "@/features/dock/ShellDock";
 import { NotifyBell } from "@/features/notify/Bell";
 import { NotifyShell } from "@/features/notify/NotifyShell";
 import { ProcessCount } from "@/features/processes/ProcessCount";
+import { QuestionsButton } from "@/features/questions/QuestionsButton";
 import { Usage } from "@/features/usage/Usage";
 import { checkForNewBuild } from "@/pwa";
 import { asksWord } from "./asksWord";
@@ -46,8 +47,12 @@ function CloseRailOnNavigate() {
 }
 
 /** The pages a phone's tab bar carries after the home; the rest are in the rail's sheet, which every page heads with. */
-/** What every page header draws at its outer edge: the notifications' bell on a phone and the dock's button. */
-const HEADER_EDGE = { bell: <NotifyBell variant="header" />, dockToggle: <DockToggle /> };
+/** What every page header draws at its outer edge: the notifications' bell on a phone, the Questions button and the dock's button. */
+const HEADER_EDGE = {
+  bell: <NotifyBell variant="header" />,
+  dockToggle: <DockToggle />,
+  questions: <QuestionsButton />,
+};
 
 const TABBED: readonly string[] = ["/tasks", "/inbox"];
 

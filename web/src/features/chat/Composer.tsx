@@ -1,6 +1,6 @@
 import type { PromptBody } from "@overlord/api/client/types.gen";
 import { chipHint, chipSpoken, fromWire } from "@overlord/core/chat/chips";
-import type { PendingCitation } from "@overlord/core/chat/cite";
+import { type PendingCitation, withCited } from "@overlord/core/chat/cite";
 import { completionEdit } from "@overlord/core/chat/completionEdit";
 import type { ChatState } from "@overlord/core/chat/fold";
 import type { Suggestion } from "@overlord/core/chat/suggestion";
@@ -12,6 +12,7 @@ import { useComposerTools } from "@overlord/core/chat/useComposerTools";
 import { useGhost } from "@overlord/core/chat/useGhost";
 import { useSend } from "@overlord/core/chat/useSend";
 import { useTicketWord } from "@overlord/core/chat/useTicketWord";
+import { itemCitation, itemQueueKey } from "@overlord/core/dashboard/items";
 import { cn } from "cn";
 import {
   type Dispatch,
@@ -27,6 +28,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { CatFloor } from "@/features/cats/CatStripGate";
+import { useDockOrNull } from "@/features/dock/DockProvider";
 import { WorkSlot } from "@/features/notify/WorkSlot";
 import { ContextGauge } from "@/features/usage/ContextMeter";
 import { postNotice } from "@/lib/notify";
@@ -213,11 +215,12 @@ export const Composer = memo(function Composer({
     setError,
     text,
   });
-  const { items, label, mention, notice, slash, ticket, trigger } = useCompletions(
+  const main = useDockOrNull()?.main ?? null;
+  const { item, items, label, mention, notice, slash, ticket, trigger } = useCompletions(
     session,
     project,
     editor,
-    live,
+    { live, main },
   );
   const at = Math.max(0, Math.min(highlight, items.length - 1));
   const ghost = useGhost(prediction, {
@@ -250,13 +253,17 @@ export const Composer = memo(function Composer({
     text,
   });
 
-  const choose = (item: Suggestion) => {
+  const choose = (picked: Suggestion) => {
     const edit = completionEdit(
-      item,
-      slash?.start ?? mention?.start ?? ticket?.start ?? caret,
+      picked,
+      slash?.start ?? mention?.start ?? ticket?.start ?? item?.start ?? caret,
       caret,
       text,
     );
+    const chosen = picked.item;
+    if (chosen !== undefined) {
+      setCited((now) => withCited(now, itemCitation(chosen), itemQueueKey(chosen)));
+    }
     replace(edit.start, edit.end, edit.insert, edit.chip === undefined ? {} : { chip: edit.chip });
   };
 
@@ -392,7 +399,7 @@ export const Composer = memo(function Composer({
                     send: deliverTo,
                     slash,
                     text,
-                    ticket,
+                    ticket: ticket ?? item,
                   },
                   event,
                 )

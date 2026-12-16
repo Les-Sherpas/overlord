@@ -1,4 +1,3 @@
-import { useBriefWaiting } from "@overlord/core/brief/useBriefPanel";
 import {
   browserIdOf,
   drawnWidth,
@@ -25,8 +24,8 @@ import {
   useState,
 } from "react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import { BriefTab } from "@/features/brief/Brief";
 import { BrowserLiveView } from "@/features/browser/BrowserLiveView";
+import { Dashboard } from "@/features/dashboard/Dashboard";
 import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SessionPromptTab } from "@/features/prompts/SessionPromptTab";
 import { TerminalView } from "@/features/terminal/TerminalView";
@@ -113,7 +112,7 @@ function ItemHost({ tab }: { readonly tab: ItemTab }) {
 /** The body of each built-in tab (its strip entry is `BUILTIN_TABS`): a new built-in tab fails to compile until it has one. */
 const BODIES: Readonly<Record<BuiltinTab, ComponentType>> = {
   artifacts: ArtifactsTab,
-  brief: BriefTab,
+  dashboard: Dashboard,
   files: FilesTab,
   notifications: NotificationsTab,
 };
@@ -152,7 +151,7 @@ function DockContent({ edge }: { readonly edge: "fold" | "close" }) {
           aria-labelledby={tabId(tab)}
           className={cn(
             "flex min-h-0 flex-1 flex-col",
-            tab === "brief" ? "bg-sidebar" : "bg-card",
+            tab === "dashboard" ? "bg-sidebar" : "bg-card",
             // Shown again, a body fades in (the animation restarts as `hidden` leaves); nothing slides.
             tab === dock.active
               ? "animate-in duration-(--motion-duration) ease-out fade-in-0"
@@ -229,17 +228,6 @@ function DockSheet() {
   );
 }
 
-/** What waits on the owner in the Brief, said to a screen reader as it changes, folded or not: the badge's words. */
-function WaitingAnnouncer() {
-  const { main, project } = useDock();
-  const asks = useBriefWaiting(main, project);
-  return (
-    <p aria-live="polite" className="sr-only" role="status">
-      {asks.count > 0 ? `${asks.count} ${asks.label} waiting on you` : ""}
-    </p>
-  );
-}
-
 /**
  * What the shell puts under the sidebar's inset: the page (`children`, the page scroller) and the dock beside it, both
  * inside the one frame the dock is measured against. The column slides in over the page's edge and docks (the page
@@ -257,7 +245,6 @@ export function DockFrame({ children }: { readonly children: ReactNode }) {
       ref={dock.enabled ? dock.setFrame : undefined}
     >
       <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", full && "hidden")}>{children}</div>
-      {dock.enabled ? <WaitingAnnouncer /> : null}
       {!dock.enabled ? null : column ? (
         <AnimatePresence initial={false}>
           {dock.visible ? (

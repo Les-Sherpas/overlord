@@ -69,5 +69,5 @@ export function TargetLine({
 /** The running turn's age, ticking on the page's one clock; nothing while the start is unknown. */
 function Elapsed({ since }: { readonly since: number | null }) {
   const now = useNow();
-  return since === null ? null : <>{span(now - since)}</>;
+  return since === null ? null : span(now - since);
 }

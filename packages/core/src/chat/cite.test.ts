@@ -4,6 +4,7 @@ import {
   type Citation,
   formatCited,
   isArtifactSource,
+  isItemSource,
   isNoteSource,
   type NoteSource,
   parseCited,
@@ -227,6 +228,30 @@ describe("withCited", () => {
       "b",
       "d",
     ]);
+  });
+});
+
+describe("a dashboard item's citation", () => {
+  const item: Citation = {
+    excerpt: "Tasks\n2 blocked · 1 running",
+    source: { kind: "item", ref: "tasks", what: "card" },
+  };
+
+  it("names the item's handle and kind in its marker, then quotes its title and facts", () => {
+    expect(formatCited([item], "Why?").split("\n")).toEqual([
+      expect.stringMatching(/^\[cite · %tasks · card\] /u),
+      "> Tasks",
+      "> 2 blocked · 1 running",
+      "",
+      "Why?",
+    ]);
+  });
+
+  it("reads back with a comment, and is no note", () => {
+    const citations: Citation[] = [{ ...item, comment: "Why so many?" }];
+    expect(parseCited(formatCited(citations, "Yes"))).toEqual({ body: "Yes", citations });
+    expect(isItemSource(item.source)).toBe(true);
+    expect(isNoteSource(item.source)).toBe(false);
   });
 });
 

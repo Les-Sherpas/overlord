@@ -23,6 +23,7 @@ import {
   ListTodoIcon,
   type LucideIcon,
   MessagesSquareIcon,
+  NotebookPenIcon,
   SettingsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -53,6 +54,7 @@ const RAIL_ICONS: Readonly<Record<RailLink["to"], LucideIcon>> = {
   "/inbox": InboxIcon,
   "/memory": BrainIcon,
   "/messages": MessagesSquareIcon,
+  "/notes": NotebookPenIcon,
   "/processes": CpuIcon,
   "/roles": BriefcaseBusinessIcon,
   "/schedules": CalendarClockIcon,

@@ -8,7 +8,9 @@ function builtins(): Builtins {
   return { run: vi.fn() } as unknown as Builtins;
 }
 
-const VIEW = <ChatViewItems details={false} onDetails={vi.fn()} project="/w" session="Lead" />;
+const VIEW = (
+  <ChatViewItems details={false} onDetails={vi.fn()} project="/w" session="Lead" terminal={false} />
+);
 
 async function open(name: string) {
   await userEvent.setup().click(screen.getByRole("button", { name }));
@@ -40,6 +42,29 @@ describe("the composer's … door", () => {
     );
   });
 
+  it("holds the Navigator, Details and the system prompt at the desk, with Terminal left to the head", async () => {
+    render(<MoreMenu builtins={builtins()} live stopped={false} view={VIEW} />);
+    await open("More chat actions");
+    expect(await screen.findByRole("menuitemcheckbox", { name: "Navigator" })).toBeTruthy();
+    expect(screen.getByRole("menuitemcheckbox", { name: "Details" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Open a terminal" })).toBeNull();
+  });
+
+  it("offers Open a terminal where the head has no Terminal button", async () => {
+    render(
+      <MoreMenu
+        builtins={builtins()}
+        live
+        stopped={false}
+        view={
+          <ChatViewItems details={false} onDetails={vi.fn()} project="/w" session="Lead" terminal />
+        }
+      />,
+    );
+    await open("More chat actions");
+    expect(await screen.findByRole("menuitem", { name: "Open a terminal" })).toBeTruthy();
+  });
+
   it("switches Details from its row", async () => {
     const onDetails = vi.fn();
     render(
@@ -47,7 +72,15 @@ describe("the composer's … door", () => {
         builtins={builtins()}
         live
         stopped={false}
-        view={<ChatViewItems details onDetails={onDetails} project="/w" session="Lead" />}
+        view={
+          <ChatViewItems
+            details
+            onDetails={onDetails}
+            project="/w"
+            session="Lead"
+            terminal={false}
+          />
+        }
       />,
     );
     await open("More chat actions");

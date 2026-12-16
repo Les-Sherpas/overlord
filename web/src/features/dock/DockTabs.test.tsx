@@ -110,14 +110,17 @@ beforeAll(() => {
 });
 
 describe("the strip with plugin screens", () => {
-  it("lists a resident screen after Brief, with its icon and no ×, and a launcher screen only in the + menu", async () => {
+  it("lists a resident screen after Dashboard, with its icon and no ×, and a launcher screen only in the + menu", async () => {
     serve({ ...pluginRoutes(VIEW), "GET /api/snapshot": () => fixture });
     await renderStrip();
     const board = await screen.findByRole("tab", { name: /Board/u });
     expect(board.querySelector("svg")).not.toBeNull();
     expect(screen.queryByTitle(/Close Board/u)).toBeNull();
     expect(board.getAttribute("aria-keyshortcuts")).toBeNull();
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Brief", "Board"]);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Dashboard",
+      "Board",
+    ]);
     expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull();
   });
 
@@ -154,8 +157,8 @@ describe("the strip with plugin screens", () => {
       "GET /api/snapshot": () => fixture,
     });
     await renderStrip();
-    expect(screen.getByRole("tab", { name: "Brief" })).toBeTruthy();
-    expect(screen.getByTestId("tabs").textContent).toBe("brief");
+    expect(screen.getByRole("tab", { name: "Dashboard" })).toBeTruthy();
+    expect(screen.getByTestId("tabs").textContent).toBe("dashboard");
   });
 });
 
@@ -172,7 +175,7 @@ describe("the strip's own tabs", () => {
     await userEvent.click(screen.getByRole("button", { name: "terminal" }));
     await userEvent.click(screen.getByRole("button", { name: "prompt" }));
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-      "Brief",
+      "Dashboard",
       "Board",
       "zsh",
       "Prompt · Ann",
@@ -182,17 +185,19 @@ describe("the strip's own tabs", () => {
     expect(prompt.getAttribute("aria-keyshortcuts")).toBe("Delete Backspace");
     prompt.focus();
     await userEvent.keyboard("{ArrowRight}");
-    expect(document.activeElement?.textContent).toBe("Brief");
+    expect(document.activeElement?.textContent).toBe("Dashboard");
     await userEvent.keyboard("{ArrowLeft}");
     expect(document.activeElement?.textContent).toBe("Prompt · Ann");
     await userEvent.keyboard("{Home}");
-    expect(screen.getByRole("tab", { name: "Brief" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "Dashboard" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
     await userEvent.keyboard("{Delete}");
     expect(screen.getAllByRole("tab")).toHaveLength(4);
     await userEvent.keyboard("{End}");
     await userEvent.keyboard("{Delete}");
     await waitFor(() => expect(screen.queryByRole("tab", { name: "Prompt · Ann" })).toBeNull());
-    expect(document.activeElement?.textContent).toBe("Brief");
+    expect(document.activeElement?.textContent).toBe("Dashboard");
   });
 
   it("names a server-browser tab after its page, keeps one tab per page, follows a new title and closes on Delete", async () => {
@@ -203,7 +208,7 @@ describe("the strip's own tabs", () => {
     await userEvent.click(screen.getByRole("button", { name: "untitled page" }));
     await userEvent.click(screen.getByRole("button", { name: "page" }));
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-      "Brief",
+      "Dashboard",
       "Board",
       "Docs",
       "Browser tab",
@@ -216,7 +221,7 @@ describe("the strip's own tabs", () => {
     screen.getByRole("tab", { name: "Docs · Intro" }).focus();
     await userEvent.keyboard("{Delete}");
     await waitFor(() => expect(screen.queryByRole("tab", { name: "Docs · Intro" })).toBeNull());
-    expect(screen.getByTestId("tabs").textContent).toBe("brief,screen:p@m/main,browser:T2");
+    expect(screen.getByTestId("tabs").textContent).toBe("dashboard,screen:p@m/main,browser:T2");
   });
 
   it("says why when overlordd refuses to end a closed terminal's shell", async () => {

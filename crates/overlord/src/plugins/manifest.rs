@@ -93,6 +93,24 @@ pub enum Placement {
     Launcher,
 }
 
+/// How tall a screen's dashboard card is: the frame under the card's head, in CSS pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
+pub enum CardSize {
+    /// 96 px: one figure or a line of text.
+    #[serde(rename = "s")]
+    S,
+    /// 176 px: a small chart or a short list.
+    #[serde(rename = "m")]
+    M,
+}
+
+/// A screen that also draws as a card of the dashboard (contract 1.5): the same entry, told `surface: "card"` in `init`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardDecl {
+    pub size: CardSize,
+}
+
 /// One dock screen a plugin adds.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +132,9 @@ pub struct ScreenDecl {
     /// The screen may take the dock's Full screen.
     #[serde(default)]
     pub fill: bool,
+    /// The screen also shows as a card of the dashboard, drawn at this size (contract 1.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardDecl>,
 }
 
 /// One choice of a [`SettingDecl::Choice`] setting.

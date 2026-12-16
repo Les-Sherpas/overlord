@@ -17,6 +17,7 @@ import { Route as AuthedBrowserRouteImport } from './routes/_authed/browser'
 import { Route as AuthedInboxRouteImport } from './routes/_authed/inbox'
 import { Route as AuthedMemoryRouteImport } from './routes/_authed/memory'
 import { Route as AuthedMessagesRouteImport } from './routes/_authed/messages'
+import { Route as AuthedNotesRouteImport } from './routes/_authed/notes'
 import { Route as AuthedProcessesRouteImport } from './routes/_authed/processes'
 import { Route as AuthedRolesRouteImport } from './routes/_authed/roles'
 import { Route as AuthedSchedulesRouteImport } from './routes/_authed/schedules'
@@ -63,6 +64,11 @@ const AuthedMemoryRoute = AuthedMemoryRouteImport.update({
 const AuthedMessagesRoute = AuthedMessagesRouteImport.update({
   id: '/messages',
   path: '/messages',
+  getParentRoute: () => AuthedRoute,
+} as any)
+const AuthedNotesRoute = AuthedNotesRouteImport.update({
+  id: '/notes',
+  path: '/notes',
   getParentRoute: () => AuthedRoute,
 } as any)
 const AuthedProcessesRoute = AuthedProcessesRouteImport.update({
@@ -114,6 +120,7 @@ export interface FileRoutesByFullPath {
   '/inbox': typeof AuthedInboxRoute
   '/memory': typeof AuthedMemoryRoute
   '/messages': typeof AuthedMessagesRoute
+  '/notes': typeof AuthedNotesRoute
   '/processes': typeof AuthedProcessesRoute
   '/roles': typeof AuthedRolesRoute
   '/schedules': typeof AuthedSchedulesRoute
@@ -130,6 +137,7 @@ export interface FileRoutesByTo {
   '/inbox': typeof AuthedInboxRoute
   '/memory': typeof AuthedMemoryRoute
   '/messages': typeof AuthedMessagesRoute
+  '/notes': typeof AuthedNotesRoute
   '/processes': typeof AuthedProcessesRoute
   '/roles': typeof AuthedRolesRoute
   '/schedules': typeof AuthedSchedulesRoute
@@ -149,6 +157,7 @@ export interface FileRoutesById {
   '/_authed/inbox': typeof AuthedInboxRoute
   '/_authed/memory': typeof AuthedMemoryRoute
   '/_authed/messages': typeof AuthedMessagesRoute
+  '/_authed/notes': typeof AuthedNotesRoute
   '/_authed/processes': typeof AuthedProcessesRoute
   '/_authed/roles': typeof AuthedRolesRoute
   '/_authed/schedules': typeof AuthedSchedulesRoute
@@ -169,6 +178,7 @@ export interface FileRouteTypes {
     | '/inbox'
     | '/memory'
     | '/messages'
+    | '/notes'
     | '/processes'
     | '/roles'
     | '/schedules'
@@ -185,6 +195,7 @@ export interface FileRouteTypes {
     | '/inbox'
     | '/memory'
     | '/messages'
+    | '/notes'
     | '/processes'
     | '/roles'
     | '/schedules'
@@ -203,6 +214,7 @@ export interface FileRouteTypes {
     | '/_authed/inbox'
     | '/_authed/memory'
     | '/_authed/messages'
+    | '/_authed/notes'
     | '/_authed/processes'
     | '/_authed/roles'
     | '/_authed/schedules'
@@ -278,6 +290,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedMessagesRouteImport
       parentRoute: typeof AuthedRoute
     }
+    '/_authed/notes': {
+      id: '/_authed/notes'
+      path: '/notes'
+      fullPath: '/notes'
+      preLoaderRoute: typeof AuthedNotesRouteImport
+      parentRoute: typeof AuthedRoute
+    }
     '/_authed/processes': {
       id: '/_authed/processes'
       path: '/processes'
@@ -342,6 +361,7 @@ interface AuthedRouteChildren {
   AuthedInboxRoute: typeof AuthedInboxRoute
   AuthedMemoryRoute: typeof AuthedMemoryRoute
   AuthedMessagesRoute: typeof AuthedMessagesRoute
+  AuthedNotesRoute: typeof AuthedNotesRoute
   AuthedProcessesRoute: typeof AuthedProcessesRoute
   AuthedRolesRoute: typeof AuthedRolesRoute
   AuthedSchedulesRoute: typeof AuthedSchedulesRoute
@@ -358,6 +378,7 @@ const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedInboxRoute: AuthedInboxRoute,
   AuthedMemoryRoute: AuthedMemoryRoute,
   AuthedMessagesRoute: AuthedMessagesRoute,
+  AuthedNotesRoute: AuthedNotesRoute,
   AuthedProcessesRoute: AuthedProcessesRoute,
   AuthedRolesRoute: AuthedRolesRoute,
   AuthedSchedulesRoute: AuthedSchedulesRoute,

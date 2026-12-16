@@ -1,6 +1,7 @@
 import type {
   PluginBridgeToFrame,
   PluginOperation,
+  PluginSurface,
   PluginThemeTokens,
   PluginTopic,
 } from "@overlord/api/client/types.gen";
@@ -156,7 +157,14 @@ function answerFollow(host: Target, follows: Map<string, Follow>, message: Follo
  * A frame that does not say it is ready in `READY_MS`, or sends a malformed message, or cannot be opened, shows the
  * failed state with Reload and Details; a reload asks for a new frame.
  */
-export function PluginFrame({ screen }: { readonly screen: ScreenEntry }) {
+export function PluginFrame({
+  screen,
+  surface = "tab",
+}: {
+  readonly screen: ScreenEntry;
+  /** Where the frame is drawn: its dock tab, or a dashboard card (`init` tells the page, so one entry draws both). */
+  readonly surface?: PluginSurface;
+}) {
   const [attempt, setAttempt] = useState(0);
   return (
     <Screen
@@ -164,6 +172,7 @@ export function PluginFrame({ screen }: { readonly screen: ScreenEntry }) {
       key={attempt}
       onReload={() => setAttempt((n) => n + 1)}
       screen={screen}
+      surface={surface}
     />
   );
 }
@@ -172,10 +181,12 @@ function Screen({
   attempt,
   onReload,
   screen,
+  surface,
 }: {
   readonly attempt: number;
   readonly onReload: () => void;
   readonly screen: ScreenEntry;
+  readonly surface: PluginSurface;
 }) {
   const dock = useDock();
   const plugins = useQuery(pluginsQuery(dock.project));
@@ -335,6 +346,7 @@ function Screen({
           version: screen.version,
           workspace: { name: dock.workspace },
         },
+        surface,
         theme: themeNow(),
       }),
     );

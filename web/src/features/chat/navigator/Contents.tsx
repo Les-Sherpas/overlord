@@ -22,7 +22,7 @@ const MARGIN = 12;
 
 /** The line a key event came from, by its `data-line`; NaN for anything else. */
 function lineOf(target: EventTarget): number {
-  return target instanceof HTMLElement ? Number(target.dataset["line"] ?? Number.NaN) : Number.NaN;
+  return target instanceof HTMLElement ? Number(target.dataset.line ?? Number.NaN) : Number.NaN;
 }
 
 /** The line a key moves to from line `at` of `count`; undefined for a key the list does not take. */

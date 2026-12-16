@@ -92,6 +92,17 @@
           "description": "The screen may take the dock's Full screen.",
           "type": "boolean",
           "default": false
+        },
+        "card": {
+          "description": "The screen also shows as a card of the dashboard, drawn at this size (contract 1.5).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardDecl"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -165,6 +176,34 @@
           "description": "Opened from the strip's **+** menu, and closable.",
           "type": "string",
           "const": "launcher"
+        }
+      ]
+    },
+    "CardDecl": {
+      "description": "A screen that also draws as a card of the dashboard (contract 1.5): the same entry, told `surface: \"card\"` in `init`.",
+      "type": "object",
+      "properties": {
+        "size": {
+          "$ref": "#/$defs/CardSize"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "size"
+      ]
+    },
+    "CardSize": {
+      "description": "How tall a screen's dashboard card is: the frame under the card's head, in CSS pixels.",
+      "oneOf": [
+        {
+          "description": "96 px: one figure or a line of text.",
+          "type": "string",
+          "const": "s"
+        },
+        {
+          "description": "176 px: a small chart or a short list.",
+          "type": "string",
+          "const": "m"
         }
       ]
     },

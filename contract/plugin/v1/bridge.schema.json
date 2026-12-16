@@ -441,6 +441,11 @@
             "theme": {
               "$ref": "#/$defs/PluginThemeTokens"
             },
+            "surface": {
+              "description": "What this frame is drawn as: a dock tab, or a dashboard card (contract 1.5). Absent from a host before 1.5: a tab.",
+              "$ref": "#/$defs/PluginSurface",
+              "default": "tab"
+            },
             "grants": {
               "description": "The kinds of permission the user allowed the plugin, e.g. `sessions.read`.",
               "type": "array",
@@ -719,6 +724,21 @@
       "required": [
         "sans",
         "mono"
+      ]
+    },
+    "PluginSurface": {
+      "description": "What the screen is drawn as, which its page may answer with a compact layout (contract 1.5).",
+      "oneOf": [
+        {
+          "description": "A tab of the dock: the full height and width of the panel.",
+          "type": "string",
+          "const": "tab"
+        },
+        {
+          "description": "A card of the dashboard, at the height its manifest's `card.size` names.",
+          "type": "string",
+          "const": "card"
+        }
       ]
     },
     "Permission": {

@@ -35,10 +35,10 @@ The owner talks to one main session, which plans, delegates to sessions, routes 
 - **Serving:** the daemon serves the web app on `127.0.0.1:7380`. Its contract is `openapi.json`, generated from the Rust API (`just openapi`). The web app has one passkey subject, set by `OVERLORD_WEB_SUBJECT`.
 - **Data flow:** panel data comes from `GET /api/snapshot`, refetched every `panel.interval`. Session chats stream agent events over SSE.
 - **Destinations:**
-  - `/`: the main session's chat, with its Brief.
+  - `/`: the main session's chat, with the Dashboard beside it and the Questions button in its head.
   - `/tasks`: a flat table of the tasks, no session in it; `/tasks?task=<slug>` opens a task beside it.
   - `/sessions/<name>`: a chat with any session.
-  - `/inbox`, `/messages` (inbound Slack, Gmail, WhatsApp and iMessage messages waiting on a reply, read-only), `/merge` (the merge queue), `/processes`, `/roles`, `/schedules` and `/settings`.
+  - `/notes` (the notes and documents the main session pins), `/inbox`, `/messages` (inbound Slack, Gmail, WhatsApp and iMessage messages waiting on a reply, read-only), `/merge` (the merge queue), `/processes`, `/roles`, `/schedules` and `/settings`.
   - `/setup`: the setup, one form: choose an AI model, name the workspace.
 - **No workspace:** a project with no workspace shows "No workspace exists for <project> yet.", a link to `/setup`, and the workspaces recorded on the host.
 

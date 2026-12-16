@@ -1,6 +1,25 @@
 import { describe, expect, it } from "vitest";
 import { type Chip, chipLabel, type RefRange } from "./chips";
-import { mentionToken, parseSlash, slashToken } from "./slash";
+import { itemToken, mentionToken, parseSlash, slashToken } from "./slash";
+
+describe("itemToken", () => {
+  it("reads a `%` word at the start of the text and after a space or new line", () => {
+    expect(itemToken("%t", 2)).toEqual({ query: "t", start: 0 });
+    expect(itemToken("why is %Q1", 10)).toEqual({ query: "Q1", start: 7 });
+    expect(itemToken("a\n%", 3)).toEqual({ query: "", start: 2 });
+  });
+
+  it("is none inside a word, after a second `%`, or beyond the caret", () => {
+    expect(itemToken("50%", 3)).toBeNull();
+    expect(itemToken("a%b", 3)).toBeNull();
+    expect(itemToken("%t rest", 7)).toBeNull();
+  });
+
+  it("is none in code", () => {
+    expect(itemToken("run `echo %t", 12)).toBeNull();
+    expect(itemToken("```\n%t", 6)).toBeNull();
+  });
+});
 
 describe("parseSlash", () => {
   it("reads a built-in command and its arguments", () => {

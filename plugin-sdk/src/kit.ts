@@ -7,7 +7,7 @@ import type {
 } from "./contract.gen.ts";
 
 /** The contract version this SDK describes, and the one `fakeHost` serves by default. */
-export const CONTRACT: { readonly major: 1; readonly minor: 4 } = { major: 1, minor: 4 };
+export const CONTRACT: { readonly major: 1; readonly minor: 5 } = { major: 1, minor: 5 };
 
 /** The host's answer to `ready`. */
 export type KitInit = Extract<PluginBridgeToFrame, { kind: "init" }>;

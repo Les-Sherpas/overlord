@@ -89,6 +89,43 @@ fn a_screen_without_order_or_fill_gets_the_defaults() {
 }
 
 #[test]
+fn a_screen_is_a_card_only_when_it_declares_one() {
+    let Checked::Ok(plain) = manifest::check(&block()) else {
+        panic!("valid block");
+    };
+    assert_eq!(plain.screens[0].card, None);
+    let Checked::Ok(carded) = manifest::check(&with(|b| {
+        b["contract"]["minor"] = json!(5);
+        b["screens"][0]["card"] = json!({ "size": "m" });
+    })) else {
+        panic!("valid block");
+    };
+    assert_eq!(
+        carded.screens[0].card,
+        Some(manifest::CardDecl {
+            size: manifest::CardSize::M
+        })
+    );
+}
+
+#[test]
+fn a_card_size_other_than_s_or_m_is_a_pointer_into_plugin_json() {
+    for card in [
+        json!({ "size": "l" }),
+        json!({}),
+        json!({ "size": "s", "wide": true }),
+    ] {
+        let issues = invalid(&with(|b| b["screens"][0]["card"] = card.clone()));
+        assert!(
+            issues
+                .iter()
+                .any(|(pointer, _)| pointer.starts_with(&format!("{BLOCK}/screens/0/card"))),
+            "{card}: {issues:?}"
+        );
+    }
+}
+
+#[test]
 fn an_unknown_icon_is_a_pointer_into_plugin_json() {
     let issues = invalid(&with(|b| b["screens"][0]["icon"] = json!("rocket")));
     assert!(
@@ -448,7 +485,7 @@ fn the_frames_the_web_posts_fit_the_bridge_schema() {
         "to_frame": { "v": 1, "kind": "init",
             "host": { "overlord_version": "10.0.0", "contract": { "major": 1, "minor": 0 } },
             "plugin": { "id": "reference@overlord", "screen": "hello", "version": "1.0.0", "workspace": { "name": "w" } },
-            "theme": theme, "grants": ["links"],
+            "theme": theme, "surface": "card", "grants": ["links"],
             "permissions": [{ "kind": "links", "origins": ["https://github.com"] }] }
     });
     let validator = jsonschema::validator_for(&bridge::schema()).unwrap();
@@ -779,7 +816,7 @@ async fn the_list_names_each_plugin_its_state_and_its_screens() {
     assert_eq!(ours["state"], json!({ "kind": "ok" }));
     assert_eq!(
         ours["screens"],
-        json!([{ "id": "hello", "title": "Hello", "icon": "puzzle", "placement": "resident", "order": 10, "fill": false }])
+        json!([{ "id": "hello", "title": "Hello", "icon": "puzzle", "placement": "resident", "order": 10, "fill": false, "card": null }])
     );
     assert_eq!(ours["enabled"], true);
 }

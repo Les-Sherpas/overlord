@@ -38,11 +38,11 @@ function rowOf(node: Node | null): HTMLElement | null {
 }
 
 function sourceOf(row: HTMLElement): CiteSource {
-  const at = row.dataset["citeAt"];
+  const at = row.dataset.citeAt;
   return {
     at: at === undefined ? null : Number(at),
-    author: row.dataset["citeAuthor"] ?? "",
-    key: row.dataset["citeKey"] ?? null,
+    author: row.dataset.citeAuthor ?? "",
+    key: row.dataset.citeKey ?? null,
   };
 }
 

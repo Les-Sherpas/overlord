@@ -211,6 +211,19 @@ pub enum PluginBridgeToHost {
     },
 }
 
+/// What the screen is drawn as, which its page may answer with a compact layout (contract 1.5).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginSurface {
+    /// A tab of the dock: the full height and width of the panel.
+    #[default]
+    Tab,
+    /// A card of the dashboard, at the height its manifest's `card.size` names.
+    Card,
+}
+
 /// What the host says of itself.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -313,6 +326,9 @@ pub enum PluginBridgeToFrame {
         host: PluginHostInfo,
         plugin: PluginContext,
         theme: PluginThemeTokens,
+        /// What this frame is drawn as: a dock tab, or a dashboard card (contract 1.5). Absent from a host before 1.5: a tab.
+        #[serde(default)]
+        surface: PluginSurface,
         /// The kinds of permission the user allowed the plugin, e.g. `sessions.read`.
         grants: Vec<String>,
         /// The same permissions with their exact scopes (owners, paths, origins).

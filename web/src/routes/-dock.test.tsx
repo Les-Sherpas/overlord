@@ -1,7 +1,7 @@
 /**
- * The right dock through the real route tree in a memory router, as `-home.test.tsx` does: the Brief tab beside the
+ * The right dock through the real route tree in a memory router, as `-home.test.tsx` does: the Dashboard tab beside the
  * home's chat folds into the page head's button and the fold outlives a reload; a file named in the URL opens the Files
- * tab beside the Brief, and leaving the page keeps it; a task or a todo opened from a list is a tab of its own in
+ * tab beside the Dashboard, and leaving the page keeps it; a task or a todo opened from a list is a tab of its own in
  * the dock, never a column beside the list, and leaving the list closes it; in a frame too narrow for the column the button opens a sheet whose head is the tab strip. The `-` prefix
  * keeps this file out of the route tree.
  */
@@ -155,10 +155,10 @@ const show = () => screen.findByRole("button", { name: /^Show panel/u });
 const tab = (name: string) => screen.findByRole("tab", { name: new RegExp(`^${name}`, "u") });
 
 describe("the right dock", () => {
-  it("folds the Brief into the page head's button, stays folded after a reload, and the button brings it back", async () => {
+  it("folds the Dashboard into the page head's button, stays folded after a reload, and the button brings it back", async () => {
     await openAt("/");
     await screen.findByRole("complementary", { name: "Side panel" });
-    expect((await tab("Brief")).getAttribute("aria-selected")).toBe("true");
+    expect((await tab("Dashboard")).getAttribute("aria-selected")).toBe("true");
     expect(screen.queryByRole("button", { name: /^Show panel/u })).toBeNull();
 
     await userEvent.click(await screen.findByRole("button", { name: "Hide panel" }));
@@ -174,22 +174,22 @@ describe("the right dock", () => {
     await userEvent.click(button);
     await waitFor(() => expect(dock()).not.toBeNull());
     expect(screen.queryByRole("button", { name: /^Show panel/u })).toBeNull();
-    await waitFor(async () => expect(document.activeElement).toBe(await tab("Brief")));
+    await waitFor(async () => expect(document.activeElement).toBe(await tab("Dashboard")));
   });
 
-  it("opens a file the URL names in the Files tab beside the Brief, and keeps it on another page", async () => {
+  it("opens a file the URL names in the Files tab beside the Dashboard, and keeps it on another page", async () => {
     const router = await openAt("/", { file: "/tmp/ws/notes.md" });
     const files = await tab("Files");
     await waitFor(() => expect(files.getAttribute("aria-selected")).toBe("true"));
-    expect(await tab("Brief")).toBeTruthy();
+    expect(await tab("Dashboard")).toBeTruthy();
     await router.navigate({ search: { project: PROJECT }, to: "/inbox" });
     await waitFor(() => expect(router.state.location.pathname).toBe("/inbox"));
     expect((await tab("Files")).getAttribute("aria-selected")).toBe("true");
-    await userEvent.click(await tab("Brief"));
-    expect((await tab("Brief")).getAttribute("aria-selected")).toBe("true");
+    await userEvent.click(await tab("Dashboard"));
+    expect((await tab("Dashboard")).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("opens the selected task as a tab named after it, shows it there, and falls back to the Brief off Tasks", async () => {
+  it("opens the selected task as a tab named after it, shows it there, and falls back to the Dashboard off Tasks", async () => {
     const router = await openAt("/tasks", { task: "fix-login" });
     const ticket = await tab("Fix the login redirect");
     await waitFor(() => expect(ticket.getAttribute("aria-selected")).toBe("true"));
@@ -198,7 +198,7 @@ describe("the right dock", () => {
     await waitFor(() =>
       expect(screen.queryByRole("tab", { name: /^Fix the login redirect/u })).toBeNull(),
     );
-    expect((await tab("Brief")).getAttribute("aria-selected")).toBe("true");
+    expect((await tab("Dashboard")).getAttribute("aria-selected")).toBe("true");
   });
 
   it("opens a server-browser page from the Browser page as one dock tab, shown again rather than doubled, and closes it from its tab", async () => {
@@ -225,7 +225,7 @@ describe("the right dock", () => {
       expect(sockets).toHaveLength(1);
       expect(sockets[0]).toMatch(/\/api\/browser\/tabs\/T1\/live$/u);
 
-      await userEvent.click(await tab("Brief"));
+      await userEvent.click(await tab("Dashboard"));
       await userEvent.click(row);
       await waitFor(() => expect(docs.getAttribute("aria-selected")).toBe("true"));
       expect(screen.getAllByRole("tab", { name: /^Overlord docs/u })).toHaveLength(1);
@@ -258,7 +258,7 @@ describe("the right dock", () => {
       return found as HTMLElement;
     };
     await waitFor(() => row("fix-login"));
-    expect((await tab("Brief")).getAttribute("aria-selected")).toBe("true");
+    expect((await tab("Dashboard")).getAttribute("aria-selected")).toBe("true");
     // The row's last cell, away from its title link: the click lands on the row itself.
     await userEvent.click(row("fix-login").lastElementChild as HTMLElement);
     await waitFor(async () =>
@@ -276,8 +276,8 @@ describe("the right dock", () => {
     await screen.findByRole("region", { name: "Sweep the README" });
     expect(router.state.location.search).toMatchObject({ task: "docs-sweep" });
 
-    await userEvent.click(await tab("Brief"));
-    expect((await tab("Brief")).getAttribute("aria-selected")).toBe("true");
+    await userEvent.click(await tab("Dashboard"));
+    expect((await tab("Dashboard")).getAttribute("aria-selected")).toBe("true");
 
     within(row("fix-login"))
       .getByRole("link", { name: /Fix the login redirect/u })
@@ -289,11 +289,11 @@ describe("the right dock", () => {
     expect(router.state.location.search).toMatchObject({ task: "fix-login" });
   });
 
-  it("opens a todo as a tab of the dock beside the Brief, with no second column beside the list", async () => {
+  it("opens a todo as a tab of the dock beside the Dashboard, with no second column beside the list", async () => {
     await openAt("/inbox", { todo: "F" });
     const todo = await tab("Answer billing thread");
     await waitFor(() => expect(todo.getAttribute("aria-selected")).toBe("true"));
-    expect(await tab("Brief")).toBeTruthy();
+    expect(await tab("Dashboard")).toBeTruthy();
     const panel = await screen.findByRole("region", { name: "Answer billing thread" });
     expect(dock()?.contains(panel)).toBe(true);
     expect(screen.getAllByRole("complementary")).toHaveLength(1);
@@ -331,7 +331,7 @@ describe("the right dock", () => {
     );
     expect(router.state.location.search).not.toHaveProperty("todo");
     expect(await tab("Answer billing thread")).toBeTruthy();
-    expect((await tab("Brief")).getAttribute("aria-selected")).toBe("true");
+    expect((await tab("Dashboard")).getAttribute("aria-selected")).toBe("true");
   });
 
   it("closes a todo's tab with Escape from its panel, and its tab goes when the Inbox is left", async () => {
@@ -389,7 +389,7 @@ describe("the right dock", () => {
     await userEvent.click(await show());
     const sheet = await screen.findByRole("dialog", { name: "Side panel" });
     expect(within(sheet).getByRole("tablist", { name: "Side panel" })).toBeTruthy();
-    await within(sheet).findByRole("heading", { name: "Keep in mind" });
+    expect(await within(sheet).findByRole("tab", { name: "Dashboard" })).toBeTruthy();
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Side panel" })).toBeNull());
     // The focus goes back to the button that opened it, never to the page's top.

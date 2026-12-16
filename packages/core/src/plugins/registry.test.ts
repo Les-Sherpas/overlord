@@ -71,8 +71,32 @@ describe("screenRegistry", () => {
     });
   });
 
+  it("lists the screens that declare a card, resident or launcher, by order then title, with their size", () => {
+    const view: PluginsView = {
+      overlord_version: "10.1.0",
+      plugins_enabled: true,
+      plugins: [
+        plugin("a@m", {
+          screens: [
+            { ...screen("zeta", 20), card: { size: "m" } },
+            { ...screen("plain", 5) },
+            { ...screen("alpha", 20), card: { size: "s" }, placement: "launcher" },
+          ],
+        }),
+        plugin("off@m", { enabled: false, screens: [{ ...screen("x", 1), card: { size: "s" } }] }),
+      ],
+    };
+    const registry = screenRegistry(view, []);
+    expect(registry.cards.map((entry) => [entry.key, entry.card?.size])).toEqual([
+      ["screen:a@m/alpha", "s"],
+      ["screen:a@m/zeta", "m"],
+    ]);
+    expect(registry.byKey.get("screen:a@m/plain")?.card).toBeNull();
+  });
+
   it("is empty before the plugins are read", () => {
     const registry = screenRegistry(undefined, []);
+    expect(registry.cards).toEqual([]);
     expect(registry.resident).toEqual([]);
     expect(registry.launcher).toEqual([]);
     expect(registry.byKey.size).toBe(0);

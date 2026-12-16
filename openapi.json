@@ -17914,6 +17914,19 @@
           }
         }
       },
+      "CardDecl": {
+        "type": "object",
+        "description": "A screen that also draws as a card of the dashboard (contract 1.5): the same entry, told `surface: \"card\"` in `init`.",
+        "required": [
+          "size"
+        ],
+        "properties": {
+          "size": {
+            "$ref": "#/components/schemas/CardSize"
+          }
+        },
+        "additionalProperties": false
+      },
       "CardKind": {
         "type": "string",
         "description": "What a card reports.",
@@ -17922,6 +17935,14 @@
           "merged",
           "live",
           "upgrade"
+        ]
+      },
+      "CardSize": {
+        "type": "string",
+        "description": "How tall a screen's dashboard card is: the frame under the card's head, in CSS pixels.",
+        "enum": [
+          "s",
+          "m"
         ]
       },
       "CatalogInstallView": {
@@ -23531,6 +23552,10 @@
               "theme": {
                 "$ref": "#/components/schemas/PluginThemeTokens"
               },
+              "surface": {
+                "$ref": "#/components/schemas/PluginSurface",
+                "description": "What this frame is drawn as: a dock tab, or a dashboard card (contract 1.5). Absent from a host before 1.5: a tab."
+              },
               "grants": {
                 "type": "array",
                 "items": {
@@ -24297,6 +24322,14 @@
           }
         ],
         "description": "Whether Overlord loads the plugin's screens."
+      },
+      "PluginSurface": {
+        "type": "string",
+        "description": "What the screen is drawn as, which its page may answer with a compact layout (contract 1.5).",
+        "enum": [
+          "tab",
+          "card"
+        ]
       },
       "PluginThemeTokens": {
         "type": "object",
@@ -26471,6 +26504,17 @@
           },
           "fill": {
             "type": "boolean"
+          },
+          "card": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CardDecl",
+                "description": "Set when the screen also draws as a dashboard card (contract 1.5): the card's size."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

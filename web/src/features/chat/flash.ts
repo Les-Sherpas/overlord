@@ -6,6 +6,6 @@ const FLASH_HOLD_MS = 1600;
 
 /** Tint `row` (drawn with `FLASH`) a moment, so the user sees which row a jump landed on. */
 export function flashRow(row: HTMLElement): void {
-  row.dataset["flash"] = "";
-  window.setTimeout(() => delete row.dataset["flash"], FLASH_HOLD_MS);
+  row.dataset.flash = "";
+  window.setTimeout(() => delete row.dataset.flash, FLASH_HOLD_MS);
 }

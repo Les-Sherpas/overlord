@@ -23,7 +23,7 @@ use crate::plugins::grants::{self, Components, GrantState};
 use crate::plugins::loader::{LoadedPlugin, Loader, PluginSource, PluginState};
 use crate::plugins::manage::{self, ManageError, OmpErrorCode, PluginActionOutcome};
 use crate::plugins::manifest::{
-    ContractVersion, IconName, Placement, ScreenDecl, SettingDecl, web_relative,
+    CardDecl, ContractVersion, IconName, Placement, ScreenDecl, SettingDecl, web_relative,
 };
 use crate::plugins::marketplace::{MarketplacesView, marketplaces_view};
 use crate::plugins::marketplace_token::{self, Token, TokenSecret, TokenView};
@@ -120,6 +120,8 @@ pub struct ScreenView {
     pub placement: Placement,
     pub order: i32,
     pub fill: bool,
+    /// Set when the screen also draws as a dashboard card (contract 1.5): the card's size.
+    pub card: Option<CardDecl>,
 }
 
 /// One installed plugin that carries an Overlord block.
@@ -169,6 +171,7 @@ fn screen_view(screen: &ScreenDecl) -> ScreenView {
         placement: screen.placement,
         order: screen.order,
         fill: screen.fill,
+        card: screen.card,
     }
 }
 

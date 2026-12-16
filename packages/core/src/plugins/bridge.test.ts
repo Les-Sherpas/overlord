@@ -104,6 +104,7 @@ describe("the frames the host posts", () => {
       grants: [{ kind: "sessions.read" }, { kind: "links", origins: ["https://github.com"] }],
       host,
       plugin,
+      surface: "tab",
       theme,
     });
     expect(granted).toMatchObject({
@@ -114,9 +115,16 @@ describe("the frames the host posts", () => {
       grants: [],
       host,
       plugin,
+      surface: "card",
       theme,
     });
-    expect(init).toMatchObject({ grants: [], kind: "init", permissions: [], v: 1 });
+    expect(init).toMatchObject({
+      grants: [],
+      kind: "init",
+      permissions: [],
+      surface: "card",
+      v: 1,
+    });
     expect(resultFrame(3, { ok: true, value: null })).toEqual({
       id: 3,
       kind: "result",
