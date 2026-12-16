@@ -1,6 +1,6 @@
-import { type ArtifactState, artifactsQuery, useEndArtifact } from "@overlord/api/artifacts/api";
-import { isClientError, messageOf } from "@overlord/api/errors";
-import { NO_VOCAB, type Vocab } from "@overlord/api/vocab";
+import { artifactsQuery, useEndArtifact } from "@overlord/api/artifacts/api";
+import { messageOf } from "@overlord/api/errors";
+import { NO_VOCAB } from "@overlord/api/vocab";
 import { CLEAR_SELECTION } from "@overlord/core/artifacts/kit/messages";
 import {
   DOCUMENT_META,
@@ -10,10 +10,10 @@ import {
 import { useReveal } from "@overlord/core/artifacts/reveal";
 import { useArtifactFrame } from "@overlord/core/artifacts/useArtifactFrame";
 import { useCiting } from "@overlord/core/artifacts/useCiting";
-import { vocabQuery, word } from "@overlord/core/vocab";
+import { vocabQuery } from "@overlord/core/vocab";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
-import { MousePointerClickIcon, RotateCwIcon } from "lucide-react";
+import { AppWindowIcon, MousePointerClickIcon, RotateCwIcon } from "lucide-react";
 import { type ReactNode, useCallback, useRef, useState } from "react";
 import { focusComposer, focusSend } from "@/components/cite/composerFocus";
 import { Badge } from "@/components/ui/badge";
@@ -28,34 +28,12 @@ import { ArtifactCite } from "./ArtifactCite";
 import { ArtifactFrameView } from "./ArtifactFrameView";
 import { EndReviewButton } from "./EndReviewButton";
 import { useOpenChat } from "./openChat";
+import { closedWords, type Failure, failureOf, openAlone, STATE_BADGE } from "./states";
 import { useFrameResize } from "./useFrameResize";
-
-const STATE_BADGE = {
-  archived: "outline",
-  ended: "secondary",
-  open: "ok",
-} as const satisfies Record<ArtifactState, "ok" | "secondary" | "outline">;
-
-/** What a closed artifact's banner says: it still opens, read-only. */
-function closedWords(state: Exclude<ArtifactState, "open">, vocab: Vocab): string {
-  return state === "archived"
-    ? `This artifact is archived: the page as it stood when its ${word(vocab, "ticket")} closed. It can't take feedback.`
-    : "This review has ended. The page is still readable but takes no feedback.";
-}
-
-/** What the panel says when the artifact can't be shown, and whether asking again could help. */
-type Failure = { readonly words: string; readonly detail: string | null; readonly retry: boolean };
-
-function failureOf(error: unknown): Failure {
-  const detail = messageOf(error);
-  return isClientError(error)
-    ? { detail, retry: false, words: "This artifact's page is gone." }
-    : { detail, retry: true, words: "The artifact viewer isn't running." };
-}
 
 /**
  * An artifact a session published (spec §4), as the body of the right dock's Artifacts tab: the dock's `DockRow` (the
- * title and state chip; End review while the review is open and Full screen as actions), a banner once it ended, then the
+ * title and state chip; End review while the review is open, Open in its own window and Full screen as actions), a banner once it ended, then the
  * page in its sandboxed frame, inert once the review is over. Loading and a failed frame or page each say so. The dock
  * draws everything around it: the tab, its close and Escape; it asks for the focus, which lands on this panel.
  */
@@ -192,6 +170,15 @@ export function ArtifactPanel({
                 <EndReviewButton onEnd={() => end.mutate()} pending={end.isPending} />
               </>
             ) : null}
+            <Button
+              aria-label="Open in its own window"
+              onClick={() => openAlone(project, artifactId)}
+              size="icon-sm"
+              title="Open in its own window"
+              variant="outline"
+            >
+              <AppWindowIcon aria-hidden="true" />
+            </Button>
             <DockFullScreen />
           </>
         }
