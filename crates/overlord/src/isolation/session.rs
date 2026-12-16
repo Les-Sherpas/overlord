@@ -936,7 +936,14 @@ mod tests {
         let cwd = dir.path().join("state/sessions/a");
         std::fs::create_dir_all(&cwd).unwrap();
         let prepared = iso
-            .prepare("A b", false, &mut env, &mut argv, &cwd.to_string_lossy())
+            .prepare(
+                "A b",
+                false,
+                &BTreeSet::new(),
+                &mut env,
+                &mut argv,
+                &cwd.to_string_lossy(),
+            )
             .unwrap();
         assert_eq!(prepared.user, user.name);
         let area = iso.config.sessions_root.join("A%20b");
@@ -991,14 +998,35 @@ mod tests {
     fn the_pool_runs_out_and_a_release_frees_its_user_and_locks_the_area() {
         let (dir, iso, _user) = setup();
         let mut argv = vec!["omp".to_owned()];
-        iso.prepare("one", false, &mut BTreeMap::new(), &mut argv, "/")
-            .unwrap();
+        iso.prepare(
+            "one",
+            false,
+            &BTreeSet::new(),
+            &mut BTreeMap::new(),
+            &mut argv,
+            "/",
+        )
+        .unwrap();
         let again = iso
-            .prepare("one", false, &mut BTreeMap::new(), &mut argv, "/")
+            .prepare(
+                "one",
+                false,
+                &BTreeSet::new(),
+                &mut BTreeMap::new(),
+                &mut argv,
+                "/",
+            )
             .unwrap();
         assert_eq!(again.user, "overlord-s01");
         let full = iso
-            .prepare("two", false, &mut BTreeMap::new(), &mut argv, "/")
+            .prepare(
+                "two",
+                false,
+                &live(&["one", "two"]),
+                &mut BTreeMap::new(),
+                &mut argv,
+                "/",
+            )
             .unwrap_err();
         assert!(
             full.message().contains("every session user is leased"),
@@ -1010,7 +1038,14 @@ mod tests {
         assert_eq!(iso.user_of("one"), None);
         assert_eq!(reaped(dir.path()), ["overlord-s01"]);
         let next = iso
-            .prepare("two", false, &mut BTreeMap::new(), &mut argv, "/")
+            .prepare(
+                "two",
+                false,
+                &BTreeSet::new(),
+                &mut BTreeMap::new(),
+                &mut argv,
+                "/",
+            )
             .unwrap();
         assert_eq!(next.user, "overlord-s01");
     }
@@ -1018,6 +1053,123 @@ mod tests {
     /// The leak of 2026-12-16: a session ended where nothing released its lease (here an area leased, then its session
     /// gone without `release`), and every later start was refused while its area held the pool's one user. A start
     /// short of users releases the leases of the sessions the host does not hold, reaping their user first.
+    #[test]
+    fn a_start_short_of_users_takes_back_the_lease_of_an_ended_session_and_never_a_live_ones() {
+        let (dir, iso, _user) = setup();
+        let mut argv = vec!["omp".to_owned()];
+        iso.prepare(
+            "gone",
+            false,
+            &live(&["gone"]),
+            &mut BTreeMap::new(),
+            &mut argv,
+            "/",
+        )
+        .unwrap();
+        let gone = iso.config.sessions_root.join("gone");
+        std::fs::write(gone.join("tmp/left"), "x").unwrap();
+        let refused = iso
+            .prepare(
+                "next",
+                false,
+                &live(&["gone", "next"]),
+                &mut BTreeMap::new(),
+                &mut argv,
+                "/",
+            )
+            .unwrap_err();
+        assert!(
+            refused.message().contains("every session user is leased"),
+            "{refused:?}"
+        );
+        assert_eq!(mode(&gone), AREA_MODE, "a live session's lease stays");
+        assert_eq!(reaped(dir.path()), Vec::<String>::new());
+
+        let next = iso
+            .prepare(
+                "next",
+                false,
+                &live(&["next"]),
+                &mut BTreeMap::new(),
+                &mut argv,
+                "/",
+            )
+            .unwrap();
+        assert_eq!(next.user, "overlord-s01");
+        assert_eq!(reaped(dir.path()), ["overlord-s01"]);
+        assert_eq!(mode(&gone), 0o700);
+        assert_eq!(
+            std::fs::metadata(&gone).unwrap().gid(),
+            rustix::process::getegid().as_raw()
+        );
+        assert!(!gone.join("tmp").exists());
+        assert_eq!(iso.user_of("gone"), None);
+        assert_eq!(iso.user_of("next").as_deref(), Some("overlord-s01"));
+    }
+
+    /// overlordd's start: every area whose session holds no entry goes back, its user's processes reaped first; a live
+    /// session's lease stays as it is.
+    #[test]
+    fn release_ended_frees_only_the_areas_of_sessions_not_live() {
+        let Some(other) = another_gid() else {
+            eprintln!("skipped: this process holds one group only");
+            return;
+        };
+        let own = rustix::process::getegid().as_raw();
+        let (dir, iso, _user) = setup_with(&[("overlord-s01", own), ("overlord-s02", other)], own);
+        let mut argv = vec!["omp".to_owned()];
+        for (session, user) in [("Retired-1", "overlord-s01"), ("Running-2", "overlord-s02")] {
+            let prepared = iso
+                .prepare(
+                    session,
+                    false,
+                    &BTreeSet::new(),
+                    &mut BTreeMap::new(),
+                    &mut argv,
+                    "/",
+                )
+                .unwrap();
+            assert_eq!(prepared.user, user);
+        }
+
+        assert_eq!(iso.release_ended(&live(&["Running-2"])), ["Retired-1"]);
+        assert_eq!(reaped(dir.path()), ["overlord-s01"]);
+        assert_eq!(mode(&iso.config.sessions_root.join("Retired-1")), 0o700);
+        assert_eq!(iso.user_of("Retired-1"), None);
+        assert_eq!(iso.user_of("Running-2").as_deref(), Some("overlord-s02"));
+        assert_eq!(
+            iso.release_ended(&live(&["Running-2"])),
+            Vec::<String>::new()
+        );
+        assert_eq!(reaped(dir.path()), ["overlord-s01"], "nothing reaped twice");
+    }
+
+    /// A pool user whose processes could not be killed is never leased to another session: its area keeps the lease
+    /// until a reap succeeds.
+    #[test]
+    fn an_end_whose_reap_fails_keeps_the_lease() {
+        let (dir, iso, _user) = setup();
+        let mut argv = vec!["omp".to_owned()];
+        iso.prepare(
+            "one",
+            false,
+            &BTreeSet::new(),
+            &mut BTreeMap::new(),
+            &mut argv,
+            "/",
+        )
+        .unwrap();
+        let area = iso.config.sessions_root.join("one");
+        std::fs::write(dir.path().join("reap-fails"), "").unwrap();
+        iso.release("one");
+        assert_eq!(mode(&area), AREA_MODE);
+        assert_eq!(iso.release_ended(&BTreeSet::new()), Vec::<String>::new());
+        assert_eq!(iso.user_of("one").as_deref(), Some("overlord-s01"));
+        std::fs::remove_file(dir.path().join("reap-fails")).unwrap();
+        assert_eq!(iso.release_ended(&BTreeSet::new()), ["one"]);
+        assert_eq!(mode(&area), 0o700);
+    }
+
     #[test]
     fn a_main_session_keeps_the_shared_agent_dir_and_a_models_file_reading_overlordds_key_is_refused()
      {
@@ -1043,7 +1195,14 @@ mod tests {
         assert!(refused.message().contains("gateway key"), "{refused:?}");
         let mut env = BTreeMap::new();
         let main = iso
-            .prepare("M", true, &mut env, &mut ["omp".to_owned()], "/")
+            .prepare(
+                "M",
+                true,
+                &BTreeSet::new(),
+                &mut env,
+                &mut ["omp".to_owned()],
+                "/",
+            )
             .unwrap();
         assert_eq!(main.user, "overlord-main");
         assert!(!env.contains_key("PI_CODING_AGENT_DIR"));
@@ -1073,7 +1232,14 @@ mod tests {
             text(&prompt),
         ];
         let prepared = iso
-            .prepare("P", false, &mut BTreeMap::new(), &mut argv, "/")
+            .prepare(
+                "P",
+                false,
+                &BTreeSet::new(),
+                &mut BTreeMap::new(),
+                &mut argv,
+                "/",
+            )
             .unwrap();
         let omp = prepared.area.join("omp");
         assert_eq!(argv[2], text(&omp.join("1/config.yml")));
@@ -1153,7 +1319,14 @@ mod tests {
         // A session's own dir too: it outlives its lease, and the next user it runs as reaches what the last one made.
         iso.release("reviewer");
         let resumed = iso
-            .prepare("w2", false, &mut BTreeMap::new(), &mut argv, &text(&own))
+            .prepare(
+                "w2",
+                false,
+                &BTreeSet::new(),
+                &mut BTreeMap::new(),
+                &mut argv,
+                &text(&own),
+            )
             .unwrap();
         assert_eq!(resumed.user, "overlord-s02");
         let meta = std::fs::metadata(&own).unwrap();

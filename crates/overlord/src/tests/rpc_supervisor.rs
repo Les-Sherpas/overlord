@@ -1850,3 +1850,174 @@ async fn a_running_child_whose_row_disappears_is_stopped_by_the_sweep() {
     sup.tick().await;
     assert_eq!(argvs(&fake).len(), 1);
 }
+
+/// Session isolation's users as the supervisor sees them: each call recorded, and the sessions whose area holds a lease
+/// (the area's mode on disk, for [`crate::isolation::session::Isolation`]).
+#[derive(Debug, Default)]
+struct RecordingUsers {
+    calls: Mutex<Vec<String>>,
+    leased: Mutex<BTreeSet<String>>,
+}
+
+impl RecordingUsers {
+    fn leasing(sessions: &[&str]) -> Arc<RecordingUsers> {
+        let users = RecordingUsers::default();
+        users
+            .leased
+            .lock()
+            .unwrap()
+            .extend(sessions.iter().map(|s| (*s).to_owned()));
+        Arc::new(users)
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn leased(&self) -> Vec<String> {
+        self.leased.lock().unwrap().iter().cloned().collect()
+    }
+}
+
+fn shared(users: &Arc<RecordingUsers>) -> Arc<dyn SessionUsers> {
+    let users: Arc<RecordingUsers> = Arc::clone(users);
+    users
+}
+
+fn joined(live: &BTreeSet<String>) -> String {
+    live.iter().cloned().collect::<Vec<_>>().join(",")
+}
+
+impl SessionUsers for RecordingUsers {
+    fn prepare(
+        &self,
+        session: &str,
+        _main: bool,
+        live: &BTreeSet<String>,
+        _env: &mut BTreeMap<String, String>,
+        _argv: &mut [String],
+        _cwd: &str,
+    ) -> Result<String, Error> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("prepare {session} live={}", joined(live)));
+        self.leased.lock().unwrap().insert(session.to_owned());
+        Ok("overlord-s01".to_owned())
+    }
+
+    fn release(&self, session: &str) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("release {session}"));
+        self.leased.lock().unwrap().remove(session);
+    }
+
+    fn release_ended(&self, live: &BTreeSet<String>) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("release_ended live={}", joined(live)));
+        let mut leased = self.leased.lock().unwrap();
+        let ended: Vec<String> = leased.difference(live).cloned().collect();
+        leased.retain(|s| live.contains(s));
+        ended
+    }
+
+    fn user_of(&self, _session: &str) -> Option<String> {
+        None
+    }
+}
+
+/// A launch hands isolation every session the host holds: the leases a start short of users must never take back.
+#[tokio::test]
+async fn a_launch_under_isolation_names_every_session_the_host_holds_as_live() {
+    let fake = Fake::new();
+    let users = RecordingUsers::leasing(&[]);
+    let (sup, _, _) = supervisor(&fake, &clock(), |o| {
+        o.users = Some(shared(&users));
+    });
+    sup.start(&spec(&fake)).await.unwrap();
+    let mut other = spec(&fake);
+    other.session = "OtherAgent".to_owned();
+    sup.start(&other).await.unwrap();
+    assert_eq!(
+        users.calls(),
+        [
+            format!("prepare {SESSION} live={SESSION}"),
+            format!("prepare OtherAgent live=OtherAgent,{SESSION}"),
+        ]
+    );
+    sup.shutdown().await;
+}
+
+/// A reassignment SIGTERMs the holder's agent and never relaunches it: the entry goes, and the later retirement finds no
+/// home to stop. Its user stays leased while its row lives (it may start again), and the record sweep releases it
+/// once the row is retired.
+#[tokio::test]
+async fn an_agent_sigtermed_from_outside_keeps_its_user_until_its_row_is_retired() {
+    let fake = Fake::new();
+    let clock = clock();
+    let db = Arc::new(Mutex::new(workspace_db(SESSION)));
+    let users = RecordingUsers::leasing(&[]);
+    let (sup, logs, mut exits) = supervisor(&fake, &clock, |o| {
+        o.records = Some(records_on(Arc::clone(&db)));
+        o.users = Some(shared(&users));
+    });
+    sup.start(&recorded_spec(&fake, KEY, SESSION))
+        .await
+        .unwrap();
+    fake.kill(pid_of(&sup).await, Signal::TERM);
+    exits.next().await;
+    assert!(logs.has(&format!("rpc: {SESSION} exited on SIGTERM: not restarted")));
+    sup.tick().await;
+    assert_eq!(users.leased(), [SESSION], "its row lives: the lease stays");
+
+    retire_worker(&db.lock().unwrap(), KEY, SESSION, T0 + 1.0, true).unwrap();
+    sup.tick().await;
+    assert_eq!(users.leased(), [SESSION], "no sweep before RECORD_SWEEP");
+    clock.advance(RECORD_SWEEP);
+    sup.tick().await;
+    assert_eq!(
+        users.calls(),
+        [
+            format!("prepare {SESSION} live={SESSION}"),
+            format!("release {SESSION}"),
+        ]
+    );
+    assert_eq!(users.leased(), Vec::<String>::new());
+    clock.advance(RECORD_SWEEP);
+    sup.tick().await;
+    assert_eq!(users.calls().len(), 2, "released once");
+}
+
+/// overlordd's start: the areas still leased for a session the store no longer holds (a retirement while no isolated
+/// overlordd ran, a ghost entry the load drops) go back before anything resumes; the kept sessions' stay.
+#[tokio::test]
+async fn load_stored_releases_the_leases_of_sessions_it_does_not_keep() {
+    let fake = Fake::new();
+    let store = fake.root().join("session-host.json");
+    write_store(
+        &store,
+        &BTreeMap::from([
+            ("LiveAgent".to_owned(), entry(&fake, "LiveAgent", "/w")),
+            ("GhostAgent".to_owned(), entry(&fake, "GhostAgent", "/w")),
+        ]),
+    )
+    .unwrap();
+    let users = RecordingUsers::leasing(&["LiveAgent", "GhostAgent", "RetiredAgent"]);
+    let (sup, logs, _) = supervisor(&fake, &clock(), |o| {
+        o.store = Some(store.clone());
+        o.records = Some(live_rows(&[("/w", "LiveAgent")]));
+        o.users = Some(shared(&users));
+    });
+    assert_eq!(sup.load_stored().await, ["LiveAgent"]);
+    assert_eq!(users.calls(), ["release_ended live=LiveAgent"]);
+    assert_eq!(users.leased(), ["LiveAgent"]);
+    assert!(
+        logs.has("rpc: leases of ended sessions released: GhostAgent, RetiredAgent"),
+        "{:?}",
+        logs.lines()
+    );
+}
