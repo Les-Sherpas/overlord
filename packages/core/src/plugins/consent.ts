@@ -42,6 +42,11 @@ function lineOf(permission: Permission): { tier: ConsentTier; lines: string[] } 
       return { lines: ["Read your messages in this workspace"], tier: "Workspace, read" };
     case "artifacts.read":
       return { lines: ["Read your artifacts in this workspace"], tier: "Workspace, read" };
+    case "ecluse.read":
+      return {
+        lines: ["Read the merge queue écluse for this workspace's repositories"],
+        tier: "Workspace, read",
+      };
     case "transcript.read":
       return {
         lines: [

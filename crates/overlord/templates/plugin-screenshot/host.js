@@ -1,5 +1,6 @@
 // A stand-in for the dock's host (web/src/features/plugins/PluginFrame.tsx): it frames one screen the way the dock
-// does, answers `ready` with `init`, and answers every `call` with an empty value or permission_denied.
+// does, answers `ready` with `init`, and answers every `call` with the value `--answers` gives its operation, else an
+// empty value, or permission_denied.
 (async () => {
   const base = location.pathname.replace(/[^/]*$/, "");
   const report = (kind, message) =>
@@ -47,7 +48,8 @@
           },
         });
       } else {
-        result(message.id, { ok: true, value: emptyValue(message.op) });
+        const given = config.answers[message.op];
+        result(message.id, { ok: true, value: given === undefined ? emptyValue(message.op) : given });
       }
     } else if (message.kind === "action" || message.kind === "subscribe" || message.kind === "follow") {
       result(message.id, { ok: true, value: null });

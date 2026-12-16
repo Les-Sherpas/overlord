@@ -392,6 +392,7 @@ async fn serve(paths: &Paths, config: Config) -> Result<(), Error> {
     let app = router(ApiState {
         engine: e.clone(),
         now: Arc::new(now),
+        checks: crate::api::ChecksCache::default(),
     });
     let api = tokio::spawn(async move { axum::serve(listener, app).await });
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

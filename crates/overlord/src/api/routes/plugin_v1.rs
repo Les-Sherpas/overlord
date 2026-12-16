@@ -19,6 +19,10 @@ use crate::api::http::{Call, Reply, Shared, Target, ok};
 use crate::api::schema::{self, Project};
 use crate::lavish::store::{self, ArtifactState};
 use crate::lavish::waiting::{LavishSessions, state_file};
+use crate::merge::ecluse::{
+    EcluseCheck, EcluseEjectReason, EcluseEntry, EcluseEntryState, EcluseQueue, WorkspaceQueues,
+    workspace_queues,
+};
 use crate::pins::{PinKind, PinView, Store as Pins, UntilKind};
 use crate::plugins::api::{PluginV1Error, V1Failure, authorize};
 use crate::plugins::bridge::PluginBridgeErrorCode;
@@ -90,6 +94,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(session_transcript)))
         .routes(read().on(routes!(github_graphql)))
         .routes(read().on(routes!(files_read)))
+        .routes(read().on(routes!(ecluse_queues)))
 }
 
 /// The workspace this plugin screen is shown in.

@@ -15,14 +15,20 @@
 //!
 //! écluse's API answers at `merge.ecluse-url` (`https://ecluse.sherpas.com` on the shared GKE cluster), with the bearer
 //! token in the state dir's `ecluse-token` (0600): the value Secret Manager holds as `gke-apps-ecluse-api-token`.
+//!
+//! [`queues`] reads écluse's queues back (`GET /v1/queues`) for plugins (`ecluse.queues`, `api::routes::plugin_v1`): the
+//! browser never talks to écluse, which sits behind an IP allowlist and this token.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use overlord_core::conventional::{required_for, squash_message};
 use overlord_core::http::HttpClient;
 use overlord_core::{Env, Error, Exec};
 use overlord_db::Db;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use utoipa::ToSchema;
 
 use super::attach::{not_conventional, read_now};
 use super::facts::list;
@@ -216,6 +222,182 @@ pub async fn post(env: &Env, url: &str, token: &str, r: &Request) -> Result<Answ
             said()
         ))),
     }
+}
+
+/// How long a read of écluse's queues may take before it counts as unreachable.
+const QUEUES_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// One queue as `GET /v1/queues` answers it (`crates/ecluse/src/api.rs` `queues_json`); fields écluse adds later are
+/// ignored. Times are unix seconds.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct EcluseQueue {
+    pub repo: String,
+    pub base: String,
+    pub depth: u32,
+    pub configured_depth: u32,
+    pub paused: bool,
+    pub halted: Option<String>,
+    pub reds: u32,
+    #[serde(default)]
+    pub queue_checks: Vec<String>,
+    /// The engine's last passes over the queue; none before the first.
+    pub health: Option<EcluseHealth>,
+    /// Queued, building and passed, in queue order.
+    pub entries: Vec<EcluseEntry>,
+    /// Landed or ejected, oldest first.
+    pub recent: Vec<EcluseEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct EcluseHealth {
+    pub last_ok: Option<f64>,
+    pub last_error: Option<String>,
+}
+
+/// One entry of a queue, as écluse's `entries` table holds it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct EcluseEntry {
+    pub id: i64,
+    pub pr: u64,
+    pub head_sha: String,
+    pub title: String,
+    pub requested_by: String,
+    pub state: EcluseEntryState,
+    pub candidate: Option<String>,
+    pub build_started: Option<f64>,
+    pub eject_reason: Option<EcluseEjectReason>,
+    pub detail: Option<String>,
+    pub created: f64,
+    pub updated: f64,
+    /// The queue's checks on its candidate, as écluse read them for this answer; absent from an écluse before it sent them.
+    #[serde(default)]
+    pub checks: Vec<EcluseCheck>,
+}
+
+/// Where an entry is: `queued → building → passed → landed`, or `ejected` from any of the first three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EcluseEntryState {
+    /// Waiting for a place in the window under test.
+    Queued,
+    /// Its candidate (it, on the entries ahead of it) is pushed and the queue's checks run on it.
+    Building,
+    /// Every queue check is green on its candidate; it lands once every entry ahead of it landed.
+    Passed,
+    /// Merged.
+    Landed,
+    /// Left the queue without landing.
+    Ejected,
+}
+
+/// Why an entry left the queue without landing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EcluseEjectReason {
+    /// A queue check is red on its candidate.
+    ChecksFailed,
+    /// A queue check did not finish in time.
+    Timeout,
+    /// It does not merge onto the entries ahead of it.
+    Conflict,
+    /// Its pull request's head moved after it was queued.
+    HeadMoved,
+    /// Its pull request was closed, or merged outside the queue.
+    Closed,
+    /// Taken out (API, CLI, label removed).
+    Dequeued,
+    /// GitHub refused the merge (a ruleset, a review it requires).
+    NotMergeable,
+}
+
+/// One queue check on a candidate.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+pub struct EcluseCheck {
+    pub name: String,
+    pub status: EcluseCheckStatus,
+    /// Where the check's run shows, when it has a page.
+    #[schema(required = true)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EcluseCheckStatus {
+    Pending,
+    Success,
+    Failure,
+}
+
+/// `GET {url}/v1/queues`, through `env`'s HTTP routes (a test answers it in process). Unreachable, a status other than
+/// 200 and an answer that does not fit are [`Error::Unavailable`], in words the user can act on.
+pub async fn queues(env: &Env, url: &str, token: &str) -> Result<Vec<EcluseQueue>, Error> {
+    let auth = format!("Bearer {token}");
+    let endpoint = format!("{}/v1/queues", url.trim_end_matches('/'));
+    let reply = HttpClient::new(env)?
+        .send(
+            "GET",
+            &endpoint,
+            &[("authorization", auth.as_str())],
+            None,
+            Some(QUEUES_TIMEOUT),
+        )
+        .await
+        .map_err(|e| Error::Unavailable(format!("écluse at {url}: {e}")))?;
+    if reply.status != 200 {
+        let said = serde_json::from_str::<Value>(&reply.body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or(reply.body);
+        return Err(Error::Unavailable(format!(
+            "écluse answered {}: {said}",
+            reply.status
+        )));
+    }
+    serde_json::from_str(&reply.body)
+        .map_err(|e| Error::Unavailable(format!("écluse's queues do not fit: {e}")))
+}
+
+/// What workspace `key` sees of écluse: nothing when `merge.ecluse-repos` names no repository, else the queues of
+/// those repositories, or why écluse could not be read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorkspaceQueues {
+    NotConfigured,
+    Unreadable(String),
+    Read(Vec<EcluseQueue>),
+}
+
+/// Workspace `key`'s écluse queues: read with the host's token at the workspace's `merge.ecluse-url`, kept to the
+/// repositories its `merge.ecluse-repos` names.
+pub async fn workspace_queues(
+    db: &std::sync::Mutex<Db>,
+    env: &Env,
+    key: &str,
+) -> Result<WorkspaceQueues, Error> {
+    let (repos, url) = {
+        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            list(&stored_text(&db, key, REPOS, "")?),
+            stored_text(&db, key, URL, URL_DEFAULT)?,
+        )
+    };
+    if repos.is_empty() {
+        return Ok(WorkspaceQueues::NotConfigured);
+    }
+    let token_file = overlord_core::state::StateDir::resolve(env)?.ecluse_token_file();
+    let Ok(token) = std::fs::read_to_string(&token_file) else {
+        return Ok(WorkspaceQueues::Unreadable(format!(
+            "no écluse token on this host ({})",
+            token_file.display()
+        )));
+    };
+    Ok(match queues(env, &url, token.trim()).await {
+        Ok(all) => WorkspaceQueues::Read(
+            all.into_iter()
+                .filter(|q| repos.iter().any(|r| r.eq_ignore_ascii_case(&q.repo)))
+                .collect(),
+        ),
+        Err(e) => WorkspaceQueues::Unreadable(e.message().to_owned()),
+    })
 }
 
 #[cfg(test)]

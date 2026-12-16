@@ -5,12 +5,13 @@
 //! | Call | Effect |
 //! |---|---|
 //! | `GET /healthz` | 200 while every queue had a pass that went through in the last five poll intervals, else 503 |
-//! | `GET /v1/queues` | each queue: its settings, state, entries in order, its last landings and ejections |
+//! | `GET /v1/queues` | each queue: its settings, state, entries in order (each with its queue checks on its candidate, `checks`), its last landings and ejections |
 //! | `GET /v1/entries/{id}` | one entry |
 //! | `POST /v1/entries` `{repo, base, pr, head_sha, title?, message?, requested_by?}` | admit and queue; 201 with the entry, 200 when it already was, 409 with the reason it cannot be |
 //! | `DELETE /v1/entries/{id}?reason=` | take it out (`dequeued`) |
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -20,13 +21,16 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::ci;
+use crate::config::{CHECK_NAME, QueueConfig};
 use crate::engine::Engine;
-use crate::model::{QueueKey, RepoName};
+use crate::model::{CheckState, CheckStatus, QueueKey, RepoName};
 
 #[derive(Clone)]
 pub struct ApiState {
     pub engine: Engine,
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    pub checks: ChecksCache,
 }
 
 impl std::fmt::Debug for ApiState {
@@ -125,10 +129,31 @@ async fn queues(State(s): State<ApiState>, headers: HeaderMap) -> Response {
     if let Err((status, why)) = caller(&s, &headers) {
         return error(status, why);
     }
-    match queues_json(&s.engine) {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => internal(&e),
+    let mut v = match queues_json(&s.engine) {
+        Ok(v) => v,
+        Err(e) => return internal(&e),
+    };
+    let now = (s.now)();
+    let mut shown = Vec::new();
+    if let Value::Array(queues) = &mut v {
+        for (q, json) in s.engine.config().queues.iter().zip(queues.iter_mut()) {
+            let Some(Value::Array(entries)) = json.get_mut("entries") else {
+                continue;
+            };
+            for entry in entries {
+                let checks = match entry.get("candidate").and_then(Value::as_str) {
+                    Some(candidate) => {
+                        shown.push(candidate.to_owned());
+                        candidate_checks(&s, q, candidate, now).await
+                    }
+                    None => Vec::new(),
+                };
+                entry["checks"] = json!(checks);
+            }
+        }
     }
+    s.checks.retain(&shown);
+    Json(v).into_response()
 }
 
 async fn entry(State(s): State<ApiState>, headers: HeaderMap, Path(id): Path<i64>) -> Response {
@@ -246,8 +271,11 @@ mod tests {
     use crate::model::{CheckState, Pull};
     use crate::store::Store;
 
-    /// A forge that knows one open pull request, #5 at `h5`, and nothing else.
-    struct OnePull;
+    /// A forge that knows one open pull request, #5 at `h5`, and nothing else; every commit's checks are a pending
+    /// `ci/lint`, a green `ci/test` and écluse's own, and `reads` counts the times they were asked.
+    struct OnePull {
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
     impl Forge for OnePull {
         fn git_token<'a>(
             &'a self,
@@ -327,21 +355,42 @@ mod tests {
     }
 
     fn app() -> (Router, Store) {
-        let config = Config::parse("[[queue]]\nrepo = \"o/r\"\nbase = \"main\"\n").unwrap();
+        let (app, store, _, _) = app_with("[[queue]]\nrepo = \"o/r\"\nbase = \"main\"\n");
+        (app, store)
+    }
+
+    /// The API over `config`, its store, the forge's count of checks reads, and the clock it reads (settable).
+    fn app_with(
+        config: &str,
+    ) -> (
+        Router,
+        Store,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::atomic::AtomicI64>,
+    ) {
+        let config = Config::parse(config).unwrap();
         let store = Store::in_memory().unwrap();
         store.add_token("overlord", "tok", 0).unwrap();
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let engine = Engine::new(
             Arc::new(config),
             store.clone(),
-            Arc::new(OnePull),
+            Arc::new(OnePull {
+                reads: Arc::clone(&reads),
+            }),
             std::env::temp_dir(),
         );
+        let clock = Arc::new(std::sync::atomic::AtomicI64::new(100));
+        let at = Arc::clone(&clock);
         (
             router(ApiState {
                 engine,
-                now: Arc::new(|| 100),
+                now: Arc::new(move || at.load(std::sync::atomic::Ordering::SeqCst)),
+                checks: ChecksCache::default(),
             }),
             store,
+            reads,
+            clock,
         )
     }
 

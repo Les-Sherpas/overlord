@@ -39,7 +39,7 @@ No build step and no dependencies: plain HTML, CSS and JavaScript, loaded as the
   "description": "Says hello to the workspace.",
   "extensions": {
     "com.les-sherpas.overlord": {
-      "contract": { "major": 1, "minor": 6 },
+      "contract": { "major": 1, "minor": 7 },
       "screens": [
         { "id": "hello", "title": "Hello", "icon": "sparkles", "entry": "web/index.html", "placement": "launcher" }
       ],
@@ -62,7 +62,8 @@ No build step and no dependencies: plain HTML, CSS and JavaScript, loaded as the
   or 352 px tall; pick `l` for a list of rows that wrap, and let the page scroll inside it with `overflow-y: auto`).
 - `permissions[]`: one entry per kind, only those the screen calls. Kinds: `sessions.read`, `transcript.read`
   (`sessions`: `"main"` or `"any"`), `tickets.read`, `pins.read`, `pins.write`, `asks.read`, `todos.read`,
-  `artifacts.read`, `github.read` (`owners`: a list, or `"any"`), `files.read` (`paths`: absolute or `~/`), `network`
+  `artifacts.read`, `ecluse.read` (contract 1.7), `github.read` (`owners`: a list, or `"any"`), `files.read` (`paths`:
+  absolute or `~/`), `network`
   (`origins`: https), `links` (`origins`), `chat.cite`. `workspace.get`, `storage.*` and `settings.get` need none.
 - `settings[]`: each `{ "type", "key", "title", ... }`: `text` (optional `default`, `pattern`, `max`), `number`
   (`min`, `max`, `step` required), `switch`, `choice` (`options`: `[{ "value", "label" }]`). Overlord's Settings draws
@@ -93,8 +94,9 @@ allows scripts and forms only. So:
   `init.grants` (the allowed kinds).
 - `call(op, params)`: an `/api/plugin/v1` operation: `workspace.get`, `sessions.list`, `tickets.list`, `tickets.get`,
   `pins.list`, `pins.done`, `pins.undone`, `asks.list`, `todos.list`, `artifacts.list`, `storage.get`, `storage.set`,
-  `storage.delete`, `storage.list`, `settings.get`, `sessions.transcript`, `github.graphql`, `files.read`. Rejects with
-  `{ code, message }`: `permission_denied` when the plugin lacks the permission, `not_found` for a storage key never set.
+  `storage.delete`, `storage.list`, `settings.get`, `sessions.transcript`, `github.graphql`, `files.read`,
+  `ecluse.queues` (the merge queue écluse's queues, `ecluse.read`, contract 1.7). Rejects with `{ code, message }`:
+  `permission_denied` when the plugin lacks the permission, `not_found` for a storage key never set.
 - `subscribe(topics)` + `onChanged(callback)`: read again when a subscribed topic moves. The topics are `snapshot`
   (tickets, pins and asks: a pin done or undone arrives here, there is no `pins` topic), `sessions`, `session-status`,
   `todos`, `artifacts`, `plugin` (this plugin's storage and settings) and `plugin-files`; any other name fails the
@@ -172,8 +174,9 @@ the same `{dir}`), fix what they report, and run them again until they pass. Nev
    `web/`, a `call` needing an undeclared permission, a `subscribe` to a topic outside the list above) fail it; fix the
    warnings too (raw colours, px font sizes, `font-family`, a missing viewport meta or `lang`).
 3. `overlord plugin screenshot <dir>`: renders each screen as the dock would (`--screen <id>`,
-   `--scheme light|dark|both`, `--width`, `--height`) and prints the PNG paths with the frame's console errors. Read
-   the PNGs, light and dark; fix what looks wrong.
+   `--scheme light|dark|both`, `--width`, `--height`) and prints the PNG paths with the frame's console errors. Every
+   `call` answers empty unless `--answers <file.json>` gives its operation a value (`{"tickets.list": [...]}`): use it
+   to see the screen with data. Read the PNGs, light and dark; fix what looks wrong.
 
 ## Install and consent
 

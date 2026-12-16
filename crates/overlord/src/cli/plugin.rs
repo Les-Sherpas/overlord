@@ -121,6 +121,21 @@ async fn screenshot(ctx: Ctx) -> Result<Output, Error> {
     let dir = folder(&ctx)?;
     let schemes = Scheme::parse(ctx.args.str("scheme").unwrap_or("light"))?;
     let size = (side(&ctx, "width", 420)?, side(&ctx, "height", 800)?);
+    let answers = match ctx.args.str("answers") {
+        None => serde_json::Map::new(),
+        Some(file) => {
+            let text = std::fs::read_to_string(file)
+                .map_err(|e| Error::refused(format!("--answers {file}: {e}")))?;
+            match serde_json::from_str(&text) {
+                Ok(serde_json::Value::Object(answers)) => answers,
+                _ => {
+                    return Err(Error::refused(format!(
+                        "--answers {file} must hold a JSON object of operation name to value, e.g. {{\"tickets.list\": []}}"
+                    )));
+                }
+            }
+        }
+    };
     let rig = Rig {
         exec: Arc::clone(&ctx.exec),
         chrome: find_chrome(&ctx.env)?,
@@ -128,6 +143,7 @@ async fn screenshot(ctx: Ctx) -> Result<Output, Error> {
         out_dir: StateDir::resolve(&ctx.env)?.path().join("plugin-shots"),
         no_sandbox: rustix::process::geteuid().is_root(),
         stamp: format!("{:.0}", ctx.now),
+        answers,
     };
     let report = capture(&rig, &dir, ctx.args.str("screen"), &schemes, size).await?;
     let out = format!("{}\n", dumps(&to_value(&report).map_err(Error::internal)?));

@@ -196,6 +196,7 @@ fn all_permissions() -> Value {
         { "kind": "asks.read" },
         { "kind": "todos.read" },
         { "kind": "artifacts.read" },
+        { "kind": "ecluse.read" },
         { "kind": "github.read", "owners": "any" },
         { "kind": "files.read", "paths": ["~/.lavish-axi/state.json", "/etc/hosts"] },
         { "kind": "network", "origins": ["https://avatars.githubusercontent.com"] },
@@ -210,7 +211,7 @@ fn every_permission_kind_the_contract_defines_is_accepted_with_its_scope() {
     else {
         panic!("not ok");
     };
-    assert_eq!(found.permissions.len(), 13);
+    assert_eq!(found.permissions.len(), 14);
     let owners = with(|b| {
         b["permissions"] = json!([{ "kind": "github.read", "owners": ["Les-Sherpas", "octocat"] }]);
     });

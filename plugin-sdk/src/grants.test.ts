@@ -21,6 +21,7 @@ describe("OPERATION_PERMISSION", () => {
     const operations: Record<string, PluginOperation> = {
       "get /api/plugin/v1/artifacts": "artifacts.list",
       "get /api/plugin/v1/asks": "asks.list",
+      "get /api/plugin/v1/ecluse/queues": "ecluse.queues",
       "get /api/plugin/v1/files": "files.read",
       "get /api/plugin/v1/pins": "pins.list",
       "get /api/plugin/v1/sessions": "sessions.list",

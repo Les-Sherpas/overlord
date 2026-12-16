@@ -672,6 +672,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::string("scheme").choices(["light", "dark", "both"]).default_str("light").help("colour scheme"),
                 Opt::int("width").default_int(420).help("CSS pixels, 200 to 4000"),
                 Opt::int("height").default_int(800).help("CSS pixels, 200 to 4000"),
+                Opt::string("answers").help("a JSON file of operation name to the value its call answers, e.g. {\"tickets.list\": [...]}; default: every call answers empty"),
             ])),
         ])),
         ("api", group("api: a session's read-only look at overlordd's API, for a live check after a deploy", vec![
