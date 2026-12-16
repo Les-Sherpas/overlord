@@ -177,6 +177,12 @@ fn every_error_rule_fires_on_its_fixture_and_names_a_fix() {
             CLEAN_HTML.to_owned(),
             "host.openUrl(\"https://x.example\");",
         ),
+        (
+            "unknown-topic",
+            none.clone(),
+            CLEAN_HTML.to_owned(),
+            "plugin.subscribe([\"pins\"]);",
+        ),
     ];
     for (rule, permissions, html, js) in cases {
         let tmp = tempfile::tempdir().unwrap();
@@ -226,6 +232,42 @@ fn declaring_the_permission_clears_the_errors_it_caused() {
     );
     let js = "fetch('https://cdn.example.com/data.json'); host.call(\"tickets.list\"); host.openUrl('https://docs.example.com/x');";
     assert_eq!(findings(&permissions, &html, js), vec![]);
+}
+
+#[test]
+fn a_subscribe_to_an_unknown_topic_is_an_error_naming_the_contracts_topics() {
+    let tmp = tempfile::tempdir().unwrap();
+    let js = "await host.subscribe([\"snapshot\", 'plugin']);\nawait plugin.subscribe([ 'todos', \"pins\" ]);";
+    let root = plugin(
+        tmp.path(),
+        &json!([]),
+        &[("index.html", CLEAN_HTML), ("main.js", js)],
+    );
+    let report = lint_folder(&root);
+    let hits: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "unknown-topic")
+        .collect();
+    assert_eq!(hits.len(), 1, "{:#?}", report.findings);
+    let hit = hits[0];
+    assert_eq!(
+        (hit.severity, hit.file.as_str(), hit.line),
+        (Severity::Error, "web/main.js", Some(2))
+    );
+    assert!(hit.message.contains("`pins`"), "{}", hit.message);
+    for topic in [
+        "snapshot",
+        "sessions",
+        "session-status",
+        "todos",
+        "artifacts",
+        "plugin",
+        "plugin-files",
+    ] {
+        assert!(hit.fix.contains(topic), "{topic} missing from {}", hit.fix);
+    }
+    assert!(!report.ok);
 }
 
 #[test]

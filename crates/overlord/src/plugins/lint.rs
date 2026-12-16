@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::Serialize;
 
+use super::bridge;
 use super::check::check_folder;
 use super::kit_theme::nearest_token;
 use super::loader::PluginState;
@@ -83,6 +84,18 @@ static OUTSIDE: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 static HOST_CALL: LazyLock<Regex> = LazyLock::new(|| re(r#"\.call\(\s*["']([a-z]+\.[a-z]+)["']"#));
+static SUBSCRIBE: LazyLock<Regex> = LazyLock::new(|| re(r"\.subscribe\(\s*\[([^\]]*)\]"));
+static STRING_LITERAL: LazyLock<Regex> = LazyLock::new(|| re(r#""([^"\\]*)"|'([^'\\]*)'"#));
+/// The topics a screen may subscribe to, read off the bridge contract's `PluginTopic`.
+static TOPICS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    bridge::schema()
+        .pointer("/$defs/PluginTopic/oneOf")
+        .and_then(|variants| variants.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|variant| variant.get("const")?.as_str().map(str::to_owned))
+        .collect()
+});
 static OPEN_URL: LazyLock<Regex> = LazyLock::new(|| re(r"\.openUrl\s*\("));
 static OPEN_ARTIFACT: LazyLock<Regex> = LazyLock::new(|| re(r"\.openArtifact\s*\("));
 static HEX: LazyLock<Regex> =
@@ -323,6 +336,24 @@ impl Linter<'_> {
                     format!("`{op}` is not an operation of contract 1"),
                     format!("use one of: {}", OPERATION_PERMISSIONS.map(|(n, _)| n).join(", ")),
                 ),
+            }
+        }
+        for list in SUBSCRIBE.captures_iter(text) {
+            let Some(items) = list.get(1) else { continue };
+            for literal in STRING_LITERAL.captures_iter(items.as_str()) {
+                let Some(topic) = literal.get(1).or_else(|| literal.get(2)) else {
+                    continue;
+                };
+                if TOPICS.iter().any(|known| known == topic.as_str()) {
+                    continue;
+                }
+                self.error(
+                    "unknown-topic",
+                    file,
+                    (text, items.start() + topic.start()),
+                    format!("`{}` is not a topic of contract 1: the host fails the screen on this subscribe", topic.as_str()),
+                    &format!("subscribe to one of: {} (pins, tickets and asks move on `snapshot`)", TOPICS.join(", ")),
+                );
             }
         }
         if !self.has("links") {
