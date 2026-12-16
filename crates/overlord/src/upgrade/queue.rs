@@ -43,6 +43,11 @@ pub fn launchd_domain() -> String {
 pub const APT_DIR: &str = "/var/lib/overlord-upgrade";
 /// The systemd units of the apt upgrade job, without their `.path` / `.service` suffix.
 pub const APT_UNIT: &str = "overlord-upgrade";
+/// The directory a server's compose stack shares with its host's upgrade job: root's on the host, `queue/` overlord's,
+/// mounted at the same path in overlordd's container (`docker/server/compose.yml`, made by `overlord-stack up`).
+pub const STACK_DIR: &str = "/var/lib/overlord-stack-upgrade";
+/// The host's systemd units that run `overlord-stack follow` on a request, without their `.path` / `.service` suffix.
+pub const STACK_UNIT: &str = "overlord-stack-follow";
 
 /// The job this host hands a request to, and the files it shares with overlord.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +57,10 @@ pub enum UpgradeJob {
     /// A Debian server: `overlord-upgrade.path` starts the root `overlord-upgrade.service` on `<dir>/queue/request`;
     /// `<dir>` ([`APT_DIR`]) holds its `last` and its log.
     Apt { dir: PathBuf },
+    /// A server's compose stack: the host's `overlord-stack-follow.path` starts `overlord-stack-follow.service`
+    /// (`overlord-stack follow`) on `<dir>/queue/request` ([`STACK_DIR`]), which pulls, verifies and starts that
+    /// release's images. Same files as [`Self::Apt`].
+    Stack { dir: PathBuf },
     /// A node in a container on a Mac: the Mac's `io.spare-cycles.overlord.mac-node.follow` `LaunchAgent` runs
     /// `overlord-mac-node follow` on `<dir>/queue/request` (the Mac's directory, mounted at `<dir>` by
     /// [`MAC_NODE_UPGRADE_DIR`]), which pulls, verifies and starts that release's image. Same files as [`Self::Apt`].
@@ -75,6 +84,9 @@ impl UpgradeJob {
             UpgradeSource::Apt => Some(UpgradeJob::Apt {
                 dir: PathBuf::from(APT_DIR),
             }),
+            UpgradeSource::Stack => Some(UpgradeJob::Stack {
+                dir: PathBuf::from(STACK_DIR),
+            }),
             UpgradeSource::Container | UpgradeSource::Host => None,
         })
     }
@@ -83,7 +95,9 @@ impl UpgradeJob {
     pub fn queue(&self) -> PathBuf {
         match self {
             UpgradeJob::Launchd { state, .. } => state.join("upgrade/queue"),
-            UpgradeJob::Apt { dir } | UpgradeJob::MacNode { dir } => dir.join("queue"),
+            UpgradeJob::Apt { dir } | UpgradeJob::Stack { dir } | UpgradeJob::MacNode { dir } => {
+                dir.join("queue")
+            }
         }
     }
 
@@ -92,7 +106,9 @@ impl UpgradeJob {
     fn staging(&self) -> PathBuf {
         match self {
             UpgradeJob::Launchd { state, .. } => state.join("upgrade/request.tmp"),
-            UpgradeJob::Apt { dir } | UpgradeJob::MacNode { dir } => dir.join("queue/request.tmp"),
+            UpgradeJob::Apt { dir } | UpgradeJob::Stack { dir } | UpgradeJob::MacNode { dir } => {
+                dir.join("queue/request.tmp")
+            }
         }
     }
 
@@ -100,7 +116,7 @@ impl UpgradeJob {
     fn withdrawn(&self) -> PathBuf {
         match self {
             UpgradeJob::Launchd { state, .. } => state.join("upgrade/request.withdrawn"),
-            UpgradeJob::Apt { dir } | UpgradeJob::MacNode { dir } => {
+            UpgradeJob::Apt { dir } | UpgradeJob::Stack { dir } | UpgradeJob::MacNode { dir } => {
                 dir.join("queue/request.withdrawn")
             }
         }
@@ -110,7 +126,9 @@ impl UpgradeJob {
     pub fn last(&self) -> PathBuf {
         match self {
             UpgradeJob::Launchd { state, .. } => state.join("upgrade/last"),
-            UpgradeJob::Apt { dir } | UpgradeJob::MacNode { dir } => dir.join("last"),
+            UpgradeJob::Apt { dir } | UpgradeJob::Stack { dir } | UpgradeJob::MacNode { dir } => {
+                dir.join("last")
+            }
         }
     }
 
@@ -118,7 +136,9 @@ impl UpgradeJob {
     pub fn log(&self) -> PathBuf {
         match self {
             UpgradeJob::Launchd { state, .. } => state.join("logs/upgrade.log"),
-            UpgradeJob::Apt { dir } | UpgradeJob::MacNode { dir } => dir.join("upgrade.log"),
+            UpgradeJob::Apt { dir } | UpgradeJob::Stack { dir } | UpgradeJob::MacNode { dir } => {
+                dir.join("upgrade.log")
+            }
         }
     }
 
@@ -131,6 +151,9 @@ impl UpgradeJob {
             UpgradeJob::Apt { .. } => {
                 format!("systemctl status {APT_UNIT}.path {APT_UNIT}.service")
             }
+            UpgradeJob::Stack { .. } => {
+                format!("systemctl status {STACK_UNIT}.path {STACK_UNIT}.service")
+            }
             UpgradeJob::MacNode { .. } => {
                 format!("launchctl print gui/$(id -u)/{MAC_NODE_FOLLOW_LABEL}")
             }
@@ -142,6 +165,9 @@ impl UpgradeJob {
         match self {
             UpgradeJob::Launchd { .. } => "packaging/macos/install (Overlord.app's installer)",
             UpgradeJob::Apt { .. } => "as root: systemctl enable --now overlord-upgrade.path",
+            UpgradeJob::Stack { .. } => {
+                "overlord-ansible's stack play, or as root on the host: systemctl enable --now overlord-stack-follow.path"
+            }
             UpgradeJob::MacNode { .. } => "overlord-mac-node install",
         }
     }
@@ -150,7 +176,7 @@ impl UpgradeJob {
     pub fn place(&self) -> &'static str {
         match self {
             UpgradeJob::Launchd { .. } | UpgradeJob::MacNode { .. } => "on the Mac",
-            UpgradeJob::Apt { .. } => "on the server",
+            UpgradeJob::Apt { .. } | UpgradeJob::Stack { .. } => "on the server",
         }
     }
 }
@@ -215,6 +241,14 @@ pub async fn hand_off(request: &str, opts: HandoffOptions<'_>) -> Result<Handoff
         UpgradeJob::Apt { .. } => {
             return Ok(Handoff::NotTaken(format!(
                 "the upgrade unit {APT_UNIT}.path did not start {APT_UNIT}.service within {}s; `{}` says why, and {} enables it",
+                opts.take_seconds,
+                opts.job.check_command(),
+                opts.job.repair()
+            )));
+        }
+        UpgradeJob::Stack { .. } => {
+            return Ok(Handoff::NotTaken(format!(
+                "the host's upgrade unit {STACK_UNIT}.path did not start {STACK_UNIT}.service within {}s; on the host, `{}` says why, and {} enables it",
                 opts.take_seconds,
                 opts.job.check_command(),
                 opts.job.repair()
@@ -556,6 +590,20 @@ mod tests {
                 PathBuf::from("/var/lib/overlord-upgrade/upgrade.log"),
                 "on the server"
             )
+        );
+        let stack = UpgradeJob::of(UpgradeSource::Stack, &env).unwrap().unwrap();
+        assert_eq!(
+            (stack.queue(), stack.last(), stack.log(), stack.place()),
+            (
+                PathBuf::from("/var/lib/overlord-stack-upgrade/queue"),
+                PathBuf::from("/var/lib/overlord-stack-upgrade/last"),
+                PathBuf::from("/var/lib/overlord-stack-upgrade/upgrade.log"),
+                "on the server"
+            )
+        );
+        assert_eq!(
+            stack.check_command(),
+            "systemctl status overlord-stack-follow.path overlord-stack-follow.service"
         );
         for none in [UpgradeSource::Container, UpgradeSource::Host] {
             assert_eq!(UpgradeJob::of(none, &env).unwrap(), None);
