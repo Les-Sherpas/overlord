@@ -208,6 +208,13 @@ as overlord-s02 rm -f "$ws_old/.omp/probe"
 # --- isolation off (OVERLORD_SESSION_POOL_SIZE=0), the lever a host flips back: overlordd runs git itself, since
 # `overlord __code-git` refuses to run without isolation
 environ_of() { sudo cat "/proc/$1/environ" | tr '\0' '\n'; }
+# Isolation on is what overlordd's environment says: the pool named (host.env's pool size, here 2) and the main user.
+env_on=$(environ_of "$daemon")
+grep -qx 'OVERLORD_SESSION_USERS=overlord-s01,overlord-s02' <<<"$env_on" \
+  && ok "isolation on: the pool is overlord-s01,overlord-s02 (OVERLORD_SESSION_USERS)" \
+  || bad "isolation on: OVERLORD_SESSION_USERS is '$(grep '^OVERLORD_SESSION_USERS=' <<<"$env_on")'"
+grep -qx 'OVERLORD_SESSION_MAIN_USER=overlord-main' <<<"$env_on" \
+  && ok "isolation on: main sessions run as overlord-main" || bad "isolation on: no OVERLORD_SESSION_MAIN_USER"
 grep -qx 'OVERLORD_CODE_GIT=/opt/overlord/bin/overlord' < <(environ_of "$daemon") \
   && ok "isolation on: overlordd's git runs as the code user (OVERLORD_CODE_GIT)" || bad "isolation on: no OVERLORD_CODE_GIT"
 OVERLORD_SESSION_POOL_SIZE=0 compose up -d --no-deps overlord
