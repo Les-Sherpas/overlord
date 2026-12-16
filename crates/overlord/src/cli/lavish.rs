@@ -18,6 +18,12 @@ use crate::lavish::wrapper::{COMMANDS, HELP_PREAMBLE, Refusal, with_block};
 /// What publishing prints after the id and the link, in place of lavish's polling instructions. `{id}` is the artifact's.
 pub const FEEDBACK_NOTE: &str = "The user's feedback arrives as messages in your chat, each part headed `[cite · artifact {id} · …]`. Do not run `lavish-axi poll` or `reply`: answer in your chat, and edit the file to change the artifact; the viewer reloads by itself.";
 
+/// What publishing prints when an Overlord page of the workspace was open and now shows the artifact.
+pub const SHOWN_NOTE: &str = "It is open in the user's Overlord window now. Do not open its link or paste it in your reply: name the artifact by its title.";
+
+/// What publishing prints under the link when no Overlord page of the workspace is open.
+pub const UNSHOWN_NOTE: &str = "No Overlord window of this workspace is open: give the user this link, and do not open it yourself.";
+
 const USAGE: &str = "usage: overlord lavish <html-file> [--no-open] [--no-gate] [--reopen]\n       overlord lavish end <html-file>\n       overlord lavish design | playbook [id] | export <html-file> [--out <path>] | libraries [--search <text>]\n       overlord lavish --help";
 
 /// A publish may start lavish up: a generous bound.
@@ -153,15 +159,22 @@ fn publish(env: &Env, file: &str) -> Result<String, Error> {
         TIMEOUT,
     )?;
     checked(status, &body)?;
-    let (id, title, url) = (
-        field(&body, "id"),
-        field(&body, "title"),
-        field(&body, "url"),
-    );
-    Ok(format!(
-        "artifact {id}: {title}\nlink: {url}\n\n{}\n",
+    Ok(published_text(&body))
+}
+
+/// What publishing prints from overlordd's answer: the id and title, then, when an Overlord page showed the artifact,
+/// that it is on screen and its link is not to be opened, else the link to give the user; then the feedback note.
+fn published_text(body: &Value) -> String {
+    let (id, title, url) = (field(body, "id"), field(body, "title"), field(body, "url"));
+    let where_ = if body.get("shown").and_then(Value::as_bool) == Some(true) {
+        SHOWN_NOTE.to_owned()
+    } else {
+        format!("link: {url}\n{UNSHOWN_NOTE}")
+    };
+    format!(
+        "artifact {id}: {title}\n{where_}\n\n{}\n",
         FEEDBACK_NOTE.replace("{id}", id)
-    ))
+    )
 }
 
 fn end(env: &Env, file: &str) -> Result<String, Error> {
@@ -323,10 +336,43 @@ pub fn run_with(
 mod tests {
     use crate::lavish::wrapper::Refusal;
 
-    use super::{Invocation, parse};
+    use super::{Invocation, parse, published_text};
 
     fn words(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    fn answer(shown: bool) -> serde_json::Value {
+        serde_json::json!({
+            "id": "art-k3j9x2qd",
+            "title": "Billing options",
+            "url": "http://localhost:7380/sessions/Ann?artifact=art-k3j9x2qd",
+            "shown": shown,
+        })
+    }
+
+    #[test]
+    fn a_publish_an_open_page_shows_prints_no_link_to_open() {
+        let text = published_text(&answer(true));
+        assert!(
+            text.starts_with("artifact art-k3j9x2qd: Billing options\n"),
+            "{text}"
+        );
+        assert!(!text.contains("http://"), "{text}");
+        assert!(
+            text.contains("open in the user's Overlord window"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_publish_no_page_showed_prints_the_link_for_the_user() {
+        let text = published_text(&answer(false));
+        assert!(
+            text.contains("link: http://localhost:7380/sessions/Ann?artifact=art-k3j9x2qd\n"),
+            "{text}"
+        );
+        assert!(text.contains("give the user this link"), "{text}");
     }
 
     #[test]

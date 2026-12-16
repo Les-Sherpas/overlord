@@ -15,6 +15,7 @@ pub mod attach;
 pub mod callable;
 pub mod ci;
 pub mod ci_red;
+pub mod ecluse;
 pub mod facts;
 pub mod followup;
 pub mod gh;

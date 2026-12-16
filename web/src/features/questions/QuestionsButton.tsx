@@ -7,7 +7,7 @@ import { workspaceSessions } from "@overlord/core/questions/waiting";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
-import { MessageCircleQuestionIcon } from "lucide-react";
+import { CircleQuestionMarkIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
@@ -75,17 +75,16 @@ function QuestionsMenu({
               className={cn(
                 "shrink-0",
                 warn
-                  ? "border-warn-border bg-warn-soft text-warn hover:bg-warn-border/50 hover:text-warn"
-                  : "border-transparent bg-transparent text-muted-foreground",
-                warn ? "max-md:px-2" : "max-md:w-header-control max-md:px-0",
+                  ? "border-warn-border bg-warn-soft text-warn hover:border-warn-border hover:bg-warn-border/50 hover:text-warn aria-expanded:bg-warn-border/50 aria-expanded:text-warn"
+                  : "text-muted-foreground",
               )}
-              size="header"
+              size={warn ? "header" : "icon-header"}
               title="Questions"
               variant="outline"
             />
           }
         >
-          <MessageCircleQuestionIcon aria-hidden="true" />
+          <CircleQuestionMarkIcon aria-hidden="true" />
           {warn ? <Count value={count} /> : null}
         </Popover.Trigger>
         <Popover.Portal>

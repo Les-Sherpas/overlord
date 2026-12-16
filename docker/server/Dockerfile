@@ -251,7 +251,9 @@ COPY compose.yml Caddyfile shell/zshrc /usr/local/share/overlord-server/
 COPY mac-node/ /usr/local/share/overlord-mac-node/
 RUN chmod 0755 /usr/local/lib/overlord-server/* \
  && test -x /opt/overlord/bin/overlord \
+ && test -x /opt/overlord/bin/ecluse \
  && ln -s /opt/overlord/bin/overlord /usr/local/bin/overlord \
+ && ln -s /opt/overlord/bin/ecluse /usr/local/bin/ecluse \
  && install -d -m 0755 /var/lib/overlord /var/lib/overlord-sessions /var/lib/overlord-slots /var/lib/overlord-code \
       /var/lib/mimic /var/lib/caddy /var/lib/overlord-chrome /run/overlord-chrome /etc/overlord
 

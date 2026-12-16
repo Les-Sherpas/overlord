@@ -20,7 +20,8 @@ use crate::secrets::age;
 use crate::telemetry::config as otel;
 
 /// The environment variables the file may set.
-pub const DAEMON_SETTINGS: [&str; 50] = [
+pub const DAEMON_SETTINGS: [&str; 51] = [
+    crate::github_broker::TOKEN_SOURCE_SETTING,
     "OVERLORD_JOB_CONSUMERS",
     "OVERLORD_BACKUP_TARGET",
     BACKUP_WORKSPACE,
@@ -396,6 +397,28 @@ fn text_mono() -> Control {
 
 /// Every host-wide row, by id, in `config get`'s order within each slot.
 pub const DAEMON_ROWS: &[DaemonRow] = &[
+    DaemonRow {
+        id: crate::github_broker::TOKEN_SOURCE_SETTING,
+        name: crate::github_broker::TOKEN_SOURCE_SETTING,
+        section: Section::Merge,
+        label: "GitHub token source",
+        note: || {
+            "For every workspace on this Mac: where the GitHub tokens overlordd hands its sessions come from. `account`: the signed-in `gh` account's own token, which lasts until revoked. `app`: short-lived installation tokens of the GitHub App registered in the state dir; refused while no App is registered. Applies at once, to the next token a session asks for: no restart, no session ends.".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| {
+            Ok(
+                daemon_setting(env, crate::github_broker::TOKEN_SOURCE_SETTING)?
+                    .unwrap_or_else(|| "account".to_owned()),
+            )
+        },
+        check: |env, v| crate::github_broker::check_token_source(env, v),
+        warning: None,
+        control: || Control::Enum {
+            values: vec!["account".to_owned(), "app".to_owned()],
+        },
+        fallback: Some(|| "account".to_owned()),
+    },
     DaemonRow {
         id: JOB_CONSUMERS,
         name: "OVERLORD_JOB_CONSUMERS",
@@ -1137,9 +1160,9 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         section: Section::Panel,
         label: "Capability TTL: seconds a lavish capability link opens",
         note: || {
-            "A lavish page capability link opens this long. 12 h. The timeouts review recommends 1 h: a capability link opens for an hour, not 12. Read when overlordd starts: restart it to change this".to_owned()
+            "A lavish page capability link opens this long. 12 h. The timeouts review recommends 1 h: a capability link opens for an hour, not 12. Holds at once, for links already handed out too".to_owned()
         },
-        applies: Applies::Restart,
+        applies: Applies::Live,
         current: |env| Ok(daemon_number(env, CAPABILITY_TTL, CAPABILITY_TTL_DEFAULT)?.to_string()),
         check: |_, v| check_number("lavish.capability-ttl-seconds", v),
         warning: None,
@@ -1186,6 +1209,30 @@ pub fn daemon_spec(id: &str) -> Option<&'static DaemonRow> {
     DAEMON_ROWS.iter().find(|row| row.id == id)
 }
 
+/// What a [`Applies::Restart`] row's note says when its own words name no restart: the change waits for overlordd.
+pub const OVERLORDD_RESTART_NOTE: &str = "Read when overlordd starts: a change holds only once overlordd restarts, which ends every session.";
+
+/// The note a row shows: its own, and for a row that holds only after a restart, [`OVERLORDD_RESTART_NOTE`] when its
+/// own words do not already say what to restart. A user sees that before they change it or approve a change.
+pub fn shown_note(spec: &DaemonRow) -> String {
+    let note = (spec.note)();
+    if spec.applies == Applies::Live || note.contains("restart") {
+        return note;
+    }
+    format!("{note} {OVERLORDD_RESTART_NOTE}")
+}
+
+/// What a [`Applies::Restart`] row says must restart before a change holds: its own note when it names the restart,
+/// else [`OVERLORDD_RESTART_NOTE`].
+pub fn restart_note(spec: &DaemonRow) -> String {
+    let note = (spec.note)();
+    if note.contains("restart") {
+        note
+    } else {
+        OVERLORDD_RESTART_NOTE.to_owned()
+    }
+}
+
 /// A daemon setting's row. A malformed overlordd.json leaves the row unreadable, with no editor: it is repaired by
 /// hand, and every other row of `config get` still reads.
 pub fn daemon_row(env: &Env, key: &str, spec: &DaemonRow) -> Result<Setting, Error> {
@@ -1215,7 +1262,7 @@ pub fn daemon_row(env: &Env, key: &str, spec: &DaemonRow) -> Result<Setting, Err
     let path = file.shown();
     let control = (spec.control)();
     let mut row = Setting {
-        note: (spec.note)(),
+        note: shown_note(spec),
         set: Some(config_set(key, spec.id)),
         source: match from {
             DaemonSource::File => path,

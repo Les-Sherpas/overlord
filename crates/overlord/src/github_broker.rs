@@ -1,17 +1,19 @@
 //! The GitHub tokens overlordd hands its sessions (`POST /api/github/token`): an isolated session holds no GitHub
 //! credential of its own, so its `git` (through `overlord git-credential`) and its `gh` (through `overlord gh-shim`) ask
-//! overlordd for one, per repository. Where a token comes from is a [`GithubTokenSource`]; overlordd builds its one
-//! with [`source_for_daemon`].
+//! overlordd for one, per repository. Where a token comes from is a [`GithubTokenSource`]; overlordd's is a
+//! [`LiveTokenSource`], which reads [`TOKEN_SOURCE_SETTING`] on every ask so a change applies without a restart.
 
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use overlord_core::exec::Exec;
-use overlord_core::state::StateDir;
+use overlord_core::state::{GITHUB_APP_FILE, GITHUB_APP_KEY_FILE, StateDir};
 use overlord_core::{Env, Error};
 
 use crate::rpc::backend::BoxFuture;
 
-/// The daemon setting naming the source (`overlordd.json`, else the environment): `account` (the default).
+/// The daemon setting naming the source (`overlordd.json`, written by `config set github.token-source`, else the
+/// environment): `account` (the default) or `app`. Read on every token ask.
 pub const TOKEN_SOURCE_SETTING: &str = "github.token-source";
 
 /// A session's ask for a token to `repo`, as `account` (the workspace's `github.accounts` entry for its owner).
@@ -112,47 +114,117 @@ impl GithubTokenSource for AccountTokenSource {
     }
 }
 
-/// A source the setting does not name: every ask is refused with `why`.
-#[derive(Debug)]
-struct RefusingSource {
-    why: String,
-}
-
-impl GithubTokenSource for RefusingSource {
-    fn issue(&self, _req: &TokenRequest) -> BoxFuture<'_, IssuedToken> {
-        let why = self.why.clone();
-        Box::pin(async move { Err(Error::refused(why)) })
+/// [`TOKEN_SOURCE_SETTING`] as it stands now: unset is `account`; a value naming no source, or a setting that cannot be
+/// read, is refused naming the fix.
+pub fn configured_kind(env: &Env) -> Result<TokenSourceKind, Error> {
+    let value = crate::config::daemon::daemon_setting(env, TOKEN_SOURCE_SETTING).map_err(|e| {
+        Error::refused(format!(
+            "{TOKEN_SOURCE_SETTING} could not be read: {}",
+            e.message()
+        ))
+    })?;
+    match value {
+        None => Ok(TokenSourceKind::Account),
+        Some(value) => TokenSourceKind::parse(&value).ok_or_else(|| {
+            Error::refused(format!(
+                "{TOKEN_SOURCE_SETTING} is {value:?}: this overlordd issues GitHub tokens from `account` or `app`; \
+                 `overlord config set --id {TOKEN_SOURCE_SETTING} --value account` (or `app`)"
+            ))
+        }),
     }
 }
 
-/// overlordd's source, by [`TOKEN_SOURCE_SETTING`] read once here: `account` (or unset) gives the account's token, `app`
-/// the GitHub App's installation tokens (`github_app`, its key in the state dir as [`StateDir::resolve`] finds it); any
-/// other value, an `app` with no App registered or no valid state dir, or a setting that cannot be read, refuses every
-/// ask naming why.
+/// The App's two files in the state dir, as bytes (empty when absent): what a cached App source was built from.
+type AppFiles = (Vec<u8>, Vec<u8>);
+
+fn read_app_files(dir: &Path) -> AppFiles {
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap_or_default();
+    (read(GITHUB_APP_FILE), read(GITHUB_APP_KEY_FILE))
+}
+
+/// Builds the `app` source of a state dir; [`crate::github_app::app_source`] in overlordd, a fake GitHub in tests.
+pub type AppSourceBuilder =
+    Arc<dyn Fn(&Path) -> Result<Arc<dyn GithubTokenSource>, Error> + Send + Sync>;
+
+/// overlordd's source: on every ask it reads [`TOKEN_SOURCE_SETTING`] ([`configured_kind`]) and hands the ask to the
+/// account's token or the GitHub App's installation tokens, so `config set github.token-source` applies to the next
+/// ask, no restart. The App's minter is kept while its files in the state dir ([`StateDir::resolve`]) stay the same
+/// bytes, so its installation and token caches live across asks; an App registered or replaced later is picked up on
+/// the next ask. An `app` with no App registered, or no valid state dir, refuses the ask naming why.
+pub struct LiveTokenSource {
+    env: Env,
+    account: AccountTokenSource,
+    build_app: AppSourceBuilder,
+    app: Mutex<Option<(AppFiles, Arc<dyn GithubTokenSource>)>>,
+}
+
+impl std::fmt::Debug for LiveTokenSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveTokenSource")
+            .field("account", &self.account)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LiveTokenSource {
+    pub fn new(env: Env, exec: Arc<dyn Exec>, build_app: AppSourceBuilder) -> LiveTokenSource {
+        LiveTokenSource {
+            env,
+            account: AccountTokenSource { exec },
+            build_app,
+            app: Mutex::new(None),
+        }
+    }
+
+    fn app_source(&self) -> Result<Arc<dyn GithubTokenSource>, Error> {
+        let dir = StateDir::resolve(&self.env)?;
+        let files = read_app_files(dir.path());
+        let mut cached = crate::locks::lock(&self.app);
+        if let Some((built_from, source)) = cached.as_ref()
+            && *built_from == files
+        {
+            return Ok(Arc::clone(source));
+        }
+        let source = (self.build_app)(dir.path())?;
+        *cached = Some((files, Arc::clone(&source)));
+        Ok(source)
+    }
+}
+
+/// overlordd's [`LiveTokenSource`]: the App's tokens from api.github.com.
 pub fn source_for_daemon(env: &Env, exec: Arc<dyn Exec>) -> Arc<dyn GithubTokenSource> {
-    match crate::config::daemon::daemon_setting(env, TOKEN_SOURCE_SETTING) {
-        Ok(None) => Arc::new(AccountTokenSource { exec }),
-        Ok(Some(value)) if TokenSourceKind::parse(&value) == Some(TokenSourceKind::Account) => {
-            Arc::new(AccountTokenSource { exec })
-        }
-        Ok(Some(value)) if TokenSourceKind::parse(&value) == Some(TokenSourceKind::App) => {
-            match StateDir::resolve(env).and_then(|dir| {
-                crate::github_app::app_source(dir.path(), Arc::new(overlord_core::SystemClock))
-            }) {
-                Ok(source) => source,
-                Err(e) => Arc::new(RefusingSource {
-                    why: e.message().to_owned(),
-                }),
+    Arc::new(LiveTokenSource::new(
+        env.clone(),
+        exec,
+        Arc::new(|dir| crate::github_app::app_source(dir, Arc::new(overlord_core::SystemClock))),
+    ))
+}
+
+impl GithubTokenSource for LiveTokenSource {
+    fn issue(&self, req: &TokenRequest) -> BoxFuture<'_, IssuedToken> {
+        let req = req.clone();
+        Box::pin(async move {
+            match configured_kind(&self.env)? {
+                TokenSourceKind::Account => self.account.issue(&req).await,
+                TokenSourceKind::App => self.app_source()?.issue(&req).await,
             }
+        })
+    }
+}
+
+/// What `config set github.token-source` refuses: a value naming no source, and `app` while no GitHub App is
+/// registered in the state dir (every ask would then be refused).
+pub fn check_token_source(env: &Env, value: &str) -> Result<(), Error> {
+    match TokenSourceKind::parse(value) {
+        None => Err(Error::refused(format!(
+            "{TOKEN_SOURCE_SETTING} takes `account` or `app`; not {value:?}"
+        ))),
+        Some(TokenSourceKind::Account) => Ok(()),
+        Some(TokenSourceKind::App) => {
+            let dir = StateDir::resolve(env)?;
+            crate::github_app::app_source(dir.path(), Arc::new(overlord_core::SystemClock))
+                .map(|_| ())
         }
-        Ok(Some(value)) => Arc::new(RefusingSource {
-            why: format!(
-                "{TOKEN_SOURCE_SETTING} is {value:?}: this overlordd issues GitHub tokens from `account` or `app`; set it to one of them or unset it, and restart overlordd"
-            ),
-        }),
-        Err(e) => Arc::new(RefusingSource {
-            why: format!("{TOKEN_SOURCE_SETTING} could not be read: {}", e.message()),
-        }),
     }
 }
 
@@ -185,6 +257,7 @@ mod tests {
     use overlord_core::exec::Ran;
 
     use super::*;
+    use crate::config::daemon::DaemonFile;
 
     fn request() -> TokenRequest {
         TokenRequest {
@@ -248,6 +321,88 @@ mod tests {
             refused.message().contains(TOKEN_SOURCE_SETTING),
             "{refused:?}"
         );
+    }
+
+    /// An `app` source answering every ask with `ghs_stub`.
+    #[derive(Debug)]
+    struct StubApp;
+
+    impl GithubTokenSource for StubApp {
+        fn issue(&self, _req: &TokenRequest) -> BoxFuture<'_, IssuedToken> {
+            Box::pin(async {
+                Ok(IssuedToken {
+                    token: "ghs_stub".to_owned(),
+                    expires_at: Some("2026-12-16T13:00:00Z".to_owned()),
+                    source: TokenSourceKind::App,
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_token_ask_after_the_setting_changes_uses_the_new_source_without_a_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let env = Env::empty()
+            .with("HOME", home.path().to_str().unwrap())
+            .with("OVERLORD_STATE_DIR", state.path().to_str().unwrap());
+        let exec = Arc::new(FakeExec::new().on("auth token -u octocat", Ran::ok("gho_abc\n")));
+        let built = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&built);
+        let source = LiveTokenSource::new(
+            env.clone(),
+            exec,
+            Arc::new(move |_| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let stub: Arc<dyn GithubTokenSource> = Arc::new(StubApp);
+                Ok(stub)
+            }),
+        );
+
+        assert_eq!(
+            source.issue(&request()).await.unwrap().source,
+            TokenSourceKind::Account
+        );
+
+        DaemonFile::of(&env)
+            .write(TOKEN_SOURCE_SETTING, "app")
+            .unwrap();
+        let via_app = source.issue(&request()).await.unwrap();
+        assert_eq!(
+            (via_app.source, via_app.token.as_str()),
+            (TokenSourceKind::App, "ghs_stub")
+        );
+        source.issue(&request()).await.unwrap();
+        assert_eq!(
+            built.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the App source is kept across asks while its files stay the same"
+        );
+
+        DaemonFile::of(&env)
+            .write(TOKEN_SOURCE_SETTING, "account")
+            .unwrap();
+        let back = source.issue(&request()).await.unwrap();
+        assert_eq!(
+            (back.source, back.token.as_str()),
+            (TokenSourceKind::Account, "gho_abc")
+        );
+    }
+
+    #[test]
+    fn the_setting_takes_account_or_app_and_app_only_once_an_app_is_registered() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::empty()
+            .with("HOME", dir.path().to_str().unwrap())
+            .with("OVERLORD_STATE_DIR", dir.path().to_str().unwrap());
+        check_token_source(&env, "account").unwrap();
+        let refused = check_token_source(&env, "pat").unwrap_err();
+        assert!(
+            refused.message().contains("`account` or `app`"),
+            "{refused:?}"
+        );
+        let refused = check_token_source(&env, "app").unwrap_err();
+        assert!(refused.message().contains("exchange.sh"), "{refused:?}");
     }
 
     #[tokio::test]

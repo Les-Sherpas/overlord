@@ -252,6 +252,9 @@ function Screen({
   useEffect(
     () =>
       onStreamHeard((heard) => {
+        if (heard.kind === "artifact") {
+          return;
+        }
         if (shown === null) {
           return;
         }
@@ -267,7 +270,7 @@ function Screen({
 
   const onMessage = (read: Read, from: string, win: Window | null): void => {
     if (read.kind === "malformed") {
-      setFailure({ kind: "malformed" });
+      setFailure({ kind: "malformed", problem: read.problem });
     } else if (read.kind === "message") {
       const host = { main: dock.main, project: dock.project, screen, win };
       const message = read.message;

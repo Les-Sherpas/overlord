@@ -2,6 +2,23 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [12.2.0](https://github.com/Les-Sherpas/overlord/compare/v12.1.0...v12.2.0) (2026-12-16)
+
+
+### Features
+
+* **dashboard:** draggable, resizable card grid ([#234](https://github.com/Les-Sherpas/overlord/issues/234)) ([ef73caa](https://github.com/Les-Sherpas/overlord/commit/ef73caa3e7b91f880188b793e7a42f0af1026a71))
+* **lavish:** a published artifact opens in the Overlord window already open ([#175](https://github.com/Les-Sherpas/overlord/issues/175)) ([fadb7de](https://github.com/Les-Sherpas/overlord/commit/fadb7de78d0f17e7b2fcd46a49a3afd58c96b2cd))
+* **merge:** écluse, the merge queue, and an overlord lane that hands a repo's merges to it ([#227](https://github.com/Les-Sherpas/overlord/issues/227)) ([2d03d63](https://github.com/Les-Sherpas/overlord/commit/2d03d63ebb32544c5c24e96d50d34fcfd14a0fd7))
+* **plugins:** lint refuses an unknown subscribe topic ([#231](https://github.com/Les-Sherpas/overlord/issues/231)) ([ac4f0af](https://github.com/Les-Sherpas/overlord/commit/ac4f0afaf8ef0205ba56bb1bf2a036c953429dbc))
+* **settings:** GitHub token source and capability TTL apply without restart ([#228](https://github.com/Les-Sherpas/overlord/issues/228)) ([bb37dbe](https://github.com/Les-Sherpas/overlord/commit/bb37dbe6acedd612bdf5d97a75eb6716150ebfbb))
+
+
+### Bug Fixes
+
+* **vault:** a grant naming its items by ref covers those items ([#226](https://github.com/Les-Sherpas/overlord/issues/226)) ([8025cdc](https://github.com/Les-Sherpas/overlord/commit/8025cdc747b8ef2bcb243ce13883c48159dbb870))
+* **web:** one button family for the page head's Terminal, Questions and dock buttons ([#233](https://github.com/Les-Sherpas/overlord/issues/233)) ([ba21b78](https://github.com/Les-Sherpas/overlord/commit/ba21b782254b73ec91b7cff4b8aa0f2998348638))
+
 ## [12.1.0](https://github.com/Les-Sherpas/overlord/compare/v12.0.0...v12.1.0) (2026-12-16)
 
 

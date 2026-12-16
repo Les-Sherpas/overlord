@@ -2203,6 +2203,28 @@ pub struct StreamChanged {
     pub topics: Vec<String>,
 }
 
+/// An `artifact` event of `GET /stream`: a session of the workspace just published artifact `id`, for the page to show.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StreamArtifact {
+    pub id: String,
+    /// The session that published it.
+    pub session: String,
+}
+
+/// `GET /stream`'s query: the workspace, and whether this page opens what is published (the Overlord shell does; a page
+/// that shows one artifact alone does not).
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct StreamQuery {
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[param(min_length = 1)]
+    pub project: String,
+    /// `true` when absent.
+    #[serde(default)]
+    #[param(nullable = false)]
+    pub opens_artifacts: Option<bool>,
+}
+
 /// An empty JSON object.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -3730,4 +3752,35 @@ pub struct VaultScanBody {
 pub struct VaultScan {
     pub scanned: crate::vault::scan::Scanned,
     pub hits: Vec<crate::vault::scan::Hit>,
+}
+
+/// One dashboard card's place on the grid of 2 columns: its first cell and its size, in whole cells.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardCell {
+    /// The card's ref: `tasks`, `week`, `merge`, or `<plugin>/<screen>`.
+    #[serde(rename = "ref", deserialize_with = "extract::text::<_, 1, 200>")]
+    #[schema(min_length = 1, max_length = 200)]
+    pub reference: String,
+    #[serde(deserialize_with = "extract::int::<_, 0, 1>")]
+    #[schema(minimum = 0, maximum = 1)]
+    pub col: i64,
+    #[serde(deserialize_with = "extract::int::<_, 0, 999>")]
+    #[schema(minimum = 0, maximum = 999)]
+    pub row: i64,
+    #[serde(deserialize_with = "extract::int::<_, 1, 2>")]
+    #[schema(minimum = 1, maximum = 2)]
+    pub w: i64,
+    #[serde(deserialize_with = "extract::int::<_, 1, 24>")]
+    #[schema(minimum = 1, maximum = 24)]
+    pub h: i64,
+}
+
+/// Where the user put the dashboard's cards.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardLayout {
+    #[serde(deserialize_with = "extract::items::<_, DashboardCell, 0, 100>")]
+    #[schema(max_items = 100)]
+    pub cards: Vec<DashboardCell>,
 }

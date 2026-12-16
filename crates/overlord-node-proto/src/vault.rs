@@ -99,6 +99,38 @@ pub fn items_problem(items: &[String]) -> Option<String> {
     })
 }
 
+/// The item `item` names, as a grant keeps it: trimmed, and a ref (`op://<vault>/<item>[/<field>…]`,
+/// `bw://<id>[/<field>]`) read as the item it is a ref of (`<vault>/<item>`, `<id>`), since a grant covers whole items.
+pub fn grant_item(item: &str) -> String {
+    let item = item.trim();
+    if let Some(rest) = item.strip_prefix("op://") {
+        let mut segments = rest.split('/');
+        if let (Some(vault), Some(name)) = (segments.next(), segments.next())
+            && !vault.trim().is_empty()
+            && !name.trim().is_empty()
+        {
+            return format!("{vault}/{name}");
+        }
+    } else if let Some(rest) = item.strip_prefix("bw://") {
+        let id = rest.split('/').next().unwrap_or_default();
+        if !id.trim().is_empty() {
+            return id.to_owned();
+        }
+    }
+    item.to_owned()
+}
+
+/// `items` as a grant keeps them ([`grant_item`]), each once, ignoring case, in their first order.
+pub fn grant_items(items: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::with_capacity(items.len());
+    for item in items.iter().map(|item| grant_item(item)) {
+        if !kept.iter().any(|k| k.to_lowercase() == item.to_lowercase()) {
+            kept.push(item);
+        }
+    }
+    kept
+}
+
 /// Whether a grant covering `granted` covers every one of `asked`: each equal to one of `granted`, ignoring case and
 /// surrounding spaces.
 pub fn items_cover(granted: &[String], asked: &[String]) -> bool {
@@ -353,5 +385,50 @@ impl VaultRefusal {
             VaultRefusal::Busy => "busy",
             VaultRefusal::Invalid => "invalid",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{grant_item, grant_items};
+
+    #[test]
+    fn a_ref_given_as_a_grant_item_names_its_vault_and_item() {
+        for (given, kept) in [
+            (
+                "op://Loup/AWS - Sherpas - Loup/one-time password",
+                "Loup/AWS - Sherpas - Loup",
+            ),
+            (
+                "op://Loup/AWS - Sherpas - Loup/id",
+                "Loup/AWS - Sherpas - Loup",
+            ),
+            ("op://Loup/Flock/master-key", "Loup/Flock"),
+            ("op://Loup Shared/Flock", "Loup Shared/Flock"),
+            ("op://Private/GitHub/token?attribute=otp", "Private/GitHub"),
+            ("bw://bw-gh/password", "bw-gh"),
+            ("bw://bw-gh", "bw-gh"),
+            ("  GitHub ", "GitHub"),
+            ("Work/AWS prod", "Work/AWS prod"),
+            ("op://", "op://"),
+            ("op://Loup", "op://Loup"),
+            ("op:///Flock/id", "op:///Flock/id"),
+            ("bw:///password", "bw:///password"),
+        ] {
+            assert_eq!(grant_item(given), kept, "grant_item({given:?})");
+        }
+    }
+
+    #[test]
+    fn grant_items_keeps_each_item_once_in_its_first_order() {
+        let given = [
+            "op://Loup/AWS - Sherpas - Loup/id",
+            "op://Loup/AWS - Sherpas - Loup/secret",
+            "GitHub",
+            "op://loup/aws - sherpas - loup/account id",
+            "github",
+        ]
+        .map(str::to_owned);
+        assert_eq!(grant_items(&given), ["Loup/AWS - Sherpas - Loup", "GitHub"]);
     }
 }

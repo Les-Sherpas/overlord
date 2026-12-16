@@ -6,7 +6,7 @@ import type { MainState } from "@overlord/core/shell/mainState";
 import type { RailLink } from "@overlord/core/shell/useShell";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect } from "react";
-import { fn } from "storybook/test";
+import { expect, fn, waitFor } from "storybook/test";
 import { HeaderEdgeContext, PAGE_MARGIN } from "@/components/page/PageHeader";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { SessionChat } from "@/features/chat/SessionChat";
@@ -211,8 +211,20 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** The home: the main session's chat with a conversation, the composer, the Questions button in the head. */
-export const Chat: Story = {};
+/**
+ * The home: the main session's chat with a conversation, the composer, the Questions button in the head. The head's
+ * Terminal and Questions buttons are one family: one height, 4px apart.
+ */
+export const Chat: Story = {
+  play: async ({ canvasElement }) => {
+    const head = canvasElement.querySelector("header");
+    await waitFor(() => expect(head?.querySelector('[title="Questions"]')).not.toBeNull());
+    const terminal = head?.querySelector('[aria-label="Open a terminal"]')?.getBoundingClientRect();
+    const questions = head?.querySelector('[title="Questions"]')?.getBoundingClientRect();
+    await expect(terminal?.height).toBe(questions?.height);
+    await expect((questions?.left ?? 0) - (terminal?.right ?? 0)).toBe(4);
+  },
+};
 
 /** The same in the dark. */
 export const ChatDark: Story = { globals: { theme: "dark" } };
