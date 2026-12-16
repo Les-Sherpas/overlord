@@ -751,11 +751,8 @@ shipped, a drifted one rewritten. It never touches another folder nor any commit
 
 Each other immediate folder of the workspace holding a `plugin.json` is a dev folder (section 8, Hot reload) with no
 setting written: `dev_dirs` returns the configured `plugins.dev_dirs`, then these, sorted, each once. So it is listed as
-`<name>@dev`, served `no-store`, and reloads its tab on a save. Under session isolation
-(`docs/specs/2026-12-15-session-isolation.md`) sessions run as other users: overlordd makes `<state dir>/plugins`
-`0711` and the workspace `2770` (setgid), and the host gives the workspace and its contents the group `overlord-agents`
-(the stack's `docker/server/setup`, overlord-ansible's `session_isolation` role); overlordd changes no owner (decisions
-D25).
+`<name>@dev`, served `no-store`, and reloads its tab on a save. Overlordd and its sessions run as the same user, so the
+workspace needs no owner or mode change (decisions D25).
 
 **The skill.** `overlord-plugin` tells the agent the manifest, the kit, the sandbox's limits, the check loop, the
 consent rule and how to show the result. It names the workspace by its absolute path, filled in at seeding.

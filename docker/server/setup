@@ -1,7 +1,7 @@
 #!/bin/bash
 # The `setup` service (docker/server/compose.yml): runs once before every other service at each `docker compose up`,
-# as root with CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID and FSETID only, and puts the host's data in the shape the
-# services expect: what overlord-ansible's roles base, overlord, session_isolation (isolation.yml), mimic_hub, vigie and shell did
+# as root with CHOWN, DAC_OVERRIDE, FOWNER, SETUID and SETGID only, and puts the host's data in the shape the
+# services expect: what overlord-ansible's roles base, overlord, mimic_hub, vigie and shell did
 # to the data on every apply. Idempotent: prints one line per change, nothing when everything is in place.
 #
 # Environment (compose passes /etc/overlord/overlord.env and the stack's .env):
@@ -13,10 +13,6 @@ lib=/usr/local/lib/overlord-server
 share=/usr/local/share/overlord-server
 H=/var/lib/overlord
 S=$H/.local/state/overlord
-SESSIONS=/var/lib/overlord-sessions
-SLOTS=/var/lib/overlord-slots
-CODE_HOME=/var/lib/overlord-code
-pool=$(seq -f 'overlord-s%02g' 1 32)
 
 say() { printf 'setup: %s\n' "$*"; }
 as_overlord() { setpriv --reuid overlord --regid overlord --init-groups -- env HOME="$H" "$@"; }
@@ -50,93 +46,43 @@ if_present() {
   fi
 }
 
-tree() { "$lib/share-tree.sh" "$@"; }
-
-for m in "$H" "$SESSIONS" "$SLOTS" "$CODE_HOME" /var/lib/mimic /var/lib/overlord-chrome /run/overlord-chrome /var/lib/caddy \
+for m in "$H" /var/lib/mimic /var/lib/overlord-chrome /run/overlord-chrome /var/lib/caddy \
   /var/lib/overlord-tmp; do
   mountpoint -q "$m" || { echo "setup: $m is not a bind mount of the host: run the stack's compose.yml" >&2; exit 1; }
 done
 
-# --- overlordd's home: traversable by session users (0711), secrets 0600 in 0700 directories (isolation.yml)
+# --- overlordd's home and state, owner and group only (no other service user reads under it),
+# secrets 0600 in 0700 directories
 for d in "$H" "$H/.local" "$H/.local/share" "$H/.local/share/overlord" "$H/.local/state" "$S" "$H/.config" \
   "$S/sessions" "$S/workspaces"; do
-  dir "$d" overlord overlord 0711
+  dir "$d" overlord overlord 0750
 done
 for d in "$H/.ssh" "$H/.config/gh" "$H/.config/sops" "$S/node-transcripts"; do dir "$d" overlord overlord 0700; done
 if_present "$H/.config/sops/age" overlord 0700
 if_present "$H/.config/sops/age/keys.txt" overlord 0600
 if_present "$H/.config/gh/hosts.yml" overlord 0600
 if_present "$H/.gitconfig" overlord 0644
-if_present "$H/.herdr" overlord 0711
-if_present "$H/.omp" overlord 0711
-# The main sessions' shared agent dir and omp's credential key, made here when missing: otherwise the first omp makes
-# them its user's alone (0700, 0600) and every main session (overlord-main) fails to open agent.db.
-dir "$H/.local/share/overlord/omp" overlord overlord 0755
+# omp's credential key, made here when missing so that its owner is overlord from the start.
+dir "$H/.local/share/overlord/omp" overlord overlord 0750
 key=$H/.local/share/overlord/omp/credential.key
 if [ ! -e "$key" ] && [ ! -L "$key" ]; then
   # omp's format: 32 random bytes, base64, one line (oh-my-pi packages/ai/src/auth/credential-cipher.ts).
   tmp=$(mktemp "$key.XXXXXX")
   head -c 32 /dev/urandom | base64 -w0 >"$tmp"
   echo >>"$tmp"
-  chown overlord:overlord-main "$tmp"
-  chmod 0640 "$tmp"
+  chown overlord:overlord "$tmp"
+  chmod 0600 "$tmp"
   mv -n "$tmp" "$key"
   rm -f "$tmp"
   say "made $key"
 fi
-if_present "$key" overlord-main 0640
-if_present "$H/.local/share/overlord/omp/root" overlord 0711
-if_present "$H/.local/share/overlord/omp/root/run" overlord 0711
-dir "$H/.local/share/overlord/agent" overlord overlord-main 2770
-[ -d "$H/.local/share/overlord/omp/root/run" ] && dir "$H/.local/share/overlord/omp/root/run/daemon" overlord overlord-agents 2770
-# The agent mesh's token, which every session's omp reads to join the mesh: omp makes it 0600 of its maker.
-if_present "$H/.local/share/overlord/omp/root/run/daemon/token" overlord-agents 0640
-# The personal plugin workspace (decisions D25): overlordd seeds it, every session writes it (its contents below).
-dir "$S/plugins" overlord overlord 0711
-dir "$S/plugins/personal" overlord overlord-agents 2770
+if_present "$key" overlord 0600
 for f in "$S"/state.db* "$S"/api-token "$S"/mimic-key "$S"/woodpecker.token "$S"/vigie-* \
   "$S"/session-host.json; do
   [ -f "$f" ] && [ ! -L "$f" ] && if_present "$f" overlord 0600
 done
 while IFS= read -r -d '' f; do if_present "$f" overlord 0600; done \
   < <(find "$H/.ssh" -maxdepth 1 -type f ! -name '*.pub' -print0)
-
-# --- the session accounts' places
-dir "$SESSIONS" overlord overlord 0711
-dir "$SESSIONS/.shared" overlord overlord-agents 0750
-dir "$SLOTS" root root 0755
-dir "$CODE_HOME" overlord-code overlord-code 0750
-for u in overlord-main $pool; do dir "$SLOTS/$u" "$u" "$u" 0750; done
-[ -f "$SESSIONS/.shared/mimic-gateway-key" ] && if_present "$SESSIONS/.shared/mimic-gateway-key" overlord-agents 0640
-
-# --- what sessions do not reach, closed to others; what they share, shared (isolation.yml, in its order)
-tree private-except "$H" code .herdr .local .config .cargo .rustup .bun .omp .agents .gitconfig .zshrc opt
-tree private-except "$H/.local" share state bin ci-tools
-tree private-except "$H/.local/share" overlord swiftly uv
-tree private-except "$H/.local/state" overlord
-tree private-except "$H/.config"
-tree private-except "$H/.herdr" worktrees
-tree private-except "$H/.omp" plugins natives marketplaces.json
-tree group overlord-main rw setgid "$H/.local/share/overlord/agent"
-tree group overlord-agents rw setgid "$H/code"
-tree group overlord-agents rw setgid "$H/.herdr/worktrees"
-tree group overlord-agents rw setgid "$S/plugins/personal"
-# The agent mesh's daemon dir (its store, its logs), shared by every session; the token keeps its 0640 above (the group
-# can still replace it, the directory being theirs to write: the mesh is shared, a known limit of the spec).
-tree group overlord-agents rw setgid "$H/.local/share/overlord/omp/root/run/daemon" --skip token
-# overlordd's session and workspace dirs: several sessions, each its own user, start in a workspace's, and a session's
-# outlives its lease; overlordd shares each with the agents' group, and what overlordd or an earlier user left inside
-# is shared here.
-while IFS= read -r -d '' d; do tree group overlord-agents rw setgid "$d"; done \
-  < <(find "$S/sessions" "$S/workspaces" -mindepth 1 -maxdepth 1 -type d -print0)
-tree shared-repos "$H/code/work"
-tree group overlord-agents r - "$H/.cargo" --skip credentials --skip credentials.toml
-for d in "$H/.rustup" "$H/.bun" "$H/.agents" "$H/.omp/plugins" "$H/.omp/natives" "$H/.omp/marketplaces.json"; do
-  tree group overlord-agents r - "$d"
-done
-for d in "$H/.cargo/registry" "$H/.cargo/git" "$H/.bun/install/cache"; do tree group overlord-agents rw setgid "$d"; done
-tree private-contents "$S/sessions"
-tree private-contents "$S/workspaces"
 
 # --- overlordd's shell (roles/shell): the image's zshrc, root's, read by overlord
 if ! cmp -s "$share/zshrc" "$H/.zshrc" 2>/dev/null; then

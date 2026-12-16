@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# check-pins: what docker/server/Dockerfile depends on, checked in seconds before any build (ci-isolation.sh runs it
-# first): every public download it pins answers (HTTP 200 after redirects) for each architecture it pins (amd64, arm64;
+# check-pins: what docker/server/Dockerfile depends on, checked in seconds before any build: every public download it pins answers (HTTP 200 after redirects) for each architecture it pins (amd64, arm64;
 # a pin <NAME>_<arch> stands for ${NAME} in that architecture's URLs, as the build's TARGETARCH picks it), each pinned
 # sha256 has its twin for the other architecture, and the accounts it makes have ids that
 # collide with neither each other nor the base image's. No Docker needed for the first part; the second reads the base
@@ -48,9 +47,7 @@ done
 
 # --- the accounts: the ids the Dockerfile's account RUN makes (spec §3) and the groups it pre-creates; keep in step
 plan=$(
-  echo "uid 1000 overlord"; echo "gid 1000 overlord"; echo "gid 2000 overlord-agents"; echo "gid 2201 overlord-cdp"
-  for a in overlord-code:2001 overlord-main:2002; do echo "uid ${a#*:} ${a%%:*}"; echo "gid ${a#*:} ${a%%:*}"; done
-  for n in $(seq 1 32); do printf 'uid %d overlord-s%02d\ngid %d overlord-s%02d\n' $((2100 + n)) "$n" $((2100 + n)) "$n"; done
+  echo "uid 1000 overlord"; echo "gid 1000 overlord"; echo "gid 2201 overlord-cdp"
   echo "uid 2200 overlord-chrome"; echo "uid 2300 mimic"; echo "gid 2300 mimic"; echo "uid 2400 caddy"; echo "gid 2400 caddy"
   echo "gid 2500 onepassword-cli"
 )

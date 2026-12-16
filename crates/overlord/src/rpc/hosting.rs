@@ -21,7 +21,6 @@ use super::on_runtime::OnRuntime;
 use super::supervisor::process::{OsProcesses, Processes};
 use super::supervisor::{AccessOverlays, LogFn, SessionRecords, Supervisor, SupervisorOptions};
 use crate::daemon::events::DaemonEvents;
-use crate::isolation::SessionUsers;
 use crate::locks::lock;
 use crate::mesh::Mesh;
 use crate::omp::daemon_dir;
@@ -59,8 +58,6 @@ pub struct HostingOptions {
     /// The daemon's event bus, handed to its supervisor: what a child reports wakes the passes that weigh it
     /// ([`crate::daemon::events`]). `None`: nothing is published (a node's own hosting).
     pub events: Option<Arc<DaemonEvents>>,
-    /// Who each session runs as (session isolation); `None`: overlordd's own user, temp dirs under its state dir.
-    pub users: Option<Arc<dyn SessionUsers>>,
 }
 
 impl std::fmt::Debug for HostingOptions {
@@ -93,19 +90,16 @@ impl HostingOptions {
             overlays_for_spawn(&lock(&access_db), &access_env, spawn_env)
         });
         let records = records_on(Arc::new(Mutex::new(sessions_db)));
-        let (processes, users) =
-            crate::isolation::hosting_parts(env, &crate::omp::overlord_exe(env));
         Ok(HostingOptions {
             store: StateDir::resolve(env)?.session_host_store(),
             env: env.clone(),
             clock: Arc::clone(&clock),
             asks: Some(Arc::new(StoreAsks::new(db, clock))),
             log: Arc::new(|line: &str| tracing::info!("{line}")),
-            processes,
+            processes: Arc::new(OsProcesses),
             access: Some(access),
             records: Some(records),
             events: Some(events),
-            users,
         })
     }
 
@@ -124,7 +118,6 @@ impl HostingOptions {
             access: None,
             records: None,
             events: None,
-            users: None,
         })
     }
 }
@@ -186,11 +179,9 @@ impl Hosting {
             Arc::clone(&opts.clock),
         ));
         let irc: Arc<dyn crate::mesh::Irc> = Arc::<Mesh>::clone(&mesh);
-        // Under isolation a session's temp dir is its area's: overlordd's `session-tmp` is out of its reach.
         let tmp_root = opts
             .store
             .parent()
-            .filter(|_| opts.users.is_none())
             .map(|state| state.join(crate::rpc::supervisor::tmpdir::ROOT_NAME));
         let compact_timeout = {
             #[allow(
@@ -230,7 +221,6 @@ impl Hosting {
             compact_timeout,
             events: opts.events,
             hibernate_after,
-            users: opts.users,
         });
         let to_resume = supervisor.load_stored().await;
         let rpc: Arc<dyn Backend> = Arc::new(OnRuntime::new(

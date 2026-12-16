@@ -446,7 +446,6 @@ fn run_of(ctx: &Ctx, cwd: PathBuf) -> Result<Run, Error> {
             .map_err(Error::refused)?,
         cwd,
         timeout: Duration::from_secs(timeout_s),
-        run_as: None,
     })
 }
 
@@ -502,10 +501,6 @@ async fn run_verb(mut ctx: Ctx) -> Result<Output, Error> {
                 Err(e) => Err(e),
             };
             cwd.and_then(|cwd| run_of(&ctx, cwd))
-                .and_then(|mut run| {
-                    run.run_as = crate::isolation::credential_run_as(&env, asked.as_deref())?;
-                    Ok(run)
-                })
                 .map(|run| (asked.unwrap_or_else(|| USER_PRINCIPAL.to_owned()), run))
         }
         Err(e) => Err(e),

@@ -262,8 +262,8 @@ impl Supervisor {
                 return Err(Error::refused(format!("rpc {session}: omp's setup: {e}")));
             }
         };
-        let mut argv = child_argv(&omp.argv, &entry.spec, resume.as_deref());
-        let launch = self.compose_launch(entry, session, omp, &mut argv, &cwd)?;
+        let argv = child_argv(&omp.argv, &entry.spec, resume.as_deref());
+        let launch = self.compose_launch(entry, session, omp, &argv, &cwd)?;
         let spawned = self.spawn_launch(entry, session, &launch)?;
         let child_id = self.next_id();
         let ids = ChildIds {
@@ -418,44 +418,17 @@ impl Supervisor {
         Ok(cwd)
     }
 
-    /// The child's launch: omp's and the spec's environment, and, under session isolation, the session's user, its
-    /// area's HOME, TMPDIR and agent dir, a resumed transcript moved in (`argv` rewritten for it); then its private
-    /// temp directory. A failure backs the entry off.
+    /// The child's launch: omp's and the spec's environment, then its private temp directory. A failure backs the
+    /// entry off.
     fn compose_launch<'a>(
         &self,
         entry: &mut Entry,
         session: &str,
         omp: &OmpLaunch,
-        argv: &'a mut [String],
+        argv: &'a [String],
         cwd: &'a str,
     ) -> Result<Launch<'a>, Error> {
-        let mut run_as = None;
-        let mut isolated_env = None;
-        if let Some(users) = &self.0.opts.users {
-            let mut env = Launch::compose(argv, &self.0.opts.env, &entry.spec.env, omp, cwd).env;
-            let main = entry
-                .spec
-                .env
-                .get("OVERLORD_MAIN")
-                .is_some_and(|m| m == "1");
-            match users.prepare(session, main, &mut env, argv, cwd) {
-                Ok(user) => {
-                    run_as = Some(user);
-                    isolated_env = Some(env);
-                }
-                Err(e) => {
-                    let why = format!("its Unix user: {}", e.message());
-                    self.fail(entry, session, &why);
-                    return Err(Error::refused(format!("rpc {session}: {why}")));
-                }
-            }
-        }
-        let argv: &'a [String] = argv;
         let mut launch = Launch::compose(argv, &self.0.opts.env, &entry.spec.env, omp, cwd);
-        if let Some(env) = isolated_env {
-            launch.env = env;
-            launch.run_as = run_as;
-        }
         if let Some(root) = &self.0.opts.tmp_root {
             match super::tmpdir::session_tmpdir(root, session) {
                 Ok(dir) => {

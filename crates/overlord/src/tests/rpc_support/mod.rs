@@ -233,7 +233,6 @@ pub fn supervisor(
         ),
         events: None,
         hibernate_after: None,
-        users: None,
     };
     extra(&mut options);
     (Supervisor::new(options), logs, exits)

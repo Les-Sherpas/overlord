@@ -1,5 +1,5 @@
 CI runs on GitHub-hosted runners (`.github/workflows/`): `pr.yml` gates every pull request (`pr / rust`,
-`pr / isolation`, `pr / web`, `pr / leaks`), `main.yml` gates main (`main / rust`, `main / web`), and `release.yml`
+`pr / web`, `pr / leaks`), `main.yml` gates main (`main / rust`, `main / web`), and `release.yml`
 cuts a release from main and ships it (`release / please` finds a merged release pull request, `release / cut` tags
 it and `release / release-pr` opens the next one, then the build `release / deb`
 (a matrix: `overlord_X.Y.Z_amd64.deb` on ubuntu-22.04, `overlord_X.Y.Z_arm64.deb` on ubuntu-24.04-arm, each

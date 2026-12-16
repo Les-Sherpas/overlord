@@ -152,26 +152,11 @@ fn write_template(root: &Path) -> Result<(), Error> {
 /// files as shipped. Nothing else in it is touched: no other folder, no commit after the first.
 pub fn seed_at(root: &Path, exec: &dyn Exec) -> Result<(), Error> {
     use std::os::unix::fs::PermissionsExt as _;
-    let parent = root.parent().unwrap_or(root);
     std::fs::create_dir_all(root).map_err(|e| io(root, &e))?;
-    // Under session isolation the state dir is 0711 and sessions run as other users: they reach the workspace by path
-    // through `plugins/`, and through the host-given group of the workspace itself (decisions D25).
-    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o711))
-        .map_err(|e| io(parent, &e))?;
-    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o2770))
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| io(root, &e))?;
     if !root.join(".git").exists() {
-        git(
-            exec,
-            root,
-            &[
-                "-c",
-                "init.defaultBranch=main",
-                "init",
-                "-q",
-                "--shared=group",
-            ],
-        )?;
+        git(exec, root, &["-c", "init.defaultBranch=main", "init", "-q"])?;
     }
     write_template(root)?;
     // Not at init: a start that stopped between init and the first commit commits at the next one.

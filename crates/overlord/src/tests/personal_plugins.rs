@@ -90,11 +90,6 @@ fn seeding_makes_a_repository_whose_one_commit_is_the_template_and_seeding_again
         git(&root, &["log", "-1", "--format=%an <%ae>"]).trim(),
         "Overlord <overlord@localhost>"
     );
-    assert_eq!(
-        git(&root, &["config", "core.sharedRepository"]).trim(),
-        "1",
-        "sessions running as other users of the group write here too"
-    );
 
     seed_at(&root, &exec(&f)).unwrap();
     assert_eq!(commits(&root), 1);

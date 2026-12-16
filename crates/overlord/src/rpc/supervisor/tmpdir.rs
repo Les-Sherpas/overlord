@@ -18,8 +18,6 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::isolation::encoded;
-
 /// The variables the child's temp directory is given in: `TMPDIR` (POSIX, Rust, Bun, Node, git), `TMP` and `TEMP`
 /// (what some tools read first).
 pub const TMP_VARS: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
@@ -36,6 +34,20 @@ const REMOVING_PREFIX: &str = ".removing.";
 const RANDOM_LEN: usize = 10;
 /// The only mode the root and a session's directory have.
 const MODE: u32 = 0o700;
+
+/// `session` as a directory name: `[A-Za-z0-9_-]` kept, every other byte `%XX`; never `.`-led, never a `/`.
+fn encoded(session: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(session.len());
+    for byte in session.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
 
 /// The encoded session an entry of the root belongs to: its name before the last `.`.
 fn owner_of(name: &OsStr) -> Option<&str> {
@@ -203,6 +215,11 @@ mod tests {
 
     fn later() -> SystemTime {
         SystemTime::now() + ORPHAN_AGE + Duration::from_secs(60)
+    }
+
+    #[test]
+    fn a_session_name_never_escapes_the_root() {
+        assert_eq!(encoded("../x/.y"), "%2E%2E%2Fx%2F%2Ey");
     }
 
     #[test]

@@ -1,8 +1,7 @@
 #!/bin/bash
 # The server images' entrypoint: `entrypoint <role>`, one per compose service (docker/server/compose.yml). Each role
 # starts as root with only the capabilities its service adds, and drops to its own user with setpriv, keeping in the
-# ambient set only what the systemd unit it replaces gave (spec §2: Docker gives a non-root container user no ambient
-# capability, which overlordd's spawner needs). Nothing here caps CPU, memory, processes or files.
+# ambient set only what the systemd unit it replaces gave (spec §2). Nothing here caps CPU, memory, processes or files.
 set -euo pipefail
 
 role=${1:?role: setup, overlord, mimic, vigie, chrome, caddy}
@@ -31,24 +30,8 @@ case $role in
     exec "$lib/setup" "$@"
     ;;
   overlord)
-    # The unit's UMask=0007 (50-session-isolation.conf): a file overlordd makes without a mode stays out of sessions'
-    # reach under the 0711 state dir. Its three capabilities: switch to a session user, signal its processes.
-    umask 0007
     export HOME=/var/lib/overlord USER=overlord LOGNAME=overlord SHELL=/usr/bin/zsh
-    # The pool non-main sessions lease a user from; naming it turns isolation on, and overlordd's own git in the code
-    # tree with it (as the code user, through `overlord __code-git`). 0 leaves both off (every session and every git as
-    # overlord, the spawner unused), the lever a host flips back if isolation breaks something: `__code-git` refuses to
-    # run without isolation, so OVERLORD_CODE_GIT is never set then.
-    pool=${OVERLORD_SESSION_POOL_SIZE:-16}
-    [[ $pool =~ ^[0-9]+$ ]] && [ "$pool" -le 32 ] \
-      || { echo "OVERLORD_SESSION_POOL_SIZE=$pool: the image has 32 pool users (0 turns isolation off)" >&2; exit 1; }
-    unset OVERLORD_SESSION_USERS OVERLORD_CODE_GIT
-    if [ "$pool" -gt 0 ]; then
-      OVERLORD_SESSION_USERS=$(seq -f 'overlord-s%02g' -s, 1 "$pool")
-      export OVERLORD_SESSION_USERS OVERLORD_CODE_GIT=/opt/overlord/bin/overlord
-    fi
-    [ -n "${OVERLORD_BROWSER_SOCKET:-}" ] || unset OVERLORD_BROWSER_SOCKET
-    drop overlord /var/lib/overlord setuid,setgid,kill /opt/overlord/bin/overlord daemon "$@"
+    drop overlord /var/lib/overlord - /opt/overlord/bin/overlord daemon "$@"
     ;;
   mimic)
     umask 0077

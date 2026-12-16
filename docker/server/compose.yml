@@ -32,9 +32,7 @@ services:
     image: ${OVERLORD_SERVER_IMAGE:?run through overlord-stack, which sets the image digests}
     restart: "no"
     command: [setup]
-    # FSETID: root has only gid 0, so without it chmod g+s (and chown) silently clears the setgid bit on every shared
-    # directory (the agent dir, the code tree, the worktrees), leaving them 0700/0770 and locking sessions out.
-    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, FSETID]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
     env_file: [/etc/overlord/overlord.env]
     environment:
       TZ: ${TZ:-UTC}
@@ -47,9 +45,6 @@ services:
       VIGIE_HOME: ${VIGIE_HOME:-}
     volumes:
       - /var/lib/overlord:/var/lib/overlord
-      - /var/lib/overlord-sessions:/var/lib/overlord-sessions
-      - /var/lib/overlord-slots:/var/lib/overlord-slots
-      - /var/lib/overlord-code:/var/lib/overlord-code
       - /var/lib/overlord-tmp:/var/lib/overlord-tmp
       - /var/lib/mimic:/var/lib/mimic
       - /var/lib/overlord-chrome:/var/lib/overlord-chrome
@@ -74,23 +69,19 @@ services:
       timeout: 5s
       start_period: 20s
 
-  # overlordd on 127.0.0.1:7380, and every session it starts: sessions run as the pool users through its spawner,
-  # which alone keeps SETUID, SETGID and KILL (docker/server/entrypoint). seccomp and AppArmor unconfined: the agents'
+  # overlordd on 127.0.0.1:7380, and every session it starts, all as `overlord`: the entrypoint
+  # drops root to it with SETUID and SETGID only, no capability kept. seccomp and AppArmor unconfined: the agents'
   # builds and their sandboxes make user namespaces, which the default profiles refuse (the systemd unit had no
   # SystemCallFilter either).
   overlord:
     <<: *common
     image: ${OVERLORD_SERVER_IMAGE}
     command: [overlord]
-    cap_add: [SETUID, SETGID, KILL]
+    cap_add: [SETUID, SETGID]
     security_opt: [no-new-privileges:true, seccomp=unconfined, apparmor=unconfined]
     env_file: [/etc/overlord/overlord.env]
     environment:
       TZ: ${TZ:-UTC}
-      OVERLORD_SESSION_POOL_SIZE: ${OVERLORD_SESSION_POOL_SIZE:-16}
-      OVERLORD_SESSION_MAIN_USER: overlord-main
-      OVERLORD_CODE_USER: overlord-code
-      OVERLORD_SESSIONS_ROOT: /var/lib/overlord-sessions
       # The server Chrome's CDP socket (the `chrome` profile); empty: overlordd has no server browser.
       OVERLORD_BROWSER_SOCKET: ${OVERLORD_BROWSER_SOCKET:-}
     depends_on:
@@ -98,9 +89,6 @@ services:
       mimic: { condition: service_started }
     volumes:
       - /var/lib/overlord:/var/lib/overlord
-      - /var/lib/overlord-sessions:/var/lib/overlord-sessions
-      - /var/lib/overlord-slots:/var/lib/overlord-slots
-      - /var/lib/overlord-code:/var/lib/overlord-code
       - /var/lib/overlord-tmp:/tmp
       - /var/lib/overlord-tmp:/var/tmp
       - /run/overlord-chrome:/run/overlord-chrome
