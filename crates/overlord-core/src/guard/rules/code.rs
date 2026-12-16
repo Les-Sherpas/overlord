@@ -82,6 +82,8 @@ static GIT_CONFIG_WRITE: LazyLock<fancy_regex::Regex> =
 /// gh it spawns reads it from (`env_write`).
 static GIT_RELOCATE_WRITE: LazyLock<fancy_regex::Regex> =
     LazyLock::new(|| env_write(&format!("(?:{})", GIT_RELOCATE_ENV.join("|"))));
+/// `git` or `gh` as a word of its own (`github`, `ghost` do not match).
+static GIT_OR_GH_WORD: LazyLock<Regex> = LazyLock::new(|| compile(r"(?-u:\b)(?:git|gh)(?-u:\b)"));
 /// A path of git hooks, git, gh or ssh config named in a string.
 static CONTROL_PATH: LazyLock<Regex> = LazyLock::new(|| {
     compile(r"\.git/(?:hooks|config)|\.gitconfig|\.config/(?:git|gh)|\.ssh/|/etc/(?:gitconfig|ssh)")

@@ -578,3 +578,72 @@ fn guard_gaps_shell_reads_eval_code() {
         None
     );
 }
+
+const HERMETIC_RUNNER: &str = "#!/usr/bin/env bun\n\
+import * as os from 'node:os';\n\
+const env = { ...process.env };\n\
+env.HOME = '/tmp/fresh-home';\n\
+const child = Bun.spawn(process.argv.slice(2), { env });\n\
+process.exitCode = await child.exited;\n";
+
+/// A script that moves HOME for a child it runs, handed no git or gh, is not a push: it passes.
+#[test]
+fn guard_gaps_shell_lets_a_hermetic_env_runner_through() {
+    let world = World::with(&[
+        ("env", "HOME", "/home/ann"),
+        ("files", "/w/scripts/hermetic.ts", HERMETIC_RUNNER),
+    ]);
+    for command in [
+        "bun scripts/hermetic.ts bun test packages/a",
+        "bun scripts/hermetic.ts",
+    ] {
+        assert_eq!(check(command, &world, &ann()), None, "{command}");
+        assert_eq!(
+            check(command, &world, &main_session()),
+            None,
+            "main: {command}"
+        );
+    }
+}
+
+/// The same runner handed git or gh, or code naming them, still relocates the config a push reads.
+#[test]
+fn guard_gaps_shell_refuses_a_hermetic_env_runner_given_git() {
+    let world = World::with(&[
+        ("env", "HOME", "/home/ann"),
+        ("files", "/w/scripts/hermetic.ts", HERMETIC_RUNNER),
+        (
+            "files",
+            "/w/scripts/push.ts",
+            "#!/usr/bin/env bun\nconst env = { ...process.env };\nenv.HOME = '/tmp/h';\nBun.spawn(['git', 'push'], { env });\n",
+        ),
+    ]);
+    for command in [
+        "bun scripts/hermetic.ts git push origin feat",
+        "bun scripts/hermetic.ts gh pr view 1",
+        "bun scripts/push.ts",
+    ] {
+        assert_eq!(
+            check(command, &world, &ann()),
+            Some("git-config-injected"),
+            "{command}"
+        );
+    }
+}
+
+/// A `GIT_CONFIG_*` variable set by a script is refused whatever it is run with.
+#[test]
+fn guard_gaps_shell_refuses_git_config_env_in_a_script_without_git() {
+    let world = World::with(&[
+        ("env", "HOME", "/home/ann"),
+        (
+            "files",
+            "/w/scripts/cfg.ts",
+            "#!/usr/bin/env bun\nconst env = { ...process.env };\nenv.GIT_CONFIG_COUNT = '1';\nBun.spawn(process.argv.slice(2), { env });\n",
+        ),
+    ]);
+    assert_eq!(
+        check("bun scripts/cfg.ts bun test", &world, &ann()),
+        Some("git-config-injected")
+    );
+}
