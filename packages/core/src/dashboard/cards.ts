@@ -7,6 +7,7 @@ import type { Vocab } from "@overlord/api/vocab";
 import type { ScreenEntry } from "../plugins/registry";
 import { word } from "../vocab";
 import type { DashboardItem } from "./items";
+import { rowsOfSize, type Size } from "./layout";
 import {
   type Day,
   inQueue,
@@ -23,6 +24,11 @@ export type DashboardCard =
   | { readonly kind: "week"; readonly item: DashboardItem; readonly days: readonly Day[] }
   | { readonly kind: "merge"; readonly item: DashboardItem; readonly mix: MergeMix }
   | { readonly kind: "plugin"; readonly item: DashboardItem; readonly screen: ScreenEntry };
+
+/** What a card is before the user sizes it: one column wide; a plugin card's declared `size` sets its rows. */
+export function defaultSize(card: DashboardCard): Size {
+  return { h: card.kind === "plugin" ? rowsOfSize(card.screen.card?.size) : 2, w: 1 };
+}
 
 function counted(parts: readonly [number, string][]): string[] {
   return parts.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);

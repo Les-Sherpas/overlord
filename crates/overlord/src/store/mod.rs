@@ -2,6 +2,7 @@
 //! the functions that read and write them over `&Db`. Each later layer adds its own table group's module.
 
 pub mod asks;
+pub mod dashboard;
 pub mod history;
 pub mod host_alerts;
 pub mod job_state;

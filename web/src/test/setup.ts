@@ -18,6 +18,13 @@ configure({ asyncUtilTimeout: 4000 });
 setPlatform(webPlatform);
 setHtmlParser(browserHtmlParser);
 
+// jsdom has none: the dashboard measures its width with one. Assigned, not stubbed, so a test's `unstubAllGlobals` keeps it;
+// a test that needs a size sets its own.
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
 beforeEach(() => {
   FakeEventSource.all = [];
   vi.stubGlobal("EventSource", FakeEventSource);

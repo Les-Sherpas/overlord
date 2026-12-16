@@ -52,6 +52,7 @@ mod api_artifacts;
 mod api_auth;
 mod api_auth_guards;
 mod api_commands;
+mod api_dashboard;
 mod api_events;
 mod api_files;
 mod api_followups;
