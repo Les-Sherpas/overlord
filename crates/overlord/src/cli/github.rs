@@ -1,4 +1,4 @@
-//! `overlord git-credential <get|store|erase>` and `overlord gh-shim -- <gh args>`: an isolated session's GitHub access.
+//! `overlord git-credential <get|store|erase>` and `overlord gh-shim -- <gh args>`: a session's GitHub access.
 //! The session holds no GitHub credential; both ask overlordd for a token to one repository (`POST /api/github/token`,
 //! as the session's own token proves it) and hand it to `git` (the credential-helper protocol on stdout) or to the real
 //! `gh` (`GH_TOKEN` in its environment alone). Plain commands, as `overlord lavish` is (`client::run` runs them before

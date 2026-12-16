@@ -10,7 +10,7 @@ name: overlord-node
 services:
   # `overlord daemon --node <central>` (the image's entrypoint role `overlord`, under the image's tini as pid 1, which
   # the daemon's supervised() check needs as its parent: no `init: true`, which would put a second init above it).
-  # Sessions run as `overlord` (no session pool). The Mac's home is mounted at its own path, so a session's replica is
+  # Sessions run as `overlord`. The Mac's home is mounted at its own path, so a session's replica is
   # the Mac's files; grants and confirms reach Touch ID through the helper's socket.
   node:
     image: ${OVERLORD_SERVER_IMAGE:?run through overlord-mac-node, which pins the image}
@@ -24,7 +24,6 @@ services:
     security_opt: [no-new-privileges:true, seccomp=unconfined]
     environment:
       TZ: ${TZ:-UTC}
-      OVERLORD_SESSION_POOL_SIZE: "0"
       OVERLORD_NODE_HOME: ${OVERLORD_NODE_HOME:?OVERLORD_NODE_HOME is unset in node.env}
       OVERLORD_NODE_HELPER_SOCKET: /run/overlord-mac-helper/helper.sock
       OVERLORD_NODE_UPGRADE_DIR: /var/lib/overlord-node-upgrade

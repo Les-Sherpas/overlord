@@ -8,7 +8,7 @@
 #   overlord-stack up                        `up -d` on the pinned digests, wait for overlordd
 #   overlord-stack rollback                  the digests before the last upgrade, `up -d`
 #   overlord-stack follow                    the Upgrade now job: upgrade to the release overlordd queued (systemd)
-#   overlord-stack keys                      mint the Mimic hub keys that are missing (overlordd's, the sessions', Vigie's)
+#   overlord-stack keys                      mint the Mimic hub keys that are missing (overlordd's, Vigie's)
 #   overlord-stack mimic-login [code#state]  connect a Claude account to the hub: prints the sign-in link, takes the code
 #   overlord-stack status                    the services, their state and health
 #   overlord-stack compose <args...>         `docker compose` on the stack, with its env files
@@ -336,7 +336,7 @@ mimic_login() {
   die "the hub still answers /v1/models $said: $(hub_refusal)"
 }
 
-# The Mimic keys overlord-ansible's roles mimic_hub, session_isolation (mimic.yml) and vigie minted. Each is minted again
+# The Mimic keys overlord-ansible's roles mimic_hub and vigie minted. Each is minted again
 # only when its file is gone or the hub's entry has the wrong access level.
 keys() {
   local owner levels instances state=/var/lib/overlord/.local/state/overlord
@@ -368,14 +368,6 @@ keys() {
         say "node $n: gateway minted by $owner"
       fi
     done
-  fi
-  if [ "$levels" = 1 ]; then
-    local gw=/var/lib/overlord-sessions/.shared/mimic-gateway-key sessions=$owner-sessions
-    if [ ! -s "$gw" ] || [ "$(access "$sessions")" != gateway ]; then
-      [ -n "$(access "$sessions")" ] && hub instance remove "$sessions" >/dev/null
-      write_key "$gw" overlord:overlord-agents 0640 "$(hub instance add "$sessions" --access gateway)"
-      say "minted the sessions' gateway key"
-    fi
   fi
   if [ "$(setting VIGIE_ENABLED)" = 1 ]; then
     local vk=/var/lib/overlord/.local/state/vigie/mimic-key

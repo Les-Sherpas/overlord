@@ -64,9 +64,9 @@ The node reaches the helper when `OVERLORD_NODE_HELPER_SOCKET` names the socket 
 `docker/mac-node/compose.yml`, project `overlord-node`, run by `overlord-mac-node` from
 `~/.local/share/overlord-mac-node` (compose.yml and the host script come out of the verified image, as on a server):
 
-- `node`: the `overlord-server` image, entrypoint role `overlord` with `--node`, `OVERLORD_SESSION_POOL_SIZE=0`
-  (sessions run as `overlord`, as the native node's ran as the user). Default bridge network (OrbStack's host network
-  is the VM's, not the Mac's). `cap_drop: [ALL]` plus the entrypoint's `SETUID, SETGID, KILL`, `no-new-privileges`,
+- `node`: the `overlord-server` image, entrypoint role `overlord` with `--node` (sessions run as `overlord`, as the
+  native node's ran as the user). Default bridge network (OrbStack's host network
+  is the VM's, not the Mac's). `cap_drop: [ALL]` plus the entrypoint's `SETUID, SETGID`, `no-new-privileges`,
   no limit (OrbStack's VM size is the cap).
 - Mounts: the named volume `node-home` at `/var/lib/overlord` (state, identity, `op`'s and omp's config, cargo and bun
   caches: on the VM's disk); the user's home (`OVERLORD_NODE_HOST_HOME`, default `$HOME`) at its own path, and the

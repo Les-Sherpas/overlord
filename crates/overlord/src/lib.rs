@@ -33,7 +33,6 @@ pub mod github_app;
 pub mod github_broker;
 pub mod guard;
 pub mod hindsight;
-pub mod isolation;
 pub mod jobs;
 pub mod lavish;
 pub mod locks;

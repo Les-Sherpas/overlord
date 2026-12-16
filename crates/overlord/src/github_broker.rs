@@ -1,4 +1,4 @@
-//! The GitHub tokens overlordd hands its sessions (`POST /api/github/token`): an isolated session holds no GitHub
+//! The GitHub tokens overlordd hands its sessions (`POST /api/github/token`): a session holds no GitHub
 //! credential of its own, so its `git` (through `overlord git-credential`) and its `gh` (through `overlord gh-shim`) ask
 //! overlordd for one, per repository. Where a token comes from is a [`GithubTokenSource`]; overlordd's is a
 //! [`LiveTokenSource`], which reads [`TOKEN_SOURCE_SETTING`] on every ask so a change applies without a restart.

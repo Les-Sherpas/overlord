@@ -97,7 +97,6 @@ fn options(
         access: None,
         records: None,
         events: None,
-        users: None,
     }
 }
 
@@ -445,7 +444,6 @@ async fn adopts_the_previous_releases_store_reaping_its_orphan_and_dropping_its_
                 .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect(),
             cwd: &fake.root().to_string_lossy(),
-            run_as: None,
         })
         .unwrap();
     let orphan_pid = orphan.pid;

@@ -103,10 +103,6 @@ const OMP_CREDENTIAL_KEY_FILE: &str = "OMP_CREDENTIAL_KEY_FILE";
 /// omp's variable forcing credentials in `agent.db` to be encrypted (`1`), even in a store that holds only plaintext.
 const OMP_AUTH_ENCRYPT: &str = "OMP_AUTH_ENCRYPT";
 
-/// omp's variable (`1`) keeping group access on its agent dir and `agent.db` (setgid `2770`, `0660`) where it would
-/// otherwise reset them to owner-only `0700`/`0600` on every open.
-const OMP_AGENT_DIR_SHARED_GROUP: &str = "OMP_AGENT_DIR_SHARED_GROUP";
-
 /// The variable an omp child gets naming Overlord's executable: an absolute path an `mcp.json` entry can run as
 /// `${OVERLORD_EXE}`.
 pub const OVERLORD_EXE_VAR: &str = "OVERLORD_EXE";
@@ -132,8 +128,7 @@ pub fn overlord_exe(env: &Env) -> String {
 pub struct OmpLaunch {
     /// `[<omp>, "--config", <overlay>, "-e", <ext>, …]`.
     pub argv: Vec<String>,
-    /// `PI_CODING_AGENT_DIR`, `OMP_DAEMON_DIR`, `OMP_CREDENTIAL_KEY_FILE`, `OMP_AUTH_ENCRYPT`, `OVERLORD_EXE`, and
-    /// `OMP_AGENT_DIR_SHARED_GROUP` under session isolation.
+    /// `PI_CODING_AGENT_DIR`, `OMP_DAEMON_DIR`, `OMP_CREDENTIAL_KEY_FILE`, `OMP_AUTH_ENCRYPT` and `OVERLORD_EXE`.
     pub env: BTreeMap<String, String>,
     /// Removed from the child's environment: `OMPCODE`, `OMP_PROFILE`, `PI_PROFILE`, `OMP_DAEMON_TCP`.
     pub unset: Vec<String>,
@@ -456,8 +451,7 @@ fn ensure_extensions(dir: &Path) -> Result<(), Error> {
 /// file is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Contained {
-    /// `PI_CODING_AGENT_DIR`, `OMP_DAEMON_DIR`, `OMP_CREDENTIAL_KEY_FILE`, `OMP_AUTH_ENCRYPT`, and
-    /// `OMP_AGENT_DIR_SHARED_GROUP` under session isolation.
+    /// `PI_CODING_AGENT_DIR`, `OMP_DAEMON_DIR`, `OMP_CREDENTIAL_KEY_FILE`, and `OMP_AUTH_ENCRYPT`.
     pub env: BTreeMap<String, String>,
     /// `OMPCODE`, `OMP_PROFILE`, `PI_PROFILE`, `OMP_DAEMON_TCP`, and the vault's variables
     /// ([`overlord_core::env::vault_names`]): no agent opens a password manager on its own.
@@ -468,7 +462,7 @@ pub struct Contained {
 /// bases, as the user's environment sets them) is left as it is: the browser relay's endpoints are where Chrome's native
 /// host writes them, and one native addon per omp version serves every omp of the user.
 pub fn contained(env: &Env) -> Contained {
-    let mut vars = BTreeMap::from([
+    let vars = BTreeMap::from([
         (
             "PI_CODING_AGENT_DIR".to_owned(),
             agent_dir(env).to_string_lossy().into_owned(),
@@ -483,12 +477,6 @@ pub fn contained(env: &Env) -> Contained {
         ),
         (OMP_AUTH_ENCRYPT.to_owned(), "1".to_owned()),
     ]);
-    // Under isolation every agent dir omp opens is a `2770` group dir: the shared one (`overlord:<main user>`), which
-    // overlordd and the main sessions both open, and a non-main session's own. Owner-only hardening by any of them
-    // locks the others out.
-    if crate::isolation::IsolationConfig::from_env(env).is_some() {
-        vars.insert(OMP_AGENT_DIR_SHARED_GROUP.to_owned(), "1".to_owned());
-    }
     let unset = PROFILE_VARS
         .iter()
         .chain([OMP_DAEMON_TCP].iter())
@@ -565,31 +553,6 @@ mod tests {
             assert_eq!(session[name], contained[name], "{name}");
             assert_eq!(login[name], contained[name], "{name}");
         }
-    }
-
-    #[test]
-    fn omp_keeps_group_access_on_its_agent_dir_only_under_session_isolation() {
-        let dir = tempfile::tempdir().unwrap();
-        let env = env_in(dir.path());
-        assert!(
-            !contained(&env)
-                .env
-                .contains_key("OMP_AGENT_DIR_SHARED_GROUP")
-        );
-        let isolated = env.with("OVERLORD_SESSION_USERS", "overlord-s1,overlord-s2");
-        let expected = cfg!(target_os = "linux").then_some("1");
-        assert_eq!(
-            contained(&isolated)
-                .env
-                .get("OMP_AGENT_DIR_SHARED_GROUP")
-                .map(String::as_str),
-            expected
-        );
-        let login = ensure(&isolated, "/bin/overlord", false).unwrap().env;
-        assert_eq!(
-            login.get("OMP_AGENT_DIR_SHARED_GROUP").map(String::as_str),
-            expected
-        );
     }
 
     #[test]

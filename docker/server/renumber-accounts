@@ -16,10 +16,6 @@ apply=0
 # name uid gid (the group of the same name), as docker/server/Dockerfile makes them.
 wanted() {
   echo "overlord 1000 1000"
-  echo "overlord-agents - 2000"
-  echo "overlord-code 2001 2001"
-  echo "overlord-main 2002 2002"
-  for n in $(seq -w 1 32); do echo "overlord-s$n 21$n 21$n"; done
   echo "overlord-chrome 2200 -"
   echo "overlord-cdp - 2201"
   echo "mimic 2300 2300"

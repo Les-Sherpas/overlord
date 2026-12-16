@@ -7,7 +7,7 @@
 #   ecluse  the merge queue alone (git, its binary), for the shared GKE cluster; linux/amd64 only
 # Build context: this directory. Two inputs are not in git:
 #   dist/    the /opt/overlord tree of the release (bin/overlord, web/dist, version.json): the `overlord` deb's, unpacked
-#            by scripts/ci/linux-server-image.sh; docker/server/ci-isolation.sh lays out a CI build instead
+#            by scripts/ci/linux-server-image.sh
 #   vendor/  the releases pinned below (proxyd, Vigie, omp), fetched by docker/server/fetch-vendor for one
 #            architecture; each one absent for the built architecture is left out of the image, and REQUIRE_VENDOR=1
 #            (the release build) refuses that
@@ -193,18 +193,13 @@ RUN apt-get update \
  && ln -s /usr/bin/fdfind /usr/local/bin/fd \
  && rm -rf /var/lib/apt/lists/*
 # The accounts (spec §3): fixed ids, so the host's files and these agree; docker/server/check-pins checks them
-# (its plan lists them too: change both) against each other and the base image before any build. 32 pool users; OVERLORD_SESSION_POOL_SIZE
-# picks how many overlordd leases.
-RUN account() { groupadd -g "$2" "$1"; useradd -r -u "$2" -g "$1" -G overlord-agents -d "$3" -M -s /usr/sbin/nologin "$1"; }; \
-    groupadd -g 1000 overlord && groupadd -g 2000 overlord-agents && groupadd -g 2201 overlord-cdp \
+# (its plan lists them too: change both) against each other and the base image before any build.
+RUN groupadd -g 1000 overlord && groupadd -g 2201 overlord-cdp \
  && useradd -u 1000 -g overlord -d /var/lib/overlord -M -s /usr/bin/zsh overlord \
- && account overlord-code 2001 /var/lib/overlord-code \
- && account overlord-main 2002 /var/lib/overlord-slots/overlord-main \
- && for n in $(seq -w 1 32); do account "overlord-s$n" "21$n" "/var/lib/overlord-slots/overlord-s$n"; done \
  && useradd -r -u 2200 -g overlord-cdp -d /var/lib/overlord-chrome -M -s /usr/sbin/nologin overlord-chrome \
  && groupadd -g 2300 mimic && useradd -r -u 2300 -g mimic -d /var/lib/mimic -M -s /usr/sbin/nologin mimic \
  && groupadd -g 2400 caddy && useradd -r -u 2400 -g caddy -d /var/lib/caddy -M -s /usr/sbin/nologin caddy \
- && usermod -aG "overlord-agents,overlord-cdp,overlord-main,$(seq -f 'overlord-s%02g' -s, 1 32)" overlord \
+ && usermod -aG overlord-cdp overlord \
  && passwd -l overlord >/dev/null
 
 COPY --from=tools /out/ /
@@ -245,7 +240,7 @@ RUN --mount=type=bind,source=vendor,target=/tmp/vendor \
 
 # The release's /opt/overlord (dist/), and the stack's own files.
 COPY dist/ /opt/overlord/
-COPY share-tree.sh setup entrypoint overlord-stack renumber-accounts daemon-settings.py vigie-pair.py vigie-seed.py \
+COPY setup entrypoint overlord-stack renumber-accounts daemon-settings.py vigie-pair.py vigie-seed.py \
      /usr/local/lib/overlord-server/
 COPY compose.yml Caddyfile shell/zshrc /usr/local/share/overlord-server/
 # A Mac node's helper side (docs/specs/2026-12-15-mac-node-compose.md), which its host script takes out of the image.
@@ -255,7 +250,7 @@ RUN chmod 0755 /usr/local/lib/overlord-server/* \
  && test -x /opt/overlord/bin/ecluse \
  && ln -s /opt/overlord/bin/overlord /usr/local/bin/overlord \
  && ln -s /opt/overlord/bin/ecluse /usr/local/bin/ecluse \
- && install -d -m 0755 /var/lib/overlord /var/lib/overlord-sessions /var/lib/overlord-slots /var/lib/overlord-code \
+ && install -d -m 0755 /var/lib/overlord \
       /var/lib/mimic /var/lib/caddy /var/lib/overlord-chrome /run/overlord-chrome /etc/overlord
 
 ENV PATH=/usr/local/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \

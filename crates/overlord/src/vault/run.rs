@@ -48,18 +48,6 @@ pub struct Run {
     pub stdin: Option<Template>,
     pub cwd: PathBuf,
     pub timeout: Duration,
-    /// The calling session's own Unix user under session isolation: the command runs as it, never as overlordd's.
-    pub run_as: Option<RunAs>,
-}
-
-/// Who a `with_credentials` command runs as under session isolation, and its area's directories.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunAs {
-    pub user: String,
-    /// The area's `home/` (`HOME`).
-    pub home: PathBuf,
-    /// The area's `tmp/`, group the session user's: where the `file` entries are written, `0640`.
-    pub tmp: PathBuf,
 }
 
 impl Run {
@@ -138,18 +126,13 @@ struct Started {
     signal_group: Box<dyn Fn(Signal) + Send + Sync>,
 }
 
-/// `argv` with exactly `vars`, in `cwd`, leading a process group of its own: as overlordd's user, or as `run_as`'s
-/// through the spawner (session isolation).
+/// `argv` with exactly `vars`, in `cwd`, leading a process group of its own, as overlordd's user.
 fn start(
     argv: &[String; 3],
     vars: &BTreeMap<String, String>,
     cwd: &std::path::Path,
     stdin: bool,
-    run_as: Option<&RunAs>,
 ) -> Result<Started, Error> {
-    if let Some(run_as) = run_as {
-        return start_as(argv, vars, cwd, stdin, run_as);
-    }
     let [program, flag, command] = argv;
     let mut child = tokio::process::Command::new(program)
         .arg(flag)
@@ -182,74 +165,6 @@ fn start(
         exit: Box::pin(async move { child.wait().await }),
         signal_group: Box::new(move |signal| signal_group(group, signal)),
     })
-}
-
-#[cfg(target_os = "linux")]
-fn start_as(
-    argv: &[String; 3],
-    vars: &BTreeMap<String, String>,
-    cwd: &std::path::Path,
-    stdin: bool,
-    run_as: &RunAs,
-) -> Result<Started, Error> {
-    let client = crate::isolation::daemon_spawner().ok_or_else(|| {
-        Error::refused(
-            "session isolation: no spawner runs: with_credentials cannot run as the session's user",
-        )
-    })?;
-    let internal =
-        |e: std::io::Error| Error::internal(format!("with_credentials as {}: {e}", run_as.user));
-    let (stdin_r, stdin_w) = std::io::pipe().map_err(internal)?;
-    let (stdout_r, stdout_w) = std::io::pipe().map_err(internal)?;
-    let (stderr_r, stderr_w) = std::io::pipe().map_err(internal)?;
-    let child_stdin: std::os::fd::OwnedFd = if stdin {
-        stdin_r.into()
-    } else {
-        std::fs::File::open("/dev/null").map_err(internal)?.into()
-    };
-    let started = client
-        .spawn(
-            &run_as.user,
-            argv,
-            vars,
-            &cwd.to_string_lossy(),
-            true,
-            [child_stdin, stdout_w.into(), stderr_w.into()],
-        )
-        .map_err(internal)?;
-    let pid = started.pid;
-    let stdin: Option<Box<dyn AsyncWrite + Send + Unpin>> = if stdin {
-        Some(Box::new(
-            tokio::net::unix::pipe::Sender::from_owned_fd(stdin_w.into()).map_err(internal)?,
-        ))
-    } else {
-        None
-    };
-    let signaller = client.clone();
-    Ok(Started {
-        stdin,
-        stdout: Box::new(
-            tokio::net::unix::pipe::Receiver::from_owned_fd(stdout_r.into()).map_err(internal)?,
-        ),
-        stderr: Box::new(
-            tokio::net::unix::pipe::Receiver::from_owned_fd(stderr_r.into()).map_err(internal)?,
-        ),
-        exit: Box::pin(started.exited()),
-        signal_group: Box::new(move |signal| {
-            signaller.signal(pid, signal, true);
-        }),
-    })
-}
-
-#[cfg(not(target_os = "linux"))]
-fn start_as(
-    _argv: &[String; 3],
-    _vars: &BTreeMap<String, String>,
-    _cwd: &std::path::Path,
-    _stdin: bool,
-    _run_as: &RunAs,
-) -> Result<Started, Error> {
-    Err(Error::refused("session isolation runs on Linux only"))
 }
 
 /// Signal `group`; one already gone is no error.
@@ -296,24 +211,17 @@ fn env_of(run: &Run, values: &BTreeMap<String, Vec<u8>>) -> Result<Vec<(String, 
         .collect()
 }
 
-/// A fresh directory holding each `file` entry, filled byte for byte: the paths, by variable name. `0700`/`0600`;
-/// `0750`/`0640` in a session's area (`shared`), whose setgid `tmp/` gives them the session user's group alone.
+/// A fresh directory holding each `file` entry, filled byte for byte: the paths, by variable name. `0700`/`0600`.
 fn write_files(
     run: &Run,
     values: &BTreeMap<String, Vec<u8>>,
     tmp: &std::path::Path,
-    shared: bool,
 ) -> Result<(tempfile::TempDir, Vec<(String, String)>), Error> {
-    let (dir_mode, file_mode) = if shared {
-        (0o750, 0o640)
-    } else {
-        (0o700, 0o600)
-    };
     let dir = tempfile::Builder::new()
         .prefix("overlord-credentials-")
         .tempdir_in(tmp)
         .map_err(|e| Error::io(tmp, &e))?;
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(dir_mode))
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
         .map_err(|e| Error::io(dir.path(), &e))?;
     let mut paths = Vec::with_capacity(run.files.len());
     for (index, (name, template)) in run.files.iter().enumerate() {
@@ -321,7 +229,7 @@ fn write_files(
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(file_mode)
+            .mode(0o600)
             .open(&path)
             .map_err(|e| Error::io(&path, &e))?;
         file.write_all(&template.fill(values))
@@ -350,46 +258,17 @@ pub async fn run(
         )));
     }
     let env = env_of(run, values)?;
-    let tmp = run
-        .run_as
-        .as_ref()
-        .map_or_else(|| base.tmpdir(), |r| r.tmp.clone());
-    let (dir, paths) = write_files(run, values, &tmp, run.run_as.is_some())?;
+    let (dir, paths) = write_files(run, values, &base.tmpdir())?;
     let stripped = overlord_core::env::vault_names(base);
     let mut vars: BTreeMap<String, String> = base
         .vars()
         .filter(|(name, _)| !stripped.iter().any(|s| s == name))
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
-    if let Some(run_as) = &run.run_as {
-        for name in [
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-            "XDG_STATE_HOME",
-            "XDG_CACHE_HOME",
-            "GH_CONFIG_DIR",
-            overlord_core::exec::CODE_GIT_VAR,
-        ] {
-            vars.remove(name);
-        }
-        let text = |p: &std::path::Path| p.to_string_lossy().into_owned();
-        vars.insert("HOME".to_owned(), text(&run_as.home));
-        vars.insert("USER".to_owned(), run_as.user.clone());
-        vars.insert("LOGNAME".to_owned(), run_as.user.clone());
-        for name in ["TMPDIR", "TMP", "TEMP"] {
-            vars.insert(name.to_owned(), text(&run_as.tmp));
-        }
-    }
     vars.extend(env);
     vars.extend(paths);
     let argv = ["/bin/bash".to_owned(), "-c".to_owned(), run.command.clone()];
-    let mut child = start(
-        &argv,
-        &vars,
-        &run.cwd,
-        run.stdin.is_some(),
-        run.run_as.as_ref(),
-    )?;
+    let mut child = start(&argv, &vars, &run.cwd, run.stdin.is_some())?;
     if let (Some(template), Some(mut stdin)) = (&run.stdin, child.stdin.take()) {
         let bytes = template.fill(values);
         // Its own task: a command that does not read its stdin must not hold the run.
@@ -484,7 +363,6 @@ mod tests {
             stdin: Some(Template::parse("{{op://V/I/pw}}").unwrap()),
             cwd: cwd.to_path_buf(),
             timeout: Duration::from_secs(20),
-            run_as: None,
         }
     }
 
@@ -556,7 +434,6 @@ mod tests {
             stdin: Some(Template::parse("{{op://V/I/p12}}").unwrap()),
             cwd: tmp.path().to_path_buf(),
             timeout: Duration::from_secs(20),
-            run_as: None,
         };
         let cleaner = Cleaner::new();
         let ran = run(&binary, &values, &base(tmp.path()), &cleaner)
