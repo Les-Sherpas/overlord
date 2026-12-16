@@ -8,10 +8,10 @@ import { RotateCwIcon } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useScheme } from "@/components/useScheme";
 import { DockRow } from "@/features/dock/DockRow";
 import { ArtifactFrameView } from "./ArtifactFrameView";
 import { closedWords, type Failure, failureOf, STATE_BADGE } from "./states";
-import { useScheme } from "./useScheme";
 
 const IGNORED = () => {};
 

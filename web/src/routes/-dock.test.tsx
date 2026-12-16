@@ -383,7 +383,7 @@ describe("the right dock", () => {
 
   it("opens an artifact a session publishes in the Artifacts tab of the window already open, the focus left where it was", async () => {
     const router = await openAt("/");
-    await screen.findByRole("tab", { name: /^Brief/u });
+    await tab("Dashboard");
     const stream = await waitFor(() => {
       const found = FakeEventSource.all.find((s) => s.url.includes("/api/stream?"));
       expect(found).toBeDefined();

@@ -3,9 +3,11 @@
 //! through [`Shows::show`], which says whether any page of that workspace heard it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::broadcast;
+
+use crate::locks::lock;
 
 /// Publishes a page may still have to take before it is told it fell behind (a missed one is in the Brief anyway).
 const LAG: usize = 16;
@@ -37,7 +39,7 @@ impl Default for Shows {
 
 impl Shows {
     fn pages(&self) -> MutexGuard<'_, HashMap<String, usize>> {
-        self.pages.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.pages)
     }
 
     /// A page of `workspace` that opens what is published from now on.
