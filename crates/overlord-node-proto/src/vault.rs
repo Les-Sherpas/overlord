@@ -99,6 +99,38 @@ pub fn items_problem(items: &[String]) -> Option<String> {
     })
 }
 
+/// The item `item` names, as a grant keeps it: trimmed, and a ref (`op://<vault>/<item>[/<field>…]`,
+/// `bw://<id>[/<field>]`) read as the item it is a ref of (`<vault>/<item>`, `<id>`), since a grant covers whole items.
+pub fn grant_item(item: &str) -> String {
+    let item = item.trim();
+    if let Some(rest) = item.strip_prefix("op://") {
+        let mut segments = rest.split('/');
+        if let (Some(vault), Some(name)) = (segments.next(), segments.next())
+            && !vault.trim().is_empty()
+            && !name.trim().is_empty()
+        {
+            return format!("{vault}/{name}");
+        }
+    } else if let Some(rest) = item.strip_prefix("bw://") {
+        let id = rest.split('/').next().unwrap_or_default();
+        if !id.trim().is_empty() {
+            return id.to_owned();
+        }
+    }
+    item.to_owned()
+}
+
+/// `items` as a grant keeps them ([`grant_item`]), each once, ignoring case, in their first order.
+pub fn grant_items(items: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::with_capacity(items.len());
+    for item in items.iter().map(|item| grant_item(item)) {
+        if !kept.iter().any(|k| k.to_lowercase() == item.to_lowercase()) {
+            kept.push(item);
+        }
+    }
+    kept
+}
+
 /// Whether a grant covering `granted` covers every one of `asked`: each equal to one of `granted`, ignoring case and
 /// surrounding spaces.
 pub fn items_cover(granted: &[String], asked: &[String]) -> bool {
