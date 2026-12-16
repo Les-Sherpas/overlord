@@ -11,10 +11,10 @@ import {
 } from "./delivery";
 
 describe("the destination of a message", () => {
-  it("is Steer by default while a turn runs, a new turn (nothing) when idle", () => {
-    expect([deliveryOf(null, true), deliveryOf("queue", true), deliveryOf(null, false)]).toEqual([
-      "steer",
+  it("is Queue by default while a turn runs, a new turn (nothing) when idle", () => {
+    expect([deliveryOf(null, true), deliveryOf("steer", true), deliveryOf(null, false)]).toEqual([
       "queue",
+      "steer",
       null,
     ]);
   });
@@ -32,7 +32,7 @@ describe("the destination of a message", () => {
     expect(streamingOf(null)).toBeUndefined();
   });
 
-  it("inverts for Ctrl+Enter: Queue steers, Steer and Stop & send queue", () => {
+  it("inverts for Ctrl+Enter or ⌘Enter: Queue steers, Steer and Stop & send queue", () => {
     expect((["steer", "queue", "stop"] as const).map(invertedOf)).toEqual([
       "queue",
       "steer",

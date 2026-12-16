@@ -1,22 +1,22 @@
 import type { Delivery } from "@overlord/core/chat/delivery";
 import type { Builtins } from "@overlord/core/chat/useBuiltins";
-import { CornerDownRightIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { CompactDialog } from "@/features/usage/CompactDialog";
-import { ActionButton } from "./ActionButton";
+import { ActionButton, DELIVERY_ICONS } from "./ActionButton";
 import { NewConversationDialog } from "./NewConversationDialog";
 import { RouteChooser, RouteControl } from "./RouteControl";
 import { TreeDialog } from "./TreeDialog";
 
-/** The sigil before the box: the shell's `❯`, or a steer's arrow while a turn runs. */
-export function PromptSigil({ busy }: { readonly busy: boolean }) {
+/** The sigil before the box: the shell's `❯`, or the checked destination's glyph while a turn runs. */
+export function PromptSigil({ route }: { readonly route: Delivery | null }) {
+  const Icon = route === null ? null : DELIVERY_ICONS[route];
   return (
     <span aria-hidden="true" className="shrink-0 pt-0.5 text-primary">
-      {busy ? (
-        <CornerDownRightIcon className="size-3.75" />
-      ) : (
+      {Icon === null ? (
         // The shell's prompt, in the mono: the box is where the owner types.
         <span className="font-mono text-base leading-none font-semibold">❯</span>
+      ) : (
+        <Icon className="size-3.75" />
       )}
     </span>
   );

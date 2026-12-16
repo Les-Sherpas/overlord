@@ -1,4 +1,9 @@
-import { DELIVERY_SAID, DELIVERY_WORDS, type Delivery } from "@overlord/core/chat/delivery";
+import {
+  DEFAULT_DELIVERY,
+  DELIVERY_SAID,
+  DELIVERY_WORDS,
+  type Delivery,
+} from "@overlord/core/chat/delivery";
 import { cn } from "cn";
 import { ChevronDownIcon, ClockIcon, CornerDownRightIcon, SquareIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -54,7 +59,7 @@ export function RouteControl({
         if (disabled) {
           return;
         }
-        const here = SEGMENTS.findIndex((segment) => segment.value === (value ?? "steer"));
+        const here = SEGMENTS.findIndex((segment) => segment.value === (value ?? DEFAULT_DELIVERY));
         const to =
           event.key === "ArrowRight" || event.key === "ArrowDown"
             ? (here + 1) % SEGMENTS.length
@@ -78,7 +83,7 @@ export function RouteControl({
       role="radiogroup"
     >
       {SEGMENTS.map(({ icon: Icon, value: destination }) => {
-        const checked = (value ?? "steer") === destination;
+        const checked = (value ?? DEFAULT_DELIVERY) === destination;
         const danger = destination === "stop";
         const name = `${DELIVERY_WORDS[destination]}: ${DELIVERY_SAID[destination]}`;
         return (
@@ -112,7 +117,7 @@ export function RouteControl({
 
 /**
  * The same choice on a phone, where three bare glyphs at a finger's size would crowd out the model and say nothing
- * without a hover: one 44px chooser naming the checked destination in a word ("Steer ▾", Stop & send on the danger
+ * without a hover: one 44px chooser naming the checked destination in a word ("Queue ▾", Stop & send on the danger
  * triplet), opening a sheet of the three with their sentences. Send beside it then needs only its arrow.
  */
 export function RouteChooser({
@@ -129,7 +134,7 @@ export function RouteChooser({
   if (!busy) {
     return null;
   }
-  const checked = value ?? "steer";
+  const checked = value ?? DEFAULT_DELIVERY;
   const Icon = SEGMENTS.find((segment) => segment.value === checked)?.icon ?? CornerDownRightIcon;
   return (
     <DropdownMenu>

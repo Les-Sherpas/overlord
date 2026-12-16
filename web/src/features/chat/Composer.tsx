@@ -2,6 +2,7 @@ import type { PromptBody } from "@overlord/api/client/types.gen";
 import { chipHint, chipSpoken, fromWire } from "@overlord/core/chat/chips";
 import { type PendingCitation, withCited } from "@overlord/core/chat/cite";
 import { completionEdit } from "@overlord/core/chat/completionEdit";
+import type { Delivery } from "@overlord/core/chat/delivery";
 import type { ChatState } from "@overlord/core/chat/fold";
 import type { Suggestion } from "@overlord/core/chat/suggestion";
 import { useBuiltins } from "@overlord/core/chat/useBuiltins";
@@ -57,7 +58,7 @@ import { useSuggestionAnchor } from "./useSuggestionAnchor";
 type Props = {
   readonly session: string;
   readonly project: string;
-  /** The agent is running a turn: Enter steers it, Esc aborts it. */
+  /** The agent is running a turn: Enter queues after it, Ctrl/⌘+Enter steers it, Esc aborts it. */
   readonly busy: boolean;
   /** The turn's start and last row, for the target line; null when not known (a story, the first frame). */
   readonly chat: ChatState | null;
@@ -86,12 +87,21 @@ type Props = {
   readonly view?: ReactNode;
 };
 
-/** What the box invites: a draft while the session is down, a steer during a turn, else a message. */
-function placeholderOf(session: string, stopped: boolean, busy: boolean): string {
+/** What the box invites: a draft while the session is down, what the checked destination does during a turn, else a message. */
+function placeholderOf(session: string, stopped: boolean, route: Delivery | null): string {
   if (stopped) {
     return `Draft a message to ${session}…`;
   }
-  return busy ? `Steer ${session}'s running turn…` : `Message ${session}…`;
+  switch (route) {
+    case null:
+      return `Message ${session}…`;
+    case "steer":
+      return `Steer ${session}'s running turn…`;
+    case "queue":
+      return `Queue a message for after ${session}'s turn…`;
+    case "stop":
+      return `Stop ${session}'s turn and send…`;
+  }
 }
 
 /**
@@ -120,9 +130,9 @@ function useFocusOnNewCitation(
  * complete as the agent reads them, pasted or dropped images and files ride along, and the excerpts it cites
  * (`cite.ts`) go with the message.
  *
- * Enter sends (steers while a turn runs), Ctrl+Enter or Ctrl+Q queues a follow-up, Esc aborts, Shift+Enter is a new
- * line; the route control chooses a destination for the next message alone, and Stop & send stops the turn after
- * admitting the message.
+ * Enter sends (queues after the turn while one runs), Ctrl+Enter or ⌘Enter takes the other destination (steers the
+ * running turn by default), Ctrl+Q queues, Esc aborts, Shift+Enter is a new line; the route control chooses a destination
+ * for the next message alone, and Stop & send stops the turn after admitting the message.
  */
 export const Composer = memo(function Composer({
   abort,
@@ -321,7 +331,7 @@ export const Composer = memo(function Composer({
             }
           }}
         >
-          <PromptSigil busy={busy} />
+          <PromptSigil route={route} />
           <div className="relative min-w-0 flex-1" ref={hinting.frame}>
             {items.length === 0 && notice !== null ? (
               <SuggestionsNotice anchor={anchor} notice={notice} />
@@ -409,7 +419,7 @@ export const Composer = memo(function Composer({
               onPointerMove={hinting.onPointerMove}
               onScroll={chips.onScroll}
               onSelect={chips.onSelect}
-              placeholder={ghost.text === null ? placeholderOf(session, stopped, busy) : ""}
+              placeholder={ghost.text === null ? placeholderOf(session, stopped, route) : ""}
               ref={input}
               role="combobox"
               rows={1}

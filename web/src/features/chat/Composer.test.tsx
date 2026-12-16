@@ -492,51 +492,54 @@ describe("Composer", () => {
     expect(screen.getByText("Not attached: q is not running")).toBeTruthy();
   });
 
-  it("steers on Enter while busy", async () => {
+  it("queues on Enter while busy, and the line under the bar says so", async () => {
     const { input, prompt, user } = setup({ busy: true });
+    expect(screen.getByText(/queues after this turn/)).toBeTruthy();
+    expect(screen.getByText(/steers instead/)).toBeTruthy();
     await user.type(input, "go left{Enter}");
-    expect(prompt).toHaveBeenCalledWith({ message: "go left", streamingBehavior: "steer" });
+    expect(prompt).toHaveBeenCalledWith({ message: "go left", streamingBehavior: "followUp" });
   });
 
-  it("queues a follow-up on Ctrl+Enter or Ctrl+Q while busy, as the agent binds them, and the line under the bar says so", async () => {
+  it("steers on Ctrl+Enter or ⌘Enter while busy, and queues on Ctrl+Q, as the agent binds it", async () => {
     const { input, prompt, user } = setup({ busy: true });
-    expect(screen.getByText(/steers the running turn at its next step/)).toBeTruthy();
-    expect(screen.getByText(/queues instead/)).toBeTruthy();
     await user.type(input, "then this{Control>}{Enter}{/Control}");
-    expect(prompt).toHaveBeenLastCalledWith({
-      message: "then this",
-      streamingBehavior: "followUp",
-    });
+    expect(prompt).toHaveBeenLastCalledWith({ message: "then this", streamingBehavior: "steer" });
+    await waitFor(() => expect(input.value).toBe(""));
+    await user.type(input, "and this{Meta>}{Enter}{/Meta}");
+    expect(prompt).toHaveBeenLastCalledWith({ message: "and this", streamingBehavior: "steer" });
     await waitFor(() => expect(input.value).toBe(""));
     await user.type(input, "and that{Control>}q{/Control}");
     expect(prompt).toHaveBeenLastCalledWith({ message: "and that", streamingBehavior: "followUp" });
-    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(prompt).toHaveBeenCalledTimes(3);
   });
 
-  it("sends Ctrl+Enter as a plain message while idle, as the agent does", async () => {
+  it("sends Ctrl+Enter or ⌘Enter as a plain message while idle, as Enter does", async () => {
     const { input, prompt, user } = setup({ busy: false });
     await user.type(input, "hello{Control>}{Enter}{/Control}");
-    expect(prompt).toHaveBeenCalledWith({ message: "hello" });
+    expect(prompt).toHaveBeenLastCalledWith({ message: "hello" });
+    await waitFor(() => expect(input.value).toBe(""));
+    await user.type(input, "again{Meta>}{Enter}{/Meta}");
+    expect(prompt).toHaveBeenLastCalledWith({ message: "again" });
   });
 
-  it("queues through the Queue destination and steers through the default one, the action naming each", async () => {
+  it("steers through the Steer destination and queues through the default one, the action naming each", async () => {
     const { input, prompt, user } = setup({ busy: true });
-    await user.type(input, "after");
-    await user.click(screen.getByRole("radio", { name: /^Queue:/u }));
-    expect(screen.getByRole("radio", { name: /^Queue:/u }).getAttribute("aria-checked")).toBe(
-      "true",
-    );
-    expect(screen.getByText(/queues after this turn/)).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Queue" }));
-    expect(prompt).toHaveBeenLastCalledWith({ message: "after", streamingBehavior: "followUp" });
-    await waitFor(() => expect(input.value).toBe(""));
-    // A destination holds for one message: the next goes back to Steer.
+    await user.type(input, "now");
+    await user.click(screen.getByRole("radio", { name: /^Steer:/u }));
     expect(screen.getByRole("radio", { name: /^Steer:/u }).getAttribute("aria-checked")).toBe(
       "true",
     );
-    await user.type(input, "now");
+    expect(screen.getByText(/steers the running turn at its next step/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Steer" }));
     expect(prompt).toHaveBeenLastCalledWith({ message: "now", streamingBehavior: "steer" });
+    await waitFor(() => expect(input.value).toBe(""));
+    // A destination holds for one message: the next goes back to Queue.
+    expect(screen.getByRole("radio", { name: /^Queue:/u }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    await user.type(input, "after");
+    await user.click(screen.getByRole("button", { name: "Queue" }));
+    expect(prompt).toHaveBeenLastCalledWith({ message: "after", streamingBehavior: "followUp" });
   });
 
   describe("omp's proposed next message", () => {
@@ -653,12 +656,12 @@ describe("Composer", () => {
         "Stop & send: stops this turn, and starts the next with your message",
       ]);
       expect(route.textContent).toBe("");
-      expect(radios[0]?.getAttribute("aria-checked")).toBe("true");
+      expect(radios[1]?.getAttribute("aria-checked")).toBe("true");
     });
 
     it.each([
-      ["Steer", null],
-      ["Queue", /^Queue:/u],
+      ["Steer", /^Steer:/u],
+      ["Queue", null],
       ["Stop & send", /^Stop & send:/u],
     ] as const)(
       "names the %s route once among the composer's buttons: the action",
@@ -690,13 +693,13 @@ describe("Composer", () => {
 
     it("moves with the arrow keys, Home and End, the focus following the checked segment, and never stops the turn", async () => {
       const { abort, user } = setup({ busy: true });
-      screen.getByRole("radio", { name: /^Steer:/u }).focus();
-      await user.keyboard("{ArrowRight}");
-      expect(screen.getByRole("radio", { name: /^Queue:/u }).getAttribute("aria-checked")).toBe(
+      screen.getByRole("radio", { name: /^Queue:/u }).focus();
+      await user.keyboard("{ArrowLeft}");
+      expect(screen.getByRole("radio", { name: /^Steer:/u }).getAttribute("aria-checked")).toBe(
         "true",
       );
-      expect(document.activeElement).toBe(screen.getByRole("radio", { name: /^Queue:/u }));
-      await user.keyboard("{ArrowRight}");
+      expect(document.activeElement).toBe(screen.getByRole("radio", { name: /^Steer:/u }));
+      await user.keyboard("{ArrowRight}{ArrowRight}");
       expect(
         screen.getByRole("radio", { name: /^Stop & send:/u }).getAttribute("aria-checked"),
       ).toBe("true");
@@ -707,13 +710,13 @@ describe("Composer", () => {
       expect(abort).not.toHaveBeenCalled();
     });
 
-    it("sends on Enter to the destination chosen: Queue queues, Stop & send stops once the message was taken", async () => {
+    it("sends on Enter to the destination chosen: Steer steers, Stop & send stops once the message was taken", async () => {
       const { abort, deliver, input, prompt, user } = setup({ busy: true });
-      await user.type(input, "after");
-      await user.click(screen.getByRole("radio", { name: /^Queue:/u }));
+      await user.type(input, "now");
+      await user.click(screen.getByRole("radio", { name: /^Steer:/u }));
       input.focus();
       await user.keyboard("{Enter}");
-      expect(prompt).toHaveBeenLastCalledWith({ message: "after", streamingBehavior: "followUp" });
+      expect(prompt).toHaveBeenLastCalledWith({ message: "now", streamingBehavior: "steer" });
       await waitFor(() => expect(input.value).toBe(""));
       await user.type(input, "drop that");
       await user.click(screen.getByRole("radio", { name: /^Stop & send:/u }));
@@ -724,24 +727,24 @@ describe("Composer", () => {
       expect(abort).not.toHaveBeenCalled();
     });
 
-    it("sends the inversion of the destination on Ctrl+Enter: Steer queues, Queue steers", async () => {
+    it("sends the inversion of the destination on Ctrl+Enter: Queue steers, Steer queues", async () => {
       const { input, prompt, user } = setup({ busy: true });
       await user.type(input, "one{Control>}{Enter}{/Control}");
-      expect(prompt).toHaveBeenLastCalledWith({ message: "one", streamingBehavior: "followUp" });
+      expect(prompt).toHaveBeenLastCalledWith({ message: "one", streamingBehavior: "steer" });
       await waitFor(() => expect(input.value).toBe(""));
-      await user.click(screen.getByRole("radio", { name: /^Queue:/u }));
+      await user.click(screen.getByRole("radio", { name: /^Steer:/u }));
       await user.type(input, "two{Control>}{Enter}{/Control}");
-      expect(prompt).toHaveBeenLastCalledWith({ message: "two", streamingBehavior: "steer" });
+      expect(prompt).toHaveBeenLastCalledWith({ message: "two", streamingBehavior: "followUp" });
     });
 
-    it("keeps the chosen destination when the send was refused, and goes back to Steer once it went", async () => {
+    it("keeps the chosen destination when the send was refused, and goes back to Queue once it went", async () => {
       const { input, user } = setup({ busy: true });
-      await user.click(screen.getByRole("radio", { name: /^Queue:/u }));
+      await user.click(screen.getByRole("radio", { name: /^Steer:/u }));
       await user.click(input);
       await user.paste("x".repeat(1024 * 1024));
       await user.keyboard("{Enter}");
       expect((await screen.findByRole("alert")).textContent).toContain("over 960 KiB");
-      expect(screen.getByRole("radio", { name: /^Queue:/u }).getAttribute("aria-checked")).toBe(
+      expect(screen.getByRole("radio", { name: /^Steer:/u }).getAttribute("aria-checked")).toBe(
         "true",
       );
     });
@@ -778,7 +781,7 @@ describe("Composer", () => {
       await user.click(screen.getByRole("radio", { name: /^Stop & send:/u }));
       await user.click(screen.getByRole("button", { name: "Stop & send" }));
       expect(screen.getByRole("button", { name: "Stop now?" })).toBeTruthy();
-      await user.click(screen.getByRole("radio", { name: /^Steer:/u }));
+      await user.click(screen.getByRole("radio", { name: /^Queue:/u }));
       expect(screen.queryByRole("button", { name: "Stop now?" })).toBeNull();
       await user.click(screen.getByRole("radio", { name: /^Stop & send:/u }));
       await user.click(screen.getByRole("button", { name: "Stop & send" }));
@@ -788,14 +791,14 @@ describe("Composer", () => {
 
     it("lets go of an armed stop and of the chosen destination once the turn ends", async () => {
       const { abort, input, setBusy, user } = setup({ busy: true });
-      await user.click(screen.getByRole("radio", { name: /^Queue:/u }));
+      await user.click(screen.getByRole("radio", { name: /^Steer:/u }));
       input.focus();
       await user.keyboard("{Escape}");
       expect(screen.getByText("Press Esc again to stop the turn")).toBeTruthy();
       setBusy(false);
       expect(screen.queryByText("Press Esc again to stop the turn")).toBeNull();
       setBusy(true);
-      expect(screen.getByRole("radio", { name: /^Steer:/u }).getAttribute("aria-checked")).toBe(
+      expect(screen.getByRole("radio", { name: /^Queue:/u }).getAttribute("aria-checked")).toBe(
         "true",
       );
       input.focus();
@@ -814,7 +817,7 @@ describe("Composer", () => {
     it("names every control of the bar and draws the compact ones at 28px", async () => {
       setup({ busy: true });
       await screen.findByRole("button", { name: /^Model: Default/u });
-      for (const name of ["Attach a file", "More conversation actions", "Steer"]) {
+      for (const name of ["Attach a file", "More conversation actions", "Queue"]) {
         expect(screen.getAllByRole("button", { name }).length).toBeGreaterThan(0);
       }
       for (const name of ["Attach a file", "More conversation actions"]) {
@@ -822,8 +825,8 @@ describe("Composer", () => {
         expect(button.className).toContain("size-7");
         expect(button.className).toContain("pointer-coarse:size-11");
       }
-      expect(screen.getByRole("button", { name: "Steer" }).className).toContain("h-7");
-      expect(screen.getByRole("button", { name: "Steer" }).className).toContain(
+      expect(screen.getByRole("button", { name: "Queue" }).className).toContain("h-7");
+      expect(screen.getByRole("button", { name: "Queue" }).className).toContain(
         "pointer-coarse:h-11",
       );
     });
@@ -1443,9 +1446,9 @@ describe("Composer", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("stops through Stop & send with an empty box: the first press arms, the second stops; Steer waits for words", async () => {
+  it("stops through Stop & send with an empty box: the first press arms, the second stops; Queue waits for words", async () => {
     const { abort, input, user } = setup({ busy: true });
-    const action = screen.getByRole("button", { name: "Steer" });
+    const action = screen.getByRole("button", { name: "Queue" });
     expect(action.hasAttribute("disabled")).toBe(true);
     await user.type(input, "next");
     expect(action.hasAttribute("disabled")).toBe(false);

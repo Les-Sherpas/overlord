@@ -35,7 +35,7 @@ export function useComposerRoute({
 }) {
   // The destination chosen by clicking the route control; Stop & send lasts one message, so a send clears it back.
   const [chosen, setChosen] = useState<Delivery | null>(null);
-  // A send chosen through the route goes once: Stop & send is not a mode, so the turn after this one defaults to Steer.
+  // A send chosen through the route goes once: Stop & send is not a mode, so the turn after this one defaults to Queue.
   const [wasBusy, setWasBusy] = useState(busy);
   if (wasBusy !== busy) {
     setWasBusy(busy);

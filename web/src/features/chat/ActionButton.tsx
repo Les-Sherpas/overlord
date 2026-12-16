@@ -10,7 +10,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { HintKey } from "./ComposerHint";
 
-const ICONS = {
+/** Each destination's glyph, wherever the composer draws it: the action, the sigil, the line under the bar. */
+export const DELIVERY_ICONS = {
   queue: ClockIcon,
   steer: CornerDownRightIcon,
   stop: SquareIcon,
@@ -48,7 +49,7 @@ export function ActionButton({
   readonly onPress: () => void;
 }) {
   const word = route === null ? "Send" : DELIVERY_WORDS[route];
-  const Icon = route === null ? ArrowUpIcon : ICONS[route];
+  const Icon = route === null ? ArrowUpIcon : DELIVERY_ICONS[route];
   return (
     <Button
       aria-label={armed ? "Stop now?" : word}
