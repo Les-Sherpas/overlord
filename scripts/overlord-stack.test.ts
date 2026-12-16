@@ -85,11 +85,14 @@ afterEach(() => {
 });
 
 /** `overlord-stack <args>` with `input` on its stdin (a pipe, never a terminal). */
-async function stack(args: readonly string[], input = "") {
+async function stack(args: readonly string[], input = "", extra: Record<string, string> = {}) {
   const env = {
+    ...extra,
     OVERLORD_STACK_DIR: join(home, "stack"),
     OVERLORD_STACK_HUB_URL: hub.url,
     OVERLORD_STACK_STATE: join(home, "state"),
+    OVERLORD_STACK_UNITS: join(home, "units"),
+    OVERLORD_STACK_UPGRADE_DIR: join(home, "upgrade"),
     PATH: `${join(home, "bin")}:/usr/bin:/bin`,
   };
   // Async: the fake hub answers on this process's event loop, which a sync spawn would block.
@@ -120,6 +123,7 @@ function stubUp(): void {
     join(home, "stack/images.env"),
     "OVERLORD_SERVER_IMAGE=x\nOVERLORD_CHROME_IMAGE=\n",
   );
+  stubInstallAndSystemctl();
 }
 
 it("`up` ends by saying the hub has no Claude account and what connects one", async () => {
