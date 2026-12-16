@@ -5,23 +5,11 @@ import {
   type Delivery,
 } from "@overlord/core/chat/delivery";
 import { cn } from "cn";
-import {
-  ClockIcon,
-  CornerDownRightIcon,
-  InfoIcon,
-  PlayIcon,
-  SquareIcon,
-  TriangleAlertIcon,
-} from "lucide-react";
+import { InfoIcon, PlayIcon, TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { DELIVERY_ICONS } from "./ActionButton";
 import { HintKey } from "./ComposerHint";
-import { CTRL } from "./keys";
-
-const DESTINATION_ICON = {
-  queue: ClockIcon,
-  steer: CornerDownRightIcon,
-  stop: SquareIcon,
-} as const;
+import { INVERT } from "./keys";
 
 const LINE = "flex min-w-0 items-center gap-2 px-1 pt-1.5 text-xs text-muted-foreground";
 
@@ -29,7 +17,7 @@ const LINE = "flex min-w-0 items-center gap-2 px-1 pt-1.5 text-xs text-muted-for
  * The one line under the bar, its words a live region that stays mounted so a screen reader hears each change. In order: a
  * failure (`role=alert`, with Dismiss; a message that did not go stays in the box, so Enter sends it again), else why
  * nothing can be sent, that an image is still being prepared, or that a stop is armed, else what Enter will do: the
- * destination in words, `Ctrl+Enter`'s inversion and `Esc` twice, with the editor's other keys on the right where there
+ * destination in words, `Ctrl+Enter`'s (`⌘Enter`'s) inversion and `Esc` twice, with the editor's other keys on the right where there
  * is room. On a touch screen Enter is a new line and the button sends (`composerKeys.ts`): the line says what sending
  * does while a turn runs, and is not drawn while idle, when the button's arrow says it all.
  */
@@ -60,7 +48,7 @@ export function Underline({
   readonly route: Delivery | null;
 }) {
   const notice = disabled ?? armLine ?? holding;
-  const Icon = route === null ? PlayIcon : DESTINATION_ICON[route];
+  const Icon = route === null ? PlayIcon : DELIVERY_ICONS[route];
   if (error !== null) {
     return (
       <div className={LINE} id={id}>
@@ -137,7 +125,7 @@ export function Underline({
             idleKeys
           ) : (
             <>
-              <HintKey>{CTRL}Enter</HintKey>{" "}
+              <HintKey>{INVERT}Enter</HintKey>{" "}
               {route === "queue" ? "steers instead" : "queues instead"}
               <span aria-hidden="true">·</span> <HintKey>Esc</HintKey> twice stops
             </>

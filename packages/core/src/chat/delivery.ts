@@ -10,6 +10,9 @@ export type Delivery = "steer" | "queue" | "stop";
 /** Every destination, in the order the route control draws them. */
 export const DELIVERIES = ["steer", "queue", "stop"] as const;
 
+/** Where Enter sends while a turn runs until the route control chooses otherwise: after the turn. */
+export const DEFAULT_DELIVERY: Delivery = "queue";
+
 export const DELIVERY_WORDS: Readonly<Record<Delivery, string>> = {
   queue: "Queue",
   steer: "Steer",
@@ -40,12 +43,12 @@ export function streamingOf(delivery: Delivery | null): PromptBody["streamingBeh
   return delivery === "queue" ? "followUp" : "steer";
 }
 
-/** What `Ctrl+Enter` does instead of Enter: Queue becomes Steer, any other destination becomes Queue. */
+/** What `Ctrl+Enter` (`⌘Enter`) does instead of Enter: Queue becomes Steer, any other destination becomes Queue. */
 export function invertedOf(delivery: Delivery): Delivery {
   return delivery === "queue" ? "steer" : "queue";
 }
 
-/** The destination the route control shows checked: the chosen one, or Steer, while a turn runs; null when idle. */
+/** The destination the route control shows checked: the chosen one, else Queue, while a turn runs; null when idle. */
 export function deliveryOf(chosen: Delivery | null, busy: boolean): Delivery | null {
-  return busy ? (chosen ?? "steer") : null;
+  return busy ? (chosen ?? DEFAULT_DELIVERY) : null;
 }

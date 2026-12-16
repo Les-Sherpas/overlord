@@ -34,13 +34,17 @@ export type ComposerKeys = {
 const plainEnter = (event: Key): boolean =>
   event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey;
 
-/** The agent's `app.message.followUp` keys, Ctrl+Enter and Ctrl+Q, with no other modifier. */
-const followUpKey = (event: Key): boolean =>
+/** Ctrl+Enter or ⌘Enter, with no other modifier: Enter's other destination while a turn runs (Steer by default). */
+const invertKey = (event: Key): boolean =>
+  event.key === "Enter" && event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey;
+
+/** Ctrl+Q with no other modifier, the agent's `app.message.followUp` key: queues while a turn runs. */
+const queueKey = (event: Key): boolean =>
   event.ctrlKey &&
   !event.altKey &&
   !event.metaKey &&
   !event.shiftKey &&
-  (event.key === "Enter" || event.key.toLowerCase() === "q");
+  event.key.toLowerCase() === "q";
 
 /** Enter without Shift, which sends from the box: on touch, Enter is a new line and the buttons send. */
 const sendsOnEnter = (event: Key): boolean =>
@@ -112,10 +116,13 @@ function composerKey(keys: ComposerKeys, event: Key): void {
   if (event.key === "Escape" && keys.busy) {
     event.preventDefault();
     keys.armOrStop("key");
-  } else if (followUpKey(event)) {
-    // As in the agent: the other destination than Enter's while a turn runs, a plain message while none does.
+  } else if (invertKey(event)) {
+    // The other destination than Enter's while a turn runs, a plain message while none does.
     event.preventDefault();
     keys.send(keys.text, keys.route === null ? null : invertedOf(keys.route));
+  } else if (queueKey(event)) {
+    event.preventDefault();
+    keys.send(keys.text, keys.route === null ? null : "queue");
   } else if (sendsOnEnter(event)) {
     event.preventDefault();
     keys.send(keys.text, keys.route);

@@ -144,7 +144,7 @@ export const LongText: Story = {
   },
 };
 
-/** While a turn runs: the target line says what it is reading, Steer is checked, Enter steers it at its next step. */
+/** While a turn runs: the target line says what it is reading, Queue is checked, Enter queues after it, ⌘/Ctrl+Enter steers. */
 export const Busy: Story = { args: { busy: true, chat: running() } };
 
 /** A turn with one steering message and two queued, as the agent reports them: the counts sit on the destinations. */
@@ -171,14 +171,14 @@ export const RunningWithQueue: Story = {
   ),
 };
 
-/** Queue chosen for the next message: the glyph switch checks the clock, the action becomes Queue (the row's one word). */
-export const QueueSelected: Story = {
+/** Steer chosen for the next message: the glyph switch checks the arrow, the action becomes Steer (the row's one word). */
+export const SteerSelected: Story = {
   args: { busy: true, chat: running({ followUp: ["And then rebase #588."] }) },
   play: async ({ canvas }) => {
-    (await box(canvas)).type("then clean up the branches");
-    await userEvent.click(await canvas.findByRole("radio", { name: /^Queue/u }));
-    await expect(canvas.getByRole("button", { name: "Queue" })).toBeEnabled();
-    await expect(canvas.getAllByText("Queue")).toHaveLength(1);
+    (await box(canvas)).type("use the https remote instead");
+    await userEvent.click(await canvas.findByRole("radio", { name: /^Steer/u }));
+    await expect(canvas.getByRole("button", { name: "Steer" })).toBeEnabled();
+    await expect(canvas.getAllByText("Steer")).toHaveLength(1);
   },
 };
 

@@ -64,8 +64,8 @@ A tier is a preset of `feature.*` switches. Each switch gates one feature, so a 
 
 | Switch | Gates | Kind | Newcomer | Regular | Veteran | Requires |
 |---|---|---|---|---|---|---|
-| `feature.chat.steer` | Enter / ⌥Enter steers a turn in progress. Off: the composer reads "Wait for the reply, or press Esc twice to stop the turn" and Enter does nothing during a turn | web | off | on | on | — |
-| `feature.chat.queue` | ⌃Enter / Ctrl+Q, "Queue for after this turn", the Queued list ("Stop and send", ✕) | web | off | on | on | — |
+| `feature.chat.steer` | Ctrl+Enter / ⌘Enter steers a turn in progress. Off: the composer reads "Wait for the reply, or press Esc twice to stop the turn" and Enter does nothing during a turn | web | off | on | on | — |
+| `feature.chat.queue` | Enter / Ctrl+Q queues a message for after the turn in progress, the Queued list ("Stop and send", ✕) | web | off | on | on | — |
 | `feature.chat.cite` | "Cite" on a message or a passage | web | off | on | on | — |
 | `feature.chat.rewind` | "Rewind to an earlier message…" | web | off | on | on | — |
 | `feature.chat.summarise` | "Summarise…" | web | off | on | on | — |

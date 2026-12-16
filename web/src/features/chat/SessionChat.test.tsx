@@ -350,14 +350,14 @@ describe("SessionChat", () => {
       act(() => source.emit("agent", JSON.stringify({ type: "agent_start" }), "1.1"));
       const user = userEvent.setup();
       await user.type(await messageBox(), "Use https{Enter}");
-      expect(prompts()[0]?.body).toEqual({ message: "Use https", streamingBehavior: "steer" });
+      expect(prompts()[0]?.body).toEqual({ message: "Use https", streamingBehavior: "followUp" });
       const queued = await screen.findByRole("region", { name: "Queued messages" });
       expect(queued.textContent).toContain("Use https");
       expect(screen.getAllByText("Use https")).toHaveLength(1);
       act(() =>
         source.emit(
           "agent",
-          JSON.stringify({ followUp: [], steering: ["Use https"], type: "queue_update" }),
+          JSON.stringify({ followUp: ["Use https"], steering: [], type: "queue_update" }),
           "1.2",
         ),
       );

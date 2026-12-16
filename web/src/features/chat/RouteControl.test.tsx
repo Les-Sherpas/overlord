@@ -15,9 +15,9 @@ describe("the phone's route chooser", () => {
     const onChange = vi.fn();
     const user = userEvent.setup();
     render(<RouteChooser busy disabled={false} onChange={onChange} value={null} />);
-    await user.click(screen.getByRole("button", { name: "Where this message goes: Steer" }));
-    await user.click(await screen.findByRole("menuitemradio", { name: /^Queue/u }));
-    expect(onChange).toHaveBeenCalledWith("queue");
+    await user.click(screen.getByRole("button", { name: "Where this message goes: Queue" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: /^Steer/u }));
+    expect(onChange).toHaveBeenCalledWith("steer");
     // The sheet's scrim would eat the next tap, Send's: a pick closes it.
     await waitFor(() => expect(screen.queryByRole("menuitemradio")).toBeNull());
   });
