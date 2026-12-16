@@ -11,7 +11,7 @@
 # are caught by docker/tailscale-entrypoint's watchdog, which restarts tailscale within about two minutes.
 #
 # Vigie (the to-do service beside Overlord) is behind the `vigie` profile: `docker/vigie-fetch` downloads its release
-# into docker/vigie/ (a private repo), then `docker compose --profile vigie up -d --build`. The plain deploy above
+# into docker/vigie/ (a public repo), then `docker compose --profile vigie up -d --build`. The plain deploy above
 # leaves it out, so it needs no Vigie release; Overlord reaches it at OVERLORD_VIGIE_URL.
 #
 # Everything is set by environment variables (shell, or a `.env` file beside this one). One has no default:
