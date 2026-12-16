@@ -137,6 +137,21 @@ fn shared_file_mode(path: &Path, contents: &[u8], gid: u32, mode: u32) -> Result
         .map_err(|e| Error::io(path, &e.into()))
 }
 
+/// A fresh agent mesh token: 32 random bytes as hex, as omp makes it (64 hex characters).
+fn daemon_token() -> Result<String, Error> {
+    use std::fmt::Write as _;
+    use std::io::Read as _;
+    let source = Path::new("/dev/urandom");
+    let mut bytes = [0u8; 32];
+    std::fs::File::open(source)
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| Error::io(source, &e))?;
+    Ok(bytes.iter().fold(String::with_capacity(64), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    }))
+}
+
 /// `sh` single-quoted `text`.
 fn sh_quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
@@ -163,8 +178,12 @@ pub struct Isolation {
     shared_agent: PathBuf,
     own_mimic_key: PathBuf,
     state: PathBuf,
+    /// omp's daemon dir (`OMP_DAEMON_DIR`): the agent mesh every session joins with the token in it.
+    daemon_dir: PathBuf,
     overlord_exe: String,
     leases: Mutex<()>,
+    /// Held while the agent mesh's token is made or taken back ([`Isolation::share_daemon_token`]).
+    mesh: Mutex<()>,
 }
 
 impl Isolation {
@@ -193,8 +212,10 @@ impl Isolation {
             shared_agent: agent_dir(env),
             own_mimic_key,
             state,
+            daemon_dir: crate::omp::daemon_dir(env),
             overlord_exe: overlord_exe.to_owned(),
             leases: Mutex::new(()),
+            mesh: Mutex::new(()),
         }))
     }
 
@@ -212,8 +233,10 @@ impl Isolation {
             shared_agent: home.join(".local/share/overlord/agent"),
             own_mimic_key: state.join("mimic-key"),
             state: state.to_path_buf(),
+            daemon_dir: home.join(".local/share/overlord/omp/root/run/daemon"),
             overlord_exe: "/opt/overlord/bin/overlord".to_owned(),
             leases: Mutex::new(()),
+            mesh: Mutex::new(()),
         }
     }
 
@@ -225,6 +248,19 @@ impl Isolation {
         self.db
             .user(name)
             .ok_or_else(|| refused(format!("user {name} does not exist on this host")))
+    }
+
+    /// [`super::AGENTS_GROUP`]'s gid.
+    fn agents_gid(&self) -> Result<u32, Error> {
+        self.db
+            .group(super::AGENTS_GROUP)
+            .map(|g| g.gid)
+            .ok_or_else(|| {
+                refused(format!(
+                    "group {} does not exist on this host",
+                    super::AGENTS_GROUP
+                ))
+            })
     }
 
     fn area_of(&self, session: &str) -> PathBuf {
@@ -380,7 +416,8 @@ impl Isolation {
                 text(&agent.join("credential.key")),
             );
         }
-        self.share_cwd(Path::new(cwd), user.gid)?;
+        self.share_cwd(Path::new(cwd))?;
+        self.share_daemon_token()?;
         Ok(Prepared {
             user: user.name,
             area,
@@ -549,15 +586,83 @@ impl Isolation {
     }
 
     /// A session whose directory is overlordd's own under its state dir (`sessions/<name>`, `workspaces/<key>`) gets
-    /// it shared with its group; a worktree's group is the code tree's, set by the host.
-    fn share_cwd(&self, cwd: &Path, gid: u32) -> Result<(), Error> {
+    /// it shared with the agents' group, setgid, never with the session user's own: a workspace's directory is where
+    /// its main session and its special roles all start, each as its own user, and a session's own directory outlives
+    /// its lease (resumed, it may run as another pool user, who must reach what the first one made there). What
+    /// overlordd or an earlier user left inside is the host's to share (`docker/server/setup`, overlord-ansible), as
+    /// root: overlordd cannot change another user's file. A worktree's group is the code tree's, set by the host.
+    fn share_cwd(&self, cwd: &Path) -> Result<(), Error> {
         let under_state = ["sessions", "workspaces"]
             .iter()
             .any(|tail| cwd.parent() == Some(self.state.join(tail).as_path()));
         if !under_state {
             return Ok(());
         }
-        self.shared_dir(cwd, gid, 0o2770)
+        self.shared_dir(cwd, self.agents_gid()?, 0o2770)
+    }
+
+    /// The agent mesh's token (`<daemon dir>/token`), which every session's omp reads to join the mesh, made readable
+    /// to them all: overlordd's, `0640`, the agents' group (the mesh is shared, a known limit of the spec). omp makes
+    /// it `0600` of whoever makes it first, so overlordd makes it before any session runs, takes back the one its own
+    /// omp made, and replaces one another user made, which only that user reads. The daemon dir is `2770` of the
+    /// agents' group, the directories on the way `0711`.
+    fn share_daemon_token(&self) -> Result<(), Error> {
+        // Sessions start concurrently: one at a time here, for the directories on the way and the temp file's name.
+        let _alone = lock(&self.mesh);
+        let agents = self.agents_gid()?;
+        let dir = &self.daemon_dir;
+        let missing: Vec<&Path> = dir
+            .ancestors()
+            .skip(1)
+            .take_while(|d| !d.exists())
+            .collect();
+        for on_the_way in missing.into_iter().rev() {
+            std::fs::create_dir(on_the_way).map_err(|e| Error::io(on_the_way, &e))?;
+            std::fs::set_permissions(on_the_way, std::fs::Permissions::from_mode(0o711))
+                .map_err(|e| Error::io(on_the_way, &e))?;
+        }
+        self.shared_dir(dir, agents, 0o2770)?;
+        let token = dir.join("token");
+        // Bounded: a token another omp keeps making under overlordd fails the start rather than looping.
+        for _ in 0..3 {
+            match std::fs::symlink_metadata(&token) {
+                Ok(meta) if meta.is_file() && meta.uid() == self.own_uid => {
+                    if meta.gid() != agents {
+                        rustix::fs::chown(&token, None, Some(rustix::fs::Gid::from_raw(agents)))
+                            .map_err(|e| Error::io(&token, &e.into()))?;
+                    }
+                    if meta.gid() != agents || meta.mode() & 0o7777 != 0o640 {
+                        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o640))
+                            .map_err(|e| Error::io(&token, &e))?;
+                    }
+                    return Ok(());
+                }
+                Ok(_) => match std::fs::remove_file(&token) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(Error::io(&token, &e)),
+                },
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    // Published with a link, as omp does: an omp making it at the same moment keeps its own, which
+                    // the next turn of the loop takes back if it is overlordd's.
+                    let temp = dir.join(format!(".token.overlord.{}", std::process::id()));
+                    shared_file(&temp, daemon_token()?.as_bytes(), agents)?;
+                    let linked = std::fs::hard_link(&temp, &token);
+                    let _ = std::fs::remove_file(&temp);
+                    match linked {
+                        Ok(()) => return Ok(()),
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(Error::io(&token, &e)),
+                    }
+                }
+                Err(e) => return Err(Error::io(&token, &e)),
+            }
+        }
+        Err(refused(format!(
+            "{} keeps being made by another user: it must be overlordd's, readable by {}",
+            token.display(),
+            super::AGENTS_GROUP
+        )))
     }
 
     /// The session ended: its area becomes overlordd's alone (`0700`, overlordd's group), its `tmp/` goes, and a pool
@@ -628,6 +733,12 @@ mod tests {
     use super::*;
 
     fn setup() -> (tempfile::TempDir, Isolation, UnixUser) {
+        let gid = rustix::process::getegid().as_raw();
+        setup_with(&[("overlord-s01", gid)], gid)
+    }
+
+    /// `pool`'s users with their own groups, the agents' group `agents`.
+    fn setup_with(pool: &[(&str, u32)], agents: u32) -> (tempfile::TempDir, Isolation, UnixUser) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("sessions-root");
         std::fs::create_dir_all(&root).unwrap();
@@ -638,23 +749,25 @@ mod tests {
         std::fs::create_dir_all(home.join(".cargo")).unwrap();
         let uid = rustix::process::geteuid().as_raw();
         let gid = rustix::process::getegid().as_raw();
-        // The test runs as one user: its own group stands in for the slot's, which is all `chown` lets it give.
-        let db = UserDb::parse(
-            &format!(
-                "me:x:{uid}:{gid}::/h:/bin/sh\noverlord-s01:x:{}:{gid}::/s:/bin/sh\noverlord-main:x:{}:{gid}::/m:/bin/sh\n",
-                uid + 1,
-                uid + 2
-            ),
-            "",
+        // The test runs as one user: its own groups stand in for the slots' and the agents', which is all `chown` lets
+        // it give.
+        let mut passwd = format!(
+            "me:x:{uid}:{gid}::/h:/bin/sh\noverlord-main:x:{}:{gid}::/m:/bin/sh\n",
+            uid + 1
         );
+        for ((name, group), n) in pool.iter().zip(2..) {
+            use std::fmt::Write as _;
+            writeln!(passwd, "{name}:x:{}:{group}::/s:/bin/sh", uid + n).unwrap();
+        }
+        let db = UserDb::parse(&passwd, &format!("overlord-agents:x:{agents}:\n"));
         let config = IsolationConfig {
-            pool: vec!["overlord-s01".to_owned()],
+            pool: pool.iter().map(|(name, _)| (*name).to_owned()).collect(),
             main_user: "overlord-main".to_owned(),
             code_user: "overlord-code".to_owned(),
             sessions_root: root,
             setpriv: PathBuf::from("/usr/bin/setpriv"),
         };
-        let user = db.user("overlord-s01").unwrap().clone();
+        let user = db.user(pool[0].0).unwrap().clone();
         (dir, Isolation::for_test(config, db, &home, &state), user)
     }
 
@@ -828,5 +941,134 @@ mod tests {
         assert_eq!(mode(&omp), 0o2750);
         assert_eq!(mode(&omp.join("extensions/lib")), 0o2750);
         assert_eq!(mode(&omp.join("1/config.yml")), 0o640);
+    }
+
+    /// A group of this process's other than its own, which `chown` lets it give: one of its supplementary groups, any
+    /// group for root. `None`: the host gives the test none, and the test cannot tell two groups apart.
+    fn another_gid() -> Option<u32> {
+        let own = rustix::process::getegid().as_raw();
+        if rustix::process::geteuid().is_root() {
+            return Some(own.wrapping_add(4242));
+        }
+        rustix::process::getgroups()
+            .ok()?
+            .into_iter()
+            .map(rustix::fs::Gid::as_raw)
+            .find(|g| *g != own)
+    }
+
+    #[test]
+    fn sessions_of_two_pool_users_started_in_one_workspace_dir_both_keep_it_in_the_agents_group() {
+        let Some(other) = another_gid() else {
+            eprintln!("skipped: this process holds one group only");
+            return;
+        };
+        let agents = rustix::process::getegid().as_raw();
+        let (dir, iso, _user) =
+            setup_with(&[("overlord-s01", agents), ("overlord-s02", other)], agents);
+        let ws = dir.path().join("state/workspaces/perso-overlord");
+        let own = dir.path().join("state/sessions/w2");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let mut argv = vec!["omp".to_owned()];
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        let first = iso
+            .prepare(
+                "orchestrator",
+                false,
+                &mut BTreeMap::new(),
+                &mut argv,
+                &text(&ws),
+            )
+            .unwrap();
+        let second = iso
+            .prepare(
+                "reviewer",
+                false,
+                &mut BTreeMap::new(),
+                &mut argv,
+                &text(&ws),
+            )
+            .unwrap();
+        assert_eq!(
+            (first.user.as_str(), second.user.as_str()),
+            ("overlord-s01", "overlord-s02")
+        );
+        let meta = std::fs::metadata(&ws).unwrap();
+        assert_eq!(
+            meta.gid(),
+            agents,
+            "the last session to start took the workspace dir's group"
+        );
+        assert_eq!(meta.mode() & 0o7777, 0o2770);
+        // A session's own dir too: it outlives its lease, and the next user it runs as reaches what the last one made.
+        iso.release("reviewer");
+        let resumed = iso
+            .prepare("w2", false, &mut BTreeMap::new(), &mut argv, &text(&own))
+            .unwrap();
+        assert_eq!(resumed.user, "overlord-s02");
+        let meta = std::fs::metadata(&own).unwrap();
+        assert_eq!((meta.gid(), meta.mode() & 0o7777), (agents, 0o2770));
+    }
+
+    #[test]
+    fn the_agent_mesh_token_omp_made_its_makers_alone_is_made_readable_to_the_agents_group() {
+        let Some(other) = another_gid() else {
+            eprintln!("skipped: this process holds one group only");
+            return;
+        };
+        let own = rustix::process::getegid().as_raw();
+        let (_dir, iso, _user) = setup_with(&[("overlord-s01", own)], other);
+        let token = iso.daemon_dir.join("token");
+        std::fs::create_dir_all(&iso.daemon_dir).unwrap();
+        // As omp's daemon makes it: `0600`, its maker's.
+        crate::atomic_file::write(&token, b"0123abcd", Some(0o600)).unwrap();
+        iso.prepare(
+            "S",
+            false,
+            &mut BTreeMap::new(),
+            &mut ["omp".to_owned()],
+            "/",
+        )
+        .unwrap();
+        let meta = std::fs::metadata(&token).unwrap();
+        assert_eq!((meta.gid(), meta.mode() & 0o7777), (other, 0o640));
+        assert_eq!(std::fs::read_to_string(&token).unwrap(), "0123abcd");
+        let dir = std::fs::metadata(&iso.daemon_dir).unwrap();
+        assert_eq!((dir.gid(), dir.mode() & 0o7777), (other, 0o2770));
+    }
+
+    #[test]
+    fn a_missing_agent_mesh_token_is_made_before_any_session_and_the_way_to_it_is_traversable() {
+        let (dir, iso, _user) = setup();
+        let agents = rustix::process::getegid().as_raw();
+        iso.prepare(
+            "M",
+            true,
+            &mut BTreeMap::new(),
+            &mut ["omp".to_owned()],
+            "/",
+        )
+        .unwrap();
+        let token = std::fs::read_to_string(iso.daemon_dir.join("token")).unwrap();
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|b| b.is_ascii_hexdigit()), "{token}");
+        let meta = std::fs::metadata(iso.daemon_dir.join("token")).unwrap();
+        assert_eq!((meta.gid(), meta.mode() & 0o7777), (agents, 0o640));
+        let run = dir.path().join("home/.local/share/overlord/omp/root/run");
+        assert_eq!(std::fs::metadata(&run).unwrap().mode() & 0o7777, 0o711);
+        // A second start keeps it: sessions already on the mesh hold it.
+        iso.prepare(
+            "M",
+            true,
+            &mut BTreeMap::new(),
+            &mut ["omp".to_owned()],
+            "/",
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(iso.daemon_dir.join("token")).unwrap(),
+            token
+        );
     }
 }

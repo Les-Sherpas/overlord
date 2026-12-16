@@ -91,7 +91,6 @@ services:
       OVERLORD_SESSION_MAIN_USER: overlord-main
       OVERLORD_CODE_USER: overlord-code
       OVERLORD_SESSIONS_ROOT: /var/lib/overlord-sessions
-      OVERLORD_CODE_GIT: /opt/overlord/bin/overlord
       # The server Chrome's CDP socket (the `chrome` profile); empty: overlordd has no server browser.
       OVERLORD_BROWSER_SOCKET: ${OVERLORD_BROWSER_SOCKET:-}
     depends_on:

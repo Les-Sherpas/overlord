@@ -129,6 +129,10 @@ pub const SESSIONS_ROOT_VAR: &str = "OVERLORD_SESSIONS_ROOT";
 /// util-linux `setpriv`, which the spawner runs every session through.
 pub const SETPRIV_VAR: &str = "OVERLORD_SETPRIV";
 
+/// The group every session user (the pool, the main user) and the code user are in, overlordd's user too: it owns the
+/// code tree and what every session of a workspace shares (its directory, the agent mesh's daemon dir and token).
+pub const AGENTS_GROUP: &str = "overlord-agents";
+
 const MAIN_USER_DEFAULT: &str = "overlord-main";
 const CODE_USER_DEFAULT: &str = "overlord-code";
 const SESSIONS_ROOT_DEFAULT: &str = "/var/lib/overlord-sessions";

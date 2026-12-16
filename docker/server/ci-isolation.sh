@@ -191,5 +191,40 @@ role_reaches overlord-chrome:overlord-cdp /var/lib/overlord-chrome docker run --
   --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges:true \
   -v /var/lib/overlord-chrome:/var/lib/overlord-chrome -v "$probe:/opt/overlord/bin/overlord:ro" overlord-server:ci chrome
 
+# --- what overlordd or an older install left as its own (a workspace's .omp/, the mesh token omp made 0600) is shared
+# by setup: a pool user reads the token and writes in a workspace dir overlordd made
+ws_old=$S/workspaces/ci-old
+run=/var/lib/overlord/.local/share/overlord/omp/root/run
+as overlord sh -c "umask 077 && mkdir -p '$ws_old/.omp' '$run/daemon' && echo 'a: 1' >'$ws_old/.omp/config.yml' \
+  && echo citoken >'$run/daemon/token' && chmod 0711 '$run'"
+compose run --rm --no-deps setup >/dev/null 2>&1 || bad "setup failed over an older install's files"
+as overlord-s01 cat "$run/daemon/token" >/dev/null 2>&1 && ok "a pool user reads the agent mesh's token" \
+  || bad "a pool user cannot read the agent mesh's token: $(as overlord stat -c '%U:%G %a' "$run/daemon/token")"
+as overlord-s02 cat "$ws_old/.omp/config.yml" >/dev/null 2>&1 && as overlord-s02 sh -c "echo x >'$ws_old/.omp/probe'" \
+  && ok "a pool user reads and writes what overlordd left in a workspace dir" \
+  || bad "a pool user cannot reach what overlordd left in a workspace dir"
+as overlord-s02 rm -f "$ws_old/.omp/probe"
+
+# --- isolation off (OVERLORD_SESSION_POOL_SIZE=0), the lever a host flips back: overlordd runs git itself, since
+# `overlord __code-git` refuses to run without isolation
+environ_of() { sudo cat "/proc/$1/environ" | tr '\0' '\n'; }
+grep -qx 'OVERLORD_CODE_GIT=/opt/overlord/bin/overlord' < <(environ_of "$daemon") \
+  && ok "isolation on: overlordd's git runs as the code user (OVERLORD_CODE_GIT)" || bad "isolation on: no OVERLORD_CODE_GIT"
+OVERLORD_SESSION_POOL_SIZE=0 compose up -d --no-deps overlord
+for _ in $(seq 60); do curl -fs -o /dev/null http://127.0.0.1:7380/healthz && break; sleep 1; done
+off=$(pgrep -f '^/opt/overlord/bin/overlord daemon' | head -1 || true)
+if [ -z "$off" ] || [ "$off" = "$daemon" ]; then
+  compose logs overlord | tail -30
+  bad "overlordd did not restart with isolation off"
+else
+  env_off=$(environ_of "$off")
+  grep -q '^OVERLORD_CODE_GIT=' <<<"$env_off" && bad "isolation off, yet OVERLORD_CODE_GIT is set: every git fails" \
+    || ok "isolation off: overlordd runs git itself (no OVERLORD_CODE_GIT)"
+  grep -q '^OVERLORD_SESSION_USERS=' <<<"$env_off" && bad "isolation off, yet OVERLORD_SESSION_USERS is set" \
+    || ok "isolation off: no session pool"
+  pgrep -f '^/opt/overlord/bin/overlord __spawner' >/dev/null && bad "isolation off, yet a spawner runs" \
+    || ok "isolation off: no spawner"
+fi
+
 compose down --timeout 20 >/dev/null 2>&1 || true
 exit "$fail"
