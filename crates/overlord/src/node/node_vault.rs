@@ -49,7 +49,7 @@ use overlord_node_proto::Body;
 use overlord_node_proto::vault::{
     APPROVAL_WITHIN_S, ClosedWhy, GRANT_ITEM_MAX_CHARS, GRANT_MAX_S, GRANT_MIN_S, GRANT_REFS_MAX,
     GrantInfo, Provider, RESOLVE_REFS_MAX, VaultAnswer, VaultBody, VaultCall, VaultRefusal,
-    VaultResultBody, items_cover, items_problem,
+    VaultResultBody, grant_items, items_cover, items_problem,
 };
 
 use self::bitwarden::BwAccount;
@@ -592,7 +592,7 @@ impl NodeVault {
         if let Some(problem) = grant_problem(duration_s, reason, session, items) {
             return refused(VaultRefusal::Invalid, problem);
         }
-        let items: Vec<String> = items.iter().map(|item| item.trim().to_owned()).collect();
+        let items = grant_items(items);
         if let Some(open) = self.reusable(provider, session, &items).await {
             return VaultAnswer::Granted {
                 grant: open,

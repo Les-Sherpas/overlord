@@ -773,6 +773,79 @@ async fn search_finds_only_the_grant_s_items_and_resolve_refuses_others() {
 }
 
 #[tokio::test]
+async fn a_grant_naming_its_items_by_ref_covers_those_items() {
+    let rig = holding().await;
+    let item_refs = [
+        "op://Loup Shared/AWS - Sherpas - Loup/secret key",
+        "op://Loup Shared/AWS - Sherpas - Loup/one-time password",
+        " op://Work/AWS prod ",
+    ];
+    let (op, _) = granted(
+        &rig.vault
+            .answer(grant_of(Provider::OnePassword, SESSION, &item_refs, 3600))
+            .await,
+    );
+    let (_, grants) = rig.vault.facts();
+    assert_eq!(
+        grants[0].items,
+        ["Loup Shared/AWS - Sherpas - Loup", "Work/AWS prod"],
+        "a ref names its vault/item, once"
+    );
+    assert!(
+        rig.world
+            .platform
+            .calls()
+            .iter()
+            .any(|call| call.ends_with("Items: Loup Shared/AWS - Sherpas - Loup, Work/AWS prod")),
+        "the approval shows the items the grant covers: {:?}",
+        rig.world.platform.calls()
+    );
+    assert_eq!(
+        titles(&rig.vault.answer(search(&op, "AWS")).await),
+        ["AWS prod", "AWS - Sherpas - Loup"]
+    );
+    assert_eq!(
+        values(rig.vault.answer(resolve(&op, &item_refs[..2])).await),
+        ["aws-loup-secret-FAKE-55", "246810"]
+    );
+    assert_eq!(
+        refusal(
+            &rig.vault
+                .answer(resolve(&op, &["op://Private/GitHub/token"]))
+                .await
+        ),
+        VaultRefusal::OutOfScope
+    );
+
+    let (bw, _) = granted(
+        &rig.vault
+            .answer(grant_of(
+                Provider::Bitwarden,
+                SESSION,
+                &["bw://bw-gh/password"],
+                3600,
+            ))
+            .await,
+    );
+    assert_eq!(
+        values(
+            rig.vault
+                .answer(resolve(&bw, &["bw://bw-gh/username"]))
+                .await
+        ),
+        ["octocat-bw"]
+    );
+    assert_eq!(
+        refusal(
+            &rig.vault
+                .answer(resolve(&bw, &["bw://bw-aws/password"]))
+                .await
+        ),
+        VaultRefusal::OutOfScope
+    );
+}
+
+#[tokio::test]
 async fn a_grant_closes_exhausted_once_it_has_resolved_its_refs() {
     let mut rig = holding().await;
     let id = open(&rig, Provider::OnePassword).await;
