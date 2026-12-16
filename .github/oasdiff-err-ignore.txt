@@ -223,3 +223,6 @@ GET /api/plugins added the new `l` enum value to the `plugins/items/screens/item
 POST /api/plugins/{id}/allow added the new `l` enum value to the `screens/items/card/oneOf[#/components/schemas/CardDecl]/size` response property for the response status `200`
 GET /api/plugins added `subschema #9` to the `plugins/items/permissions/items` response property `oneOf` list for the response status `200`
 POST /api/plugins/{id}/allow added `subschema #9` to the `permissions/items` response property `oneOf` list for the response status `200`
+GET /api/settings removed the enum constraint from the `sections/items` response property for the response status `200`
+GET /api/settings the `sections/items` response's property `type` changed from `string` to `object` for status `200`
+GET /api/settings removed the required property `tabs` from the response with the `200` status
