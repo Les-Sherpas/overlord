@@ -216,7 +216,7 @@ const HISTORY_QUERY: &str = "query($owner: String!, $name: String!, $branch: Str
 repository(owner: $owner, name: $name) { ref(qualifiedName: $branch) { target { ... on Commit { \
 history(first: $count) { nodes { oid messageHeadline committedDate author { name } \
 statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl } \
-... on StatusContext { context state targetUrl } } } } } } } } } }";
+... on StatusContext { context state targetUrl } } } } } } } } } } }";
 
 #[derive(Deserialize)]
 struct Reply {
@@ -435,7 +435,7 @@ pub async fn release_exists(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
 
@@ -641,5 +641,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(green.run_id, 10, "the newest run when nothing is red");
+    }
+
+    #[test]
+    fn the_history_query_parses_with_the_variables_main_history_passes() {
+        use graphql_parser::query::{Definition, OperationDefinition, parse_query};
+        let doc = parse_query::<&str>(HISTORY_QUERY)
+            .unwrap_or_else(|e| panic!("HISTORY_QUERY is not valid GraphQL: {e}"));
+        let [Definition::Operation(OperationDefinition::Query(query))] = doc.definitions.as_slice()
+        else {
+            panic!("HISTORY_QUERY must be exactly one query operation, got {doc}");
+        };
+        let mut names: Vec<&str> = query.variable_definitions.iter().map(|v| v.name).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["branch", "count", "name", "owner"],
+            "the -f/-F fields main_history sends"
+        );
     }
 }
