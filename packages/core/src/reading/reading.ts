@@ -1,11 +1,24 @@
 /**
  * The Reading setting: how this device sets the chat's text (size, line length, spacing, face, long code lines), per
- * docs/research/chat-readability.md §9, and whether the chat shows its navigator (contents or minimap). This is the
- * model: its choices, defaults, stored form and the rule for a change. Where it is kept and how it is drawn are the app's.
+ * docs/research/chat-readability.md §9, whether the chat shows its navigator (contents or minimap), and the size of
+ * the interface's text outside the chat. This is the model: its choices, defaults, stored form and the rule for a
+ * change. Where it is kept and how it is drawn are the app's.
  */
 import { z } from "zod";
 
 export const READING_SIZES = ["xs", "s", "m", "l", "xl"] as const;
+/**
+ * What each interface text size multiplies the interface's type by (`--ui-text-scale`, `index.css`): the chat's own
+ * steps' ratios to M (14, 15, 16, 18 and 20 px over 16), so both controls move by the same amounts. The chat does not
+ * read it.
+ */
+export const UI_TEXT_SCALES: Readonly<Record<(typeof READING_SIZES)[number], number>> = {
+  l: 1.125,
+  m: 1,
+  s: 0.9375,
+  xl: 1.25,
+  xs: 0.875,
+};
 /** `fluid` fills the page beside the navigator and the right pane; the others cap the line at a measure. */
 const WIDTHS = ["fluid", "narrow", "normal", "wide"] as const;
 const SPACINGS = ["tight", "normal", "relaxed"] as const;
@@ -29,6 +42,8 @@ export type Reading = {
   readonly navigator: (typeof NAVIGATORS)[number];
   readonly minimapLook: MinimapLook;
   readonly suggest: (typeof SUGGESTIONS)[number];
+  /** The text size of everything outside the chat: navigation, cards, settings, the dashboard. */
+  readonly ui: (typeof READING_SIZES)[number];
 };
 
 export const DEFAULT_READING: Reading = {
@@ -39,6 +54,7 @@ export const DEFAULT_READING: Reading = {
   size: "m",
   spacing: "normal",
   suggest: "on",
+  ui: "m",
   width: "fluid",
 };
 
@@ -54,6 +70,7 @@ const schema = z.object({
   size: z.enum(READING_SIZES).catch(DEFAULT_READING.size),
   spacing: z.enum(SPACINGS).catch(DEFAULT_READING.spacing),
   suggest: z.enum(SUGGESTIONS).catch(DEFAULT_READING.suggest),
+  ui: z.enum(READING_SIZES).catch(DEFAULT_READING.ui),
   width: z.enum(WIDTHS).catch(DEFAULT_READING.width),
 });
 

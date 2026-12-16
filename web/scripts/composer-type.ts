@@ -4,12 +4,14 @@
  * `bun scripts/composer-type.ts <storybook-static-dir>`: the composer's text is the chat's text, measured in Chromium.
  * On the home story at a phone (390×844, touch) and two desk widths, for every Reading size and face, the message box's
  * computed font size, line height and `font-size-adjust` equal a reply's in the thread, and the reply's size is the
- * Reading step's design size times the type scale. Exits non-zero naming every case that differs.
+ * Reading step's design size times the type scale. At every interface text size too: the reply keeps that size (the
+ * interface size never scales the chat), while the page title is its M size times the step's
+ * `UI_TEXT_SCALES`. Exits non-zero naming every case that differs.
  */
 import process from "node:process";
-import { READING_FONTS, READING_SIZES } from "@overlord/core/reading/reading";
+import { READING_FONTS, READING_SIZES, UI_TEXT_SCALES } from "@overlord/core/reading/reading";
 import { TYPE_SCALE } from "@overlord/core/tokens/typography";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 import { serveStorybook } from "./serveStorybook";
 
 /** Each Reading size's design chat size in px, before the type scale: `index.css`'s `--chat-size` steps. */
@@ -54,7 +56,10 @@ const SCREENS: readonly Screen[] = [
 
 /** The type a box draws its text in, as computed. */
 type Type = { readonly size: number; readonly lineHeight: string; readonly adjust: string };
-type Measure = { readonly chat: Type; readonly composer: Type };
+type Measure = { readonly chat: Type; readonly composer: Type; readonly ui: number };
+
+/** An interface text the interface size scales and the chat size does not: the page title in the header. */
+const UI_TEXT = '[data-slot="page-title"] h1';
 
 /** What differs between the composer and the chat in one case, and whether the chat sits at its scaled step. */
 function failuresOf(m: Measure, expectedPx: number): string[] {
@@ -145,7 +150,9 @@ async function main(dir: string): Promise<number> {
     );
     return 1;
   }
-  console.log(`ok   composer type = chat type in ${cases} cases`);
+  console.log(
+    `ok   composer type = chat type, unmoved by the interface text size, in ${cases} cases`,
+  );
   return 0;
 }
 

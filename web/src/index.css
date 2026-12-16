@@ -71,16 +71,29 @@
 }
 
 :root[data-reading-size="xs"] {
-  --chat-size: calc(0.875rem / 1.2 * var(--type-scale));
+  --chat-size: calc(0.875rem / 1.2 * var(--chat-type-scale));
 }
 :root[data-reading-size="s"] {
-  --chat-size: calc(0.9375rem / 1.2 * var(--type-scale));
+  --chat-size: calc(0.9375rem / 1.2 * var(--chat-type-scale));
 }
 :root[data-reading-size="l"] {
-  --chat-size: calc(1.125rem / 1.2 * var(--type-scale));
+  --chat-size: calc(1.125rem / 1.2 * var(--chat-type-scale));
 }
 :root[data-reading-size="xl"] {
-  --chat-size: calc(1.25rem / 1.2 * var(--type-scale));
+  --chat-size: calc(1.25rem / 1.2 * var(--chat-type-scale));
+}
+/* The interface text size: `--type-scale` multiplies by it, `--chat-type-scale` does not (`UI_TEXT_SCALES`). */
+:root[data-reading-ui="xs"] {
+  --ui-text-scale: 0.875;
+}
+:root[data-reading-ui="s"] {
+  --ui-text-scale: 0.9375;
+}
+:root[data-reading-ui="l"] {
+  --ui-text-scale: 1.125;
+}
+:root[data-reading-ui="xl"] {
+  --ui-text-scale: 1.25;
 }
 :root[data-reading-width="narrow"] {
   --measure-em: 32;

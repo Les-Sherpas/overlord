@@ -11,15 +11,22 @@ export const fontReadingMono =
   '"JetBrains Mono Variable", "Nerd Symbols Subset", ui-monospace, monospace';
 
 /**
- * Every font size in the web app is its design size times `--type-scale`: the text scale below, the chat's sizes and
- * their floors, the Reading setting's steps (`index.css`) and the few literal sizes in components. Spacing, icons and
- * control heights stay on the root rem, so only type grows. Line heights are ratios and follow.
+ * Every font size in the web app is its design size times 1.15. The interface (the text scale below and the few
+ * literal sizes in components) reads it as `--type-scale`, which also carries Settings → Reading's interface text size;
+ * the chat (its sizes, their floors, the Reading setting's steps in `index.css`) reads it as `--chat-type-scale`, which
+ * does not, so the chat follows its own text size alone. Spacing, icons and control heights stay on the root rem, so
+ * only type grows. Line heights are ratios and follow.
  */
 export const TYPE_SCALE = 1.15;
 
-/** A design size in rem, scaled: `calc(<rem>rem * var(--type-scale))`. */
+/** An interface design size in rem, scaled: `calc(<rem>rem * var(--type-scale))`. */
 export function scaledRem(rem: number): string {
   return `calc(${rem}rem * var(--type-scale))`;
+}
+
+/** A chat design size in rem, scaled without the interface text size: `calc(<rem>rem * var(--chat-type-scale))`. */
+function chatScaledRem(rem: number): string {
+  return `calc(${rem}rem * var(--chat-type-scale))`;
 }
 
 /**
@@ -58,7 +65,7 @@ export const textScale: Readonly<
  */
 export const readingDefaults: TokenGroup = {
   values: {
-    "chat-size": "calc(1rem / 1.2 * var(--type-scale))",
+    "chat-size": "calc(1rem / 1.2 * var(--chat-type-scale))",
     "chat-leading": "1.6",
     "chat-para": "1em",
     "measure-em": "36",
@@ -67,7 +74,7 @@ export const readingDefaults: TokenGroup = {
     "reading-adjust": "ex-height 0.5",
     "chat-text": "calc(var(--chat-size) * var(--os-text-scale, 1))",
     "chat-label": "calc(var(--chat-text) * 0.875)",
-    "chat-meta": `max(${scaledRem(0.6875)}, calc(var(--chat-text) * 0.75))`,
-    "chat-micro": `max(${scaledRem(0.6875)}, calc(var(--chat-text) * 0.6875))`,
+    "chat-meta": `max(${chatScaledRem(0.6875)}, calc(var(--chat-text) * 0.75))`,
+    "chat-micro": `max(${chatScaledRem(0.6875)}, calc(var(--chat-text) * 0.6875))`,
   },
 };

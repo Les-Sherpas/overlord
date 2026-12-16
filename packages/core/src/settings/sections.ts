@@ -136,7 +136,7 @@ export const OWN_PANES: Readonly<
   appearance: { lead: "How this browser draws overlord.", title: "Appearance" },
   install: { lead: "Overlord as an app on this device.", title: "Install app" },
   reading: {
-    lead: "How this browser sets the chat's text and what its message box proposes.",
+    lead: "How this browser sets the chat's text, the interface's, and what the message box proposes.",
     title: "Reading",
   },
   vault: {

@@ -22,6 +22,14 @@ const SIZE_OPTIONS: readonly Option<Reading["size"]>[] = [
   { label: "L", spoken: "L, 18 pixels", value: "l" },
   { label: "XL", spoken: "XL, 20 pixels", value: "xl" },
 ];
+/** Spoken as the size body text draws at: 13px design × 1.15 × the step's `UI_TEXT_SCALES`, rounded. */
+const UI_SIZE_OPTIONS: readonly Option<Reading["ui"]>[] = [
+  { label: "XS", spoken: "XS, body text 13 pixels", value: "xs" },
+  { label: "S", spoken: "S, body text 14 pixels", value: "s" },
+  { label: "M", spoken: "M, body text 15 pixels", value: "m" },
+  { label: "L", spoken: "L, body text 17 pixels", value: "l" },
+  { label: "XL", spoken: "XL, body text 19 pixels", value: "xl" },
+];
 const SUGGEST_OPTIONS: readonly Option<Reading["suggest"]>[] = [
   { label: "On", spoken: "On, the empty box proposes the next message", value: "on" },
   {
@@ -153,9 +161,9 @@ function Segments<V extends string>({
 }
 
 /**
- * Settings → Reading: how this browser sets the chat's text. Each choice applies at once, to every open chat and tab,
- * and the sample under them shows it. Sizes follow the browser's text size and zoom too, and on an iPhone its text
- * size setting.
+ * Settings → Reading: how this browser sets the chat's text and the interface's. Each choice applies at once, to every
+ * open chat and tab, and the sample under them shows it. Sizes follow the browser's text size and zoom too, and on an
+ * iPhone its text size setting.
  */
 export function ReadingSection() {
   const reading = useReading();
@@ -167,10 +175,17 @@ export function ReadingSection() {
       <div className="flex flex-col divide-y">
         <Segments
           hint="The chat's text and the message box's; tool rows and names follow it."
-          label="Text size"
+          label="Chat text size"
           onChange={(size) => setReading({ size })}
           options={SIZE_OPTIONS}
           value={reading.size}
+        />
+        <Segments
+          hint="Everything outside the chat's text: navigation, cards, settings, the dashboard. The chat keeps its own size."
+          label="Interface text size"
+          onChange={(ui) => setReading({ ui })}
+          options={UI_SIZE_OPTIONS}
+          value={reading.ui}
         />
         <Segments
           hint="After a turn, the model proposes your next message in grey in the empty box: Tab or → inserts it, Esc or typing dismisses it. Each proposal costs one extra model request."
