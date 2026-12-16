@@ -11,12 +11,11 @@
 # no tag-push webhook relays anything; a dispatch that publishes to apt runs on the tag ref (`gh workflow run
 # release.yml --ref vX.Y.Z`): the oracle signs for the commit the run's token names.
 #
-# Every secret lives in the `release` environment, never in the repository: it deploys from main and v* tags only,
-# and each job in it waits for Loup's approval, so a branch's own workflow gets none. Only cut, macos (the Developer ID
+# Every secret lives in the `release` environment, never in the repository: it deploys from main and v* tags only
+# (no reviewer: merging the release pull request is the approval), so a branch's own workflow gets none. Only cut, macos (the Developer ID
 # that signs the vault helper and Overlord.app, and the notary key that notarises the app), tap, and servers (no
 # secret: its OIDC token's subject names the environment, which is what the credential broker trusts) run in it: a
-# release asks four times, for cut when it starts, for macos once cut tagged, and for tap and servers once publish
-# passed. A secret sits in the `env` of the one step that spends it, never a job's (gha-trust.ts). A release is
+# release asks nothing once its pull request is merged. A secret sits in the `env` of the one step that spends it, never a job's (gha-trust.ts). A release is
 # never ad hoc signed nor shipped unnotarised: a missing signing or notary secret fails it. Only the mint steps hold the `gh_app_id` and
 # `gh_app_pem` secrets (the release GitHub App, AGENTS.md "CI"): the token cut tags with (the tag ruleset lets only the
 # App create v* tags), a read token where a job only looks, and the write token tap pushes the cask with. The workflow's own token does everything else, with each job's `permissions`:
