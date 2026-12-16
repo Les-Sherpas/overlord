@@ -719,7 +719,7 @@ impl Pass for SlotsPass {
                 if let Err(e) = act_on_late_verdicts(s, &self.exec, &key, now).await {
                     tracing::info!("overlordd: slots {key}: late verdicts: {}", e.message());
                 }
-                tell_callable(s, &key, &heads, now).await;
+                tell_callable(s, &self.exec, &key, &heads, now).await;
             }
             Ok(())
         })

@@ -194,7 +194,7 @@ impl Engine {
                 Fate::Stays => {}
                 Fate::Leaves(reason, detail) => {
                     self.eject(q, mirror, token, &e, reason, &detail, now)
-                        .await?
+                        .await?;
                 }
                 Fate::MergedByUs(sha) => {
                     let st = self.store.queue_state(&q.key)?;
@@ -374,7 +374,7 @@ impl Engine {
                     }
                 }
                 Err(err) => {
-                    tracing::warn!("ecluse: {}: #{}: label: {}", q.key, e.pr, err.message())
+                    tracing::warn!("ecluse: {}: #{}: label: {}", q.key, e.pr, err.message());
                 }
             }
         }
@@ -667,7 +667,7 @@ impl Engine {
                     }
                 }
                 Err(err) => {
-                    tracing::warn!("ecluse: {}: #{}: check run: {}", q.key, e.pr, err.message())
+                    tracing::warn!("ecluse: {}: #{}: check run: {}", q.key, e.pr, err.message());
                 }
             }
         }

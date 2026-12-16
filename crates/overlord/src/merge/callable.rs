@@ -19,10 +19,11 @@
 //! behind another slot's call is not idle.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use overlord_core::Error;
 use overlord_core::github::PrChecks;
 use overlord_core::levels::Level;
+use overlord_core::{Error, Exec};
 use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
@@ -88,9 +89,16 @@ pub struct HeadRead {
 }
 
 /// Tell the workspace's orchestrator of each slot that became callable, nudge it about one left uncalled, raise the main
-/// session's pin past that, and mark done the pins of slots no longer waiting. `read` holds this round's read of each
-/// slot's pull request: a slot GitHub could not be read for is left for the next round. Every failure is logged.
-pub async fn tell_callable(s: &Swarm, key: &str, read: &BTreeMap<i64, HeadRead>, now: f64) {
+/// session's pin past that, and mark done the pins of slots no longer waiting; a slot of a repository écluse lands is
+/// queued there instead ([`super::ecluse`]). `read` holds this round's read of each slot's pull request: a slot GitHub
+/// could not be read for is left for the next round. Every failure is logged.
+pub async fn tell_callable(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    read: &BTreeMap<i64, HeadRead>,
+    now: f64,
+) {
     let clocks = match CallableClocks::read(&s.db(), key) {
         Ok(clocks) => clocks,
         Err(e) => {
@@ -108,7 +116,7 @@ pub async fn tell_callable(s: &Swarm, key: &str, read: &BTreeMap<i64, HeadRead>,
     };
     let mut waiting_pins = BTreeSet::new();
     for slot_no in callable {
-        match tell_one(s, key, slot_no, read.get(&slot_no), now, clocks).await {
+        match tell_one(s, exec, key, slot_no, read.get(&slot_no), now, clocks).await {
             Ok(true) => {
                 waiting_pins.insert(pin_source(slot_no));
             }
@@ -124,10 +132,11 @@ pub async fn tell_callable(s: &Swarm, key: &str, read: &BTreeMap<i64, HeadRead>,
     }
 }
 
-/// One slot the plan lists callable: told, nudged or pinned as its time says. True while its pin should stay open (it
-/// was pinned on its head and still waits uncalled on a base with no call).
+/// One slot the plan lists callable: told, nudged or pinned as its time says, or queued in écluse. True while its pin
+/// should stay open (it was pinned on its head and still waits uncalled on a base with no call).
 async fn tell_one(
     s: &Swarm,
+    exec: &Arc<dyn Exec>,
     key: &str,
     slot_no: i64,
     read: Option<&HeadRead>,
@@ -156,6 +165,10 @@ async fn tell_one(
     let why = format!("{review}, {green} on {}", short(&t.head_sha));
     if awaiting {
         return ask_user(s, &t, &why, now).await;
+    }
+    if super::ecluse::lane(&s.db(), key, &t.repo)? {
+        super::ecluse::enqueue(s, exec, &t, now).await?;
+        return Ok(false);
     }
     let Some(told_ts) = event_ts(&s.db(), key, slot_no, TOLD, &t.head_sha)? else {
         let body = format!(

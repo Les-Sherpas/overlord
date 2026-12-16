@@ -41,6 +41,10 @@ fn open_with_checks(fx: &Fx, head: &str, linux: &str) {
                 "headRefOid": head,
                 "headRefName": "fix",
                 "baseRefName": "main",
+                "baseRefOid": "b".repeat(40),
+                "additions": 1,
+                "deletions": 0,
+                "changedFiles": 1,
                 "statusCheckRollup": [
                     {"name": "pr / rust", "status": "COMPLETED", "conclusion": linux},
                     {"name": "pr / docs-preview", "status": "COMPLETED", "conclusion": "FAILURE"},
@@ -380,4 +384,89 @@ async fn under_no_a_ready_slot_tells_nobody_and_raises_no_note() {
     round(&fx, T0 + NUDGE_AFTER_SECONDS + PIN_AFTER_SECONDS).await;
     assert_eq!(told_orch(&fx), Vec::<String>::new());
     assert_eq!(uncalled_pins(&fx), Vec::<String>::new());
+}
+
+/// A slot of a repository écluse lands: `merge.ecluse-repos` names it, and its head keeps the repository's tree (the
+/// mass-deletion gate reads the trees of its head and base first).
+fn in_ecluse_lane(fx: &Fx) {
+    crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::REPOS, MERGE_REPO, T0)
+        .unwrap();
+    fx.exec.on(
+        "git/trees/",
+        Ran::ok(
+            json!({"truncated": false, "tree": [{"path": "src/a.rs", "type": "blob"}]}).to_string(),
+        ),
+    );
+}
+
+/// écluse's API, in process at `http://ecluse.test`: answers each `POST /v1/entries` with `{"id": 41}` and keeps the
+/// bodies it got.
+fn fake_ecluse(
+    fx: &Fx,
+) -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+) {
+    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = std::sync::Arc::clone(&got);
+    fx.world.env.http_routes().serve(
+        "http://ecluse.test",
+        overlord_core::http::HttpRoute::from_fn(move |req: http::Request<Vec<u8>>| {
+            kept.lock()
+                .unwrap()
+                .push(serde_json::from_slice(req.body()).unwrap());
+            http::Response::builder()
+                .status(201)
+                .body(b"{\"id\": 41, \"state\": \"queued\"}".to_vec())
+                .unwrap()
+        }),
+    );
+    ("http://ecluse.test".to_owned(), got)
+}
+
+#[tokio::test]
+async fn a_callable_slot_of_a_repository_ecluse_lands_is_queued_there_once_and_never_offered_for_a_call()
+ {
+    let fx = Fx::new();
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    approve(&fx, HEAD_A, T0);
+    open_with_checks(&fx, HEAD_A, "SUCCESS");
+    let (url, got) = fake_ecluse(&fx);
+    in_ecluse_lane(&fx);
+    crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::URL, &url, T0).unwrap();
+    std::fs::write(fx.state().join("ecluse-token"), "tok\n").unwrap();
+    round(&fx, T0 + 1.0).await;
+    round(&fx, T0 + 2.0).await;
+    let sent = got.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "queued once per head: {sent:?}");
+    assert_eq!(
+        (
+            sent[0]["repo"].as_str(),
+            sent[0]["pr"].as_i64(),
+            sent[0]["head_sha"].as_str()
+        ),
+        (Some(MERGE_REPO), Some(5), Some(HEAD_A))
+    );
+    assert_eq!(sent[0]["title"], "fix: x (#5)");
+    assert_eq!(
+        told_orch(&fx),
+        Vec::<String>::new(),
+        "the orchestrator is never asked to call it"
+    );
+}
+
+#[tokio::test]
+async fn without_its_token_a_slot_ecluse_lands_is_reported_once_to_the_orchestrator() {
+    let fx = Fx::new();
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    approve(&fx, HEAD_A, T0);
+    open_with_checks(&fx, HEAD_A, "SUCCESS");
+    in_ecluse_lane(&fx);
+    round(&fx, T0 + 1.0).await;
+    round(&fx, T0 + 2.0).await;
+    let told = told_orch(&fx);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("ecluse-token is missing"), "{}", told[0]);
 }
