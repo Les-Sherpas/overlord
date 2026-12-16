@@ -93,7 +93,10 @@ allows scripts and forms only. So:
   `pins.list`, `pins.done`, `pins.undone`, `asks.list`, `todos.list`, `artifacts.list`, `storage.get`, `storage.set`,
   `storage.delete`, `storage.list`, `settings.get`, `sessions.transcript`, `github.graphql`, `files.read`. Rejects with
   `{ code, message }`: `permission_denied` when the plugin lacks the permission, `not_found` for a storage key never set.
-- `subscribe(topics)` + `onChanged(callback)`: read again when a subscribed topic moves.
+- `subscribe(topics)` + `onChanged(callback)`: read again when a subscribed topic moves. The topics are `snapshot`
+  (tickets, pins and asks: a pin done or undone arrives here, there is no `pins` topic), `sessions`, `session-status`,
+  `todos`, `artifacts`, `plugin` (this plugin's storage and settings) and `plugin-files`; any other name fails the
+  screen.
 - `follow(session, after)` + `onSessionEvent(callback)`: a session's conversation, live (`transcript.read`).
 - `setBadge(count, label)`, `setSubtitle(text)`, `onTheme(callback)`, `openUrl(url)` (a `links` origin),
   `openArtifact(id)` (`artifacts.read`).
@@ -156,8 +159,8 @@ the same `{dir}`), fix what they report, and run them again until they pass. Nev
    the manifest schema, each `entry` a file inside `web/`. Its errors are JSON pointers into `plugin.json`.
 2. `overlord plugin lint <dir>`: the check, then the page against the sandbox and the theme. Errors (external URLs,
    inline script or `on*` handlers, network calls without a `network` permission, `window.open`, emoji, files outside
-   `web/`, a `call` needing an undeclared permission) fail it; fix the warnings too (raw colours, px font sizes,
-   `font-family`, a missing viewport meta or `lang`).
+   `web/`, a `call` needing an undeclared permission, a `subscribe` to a topic outside the list above) fail it; fix the
+   warnings too (raw colours, px font sizes, `font-family`, a missing viewport meta or `lang`).
 3. `overlord plugin screenshot <dir>`: renders each screen as the dock would (`--screen <id>`,
    `--scheme light|dark|both`, `--width`, `--height`) and prints the PNG paths with the frame's console errors. Read
    the PNGs, light and dark; fix what looks wrong.

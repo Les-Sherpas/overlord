@@ -34,11 +34,10 @@ export type IncomingMessage = { readonly data: unknown; readonly source: unknown
 /** What a window message is to the frame it claims to come from. */
 export type Read =
   | { readonly kind: "ignored" }
-  | { readonly kind: "malformed" }
+  | { readonly kind: "malformed"; readonly problem: string }
   | { readonly kind: "message"; readonly message: HostMessage };
 
 const IGNORED: Read = { kind: "ignored" };
-const MALFORMED: Read = { kind: "malformed" };
 
 /** The load token a frame's `src` carries; empty when it carries none. */
 export function frameToken(src: string): string {
@@ -59,7 +58,80 @@ export function readFrameMessage(event: IncomingMessage, frame: unknown, token: 
     return IGNORED;
   }
   const read = zPluginBridgeToHost.safeParse(data);
-  return read.success ? { kind: "message", message: read.data } : MALFORMED;
+  return read.success
+    ? { kind: "message", message: read.data }
+    : { kind: "malformed", problem: schemaProblem(read.error.issues, data) };
+}
+
+type SchemaIssue = z.core.$ZodIssue;
+
+/** The longest value a problem quotes. */
+const PROBLEM_VALUE_MAX = 80;
+
+/**
+ * An issue that says a union branch is not the message's kind: a field one level down that had to equal one literal
+ * (`kind` of a frame, `a` of an action).
+ */
+function rejectsTag(issue: SchemaIssue): boolean {
+  return issue.code === "invalid_value" && issue.path.length === 1 && issue.values.length === 1;
+}
+
+/** The issue that says what broke, with its path from the message's root; inside a union, the branch of its kind. */
+function rootIssue(
+  issues: readonly SchemaIssue[],
+  base: readonly PropertyKey[],
+): { readonly path: readonly PropertyKey[]; readonly reason: string } {
+  const issue = issues[0];
+  if (issue === undefined) {
+    return { path: base, reason: "Invalid input" };
+  }
+  const path = [...base, ...issue.path];
+  if (issue.code !== "invalid_union") {
+    return { path, reason: issue.message };
+  }
+  const branch = issue.errors.find((branchIssues) => !branchIssues.some(rejectsTag));
+  if (branch !== undefined) {
+    return rootIssue(branch, path);
+  }
+  const tags = issue.errors.flatMap((branchIssues) => branchIssues.filter(rejectsTag));
+  const tag = tags[0];
+  if (tag === undefined) {
+    return { path, reason: issue.message };
+  }
+  const expected = tags.flatMap((t) => (t.code === "invalid_value" ? t.values : []));
+  return {
+    path: [...path, ...tag.path],
+    reason: `expected one of ${expected.map((v) => JSON.stringify(v)).join("|")}`,
+  };
+}
+
+/** `topics[0]`, `action.count`; `message` for the root. */
+function fieldName(path: readonly PropertyKey[]): string {
+  let name = "";
+  for (const key of path) {
+    name += typeof key === "number" ? `[${key}]` : `${name === "" ? "" : "."}${String(key)}`;
+  }
+  return name === "" ? "message" : name;
+}
+
+function valueAt(data: unknown, path: readonly PropertyKey[]): unknown {
+  let value = data;
+  for (const key of path) {
+    if (typeof value !== "object" || value === null) {
+      return undefined;
+    }
+    value = (value as Record<PropertyKey, unknown>)[key];
+  }
+  return value;
+}
+
+/** What of `data` breaks the schema, as Details says it: `topics[0]: "pins" (Invalid option: expected one of …)`. */
+function schemaProblem(issues: readonly SchemaIssue[], data: unknown): string {
+  const { path, reason } = rootIssue(issues, []);
+  const quoted = JSON.stringify(valueAt(data, path)) ?? "undefined";
+  const value =
+    quoted.length > PROBLEM_VALUE_MAX ? `${quoted.slice(0, PROBLEM_VALUE_MAX - 1)}…` : quoted;
+  return `${fieldName(path)}: ${value} (${reason})`;
 }
 
 /** The first frame a screen gets, once its kit said `ready`: the kinds it was granted, and those permissions in full. */
@@ -125,7 +197,7 @@ export function subtitleOf(text: string | null): string | null {
 export type FrameFailure =
   | { readonly kind: "mint"; readonly message: string }
   | { readonly kind: "not-ready" }
-  | { readonly kind: "malformed" };
+  | { readonly kind: "malformed"; readonly problem: string };
 
 /** What Details says of a failure. */
 export function failureDetails(failure: FrameFailure): string {
@@ -135,6 +207,6 @@ export function failureDetails(failure: FrameFailure): string {
     case "not-ready":
       return "The screen's page loaded but did not say it was ready within 8 seconds: it is missing, or its script did not run.";
     case "malformed":
-      return "The screen sent a message that is not part of contract 1.";
+      return `The screen sent a message that is not part of contract 1: ${failure.problem}.`;
   }
 }

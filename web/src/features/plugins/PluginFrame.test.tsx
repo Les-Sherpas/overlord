@@ -213,7 +213,7 @@ describe("PluginFrame", () => {
     fromFrame(frame, action(1, { a: "setBadge", count: "many", label: 1 }));
     expect(await screen.findByText("Reference didn't start")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Details" }));
-    expect(screen.getByText(/not part of contract 1/u)).toBeTruthy();
+    expect(screen.getByText(/not part of contract 1: action\.count: "many"/u)).toBeTruthy();
   });
 
   it("fails the screen when overlordd refuses to open it", async () => {
