@@ -2,6 +2,25 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [13.0.0](https://github.com/Les-Sherpas/overlord/compare/v12.3.0...v13.0.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **server:** remove session isolation ([#244](https://github.com/Les-Sherpas/overlord/issues/244))
+* **release:** no macOS release assets, Overlord.app or Homebrew cask; the CLI flags, settings and API routes above are removed.
+
+### Features
+
+* **release:** no macOS build, no native Mac install ([#230](https://github.com/Les-Sherpas/overlord/issues/230)) ([9e44fce](https://github.com/Les-Sherpas/overlord/commit/9e44fcef8d41d935ab4a2266efca93837787c4c5))
+* **server:** remove session isolation ([#244](https://github.com/Les-Sherpas/overlord/issues/244)) ([dba4f8b](https://github.com/Les-Sherpas/overlord/commit/dba4f8b49a01e296706c2526f8822f7d4ccbdbe5))
+* **web:** interface text size, a Reading setting apart from the chat's ([#243](https://github.com/Les-Sherpas/overlord/issues/243)) ([b311523](https://github.com/Les-Sherpas/overlord/commit/b31152391b769e3f314569556101def25f774691))
+
+
+### Bug Fixes
+
+* **guard:** let a script that moves HOME for a child, with no git or gh, through ([#242](https://github.com/Les-Sherpas/overlord/issues/242)) ([ec4cb90](https://github.com/Les-Sherpas/overlord/commit/ec4cb90e138b330ed9d542dd309e593ee9647861))
+
 ## [12.3.0](https://github.com/Les-Sherpas/overlord/compare/v12.2.0...v12.3.0) (2026-12-16)
 
 
