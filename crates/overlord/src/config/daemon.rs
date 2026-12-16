@@ -20,7 +20,8 @@ use crate::secrets::age;
 use crate::telemetry::config as otel;
 
 /// The environment variables the file may set.
-pub const DAEMON_SETTINGS: [&str; 54] = [
+pub const DAEMON_SETTINGS: [&str; 55] = [
+    crate::github_broker::TOKEN_SOURCE_SETTING,
     "OVERLORD_JOB_CONSUMERS",
     "OVERLORD_BACKUP_TARGET",
     BACKUP_WORKSPACE,
@@ -1226,9 +1227,9 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         section: Section::Panel,
         label: "Capability TTL: seconds a lavish capability link opens",
         note: || {
-            "A lavish page capability link opens this long. 12 h. The timeouts review recommends 1 h: a capability link opens for an hour, not 12. Read when overlordd starts: restart it to change this".to_owned()
+            "A lavish page capability link opens this long. 12 h. The timeouts review recommends 1 h: a capability link opens for an hour, not 12. Holds at once, for links already handed out too".to_owned()
         },
-        applies: Applies::Restart,
+        applies: Applies::Live,
         current: |env| Ok(daemon_number(env, CAPABILITY_TTL, CAPABILITY_TTL_DEFAULT)?.to_string()),
         check: |_, v| check_number("lavish.capability-ttl-seconds", v),
         warning: None,
@@ -1304,7 +1305,7 @@ pub fn daemon_row(env: &Env, key: &str, spec: &DaemonRow) -> Result<Setting, Err
     let path = file.shown();
     let control = (spec.control)();
     let mut row = Setting {
-        note: (spec.note)(),
+        note: shown_note(spec),
         set: Some(config_set(key, spec.id)),
         source: match from {
             DaemonSource::File => path,
