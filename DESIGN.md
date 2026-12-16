@@ -494,7 +494,7 @@ Notes and documents the main session pins are the page `/notes`, after Inbox in 
 
 ### Chat head
 
-The chat head's right side carries the queued count, a lost stream's notice, the **Terminal** (icon alone, `icon-header`, named in its tooltip and label) and the Questions button. The Navigator, the system prompt and Details are rows of the composer's "…" door at every size. On a phone the head carries the state, the Questions button and the dock's button; Terminal is a row of that door too, the head having no room for a fourth control.
+The chat head's toolbar carries the queued count and a lost stream's notice; its edge group carries one button family, 4px apart at every size: the **Terminal**, the Questions button and the dock's. Each is an outline `icon-header` square (a question mark in a circle for Questions; the Questions button widens to `header` only while it shows a count, then takes the warn triplet, kept on hover and while its list is open). The Navigator, the system prompt and Details are rows of the composer's "…" door at every size. On a phone the head carries the state, the Questions button and the dock's button; Terminal is a row of that door too, the head having no room for a fourth control.
 
 ### Merge queue
 

@@ -6976,6 +6976,164 @@
         ]
       }
     },
+    "/api/dashboard/layout": {
+      "get": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The cards the user placed; none before the first move",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardLayout"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The layout stored in place of any before it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardLayout"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardLayout"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/host-alerts/{key}": {
       "put": {
         "tags": [
@@ -18395,6 +18553,63 @@
             }
           }
         }
+      },
+      "DashboardCell": {
+        "type": "object",
+        "description": "One dashboard card's place on the grid of 2 columns: its first cell and its size, in whole cells.",
+        "required": [
+          "ref",
+          "col",
+          "row",
+          "w",
+          "h"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "The card's ref: `tasks`, `week`, `merge`, or `<plugin>/<screen>`.",
+            "maxLength": 200,
+            "minLength": 1
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 999
+          },
+          "w": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2
+          },
+          "h": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 24
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardLayout": {
+        "type": "object",
+        "description": "Where the user put the dashboard's cards.",
+        "required": [
+          "cards"
+        ],
+        "properties": {
+          "cards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DashboardCell"
+            },
+            "maxItems": 100
+          }
+        },
+        "additionalProperties": false
       },
       "Delivered": {
         "type": "object",

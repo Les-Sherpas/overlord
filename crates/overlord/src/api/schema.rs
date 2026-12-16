@@ -3768,3 +3768,34 @@ pub struct VaultScan {
     pub scanned: crate::vault::scan::Scanned,
     pub hits: Vec<crate::vault::scan::Hit>,
 }
+
+/// One dashboard card's place on the grid of 2 columns: its first cell and its size, in whole cells.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardCell {
+    /// The card's ref: `tasks`, `week`, `merge`, or `<plugin>/<screen>`.
+    #[serde(rename = "ref", deserialize_with = "extract::text::<_, 1, 200>")]
+    #[schema(min_length = 1, max_length = 200)]
+    pub reference: String,
+    #[serde(deserialize_with = "extract::int::<_, 0, 1>")]
+    #[schema(minimum = 0, maximum = 1)]
+    pub col: i64,
+    #[serde(deserialize_with = "extract::int::<_, 0, 999>")]
+    #[schema(minimum = 0, maximum = 999)]
+    pub row: i64,
+    #[serde(deserialize_with = "extract::int::<_, 1, 2>")]
+    #[schema(minimum = 1, maximum = 2)]
+    pub w: i64,
+    #[serde(deserialize_with = "extract::int::<_, 1, 24>")]
+    #[schema(minimum = 1, maximum = 24)]
+    pub h: i64,
+}
+
+/// Where the user put the dashboard's cards.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardLayout {
+    #[serde(deserialize_with = "extract::items::<_, DashboardCell, 0, 100>")]
+    #[schema(max_items = 100)]
+    pub cards: Vec<DashboardCell>,
+}

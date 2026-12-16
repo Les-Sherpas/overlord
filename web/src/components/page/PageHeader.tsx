@@ -55,6 +55,7 @@ export function PageHeader({
   headingRef,
   back,
   compactToolbar = false,
+  actions,
 }: {
   readonly title: ReactNode;
   readonly toolbar?: ReactNode;
@@ -64,6 +65,8 @@ export function PageHeader({
   readonly back?: { readonly label: string; readonly onBack: () => void };
   /** The toolbar is a few fixed-size controls: on a phone the title takes the rest of the line instead of half. */
   readonly compactToolbar?: boolean;
+  /** The page's own head actions, drawn first in the edge group: one button family with Questions and the dock's. */
+  readonly actions?: ReactNode;
 }) {
   const phone = useIsMobile();
   const edge = use(HeaderEdgeContext);
@@ -116,7 +119,8 @@ export function PageHeader({
         </div>
       )}
       {/* A phone's bell rides at the outer edge beside the dock's button; at the desk it is in the rail. */}
-      <div className="ml-auto flex shrink-0 items-center gap-1 empty:hidden max-md:gap-0">
+      <div className="ml-auto flex shrink-0 items-center gap-1 empty:hidden">
+        {actions}
         {phone ? edge.bell : null}
         {edge.questions}
         {edge.dockToggle}
