@@ -8,7 +8,7 @@ const MAIN: MainState = { asks: 2, name: "Lead", state: "Working", tone: "workin
 
 const LINKS: readonly RailLink[] = [
   { alarm: 1, count: 3, label: "Tasks", tip: null, to: "/tasks", words: null },
-  { alarm: 0, count: 2, label: "Inbox", tip: null, to: "/inbox", words: null },
+  { alarm: 0, count: 2, label: "Messages", tip: null, to: "/messages", words: null },
   { alarm: 0, count: 1, label: "Processes", tip: null, to: "/processes", words: null },
 ];
 

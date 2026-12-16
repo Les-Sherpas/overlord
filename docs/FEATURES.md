@@ -16,7 +16,7 @@ This file lists the Overlord features a builder sees and uses, for builder tutor
 - Main session asks and the Brief panel
 - Tasks page (/tasks)
 - Alerts and stopped sessions
-- Inbox page (/inbox)
+- Messages page (/messages)
 - Processes page (/processes) and usage bar
 - Settings page (/settings)
 - Upgrades, offline banner, notifications, PWA
@@ -84,7 +84,9 @@ This file lists the Overlord features a builder sees and uses, for builder tutor
 | Host alerts: a process outside overlordd raises one over the API; Dismiss, no remedy | "builds paused: container memory at 82%" | — | `crates/overlord/src/api/routes/host_alerts.rs`, `packages/core/src/workspace/alerts.ts` |
 | Session chat with the "stopped" banner | `/sessions/Dov`: "Dov stopped", "Restart Dov" | — | `web/src/features/chat/Stopped.tsx` |
 
-## Inbox page (/inbox)
+## Messages page (/messages)
+
+The todos and the scouted inbound messages on one page; `/inbox` and the old Messages page links redirect here. A "Needs reply" chip filters to the messages waiting on a reply (open bands of the Slack, Gmail, WhatsApp and iMessage sources), grouped To answer / Answered / Ignored.
 
 | Feature | Labels on screen | Setting (default) | Source |
 |---|---|---|---|

@@ -6,7 +6,7 @@ import { followup, OWN_COMMITMENT } from "@overlord/api/testing/followups";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { todosCounts, todosPage } from "@overlord/api/testing/todos";
 import { TODOS_PAGE } from "@overlord/api/todos";
-import { INBOX_VIEW } from "@overlord/core/inbox/view";
+import { INBOX_VIEW, NEEDS_REPLY_VIEW } from "@overlord/core/inbox/view";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { expect, fn, screen, userEvent, waitFor, within } from "storybook/test";
@@ -27,7 +27,9 @@ function Page({
   total,
   counts,
   page = 1,
+  initial = INBOX_VIEW,
 }: {
+  readonly initial?: typeof INBOX_VIEW;
   readonly items: readonly TodoListed[];
   readonly error: string | null;
   readonly open?: string | null;
@@ -35,7 +37,7 @@ function Page({
   readonly counts: TodoCounts | undefined;
   readonly page?: number;
 }) {
-  const [view, setView] = useState(INBOX_VIEW);
+  const [view, setView] = useState(initial);
   const [shown, show] = useState<string | null>(open);
   return (
     <InboxPage
@@ -43,7 +45,7 @@ function Page({
       now={NOW}
       onView={setView}
       open={fn()}
-      panel={{ hrefOf: (id) => `/inbox?todo=${id}`, show, shown }}
+      panel={{ hrefOf: (id) => `/messages?todo=${id}`, show, shown }}
       project="/test/workspace"
       snapshot={SNAPSHOT}
       todos={{
@@ -335,3 +337,20 @@ export const VariedPanelOpen: Story = {
 
 /** The panel open beside the varied rows, in the dark theme. */
 export const VariedPanelOpenDark: Story = { ...VariedPanelOpen, globals: { theme: "dark" } };
+
+const REPLY_PAGE = todosPage(MANY, {
+  band: "needs,hand,later",
+  source: "slack,gmail-work,gmail-perso,whatsapp,imessage",
+});
+
+/** The Needs reply chip on: the inbound messages waiting on a reply, grouped by where each stands on it, the chip tinted. */
+export const NeedsReply: Story = {
+  args: { counts: REPLY_PAGE.counts, items: REPLY_PAGE.items, total: REPLY_PAGE.total },
+  render: (args) => <Page {...args} initial={NEEDS_REPLY_VIEW} />,
+};
+
+/** Needs reply in the dark theme on a phone. */
+export const NeedsReplyOnAPhoneDark: Story = {
+  ...NeedsReply,
+  globals: { theme: "dark", viewport: { value: "mobile1" } },
+};

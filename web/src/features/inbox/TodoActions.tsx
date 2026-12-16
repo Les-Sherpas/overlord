@@ -1,5 +1,5 @@
 /**
- * One todo's actions (`actionGroups`), wherever a todo is drawn: the Inbox's rows (a `⋯` menu) and its side panel (the
+ * One todo's actions (`actionGroups`), wherever a todo is drawn: the Messages page's rows (a `⋯` menu) and its side panel (the
  * groups as buttons). A closing action or a postpone moves the todo off the list
  * at once (`onLeave`), a refusal or an Undo brings it back (`onStay`); its toast offers Undo for a few seconds.
  */

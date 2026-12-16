@@ -7,16 +7,14 @@ import { buttonVariants } from "@/components/ui/button";
 import { TableEmpty } from "@/features/table/TableEmpty";
 
 /**
- * The Inbox (or `title`'s page, the Messages) while the todos are off, with the one switch that brings them back: Vigie's, their only store, else the
- * workspace's own Show Todos once Vigie is on. No list is read and no todo is drawn.
+ * The Messages page while the todos are off, with the one switch that brings them back: Vigie's, their only store,
+ * else the workspace's own Show Todos once Vigie is on. No list is read and no todo is drawn.
  */
 export function TodosOff({
   project,
   vocab,
   vigie,
-  title = "Inbox",
 }: {
-  readonly title?: string;
   readonly project: string;
   readonly vocab: Vocab;
   readonly vigie: boolean;
@@ -24,7 +22,7 @@ export function TodosOff({
   const many = word(vocab, "todo", { many: true });
   return (
     <>
-      <PageHeader title={title} />
+      <PageHeader title="Messages" />
       <TableEmpty
         action={
           <Link

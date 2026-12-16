@@ -119,7 +119,7 @@ function Harness({
         onView(next);
       }}
       open={vi.fn()}
-      panel={{ hrefOf: (id) => `/inbox?todo=${id}`, show, shown }}
+      panel={{ hrefOf: (id) => `/messages?todo=${id}`, show, shown }}
       project={PROJECT}
       snapshot={snapshot}
       todos={{ counts, error, paging, rows, total }}
@@ -163,7 +163,7 @@ function renderInbox(
 }
 
 function table(): HTMLElement {
-  return screen.getByRole("table", { name: "Inbox" });
+  return screen.getByRole("table", { name: "Messages" });
 }
 
 /** The row checkboxes on screen, each named after its todo; not the header's Select all. */
@@ -337,6 +337,46 @@ describe("the Inbox", () => {
     await userEvent.click(screen.getByRole("button", { name: "Reset to default" }));
     expect(onView).toHaveBeenLastCalledWith(
       expect.objectContaining({ filters: { band: ["needs", "hand", "later"] } }),
+    );
+  });
+
+  it("switches Needs reply on to the old Messages page's request and groups the answered ones under the waiting ones", async () => {
+    const onView = vi.fn();
+    const [first, second] = FEW;
+    if (first === undefined || second === undefined) throw new Error("fixture needs two todos");
+    const waiting = { ...first, band: "needs", id: "w", source: "slack", state: "new" } as const;
+    const answered = {
+      ...second,
+      band: "needs",
+      id: "a",
+      source: "gmail-work",
+      state: "done",
+    } as const;
+    renderInbox([answered, waiting], SNAPSHOT, {}, onView);
+    const chip = screen.getByRole("button", { name: /Needs reply/u });
+    expect(chip.getAttribute("aria-pressed")).toBe("false");
+    await userEvent.click(chip);
+    expect(onView).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        filters: {
+          band: ["needs", "hand", "later"],
+          source: ["slack", "gmail-work", "gmail-perso", "whatsapp", "imessage"],
+        },
+        group: "reply",
+        sort: [{ desc: true, id: "age" }],
+      }),
+    );
+    expect(screen.getByRole("button", { name: /Needs reply/u }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    const groups = screen.getAllByRole("button", { name: /To answer|Answered/u });
+    expect(groups.map((g) => g.textContent?.match(/To answer|Answered/u)?.[0])).toEqual([
+      "To answer",
+      "Answered",
+    ]);
+    await userEvent.click(screen.getByRole("button", { name: /Needs reply/u }));
+    expect(onView).toHaveBeenLastCalledWith(
+      expect.objectContaining({ filters: { band: ["needs", "hand", "later"] }, group: null }),
     );
   });
 
@@ -865,8 +905,8 @@ describe("the Inbox", () => {
 
   it("with no todo at all says how to add one, in place of the table, and offers New todo there", () => {
     renderInbox([]);
-    expect(screen.queryByRole("table", { name: "Inbox" })).toBeNull();
-    expect(screen.getByText("Your inbox is empty")).toBeTruthy();
+    expect(screen.queryByRole("table", { name: "Messages" })).toBeNull();
+    expect(screen.getByText("No todos yet")).toBeTruthy();
     expect(screen.getByText("overlord todo add")).toBeTruthy();
     // The header's and the empty state's.
     expect(screen.getAllByRole("button", { name: "New todo…" })).toHaveLength(2);
@@ -878,8 +918,8 @@ describe("the Inbox", () => {
     expect(screen.getByRole("alert").textContent).toBe(
       "Couldn't read the todos: overlordd answered 503",
     );
-    expect(screen.queryByText("Your inbox is empty")).toBeNull();
-    expect(screen.queryByRole("table", { name: "Inbox" })).toBeNull();
+    expect(screen.queryByText("No todos yet")).toBeNull();
+    expect(screen.queryByRole("table", { name: "Messages" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Search" })).toBeNull();
     expect(screen.getAllByRole("button", { name: "New todo…" })).toHaveLength(1);
   });
@@ -901,7 +941,7 @@ describe("the Inbox", () => {
   it("with nothing to act on says so, and offers no Reset while on the default", () => {
     const closed = FEW.map((t) => ({ ...t, band: "closed" as const }));
     renderInbox([], SNAPSHOT, { counts: todosCounts(closed), total: 0 });
-    expect(screen.queryByRole("table", { name: "Inbox" })).toBeNull();
+    expect(screen.queryByRole("table", { name: "Messages" })).toBeNull();
     expect(screen.getByText("Nothing to act on")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Reset/u })).toBeNull();
     expect(screen.getByText(`0 todos · ${closed.length} closed hidden`)).toBeTruthy();

@@ -365,13 +365,13 @@ Every control is 1px-bordered, 32px tall by default, and moves only 1px when pre
 - **Keycaps:** 11px, `muted-foreground` glyphs; never smaller than the meta size.
 - **Tasks ID column:** off by default (`defaultHidden` on `useDataTable`); the ticket panel carries the id, and the columns menu turns the column on, after which the reader's choice is remembered.
 - **Table view menu:** Group by and the columns share one "View" menu (a sliders icon) on the right of the toolbar, so a phone header carries one labelled control for both.
-- **Tab bar signals:** one per tab: the main session's state dot and its asks count; a count on Tasks and Inbox, in the danger tone while a session needs attention (the item's name says so). No second dot.
+- **Tab bar signals:** one per tab: the main session's state dot and its asks count; a count on Tasks and Messages, in the danger tone while a session needs attention (the item's name says so). No second dot.
 - **Composer:** idle, the line under the box says what Enter does and the route control is absent; the route control appears only while a turn runs. Touch targets are 44px under a coarse pointer, `icon-xs` included. On touch, where Enter is a new line and the button sends, no key caps show, the idle line is not drawn, and while a turn runs the line says what sending does; the route is one chooser naming the destination in a word ("Steer ▾", a sheet of the three), and a press on Send keeps the focus in the box. On a phone the page head carries the state alone: Navigator, Terminal and Details are rows of the composer's "…" sheet, and the line over the box shows only while a turn runs, as its activity and clock.
 - **Task ages** read "updated 40s ago" (when the summary was written; the Age column is the ticket's own age), right-aligned on the title line, and at the head of the summary line on a phone.
-- **Inbox filters:** a filter that is not set is a ghost button; one that is set is outline with the accent fill.
+- **Messages filters:** a filter that is not set is a ghost button; one that is set is outline with the accent fill. The Needs reply chip (reply icon, first on the bar) is one of them: on, it narrows the page to the inbound messages waiting on a reply.
 - **Brand mark:** `›_` on a primary square.
 - **Markdown headings in settings:** a pane's title leads with a primary `##`, a part's heading with `#` (both drawn by CSS, never read), set in 11px uppercase for parts. Descriptions stay in the sans (`font-sans`), since they are sentences; labels, keys and controls are mono. A setting's key path is led by a primary `$`.
-- **State tags:** a row's state is a bracketed word, `[in progress]`, in the state's tone (`BRACKET_TAG` in `components/ui/badge.tsx`: Inbox todos, Processes place and load, Schedules on/off, Roles and merge-queue states). An Inbox row that waits on the owner (`ask`) or failed (`error`) is an attention row, as on Tasks.
+- **State tags:** a row's state is a bracketed word, `[in progress]`, in the state's tone (`BRACKET_TAG` in `components/ui/badge.tsx`: Messages todos, Processes place and load, Schedules on/off, Roles and merge-queue states). An Inbox row that waits on the owner (`ask`) or failed (`error`) is an attention row, as on Tasks.
 - **Composer:** the box is a 6px bordered pane whose focus is a 1px primary border; the prompt `❯` leads it, the text is mono (the replies above stay in the reading face), keys are drawn as keycaps with a thicker bottom edge, the queue is a bordered pane with an uppercase head.
 - **Phone:** the tab bar is a ruled row of cells on the `sidebar` surface; the current tab carries a 2px primary line on its top edge instead of a pill, and its badges are square. Every switch, meter and badge is square (1–2px radius) on a phone as on a desk.
 
@@ -395,7 +395,7 @@ Cards sit on `card` at elevation 1, with a 1px default border and 16px internal 
 **The sidebar** sits on the `sidebar` surface. Its items are 32px (44px on a coarse pointer), 14px medium, 6px radius, in muted text, and every item is 4px from the next, across group boundaries; the first item is the same 4px under the head and the last the same 4px over the rail's foot; a group's label is a 24px separator in the flow, absent when folded. Hover fills muted, and the current page fills accent with accent-foreground text and a bolder icon stroke.
 
 - **Child rows:** a page under an item (a session's chat under Sessions) shows as an indented child row holding the fill, its item keeping the accent text.
-- **Counts:** an item may carry a muted tabular count on its right (Inbox's new todos, the merge queue's rows).
+- **Counts:** an item may carry a muted tabular count on its right (Messages' new todos, the merge queue's rows).
 - **Head:** on the header line (48px with its rule, 56px in the phone's sheet, the 16px inset): the brand mark (a 24px primary square, 8px radius, white initial), the workspace's name (14px semibold; its key when it has none) with the product's name, `overlord`, under it in meta size, and at the head's outer edge a ghost fold control (⌘B). It is identity, not a link.
 - **Home:** the rail's first item, one gap under the head and above the workspace's pages: the chat with the main session, named by the vocabulary's word for it. A quiet item like the others, with the accent fill while current (on `/` and on the main session's own chat). The main session's state is a dot on its chat icon (idle in subtle, working in ok, down in danger) and a word in its name and tooltip; the asks waiting on the user show as a warn count at its end.
 - **Icon rail:** folded, the head keeps only the brand mark, which unfolds the rail; each item is its icon's square, with no number on it: an item's counts are in its tooltip (and its accessible name). The home's state dot stays on the icon's lower right: it is a state, not a count.
@@ -418,14 +418,14 @@ The content starts right under the rule. A warning the page owes and no row carr
 
 ### List page
 
-Tasks, Inbox, Processes, Roles & jobs, Schedules and the merge queue share one shape: a toolbar in the page header, one table, and optional sections below it.
+Tasks, Messages, Processes, Roles & jobs, Schedules and the merge queue share one shape: a toolbar in the page header, one table, and optional sections below it.
 
-**Toolbar.** In the page header's line: search (`/`), one accent chip per active column filter, "+ Filter" (every filterable column, chosen values checked, Clear filters), the row count, then the View menu (Group by, columns) on the right. What a page hides by default (the Inbox's closed band) is a filter of its default view, never a Show toggle; the Tasks page's closed tasks are the one exception (see Tasks page).
+**Toolbar.** In the page header's line: search (`/`), one accent chip per active column filter, "+ Filter" (every filterable column, chosen values checked, Clear filters), the row count, then the View menu (Group by, columns) on the right. What a page hides by default (the Messages's closed band) is a filter of its default view, never a Show toggle; the Tasks page's closed tasks are the one exception (see Tasks page).
 
 **Narrow toolbar.** Under 768px of toolbar it stays one row of borderless icons: search and Filter beside the title, the rest on the right.
 - Search is a magnifier until tapped. Then the field takes the whole line (the title steps aside) with a close ×, and stays open while it holds a query; the chips and the count step out.
 - Filter tints and carries a dot while filters hold.
-- A page's own tools fold to icons too (Inbox: Mark seen ✓✓). The one a phone must still reach — the Inbox's New todo, whose
+- A page's own tools fold to icons too (Messages: Mark seen ✓✓). The one a phone must still reach — the Messages page's New todo, whose
   page has three icons, the bell and the dock's button on the line already — takes the View menu's first row instead,
   keeping the primary tone on its plus, and the header line is the title's alone.
 
@@ -438,7 +438,7 @@ Tasks, Inbox, Processes, Roles & jobs, Schedules and the merge queue share one s
 - A row has one control in the tab order; a cell naming where the row leads (a ticket's session) is that link again for the pointer, in primary.
 - Below 640px the table reads as a list: the columns marked aside (the Tasks page's Status, progress and age) leave their columns for a line under the title, where a long reason wraps.
 
-**Status badge.** A session's or a task's live status, on the pages that show it with no tag beside it (Inbox, Home's Needs you, Roles, a chat's header), is a badge with its icon, readable without reading the word: stopped (danger), stalled and blocked (warn), working (ok, with a pulsing dot), merging and shipping (purple), between turns (neutral), paused, queued and done (outline).
+**Status badge.** A session's or a task's live status, on the pages that show it with no tag beside it (Messages, Home's Needs you, Roles, a chat's header), is a badge with its icon, readable without reading the word: stopped (danger), stalled and blocked (warn), working (ok, with a pulsing dot), merging and shipping (purple), between turns (neutral), paused, queued and done (outline).
 
 **Source marks.** Each todo source is a 24px round mark on the card fill with a hairline border, drawn everywhere by `components/SourceMark.tsx`. It shows the icon the user uploaded for the source filling the circle, else the service's own logo inset, else a neutral symbol (a pencil for typed by the user, an inbox for a source the build does not know). Two sources of one service share its logo and carry a corner letter (Gmail work `W`, Gmail personal `P`) in foreground-on-background, which reads in monochrome. Several marks overlap. Settings → Integrations → Scouts draws the same mark at 32px as the button that changes it.
 
@@ -490,7 +490,7 @@ The Questions button sits at the page head's outer edge on every page, before th
 
 ### Notes
 
-Notes and documents the main session pins are the page `/notes`, after Inbox in the rail with the count of open ones: one reading column, the most urgent first, what ended lately folded under it. A note's title is foreground text above its chip and meta; a level draws only for low and above (a four-bar gauge and its word), critical and high as the attention row (a 2px line in the tone's core colour and a 40% soft tint), never a full-card fill; what ends a note is said in words ("clears when #687 lands"); the check that ends it is quiet. Cite, the ID chip and Undo work as before.
+Notes and documents the main session pins are the page `/notes`, after Messages in the rail with the count of open ones: one reading column, the most urgent first, what ended lately folded under it. A note's title is foreground text above its chip and meta; a level draws only for low and above (a four-bar gauge and its word), critical and high as the attention row (a 2px line in the tone's core colour and a 40% soft tint), never a full-card fill; what ends a note is said in words ("clears when #687 lands"); the check that ends it is quiet. Cite, the ID chip and Undo work as before.
 
 ### Chat head
 

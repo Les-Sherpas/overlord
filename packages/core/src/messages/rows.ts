@@ -6,7 +6,7 @@ import type { TodoListed } from "@overlord/api/client/types.gen";
  */
 export type MessageState = "answer" | "answered" | "ignored";
 
-/** The states in the order the page groups them. */
+/** The states in the order the Messages page groups them: what waits on a reply first. */
 export const MESSAGE_STATES: readonly MessageState[] = ["answer", "answered", "ignored"];
 
 export const MESSAGE_STATE_LABELS: Readonly<Record<MessageState, string>> = {
@@ -34,7 +34,7 @@ export function messageStateOf(
   return todo.band === "closed" ? "ignored" : "answer";
 }
 
-/** One inbound message waiting on the user, as the Messages page draws it. */
+/** One inbound message: what the Messages page's rows say of the message a todo rests on. */
 export type MessageRow = {
   readonly id: string;
   readonly state: MessageState;
@@ -84,16 +84,4 @@ export function messageRowOf(todo: TodoListed): MessageRow {
     title: todo.title,
     unseen: todo.unseen,
   };
-}
-
-/** The page's rows: the to-answer ones first, each state oldest message first (the backlog a reader works down). */
-export function messageRows(todos: readonly TodoListed[]): MessageRow[] {
-  return todos
-    .map(messageRowOf)
-    .toSorted(
-      (a, b) =>
-        MESSAGE_STATES.indexOf(a.state) - MESSAGE_STATES.indexOf(b.state) ||
-        a.sentTs - b.sentTs ||
-        a.id.localeCompare(b.id),
-    );
 }

@@ -5,7 +5,7 @@ import { titleOf } from "./title";
 describe("a page's title", () => {
   it.each([
     ["/tasks", "Tasks"],
-    ["/inbox", "Inbox"],
+    ["/inbox", "Messages"],
     ["/notes", "Notes"],
     ["/messages", "Messages"],
     ["/processes", "Processes"],

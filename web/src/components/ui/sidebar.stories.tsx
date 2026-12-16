@@ -26,7 +26,7 @@ import {
 
 const PAGES = [
   { count: 0, icon: HomeIcon, label: "Home" },
-  { count: 3, icon: InboxIcon, label: "Inbox" },
+  { count: 3, icon: InboxIcon, label: "Messages" },
   { count: 1, icon: CpuIcon, label: "Processes" },
 ];
 

@@ -15,7 +15,7 @@ export function InboxGlance({ glance, vocab }: { readonly glance: Glance; readon
   const { needs, asking, failed } = glance;
   return (
     <section
-      aria-label="Inbox at a glance"
+      aria-label="Messages at a glance"
       className="flex min-h-8 flex-wrap items-center gap-x-5 gap-y-1 rounded-md border bg-card px-3 py-1.5 text-xs text-muted-foreground max-md:min-h-0 max-md:gap-x-3 max-md:border-0 max-md:bg-transparent max-md:p-0"
     >
       <span className="text-foreground tabular-nums">

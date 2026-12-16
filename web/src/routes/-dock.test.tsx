@@ -182,8 +182,8 @@ describe("the right dock", () => {
     const files = await tab("Files");
     await waitFor(() => expect(files.getAttribute("aria-selected")).toBe("true"));
     expect(await tab("Dashboard")).toBeTruthy();
-    await router.navigate({ search: { project: PROJECT }, to: "/inbox" });
-    await waitFor(() => expect(router.state.location.pathname).toBe("/inbox"));
+    await router.navigate({ search: { project: PROJECT }, to: "/messages" });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/messages"));
     expect((await tab("Files")).getAttribute("aria-selected")).toBe("true");
     await userEvent.click(await tab("Dashboard"));
     expect((await tab("Dashboard")).getAttribute("aria-selected")).toBe("true");
@@ -290,7 +290,7 @@ describe("the right dock", () => {
   });
 
   it("opens a todo as a tab of the dock beside the Dashboard, with no second column beside the list", async () => {
-    await openAt("/inbox", { todo: "F" });
+    await openAt("/messages", { todo: "F" });
     const todo = await tab("Answer billing thread");
     await waitFor(() => expect(todo.getAttribute("aria-selected")).toBe("true"));
     expect(await tab("Dashboard")).toBeTruthy();
@@ -301,10 +301,10 @@ describe("the right dock", () => {
   });
 
   it("opens each todo in a tab of its own, shows an open one's tab again instead of a second, and closes per tab", async () => {
-    const router = await openAt("/inbox", { todo: "F" });
+    const router = await openAt("/messages", { todo: "F" });
     await tab("Answer billing thread");
     const link = async (name: string) =>
-      within(await screen.findByRole("table", { name: "Inbox" })).getByText(name);
+      within(await screen.findByRole("table", { name: "Messages" })).getByText(name);
     await userEvent.click(await link("Renew the domain"));
     await waitFor(async () =>
       expect((await tab("Renew the domain")).getAttribute("aria-selected")).toBe("true"),
@@ -334,8 +334,8 @@ describe("the right dock", () => {
     expect((await tab("Dashboard")).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("closes a todo's tab with Escape from its panel, and its tab goes when the Inbox is left", async () => {
-    const router = await openAt("/inbox", { todo: "F" });
+  it("closes a todo's tab with Escape from its panel, and its tab goes when the page is left", async () => {
+    const router = await openAt("/messages", { todo: "F" });
     const panel = await screen.findByRole("region", { name: "Answer billing thread" });
     await waitFor(() => expect(document.activeElement).toBe(panel));
     await userEvent.keyboard("{Escape}");
@@ -344,7 +344,7 @@ describe("the right dock", () => {
     );
     expect(router.state.location.search).not.toHaveProperty("todo");
 
-    await router.navigate({ search: { project: PROJECT, todo: "E" }, to: "/inbox" });
+    await router.navigate({ search: { project: PROJECT, todo: "E" }, to: "/messages" });
     await tab("Renew the domain");
     await router.navigate({ search: { project: PROJECT }, to: "/" });
     await waitFor(() =>
