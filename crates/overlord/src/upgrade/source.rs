@@ -34,6 +34,19 @@ impl UpgradeSource {
     /// watches it), the image in any other container, apt only when the `overlord` package owns files (dpkg's list of
     /// them exists), else the host's own way.
     pub fn of_host() -> UpgradeSource {
+        let container =
+            if !(Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists()) {
+                Containment::None
+            } else if rustix::fs::access(
+                Path::new(STACK_DIR).join("queue").as_path(),
+                rustix::fs::Access::WRITE_OK,
+            )
+            .is_ok()
+            {
+                Containment::Stack
+            } else {
+                Containment::Image
+            };
         UpgradeSource::classify(
             cfg!(target_os = "macos"),
             container,
