@@ -3,11 +3,13 @@
 //! A session's area is `<sessions root>/<session>/`, owner overlordd's user, group the session user's own, mode
 //! `2770`: `home/` (`HOME`), `tmp/` (`TMPDIR`) and, for a non-main session, `agent/` (`PI_CODING_AGENT_DIR`: its
 //! transcripts, `models.yml`, `mcp.json`, omp's credential key). A pool user is leased to the session whose area has
-//! its group at `2770`; the lease ends with the session ([`Isolation::release`]): the area goes to `0700` of
-//! overlordd's user and group, which keeps the transcripts for overlordd and out of the slot's next tenant's reach,
-//! and every process of that user is killed.
+//! its group at `2770`; the lease ends with the session ([`Isolation::release`]): every process of that user is killed
+//! first, then the area goes to `0700` of overlordd's user and group, which keeps the transcripts for overlordd and out
+//! of the slot's next tenant's reach. A lease whose session is no longer live (an end no path released, a crash) goes
+//! back through [`Isolation::release_ended`]: at overlordd's start, and before a start is refused for want of a free
+//! user.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead as _, BufReader};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -303,8 +305,15 @@ impl Isolation {
         })
     }
 
-    /// The session's user: the main user for a main session, else its lease, or the first free pool user.
-    fn take_user(&self, session: &str, main: bool) -> Result<UnixUser, Error> {
+    /// The session's user: the main user for a main session, else its lease, or the first free pool user. With none
+    /// free, the leases of the areas whose session is not in `live` go back first ([`Self::release_ended`]); only then
+    /// is the start refused.
+    fn take_user(
+        &self,
+        session: &str,
+        main: bool,
+        live: &BTreeSet<String>,
+    ) -> Result<UnixUser, Error> {
         if main {
             return self.user(&self.config.main_user).cloned();
         }
@@ -312,6 +321,22 @@ impl Isolation {
         if let Some(user) = self.leased_by(&self.area_of(session)) {
             return Ok(user.clone());
         }
+        if let Some(user) = self.free_user()? {
+            return Ok(user);
+        }
+        if !self.release_ended_locked(live).is_empty()
+            && let Some(user) = self.free_user()?
+        {
+            return Ok(user);
+        }
+        Err(refused(format!(
+            "every session user is leased ({} in OVERLORD_SESSION_USERS): close a session or grow the pool",
+            self.config.pool.len()
+        )))
+    }
+
+    /// The first pool user no area leases. Under `leases`.
+    fn free_user(&self) -> Result<Option<UnixUser>, Error> {
         let mut taken = Vec::new();
         if let Ok(entries) = std::fs::read_dir(&self.config.sessions_root) {
             for entry in entries.flatten() {
@@ -323,13 +348,10 @@ impl Isolation {
         for name in &self.config.pool {
             let user = self.user(name)?;
             if !taken.contains(&user.gid) {
-                return Ok(user.clone());
+                return Ok(Some(user.clone()));
             }
         }
-        Err(refused(format!(
-            "every session user is leased ({} in OVERLORD_SESSION_USERS): close a session or grow the pool",
-            self.config.pool.len()
-        )))
+        Ok(None)
     }
 
     /// `dir` made (or kept) as overlordd's, group `gid`, mode `mode`.
@@ -357,17 +379,18 @@ impl Isolation {
 
     /// The session's user and area, ready: `env` (the child's whole environment) gets the area's `HOME` and `TMPDIR`,
     /// and, for a non-main session, its own agent dir; `argv`'s `--resume` of a transcript in the shared agent dir is
-    /// copied into the area first.
+    /// copied into the area first. `live`: every session the host holds, whose lease no shortage of users may take.
     pub fn prepare(
         &self,
         session: &str,
         main: bool,
+        live: &BTreeSet<String>,
         env: &mut BTreeMap<String, String>,
         argv: &mut [String],
         cwd: &str,
     ) -> Result<Prepared, Error> {
         self.ready.clone().map_err(refused)?;
-        let user = self.take_user(session, main)?;
+        let user = self.take_user(session, main, live)?;
         let area = self.area_of(session);
         // Sticky: the session cannot rename away what overlordd keeps there (its read-only `omp/`).
         self.shared_dir(&area, user.gid, AREA_MODE)?;
@@ -665,26 +688,90 @@ impl Isolation {
         )))
     }
 
-    /// The session ended: its area becomes overlordd's alone (`0700`, overlordd's group), its `tmp/` goes, and a pool
-    /// user's every process is killed before the user is leased again.
+    /// The session ended: its pool user's every process is killed, then its area becomes overlordd's alone (`0700`,
+    /// overlordd's group) and its `tmp/` goes. A reap that fails leaves the lease held, so the user goes to no other session while its
+    /// processes may run: the next [`Self::release_ended`] tries again.
     pub fn release(&self, session: &str) {
         let _alone = lock(&self.leases);
         let area = self.area_of(session);
         let leased = self.leased_by(&area).map(|u| u.name.clone());
-        let Ok(meta) = std::fs::symlink_metadata(&area) else {
-            return;
+        self.end_lease(&area, leased.as_deref());
+    }
+
+    /// Release the lease of every area whose session is not in `live` (a session that ended on a path that released
+    /// nothing: an agent killed from outside then closed, a row dropped while overlordd was down, a crash); each pool
+    /// user's processes are reaped first, unless a live area leases the same user. Returns the areas released, by
+    /// directory name. Main-user areas are no lease and are left alone.
+    pub fn release_ended(&self, live: &BTreeSet<String>) -> Vec<String> {
+        let _alone = lock(&self.leases);
+        self.release_ended_locked(live)
+    }
+
+    /// [`Self::release_ended`] under `leases`.
+    fn release_ended_locked(&self, live: &BTreeSet<String>) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(&self.config.sessions_root) else {
+            return Vec::new();
+        };
+        let live_areas: BTreeSet<String> = live.iter().map(|s| encoded(s)).collect();
+        let mut live_gids = BTreeSet::new();
+        let mut ended = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let area = entry.path();
+            let Some(user) = self.leased_by(&area) else {
+                continue;
+            };
+            if live_areas.contains(&name) {
+                live_gids.insert(user.gid);
+            } else {
+                ended.push((name, area, user.name.clone(), user.gid));
+            }
+        }
+        let mut released = Vec::new();
+        for (name, area, user, gid) in ended {
+            let reap = (!live_gids.contains(&gid)).then_some(user.as_str());
+            if self.end_lease(&area, reap) {
+                released.push(name);
+            }
+        }
+        released
+    }
+
+    /// `reap`'s every process killed, then `area` locked to `0700` of overlordd's group and its `tmp/` removed; true
+    /// once it is. Nothing for an area that is not overlordd's directory, nor while `reap`'s reap fails (the lease
+    /// stays).
+    fn end_lease(&self, area: &Path, reap: Option<&str>) -> bool {
+        let Ok(meta) = std::fs::symlink_metadata(area) else {
+            return false;
         };
         if !meta.is_dir() || meta.uid() != self.own_uid {
-            return;
+            return false;
         }
-        let _ = std::fs::set_permissions(&area, std::fs::Permissions::from_mode(0o700));
-        let _ = rustix::fs::chown(&area, None, Some(rustix::fs::Gid::from_raw(self.own_gid)));
+        if let Some(user) = reap {
+            match self.client.reap(user) {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::warn!(
+                        "session isolation: {user}'s processes not reaped: {} keeps its lease",
+                        area.display()
+                    );
+                    return false;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "session isolation: reaping {user}'s processes: {e}: {} keeps its lease",
+                        area.display()
+                    );
+                    return false;
+                }
+            }
+        }
+        let _ = std::fs::set_permissions(area, std::fs::Permissions::from_mode(0o700));
+        let _ = rustix::fs::chown(area, None, Some(rustix::fs::Gid::from_raw(self.own_gid)));
         let _ = std::fs::remove_dir_all(area.join("tmp"));
-        if let Some(user) = leased
-            && let Err(e) = self.client.reap(&user)
-        {
-            tracing::warn!("session isolation: reaping {user}'s processes: {e}");
-        }
+        true
     }
 }
 
@@ -693,15 +780,20 @@ impl super::SessionUsers for Isolation {
         &self,
         session: &str,
         main: bool,
+        live: &BTreeSet<String>,
         env: &mut BTreeMap<String, String>,
         argv: &mut [String],
         cwd: &str,
     ) -> Result<String, Error> {
-        Isolation::prepare(self, session, main, env, argv, cwd).map(|p| p.user)
+        Isolation::prepare(self, session, main, live, env, argv, cwd).map(|p| p.user)
     }
 
     fn release(&self, session: &str) {
         Isolation::release(self, session);
+    }
+
+    fn release_ended(&self, live: &BTreeSet<String>) -> Vec<String> {
+        Isolation::release_ended(self, live)
     }
 
     fn user_of(&self, session: &str) -> Option<String> {
@@ -768,7 +860,57 @@ mod tests {
             setpriv: PathBuf::from("/usr/bin/setpriv"),
         };
         let user = db.user(pool[0].0).unwrap().clone();
-        (dir, Isolation::for_test(config, db, &home, &state), user)
+        let mut iso = Isolation::for_test(config, db, &home, &state);
+        iso.client = fake_spawner(dir.path());
+        (dir, iso, user)
+    }
+
+    /// A spawner on a socket under `dir` that answers each reap `ok` and appends its user to `<dir>/reaped`, or answers
+    /// `ok: false` while `<dir>/reap-fails` exists.
+    fn fake_spawner(dir: &Path) -> SpawnerClient {
+        use super::super::wire::{Reply, Request, recv_request, write_reply};
+        use std::io::Write as _;
+        let socket = dir.join("s.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else {
+                    return;
+                };
+                let Ok((Request::Reap { user }, _)) = recv_request(&conn) else {
+                    continue;
+                };
+                let ok = !dir.join("reap-fails").exists();
+                if ok {
+                    let mut log = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(dir.join("reaped"))
+                        .unwrap();
+                    writeln!(log, "{user}").unwrap();
+                }
+                let _ = write_reply(&mut conn, &Reply::Done { ok });
+            }
+        });
+        SpawnerClient::at(socket)
+    }
+
+    /// The users the fake spawner reaped, in order.
+    fn reaped(dir: &Path) -> Vec<String> {
+        std::fs::read_to_string(dir.join("reaped"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn live(sessions: &[&str]) -> BTreeSet<String> {
+        sessions.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().mode() & 0o7777
     }
 
     #[test]
@@ -847,7 +989,7 @@ mod tests {
 
     #[test]
     fn the_pool_runs_out_and_a_release_frees_its_user_and_locks_the_area() {
-        let (_dir, iso, _user) = setup();
+        let (dir, iso, _user) = setup();
         let mut argv = vec!["omp".to_owned()];
         iso.prepare("one", false, &mut BTreeMap::new(), &mut argv, "/")
             .unwrap();
@@ -866,12 +1008,16 @@ mod tests {
         let area = iso.config.sessions_root.join("one");
         assert_eq!(std::fs::metadata(&area).unwrap().mode() & 0o7777, 0o700);
         assert_eq!(iso.user_of("one"), None);
+        assert_eq!(reaped(dir.path()), ["overlord-s01"]);
         let next = iso
             .prepare("two", false, &mut BTreeMap::new(), &mut argv, "/")
             .unwrap();
         assert_eq!(next.user, "overlord-s01");
     }
 
+    /// The leak of 2026-12-16: a session ended where nothing released its lease (here an area leased, then its session
+    /// gone without `release`), and every later start was refused while its area held the pool's one user. A start
+    /// short of users releases the leases of the sessions the host does not hold, reaping their user first.
     #[test]
     fn a_main_session_keeps_the_shared_agent_dir_and_a_models_file_reading_overlordds_key_is_refused()
      {
@@ -888,6 +1034,7 @@ mod tests {
             .prepare(
                 "W",
                 false,
+                &BTreeSet::new(),
                 &mut BTreeMap::new(),
                 &mut ["omp".to_owned()],
                 "/",
@@ -976,6 +1123,7 @@ mod tests {
             .prepare(
                 "orchestrator",
                 false,
+                &BTreeSet::new(),
                 &mut BTreeMap::new(),
                 &mut argv,
                 &text(&ws),
@@ -985,6 +1133,7 @@ mod tests {
             .prepare(
                 "reviewer",
                 false,
+                &BTreeSet::new(),
                 &mut BTreeMap::new(),
                 &mut argv,
                 &text(&ws),
@@ -1026,6 +1175,7 @@ mod tests {
         iso.prepare(
             "S",
             false,
+            &BTreeSet::new(),
             &mut BTreeMap::new(),
             &mut ["omp".to_owned()],
             "/",
@@ -1045,6 +1195,7 @@ mod tests {
         iso.prepare(
             "M",
             true,
+            &BTreeSet::new(),
             &mut BTreeMap::new(),
             &mut ["omp".to_owned()],
             "/",
@@ -1061,6 +1212,7 @@ mod tests {
         iso.prepare(
             "M",
             true,
+            &BTreeSet::new(),
             &mut BTreeMap::new(),
             &mut ["omp".to_owned()],
             "/",

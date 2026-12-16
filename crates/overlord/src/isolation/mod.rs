@@ -20,7 +20,7 @@ pub mod users;
 #[cfg(target_os = "linux")]
 pub mod wire;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -44,16 +44,21 @@ pub fn encoded(session: &str) -> String {
 /// What the session host asks of isolation: who a session runs as, and its end.
 pub trait SessionUsers: Send + Sync + std::fmt::Debug {
     /// The user `session` runs as, its area ready and `env` (the child's whole environment) and `argv` adjusted to it.
+    /// `live`: every session the host holds now, whose lease a shortage of users never takes.
     fn prepare(
         &self,
         session: &str,
         main: bool,
+        live: &BTreeSet<String>,
         env: &mut BTreeMap<String, String>,
         argv: &mut [String],
         cwd: &str,
     ) -> Result<String, Error>;
     /// `session` ended: its user's lease and area go back.
     fn release(&self, session: &str);
+    /// Every lease whose session is not in `live` goes back, its user's processes reaped first; returns the areas
+    /// released, by directory name.
+    fn release_ended(&self, live: &BTreeSet<String>) -> Vec<String>;
     /// The user `session` runs as now, if any.
     fn user_of(&self, session: &str) -> Option<String>;
 }

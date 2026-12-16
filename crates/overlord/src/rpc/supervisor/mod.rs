@@ -209,6 +209,11 @@ struct State {
     closing: bool,
     /// The clock time of the next [`Supervisor::stop_unrecorded`] sweep (0: the first tick sweeps).
     records_due_at: f64,
+    /// Under session isolation, each session whose entry its child's exit dropped (an external SIGTERM: a
+    /// reassignment, a model switch's relaunch; nothing to start it on) with its spec's environment: its Unix user's
+    /// lease stays, for the session may start again, until [`Supervisor::stop_unrecorded`] finds its row gone or
+    /// retired and releases it.
+    unreleased: BTreeMap<String, BTreeMap<String, String>>,
     /// The clock time of the next idle sweep ([`Supervisor::hibernate_idle`]; 0: the first tick sweeps).
     idle_due_at: f64,
     /// An idle sweep runs: the next tick starts none.
@@ -617,7 +622,9 @@ impl Supervisor {
         if !unrecorded.is_empty() {
             self.persist(&state);
         }
+        let live: BTreeSet<String> = state.entries.keys().cloned().collect();
         drop(state);
+        self.release_ended_leases(&live);
         for session in asleep {
             self.log(&format!(
                 "rpc: {session} stays hibernated: its first use resumes it"
@@ -712,19 +719,34 @@ impl Supervisor {
         if self.0.opts.records.is_none() {
             return;
         }
-        let running: Vec<(String, BTreeMap<String, String>, Option<String>)> = {
+        let (running, unreleased) = {
             let mut state = self.lock();
             if state.closing || now < state.records_due_at {
                 return;
             }
             state.records_due_at = now + RECORD_SWEEP.as_secs_f64();
-            state
-                .entries
+            let State {
+                entries,
+                unreleased,
+                ..
+            } = &mut *state;
+            unreleased.retain(|session, _| !entries.contains_key(session));
+            let running: Vec<(String, BTreeMap<String, String>, Option<String>)> = entries
                 .iter()
                 .filter(|(_, e)| e.child.is_some() && !e.stopping)
                 .map(|(session, e)| (session.clone(), e.spec.env.clone(), e.session_file.clone()))
-                .collect()
+                .collect();
+            let unreleased: Vec<(String, BTreeMap<String, String>)> = unreleased
+                .iter()
+                .map(|(session, env)| (session.clone(), env.clone()))
+                .collect();
+            (running, unreleased)
         };
+        for (session, env) in unreleased {
+            if self.no_record(&session, &env).is_some() {
+                self.release_user(&session);
+            }
+        }
         for (session, env, file) in running {
             let Some(no) = self.no_record(&session, &env) else {
                 continue;
@@ -973,12 +995,30 @@ impl Supervisor {
             return;
         };
         {
-            let state = self.lock();
+            let mut state = self.lock();
             if state.closing || state.entries.contains_key(session) {
                 return;
             }
+            state.unreleased.remove(session);
         }
         users.release(session);
+    }
+
+    /// At the load, before any child starts: the lease of every area whose session holds no entry goes back (session
+    /// isolation), its user's processes reaped first. A session can end while no isolated overlordd sees it (overlordd
+    /// down or running without isolation, a crash between a stop and its release); its area would hold a pool user
+    /// for good. One log line naming the areas released.
+    fn release_ended_leases(&self, live: &BTreeSet<String>) {
+        let Some(users) = &self.0.opts.users else {
+            return;
+        };
+        let released = users.release_ended(live);
+        if !released.is_empty() {
+            self.log(&format!(
+                "rpc: leases of ended sessions released: {}",
+                released.join(", ")
+            ));
+        }
     }
 
     /// [`Supervisor::stop`] for a relaunch on the same session file: the temp directory stays, so the conversation that

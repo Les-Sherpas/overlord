@@ -1,7 +1,7 @@
 //! The supervisor's process side: spawning a child (`spawnChild`, `wire`), its frames
 //! (`frame`, `dialog`), its handshake (`handshake`, `continueCutTurn`) and its exit (`exited`).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
@@ -234,6 +234,12 @@ impl Supervisor {
         let mut state = lock(&self.0.state);
         // The home `move_session` leaves alone: a session moved into a worktree since removed starts there instead.
         let home = state.known.get(session).map(|(cwd, _)| cwd.clone());
+        // Under isolation, the sessions whose lease a launch short of users never takes.
+        let live: BTreeSet<String> = if self.0.opts.users.is_some() {
+            state.entries.keys().cloned().collect()
+        } else {
+            BTreeSet::new()
+        };
         let Some(entry) = self.launchable(&mut state, session, mode)? else {
             return Ok(None);
         };
@@ -263,7 +269,7 @@ impl Supervisor {
             }
         };
         let mut argv = child_argv(&omp.argv, &entry.spec, resume.as_deref());
-        let launch = self.compose_launch(entry, session, omp, &mut argv, &cwd)?;
+        let launch = self.compose_launch(entry, session, omp, &mut argv, &cwd, &live)?;
         let spawned = self.spawn_launch(entry, session, &launch)?;
         let child_id = self.next_id();
         let ids = ChildIds {
@@ -420,7 +426,7 @@ impl Supervisor {
 
     /// The child's launch: omp's and the spec's environment, and, under session isolation, the session's user, its
     /// area's HOME, TMPDIR and agent dir, a resumed transcript moved in (`argv` rewritten for it); then its private
-    /// temp directory. A failure backs the entry off.
+    /// temp directory. A failure backs the entry off. `live`: the sessions holding an entry, under isolation.
     fn compose_launch<'a>(
         &self,
         entry: &mut Entry,
@@ -428,6 +434,7 @@ impl Supervisor {
         omp: &OmpLaunch,
         argv: &'a mut [String],
         cwd: &'a str,
+        live: &BTreeSet<String>,
     ) -> Result<Launch<'a>, Error> {
         let mut run_as = None;
         let mut isolated_env = None;
@@ -438,7 +445,7 @@ impl Supervisor {
                 .env
                 .get("OVERLORD_MAIN")
                 .is_some_and(|m| m == "1");
-            match users.prepare(session, main, &mut env, argv, cwd) {
+            match users.prepare(session, main, live, &mut env, argv, cwd) {
                 Ok(user) => {
                     run_as = Some(user);
                     isolated_env = Some(env);
@@ -1243,6 +1250,13 @@ impl Supervisor {
             None
         };
         if let Some(line) = dropped {
+            // An explicit stop releases the session's user itself, a relaunch keeps it; any other drop leaves it to
+            // the record sweep.
+            let unreleased =
+                (!entry.stopping && self.0.opts.users.is_some()).then(|| entry.spec.env.clone());
+            if let Some(env) = unreleased {
+                state.unreleased.insert(session.to_owned(), env);
+            }
             state.entries.remove(session);
             self.persist(&state);
             self.log(&line);

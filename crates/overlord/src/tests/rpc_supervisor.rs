@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::isolation::SessionUsers;
 use crate::mesh::{Irc, RecordingIrc};
 use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
 use crate::rpc::hosting::records_on;
