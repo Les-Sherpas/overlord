@@ -32,6 +32,10 @@ echo '<!doctype html><title>ci</title>' >"$here/dist/web/dist/index.html"
 printf '{"version":"0.0.0-ci","tag":null,"commit":null}\n' >"$here/dist/version.json"
 docker build --progress=plain --target server -t overlord-server:ci "$here" 2>&1 | tail -40
 ok "built the server image"
+# The ecluse target builds from the same context (the release pushes it): it runs as its own user, holding nothing.
+docker build --progress=plain --target ecluse -t overlord-ecluse:ci "$here" 2>&1 | tail -20
+[ "$(docker run --rm --entrypoint id overlord-ecluse:ci -u)" = 2600 ] && ok "the ecluse image runs as uid 2600" \
+  || bad "the ecluse image does not run as uid 2600"
 
 # --- the host, as the host play leaves it
 for d in /var/lib/overlord /var/lib/overlord-sessions /var/lib/overlord-slots /var/lib/overlord-code /var/lib/overlord-tmp \

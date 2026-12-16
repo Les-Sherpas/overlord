@@ -19,8 +19,9 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useEffect } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { READY_MS } from "@/components/SandboxFrame";
 import { DockProvider, useDock } from "@/features/dock/DockProvider";
@@ -48,6 +49,18 @@ function Status({ entry }: { readonly entry: ScreenEntry }) {
   );
 }
 
+const cited = vi.fn();
+
+/** Stands for the main session's chat on screen: its composer's cite is the spy. */
+function Chat({ session }: { readonly session: string }) {
+  const { registerCiteChannel } = useDock();
+  useEffect(
+    () => registerCiteChannel(session, { cite: cited, queued: new Set() }),
+    [registerCiteChannel, session],
+  );
+  return null;
+}
+
 async function renderFrame(
   view: PluginsView = REFERENCE_VIEW,
   main: string | null = null,
@@ -61,6 +74,7 @@ async function renderFrame(
     component: () => (
       <DockProvider main={main} project="/test/workspace" workspace="overlord">
         <Status entry={entry} />
+        {main === null ? null : <Chat session={main} />}
         <PluginFrame screen={entry} />
       </DockProvider>
     ),
@@ -98,6 +112,7 @@ const action = (id: number, body: unknown) => ({
 const posts = (calls: readonly Call[]) => calls.filter((call) => call.method === "POST");
 
 afterEach(() => {
+  cited.mockReset();
   vi.useRealTimers();
 });
 beforeAll(() => {
@@ -133,7 +148,7 @@ describe("PluginFrame", () => {
     expect(sent).toHaveBeenCalledWith(
       expect.objectContaining({
         grants: [],
-        host: { contract: { major: 1, minor: 5 }, overlord_version: "10.1.0" },
+        host: { contract: { major: 1, minor: 6 }, overlord_version: "10.1.0" },
         kind: "init",
         plugin: {
           id: "reference@overlord",
@@ -415,6 +430,68 @@ describe("PluginFrame", () => {
     fromFrame(frame, action(10, { a: "openArtifact", id: "art-k3j9x2qd" }));
     expect(screen.getByTestId("opened").textContent).toBe("artifacts art-k3j9x2qd");
     expect(sent).toHaveBeenCalledWith({ id: 10, kind: "result", ok: true, v: 1, value: null }, "*");
+  });
+
+  it("puts a cited row in the main session's composer queue under its plugin/screen#ref handle, for a screen allowed chat.cite", async () => {
+    serve(pluginRoutes(withPermissions([{ kind: "chat.cite" }])));
+    await renderFrame(withPermissions([{ kind: "chat.cite" }]), "Lead");
+    const frame = await frameEl();
+    fireEvent.load(frame);
+    const sent = vi.spyOn(frame.contentWindow as Window, "postMessage");
+    fromFrame(
+      frame,
+      action(12, {
+        a: "cite",
+        facts: ["unlocks billing"],
+        ref: "deploy-2",
+        title: "Ship the API",
+      }),
+    );
+    expect(sent).toHaveBeenCalledWith({ id: 12, kind: "result", ok: true, v: 1, value: null }, "*");
+    expect(cited).toHaveBeenCalledExactlyOnceWith(
+      {
+        excerpt: "Ship the API\nunlocks billing",
+        source: { kind: "item", ref: "reference@overlord/hello#deploy-2", what: "row" },
+      },
+      "item:reference@overlord/hello#deploy-2",
+    );
+  });
+
+  it("refuses cite to a screen not allowed chat.cite, and with no main session says unavailable, citing nothing", async () => {
+    serve(pluginRoutes());
+    await renderFrame(REFERENCE_VIEW, "Lead");
+    let frame = await frameEl();
+    fireEvent.load(frame);
+    let sent = vi.spyOn(frame.contentWindow as Window, "postMessage");
+    fromFrame(frame, action(13, { a: "cite", facts: [], ref: "r", title: "Row" }));
+    expect(sent).toHaveBeenCalledWith(
+      {
+        error: { code: "permission_denied", message: expect.stringContaining("chat.cite") },
+        id: 13,
+        kind: "result",
+        ok: false,
+        v: 1,
+      },
+      "*",
+    );
+    expect(cited).not.toHaveBeenCalled();
+    cleanup();
+    serve(pluginRoutes(withPermissions([{ kind: "chat.cite" }])));
+    await renderFrame(withPermissions([{ kind: "chat.cite" }]));
+    frame = await frameEl();
+    fireEvent.load(frame);
+    sent = vi.spyOn(frame.contentWindow as Window, "postMessage");
+    fromFrame(frame, action(14, { a: "cite", facts: [], ref: "r", title: "Row" }));
+    expect(sent).toHaveBeenCalledWith(
+      {
+        error: { code: "unavailable", message: expect.stringContaining("no chat") },
+        id: 14,
+        kind: "result",
+        ok: false,
+        v: 1,
+      },
+      "*",
+    );
   });
 
   it("refuses openArtifact to a screen not allowed artifacts.read, and leaves the dock as it was", async () => {

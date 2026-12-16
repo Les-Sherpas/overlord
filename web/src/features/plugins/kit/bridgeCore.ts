@@ -14,7 +14,7 @@ import type {
   PluginTopic,
 } from "@overlord/api/client/types.gen";
 // The kit's object is built as the SDK's own type, so the SDK plugin authors use cannot drift from what the kit offers.
-import type { KitInit, OverlordPlugin } from "@overlord/plugin-sdk";
+import { buildCiteButton, type KitInit, type OverlordPlugin } from "@overlord/plugin-sdk";
 import { forwardAppShortcuts, fromParent, setSchemeAttribute } from "../../../components/frameKit";
 
 /** A request the host refused or could not do: its code, and its reason when the host knows more (contract 1.3). */
@@ -176,8 +176,12 @@ export function install(win: Window, parent: Window = win.parent): () => void {
   const request = requester(parent, token, pending);
   const act = (action: PluginBridgeAction): Promise<unknown> => request({ action, kind: "action" });
   const done = (outcome: Promise<unknown>): Promise<void> => outcome.then(() => undefined);
+  const cite: OverlordPlugin["cite"] = ({ facts = [], ref, title }) =>
+    done(act({ a: "cite", facts: [...facts], ref, title }));
   const api: OverlordPlugin = {
     call: (op, params = {}) => request({ kind: "call", op, params }),
+    cite,
+    citeButton: (row) => buildCiteButton(doc, cite, row),
     onChanged: (callback) => {
       changedListeners.add(callback);
       return () => changedListeners.delete(callback);

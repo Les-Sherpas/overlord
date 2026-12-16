@@ -95,7 +95,7 @@ pub const GITHUB_DAEMON_APP_FILE: &str = "github-app-overlordd.json";
 pub const GITHUB_DAEMON_APP_KEY_FILE: &str = "github-app-overlordd.pem";
 /// The HMAC key behind each session's proof to the server browser's gateway, in the state dir, 0600.
 pub(crate) const BROWSER_KEY_FILE: &str = "browser-key";
-/// The bearer token écluse's API answers to (`ecluse token add overlord`), in the state dir, 0600.
+/// The bearer token écluse's API answers to (Secret Manager's `gke-apps-ecluse-api-token`), in the state dir, 0600.
 pub(crate) const ECLUSE_TOKEN_FILE: &str = "ecluse-token";
 /// A node's identity, its Ed25519 private key with it, in the state dir, 0600.
 pub(crate) const NODE_IDENTITY_FILE: &str = "node-identity.json";

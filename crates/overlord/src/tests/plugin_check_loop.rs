@@ -183,6 +183,12 @@ fn every_error_rule_fires_on_its_fixture_and_names_a_fix() {
             CLEAN_HTML.to_owned(),
             "plugin.subscribe([\"pins\"]);",
         ),
+        (
+            "operation-permission",
+            none.clone(),
+            CLEAN_HTML.to_owned(),
+            "kit.cite({ ref: \"a\", title: \"A\", facts: [] });",
+        ),
     ];
     for (rule, permissions, html, js) in cases {
         let tmp = tempfile::tempdir().unwrap();
@@ -226,11 +232,12 @@ fn declaring_the_permission_clears_the_errors_it_caused() {
         { "kind": "network", "origins": ["https://cdn.example.com"] },
         { "kind": "links", "origins": ["https://docs.example.com"] },
         { "kind": "tickets.read" },
+        { "kind": "chat.cite" },
     ]);
     let html = with_body(
         "<img src=\"https://cdn.example.com/a.png\"><a href=\"https://docs.example.com/x\">docs</a>",
     );
-    let js = "fetch('https://cdn.example.com/data.json'); host.call(\"tickets.list\"); host.openUrl('https://docs.example.com/x');";
+    let js = "fetch('https://cdn.example.com/data.json'); host.call(\"tickets.list\"); host.openUrl('https://docs.example.com/x'); kit.cite({ ref: 'a', title: 'A', facts: [] });";
     assert_eq!(findings(&permissions, &html, js), vec![]);
 }
 

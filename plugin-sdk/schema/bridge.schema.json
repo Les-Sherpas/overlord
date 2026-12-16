@@ -348,6 +348,42 @@
             "a",
             "id"
           ]
+        },
+        {
+          "description": "Puts a citation of one of the screen's rows in the main session's composer, as the dashboard's own Cite does,\nnever sending it: its handle is `%<plugin>/<screen>#<ref>` (needs `chat.cite`; contract 1.6).",
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string",
+              "const": "cite"
+            },
+            "ref": {
+              "description": "The row's handle within the screen: letters, digits, `.`, `_`, `:` and `-`.",
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
+            },
+            "title": {
+              "description": "One line naming the row, as the user sees it.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "facts": {
+              "description": "The row's facts as the user sees them, one per line, quoted under the title.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 20
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "a",
+            "ref",
+            "title",
+            "facts"
+          ]
         }
       ]
     },

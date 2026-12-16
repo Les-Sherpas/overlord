@@ -21,7 +21,7 @@ pub const CHECK_NAME: &str = "écluse";
 pub struct Config {
     /// Seconds between two passes over every queue.
     pub poll_seconds: u64,
-    /// Where the HTTP API listens: loopback, or the tailnet address.
+    /// Where the HTTP API listens: loopback by default, `0.0.0.0:8791` in the GKE pod (behind its Service and Gateway).
     pub listen: SocketAddr,
     /// The most queue builds in flight across every queue: the fleet's share écluse may hold (Woodpecker schedules in
     /// creation order with no priority, so the queue's builds wait behind, and delay, everyone's).
@@ -29,6 +29,9 @@ pub struct Config {
     /// Where `mq/**` branches are pushed and fetched: `https://github.com/{repo}.git` unless set (a test points it at
     /// a local bare repository; `{repo}` is replaced by `owner/name`).
     pub git_url: String,
+    /// API tokens read from files at start, by name (`overlord = "/var/run/ecluse-secrets/api-token"`): on GKE the
+    /// token lives in Secret Manager, and `ecluse token add` is for a host where the CLI reaches the store.
+    pub api_token_files: std::collections::BTreeMap<String, PathBuf>,
     pub queues: Vec<QueueConfig>,
 }
 
@@ -59,6 +62,8 @@ struct FileConfig {
     max_builds: u32,
     #[serde(default = "default_git_url")]
     git_url: String,
+    #[serde(default)]
+    api_token_files: std::collections::BTreeMap<String, PathBuf>,
     #[serde(default, rename = "queue")]
     queues: Vec<FileQueue>,
 }
@@ -109,9 +114,9 @@ impl Config {
         state_dir.join(Self::FILE)
     }
 
-    pub fn load(state_dir: &Path) -> Result<Config, Error> {
-        let path = Self::path(state_dir);
-        let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, &e))?;
+    /// The file at `path`: [`Config::path`] of the state dir unless `--config` names another (on GKE a `ConfigMap`).
+    pub fn load(path: &Path) -> Result<Config, Error> {
+        let text = std::fs::read_to_string(path).map_err(|e| Error::io(path, &e))?;
         Self::parse(&text)
             .map_err(|e| Error::refused(format!("{}: {}", path.display(), e.message())))
     }
@@ -177,6 +182,7 @@ impl Config {
             listen,
             max_builds: file.max_builds,
             git_url: file.git_url,
+            api_token_files: file.api_token_files,
             queues,
         })
     }

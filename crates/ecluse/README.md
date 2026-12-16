@@ -65,24 +65,35 @@ A change to the file needs a restart; pause, resume, depth and dequeue act on th
 Rulesets and installations are in sherpas-infrastructure (`environments/github`): a pull request Loup merges, never a
 change by hand.
 
-## Running it (the server stack)
+## Running it (the shared GKE cluster)
 
-The release deb ships `/opt/overlord/bin/ecluse`; the server stack (`docker/server/compose.yml`) runs it as the
-`ecluse` profile: overlordd's user, its state in `/var/lib/overlord/.local/state/ecluse` (no other service mounts it),
-the API on loopback.
+écluse is team infrastructure: it runs on the GKE Autopilot cluster `dagster-cluster` (project `sherpas-raw`), never
+on a person's server. Its manifests are in sherpas-gitops (`gke/apps/ecluse`); its secrets, DNS name, Cloud Armor
+policy and image repository are in sherpas-infrastructure (`environments/gcp/iam`, `environments/aws`).
 
-1. Register the App: open `docs/specs/github-app/ecluse-register.html` signed in as an org owner, **Register**, then
-   **Create GitHub App for Les-Sherpas**. Within the hour, on the server, as the overlord user:
-   `ECLUSE_STATE_DIR=/var/lib/overlord/.local/state/ecluse scripts/github-app/exchange.sh --app ecluse <code>`. It
-   writes `github-app.json` and `github-app.pem` (0600) there, and nothing else ever holds the key.
-2. Install the App on the queued repositories only.
-3. Write `ecluse.toml` in the state dir.
-4. In `/opt/overlord-stack/host.env`: `ECLUSE_ENABLED=1` and `ecluse` in `COMPOSE_PROFILES`, then
-   `overlord-stack up`. Setup makes the state dir and mints overlordd's API token into its state dir's `ecluse-token`.
-5. Check: `overlord-stack compose exec -u overlord ecluse ecluse --state-dir /var/lib/overlord/.local/state/ecluse check`
-   and `curl -fsS 127.0.0.1:8791/healthz`.
-6. Hand the repository to écluse in overlord: workspace setting `merge.ecluse-repos` (`owner/repo`, comma separated).
-   From then on overlordd queues its callable slots there, `merge_call` refuses them and the land never merges them.
+- **Image** `overlord-ecluse` (target `ecluse` of `docker/server/Dockerfile`: the release's binary, git, CA roots,
+  user 2600): built, pushed to private ECR and KMS-signed by `release / servers` with every release.
+- **Pod**: one StatefulSet replica (a queue has one writer), priority `sherpas-apps`. `ECLUSE_STATE_DIR` is the PVC
+  (`ecluse.db`, the clones); `ECLUSE_CONFIG` the ConfigMap holding `ecluse.toml` (with `listen = "0.0.0.0:8791"`);
+  `ECLUSE_APP_DIR` the read-only Secret holding `github-app.json` and `github-app.pem`.
+- **Secrets** (Secret Manager, `gke-apps-ecluse-<name>`, through External Secrets, read only by the namespace's
+  `secret-reader`): `app-key`, `app-id`, `api-token`. `ecluse.toml` names the token file in `api_token_files`, so
+  overlordd's token is the one in Secret Manager; `ecluse token add` is for a local run only. No CI job reads any of
+  them: CI only builds the `mq/**` branches the App pushes.
+- **Reach**: `ecluse.sherpas.com` on the shared Gateway, a Cloud Armor allowlist of the Overlord server's address in
+  front. Every API route but `/healthz` needs the bearer token. écluse calls GitHub; nothing calls écluse but overlordd.
+
+To hand a repository to it, once the deployment answers `https://ecluse.sherpas.com/healthz`:
+
+1. Install the App on the repository (only selected repositories) and merge its "écluse: updates" ruleset
+   (sherpas-infrastructure).
+2. Add the repository's queue to the ConfigMap's `ecluse.toml` (sherpas-gitops); Argo CD rolls the pod.
+3. In overlord: `merge.ecluse-url` = `https://ecluse.sherpas.com`, the token in overlordd's state dir as
+   `ecluse-token` (0600), and the repository in `merge.ecluse-repos`. From then on overlordd queues its callable slots
+   there, `merge_call` refuses them and the land never merges them.
+
+A local run (the phase 0 spike): `scripts/github-app/exchange.sh --app ecluse <code>` writes the App's files in the
+state dir, `ecluse serve` with an `ecluse.toml` there; `ecluse token add <name>` makes an API token.
 
 ## CLI
 
@@ -93,7 +104,8 @@ the API on loopback.
 
 ## API
 
-Reads need no token; writes take `Authorization: Bearer <token>` (`ecluse token add <name>`, stored hashed).
+Every route but `/healthz` takes `Authorization: Bearer <token>` (a token of `api_token_files`, or of `ecluse token add
+<name>`; stored hashed): reads show the titles of private pull requests.
 `GET /healthz` (503 while a queue had no successful pass in five poll intervals), `GET /v1/queues`,
 `GET /v1/entries/{id}`, `POST /v1/entries` `{repo, base, pr, head_sha, title?, message?, requested_by?}` (201, 200 when
 already queued at that head, 409 with the reason), `DELETE /v1/entries/{id}?reason=`.
@@ -123,12 +135,13 @@ base's duplicate push CI once the tree check has held is the free lever (design 
 ## Rollback, per repository
 
 1. In overlord: remove it from `merge.ecluse-repos`. Its slots go back to being called and landed by overlord (a slot
-   queued in écluse but not yet landed: `ecluse dequeue <id>` first).
+   queued in écluse but not yet landed: `DELETE /v1/entries/{id}` first).
 2. In sherpas-infrastructure: disable or delete the ruleset "écluse: updates" (and uninstall the App) so people and
    overlord can merge again.
-3. Remove the queue from `ecluse.toml` and restart, or stop the service (`ECLUSE_ENABLED=0`, drop the profile).
+3. Remove the queue from the ConfigMap's `ecluse.toml` (sherpas-gitops).
 
-Nothing else depends on écluse: the `mq/**` CI trigger can stay. Its leftover `mq/*` branches can be deleted.
+The whole service: delete the Argo CD Application `ecluse` (its PVC is kept), or revert its gitops PR. Nothing else
+depends on écluse: the `mq/**` CI trigger can stay. Its leftover `mq/*` branches can be deleted.
 
 ## Not in this version
 

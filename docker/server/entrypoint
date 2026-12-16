@@ -5,7 +5,7 @@
 # capability, which overlordd's spawner needs). Nothing here caps CPU, memory, processes or files.
 set -euo pipefail
 
-role=${1:?role: setup, overlord, mimic, vigie, ecluse, chrome, caddy}
+role=${1:?role: setup, overlord, mimic, vigie, chrome, caddy}
 shift || true
 lib=/usr/local/lib/overlord-server
 
@@ -59,11 +59,6 @@ case $role in
     umask 0077
     export HOME=/var/lib/overlord
     drop overlord /var/lib/overlord - /usr/local/bin/vigied "$@"
-    ;;
-  ecluse)
-    umask 0077
-    export HOME=/var/lib/overlord ECLUSE_STATE_DIR=/var/lib/overlord/.local/state/ecluse
-    drop overlord "$ECLUSE_STATE_DIR" - /opt/overlord/bin/ecluse serve "$@"
     ;;
   chrome)
     # The browser host's contract is server-chrome-live-view's (docs/specs/2026-12-15-server-chrome.md): Chrome on a

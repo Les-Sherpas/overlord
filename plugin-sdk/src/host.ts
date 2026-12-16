@@ -1,3 +1,4 @@
+import type { CiteButtonElement } from "./citeButton.ts";
 import type {
   Permission,
   PluginContext,
@@ -8,7 +9,7 @@ import type {
   PluginTopic,
 } from "./contract.gen.ts";
 import { refusals } from "./errors.ts";
-import type { KitInit, OverlordPlugin } from "./kit.ts";
+import type { CiteRow, KitInit, OverlordPlugin } from "./kit.ts";
 
 /**
  * What a screen's script works with: the host's init frame and the calls the kit offers. Every request rejects with this
@@ -37,6 +38,10 @@ export type PluginHost = {
   readonly openUrl: (url: string) => Promise<void>;
   /** Opens the workspace's artifact `id` in the dock's Artifacts tab; needs `artifacts.read` (contract 1.4). */
   readonly openArtifact: (id: string) => Promise<void>;
+  /** Cites `row` in the main session's composer as `%<plugin>/<screen>#<ref>`, never sending it; needs `chat.cite` (contract 1.6). */
+  readonly cite: (row: CiteRow) => Promise<void>;
+  /** The kit's ready-made Cite button for `row`, styled like the host's own; a click calls `cite` (contract 1.6). */
+  readonly citeButton: (row: CiteRow) => CiteButtonElement;
   /** Sets the screen's tab badge; a null or zero count removes it. */
   readonly setBadge: (count: number | null, label: string) => Promise<void>;
   /** Sets the text under the screen's tab name; null removes it. */
@@ -53,6 +58,8 @@ export type PluginHost = {
 export function pluginHost(kit: OverlordPlugin, init: KitInit): PluginHost {
   return {
     call: (op, params) => refusals(kit.call(op, params)),
+    cite: (row) => refusals(kit.cite(row)),
+    citeButton: kit.citeButton,
     follow: (session, after) => refusals(kit.follow(session, after)),
     grants: init.grants,
     host: init.host,
