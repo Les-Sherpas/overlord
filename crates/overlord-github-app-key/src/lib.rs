@@ -1,4 +1,5 @@
-//! The App's private key and the 10-minute JWT GitHub's App authentication asks for (RS256).
+//! A GitHub App's private key and the 10-minute JWT GitHub's App authentication asks for (RS256). One crate, so overlord
+//! (`github_app`) and écluse (`crates/ecluse`) sign their Apps' JWTs the same way.
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeyPair;

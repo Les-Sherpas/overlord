@@ -107,6 +107,25 @@ fn conventional_owners_unset_refuses_and_empty_means_none() {
 }
 
 #[test]
+fn a_slot_of_a_repository_ecluse_lands_is_never_called() {
+    let s = Suite::new();
+    s.pr(REPO, 10, "OPEN", "main", SHA);
+    let slot = s.order("fix-one", &[]).slot();
+    assert_eq!(s.attach(slot, 10).code, 0);
+    assert_eq!(s.update(slot, &["--ready"]).code, 0);
+    assert_eq!(s.approve(MAIN, SHA).code, 0);
+    crate::store::stored::store_value(&s.db(), KEY, crate::merge::ecluse::REPOS, REPO, T0).unwrap();
+    let refused = s.call(slot);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    assert!(
+        refused.error().contains("which écluse lands"),
+        "{}",
+        refused.error()
+    );
+    assert_eq!(s.slot(slot).state.as_str(), "ready");
+}
+
+#[test]
 fn a_slot_on_an_owner_without_a_gh_account_is_refused_naming_github_accounts() {
     let s = Suite::new();
     let refused = s.merge(

@@ -92,14 +92,15 @@ case $phase in
       (cd "$TREE/web" && bun install --frozen-lockfile && bun run build)
       cd "$TREE"
       rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      cargo build --locked --release -p overlord --bin overlord
+      cargo build --locked --release -p overlord --bin overlord -p ecluse --bin ecluse
       install -m 0755 "$CARGO_TARGET_DIR/release/overlord" "$1"
-    ' _ "$tools/overlord"
+      install -m 0755 "$CARGO_TARGET_DIR/release/ecluse" "$2"
+    ' _ "$tools/overlord" "$tools/ecluse"
 
     # The archive's timestamps are the tag commit's, not the build's.
     SOURCE_DATE_EPOCH="$(git -C "$tree" log -1 --format=%ct)"
     export SOURCE_DATE_EPOCH
-    packaging/linux/build-deb.sh "$tag" "$commit" "$tools/overlord" "$tree/web/dist" "$out"
+    packaging/linux/build-deb.sh "$tag" "$commit" "$tools/overlord" "$tools/ecluse" "$tree/web/dist" "$out"
     deb="$out/$deb_name"
     dpkg-deb -I "$deb"
     dpkg-deb -c "$deb"

@@ -910,6 +910,14 @@ async fn call(mut ctx: Ctx) -> Result<Output, Error> {
                 s.label()
             )));
         };
+        if crate::merge::ecluse::lane(&db, &k.key, &s.repo)? {
+            return Err(Error::refused(format!(
+                "slot {} is in {}, which écluse lands (`merge.ecluse-repos`): overlordd queues it there once it is \
+                 callable, and nobody calls it",
+                s.label(),
+                s.repo
+            )));
+        }
         (s, ttl_of(&db, &k.key, &ctx)?, pr)
     };
     let repo = before.repo.clone();

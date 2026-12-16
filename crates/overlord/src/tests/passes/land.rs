@@ -147,6 +147,28 @@ async fn a_green_up_to_date_called_slot_is_merged_by_overlord_pinned_to_its_head
 }
 
 #[tokio::test]
+async fn a_called_slot_of_a_repository_that_joined_the_ecluse_lane_is_never_merged_by_overlord() {
+    let fx = Fx::new();
+    called(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::REPOS, MERGE_REPO, T0)
+        .unwrap();
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+    assert_eq!(merges(&fx), Vec::<String>::new());
+    assert_eq!(
+        merge_slot_now(&fx).note.as_deref(),
+        Some("landing: écluse lands this repository: this call ends unmerged")
+    );
+}
+
+#[tokio::test]
 async fn a_squash_under_conventional_owners_lands_its_title_and_changelog_lines_as_the_commit() {
     let fx = Fx::new();
     called(&fx);

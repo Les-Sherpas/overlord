@@ -1214,6 +1214,24 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
+        label: |_| "Repos écluse lands".to_owned(),
+        note: |_| {
+            "Repos whose pull requests land through écluse, the merge queue (`owner/repo`, comma separated; empty for none). A callable slot of one is queued in écluse instead of called; `merge_call` refuses it and the land never merges it. Name a repo here only once écluse serves it and its ruleset lets only écluse update the base.".to_owned()
+        },
+        ..plain(crate::merge::ecluse::REPOS, Section::Merge, list_text(""))
+    },
+    StoredSpec {
+        label: |_| "écluse's address".to_owned(),
+        note: |_| {
+            "Where écluse's API answers; its token is the state dir's `ecluse-token`.".to_owned()
+        },
+        ..plain(
+            crate::merge::ecluse::URL,
+            Section::Merge,
+            text(crate::merge::ecluse::URL_DEFAULT),
+        )
+    },
+    StoredSpec {
         label: |_| "Merge before the review: repos".to_owned(),
         note: |_| {
             "Repos whose low-risk pull requests may merge before their review verdict (`owner/repo`, comma separated; `*` for every repository that deploys nothing; empty for none). The review still runs, and a later `changes` verdict opens a follow-up task.".to_owned()

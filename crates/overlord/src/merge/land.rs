@@ -515,6 +515,15 @@ async fn land(
     else {
         return Ok(());
     };
+    // Only écluse merges in its repositories: a call made before the repository joined the lane waits for its end.
+    if super::ecluse::lane(&s.db(), key, &t.repo)? {
+        return note_step(
+            &s.db(),
+            &t,
+            "écluse lands this repository: this call ends unmerged",
+            now,
+        );
+    }
     let auth = repo_auth(&s.db, exec, &s.github, key, &t.repo).await?;
     let (view, behind) = read_land_pr(exec, &auth, &t, pr, updated_this_call).await?;
     // A head that moved is the settle's (`adopt_update`, else back to preparing), never merged here.
