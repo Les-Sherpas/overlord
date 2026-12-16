@@ -484,7 +484,7 @@ describe("PluginFrame", () => {
     fromFrame(frame, action(14, { a: "cite", facts: [], ref: "r", title: "Row" }));
     expect(sent).toHaveBeenCalledWith(
       {
-        error: { code: "unavailable", message: expect.stringContaining("main session") },
+        error: { code: "unavailable", message: expect.stringContaining("no chat") },
         id: 14,
         kind: "result",
         ok: false,

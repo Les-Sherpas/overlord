@@ -109,7 +109,7 @@ function answerAction(host: Host, id: number, action: ActionOf): void {
       post(
         host.win,
         resultFrame(id, {
-          error: { code: "unavailable", message: "The workspace has no main session to cite in." },
+          error: { code: "unavailable", message: "There is no chat to cite in yet." },
           ok: false,
         }),
       );
