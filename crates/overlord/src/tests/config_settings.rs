@@ -151,7 +151,13 @@ fn a_rows_condition_hides_it_while_it_fails_and_follows_a_value_in_flight() {
         Setting {
             set: Some(words(&["x"])),
             value: Some("off".to_owned()),
-            ..Setting::new("a", Section::Schedules, "a", Applies::Live, Control::Switch)
+            ..Setting::new(
+                "a",
+                Section::Automation,
+                "a",
+                Applies::Live,
+                Control::Switch,
+            )
         },
         Setting {
             when: Some(When::is("a", "on")),
@@ -192,12 +198,121 @@ fn the_layout_lists_every_group_once_in_page_order_and_names_no_id_or_prefix_twi
     keys.dedup();
     assert_eq!(keys.len(), count, "a slot key is listed twice");
     for section in Section::ALL {
-        let on = TAB_META
-            .iter()
-            .filter(|m| m.groups.contains(&section))
-            .count();
-        assert_eq!((section, on), (section, 1));
+        assert!(
+            !section.title().is_empty() && !section.lead().is_empty(),
+            "{section:?}"
+        );
     }
+}
+
+#[test]
+fn every_registered_setting_maps_to_exactly_one_group_the_one_it_declares() {
+    let ws = Ws::new();
+    // A node's exec rule, a secret and a schedule are rows only while one exists: the test world holds none, so one of
+    // each stands in for them.
+    let dynamic = ["nodes.exec.mac", "secret.work.TOKEN", "cron.backup.enabled"];
+    let rows = ws.rows();
+    let misplaced: Vec<String> = rows
+        .iter()
+        .map(|r| (r.id.as_str(), r.section))
+        .chain(
+            dynamic
+                .iter()
+                .map(|id| (*id, slot_of(id).map_or(Section::Host, |s| s.0))),
+        )
+        .filter_map(|(id, declared)| match slot_of(id) {
+            None => Some(format!("{id}: in no group of config::layout")),
+            Some((group, _, _)) if group != declared => Some(format!(
+                "{id}: declares {declared:?}, the layout puts it in {group:?}"
+            )),
+            Some(_) => None,
+        })
+        .collect();
+    assert!(misplaced.is_empty(), "{misplaced:#?}");
+    // Every exact slot names a row the registry builds: a slot left behind by a removed setting fails here.
+    let ids = ids(&rows);
+    let stale: Vec<&str> = LAYOUT
+        .iter()
+        .flat_map(|(_, slots)| slots.iter())
+        .filter_map(|slot| match slot.key {
+            Key::Id(id) if !ids.contains(&id) => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert!(stale.is_empty(), "layout slots no row fills: {stale:?}");
+    // Rows come group by group in page order, each group's rows in its slots' order.
+    let order: Vec<(Section, usize)> = rows
+        .iter()
+        .map(|r| slot_of(&r.id).map(|(s, at, _)| (s, at)).unwrap())
+        .collect();
+    assert!(order.is_sorted(), "{ids:?}");
+}
+
+#[test]
+fn the_timers_and_limits_proposal_a_folds_are_the_rows_marked_advanced() {
+    let ws = Ws::new();
+    for id in [
+        "supervisor.stall.hung-minutes",
+        "merge.admin.window-minutes",
+        "anthropic429.cooldown_minutes",
+        "processes.run-max-seconds",
+    ] {
+        assert!(ws.row(id).advanced, "{id}");
+    }
+    for id in [
+        "merge.auto-merge",
+        "mimic.url",
+        "worktree.root",
+        "OVERLORD_AUTH_ALLOW",
+    ] {
+        assert!(!ws.row(id).advanced, "{id}");
+    }
+}
+
+#[test]
+fn a_section_name_of_the_page_before_the_regrouping_reads_as_the_group_it_went_to() {
+    for (old, group) in LEGACY_SECTIONS {
+        let read: Section = serde_json::from_value(json!(old)).unwrap();
+        assert_eq!((old, read), (old, group));
+    }
+    let read: Section = serde_json::from_value(json!("Supervision")).unwrap();
+    assert_eq!(read, Section::Supervision);
+    assert_eq!(serde_json::to_value(Section::Host).unwrap(), json!("Host"));
+}
+
+#[test]
+fn a_host_setting_no_config_set_reaches_shows_read_only_saying_where_it_changes() {
+    let ws = Ws::new();
+    DaemonFile::of(ws.env())
+        .write("OVERLORD_AUTH_ALLOW", "ada@example.com")
+        .unwrap();
+    let row = ws.row("OVERLORD_AUTH_ALLOW");
+    assert_eq!(row.section, Section::Security);
+    assert_eq!(row.value.as_deref(), Some("ada@example.com"));
+    assert!((row.set.is_none() && row.toggle.is_none() && row.stdin_set.is_none()));
+    assert!(
+        row.note
+            .contains("Set OVERLORD_AUTH_ALLOW in overlordd.json"),
+        "{}",
+        row.note
+    );
+    let refused = ws.set("OVERLORD_AUTH_ALLOW", "x").unwrap_err();
+    assert!(
+        refused.message().contains("read-only here"),
+        "{}",
+        refused.message()
+    );
+    let secret = ws.row(crate::api::auth::google::CLIENT_SECRET_SETTING);
+    assert_eq!(secret.value.as_deref(), Some("not set"));
+    DaemonFile::of(ws.env())
+        .write(
+            crate::api::auth::google::CLIENT_SECRET_SETTING,
+            "s3cr3t-value",
+        )
+        .unwrap();
+    let secret = ws.row(crate::api::auth::google::CLIENT_SECRET_SETTING);
+    assert_eq!(secret.value.as_deref(), Some("set"));
+    assert!(!format!("{secret:?}").contains("s3cr3t-value"));
 }
 
 #[test]
@@ -869,7 +984,12 @@ fn stored_settings_refuse_anything_but_a_whole_number_at_or_above_their_floor_an
 #[test]
 fn roles_hold_each_role_s_access_and_the_names_models_the_one_shot_models_and_sessions_the_pool() {
     let ws = Ws::new();
-    for id in ["sessions.mcp.worker", "sessions.skills.lead"] {
+    for id in [
+        "sessions.mcp.worker",
+        "sessions.skills.lead",
+        "workspace.name",
+        "user.name",
+    ] {
         assert_eq!((id, ws.row(id).section), (id, Section::Roles));
     }
     for id in [
@@ -1419,7 +1539,12 @@ fn vigie_enabled_is_a_live_daemon_switch_off_by_default_that_turns_the_to_dos_on
             row.value.as_deref(),
             row.default.as_deref()
         ),
-        (Section::Vigie, Applies::Live, Some("off"), Some("off"))
+        (
+            Section::Integrations,
+            Applies::Live,
+            Some("off"),
+            Some("off")
+        )
     );
     assert_eq!(row.control, Control::Switch);
     let toggle = row.toggle.as_ref().unwrap();

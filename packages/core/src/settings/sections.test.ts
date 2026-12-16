@@ -239,6 +239,69 @@ describe("the merge section", () => {
   });
 });
 
+describe("a section's parts", () => {
+  const sealedWork = (name: string, scope: "perso" | "work"): SettingRow =>
+    row({
+      control: { k: "secret" },
+      id: `secret.${scope}.${name}`,
+      label: name,
+      sealed: {
+        hint: null,
+        lastReadTs: null,
+        refs: true,
+        rotatedBy: null,
+        rotatedTs: null,
+        scope,
+        scopeWide: [],
+        setTs: null,
+        stored: true,
+        usedBy: [],
+      },
+      section: "Security",
+      value: null,
+    });
+
+  it("folds the advanced rows last under Advanced, in the order they come", () => {
+    const rows = [
+      row({ advanced: true, id: "a.slow", label: "Slow", section: "Supervision" }),
+      row({ id: "a.plain", label: "Plain", section: "Supervision" }),
+      row({ advanced: true, id: "a.later", label: "Later", section: "Supervision" }),
+    ];
+    expect(
+      partsOf("Supervision", rows).map((p) => [p.title, p.fold, p.shown.map((s) => s.row.id)]),
+    ).toEqual([
+      [null, false, ["a.plain"]],
+      ["Advanced", true, ["a.slow", "a.later"]],
+    ]);
+  });
+
+  it("puts each row under its part's heading in order of first appearance, the untitled rows first", () => {
+    const rows = [
+      row({ id: "r.voice", label: "V", part: "Voice", section: "Roles" }),
+      row({ id: "r.access", label: "A", section: "Roles" }),
+      row({ id: "r.task", label: "T", part: "Task prompts", section: "Roles" }),
+      row({ id: "r.voice2", label: "V2", part: "Voice", section: "Roles" }),
+    ];
+    expect(
+      partsOf("Roles", rows).map((p) => [p.title, p.fold, p.shown.map((s) => s.row.id)]),
+    ).toEqual([
+      [null, false, ["r.access"]],
+      ["Voice", false, ["r.voice", "r.voice2"]],
+      ["Task prompts", false, ["r.task"]],
+    ]);
+  });
+
+  it("keeps the server's order of secrets, under their scope's name", () => {
+    const rows = [sealedWork("B", "work"), sealedWork("A", "perso"), sealedWork("C", "work")];
+    expect(
+      partsOf("Security", rows).map((p) => [p.title, p.shown.map((s) => s.row.label)]),
+    ).toEqual([
+      ["Work", ["B", "C"]],
+      ["Personal", ["A"]],
+    ]);
+  });
+});
+
 describe("the Reading pane", () => {
   it("is one of the personal panes, opened by its id", () => {
     expect(PERSONAL_IDS).toContain("reading");

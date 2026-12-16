@@ -13,6 +13,7 @@
 use std::collections::BTreeSet;
 
 use crate::api::openapi::document;
+use crate::config::row::LEGACY_SECTIONS;
 use crate::tests::vigie_verbs::with_user_access;
 use crate::vigie::forward::strip_tickets;
 use serde_json::{Map, Value, json};

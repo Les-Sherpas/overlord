@@ -76,10 +76,14 @@ export function searchSettings(
   });
   results.sort((a, b) => a.named - b.named || a.best - b.best || a.order - b.order);
   return {
-    counts: new Map(results.map((r) => [r.tab.id, r.matched.length])),
-    firstMatch: new Map(results.map((r) => [r.tab.id, r.matched[0]?.id ?? ""])),
-    groups: results.map((r) => ({ label: r.tab.label, rows: r.matched, tab: r.tab.id })),
-    order: results.map((r) => r.tab.id),
+    counts: new Map(results.map((r) => [r.section.id, r.matched.length])),
+    firstMatch: new Map(results.map((r) => [r.section.id, r.matched[0]?.id ?? ""])),
+    groups: results.map((r) => ({
+      label: r.section.title,
+      rows: r.matched,
+      section: r.section.id,
+    })),
+    order: results.map((r) => r.section.id),
     total: results.reduce((n, r) => n + r.matched.length, 0),
   };
 }

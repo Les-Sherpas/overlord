@@ -29,7 +29,7 @@ const ROWS = [
     label: "Running tickets per agent",
     section: "Supervision",
   }),
-  row({ id: "panel.interval", label: "Refresh interval (ms)", section: "Panel", tab: "panel" }),
+  row({ id: "panel.interval", label: "Refresh interval (ms)", section: "Panel" }),
   row({
     id: "scout.fetch-limit",
     label: "Messages per fetch",
@@ -78,9 +78,7 @@ describe("settings search", () => {
 describe("settings search ranking", () => {
   /** One row per label in the panel section, its note the rest of what it says. */
   const rowsOf = (...rows: readonly (readonly [string, string])[]) =>
-    rows.map(([label, note], i) =>
-      row({ id: `r${i}`, label, note, section: "Panel", tab: "panel" }),
-    );
+    rows.map(([label, note], i) => row({ id: `r${i}`, label, note, section: "Panel" }));
   const labels = (rows: readonly SettingRow[], query: string) =>
     searchSettings(SECTIONS, rows, query).groups.flatMap((g) => g.rows.map((r) => r.label));
 

@@ -516,11 +516,7 @@ macro_rules! flag_spec {
         StoredSpec {
             label: |v| format!("Show {}", flag_heading($flag, v)),
             note: |v| flag_note($flag, v),
-            ..plain(
-                $flag.id(),
-                $flag.section(),
-                choice($flag.fallback(), ON_OFF),
-            )
+            ..plain($flag.id(), Section::Panel, choice($flag.fallback(), ON_OFF))
         }
     };
 }
@@ -1464,7 +1460,11 @@ pub const STORED: &[StoredSpec] = &[
         note: |_| {
             "A ticket opened this long with nothing from its session reads assigned-no-turn. 10 min. The timeouts review recommends 5 min: past any dispatch latency".to_owned()
         },
-        ..plain(NO_TURN_SETTING, Section::Capacity, int(NO_TURN_SECONDS, 1))
+        ..plain(
+            NO_TURN_SETTING,
+            Section::Supervision,
+            int(NO_TURN_SECONDS, 1),
+        )
     },
     StoredSpec {
         label: |_| "No turn red: seconds before the main session is told".to_owned(),

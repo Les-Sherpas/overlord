@@ -128,7 +128,8 @@ mod tests {
     const KEY: &str = "/w";
 
     #[test]
-    fn the_voice_has_its_own_section_and_the_other_prompts_read_at_each_use_are_task_prompts() {
+    fn the_voice_has_its_own_heading_in_roles_and_the_other_prompts_read_at_each_use_are_task_prompts()
+     {
         let db = testdb();
         init_workspace(&db, KEY, "Ada", 0.0, &WorkspaceFields::default()).unwrap();
         let rows = prompt_rows(&db, KEY).unwrap();
@@ -139,10 +140,14 @@ mod tests {
         assert_eq!(
             placed,
             [
-                ("prompt.voice", Section::Voice),
-                ("prompt.footprint-rank", Section::TaskPrompts),
-                ("prompt.watcher-state", Section::TaskPrompts),
-                ("prompt.chat-titles", Section::TaskPrompts),
+                ("prompt.voice", Section::Roles, Some("Voice")),
+                (
+                    "prompt.footprint-rank",
+                    Section::Roles,
+                    Some("Task prompts")
+                ),
+                ("prompt.watcher-state", Section::Roles, Some("Task prompts")),
+                ("prompt.chat-titles", Section::Roles, Some("Task prompts")),
             ]
         );
         for row in &rows {

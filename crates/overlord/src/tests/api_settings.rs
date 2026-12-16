@@ -235,8 +235,10 @@ async fn get_settings_lists_every_group_then_every_row_changed_and_visible() {
         let got = &body["rows"][i];
         assert_eq!(got["changed"], is_changed(r), "{}", r.id);
         assert_eq!(
-            got["tab"],
-            serde_json::to_value(tab_of(r.section).unwrap()).unwrap()
+            got["section"],
+            serde_json::to_value(r.section).unwrap(),
+            "{}",
+            r.id
         );
         assert_eq!(got["visible"], visible.contains(&r.id), "{}", r.id);
     }

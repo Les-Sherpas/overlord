@@ -118,6 +118,48 @@ const PROMPT_ROWS: SettingRow[] = [
   }),
 ];
 
+const SECTIONS: Settings["sections"] = [
+  { id: "Models", lead: "Which model answers each kind of call.", title: "Models and providers" },
+  {
+    id: "Roles",
+    lead: "What a session of each role may use, and what it is told.",
+    title: "Roles: what each session starts with",
+  },
+  {
+    id: "Sessions",
+    lead: "How many sessions run and how long they idle.",
+    title: "Session pool and lifecycle",
+  },
+  {
+    id: "Supervision",
+    lead: "When a ticket or session counts as stuck.",
+    title: "Supervision: stalls and nudges",
+  },
+  { id: "Merge", lead: "Who may merge and push, and what CI counts.", title: "Merging and GitHub" },
+  {
+    id: "Security",
+    lead: "Who may sign in, and how secrets are sealed.",
+    title: "Security, sign-in and secrets",
+  },
+  {
+    id: "Automation",
+    lead: "What runs by itself.",
+    title: "Automation, upgrades, backup and telemetry",
+  },
+  {
+    id: "Integrations",
+    lead: "Vigie, plugins and marketplaces.",
+    title: "Integrations and plugins",
+  },
+];
+
+/** The page's metadata for the named sections, in page order, from the fixture's own. */
+export function sectionMeta(...ids: Settings["sections"][number]["id"][]): Settings["sections"] {
+  return ids.map((id) => SECTIONS.find((s) => s.id === id) ?? { id, lead: "", title: id });
+}
+
+const ORDER = SECTIONS.map((s) => s.id);
+
 export const STORY_SETTINGS: Settings = {
   rows: [
     ...cron("artifacts-clean", "17 4 * * *", "artifacts.clean"),

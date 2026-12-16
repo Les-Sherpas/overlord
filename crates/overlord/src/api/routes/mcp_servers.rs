@@ -147,7 +147,9 @@ async fn mcp_server_add(
     call: Call,
     Json(body): Json<schema::McpServerAdd>,
 ) -> Result<Reply, ApiError> {
-    call.user_only("only the user's signed-in panel adds an MCP server: Settings → MCP servers")?;
+    call.user_only(
+        "only the user's signed-in panel adds an MCP server: Settings → Integrations → MCP servers",
+    )?;
     let server = match body.transport {
         schema::McpServerAddTransport::Stdio => NewServer::Stdio {
             command: body.command.unwrap_or_default(),

@@ -146,8 +146,8 @@ function NoClient({ start }: { readonly start: string }) {
         <p>
           Create an OAuth client of type <strong>Desktop app</strong> in Google Cloud Console, add
           its id and secret to <code>overlordd.json</code> as <code>OVERLORD_GOOGLE_CLIENT_ID</code>{" "}
-          and <code>OVERLORD_GOOGLE_CLIENT_SECRET</code>, then sign in again. Settings → Secrets can
-          then seal the secret as <code>GOOGLE_CLIENT_SECRET</code>.
+          and <code>OVERLORD_GOOGLE_CLIENT_SECRET</code>, then sign in again. Settings → Security
+          can then seal the secret as <code>GOOGLE_CLIENT_SECRET</code>.
         </p>
       }
       title="Google sign-in is off"

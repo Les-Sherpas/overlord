@@ -252,6 +252,7 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
             adv("lavish.capability-ttl-seconds"),
         ],
     ),
+    (Section::Vocabulary, &[prefix("vocab.")]),
     (
         Section::Host,
         &[

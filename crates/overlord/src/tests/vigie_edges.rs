@@ -275,7 +275,13 @@ fn setting_row(id: &str, note: &str, warning: Option<&str>) -> SettingRow {
         row: Setting {
             note: note.to_owned(),
             warning: warning.map(str::to_owned),
-            ..Setting::new(id, Section::Vigie, id, Applies::Live, Control::text())
+            ..Setting::new(
+                id,
+                Section::Integrations,
+                id,
+                Applies::Live,
+                Control::text(),
+            )
         },
         changed: false,
         visible: true,
