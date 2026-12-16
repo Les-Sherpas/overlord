@@ -38,7 +38,7 @@ say() { echo "overlord-stack: $*"; }
 setting() { sed -n "s/^$1=//p" "$dir/host.env" | tail -1; }
 compose() { docker compose --project-directory "$dir" -f "$dir/compose.yml" --env-file "$dir/host.env" --env-file "$dir/images.env" "$@"; }
 
-[ "$(id -u)" = 0 ] || [ -n "${OVERLORD_STACK_UPGRADE:-}" ] || die "run as root"
+[ "$(id -u)" = 0 ] || die "run as root"
 [ "${1:-}" = follow ] || [ -f "$dir/host.env" ] || die "$dir/host.env is missing: the host play writes it"
 
 registry=
@@ -190,7 +190,7 @@ follow() {
   fi
   # Its own process, so errexit still stops the upgrade at its first failure and this job records the exit code.
   if [ -n "${OVERLORD_STACK_UPGRADE:-}" ]; then
-    $OVERLORD_STACK_UPGRADE "v$target" || rc=$?
+    "$OVERLORD_STACK_UPGRADE" "v$target" || rc=$?
   else
     "$self" upgrade "v$target" || rc=$?
   fi
