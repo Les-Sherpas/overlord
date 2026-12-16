@@ -167,10 +167,11 @@ fn engine(state_dir: &std::path::Path, config: Config) -> Result<Engine, Error> 
 }
 
 async fn dispatch(m: &ArgMatches, state_dir: PathBuf) -> Result<(), Error> {
+    let (verb, args) = m.subcommand().ok_or_else(|| Error::refused("a verb is required"))?;
+    if verb == "token" {
+        return token(args, &state_dir);
+    }
     let config = Config::load(&state_dir)?;
-    let (verb, args) = m
-        .subcommand()
-        .ok_or_else(|| Error::refused("a verb is required"))?;
     let arg = |name: &str| args.get_one::<String>(name).cloned().unwrap_or_default();
     match verb {
         "serve" => serve(&state_dir, config).await,
@@ -269,23 +270,6 @@ async fn dispatch(m: &ArgMatches, state_dir: PathBuf) -> Result<(), Error> {
                 Err(why) => Err(Error::refused(why)),
             }
         }
-        "token" => {
-            let (sub, targs) = args
-                .subcommand()
-                .ok_or_else(|| Error::refused("token add|revoke"))?;
-            let name = targs.get_one::<String>("name").cloned().unwrap_or_default();
-            let store = Store::open(&state_dir)?;
-            if sub == "add" {
-                let token = new_token()?;
-                store.add_token(&name, &token, now())?;
-                println!("{token}");
-            } else if store.revoke_token(&name)? {
-                println!("token {name} revoked");
-            } else {
-                return Err(Error::refused(format!("no token {name}")));
-            }
-            Ok(())
-        }
         "metrics" => {
             let store = Store::open(&state_dir)?;
             let since = *args.get_one::<i64>("since").unwrap_or(&0);
@@ -309,6 +293,25 @@ async fn dispatch(m: &ArgMatches, state_dir: PathBuf) -> Result<(), Error> {
             Ok(())
         }
         other => Err(Error::refused(format!("unknown verb {other}"))),
+    }
+}
+
+/// `token add <name>` (prints the new token, the only time it is shown) and `token revoke <name>`; no config needed.
+fn token(args: &ArgMatches, state_dir: &std::path::Path) -> Result<(), Error> {
+    let (sub, targs) = args.subcommand().ok_or_else(|| Error::refused("token add|revoke"))?;
+    let name = targs.get_one::<String>("name").cloned().unwrap_or_default();
+    std::fs::create_dir_all(state_dir).map_err(|e| Error::io(state_dir, &e))?;
+    let store = Store::open(state_dir)?;
+    if sub == "add" {
+        let token = new_token()?;
+        store.add_token(&name, &token, now())?;
+        println!("{token}");
+        Ok(())
+    } else if store.revoke_token(&name)? {
+        println!("token {name} revoked");
+        Ok(())
+    } else {
+        Err(Error::refused(format!("no token {name}")))
     }
 }
 
@@ -513,7 +516,7 @@ mod tests {
 
     #[test]
     fn a_token_is_stored_hashed_and_revoked_by_name() {
-        let dir = state("");
+        let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             ecluse(&dir, &["token", "add", "overlord"]),
             ExitCode::SUCCESS
