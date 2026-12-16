@@ -57,7 +57,8 @@ const POPULATED: VaultView = {
       online: true,
       upgrade: {
         at: NOW_S - 600,
-        detail: "the upgrade unit overlord-upgrade.path did not start overlord-upgrade.service within 30s",
+        detail:
+          "the upgrade unit overlord-upgrade.path did not start overlord-upgrade.service within 30s",
         state: "failed",
         version: "10.19.0",
       },
