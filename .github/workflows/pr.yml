@@ -1,6 +1,6 @@
 # The pull request gates. Every job's check run reads `<workflow> / <job>` (`pr / rust`): the names overlordd's merge
 # gating reads and `merge.ignored-checks` matches. Every gate runs on GitHub-hosted Linux. A new push to a pull request cancels the run on its previous head
-# (`concurrency`).
+# (`concurrency`; a queue branch's group is its ref).
 #
 # The `changes` job computes each gate's paths from the pull request's own diff (`base...head`), because GitHub's
 # `paths` filters cannot express "skip only when EVERY changed file matches": an empty diff runs every gate. `leaks`
@@ -15,6 +15,11 @@
 name: pr
 on:
   pull_request:
+  # écluse's queue branches (mq/<base>/<entry>, crates/ecluse): the same gates run on the cumulative build it will
+  # merge. The App's pushes start workflows, unlike the workflow token's. `changes` and `leaks` fall back to main.
+  push:
+    branches:
+      - "mq/**"
   workflow_dispatch:
 
 concurrency:
