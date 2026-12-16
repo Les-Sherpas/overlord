@@ -321,7 +321,8 @@ export type PluginOperation =
   | "settings.get"
   | "sessions.transcript"
   | "github.graphql"
-  | "files.read";
+  | "files.read"
+  | "ecluse.queues";
 /**
  * A frame the host posts to the screen.
  *
@@ -410,6 +411,9 @@ export type Permission =
     }
   | {
       kind: "artifacts.read";
+    }
+  | {
+      kind: "ecluse.read";
     }
   | {
       kind: "github.read";

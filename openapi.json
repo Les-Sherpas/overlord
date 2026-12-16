@@ -14639,6 +14639,68 @@
         }
       }
     },
+    "/api/plugin/v1/ecluse/queues": {
+      "get": {
+        "tags": [
+          "plugin-v1"
+        ],
+        "summary": "The queues of écluse, the merge queue, for the repositories the workspace's `merge.ecluse-repos` names (contract 1.7)",
+        "x-overlord-permission": "ecluse.read",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The queues; `configured` false when écluse lands no repository of the workspace, `error` why écluse could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EcluseQueuesV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query or the plugin header does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The plugin lacks `ecluse.read`, is not loaded, or needs the user's review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/role-access": {
       "get": {
         "tags": [
@@ -19108,6 +19170,268 @@
           }
         }
       },
+      "EcluseCheck": {
+        "type": "object",
+        "description": "One queue check on a candidate.",
+        "required": [
+          "name",
+          "status",
+          "url"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/EcluseCheckStatus"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the check's run shows, when it has a page."
+          }
+        }
+      },
+      "EcluseCheckStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "success",
+          "failure"
+        ]
+      },
+      "EcluseEjectReason": {
+        "type": "string",
+        "description": "Why an entry left the queue without landing.",
+        "enum": [
+          "checks_failed",
+          "timeout",
+          "conflict",
+          "head_moved",
+          "closed",
+          "dequeued",
+          "not_mergeable"
+        ]
+      },
+      "EcluseEntryState": {
+        "type": "string",
+        "description": "Where an entry is: `queued → building → passed → landed`, or `ejected` from any of the first three.",
+        "enum": [
+          "queued",
+          "building",
+          "passed",
+          "landed",
+          "ejected"
+        ]
+      },
+      "EcluseEntryV1": {
+        "type": "object",
+        "description": "One pull request in an écluse queue.",
+        "required": [
+          "id",
+          "pr",
+          "title",
+          "state",
+          "head_sha",
+          "candidate",
+          "build_started_ts",
+          "eject_reason",
+          "detail",
+          "requested_by",
+          "created_ts",
+          "updated_ts",
+          "checks"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "pr": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string",
+            "description": "The squash commit's subject écluse merges it with."
+          },
+          "state": {
+            "$ref": "#/components/schemas/EcluseEntryState"
+          },
+          "head_sha": {
+            "type": "string",
+            "description": "The pull request head it was queued at."
+          },
+          "candidate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cumulative commit its checks run on (it, on the entries ahead of it); none while queued."
+          },
+          "build_started_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "When that candidate was pushed, epoch seconds."
+          },
+          "eject_reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EcluseEjectReason",
+                "description": "Why it left without landing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The red checks with their links, the conflicting paths, or GitHub's words."
+          },
+          "requested_by": {
+            "type": "string",
+            "description": "Who queued it: `label`, or `api:<token>` and for whom."
+          },
+          "created_ts": {
+            "type": "number",
+            "description": "When it was queued, epoch seconds."
+          },
+          "updated_ts": {
+            "type": "number",
+            "description": "Its last change, epoch seconds: for a landed or ejected one, when it left."
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EcluseCheck"
+            },
+            "description": "The queue's checks on its candidate as écluse last read them; empty without a candidate."
+          }
+        }
+      },
+      "EcluseQueueV1": {
+        "type": "object",
+        "description": "One écluse queue: a repository's base branch.",
+        "required": [
+          "repo",
+          "base",
+          "depth",
+          "configured_depth",
+          "paused",
+          "halted",
+          "reds",
+          "queue_checks",
+          "last_pass_ok_ts",
+          "last_pass_error",
+          "entries",
+          "recent"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "`owner/name`."
+          },
+          "base": {
+            "type": "string"
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many entries are tested together now."
+          },
+          "configured_depth": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The depth its configuration sets: a lower `depth` is écluse's own, after red builds."
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "halted": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the queue stopped by itself; none while it runs."
+          },
+          "reds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Consecutive red builds."
+          },
+          "queue_checks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The check names (`*` any run of characters) a candidate must pass; empty: every check on it."
+          },
+          "last_pass_ok_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "When écluse's last pass over the queue went through, epoch seconds; none before the first."
+          },
+          "last_pass_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last pass failed, when it did."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EcluseEntryV1"
+            },
+            "description": "Queued, building and passed entries in queue order: the first lands first."
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EcluseEntryV1"
+            },
+            "description": "The last landed or ejected entries, newest first (at most 20)."
+          }
+        }
+      },
+      "EcluseQueuesV1": {
+        "type": "object",
+        "description": "What the workspace sees of écluse, the merge queue (contract 1.7).",
+        "required": [
+          "configured",
+          "error",
+          "queues"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "Whether écluse lands any repository of the workspace (`merge.ecluse-repos` names one); false: `queues` is empty\nand `error` none."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why écluse could not be read (unreachable, no token on this host, an answer that does not fit); `queues` is then\nempty."
+          },
+          "queues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EcluseQueueV1"
+            },
+            "description": "The queues of the workspace's écluse repositories, in écluse's order."
+          }
+        }
+      },
       "EditRefV1": {
         "type": "object",
         "description": "What a write edits to change a piece",
@@ -23319,6 +23643,21 @@
           },
           {
             "type": "object",
+            "description": "Read the queues of écluse, the merge queue, for the workspace's `merge.ecluse-repos` (contract 1.7).",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "ecluse.read"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "Read what the GitHub account of each owner can read.",
             "required": [
               "owners",
@@ -24667,7 +25006,8 @@
           "settings.get",
           "sessions.transcript",
           "github.graphql",
-          "files.read"
+          "files.read",
+          "ecluse.queues"
         ]
       },
       "PluginScheme": {

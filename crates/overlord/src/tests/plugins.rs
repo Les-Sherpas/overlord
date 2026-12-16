@@ -1845,6 +1845,167 @@ async fn a_token_without_read_project_is_upstream_with_the_typed_missing_scope_r
     );
 }
 
+// ---- ecluse.queues ----
+
+/// A plugin `q@m` allowed `ecluse.read`, a fake écluse at `http://ecluse.test` answering `GET /v1/queues` with `status`
+/// and `body`, and what it saw of each request's `authorization` header.
+async fn allowed_ecluse_rig(
+    status: u16,
+    body: &Value,
+) -> (Consent, Arc<std::sync::Mutex<Vec<String>>>) {
+    let c = consent_rig(&[("q", json!([{ "kind": "ecluse.read" }]))]);
+    let key = plugin_view(&c, "q@m").await["grant_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(allow(&c, "q@m", &key).await.status, StatusCode::OK);
+    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let (log, body) = (Arc::clone(&seen), body.to_string().into_bytes());
+    c.fixture.env.http_routes().serve(
+        "http://ecluse.test",
+        overlord_core::http::HttpRoute::from_fn(move |request| {
+            assert_eq!(request.uri().path(), "/v1/queues");
+            log.lock().unwrap().push(
+                request
+                    .headers()
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+            overlord_testkit::json_reply(status, &[], body.clone())
+        }),
+    );
+    (c, seen)
+}
+
+fn ecluse_entry(id: i64, pr: u64, state: &str) -> Value {
+    json!({
+        "id": id, "queue": {"repo": "Les-Sherpas/overlord", "base": "main"}, "pr": pr, "head_sha": format!("h{pr}"),
+        "title": format!("feat(web): change {pr} (#{pr})"), "message": "", "requested_by": "api:overlord for slot #3",
+        "via_label": false, "state": state, "built_on": null,
+        "candidate": if state == "queued" { Value::Null } else { json!(format!("c{pr}")) },
+        "candidate_tree": null, "build_started": if state == "queued" { Value::Null } else { json!(1_700_000_100) },
+        "landed_sha": null, "eject_reason": if state == "ejected" { json!("conflict") } else { Value::Null },
+        "detail": if state == "ejected" { json!("conflict in web/src/a.ts") } else { Value::Null },
+        "check_run_id": null, "reported": null, "label_cleared": true, "created": 1_700_000_000, "updated": 1_700_000_200,
+    })
+}
+
+#[tokio::test]
+async fn ecluse_queues_reads_ecluse_with_the_hosts_token_for_the_workspaces_repositories_only() {
+    let mut building = ecluse_entry(7, 12, "building");
+    building["checks"] =
+        json!([{"name": "pr / rust", "status": "pending", "url": "https://github.com/x"}]);
+    let queue = |repo: &str| {
+        json!({
+            "queue": format!("{repo}#main"), "repo": repo, "base": "main", "depth": 1, "configured_depth": 3,
+            "paused": false, "halted": null, "reds": 3, "queue_checks": ["pr / rust"], "admission_checks": [], "label": "ecluse",
+            "health": {"last_ok": 1_700_000_300, "last_error": null},
+            "entries": [building.clone(), ecluse_entry(8, 13, "queued")],
+            "recent": [ecluse_entry(5, 10, "landed"), ecluse_entry(6, 11, "ejected")],
+        })
+    };
+    let (c, seen) = allowed_ecluse_rig(
+        200,
+        &json!([queue("Les-Sherpas/overlord"), queue("Les-Sherpas/mimic")]),
+    )
+    .await;
+
+    let off = plugin_call(&c, "q@m", Method::GET, "ecluse/queues", None).await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.text);
+    assert_eq!(
+        off.json(),
+        json!({"configured": false, "error": null, "queues": []}),
+        "no merge.ecluse-repos: écluse lands nothing here"
+    );
+    assert!(seen.lock().unwrap().is_empty(), "nor is it asked");
+
+    let db = c.fixture.open_db();
+    store_value(&db, KEY, "merge.ecluse-repos", "les-sherpas/OVERLORD", T0).unwrap();
+    store_value(&db, KEY, "merge.ecluse-url", "http://ecluse.test/", T0).unwrap();
+    let no_token = plugin_call(&c, "q@m", Method::GET, "ecluse/queues", None).await;
+    assert_eq!(no_token.json()["configured"], true);
+    assert!(
+        no_token.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("ecluse-token"),
+        "{}",
+        no_token.text
+    );
+
+    std::fs::write(c.fixture.world.state_dir().join("ecluse-token"), "tok-e\n").unwrap();
+    let read = plugin_call(&c, "q@m", Method::GET, "ecluse/queues", None).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.text);
+    assert_eq!(seen.lock().unwrap().clone(), ["Bearer tok-e"]);
+    let body = read.json();
+    assert_eq!(body["error"], Value::Null);
+    let queues = body["queues"].as_array().unwrap();
+    assert_eq!(queues.len(), 1, "only the workspace's repositories: {body}");
+    let q = &queues[0];
+    assert_eq!(
+        (
+            &q["repo"],
+            &q["depth"],
+            &q["configured_depth"],
+            &q["reds"],
+            &q["last_pass_ok_ts"]
+        ),
+        (
+            &json!("Les-Sherpas/overlord"),
+            &json!(1),
+            &json!(3),
+            &json!(3),
+            &json!(1_700_000_300)
+        )
+    );
+    assert_eq!(
+        q["entries"][0],
+        json!({
+            "id": 7, "pr": 12, "title": "feat(web): change 12 (#12)", "state": "building", "head_sha": "h12",
+            "candidate": "c12", "build_started_ts": 1_700_000_100, "eject_reason": null, "detail": null,
+            "requested_by": "api:overlord for slot #3", "created_ts": 1_700_000_000, "updated_ts": 1_700_000_200,
+            "checks": [{"name": "pr / rust", "status": "pending", "url": "https://github.com/x"}],
+        })
+    );
+    assert_eq!(
+        q["entries"][1]["checks"],
+        json!([]),
+        "an older écluse sends no checks"
+    );
+    assert_eq!(
+        (&q["recent"][0]["pr"], &q["recent"][0]["eject_reason"]),
+        (&json!(11), &json!("conflict")),
+        "recent is newest first"
+    );
+}
+
+#[tokio::test]
+async fn ecluse_queues_says_why_ecluse_cannot_be_read_and_refuses_a_plugin_without_ecluse_read() {
+    let (c, _) = allowed_ecluse_rig(401, &json!({"error": "unknown token"})).await;
+    let db = c.fixture.open_db();
+    store_value(&db, KEY, "merge.ecluse-repos", "Les-Sherpas/overlord", T0).unwrap();
+    store_value(&db, KEY, "merge.ecluse-url", "http://ecluse.test", T0).unwrap();
+    std::fs::write(c.fixture.world.state_dir().join("ecluse-token"), "stale").unwrap();
+    let refused = plugin_call(&c, "q@m", Method::GET, "ecluse/queues", None).await;
+    assert_eq!(refused.status, StatusCode::OK, "{}", refused.text);
+    assert_eq!(
+        refused.json(),
+        json!({"configured": true, "error": "écluse answered 401: unknown token", "queues": []})
+    );
+
+    let other = consent_rig(&[("p", json!([{ "kind": "pins.read" }]))]);
+    let key = plugin_view(&other, "p@m").await["grant_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    allow(&other, "p@m", &key).await;
+    let denied = plugin_call(&other, "p@m", Method::GET, "ecluse/queues", None).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{}", denied.text);
+    assert_eq!(denied.json()["code"], "permission_denied");
+}
+
 // ---- storage, settings, live topics ----
 
 async fn plugin_call(
