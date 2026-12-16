@@ -1,3 +1,4 @@
+import { dashboardLayoutQuery, useWriteDashboardLayout } from "@overlord/api/dashboard/layout";
 import { snapshotQuery } from "@overlord/api/snapshot";
 import { NO_VOCAB, type Vocab } from "@overlord/api/vocab";
 import type { DashboardCard } from "@overlord/core/dashboard/cards";
@@ -25,6 +26,7 @@ import { useDock } from "@/features/dock/DockProvider";
 import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SCREEN_ICONS } from "@/features/plugins/screenIcons";
 import { CiteItem } from "./CiteItem";
+import { ChromeContext, GAP_REM, ROW_UNIT_REM, useChrome, useGridGestures } from "./gridChrome";
 
 /** One part of a bar or legend: its count, its words and the `-core` tone its square takes. */
 type Part = { readonly count: number; readonly label: string; readonly tone: string };
@@ -341,7 +343,7 @@ function PluginCard({
         </span>
       }
     >
-        <PluginFrame screen={screen} surface="card" />
+      <PluginFrame screen={screen} surface="card" />
     </Card>
   );
 }
