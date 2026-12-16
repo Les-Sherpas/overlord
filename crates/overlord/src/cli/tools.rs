@@ -1143,6 +1143,25 @@ mod tests {
         assert!(!names(Role::Builder).contains(&"merge_waive".to_owned()));
         assert!(!names(Role::Orchestrator).contains(&"merge_order".to_owned()));
         assert!(names(Role::Reviewer).contains(&"review_verdict".to_owned()));
+        for schedule in [
+            "schedule_list",
+            "schedule_add",
+            "schedule_edit",
+            "schedule_pause",
+            "schedule_resume",
+            "schedule_remove",
+            "schedule_run_now",
+            "cron_explain",
+        ] {
+            assert!(
+                names(Role::Main).contains(&schedule.to_owned()),
+                "{schedule}"
+            );
+            assert!(
+                !names(Role::Builder).contains(&schedule.to_owned()),
+                "{schedule}"
+            );
+        }
         assert!(!names(Role::Main).contains(&"review_verdict".to_owned()));
     }
 

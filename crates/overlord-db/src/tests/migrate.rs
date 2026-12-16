@@ -4983,6 +4983,52 @@ fn step_108_drops_the_passkeys_and_the_enrollment_flag_and_keeps_the_sessions() 
     assert_eq!(count(&c, "SELECT count(*) FROM web_audit"), 1);
 }
 
+/// Step 112: a cron row keeps who proposed it, and its runs go with it.
+#[test]
+fn step_112_adds_the_proposer_and_the_runs_that_go_with_their_schedule() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..111]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO crons (workspace, name, schedule, action, created_ts, updated_ts)
+           VALUES ('/w', 'backup', '0 3 * * *', 'backup.run', 1, 1);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..112]).unwrap();
+    assert_eq!(version(&c), 112);
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT name || ' ' || ifnull(proposed_by, '-') FROM crons"
+        ),
+        ["backup -"]
+    );
+    c.execute_batch(
+        "INSERT INTO crons (workspace, name, schedule, action, args, enabled, created_ts, updated_ts, proposed_by)
+           VALUES ('/w', 'digest', '0 9 * * 1-5', 'schedule.dispatch', '{}', 0, 2, 2, 'Lead');
+         INSERT INTO schedule_runs (workspace, name, ts, status, ticket, session)
+           VALUES ('/w', 'digest', 3, 'dispatched', 'digest-20261216-0900', 'Ada');",
+    )
+    .unwrap();
+    assert!(
+        c.execute(
+            "INSERT INTO schedule_runs (workspace, name, ts, status) VALUES ('/w', 'digest', 4, 'queued')",
+            []
+        )
+        .is_err()
+    );
+    assert!(
+        c.execute(
+            "INSERT INTO schedule_runs (workspace, name, ts, status) VALUES ('/w', 'nope', 4, 'failed')",
+            []
+        )
+        .is_err()
+    );
+    c.execute("DELETE FROM crons WHERE name = 'digest'", [])
+        .unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM schedule_runs"), 0);
+}
+
 /// Step 107: an empty stored MCP list of a worker, a documentalist, a reviewer, an orchestrator or a sweeper is deleted,
 /// so the profile starts on its default; the Lead's empty list, a non-empty list and an empty skills list stay.
 #[test]

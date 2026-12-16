@@ -904,6 +904,17 @@ pub const STORED: &[StoredSpec] = &[
         ..plain(TITLES_MODEL, Section::Models, text(TITLES_MODEL_DEFAULT))
     },
     StoredSpec {
+        label: |_| "Schedules: model".to_owned(),
+        note: |_| {
+            "The model that reads a schedule written in words (\"every weekday at 9am\") as a crontab expression; empty uses the built-in cheap default. A text that is already cron skips it.".to_owned()
+        },
+        ..plain(
+            SCHEDULES_MODEL,
+            Section::Models,
+            text(SCHEDULES_MODEL_DEFAULT),
+        )
+    },
+    StoredSpec {
         label: |_| "Workspace memory".to_owned(),
         note: |v| {
             format!(
