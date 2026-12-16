@@ -347,7 +347,7 @@ type HostAction =
   | { a: "setBadge"; count: number | null; label: string }  // label: the screen-reader words, e.g. "pages wait on you"
   | { a: "setSubtitle"; text: string | null }
   | { a: "toast"; kind: "info" | "error"; title: string }
-  | { a: "cite"; text: string; source: string };      // needs chat.cite; puts a citation in the composer, never sends
+  | { a: "cite"; ref: string; title: string; facts: string[] };  // needs chat.cite (contract 1.6); puts `%<plugin>/<screen>#<ref>` in the main session's composer, never sends; the kit's `citeButton(row)` draws the button
 ```
 
 ### Plugin backends: none in v1

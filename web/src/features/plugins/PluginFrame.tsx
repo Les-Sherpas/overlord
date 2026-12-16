@@ -21,6 +21,7 @@ import {
   type Read,
   readFrameMessage,
   resultFrame,
+  rowCitation,
   subtitleOf,
   themeTokensOf,
 } from "@overlord/core/plugins/bridge";
@@ -39,6 +40,7 @@ import { type FrameKey, SandboxFrame } from "@/components/SandboxFrame";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useScheme } from "@/components/useScheme";
+import { type CiteInMain, useCiteInMain } from "@/features/dashboard/CiteItem";
 import { useDock } from "@/features/dock/DockProvider";
 import { useColourThemes } from "@/features/theme/colourTheme";
 import { ConsentDialog } from "./ConsentDialog";
@@ -85,6 +87,8 @@ type Host = Target & {
   readonly setBadge: (badge: ScreenBadge | null) => void;
   readonly setSubtitle: (subtitle: string | null) => void;
   readonly openArtifact: (id: string) => void;
+  /** The main session's cite; null while the workspace has none. */
+  readonly citeInMain: CiteInMain | null;
 };
 
 /** The answer to a frame's action: the typed refusal its grants call for, else its effect and the acknowledgement. */
@@ -100,6 +104,19 @@ function answerAction(host: Host, id: number, action: ActionOf): void {
     host.setSubtitle(subtitleOf(action.text ?? null));
   } else if (action.a === "openArtifact") {
     host.openArtifact(action.id);
+  } else if (action.a === "cite") {
+    if (host.citeInMain === null) {
+      post(
+        host.win,
+        resultFrame(id, {
+          error: { code: "unavailable", message: "The workspace has no main session to cite in." },
+          ok: false,
+        }),
+      );
+      return;
+    }
+    const { citation, key } = rowCitation(host.screen.pluginId, host.screen.screenId, action);
+    host.citeInMain.cite(citation, key);
   } else {
     window.open(action.url, "_blank", "noopener,noreferrer");
   }
@@ -189,6 +206,7 @@ function Screen({
   readonly surface: PluginSurface;
 }) {
   const dock = useDock();
+  const citeInMain = useCiteInMain();
   const plugins = useQuery(pluginsQuery(dock.project));
   const granted = screen.grant === "granted";
   const minted = useQuery({
@@ -281,6 +299,7 @@ function Screen({
             setBadge: (badge) => dock.screens.setBadge(screen.key, badge),
             setSubtitle: (subtitle) => dock.screens.setSubtitle(screen.key, subtitle),
             openArtifact: dock.openArtifact,
+            citeInMain,
           },
           message.id,
           message.action,

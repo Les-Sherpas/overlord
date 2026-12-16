@@ -39,7 +39,7 @@ No build step and no dependencies: plain HTML, CSS and JavaScript, loaded as the
   "description": "Says hello to the workspace.",
   "extensions": {
     "com.les-sherpas.overlord": {
-      "contract": { "major": 1, "minor": 4 },
+      "contract": { "major": 1, "minor": 6 },
       "screens": [
         { "id": "hello", "title": "Hello", "icon": "sparkles", "entry": "web/index.html", "placement": "launcher" }
       ],
@@ -57,7 +57,9 @@ No build step and no dependencies: plain HTML, CSS and JavaScript, loaded as the
   `list-checks`, `list-todo`, `message-square`, `newspaper`, `package`, `puzzle`, `search`, `settings`, `shield`,
   `sparkles`, `square-terminal`, `star`, `tag`, `target`, `timer`, `users`, `workflow`, `zap`), `entry` (a file inside
   `web/`), `placement` (`resident`: always in the strip; `launcher`: opened from the strip's **+** menu, closable),
-  optional `order` (integer, default 0) and `fill` (boolean: the screen may take the dock's full screen).
+  optional `order` (integer, default 0), `fill` (boolean: the screen may take the dock's full screen) and `card`
+  (`{ "size": "s" | "m" | "l" }`, contract 1.6 for `l`: the screen also shows as a dashboard card whose frame is 96, 176
+  or 352 px tall; pick `l` for a list of rows that wrap, and let the page scroll inside it with `overflow-y: auto`).
 - `permissions[]`: one entry per kind, only those the screen calls. Kinds: `sessions.read`, `transcript.read`
   (`sessions`: `"main"` or `"any"`), `tickets.read`, `pins.read`, `pins.write`, `asks.read`, `todos.read`,
   `artifacts.read`, `github.read` (`owners`: a list, or `"any"`), `files.read` (`paths`: absolute or `~/`), `network`
@@ -98,6 +100,14 @@ allows scripts and forms only. So:
   `todos`, `artifacts`, `plugin` (this plugin's storage and settings) and `plugin-files`; any other name fails the
   screen.
 - `follow(session, after)` + `onSessionEvent(callback)`: a session's conversation, live (`transcript.read`).
+- `citeButton({ ref, title, facts })` (needs `chat.cite`, contract 1.6): returns a ready-made Cite button element for one
+  row, drawn like the host's own (class `overlord-cite`, styled by the kit's `plugin.css` with the theme tokens). Append
+  it in the row's head: it sits at the right end of a flex head by itself (`margin-left: auto`). `ref` is the row's
+  handle (letters, digits, `.` `_` `:` `-`, at most 64), `title` one line, `facts` the lines the user sees under it. A
+  click puts the citation `%<plugin>/<screen>#<ref>` in the main session's composer, never sends it. Always use it for a
+  per-row Cite; never draw your own button. `cite({ ref, title, facts })` is the call underneath, for a trigger that is
+  not a button. Both reject with `permission_denied` without the `chat.cite` permission, and `plugin_lint` flags a
+  `.cite(` call without it.
 - `setBadge(count, label)`, `setSubtitle(text)`, `onTheme(callback)`, `openUrl(url)` (a `links` origin),
   `openArtifact(id)` (`artifacts.read`).
 

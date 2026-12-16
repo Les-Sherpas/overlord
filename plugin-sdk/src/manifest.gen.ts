@@ -66,7 +66,7 @@ export type Placement = "resident" | "launcher";
  * This interface was referenced by `ManifestV1`'s JSON-Schema
  * via the `definition` "CardSize".
  */
-export type CardSize = "s" | "m";
+export type CardSize = "s" | "m" | "l";
 /**
  * What a plugin may be allowed to do.
  *
@@ -243,7 +243,8 @@ export interface ScreenDecl {
   card?: CardDecl | null;
 }
 /**
- * A screen that also draws as a card of the dashboard (contract 1.5): the same entry, told `surface: "card"` in `init`.
+ * A screen that also draws as a card of the dashboard (contract 1.5; size `l` 1.6): the same entry, told
+ * `surface: "card"` in `init`.
  *
  * This interface was referenced by `ManifestV1`'s JSON-Schema
  * via the `definition` "CardDecl".

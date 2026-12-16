@@ -17,13 +17,15 @@ import type {
 import { zPluginBridgeToHost } from "@overlord/api/client/zod.gen";
 import { THEME_TOKENS } from "@overlord/core/theme/themeTokens";
 import type { z } from "zod";
+import type { Citation } from "../chat/cite";
+import { itemQueueKey } from "../dashboard/items";
 import type { ScreenBadge } from "../dock/state";
 
 /** A frame the screen posts, as the schema reads it. */
 export type HostMessage = z.infer<typeof zPluginBridgeToHost>;
 
 /** The contract this host serves. */
-export const CONTRACT = { major: 1, minor: 5 } as const;
+export const CONTRACT = { major: 1, minor: 6 } as const;
 
 /** The longest sub-title a tab keeps. */
 export const SUBTITLE_MAX = 40;
@@ -191,6 +193,33 @@ export function badgeOf(count: number | null, label: string): ScreenBadge | null
 export function subtitleOf(text: string | null): string | null {
   const trimmed = text?.trim().slice(0, SUBTITLE_MAX) ?? "";
   return trimmed === "" ? null : trimmed;
+}
+
+/** A plugin row as a frame's `cite` action names it: its handle within the screen, its title, its facts. */
+export type CitedRow = {
+  readonly ref: string;
+  readonly title: string;
+  readonly facts: readonly string[];
+};
+
+/**
+ * The citation a frame's `cite` puts in the main session's composer, and the key it is queued under: the row's handle is
+ * `<plugin>/<screen>#<ref>`, the same `%` form as the screen's card (`<plugin>/<screen>`), so citing the row again
+ * replaces it rather than doubling it.
+ */
+export function rowCitation(
+  pluginId: string,
+  screenId: string,
+  row: CitedRow,
+): { readonly citation: Citation; readonly key: string } {
+  const ref = `${pluginId}/${screenId}#${row.ref}`;
+  return {
+    citation: {
+      excerpt: [row.title, ...row.facts].join("\n"),
+      source: { kind: "item", ref, what: "row" },
+    },
+    key: itemQueueKey({ ref }),
+  };
 }
 
 /** Why a screen's tab shows as failed. */

@@ -3,6 +3,8 @@
  * test's `ops`, keeps the screen's subscription and follows, relays the topics and session events the test emits as
  * the host would, and refuses what the plugin's grants do not allow with the host's own rules (`../grants.ts`).
  */
+
+import { buildCiteButton, type CiteDocument } from "../citeButton.ts";
 import type {
   Permission,
   PluginBridgeError,
@@ -19,7 +21,7 @@ import type {
 import { PluginRequestError } from "../errors.ts";
 import { actionDenied, callDenied, subscribeDenied, transcriptDenied } from "../grants.ts";
 import { type PluginHost, pluginHost } from "../host.ts";
-import { CONTRACT, type KitInit, type OverlordPlugin } from "../kit.ts";
+import { type CiteRow, CONTRACT, type KitInit, type OverlordPlugin } from "../kit.ts";
 
 /** The answer to one operation: its value, or a thrown PluginRequestError as the host's refusal. */
 export type FakeOp = (params: Readonly<Record<string, unknown>>) => unknown;
@@ -56,7 +58,7 @@ export type FakeHost = PluginHost & {
   readonly emitChanged: (topics: readonly PluginTopic[]) => void;
   /** Relays `event` to onSessionEvent when the screen follows `session`, as the host does; nothing otherwise. */
   readonly emitSessionEvent: (session: string, event: PluginSessionEvent) => void;
-  /** Makes the next request (call, subscribe, follow, openUrl, openArtifact, setBadge, setSubtitle) reject with this error. */
+  /** Makes the next request (call, subscribe, follow, openUrl, openArtifact, cite, setBadge, setSubtitle) reject with this error. */
   readonly refuseNext: (
     code: PluginBridgeErrorCode,
     message: string,
@@ -72,6 +74,8 @@ export type FakeHost = PluginHost & {
   readonly openedUrls: readonly string[];
   /** Each artifact the screen opened, in order. */
   readonly openedArtifacts: readonly string[];
+  /** Each row the screen cited, in order: refused ones are left out. */
+  readonly cited: readonly CiteRow[];
   /** The last badge the screen set, or null before any. */
   readonly badge: FakeBadge | null;
   /** The last subtitle the screen set, or null before any or after a removal. */
@@ -141,6 +145,7 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
   const follows: FakeFollow[] = [];
   const openedUrls: string[] = [];
   const openedArtifacts: string[] = [];
+  const cited: CiteRow[] = [];
   const themeListeners = new Set<(theme: PluginThemeTokens) => void>();
   const changedListeners = new Set<(topics: readonly PluginTopic[]) => void>();
   const sessionListeners = new Set<(session: string, event: PluginSessionEvent) => void>();
@@ -187,6 +192,18 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
       request(actionDenied(grants, { a: "openArtifact" }), () => {
         openedArtifacts.push(id);
       }),
+    cite: (row) =>
+      request(actionDenied(grants, { a: "cite" }), () => {
+        cited.push(row);
+      }),
+    citeButton: (row) => {
+      const doc: unknown = Reflect.get(globalThis, "document");
+      if (doc === undefined) {
+        throw new Error("citeButton needs a DOM: run this test under happy-dom or jsdom.");
+      }
+      // A DOM document has every member CiteDocument names; the SDK's lib carries no DOM types to say so.
+      return buildCiteButton(doc as CiteDocument, kit.cite, row);
+    },
     openUrl: (url) =>
       request(actionDenied(grants, { a: "openUrl", url }), () => {
         openedUrls.push(url);
@@ -212,6 +229,7 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
       return badge;
     },
     calls,
+    cited,
     emitChanged: (topics) => {
       const relayed = [...new Set(topics)].filter((topic) => subscribed.includes(topic));
       if (relayed.length > 0) {

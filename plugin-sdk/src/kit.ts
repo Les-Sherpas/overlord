@@ -1,3 +1,4 @@
+import type { CiteButtonElement } from "./citeButton.ts";
 import type {
   PluginBridgeToFrame,
   PluginOperation,
@@ -7,7 +8,17 @@ import type {
 } from "./contract.gen.ts";
 
 /** The contract version this SDK describes, and the one `fakeHost` serves by default. */
-export const CONTRACT: { readonly major: 1; readonly minor: 5 } = { major: 1, minor: 5 };
+export const CONTRACT: { readonly major: 1; readonly minor: 6 } = { major: 1, minor: 6 };
+
+/** A row of a screen, as `cite` and `citeButton` take it (contract 1.6). */
+export type CiteRow = {
+  /** The row's handle within the screen: letters, digits, `.`, `_`, `:` and `-`, at most 64. */
+  readonly ref: string;
+  /** One line naming the row, as the user sees it. */
+  readonly title: string;
+  /** The row's facts as the user sees them, one per line; at most 20. */
+  readonly facts?: readonly string[];
+};
 
 /** The host's answer to `ready`. */
 export type KitInit = Extract<PluginBridgeToFrame, { kind: "init" }>;
@@ -35,6 +46,17 @@ export type OverlordPlugin = {
   readonly openUrl: (url: string) => Promise<void>;
   /** Opens the workspace's artifact `id` in the dock's Artifacts tab; needs `artifacts.read` (contract 1.4). */
   readonly openArtifact: (id: string) => Promise<void>;
+  /**
+   * Puts a citation of `row` in the main session's composer, as the dashboard's Cite does, never sending it; its handle
+   * is `%<plugin>/<screen>#<ref>`. Needs `chat.cite` (contract 1.6).
+   */
+  readonly cite: (row: CiteRow) => Promise<void>;
+  /**
+   * A ready-made Cite button for `row`, drawn like the host's own (the kit's `plugin.css` styles `.overlord-cite` with
+   * the theme's tokens): a click calls `cite`, the button reads "Cited" a moment once the host took it, and its title
+   * says the host's refusal. Put it on the row; needs `chat.cite` (contract 1.6).
+   */
+  readonly citeButton: (row: CiteRow) => CiteButtonElement;
   /** Sets this screen's tab badge; a null or zero count removes it. `label` is what the count counts. */
   readonly setBadge: (count: number | null, label: string) => Promise<void>;
   /** Sets the text under this screen's tab name; null removes it. */

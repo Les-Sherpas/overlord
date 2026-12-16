@@ -2,11 +2,24 @@ import { PluginKitMissingError } from "./errors.ts";
 import { type PluginHost, pluginHost } from "./host.ts";
 import type { KitWindow } from "./kit.ts";
 
+export {
+  buildCiteButton,
+  CITED_MS,
+  type CiteButtonElement,
+  type CiteDocument,
+  type CiteElement,
+} from "./citeButton.ts";
 export type * from "./contract.gen.ts";
 // biome-ignore lint/performance/noBarrelFile: the package entry is the SDK's public surface.
 export { isBridgeErrorCode, PluginKitMissingError, PluginRequestError } from "./errors.ts";
 export type { PluginHost } from "./host.ts";
-export { CONTRACT, type KitInit, type KitWindow, type OverlordPlugin } from "./kit.ts";
+export {
+  type CiteRow,
+  CONTRACT,
+  type KitInit,
+  type KitWindow,
+  type OverlordPlugin,
+} from "./kit.ts";
 export type {
   ChoiceOption,
   IconName,
