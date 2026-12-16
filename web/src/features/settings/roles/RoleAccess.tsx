@@ -204,7 +204,7 @@ export function RoleAccess({
       <ul aria-label="Overlord's verbs" className={ROW_LIST}>
         <li className="flex flex-col gap-0.5 px-4 py-3">
           <span className="font-semibold">Overlord's verbs</span>
-          <span className="max-w-[40rem] font-sans text-pretty text-[0.8125rem] text-muted-foreground leading-snug">
+          <span className="max-w-[40rem] font-sans text-pretty text-(length:--text-sm) text-muted-foreground leading-snug">
             The tools of Overlord's own MCP server, which every session loads. The role sets them:
             no setting changes them.
           </span>
@@ -244,7 +244,7 @@ export function RoleAccess({
         </li>
         <li className="flex flex-col gap-0.5 px-4 py-3">
           <span className="font-semibold">omp's own tools</span>
-          <span className="max-w-[40rem] font-sans text-pretty text-[0.8125rem] text-muted-foreground leading-snug">
+          <span className="max-w-[40rem] font-sans text-pretty text-(length:--text-sm) text-muted-foreground leading-snug">
             All of them: reading, editing and running files and commands. No setting filters them by
             role; Overlord's guard still checks each shell command a session runs.
           </span>

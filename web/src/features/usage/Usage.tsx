@@ -221,7 +221,7 @@ function StatusLine({
   readonly stale: boolean;
 }) {
   return (
-    <div className="flex flex-col gap-1 text-[0.8125rem] leading-6">
+    <div className="flex flex-col gap-1 text-(length:--text-sm) leading-6">
       <UsageLine now={now} status={answer.status} whole />
       {stale ? (
         <p className="flex items-center gap-1 text-xs text-warn">

@@ -102,17 +102,17 @@ function ModelThinkingChip({
       {/* A served model that takes no effort has no level: its dot goes with it. */}
       {leveled ? (
         <>
-          <span aria-hidden="true" className="text-muted-foreground @max-[430px]:hidden">
+          <span aria-hidden="true" className="text-muted-foreground @max-[495px]:hidden">
             ·
           </span>
           {/* One short word that stays down to a 360px phone, where the model's name is worth more than its level (the
               chip's name and the picker say it). */}
-          <span className="shrink-0 capitalize @max-[350px]:hidden">{level ?? "…"}</span>
+          <span className="shrink-0 capitalize @max-[400px]:hidden">{level ?? "…"}</span>
         </>
       ) : null}
       {provider === null ? null : (
         <>
-          <span aria-hidden="true" className="text-muted-foreground @max-[430px]:hidden">
+          <span aria-hidden="true" className="text-muted-foreground @max-[495px]:hidden">
             ·
           </span>
           <span className="max-w-24 min-w-0 shrink-0 truncate">{provider}</span>
@@ -123,7 +123,8 @@ function ModelThinkingChip({
   );
 }
 
-const HEADING = "px-2 text-[11px] font-semibold tracking-[0.025em] text-muted-foreground uppercase";
+const HEADING =
+  "px-2 text-(length:--text-2xs) font-semibold tracking-[0.025em] text-muted-foreground uppercase";
 
 /** One model row: its name, its ref, `current` on the live one, its roles' facts. */
 function Row({
@@ -146,7 +147,7 @@ function Row({
       aria-disabled={pending}
       aria-selected={at}
       className={cn(
-        "flex cursor-default flex-wrap items-baseline gap-x-1.75 rounded-md px-2 py-1.25 text-[13px]",
+        "flex cursor-default flex-wrap items-baseline gap-x-1.75 rounded-md px-2 py-1.25 text-(length:--text-sm)",
         "pointer-coarse:min-h-11 pointer-coarse:py-3",
         at && "bg-accent text-accent-foreground",
         row.overContext === true && "text-muted-foreground",
@@ -163,13 +164,17 @@ function Row({
         {row.name ?? row.id}
       </span>
       {row.name === undefined || row.name === row.id ? null : (
-        <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">{ref}</span>
+        <span className="min-w-0 truncate font-mono text-(length:--text-2xs) text-muted-foreground">
+          {ref}
+        </span>
       )}
       {row.current === true ? (
-        <span className="ml-auto text-[11px] text-muted-foreground">current</span>
+        <span className="ml-auto text-(length:--text-2xs) text-muted-foreground">current</span>
       ) : null}
       {facts === "" ? null : (
-        <span className="min-w-0 truncate text-[11px] text-muted-foreground">{facts}</span>
+        <span className="min-w-0 truncate text-(length:--text-2xs) text-muted-foreground">
+          {facts}
+        </span>
       )}
     </div>
   );
@@ -378,7 +383,7 @@ export function ModelPicker({
               </p>
             )}
             <div aria-hidden="true" className="mx-1.5 my-1 h-px shrink-0 bg-border-faint" />
-            <div className="flex shrink-0 flex-col gap-1.25 px-2 py-1.25 text-[12.5px]">
+            <div className="flex shrink-0 flex-col gap-1.25 px-2 py-1.25 text-[length:calc(12.5px*var(--type-scale))]">
               <span>Thinking</span>
               <div
                 aria-label="Thinking level"
@@ -391,7 +396,7 @@ export function ModelPicker({
                     <Button
                       aria-checked={checked}
                       className={cn(
-                        "h-6 flex-auto rounded-sm px-1.5 text-[11px] font-medium pointer-coarse:h-11",
+                        "h-6 flex-auto rounded-sm px-1.5 text-(length:--text-2xs) font-medium pointer-coarse:h-11",
                         checked
                           ? "bg-card text-foreground shadow-xs"
                           : "text-muted-foreground hover:bg-transparent hover:text-foreground",

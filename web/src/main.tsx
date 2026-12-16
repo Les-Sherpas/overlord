@@ -7,6 +7,7 @@ import { LazyMotion, MotionConfig } from "motion/react";
 import { ThemeProvider } from "next-themes";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { stopIosFocusZoom } from "@/lib/iosFocusZoom";
 import { restoreAfterReload } from "@/lib/visitState";
 import { startVisualViewport } from "@/lib/visualViewport";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -58,6 +59,7 @@ restoreAfterReload();
 startReading();
 startColourTheme();
 startVisualViewport();
+stopIosFocusZoom();
 
 createRoot(root).render(
   <StrictMode>
