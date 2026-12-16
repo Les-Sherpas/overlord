@@ -72,10 +72,26 @@ describe("which message of a frame counts", () => {
       { ...BADGE, action: { a: "setBadge", count: "2", label: "n" } },
       { kind: "nope", token: TOKEN, v: 1 },
     ]) {
-      expect(readFrameMessage({ data, source: FRAME }, FRAME, TOKEN)).toEqual({
-        kind: "malformed",
-      });
+      expect(readFrameMessage({ data, source: FRAME }, FRAME, TOKEN).kind).toBe("malformed");
     }
+  });
+
+  it("names the field of a malformed message, inside the branch of its kind", () => {
+    const problem = (data: unknown): string => {
+      const read = readFrameMessage({ data, source: FRAME }, FRAME, TOKEN);
+      return read.kind === "malformed" ? read.problem : `not malformed: ${read.kind}`;
+    };
+    const pins = { id: 3, kind: "subscribe", token: TOKEN, topics: ["pins"], v: 1 };
+    expect(problem(pins)).toMatch(/^topics\[0\]: "pins" \(.*"snapshot".*"plugin-files"/u);
+    expect(problem({ ...BADGE, action: { a: "setBadge", count: "2", label: "n" } })).toMatch(
+      /^action\.count: "2" \(/u,
+    );
+    expect(problem({ kind: "nope", token: TOKEN, v: 1 })).toMatch(
+      /^kind: "nope" \(expected one of "ready"\|"key"\|.*"subscribe"/u,
+    );
+    expect(problem({ ...BADGE, action: { a: "explode" } })).toMatch(
+      /^action\.a: "explode" \(expected one of "setBadge"\|/u,
+    );
   });
 
   it("accepts a call of a known operation and an openUrl action", () => {
@@ -176,6 +192,8 @@ describe("what a frame asks of its tab", () => {
   it("says each way a screen can fail", () => {
     expect(failureDetails({ kind: "mint", message: "409" })).toContain("409");
     expect(failureDetails({ kind: "not-ready" })).toContain("8 seconds");
-    expect(failureDetails({ kind: "malformed" })).toContain("contract 1");
+    expect(failureDetails({ kind: "malformed", problem: 'topics[0]: "pins"' })).toBe(
+      'The screen sent a message that is not part of contract 1: topics[0]: "pins".',
+    );
   });
 });
