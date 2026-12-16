@@ -13,8 +13,8 @@
 //!   `not_mergeable`), so the slot settles `ci-red` and its session is told the check and its summary, as for any red
 //!   check; it fixes, pushes, readies again, and the new head is queued again.
 //!
-//! écluse's API answers at `merge.ecluse-url`, with the bearer token in the state dir's `ecluse-token` (0600, made by
-//! `ecluse token add overlord` on écluse's host).
+//! écluse's API answers at `merge.ecluse-url` (`https://ecluse.sherpas.com` on the shared GKE cluster), with the bearer
+//! token in the state dir's `ecluse-token` (0600): the value Secret Manager holds as `gke-apps-ecluse-api-token`.
 
 use std::sync::Arc;
 
@@ -116,7 +116,7 @@ pub async fn enqueue(s: &Swarm, exec: &Arc<dyn Exec>, slot: &Slot, now: f64) -> 
             s,
             slot,
             &format!(
-                "{} is missing: run `ecluse token add overlord` on écluse's host and write the token there (0600)",
+                "{} is missing: write écluse's API token there (0600), the value of Secret Manager's gke-apps-ecluse-api-token",
                 token_file.display()
             ),
             now,

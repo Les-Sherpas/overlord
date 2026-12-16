@@ -146,10 +146,11 @@ pub struct GithubApp {
 }
 
 impl GithubApp {
-    /// The App registered in `state_dir`; refused, naming `exchange.sh`, when it is not there.
-    pub fn from_state_dir(state_dir: &Path) -> Result<GithubApp, Error> {
-        let info_path = state_dir.join(APP_FILE);
-        let key_path = state_dir.join(APP_KEY_FILE);
+    /// The App whose files are in `dir` (the state dir, or the Secret mount `--app-dir` names); refused, naming
+    /// `exchange.sh`, when they are not there.
+    pub fn from_dir(dir: &Path) -> Result<GithubApp, Error> {
+        let info_path = dir.join(APP_FILE);
+        let key_path = dir.join(APP_KEY_FILE);
         let missing = |p: &Path| {
             Error::refused(format!(
                 "{} is missing: register the App (scripts/github-app/exchange.sh --app ecluse <code>)",
@@ -539,7 +540,7 @@ mod tests {
     #[test]
     fn a_missing_app_names_the_registration_step() {
         let tmp = tempfile::tempdir().unwrap();
-        let e = GithubApp::from_state_dir(tmp.path()).unwrap_err();
+        let e = GithubApp::from_dir(tmp.path()).unwrap_err();
         assert!(
             e.message().contains("exchange.sh --app ecluse"),
             "{}",

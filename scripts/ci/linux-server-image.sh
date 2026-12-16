@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The server images of one release (.github/workflows/release.yml, job `servers`;
-# docs/specs/2026-12-15-server-compose-stack.md): overlord-server and overlord-chrome, linux/amd64, in private ECR
+# docs/specs/2026-12-15-server-compose-stack.md): overlord-server, overlord-chrome and overlord-ecluse (the merge queue,
+# for the shared GKE cluster: crates/ecluse/README.md), linux/amd64, in private ECR
 # (eu-west-3), each under the vX.Y.Z tag and `latest`, its pushed digest signed with the KMS key
 # alias/overlord-release-signing (no transparency log) and attested with its SLSA provenance. Servers pull and verify
 # them with `overlord-stack upgrade` against the key overlord-ansible installs (roles/stack/files/cosign.pub). The
@@ -13,10 +14,10 @@
 #                 docker/server/vendor/ (docker/server/fetch-vendor): the private ones (proxyd, omp) each with a 1 h
 #                 sesame token reading that repository alone, the public Vigie with the workflow's read token (GH_TOKEN)
 #   context       dist, then vendor
-#   build         builds this runner's architecture's images (amd64: server and chrome; arm64: server) to docker-archive
+#   build         builds this runner's architecture's images (amd64: server, chrome, ecluse; arm64: server) to docker-archive
 #                 tarballs dist-images/<image>-<arch>.tar; holds no credential
 #   push          pushes every tarball in dist-images/ under <image>:vX.Y.Z-<arch> (role image-push-overlord), and writes
-#                 each digest to $GITHUB_OUTPUT as <server|chrome>_<arch>; nothing is signed or tagged vX.Y.Z yet
+#                 each digest to $GITHUB_OUTPUT as <server|chrome|ecluse>_<arch>; nothing is signed or tagged vX.Y.Z yet
 #   publish       pushes every tarball in dist-images/ under <image>:vX.Y.Z, signs each pushed digest with the KMS key
 #                 and attests its SLSA provenance (role overlord-signer), then tags it latest
 #   A dry run (DRY_RUN=1) builds, and stops before push and publish.
@@ -40,7 +41,7 @@ ctx=docker/server
 # cosign v3.1.6 and crane v0.22.1 (go-containerregistry), per architecture.
 case $(uname -m) in
   x86_64)
-    arch=amd64 images="overlord-server overlord-chrome"
+    arch=amd64 images="overlord-server overlord-chrome overlord-ecluse"
     cosign_asset=cosign-linux-amd64 cosign_sha256=318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
     crane_asset=go-containerregistry_Linux_x86_64.tar.gz
     crane_sha256=0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
