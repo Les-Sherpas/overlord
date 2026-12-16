@@ -4,7 +4,7 @@
 // `id` is stubbed to say root; the stack's files live in a temporary directory.
 import { afterEach, beforeEach, expect, test as it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -218,4 +218,43 @@ it("never puts the hub key on a command line", async () => {
   const argv = spawnSync("cat", [join(home, "curl-argv")]).stdout.toString();
   expect(argv).toContain("/control/oauth/finish");
   expect(argv).not.toContain(KEY);
+});
+
+/** `install -d [-o u] [-g g] [-m m] <dir>`, owners recorded instead of set (the test does not run as root). */
+function stubInstallAndSystemctl(): void {
+  writeFileSync(
+    join(home, "bin/install"),
+    `#!/bin/bash\necho "install $*" >>"${join(home, "calls")}"\nfor a; do d=$a; done\nmkdir -p "$d"\n`,
+  );
+  writeFileSync(
+    join(home, "bin/systemctl"),
+    `#!/bin/sh\necho "systemctl $*" >>"${join(home, "calls")}"\n`,
+  );
+  chmodSync(join(home, "bin/install"), 0o755);
+  chmodSync(join(home, "bin/systemctl"), 0o755);
+  mkdirSync(join(home, "units"));
+}
+
+function calls(): string {
+  try {
+    return readFileSync(join(home, "calls"), "utf8");
+  } catch {
+    return "";
+  }
+}
+
+it("`up` gives overlordd the Upgrade now queue and enables the host unit that follows it, reloading systemd once", async () => {
+  stubUp();
+  hub.accounts = 1;
+  expect((await stack(["up"])).code).toBe(0);
+  expect(calls()).toContain(`install -d -o 1000 -g 1000 -m 0755 ${join(home, "upgrade/queue")}\n`);
+  expect(calls()).toContain("systemctl daemon-reload\n");
+  expect(calls()).toContain("systemctl enable --now --quiet overlord-stack-follow.path\n");
+  const path = readFileSync(join(home, "units/overlord-stack-follow.path"), "utf8");
+  expect(path).toContain(`PathExists=${join(home, "upgrade/queue/request")}\n`);
+  const service = readFileSync(join(home, "units/overlord-stack-follow.service"), "utf8");
+  expect(service).toContain("ExecStart=/usr/local/sbin/overlord-stack follow\n");
+  writeFileSync(join(home, "calls"), "");
+  expect((await stack(["up"])).code).toBe(0);
+  expect(calls()).not.toContain("daemon-reload");
 });
