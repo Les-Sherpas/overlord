@@ -3,6 +3,7 @@ import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { NEVER_ANSWERED } from "../../../.storybook/app";
 import { DockHost, withDock } from "../../../.storybook/dock";
+import { Dashboard } from "./Dashboard";
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
@@ -45,12 +46,27 @@ const WITH_CARD = {
 
 const PLUGINS_OFF = { ...REFERENCE_VIEW, plugins: [] };
 
+const NO_LAYOUT = { cards: [] };
+
+/** The cards the user has rearranged: the week wide on top, tasks and the merge queue below it, side by side. */
+const ARRANGED = {
+  cards: [
+    { col: 0, h: 2, ref: "week", row: 0, w: 2 },
+    { col: 0, h: 3, ref: "tasks", row: 2, w: 1 },
+    { col: 1, h: 2, ref: "merge", row: 2, w: 1 },
+  ],
+};
+
 /** The Dashboard as the dock's resident tab, the dock a column on the right. */
 const meta = {
   component: DockHost,
   decorators: [withDock],
   parameters: {
-    api: { "GET /api/plugins": PLUGINS_OFF, "GET /api/snapshot": BUSY },
+    api: {
+      "GET /api/dashboard/layout": NO_LAYOUT,
+      "GET /api/plugins": PLUGINS_OFF,
+      "GET /api/snapshot": BUSY,
+    },
     layout: "fullscreen",
   },
   title: "Features/Dashboard/Dashboard",
@@ -69,6 +85,7 @@ export const DefaultDark: Story = { globals: { theme: "dark" } };
 export const WithAPluginCard: Story = {
   parameters: {
     api: {
+      "GET /api/dashboard/layout": NO_LAYOUT,
       "GET /api/plugins": WITH_CARD,
       "GET /api/snapshot": BUSY,
       "POST /api/plugins/reference/screens/main/frame": NEVER_ANSWERED,
@@ -78,8 +95,44 @@ export const WithAPluginCard: Story = {
 
 /** Nothing to say yet: the invitation to have a card built. */
 export const Empty: Story = {
-  parameters: { api: { "GET /api/plugins": PLUGINS_OFF, "GET /api/snapshot": QUIET } },
+  parameters: {
+    api: {
+      "GET /api/dashboard/layout": NO_LAYOUT,
+      "GET /api/plugins": PLUGINS_OFF,
+      "GET /api/snapshot": QUIET,
+    },
+  },
 };
 
 /** Empty, in the dark. */
 export const EmptyDark: Story = { ...Empty, globals: { theme: "dark" } };
+
+/** The Dashboard in a dock `width` px wide: under 28rem one column, above it two. */
+const atWidth = (width: number): Story => ({
+  parameters: {
+    api: {
+      "GET /api/dashboard/layout": ARRANGED,
+      "GET /api/plugins": WITH_CARD,
+      "GET /api/snapshot": BUSY,
+      "POST /api/plugins/reference/screens/main/frame": NEVER_ANSWERED,
+      "PUT /api/dashboard/layout": ARRANGED,
+    },
+  },
+  render: () => (
+    <div className="flex h-[52rem] flex-col bg-card" style={{ width }}>
+      <Dashboard />
+    </div>
+  ),
+});
+
+/** The dock's default width: one column, in the stored order. */
+export const Width384 = atWidth(384);
+
+/** A phone's width: one column. */
+export const Width390 = atWidth(390);
+
+/** A wide dock: two columns, the arranged layout. */
+export const Width1440 = atWidth(1440);
+
+/** Wide, in the dark. */
+export const Width1440Dark: Story = { ...Width1440, globals: { theme: "dark" } };

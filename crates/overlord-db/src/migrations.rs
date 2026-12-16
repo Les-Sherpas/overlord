@@ -1347,6 +1347,13 @@ END;",
             110,
         )
     },
+    // 111: the dashboard's card layout, one row per workspace: the JSON the web app wrote (`overlord::store::dashboard`),
+    // each card's cell and size keyed by its ref. It lives here, not in the browser, so every device shows the same grid.
+    &|c: &Connection| {
+        c.execute_batch(
+            "CREATE TABLE dashboard_layout (workspace TEXT NOT NULL PRIMARY KEY REFERENCES \"workspaces\"(key) ON DELETE CASCADE, cards TEXT NOT NULL, set_ts REAL NOT NULL) WITHOUT ROWID;",
+        )
+    },
 ];
 
 /// Step 110's rows and columns.
