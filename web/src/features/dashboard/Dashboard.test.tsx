@@ -11,9 +11,10 @@ import {
 } from "@tanstack/react-router";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DockProvider } from "@/features/dock/DockProvider";
 import { webPlatform } from "@/platform";
+import { stubMatchMedia } from "@/test/matchMedia";
 import { Dashboard } from "./Dashboard";
 
 const NOW = Date.now();
@@ -30,30 +31,12 @@ const SNAPSHOT = {
   },
 };
 
-let dockWidth = 900;
-
 beforeAll(() => {
   configureApi(webPlatform, new QueryClient());
-  globalThis.ResizeObserver = class {
-    private readonly callback: () => void;
-    constructor(callback: () => void) {
-      this.callback = callback;
-    }
-    observe() {
-      this.callback();
-    }
-    unobserve() {}
-    disconnect() {}
-  } as unknown as typeof ResizeObserver;
-  // jsdom draws no layout: the dock's width is what the test says.
-  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
-    configurable: true,
-    get: () => dockWidth,
-  });
 });
 
 afterEach(() => {
-  dockWidth = 900;
+  vi.unstubAllGlobals();
 });
 
 async function renderDashboard(stored: unknown[]): Promise<Call[]> {
@@ -96,7 +79,7 @@ const placement = (section: HTMLElement) => {
 
 describe("the dashboard grid", () => {
   it("moves a card one cell with an arrow key, resizes it with shift, and stores each change", async () => {
-    const calls = await renderDashboard([]);
+    const calls = await renderDashboard([{ col: 0, h: 2, ref: "tasks", row: 0, w: 1 }]);
     const grip = await screen.findByRole("button", { name: /^Move or resize Tasks/u });
     const card = grip.closest("section") as HTMLElement;
     expect(placement(card)).toEqual({ column: "1 / span 1", row: "1 / span 2" });
@@ -127,8 +110,20 @@ describe("the dashboard grid", () => {
     expect(placement(week)).not.toEqual({ column: "2 / span 1", row: "2 / span 2" });
   });
 
-  it("is one column under 28rem, in the stored order, with nothing to drag", async () => {
-    dockWidth = 400;
+  it("keeps two columns and the drag grips in a narrow docked column, whatever the width or text size", async () => {
+    stubMatchMedia(false);
+    document.documentElement.style.fontSize = "18.4px";
+    await renderDashboard([]);
+    const grip = await screen.findByRole("button", { name: /^Move or resize Tasks/u });
+    expect(placement(grip.closest("section") as HTMLElement)).toEqual({
+      column: "1 / span 2",
+      row: "1 / span 2",
+    });
+    document.documentElement.style.fontSize = "";
+  });
+
+  it("is one column in the phone sheet, in the stored order, with nothing to drag", async () => {
+    stubMatchMedia(true);
     await renderDashboard([
       { col: 1, h: 2, ref: "week", row: 0, w: 1 },
       { col: 0, h: 2, ref: "tasks", row: 0, w: 1 },

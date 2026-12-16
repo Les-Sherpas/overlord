@@ -7,8 +7,6 @@
 export const COLUMNS = 2;
 export const MAX_ROWS_TALL = 24;
 export const MAX_ROW = 999;
-/** The dock narrower than this (CSS px at the root font size) shows one column, in `stackOrder`. */
-export const COLLAPSE_BELOW_REM = 28;
 
 export type Cell = {
   readonly col: number;
@@ -181,11 +179,6 @@ export function stackOrder(layout: Layout): string[] {
   return Object.entries(layout)
     .sort(([, a], [, b]) => byPlace(a, b))
     .map(([ref]) => ref);
-}
-
-/** Whether a dock `widthPx` wide, at `rootFontPx`, is too narrow for two columns. */
-export function collapsed(widthPx: number, rootFontPx: number): boolean {
-  return widthPx < COLLAPSE_BELOW_REM * rootFontPx;
 }
 
 /** The cell the pointer is over, from its offset inside the grid's box and the cell and gap sizes, all in px. */
