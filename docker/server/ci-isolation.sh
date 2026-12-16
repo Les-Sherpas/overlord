@@ -26,6 +26,8 @@ bad() { printf 'FAIL %s\n' "$1"; fail=1; }
 # --- the image, around this build's binary (the release's comes from its deb); no private releases (vendor/ empty)
 install -d "$here/dist/bin" "$here/dist/web/dist"
 install -m 0755 "$bin" "$here/dist/bin/overlord"
+# écluse is not part of this boundary: the image only needs its binary present (a stand-in).
+install -m 0755 "$bin" "$here/dist/bin/ecluse"
 echo '<!doctype html><title>ci</title>' >"$here/dist/web/dist/index.html"
 printf '{"version":"0.0.0-ci","tag":null,"commit":null}\n' >"$here/dist/version.json"
 docker build --progress=plain --target server -t overlord-server:ci "$here" 2>&1 | tail -40
