@@ -251,7 +251,7 @@ describe("a log that holds only the latest part of the conversation", () => {
     const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element,
     ) {
-      const key = (this as HTMLElement).dataset["navKey"];
+      const key = (this as HTMLElement).dataset.navKey;
       return new DOMRect(0, key === undefined ? 0 : 100 + landing, 0, key === undefined ? 0 : 40);
     });
     const root = createRootRoute();

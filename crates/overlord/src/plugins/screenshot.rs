@@ -24,7 +24,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::bridge::{
-    PluginBridgeToFrame, PluginFonts, PluginHostInfo, PluginScheme, PluginThemeTokens,
+    PluginBridgeToFrame, PluginFonts, PluginHostInfo, PluginScheme, PluginSurface,
+    PluginThemeTokens,
 };
 use super::check::check_folder;
 use super::frame::{contained_file, content_type, csp_for, frame_src, inject_kit, load_token};
@@ -362,6 +363,7 @@ fn init_frame(
             },
         },
         theme: theme_of(scheme),
+        surface: PluginSurface::Tab,
         grants: manifest
             .permissions
             .iter()

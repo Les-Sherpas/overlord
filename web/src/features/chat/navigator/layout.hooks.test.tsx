@@ -51,7 +51,7 @@ function logOf(rows: readonly (readonly [string, number, number])[]) {
   log.append(column);
   for (const [key, top, height] of rows) {
     const row = document.createElement("div");
-    row.dataset["navKey"] = key;
+    row.dataset.navKey = key;
     place(row, { height, top: 100 + top });
     column.append(row);
   }

@@ -12,7 +12,7 @@ describe("jumpTo", () => {
   function logWith(key: string, at: number, scrolled: number) {
     const log = document.createElement("div");
     const row = document.createElement("div");
-    row.dataset["navKey"] = key;
+    row.dataset.navKey = key;
     log.append(row);
     log.scrollTop = scrolled;
     log.scrollTo = vi.fn();
@@ -47,11 +47,11 @@ describe("jumpTo", () => {
     vi.useFakeTimers();
     const { log, row } = logWith("a", 300, 0);
     jumpTo(log, "a");
-    expect(row.dataset["flash"]).toBe("");
+    expect(row.dataset.flash).toBe("");
     vi.advanceTimersByTime(1599);
-    expect(row.dataset["flash"]).toBe("");
+    expect(row.dataset.flash).toBe("");
     vi.advanceTimersByTime(1);
-    expect(row.dataset["flash"]).toBeUndefined();
+    expect(row.dataset.flash).toBeUndefined();
   });
 
   it("does nothing for a row the log does not hold", () => {

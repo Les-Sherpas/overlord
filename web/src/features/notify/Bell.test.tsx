@@ -88,12 +88,12 @@ describe("the bell", () => {
     renderShell();
     const user = userEvent.setup();
     const bell = await screen.findByRole("button", { name: "Notifications" });
-    expect(screen.getByTestId("dock").textContent).toBe("open:brief");
+    expect(screen.getByTestId("dock").textContent).toBe("open:dashboard");
     await user.click(bell);
     expect(screen.getByTestId("dock").textContent).toBe("open:notifications");
     expect(bell.getAttribute("aria-pressed")).toBe("true");
     await user.click(bell);
-    expect(screen.getByTestId("dock").textContent).toBe("open:brief");
+    expect(screen.getByTestId("dock").textContent).toBe("open:dashboard");
   });
 
   it("opens and closes the centre with Alt+N", async () => {
@@ -103,7 +103,7 @@ describe("the bell", () => {
     await user.keyboard("{Alt>}n{/Alt}");
     expect(screen.getByTestId("dock").textContent).toBe("open:notifications");
     await user.keyboard("{Alt>}n{/Alt}");
-    expect(screen.getByTestId("dock").textContent).toBe("open:brief");
+    expect(screen.getByTestId("dock").textContent).toBe("open:dashboard");
   });
 
   it("pops nothing over the centre while it is open, and shows what waited once it closes", async () => {

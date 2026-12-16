@@ -47,6 +47,14 @@ vi.mock("@overlord/core/chat/images", async (importOriginal) => {
   };
 });
 
+vi.mock("@overlord/core/dashboard/useDashboardItems", () => ({
+  useDashboardItems: () => [
+    { facts: ["2 blocked · 1 running"], kind: "card", ref: "tasks", title: "Tasks" },
+    { facts: ["asks since 5m"], kind: "question", ref: "Q7", title: "Ship the toolbar tonight?" },
+    { facts: ["bash: rm -rf dist"], kind: "approval", ref: "A2", title: "Run a command" },
+  ],
+}));
+
 /** The model the session's agent runs on, as `GET /thinking` reports it. */
 let liveModel = { name: "Default", ref: "mimic/default" };
 /** Set to refuse the next thinking level the agent is asked to take. */
@@ -1217,6 +1225,60 @@ describe("Composer", () => {
     await user.keyboard("{Enter}{Backspace}{Backspace}");
     expect(input.value).toBe("");
     expect(screen.queryByTestId("ref-cards")).toBeNull();
+  });
+
+  it("lists the dashboard on `%`, and choosing a row cites it, never a chip in the text", async () => {
+    const { input, prompt, user } = setup({ busy: false });
+    await user.type(input, "why is %ta");
+    const list = await screen.findByRole("listbox", { name: "Dashboard" });
+    expect(
+      within(list)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["%tasksTasks · 2 blocked · 1 running"]);
+    await user.keyboard("{Enter}");
+    expect(input.value).toBe("why is ");
+    expect(screen.queryByRole("listbox", { name: "Dashboard" })).toBeNull();
+    expect(screen.getByText("Card %tasks")).toBeTruthy();
+    await user.type(input, "late?{Enter}");
+    const message = prompt.mock.calls[0]?.[0].message ?? "";
+    expect(message).toContain("[cite · %tasks · card] ");
+    expect(message).toContain("> Tasks\n> 2 blocked · 1 running");
+    expect(message.endsWith("\n\nwhy is late?")).toBe(true);
+  });
+
+  it("groups the `%` rows as questions, approvals, then cards", async () => {
+    const { input, user } = setup({ busy: false });
+    await user.type(input, "%");
+    const list = await screen.findByRole("listbox", { name: "Dashboard" });
+    expect(
+      within(list)
+        .getAllByRole("option")
+        .map((o) => o.textContent?.slice(0, 3)),
+    ).toEqual(["%Q7", "%A2", "%ta"]);
+    expect(list.textContent).toMatch(/Questions.*Approvals.*Cards/u);
+  });
+
+  it("offers nothing for `%` inside a word or code, and Esc closes the list", async () => {
+    const { input, user } = setup({ busy: false });
+    await user.type(input, "50%");
+    expect(screen.queryByRole("listbox", { name: "Dashboard" })).toBeNull();
+    await user.clear(input);
+    await user.type(input, "run `echo %t");
+    expect(screen.queryByRole("listbox", { name: "Dashboard" })).toBeNull();
+    await user.clear(input);
+    await user.type(input, "%t");
+    await screen.findByRole("listbox", { name: "Dashboard" });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox", { name: "Dashboard" })).toBeNull();
+  });
+
+  it("sends on Enter after a lone `%`, citing nothing", async () => {
+    const { input, prompt, user } = setup({ busy: false });
+    await user.type(input, "up 5 %");
+    await screen.findByRole("listbox", { name: "Dashboard" });
+    await user.keyboard("{Enter}");
+    expect(prompt).toHaveBeenCalledWith({ message: "up 5 %" });
   });
 
   it("offers no ticket for a `$` inside code", async () => {

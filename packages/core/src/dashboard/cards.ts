@@ -1,0 +1,111 @@
+/**
+ * The dashboard's cards as data: the default ones (tasks, the week, the merge queue), each only while it has something
+ * to say, then the plugin screens that opted in as cards. The page draws them; `%` and Cite read their facts.
+ */
+import type { Snapshot } from "@overlord/api/client/types.gen";
+import type { Vocab } from "@overlord/api/vocab";
+import type { ScreenEntry } from "../plugins/registry";
+import { word } from "../vocab";
+import type { DashboardItem } from "./items";
+import {
+  type Day,
+  inQueue,
+  lastSevenDays,
+  type MergeMix,
+  mergeMix,
+  openCount,
+  type TaskMix,
+  taskMix,
+} from "./metrics";
+
+export type DashboardCard =
+  | { readonly kind: "tasks"; readonly item: DashboardItem; readonly mix: TaskMix }
+  | { readonly kind: "week"; readonly item: DashboardItem; readonly days: readonly Day[] }
+  | { readonly kind: "merge"; readonly item: DashboardItem; readonly mix: MergeMix }
+  | { readonly kind: "plugin"; readonly item: DashboardItem; readonly screen: ScreenEntry };
+
+function counted(parts: readonly [number, string][]): string[] {
+  return parts.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);
+}
+
+/** The cards to draw now, in order; empty when there is nothing to say and no plugin card. */
+export function dashboardCards(
+  snapshot: Snapshot,
+  plugins: readonly ScreenEntry[],
+  now: number,
+): DashboardCard[] {
+  const vocab: Vocab = snapshot.vocab;
+  const tasks = word(vocab, "ticket", { many: true, sentence: true });
+  const cards: DashboardCard[] = [];
+  const mix = taskMix(snapshot);
+  const open = openCount(mix);
+  if (open > 0) {
+    cards.push({
+      item: {
+        facts: [
+          `${open} open`,
+          ...counted([
+            [mix.down, "down"],
+            [mix.stuck, "stuck"],
+            [mix.asking, "asking you"],
+            [mix.working, "working"],
+            [mix.waiting, "waiting"],
+          ]),
+          ...mix.trouble.map((t) => `${t.down ? "down" : "stuck"}: ${t.title} (${t.slug})`),
+        ],
+        kind: "card",
+        ref: "tasks",
+        title: tasks,
+      },
+      kind: "tasks",
+      mix,
+    });
+  }
+  const days = lastSevenDays(snapshot, now);
+  const closed = days.reduce((n, d) => n + d.closed, 0);
+  const opened = days.reduce((n, d) => n + d.opened, 0);
+  if (closed + opened > 0) {
+    cards.push({
+      days,
+      item: {
+        facts: [`${closed} done and ${opened} opened in the last 7 days`],
+        kind: "card",
+        ref: "week",
+        title: "This week",
+      },
+      kind: "week",
+    });
+  }
+  const merge = mergeMix(snapshot);
+  if (inQueue(merge) + merge.merged > 0 || (merge.reviews ?? 0) > 0) {
+    cards.push({
+      item: {
+        facts: counted([
+          [merge.preparing, "preparing"],
+          [merge.ready, "ready"],
+          [merge.merging, "merging"],
+          [merge.merged, "merged"],
+          [merge.reviews ?? 0, "reviews waiting for a reviewer"],
+        ]),
+        kind: "card",
+        ref: "merge",
+        title: "Merge queue",
+      },
+      kind: "merge",
+      mix: merge,
+    });
+  }
+  for (const screen of plugins) {
+    cards.push({
+      item: {
+        facts: [`a card of the plugin ${screen.pluginId}`],
+        kind: "card",
+        ref: `${screen.pluginId}/${screen.screenId}`,
+        title: screen.title,
+      },
+      kind: "plugin",
+      screen,
+    });
+  }
+  return cards;
+}

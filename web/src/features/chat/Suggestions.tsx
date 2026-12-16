@@ -1,7 +1,7 @@
 import type { FileNotice } from "@overlord/core/chat/FileMention";
 import type { Suggestion } from "@overlord/core/chat/suggestion";
 import { cn } from "cn";
-import type { CSSProperties } from "react";
+import { type CSSProperties, Fragment } from "react";
 
 /** A completion popup's surface and placement: under or over the line, at the word, full width on a phone. */
 const POPUP =
@@ -64,28 +64,37 @@ export function Suggestions({
       style={atAnchor(anchor)}
     >
       {items.map((item, index) => (
-        <div
-          aria-selected={index === highlight}
-          className={cn(
-            "flex cursor-default items-baseline gap-2 rounded-md px-2 py-1 pointer-coarse:py-3",
-            index === highlight && "bg-accent text-accent-foreground",
-          )}
-          id={`${id}-${index}`}
-          key={item.key}
-          onMouseDown={(event) => {
-            event.preventDefault();
-            choose(item);
-          }}
-          role="option"
-          tabIndex={-1}
-        >
-          <span className="font-mono whitespace-nowrap">{item.label}</span>
-          {item.detail === undefined ? null : (
-            <span className="min-w-0 truncate text-xs text-muted-foreground pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
-              {item.detail}
-            </span>
-          )}
-        </div>
+        <Fragment key={item.key}>
+          {item.group !== undefined && item.group !== items[index - 1]?.group ? (
+            <div
+              className="px-2 pt-1.5 pb-0.5 text-xs text-muted-foreground first:pt-0.5"
+              role="presentation"
+            >
+              {item.group}
+            </div>
+          ) : null}
+          <div
+            aria-selected={index === highlight}
+            className={cn(
+              "flex cursor-default items-baseline gap-2 rounded-md px-2 py-1 pointer-coarse:py-3",
+              index === highlight && "bg-accent text-accent-foreground",
+            )}
+            id={`${id}-${index}`}
+            onMouseDown={(event) => {
+              event.preventDefault();
+              choose(item);
+            }}
+            role="option"
+            tabIndex={-1}
+          >
+            <span className="font-mono whitespace-nowrap">{item.label}</span>
+            {item.detail === undefined ? null : (
+              <span className="min-w-0 truncate text-xs text-muted-foreground pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
+                {item.detail}
+              </span>
+            )}
+          </div>
+        </Fragment>
       ))}
     </div>
   );

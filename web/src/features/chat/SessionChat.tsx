@@ -97,17 +97,17 @@ export function SessionChat({
     [prompt],
   );
   const phone = useIsMobile();
-  // A phone's head has room for the state alone: the view's switches are rows of the composer's "…" door there.
+  // The view's switches are rows of the composer's "…" door; a phone's head has no Terminal, so its row is there too.
   const view = useMemo(
-    () =>
-      phone ? (
-        <ChatViewItems
-          details={details}
-          onDetails={setDetails}
-          project={project}
-          session={session}
-        />
-      ) : undefined,
+    () => (
+      <ChatViewItems
+        details={details}
+        onDetails={setDetails}
+        project={project}
+        session={session}
+        terminal={phone}
+      />
+    ),
     [phone, details, setDetails, project, session],
   );
   // The state's popover, opened by the chip and, on a phone, by the title block too.
@@ -143,7 +143,7 @@ export function SessionChat({
           />
         }
         toolbar={
-          // The header's one line: the session's state on the left, the chat's own facts and Details on the right.
+          // The header's one line: the session's state on the left, the chat's own facts and its Terminal on the right.
           <div className="flex min-w-0 md:@container items-center gap-x-3 text-xs text-muted-foreground">
             {/* Announced as it changes: a screen reader hears the turn start and end. */}
             <span className="inline-flex shrink-0" role="status">
@@ -176,14 +176,7 @@ export function SessionChat({
             )}
             {/* A phone's head has room for the state alone: a queue shows over the box, a lost stream on the chip. */}
             {phone ? null : (
-              <ChatActions
-                details={details}
-                notLive={notLive}
-                onDetails={setDetails}
-                project={project}
-                queued={queued}
-                session={session}
-              />
+              <ChatActions notLive={notLive} project={project} queued={queued} session={session} />
             )}
           </div>
         }

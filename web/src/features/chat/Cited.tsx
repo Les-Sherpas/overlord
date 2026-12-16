@@ -3,6 +3,7 @@ import {
   type Citation,
   commentOf,
   isArtifactSource,
+  isItemSource,
   isMessageSource,
   isNoteSource,
   partOf,
@@ -132,6 +133,8 @@ export function Cited({
     source = `Artifact ${from.title} · ${partOf(from)}`;
   } else if (isNoteSource(from)) {
     source = `Note ${from.id}`;
+  } else if (isItemSource(from)) {
+    source = `${from.what === "approval" ? "Approval" : from.what === "card" ? "Card" : "Question"} %${from.ref}`;
   } else {
     source = `${from.author === USER ? "You" : from.author}${from.at === null ? "" : ` · ${clockTime(from.at)}`}`;
   }

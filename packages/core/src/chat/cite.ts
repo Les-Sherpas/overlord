@@ -49,8 +49,18 @@ export type NoteSource = {
   readonly level: string;
 };
 
-/** Where an excerpt came from: a message of the conversation, a part of an artifact, or a Keep in mind note. */
-export type CitationSource = CiteSource | ArtifactSource | NoteSource;
+/**
+ * Where an excerpt came from: an item the user cited with `%` or its Cite (a question waiting on them, an approval, a
+ * dashboard card), by its `%` handle and what it is (`question`, `approval`, `card`).
+ */
+export type ItemSource = {
+  readonly kind: "item";
+  readonly ref: string;
+  readonly what: string;
+};
+
+/** Where an excerpt came from: a message of the conversation, a part of an artifact, a note, or a cited item. */
+export type CitationSource = CiteSource | ArtifactSource | NoteSource | ItemSource;
 
 /** `comment`: the user's words on this excerpt alone, sent under it; absent or empty for a bare citation. */
 export type Citation = {
@@ -78,6 +88,10 @@ export function isMessageSource(source: CitationSource): source is CiteSource {
 
 export function isNoteSource(source: CitationSource): source is NoteSource {
   return "kind" in source && source.kind === "note";
+}
+
+export function isItemSource(source: CitationSource): source is ItemSource {
+  return "kind" in source && source.kind === "item";
 }
 
 /** `text` on one line. */
@@ -153,6 +167,10 @@ const NOTE_ASK =
   "What follows is a note the user keeps in mind (its command, links and end condition are listed under the text); act on it as written.";
 const NOTE_MARKER =
   /^\[cite · note (\S+) · (\S+)\] What follows is a note the user keeps in mind \(its command, links and end condition are listed under the text\); act on it as written\.( The ↳ lines under it are the user's comment on it\.)?$/u;
+const ITEM_ASK =
+  "What follows is an item of the user's dashboard as they saw it (its facts are quoted); act on it as written.";
+const ITEM_MARKER =
+  /^\[cite · %(\S+) · (\S+)\] What follows is an item of the user's dashboard as they saw it \(its facts are quoted\); act on it as written\.( The ↳ lines under it are the user's comment on it\.)?$/u;
 const ARTIFACT_MARKER =
   /^\[cite · artifact (art-[0-9a-z]+) · (.+?)\] What follows is about this part of the artifact "(.*?)" \((.*)\); open it before answering\.( The ↳ lines under it are the user's comment on it\.)?$/u;
 
@@ -160,6 +178,9 @@ function markerOf(source: CitationSource, commented: boolean): string {
   const tail = commented ? ` ${COMMENTED}` : "";
   if (isNoteSource(source)) {
     return `[cite · note ${source.id} · ${source.level}] ${NOTE_ASK}${tail}`;
+  }
+  if (isItemSource(source)) {
+    return `[cite · %${source.ref} · ${source.what}] ${ITEM_ASK}${tail}`;
   }
   if (isArtifactSource(source)) {
     return `[cite · artifact ${source.id} · ${source.selector}] What follows is about this part of the artifact "${source.title}" (${source.file}); open it before answering.${tail}`;
@@ -182,6 +203,13 @@ function readMarker(line: string): { source: CitationSource; commented: boolean 
         selector: artifact[2] ?? "",
         title: artifact[3] ?? "",
       },
+    };
+  }
+  const item = ITEM_MARKER.exec(line);
+  if (item !== null) {
+    return {
+      commented: item[3] !== undefined,
+      source: { kind: "item", ref: item[1] ?? "", what: item[2] ?? "" },
     };
   }
   const note = NOTE_MARKER.exec(line);

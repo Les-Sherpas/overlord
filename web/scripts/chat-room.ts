@@ -5,8 +5,8 @@
  * chat is never covered: with every pending item, banner and pop-up at once (`Features/Shell/Home`'s
  * `*EverythingAtOnce` stories), at two phone and two desk sizes, the thread keeps at least MIN_LOG_SHARE of the window's
  * height and MIN_LOG_WIDTH px of width, nothing else is drawn on its centre, nothing but the queue sits between it and
- * the message box, and the message box stays inside the window, uncovered, and takes the focus. What waits is in the
- * Brief, and closing the Brief's sheet is one tap back to the whole chat. On a phone, with an iOS keyboard up, Send
+ * the message box, and the message box stays inside the window, uncovered, and takes the focus. What waits is behind the head's
+ * Questions button, one tap to open its list and one back to the whole chat. On a phone, with an iOS keyboard up, Send
  * stays above it, uncovered, with no tab bar, and one tap sends.
  * Exits non-zero naming every case and measure that failed.
  */
@@ -46,7 +46,10 @@ const FAKE_IOS_VIEWPORT = `(() => {
   const view = new EventTarget();
   Object.defineProperties(view, {
     height: { get: () => innerHeight - keyboard },
+    offsetLeft: { value: 0 },
     offsetTop: { value: 0 },
+    pageLeft: { value: 0 },
+    pageTop: { value: 0 },
     scale: { value: 1 },
     width: { get: () => innerWidth },
   });
@@ -105,6 +108,10 @@ async function keyboardUp(page: Page): Promise<string[]> {
   }
   return out;
 }
+
+/** What `*EverythingAtOnce` has waiting as questions: two asks and two approvals (the stalled sessions are not questions). */
+const QUESTIONS_WAITING = 4;
+
 const CASES: readonly Case[] = [
   { sizes: PHONES, story: "features-shell-home--on-a-phone-everything-at-once", touch: true },
   { sizes: DESKS, story: "features-shell-home--at-the-desk-everything-at-once", touch: false },
@@ -211,32 +218,30 @@ function failuresOf(room: Room, size: Size): string[] {
 }
 
 /**
- * What waits on the owner is in the Brief: with the dock folded or a sheet, its button opens it; the stalled sessions'
- * band and an approval show there, and where the dock is a sheet its Close is one tap back to the whole chat.
+ * What waits on the owner is behind the head's Questions button: one tap opens its list (a dropdown at the desk, a sheet
+ * on a phone), which names every ask and approval waiting; a tap outside (Escape at the desk) closes it, and the whole chat is back in one tap. The
+ * button reads the count of everything pending.
  */
-async function briefHoldsWhatWaits(page: Page, touch: boolean): Promise<string | null> {
+async function questionsHoldWhatWaits(page: Page, touch: boolean): Promise<string | null> {
   // A finger taps (a mouse click would blur the box mid-press on a phone, as no finger does: `steadyTaps`).
-  const toggle = page.getByRole("button", { name: /^Show panel/u });
-  if (await toggle.isVisible()) {
-    await (touch ? toggle.tap() : toggle.click());
+  const button = page.getByRole("button", { name: /waiting on you$/u });
+  if (!(await button.isVisible())) {
+    return "the head shows no Questions button";
   }
-  const needs = page.getByRole("region", { name: "Needs you" });
-  await needs.waitFor({ state: "visible", timeout: 5_000 });
-  if ((await needs.getByRole("link", { name: "Bob" }).count()) === 0) {
-    return "the Brief's Needs you band does not name Bob, a stalled session";
+  await (touch ? button.tap() : button.click());
+  const list = page.getByRole("dialog", { name: "Questions" });
+  await list.waitFor({ state: "visible", timeout: 5_000 });
+  if ((await list.getByRole("listitem").count()) < QUESTIONS_WAITING) {
+    return `the Questions list names fewer than ${QUESTIONS_WAITING} items`;
   }
-  const approval = page.getByRole("region", { name: /^Approval #/u }).first();
-  if (!(await approval.isVisible())) {
-    return "the Brief shows no approval";
+  if ((await list.getByRole("button", { name: /^Approve/u }).count()) === 0) {
+    return "the Questions list shows no approval to answer";
   }
-  const sheet = page.getByRole("dialog", { name: "Side panel" });
-  if (await sheet.isVisible()) {
-    const close = sheet.getByRole("button", { name: "Close" });
-    await (touch ? close.tap() : close.click());
-    await sheet.waitFor({ state: "detached", timeout: 5_000 });
-  }
+  // A tap outside the sheet, on the dimmed page above it, on a phone; Escape at the desk.
+  await (touch ? page.touchscreen.tap(20, 20) : page.keyboard.press("Escape"));
+  await list.waitFor({ state: "detached", timeout: 5_000 });
   if ((await page.getByRole("dialog").count()) > 0) {
-    return "a dialog is still open after the Brief's sheet closed";
+    return "a dialog is still open after the Questions list closed";
   }
   return null;
 }
@@ -286,18 +291,20 @@ async function main(dir: string): Promise<number> {
         const name = `${story} at ${size.name}`;
         const before = await measure(page);
         const problems = failuresOf(before, size);
-        const brief = await briefHoldsWhatWaits(page, touch).catch((thrown: unknown) =>
+        const brief = await questionsHoldWhatWaits(page, touch).catch((thrown: unknown) =>
           String(thrown),
         );
         if (brief !== null) {
           problems.push(brief);
-          const shot = process.env["CHAT_ROOM_SHOTS"];
+          const shot = process.env.CHAT_ROOM_SHOTS;
           if (shot !== undefined) {
             await page.screenshot({ path: join(shot, `${story}-${size.name}.png`) });
           }
         }
         const after = await measure(page);
-        problems.push(...failuresOf(after, size).map((p) => `after the Brief was read: ${p}`));
+        problems.push(
+          ...failuresOf(after, size).map((p) => `after the Questions list was read: ${p}`),
+        );
         if (touch) {
           problems.push(...(await keyboardUp(page)));
         }

@@ -120,8 +120,8 @@ describe("the URL's file and artifact", () => {
 });
 
 describe("the tabs", () => {
-  it("lists Brief, Files, the opened items in opening order, then Artifacts, each only while it has something", () => {
-    expect(tabsOf(INITIAL, NONE)).toEqual(["brief"]);
+  it("lists Dashboard, Files, the opened items in opening order, then Artifacts, each only while it has something", () => {
+    expect(tabsOf(INITIAL, NONE)).toEqual(["dashboard"]);
     const all = run([
       open(A),
       openItem(TODO_1),
@@ -130,7 +130,7 @@ describe("the tabs", () => {
       { id: "x", mode: "column", type: "open-artifact" },
     ]);
     expect(tabsOf(all, NONE)).toEqual([
-      "brief",
+      "dashboard",
       "files",
       "todo:t1",
       "ticket:fix-login",
@@ -139,19 +139,19 @@ describe("the tabs", () => {
     ]);
   });
 
-  it("opens the notification centre as the last tab, and closing it shows the Brief", () => {
+  it("opens the notification centre as the last tab, and closing it shows the Dashboard", () => {
     const state = run([
       { folded: true, type: "set-folded" },
       { mode: "column", type: "open-notifications" },
       open(A),
     ]);
-    expect(tabsOf(state, NONE)).toEqual(["brief", "files", "notifications"]);
+    expect(tabsOf(state, NONE)).toEqual(["dashboard", "files", "notifications"]);
     const shown = run([{ fill: false, tab: "notifications", type: "activate" }], state);
     expect(shown.active).toBe("notifications");
     expect(shown.folded).toBe(false);
     const closed = run([{ type: "close-notifications" }], shown);
-    expect(closed.active).toBe("brief");
-    expect(tabsOf(closed, NONE)).toEqual(["brief", "files"]);
+    expect(closed.active).toBe("dashboard");
+    expect(tabsOf(closed, NONE)).toEqual(["dashboard", "files"]);
   });
 
   it("opens the centre in the sheet on a phone, and does not remember it across a reload", () => {
@@ -189,10 +189,10 @@ describe("the tabs", () => {
     expect(run([{ item: TODO_1, type: "sync-item" }]).items).toEqual([]);
   });
 
-  it("closing the shown item tab shows the Brief; closing another leaves the shown one", () => {
+  it("closing the shown item tab shows the Dashboard; closing another leaves the shown one", () => {
     const both = run([openItem(TODO_1), openItem(TODO_2)]);
     const shown = run([{ key: "todo:t2", type: "close-item" }], both);
-    expect(shown.active).toBe("brief");
+    expect(shown.active).toBe("dashboard");
     expect(shown.items.map((item) => item.key)).toEqual(["todo:t1"]);
     const other = run([{ key: "todo:t1", type: "close-item" }], both);
     expect(other.active).toBe("todo:t2");
@@ -206,21 +206,21 @@ describe("the tabs", () => {
       { kind: "todo", type: "drop-items" },
     ]);
     expect(state.items).toEqual([TICKET_1]);
-    expect(state.active).toBe("brief");
+    expect(state.active).toBe("dashboard");
     const kept = run([openItem(TODO_1), openItem(TICKET_1), { kind: "todo", type: "drop-items" }]);
     expect(kept.active).toBe("ticket:fix-login");
   });
 
-  it("falls back to the Brief when the active tab left the strip", () => {
+  it("falls back to the Dashboard when the active tab left the strip", () => {
     const state = run([openItem(TODO_1)]);
     expect(activeOf(state, tabsOf(state, NONE))).toBe("todo:t1");
-    expect(activeOf(state, tabsOf(INITIAL, NONE))).toBe("brief");
+    expect(activeOf(state, tabsOf(INITIAL, NONE))).toBe("dashboard");
   });
 
-  it("closing Files shows the Brief and forgets the history", () => {
+  it("closing Files shows the Dashboard and forgets the history", () => {
     const state = run([open(A), open(B), { type: "close-files" }]);
     expect(state.files).toBeNull();
-    expect(state.active).toBe("brief");
+    expect(state.active).toBe("dashboard");
   });
 });
 
@@ -235,7 +235,7 @@ describe("fold, sheet and Full screen", () => {
     expect(run([{ fill: false, full: true, type: "set-full" }]).full).toBe(false);
     const full = run([open(A), { fill: true, full: true, type: "set-full" }]);
     expect(full.full).toBe(true);
-    expect(run([{ fill: false, tab: "brief", type: "activate" }], full).full).toBe(false);
+    expect(run([{ fill: false, tab: "dashboard", type: "activate" }], full).full).toBe(false);
     expect(run([{ folded: true, type: "set-folded" }], full).full).toBe(false);
   });
 
@@ -276,9 +276,22 @@ describe("what a reload restores", () => {
     expect(back).toEqual({ ...state, full: false, sheetOpen: false, width: 450 });
   });
 
-  it("restores an item tab as the Brief, its page being gone", () => {
+  it("restores an item tab as the Dashboard, its page being gone", () => {
     const item = run([openItem(TODO_1)]);
-    expect(restore(persistedOf(item)).active).toBe("brief");
+    expect(restore(persistedOf(item)).active).toBe("dashboard");
+  });
+
+  it("reads a stored `brief` active tab as the Dashboard", () => {
+    const stored = JSON.stringify({
+      active: "brief",
+      artifact: null,
+      files: null,
+      folded: false,
+      screens: { open: [], order: [] },
+      v: 2,
+      width: null,
+    });
+    expect(restore(stored).active).toBe("dashboard");
   });
 
   it("starts from the defaults when nothing or garbage was stored", () => {
@@ -325,7 +338,7 @@ describe("server-browser tabs", () => {
         ]),
         NONE,
       ),
-    ).toEqual(["brief", "terminal:a", "browser:T1"]);
+    ).toEqual(["dashboard", "terminal:a", "browser:T1"]);
   });
 
   it("shows an open page again rather than doubling it, and refreshes its title", () => {
@@ -354,9 +367,11 @@ describe("server-browser tabs", () => {
     expect(dockReducer(state, { browser: PAGE, type: "sync-browser" })).toBe(state);
   });
 
-  it("closes the shown tab to the Brief and another without moving the shown one", () => {
+  it("closes the shown tab to the Dashboard and another without moving the shown one", () => {
     const both = run([openPage(), openPage(OTHER)]);
-    expect(dockReducer(both, { key: "browser:T2", type: "close-browser" }).active).toBe("brief");
+    expect(dockReducer(both, { key: "browser:T2", type: "close-browser" }).active).toBe(
+      "dashboard",
+    );
     const other = dockReducer(both, { key: "browser:T1", type: "close-browser" });
     expect(other.active).toBe("browser:T2");
     expect(other.browsers.map((b) => b.id)).toEqual(["T2"]);
@@ -367,7 +382,7 @@ describe("server-browser tabs", () => {
     expect(JSON.parse(persistedOf(state))).not.toHaveProperty("browsers");
     const back = restore(persistedOf(state));
     expect(back.browsers).toEqual([]);
-    expect(back.active).toBe("brief");
+    expect(back.active).toBe("dashboard");
   });
 
   it("tells a browser tab from the others and reads its id", () => {
@@ -390,7 +405,7 @@ describe("terminal tabs", () => {
     const state = run([openItem(TODO_1), openShell(), openShell(SHELL_2)]);
     expect(state.active).toBe("terminal:cd34");
     expect(tabsOf({ ...state, artifact: "a1" }, NONE)).toEqual([
-      "brief",
+      "dashboard",
       "todo:t1",
       "terminal:ab12",
       "terminal:cd34",
@@ -409,10 +424,10 @@ describe("terminal tabs", () => {
     expect(run([openShell(SHELL, "sheet")]).sheetOpen).toBe(true);
   });
 
-  it("closing the shown shell shows the Brief; closing another leaves the shown tab", () => {
+  it("closing the shown shell shows the Dashboard; closing another leaves the shown tab", () => {
     const both = run([openShell(), openShell(SHELL_2)]);
     expect(dockReducer(both, { key: "terminal:cd34", type: "close-terminal" }).active).toBe(
-      "brief",
+      "dashboard",
     );
     const other = dockReducer(both, { key: "terminal:ab12", type: "close-terminal" });
     expect(other.active).toBe("terminal:cd34");
@@ -444,7 +459,7 @@ describe("terminal tabs", () => {
 
   it("restores a dock stored before terminals existed", () => {
     const old = JSON.stringify({
-      active: "brief",
+      active: "dashboard",
       artifact: null,
       files: null,
       folded: false,
@@ -467,7 +482,7 @@ describe("prompt tabs", () => {
     expect(state.prompts).toEqual(["Ann", "Bob"]);
     expect(state.active).toBe("prompt:Ann");
     expect(tabsOf({ ...state, artifact: "a1" }, NONE)).toEqual([
-      "brief",
+      "dashboard",
       "prompt:Ann",
       "prompt:Bob",
       "artifacts",
@@ -476,9 +491,9 @@ describe("prompt tabs", () => {
     expect(run([openPrompt("Ann", "sheet")]).sheetOpen).toBe(true);
   });
 
-  it("closing the shown prompt shows the Brief; closing another leaves the shown tab", () => {
+  it("closing the shown prompt shows the Dashboard; closing another leaves the shown tab", () => {
     const both = run([openPrompt("Ann"), openPrompt("Bob")]);
-    expect(dockReducer(both, { key: "prompt:Bob", type: "close-prompt" }).active).toBe("brief");
+    expect(dockReducer(both, { key: "prompt:Bob", type: "close-prompt" }).active).toBe("dashboard");
     const other = dockReducer(both, { key: "prompt:Ann", type: "close-prompt" });
     expect(other.active).toBe("prompt:Bob");
     expect(other.prompts).toEqual(["Bob"]);
@@ -538,7 +553,7 @@ describe("plugin screen tabs", () => {
   it("lists resident screens after Files and before the items, and a launcher screen only once opened", () => {
     const state = run([open(A), openItem(TODO_1)]);
     expect(tabsOf(state, REGISTRY)).toEqual([
-      "brief",
+      "dashboard",
       "files",
       "screen:p@m/a",
       "screen:p@m/b",
@@ -555,12 +570,12 @@ describe("plugin screen tabs", () => {
     );
   });
 
-  it("closes a launcher screen and shows the Brief; opening it twice keeps one tab", () => {
+  it("closes a launcher screen and shows the Dashboard; opening it twice keeps one tab", () => {
     const open2 = { fill: false, key: LAUNCHER, mode: "column", type: "open-screen" } as const;
     const state = run([open2, open2]);
     expect(state.screens.open).toEqual([LAUNCHER]);
     const closed = run([{ key: LAUNCHER, type: "close-screen" }], state);
-    expect(closed.active).toBe("brief");
+    expect(closed.active).toBe("dashboard");
     expect(closed.screens.open).toEqual([]);
   });
 
@@ -569,7 +584,7 @@ describe("plugin screen tabs", () => {
     expect(canFill("screen:p@m/a", REGISTRY)).toBe(false);
     expect(canFill("screen:gone@m/x", REGISTRY)).toBe(false);
     expect(canFill("files", REGISTRY)).toBe(true);
-    expect(canFill("brief", REGISTRY)).toBe(false);
+    expect(canFill("dashboard", REGISTRY)).toBe(false);
     const full = run([
       { fill: true, key: "screen:p@m/b", mode: "column", type: "open-screen" },
       { fill: true, full: true, type: "set-full" },
@@ -602,7 +617,7 @@ describe("plugin screen tabs", () => {
     });
     expect(pruned.screens).toEqual({ open: [], order: ["screen:p@m/a"] });
     expect(pruned.screenStatus).toEqual({});
-    expect(pruned.active).toBe("brief");
+    expect(pruned.active).toBe("dashboard");
   });
 
   it("sorts resident screens by the user's order first, then the plugin's order, then the title", () => {
@@ -622,7 +637,7 @@ describe("plugin screen tabs", () => {
     expect(back.screens.open).toEqual([LAUNCHER]);
     expect(back.active).toBe("screen:p@m/a");
     const v1 = JSON.stringify({
-      active: "brief",
+      active: "dashboard",
       artifact: null,
       files: null,
       folded: false,
@@ -635,7 +650,7 @@ describe("plugin screen tabs", () => {
 
   it("refuses a stored screen key that is not a screen tab", () => {
     const bad = JSON.stringify({
-      active: "brief",
+      active: "dashboard",
       artifact: null,
       files: null,
       folded: false,

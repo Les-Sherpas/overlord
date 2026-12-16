@@ -37,7 +37,7 @@ import { SCREEN_ICONS } from "@/features/plugins/screenIcons";
 import { postFailure } from "@/lib/notify";
 import { type DockApi, useDock, useFocusRequest } from "./DockProvider";
 import { DOCK_SHORTCUT } from "./shortcut";
-import { BUILTIN_TABS, type BuiltinTabStrip, isBuiltinTab } from "./tabs/builtin";
+import { BUILTIN_TABS, isBuiltinTab } from "./tabs/builtin";
 
 /**
  * A strip too narrow for its tabs scrolls: a tab that becomes the shown one (opened, picked, a row's link) comes into
@@ -78,18 +78,16 @@ type TabView = {
   readonly truncate: boolean;
   /** The tab is an item's: its × drops on a phone. */
   readonly item: boolean;
-  /** Brief and the resident plugin screens stay; every other tab closes from the strip. */
+  /** The Dashboard and the resident plugin screens stay; every other tab closes from the strip. */
   readonly closable: boolean;
   readonly close: () => void;
   readonly subtitle: string | null | undefined;
   readonly badge: ScreenBadge | null | undefined;
-  readonly Badge: BuiltinTabStrip["Badge"];
 };
 
 function tabView(dock: DockApi, tab: Tab): TabView {
   const plain = {
     badge: undefined,
-    Badge: null,
     item: false,
     subtitle: undefined,
     truncate: false,
@@ -98,7 +96,6 @@ function tabView(dock: DockApi, tab: Tab): TabView {
     const builtin = BUILTIN_TABS[tab];
     return {
       ...plain,
-      Badge: builtin.Badge,
       close: () => builtin.close?.(dock),
       closable: builtin.close !== null,
       icon: builtin.Icon == null ? null : <builtin.Icon aria-hidden="true" className={ICON} />,
@@ -184,7 +181,7 @@ const STEPS: Readonly<Record<string, (tabs: readonly Tab[], at: number) => Tab |
 /**
  * The dock's head: the tab strip on the header line, and at the outer edge Fold (the column) or Close (the sheet).
  * One tab stop for the strip: arrow keys move between tabs and show the one they land on, Home and End jump to the
- * ends, Delete closes a closable tab. The Brief tab carries the main session's ask count; it moves nothing.
+ * ends, Delete closes a closable tab.
  */
 export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
   const dock = useDock();
@@ -194,11 +191,11 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
   );
   useRevealActiveTab(buttons, dock.active, dock.tabs.length);
   useFocusRequest("tab", () => buttons.current.get(dock.active)?.focus());
-  // Closing the shown tab shows the Brief, and the focus follows it there; closing another leaves both where they are.
+  // Closing the shown tab shows the Dashboard, and the focus follows it there; closing another leaves both where they are.
   const closeTab = (tab: Tab, view: TabView) => {
     view.close();
     if (tab === dock.active) {
-      buttons.current.get("brief")?.focus();
+      buttons.current.get("dashboard")?.focus();
     }
   };
   const go = (tab: Tab | undefined) => {
@@ -331,7 +328,7 @@ function DockTab({
         aria-keyshortcuts={view.closable ? "Delete Backspace" : undefined}
         aria-selected={current}
         className={cn(
-          "relative flex items-center gap-1.5 rounded-md px-2.5 text-sm font-medium outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+          "relative flex items-center gap-1.5 rounded-md px-2.5 text-sm font-medium outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
           // An item's tab drops its × on a phone: the sheet's Close is its one ×, and the item's panel closes
           // its row from inside (Escape), the focused tab from the keyboard (Delete).
           view.closable && (view.item ? "pr-1 max-md:pr-2.5" : "pr-1"),
@@ -365,7 +362,6 @@ function DockTab({
             </span>
           </span>
         )}
-        {view.Badge == null ? null : <view.Badge />}
       </button>
       {view.closable ? (
         <button

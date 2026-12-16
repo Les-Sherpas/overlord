@@ -11,6 +11,7 @@ import type {
   PluginBridgeToFrame,
   PluginContext,
   PluginHostInfo,
+  PluginSurface,
   PluginThemeTokens,
 } from "@overlord/api/client/types.gen";
 import { zPluginBridgeToHost } from "@overlord/api/client/zod.gen";
@@ -22,7 +23,7 @@ import type { ScreenBadge } from "../dock/state";
 export type HostMessage = z.infer<typeof zPluginBridgeToHost>;
 
 /** The contract this host serves. */
-export const CONTRACT = { major: 1, minor: 4 } as const;
+export const CONTRACT = { major: 1, minor: 5 } as const;
 
 /** The longest sub-title a tab keeps. */
 export const SUBTITLE_MAX = 40;
@@ -66,6 +67,7 @@ export function initFrame(init: {
   readonly grants: readonly Permission[];
   readonly host: PluginHostInfo;
   readonly plugin: PluginContext;
+  readonly surface: PluginSurface;
   readonly theme: PluginThemeTokens;
 }): PluginBridgeToFrame {
   return {
@@ -74,6 +76,7 @@ export function initFrame(init: {
     kind: "init",
     permissions: [...init.grants],
     plugin: init.plugin,
+    surface: init.surface,
     theme: init.theme,
     v: 1,
   };

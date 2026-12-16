@@ -1,8 +1,9 @@
+import { useDashboardItems } from "../dashboard/useDashboardItems";
 import type { EditorState } from "./editor";
 import { type FileNotice, useFileMention } from "./FileMention";
 import { useSlashMenu } from "./SlashMenu";
-import { mentionToken, type SlashToken, slashToken, taskToken } from "./slash";
-import type { Suggestion } from "./suggestion";
+import { itemToken, mentionToken, type SlashToken, slashToken, taskToken } from "./slash";
+import { itemSuggestions, type Suggestion } from "./suggestion";
 import { useTaskMention } from "./TaskMention";
 import { useTicketWord } from "./useTicketWord";
 
@@ -21,25 +22,30 @@ type Completions = {
   readonly mention: Token | null;
   /** The `$` ticket word at the caret, when neither a command nor a file is typed. */
   readonly ticket: Token | null;
+  /** The `%` dashboard word at the caret, when none of the others is typed. */
+  readonly item: Token | null;
   /** Where the word that opened the completions starts: their left edge sits under it. */
   readonly trigger: number;
 };
 
 /**
  * What completes the word at the caret: the agent's commands after a leading `/`, its skills after a later `/`, the session's
- * files after `@`, the workspace's tickets after `$`. None while Esc has closed them for this text; `live` false while
- * the session cannot take messages, which leaves its commands and files unread.
+ * files after `@`, the workspace's tickets after `$`, the dashboard's items after `%`. None while Esc has closed them
+ * for this text; `live` false while the session cannot take messages, which leaves its commands and files unread.
  */
 export function useCompletions(
   session: string,
   project: string,
   { caret, dismissed, refs, text }: EditorState,
-  live: boolean,
+  { live, main }: { readonly live: boolean; readonly main: string | null },
 ): Completions {
   const open = dismissed !== text;
   const slash = slashToken(text, caret, refs);
   const mention = slash === null ? mentionToken(text, caret) : null;
   const ticket = slash === null && mention === null ? taskToken(text, caret) : null;
+  const item =
+    slash === null && mention === null && ticket === null ? itemToken(text, caret) : null;
+  const dashboard = useDashboardItems(project, main);
   const commands = useSlashMenu(session, project, open ? slash : null, live);
   const { items: files, notice } = useFileMention(
     session,
@@ -49,12 +55,13 @@ export function useCompletions(
   );
   const tasks = useTaskMention(project, open ? (ticket?.query ?? null) : null);
   const tickets = useTicketWord(project, { many: true, sentence: true });
-  const trigger = slash?.start ?? mention?.start ?? ticket?.start ?? 0;
+  const trigger = slash?.start ?? mention?.start ?? ticket?.start ?? item?.start ?? 0;
   if (mention !== null) {
-    return { items: files, label: "Files", mention, notice, slash, ticket, trigger };
+    return { item, items: files, label: "Files", mention, notice, slash, ticket, trigger };
   }
   if (ticket !== null) {
     return {
+      item,
       items: tasks,
       label: tickets,
       mention,
@@ -64,5 +71,26 @@ export function useCompletions(
       trigger,
     };
   }
-  return { items: commands, label: "Commands", mention, notice: null, slash, ticket, trigger };
+  if (item !== null) {
+    return {
+      item,
+      items: open ? itemSuggestions(dashboard, item.query) : [],
+      label: "Dashboard",
+      mention,
+      notice: null,
+      slash,
+      ticket,
+      trigger,
+    };
+  }
+  return {
+    item,
+    items: commands,
+    label: "Commands",
+    mention,
+    notice: null,
+    slash,
+    ticket,
+    trigger,
+  };
 }

@@ -259,7 +259,7 @@ describe("a Markdown file's relative pictures and links", () => {
 });
 
 describe("the dock's Files tab", () => {
-  it("opens beside the Brief with the file's facts and its rendered Markdown, the cut said so", async () => {
+  it("opens beside the Dashboard with the file's facts and its rendered Markdown, the cut said so", async () => {
     layOut(1400);
     renderDock({ file: NOTES, line: null });
     const panel = await screen.findByRole("region", { name: "File notes.md" });
@@ -268,7 +268,7 @@ describe("the dock's Files tab", () => {
       /^Markdown · 26 B · 3 lines · modified .+ · first 2 MB shown, download for the rest$/u,
     );
     expect(screen.getByRole("tab", { name: "Files" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByRole("tab", { name: "Brief" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Dashboard" })).toBeTruthy();
     expect(screen.getByTestId("chat").parentElement?.classList.contains("hidden")).toBe(false);
     const download = within(panel).getByRole("link", { name: "Download" });
     expect(download.getAttribute("href")).toBe(
@@ -312,15 +312,15 @@ describe("the dock's Files tab", () => {
     expect(screen.getByTestId("chat").parentElement?.classList.contains("hidden")).toBe(false);
   });
 
-  it("closes from the tab strip with Delete, showing the Brief again and dropping the file from the URL", async () => {
+  it("closes from the tab strip with Delete, showing the Dashboard again and dropping the file from the URL", async () => {
     layOut(1400);
     const router = renderDock({ file: CODE, line: null });
     const files = await screen.findByRole("tab", { name: "Files" });
     fireEvent.keyDown(files, { key: "Delete" });
     await waitFor(() => expect(screen.queryByRole("tab", { name: "Files" })).toBeNull());
-    const brief = screen.getByRole("tab", { name: "Brief" });
-    expect(brief.getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(brief);
+    const dashboard = screen.getByRole("tab", { name: "Dashboard" });
+    expect(dashboard.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(dashboard);
     expect(screen.getByTestId("open").textContent).toBe("none");
     await waitFor(() => expect(router.state.location.search).not.toHaveProperty("file"));
   });
@@ -469,7 +469,7 @@ describe("the dock's width", () => {
     localStorage.setItem(
       storageKey(PROJECT),
       JSON.stringify({
-        active: "brief",
+        active: "dashboard",
         artifact: null,
         files: null,
         folded: false,

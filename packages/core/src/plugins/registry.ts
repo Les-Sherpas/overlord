@@ -1,9 +1,11 @@
 /**
  * The screens of the plugins overlordd loaded, as the dock lists them: only a plugin whose manifest is ok, that is enabled
- * and shown in the workspace contributes, and none while the workspace's plugin screens are off, and each screen becomes an entry keyed `screen:<plugin id>/<screen id>`. Pure: the dock's state
- * reads it, nothing here reads storage or the DOM.
+ * and shown in the workspace contributes, and none while the workspace's plugin screens are off, and each screen becomes
+ * an entry keyed `screen:<plugin id>/<screen id>`. A screen that declares a `card` is also an entry of `cards`, which the
+ * dashboard draws. Pure: the dock's state reads it, nothing here reads storage or the DOM.
  */
 import type {
+  CardDecl,
   GrantState,
   IconName,
   Permission,
@@ -21,6 +23,8 @@ export type ScreenEntry = {
   readonly placement: ScreenView["placement"];
   readonly order: number;
   readonly fill: boolean;
+  /** Set when the screen also shows as a dashboard card: its size. */
+  readonly card: CardDecl | null;
   readonly grant: GrantState;
   readonly permissions: readonly Permission[];
 };
@@ -30,6 +34,8 @@ export type ScreenRegistry = {
   readonly resident: readonly ScreenEntry[];
   /** Launcher screens, by the plugin's order then title; the strip shows the ones the user opened. */
   readonly launcher: readonly ScreenEntry[];
+  /** Screens that opted in as dashboard cards, by the plugin's order then title. */
+  readonly cards: readonly ScreenEntry[];
   readonly byKey: ReadonlyMap<ScreenEntry["key"], ScreenEntry>;
 };
 
@@ -50,6 +56,7 @@ export function screenRegistry(
     .filter((plugin) => plugin.enabled && plugin.shown && plugin.state.kind === "ok")
     .flatMap((plugin) =>
       plugin.screens.map((screen) => ({
+        card: screen.card ?? null,
         fill: screen.fill,
         grant: plugin.grant,
         icon: screen.icon,
@@ -73,5 +80,6 @@ export function screenRegistry(
   const launcher = entries
     .filter((entry) => entry.placement === "launcher")
     .toSorted(byOrderThenTitle);
-  return { byKey: new Map(entries.map((entry) => [entry.key, entry])), launcher, resident };
+  const cards = entries.filter((entry) => entry.card !== null).toSorted(byOrderThenTitle);
+  return { byKey: new Map(entries.map((entry) => [entry.key, entry])), cards, launcher, resident };
 }

@@ -21,12 +21,18 @@ export const PAGE_MARGIN = 16;
 type HeaderEdge = {
   /** The notifications' bell, drawn on a phone only. */
   readonly bell: ReactNode;
+  /** The Questions button: what waits on the owner, drawn on every page just before the dock's button. */
+  readonly questions: ReactNode;
   /** The dock's button. */
   readonly dockToggle: ReactNode;
 };
 
 /** The shell provides the edge controls; a page drawn outside it has none. */
-export const HeaderEdgeContext = createContext<HeaderEdge>({ bell: null, dockToggle: null });
+export const HeaderEdgeContext = createContext<HeaderEdge>({
+  bell: null,
+  dockToggle: null,
+  questions: null,
+});
 
 /** Keeps `--page-header` on the page at the bar's height: a table's column header sticks under it. */
 const measure = heightVar("--page-header");
@@ -34,7 +40,7 @@ const measure = heightVar("--page-header");
 /**
  * Every page's header bar, built the same on every page and always one line: on the card surface over its rule,
  * the page's title (its one title: the app draws no top bar) and, on a list page, the list's `toolbar` filling the rest
- * of the line; narrow, the toolbar folds itself to icons. At its outer edge sits the dock's button (the shell's `DockToggle`), drawn
+ * of the line; narrow, the toolbar folds itself to icons. At its outer edge sit the Questions button (`QuestionsButton`) and the dock's button (the shell's `DockToggle`), drawn
  * only while the right dock is not on screen, and on a phone the notifications' bell (`NotifyBell`). Nothing else rides
  * in the bar: a phone's way to the rail is the tab bar's More, in the thumb's reach, not a second button up here that
  * would take the title's room. It sticks to the top of the page's scroll, so the title and the toolbar stay in view down
@@ -112,6 +118,7 @@ export function PageHeader({
       {/* A phone's bell rides at the outer edge beside the dock's button; at the desk it is in the rail. */}
       <div className="ml-auto flex shrink-0 items-center gap-1 empty:hidden max-md:gap-0">
         {phone ? edge.bell : null}
+        {edge.questions}
         {edge.dockToggle}
       </div>
     </header>

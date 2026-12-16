@@ -2,7 +2,7 @@
   "name": "@overlord/plugin-sdk",
   "version": "0.2.0",
   "private": true,
-  "description": "Client, generated types, grant rules and test fake for Overlord plugins (contract 1.4).",
+  "description": "Client, generated types, grant rules and test fake for Overlord plugins (contract 1.5).",
   "license": "MIT",
   "type": "module",
   "exports": {

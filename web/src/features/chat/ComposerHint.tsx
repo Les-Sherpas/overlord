@@ -27,7 +27,7 @@ export function HintKey({
 }
 
 /**
- * The other keys the idle bar offers after "Enter starts a new turn": a new line, commands, files, tickets. Drawn on
+ * The other keys the idle bar offers after "Enter starts a new turn": a new line, commands, files, tickets, dashboard items. Drawn on
  * the under-line's right where there is room, and cut entirely on a phone, where the box and the buttons do the job.
  */
 export function Keys({ tickets }: { readonly tickets: string }) {
@@ -40,6 +40,8 @@ export function Keys({ tickets }: { readonly tickets: string }) {
       <HintKey>@</HintKey> files
       <span aria-hidden="true">·</span>
       <HintKey>$</HintKey> {tickets}
+      <span aria-hidden="true">·</span>
+      <HintKey>%</HintKey> dashboard
     </span>
   );
 }

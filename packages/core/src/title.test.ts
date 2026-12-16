@@ -6,6 +6,7 @@ describe("a page's title", () => {
   it.each([
     ["/tasks", "Tasks"],
     ["/inbox", "Inbox"],
+    ["/notes", "Notes"],
     ["/messages", "Messages"],
     ["/processes", "Processes"],
     ["/browser", "Browser"],

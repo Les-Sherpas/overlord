@@ -1,0 +1,212 @@
+import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
+import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it } from "vitest";
+import { DockProvider } from "@/features/dock/DockProvider";
+import { lastNotice } from "@/test/notices";
+import { QuestionsButton } from "./QuestionsButton";
+
+const PROJECT = "/test/workspace";
+
+const DEPLOY_FORM =
+  "<form><p>Billing v2 is merged. Deploy it to production now?</p>" +
+  '<fieldset><legend>Deploy</legend><label><input type="radio" name="go" value="now" checked> Now</label>' +
+  '<label><input type="radio" name="go" value="tonight"> Tonight, after 22:00</label></fieldset></form>';
+const KEY_FORM =
+  '<form><p>Stripe\'s test key expired. Paste the new one?</p><label>Key <input name="key"></label></form>';
+
+const HOUR = 3_600_000;
+const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
+
+/** Ann's one-tap ask (fixture), the main session's deploy ask two hours old, and its key ask two days old. */
+const ASKING = {
+  ...fixture,
+  asks: [
+    ...fixture.asks,
+    { call: null, created: iso(2 * HOUR), html: DEPLOY_FORM, id: 2, session: "Lead" },
+    { call: null, created: iso(48 * HOUR), html: KEY_FORM, id: 3, session: "Lead" },
+  ],
+};
+
+const approval = (id: number, requester: string) => ({
+  argv: ["merge", "admin", "ask", "--repo", "o/r", "--pr", "7"],
+  decided: null,
+  id,
+  requested: iso(HOUR),
+  requester,
+  requester_kind: "session",
+  state: "pending",
+  verb: "merge admin ask",
+  why: "an admin merge is the user's yes",
+  workspace: PROJECT,
+});
+
+let snapshot: unknown = ASKING;
+let approvals: unknown[] = [];
+let calls: Call[] = [];
+
+beforeEach(() => {
+  window.localStorage.clear();
+  snapshot = ASKING;
+  approvals = [];
+  calls = serve({
+    "GET /api/approvals": () => ({ approvals }),
+    "GET /api/node-approvals": () => ({ approvals: [] }),
+    "GET /api/snapshot": () => snapshot,
+    "POST /api/approvals/:id": ({ params }) => ({ id: Number(params.id), state: "approved" }),
+    "POST /api/asks/:id/answer": ({ params }) => ({ id: Number(params.id), state: "answered" }),
+  });
+});
+
+function renderButton() {
+  const root = createRootRoute({
+    component: () => (
+      <DockProvider main="Lead" project={PROJECT}>
+        <QuestionsButton />
+      </DockProvider>
+    ),
+  });
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <RouterProvider
+        router={createRouter({
+          history: createMemoryHistory({ initialEntries: ["/"] }),
+          routeTree: root,
+        })}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+async function openList() {
+  await userEvent.click(await screen.findByRole("button", { name: /waiting on you$/u }));
+  return await screen.findByRole("dialog", { name: "Questions" });
+}
+
+describe("the Questions button", () => {
+  it("counts every session's open asks in the warn tone and names the count with the vocabulary's word", async () => {
+    renderButton();
+    const button = await screen.findByRole("button", { name: "3 asks waiting on you" });
+    expect(button.className).toMatch(/\btext-warn\b/u);
+    expect(button.textContent).toBe("3");
+  });
+
+  it("counts the approvals still waiting with the asks, and says items", async () => {
+    approvals = [approval(7, "Ann")];
+    renderButton();
+    expect(await screen.findByRole("button", { name: "4 items waiting on you" })).toBeTruthy();
+  });
+
+  it("stays quiet with no count while nothing waits", async () => {
+    snapshot = { ...fixture, asks: [] };
+    renderButton();
+    const button = await screen.findByRole("button", { name: "Questions" });
+    expect(button.className).not.toMatch(/\btext-warn\b/u);
+    expect(button.textContent).toBe("");
+  });
+
+  it("says in one line that nothing waits when opened empty", async () => {
+    snapshot = { ...fixture, asks: [] };
+    renderButton();
+    await userEvent.click(await screen.findByRole("button", { name: "Questions" }));
+    expect(await screen.findByText("Nothing waits on you.")).toBeTruthy();
+  });
+});
+
+describe("the Questions list", () => {
+  it("lists the main session's asks first, each oldest first, then the approvals, with each question in prose only", async () => {
+    approvals = [approval(7, "Ann")];
+    renderButton();
+    const list = await openList();
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((r) => r.querySelector("p")?.textContent)).toEqual([
+      "Stripe's test key expired. Paste the new one?",
+      "Billing v2 is merged. Deploy it to production now?",
+      "Ship it?",
+      "Run merge admin ask for you?",
+    ]);
+    expect(rows[0]?.textContent).toMatch(/^Lead/u);
+    expect(rows[2]?.textContent).toMatch(/^Ann/u);
+  });
+
+  it("turns a question's age warn and semibold past a day only", async () => {
+    renderButton();
+    const list = await openList();
+    const age = (row: number) =>
+      within(within(list).getAllByRole("listitem")[row] as HTMLElement).getByText(/ago$/u);
+    expect(age(0)?.className).toMatch(/text-warn/u);
+    expect(age(0)?.className).toMatch(/font-semibold/u);
+    expect(age(1)?.className).not.toMatch(/text-warn/u);
+  });
+
+  it("answers a plain choice in one tap", async () => {
+    renderButton();
+    const list = await openList();
+    await userEvent.click(within(list).getByRole("button", { name: /^Now: /u }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        body: { data: { go: "now" } },
+        path: "/api/asks/2/answer",
+      }),
+    );
+  });
+
+  it("says beside its choices why a one-tap answer was refused, without a toast", async () => {
+    serve({
+      "GET /api/approvals": () => ({ approvals: [] }),
+      "GET /api/node-approvals": () => ({ approvals: [] }),
+      "GET /api/snapshot": () => snapshot,
+      "POST /api/asks/:id/answer": () =>
+        Response.json({ error: "Lead's session is gone" }, { status: 409 }),
+    });
+    renderButton();
+    const list = await openList();
+    await userEvent.click(within(list).getByRole("button", { name: /^Now: /u }));
+    expect((await within(list).findByRole("alert")).textContent).toMatch(/^Couldn't send “Now”: /u);
+    expect(lastNotice()?.kind).not.toBe("error");
+  });
+
+  it("opens the ask dialog from Answer when the ask has no one-tap answer, closing the list behind it", async () => {
+    renderButton();
+    const list = await openList();
+    await userEvent.click(within(list).getByRole("button", { name: /^Answer: Stripe/u }));
+    expect(await screen.findByRole("dialog", { name: /^Answer/u })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Questions" })).toBeNull();
+  });
+
+  it("approves an approval from its row", async () => {
+    approvals = [approval(7, "Ann")];
+    renderButton();
+    const list = await openList();
+    await userEvent.click(within(list).getByRole("button", { name: /^Approve: /u }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.path === "/api/approvals/7")).toMatchObject({
+        body: { decision: "approve" },
+        method: "POST",
+      }),
+    );
+  });
+
+  it("offers Cite on every row", async () => {
+    approvals = [approval(7, "Ann")];
+    renderButton();
+    const list = await openList();
+    expect(within(list).getAllByRole("button", { name: /^Cite/u })).toHaveLength(4);
+  });
+
+  it("has no ×: a question is dismissed only inside its dialog", async () => {
+    renderButton();
+    const list = await openList();
+    expect(within(list).queryByRole("button", { name: /^Dismiss/u })).toBeNull();
+  });
+});

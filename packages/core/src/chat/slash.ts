@@ -1,6 +1,6 @@
 /**
  * The composer's text commands: `/` at the start of the text names a command, `/skill:<name>` starting a later word
- * names a skill the agent expands there, `@` starting a word names a file, `$` starting a word names a ticket. The page runs
+ * names a skill the agent expands there, `@` starting a word names a file, `$` starting a word names a ticket, `%` starting a word names a dashboard item to cite. The page runs
  * four built-ins itself; the agent expands every other command from the prompt text.
  */
 
@@ -105,6 +105,20 @@ export function mentionToken(text: string, caret: number): { start: number; quer
   }
   const query = match[2] ?? "";
   return { query, start: caret - query.length - 1 };
+}
+
+/**
+ * The dashboard item typed so far after a `%` that starts the word under the caret, and where that `%` is; else null. A
+ * `%` inside a word (`50%`) or inside code is not one.
+ */
+export function itemToken(text: string, caret: number): { start: number; query: string } | null {
+  const match = /(^|\s)%([^\s%]*)$/u.exec(text.slice(0, caret));
+  if (match === null) {
+    return null;
+  }
+  const query = match[2] ?? "";
+  const start = caret - query.length - 1;
+  return inCode(text, start) ? null : { query, start };
 }
 
 /** Whether `caret` sits in code: an open ``` fence before it, or an odd count of backticks earlier on its line. */

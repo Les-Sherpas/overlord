@@ -1,0 +1,71 @@
+import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { snapshotOf } from "@overlord/api/testing/snapshot";
+import { describe, expect, it } from "vitest";
+import { dashboardCards } from "./cards";
+import { inQueue, lastSevenDays, mergeMix, openCount, taskMix } from "./metrics";
+
+const NOW = Date.parse("2027-01-15T12:00:00");
+const SNAPSHOT = snapshotOf(fixture);
+
+function withSubjects(subjects: { created: string | null; closed: string | null }[]) {
+  const base = SNAPSHOT.table.subjects[0];
+  if (base === undefined) {
+    throw new Error("the fixture has a ticket");
+  }
+  return {
+    ...SNAPSHOT,
+    table: {
+      ...SNAPSHOT.table,
+      subjects: subjects.map((s, i) => ({ ...base, ...s, slug: `t-${i}` })),
+    },
+  };
+}
+
+describe("the dashboard's numbers", () => {
+  it("puts each open task in one class, and counts no closed one", () => {
+    const mix = taskMix(SNAPSHOT);
+    const open = SNAPSHOT.table.subjects.filter((s) => s.closed === null).length;
+    expect(openCount(mix)).toBe(open);
+  });
+
+  it("buckets closed and opened tasks into the last seven local days, today last", () => {
+    const snapshot = withSubjects([
+      { closed: "2027-01-15T09:00:00", created: "2027-01-14T09:00:00" },
+      { closed: "2027-01-15T10:00:00", created: "2027-01-09T09:00:00" },
+      { closed: "2027-01-08T10:00:00", created: "2027-01-01T09:00:00" },
+    ]);
+    const days = lastSevenDays(snapshot, NOW);
+    expect(days).toHaveLength(7);
+    expect(days.map((d) => d.closed)).toEqual([0, 0, 0, 0, 0, 0, 2]);
+    expect(days.map((d) => d.opened)).toEqual([1, 0, 0, 0, 0, 1, 0]);
+  });
+
+  it("counts merge slots by where they stand and ignores cancelled and expired ones", () => {
+    const slot = { ...(SNAPSHOT.status?.merge_slots[0] ?? {}) };
+    const states = ["ordered", "preparing", "ready", "called", "merged", "cancelled", "expired"];
+    const snapshot = {
+      ...SNAPSHOT,
+      status: {
+        ...SNAPSHOT.status,
+        merge_slots: states.map((state) => ({ ...slot, state })),
+        review_waiting: 2,
+      },
+    } as typeof SNAPSHOT;
+    const mix = mergeMix(snapshot);
+    expect(mix).toEqual({ merged: 1, merging: 1, preparing: 2, ready: 1, reviews: 2 });
+    expect(inQueue(mix)).toBe(4);
+  });
+
+  it("draws no default card for a workspace with nothing to say", () => {
+    const quiet = {
+      ...withSubjects([]),
+      status: { ...SNAPSHOT.status, merge_slots: [] },
+    } as typeof SNAPSHOT;
+    expect(dashboardCards(quiet, [], NOW)).toEqual([]);
+  });
+
+  it("gives each card a `%` handle and its facts", () => {
+    const refs = dashboardCards(SNAPSHOT, [], NOW).map((c) => c.item.ref);
+    expect(refs[0]).toBe("tasks");
+  });
+});

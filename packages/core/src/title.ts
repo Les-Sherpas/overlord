@@ -6,6 +6,7 @@ import { word } from "./vocab";
 const TITLES: readonly (readonly [RegExp, string | ((v: Vocab) => string)])[] = [
   [/^\/tasks/u, (v) => word(v, "ticket", { many: true, sentence: true })],
   [/^\/inbox/u, "Inbox"],
+  [/^\/notes/u, "Notes"],
   [/^\/messages/u, "Messages"],
   [/^\/processes/u, "Processes"],
   [/^\/browser/u, "Browser"],

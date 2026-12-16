@@ -209,7 +209,7 @@ async function settledMap(canvasElement: HTMLElement) {
   });
   const log = within(canvasElement).getByRole("log");
   const panel = canvasElement.querySelector<HTMLElement>('[data-testid="panel"]') as HTMLElement;
-  const held = () => Number(panel.dataset["held"]);
+  const held = () => Number(panel.dataset.held);
   // Settled: no page landed for a few of the server's answers. Timed by hand, as `waitFor` also checks on every DOM
   // change, a page landing included.
   let last = -1;

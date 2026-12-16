@@ -145,6 +145,10 @@ export type PluginBridgeToFrame =
       plugin: PluginContext;
       theme: PluginThemeTokens;
       /**
+       * What this frame is drawn as: a dock tab, or a dashboard card (contract 1.5). Absent from a host before 1.5: a tab.
+       */
+      surface?: "tab" | "card";
+      /**
        * The kinds of permission the user allowed the plugin, e.g. `sessions.read`.
        */
       grants: string[];
@@ -310,6 +314,13 @@ export type PluginSessionEvent =
  */
 export type TranscriptRoleV1 =
   "user" | "assistant" | "thinking" | "tool" | "result" | "notice" | "ask" | "card" | "irc";
+/**
+ * What the screen is drawn as, which its page may answer with a compact layout (contract 1.5).
+ *
+ * This interface was referenced by `PluginBridge`'s JSON-Schema
+ * via the `definition` "PluginSurface".
+ */
+export type PluginSurface = "tab" | "card";
 
 /**
  * Both directions, for the one schema document the contract commits.

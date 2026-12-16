@@ -57,11 +57,11 @@ describe("a cited excerpt's source line", () => {
     fireEvent.click(screen.getByTitle("Show the cited message"));
     const row = screen.getByTestId("row");
     expect(scrolled).toEqual([{ options: { behavior: "smooth", block: "center" }, row }]);
-    expect(row.dataset["flash"]).toBe("");
+    expect(row.dataset.flash).toBe("");
     await vi.advanceTimersByTimeAsync(1599);
-    expect(row.dataset["flash"]).toBe("");
+    expect(row.dataset.flash).toBe("");
     await vi.advanceTimersByTimeAsync(1);
-    expect(row.dataset["flash"]).toBeUndefined();
+    expect(row.dataset.flash).toBeUndefined();
   });
 
   it("scrolls at once for one who asked for less motion", async () => {
@@ -76,7 +76,7 @@ describe("a cited excerpt's source line", () => {
     draw({ ...citation, source: { ...citation.source, key: "assistant:gone" } });
     await userEvent.click(screen.getByTitle("Show the cited message"));
     expect(scrolled).toEqual([]);
-    expect(screen.getByTestId("row").dataset["flash"]).toBeUndefined();
+    expect(screen.getByTestId("row").dataset.flash).toBeUndefined();
   });
 
   it("is no button for a citation that names no message", () => {
