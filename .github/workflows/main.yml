@@ -1,5 +1,5 @@
 # The main-branch gates, whose check runs overlordd's main-CI watch reads (`main / rust`, `main / web`). The release
-# workflow (`release.yml`) cuts releases from main and holds the only macOS job; these gate what lands there.
+# workflow (`release.yml`) cuts releases from main; these gate what lands there.
 #
 # A push to main cancels the run still going on the previous one (`concurrency`): only main's head is judged, and a
 # superseded run's cancelled checks are no verdict (crates/overlord/src/ci_main/github.rs, `CheckState::Cancelled`).
@@ -48,15 +48,13 @@ jobs:
           . scripts/ci/linux-env-rust.sh
           just check-light
       # What `just check`'s workspace clippy checks: every lint of every workspace target, any warning an error at the
-      # end of the build (`build.warnings`). The Mac-only overlord-app's bin outside its tests is no test target, so it
-      # is linted on its own.
+      # end of the build (`build.warnings`).
       - name: build, linted
         env:
           CARGO_BUILD_WARNINGS: deny
         run: |
           . scripts/ci/linux-env-rust.sh
           cargo llvm-cov nextest --locked --workspace --no-report -E 'none()' --no-tests=pass
-          cargo clippy --locked -p overlord-app -- -D warnings
       - name: just test
         run: |
           . scripts/ci/linux-env-rust.sh

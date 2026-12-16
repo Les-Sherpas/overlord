@@ -16,11 +16,7 @@ import process from "node:process";
 export const SIDECAR_SUFFIX = ".synthetic";
 
 /** Path prefixes whose files are product assets drawn by hand (icons, logos), never captures: no marker needed. */
-export const SYNTHETIC_ALLOWLIST: readonly string[] = [
-  "packaging/macos/app/",
-  "web/public/",
-  "web/src/assets/",
-];
+export const SYNTHETIC_ALLOWLIST: readonly string[] = ["web/public/", "web/src/assets/"];
 
 const MEDIA_EXTENSIONS: ReadonlySet<string> = new Set(
   [

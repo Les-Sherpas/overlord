@@ -366,7 +366,7 @@ fn is_zero(level: &u32) -> bool {
 /// The node's machine, as placement reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HostFacts {
-    /// Rust's `std::env::consts::OS`: `macos`, `linux`.
+    /// Rust's `std::env::consts::OS`: `linux`.
     pub os: String,
     /// Rust's `std::env::consts::ARCH`: `aarch64`, `x86_64`.
     pub arch: String,
@@ -580,8 +580,8 @@ pub enum Op {
     /// `git fetch` these refs from the central's remote.
     Fetch { refs: Vec<String> },
     /// Run `command`, approved by the `approve` of `request`; the node runs it only when its SHA-256 is the approved
-    /// one (`approval_mismatch` otherwise). A `sudo` in it asks for the password in the node's own dialog; the user
-    /// cancelling it is answered with `prompt_cancelled`.
+    /// one (`approval_mismatch` otherwise). The user denying or cancelling the node's confirm
+    /// is answered with `prompt_cancelled`.
     Run { request: String, command: String },
 }
 

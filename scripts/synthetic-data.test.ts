@@ -47,7 +47,6 @@ describe("needsSyntheticMarker", () => {
       "docs/pr/x/shot.png.synthetic",
       "web/public/icons/icon-512.png",
       "web/src/assets/source-icons/slack.svg",
-      "packaging/macos/app/AppIcon.jpg",
       "crates/overlord/src/seeding.rs",
     ]) {
       expect([path, needsSyntheticMarker(path)]).toEqual([path, false]);

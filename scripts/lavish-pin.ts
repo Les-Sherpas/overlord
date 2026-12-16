@@ -1,12 +1,11 @@
 /**
- * `bun scripts/lavish-pin.ts <x.y.z>`: the mechanical half of a lavish-axi pin bump (README "Requirements"), from the
+ * `bun scripts/lavish-pin.ts <x.y.z>`: the mechanical half of a lavish-axi pin bump, from the
  * repository root. Rewrites packaging/lavish/package.json, regenerates packaging/lavish/package-lock.json with the npm
- * the doctor finds (`$OVERLORD_ROOT/bin`, else `~/.local/share/overlord/bin`, then `PATH`), and writes the version and the
- * lockfile's sha256 into the `npm lavish-axi` row of packaging/pins.lock. Nothing is written unless the new lockfile is
+ * the doctor finds (`$OVERLORD_ROOT/bin`, else `~/.local/share/overlord/bin`, then `PATH`), and writes the version into
+ * the `npm lavish-axi` row of packaging/pins.lock. Nothing is written unless the new lockfile is
  * v3, pins lavish-axi at the version and gives every package its `integrity`.
  */
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -56,8 +55,8 @@ export function findNpm(root: string, path: string): string | undefined {
   return folders.map((folder) => join(folder, "npm")).find(isExecutable);
 }
 
-/** `pins` with the `npm lavish-axi` row's version and checksum replaced; throws when there is no such row. */
-export function repinRow(pins: string, version: string, sum: string): string {
+/** `pins` with the `npm lavish-axi` row's version replaced; throws when there is no such row. */
+export function repinRow(pins: string, version: string): string {
   let found = false;
   const text = pins
     .split("\n")
@@ -68,7 +67,6 @@ export function repinRow(pins: string, version: string, sum: string): string {
       }
       found = true;
       fields[2] = version;
-      fields[3] = sum;
       return fields.join(" ");
     })
     .join("\n");
@@ -100,7 +98,7 @@ async function slurp(path: string): Promise<string> {
   }
 }
 
-/** Bump the pin to `o.version`; answers the new row's `npm lavish-axi <version> <sha256>`. */
+/** Bump the pin to `o.version`; answers the new row's `npm lavish-axi <version>`. */
 export async function pin(o: Options): Promise<string> {
   if (!VERSION.test(o.version)) {
     throw new PinError(`'${o.version}' is no x.y.z`);
@@ -116,13 +114,11 @@ export async function pin(o: Options): Promise<string> {
   };
   const lockBefore = await slurp(target.lock);
   const pins = await slurp(target.pins);
-  repinRow(pins, o.version, "");
+  repinRow(pins, o.version);
   const path = o.env["PATH"] ?? "";
   const npm = findNpm(o.root, path);
   if (npm === undefined) {
-    throw new PinError(
-      `no npm in ${join(o.root, "bin")} or on PATH: run overlord doctor --host --fix`,
-    );
+    throw new PinError(`no npm in ${join(o.root, "bin")} or on PATH: install node`);
   }
   manifest.dependencies = { ...manifest.dependencies, "lavish-axi": o.version };
   const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
@@ -143,11 +139,10 @@ export async function pin(o: Options): Promise<string> {
     if (problem !== undefined) {
       throw new PinError(problem);
     }
-    const sum = createHash("sha256").update(lockText).digest("hex");
     await writeFile(target.manifest, manifestText);
     await writeFile(target.lock, lockText);
-    await writeFile(target.pins, repinRow(pins, o.version, sum));
-    return `npm lavish-axi ${o.version} ${sum}`;
+    await writeFile(target.pins, repinRow(pins, o.version));
+    return `npm lavish-axi ${o.version}`;
   } finally {
     await rm(work, { force: true, recursive: true });
   }

@@ -79,18 +79,11 @@ const PASSED: &[&str] = &[
     "HOME", "USER", "LOGNAME", "PATH", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ",
 ];
 
-/// The user's login shell: `$SHELL`, else the platform's default one.
+/// The user's login shell: `$SHELL`, else `/bin/sh`.
 fn login_shell(env: &Env) -> String {
-    env.get("SHELL").filter(|s| !s.is_empty()).map_or_else(
-        || {
-            if cfg!(target_os = "macos") {
-                "/bin/zsh".to_owned()
-            } else {
-                "/bin/sh".to_owned()
-            }
-        },
-        str::to_owned,
-    )
+    env.get("SHELL")
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| "/bin/sh".to_owned(), str::to_owned)
 }
 
 /// The shell a terminal at `place` runs: the user's login shell (`-l`) in `place.cwd`, with the [`PASSED`] variables,

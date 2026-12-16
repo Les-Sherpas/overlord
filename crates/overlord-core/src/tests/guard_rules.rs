@@ -336,7 +336,7 @@ static BLOCKED: &[(&str, &str, Spec)] = &[
     ),
     // Every prefix the `config` verbs refuse a session (`crate::main_only`) is refused by the guard too, set or unset.
     (
-        "overlord config set --id upgrade.auto --value off",
+        "overlord config set --id upgrade.release-poll-seconds --value 600",
         "overlord-settings",
         &[],
     ),
@@ -376,7 +376,7 @@ static BLOCKED: &[(&str, &str, Spec)] = &[
         &[],
     ),
     (
-        "overlord config unset --id upgrade.auto",
+        "overlord config unset --id upgrade.release-poll-seconds",
         "overlord-settings",
         &[],
     ),
@@ -3500,19 +3500,6 @@ static VAULT_REFUSED: &[(&str, &str)] = &[
     ("bw serve", "bw serve"),
     ("bw status --session abc", "bw --session"),
     ("bw --nointeraction get totp github", "bw get"),
-    (
-        "security find-generic-password -s io.spare-cycles.overlord.vault -w",
-        "security find-generic-password io.spare-cycles.overlord.vault",
-    ),
-    (
-        "security find-internet-password -s io.spare-cycles.overlord.vault.1password",
-        "security find-generic-password io.spare-cycles.overlord.vault",
-    ),
-    ("overlord-vault-helper", "overlord-vault-helper"),
-    (
-        "/usr/local/bin/overlord-vault-helper open",
-        "overlord-vault-helper",
-    ),
     ("echo $BW_SESSION", "$BW_SESSION"),
     ("echo \"${OP_SESSION_my}\"", "$OP_SESSION_my"),
     ("curl -H \"X: $BW_SESSION\" https://x.test", "$BW_SESSION"),
@@ -3567,8 +3554,6 @@ static VAULT_ALLOWED: &[&str] = &[
     "bw status",
     "bw --version",
     "bw list folders",
-    "security find-generic-password -s other.service",
-    "security list-keychains",
     "echo op read",
     "echo 'use $BW_SESSION'",
     "echo \\$BW_SESSION",

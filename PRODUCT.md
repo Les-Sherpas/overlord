@@ -8,11 +8,11 @@ web
 
 ## Users
 
-Owners who install overlord on their own Mac and run their own workspace: one owner per workspace, signed in to the web app with a passkey. Skill is mixed: some run coding agents from the CLI every day, others never touch the CLI and rely on the web app alone. They use it at a desk on the Mac (opened by `Overlord.app`) and from a phone.
+Owners who run overlord on their own server or on a Mac, through a Linux container, and run their own workspace: one owner per workspace, signed in to the web app with a passkey. Skill is mixed: some run coding agents from the CLI every day, others never touch the CLI and rely on the web app alone. They use it at a desk in the browser and from a phone.
 
 ## Product Purpose
 
-overlord runs a main session and the sessions it delegates to. The overlord daemon (`overlord daemon`) schedules and supervises them on the owner's Mac; the sessions message each other over omp's IRC, and the daemon tells them by notice what they must act on. The web app lets the owner watch and steer that workspace without a terminal. Success is the owner knowing at a glance whether work is moving or stuck, and acting on it in a few taps.
+overlord runs a main session and the sessions it delegates to. The overlord daemon (`overlord daemon`) schedules and supervises them on the owner's server; the sessions message each other over omp's IRC, and the daemon tells them by notice what they must act on. The web app lets the owner watch and steer that workspace without a terminal. Success is the owner knowing at a glance whether work is moving or stuck, and acting on it in a few taps.
 
 The owner opens the app for these jobs, in this order:
 
@@ -26,11 +26,11 @@ The merge queue (`/merge`) is a destination, but not a reason the owner opens th
 
 ## Positioning
 
-The owner talks to one main session, which plans, delegates to sessions, routes reviews to a reviewer pool and merges, while the daemon keeps every session alive on the owner's Mac. The web app is a supervisor's console for that hierarchy, not a chat client for a single session.
+The owner talks to one main session, which plans, delegates to sessions, routes reviews to a reviewer pool and merges, while the daemon keeps every session alive on the owner's server. The web app is a supervisor's console for that hierarchy, not a chat client for a single session.
 
 ## Operating Context
 
-- **Processes:** overlord runs natively on macOS as two LaunchAgents (`core`, `upgrade`). `Overlord.app` waits for the daemon and opens the web app.
+- **Processes:** overlord runs on Linux: from the apt package, as a compose stack, or in the container a Mac runs as a node. Docker or the package manager supervises the daemon.
 - **Messaging:** each session is an omp agent named after its session; `agent://peers?all` lists them and a `write` to `agent://<pid>` messages one. What the daemon, a verb or the panel tells a session is a notice, a prompt delivered into its omp.
 - **Serving:** the daemon serves the web app on `127.0.0.1:7380`. Its contract is `openapi.json`, generated from the Rust API (`just openapi`). The web app has one passkey subject, set by `OVERLORD_WEB_SUBJECT`.
 - **Data flow:** panel data comes from `GET /api/snapshot`, refetched every `panel.interval`. Session chats stream agent events over SSE.

@@ -1,6 +1,6 @@
 //! the user's restart of overlordd from the web app: `GET /restart` says when this run started and whether a restart is
 //! refused now; `POST /restart` (their session alone, audited, refusals included) asks overlordd to stop as on SIGTERM and
-//! exit, so its supervisor (the core `LaunchAgent`'s `supervise.sh`, the container's restart policy) starts it again
+//! exit, so its supervisor (systemd, the container's restart policy) starts it again
 //! ([`crate::rpc::hosting::Hosting::restart_requested`]). It answers 202 before overlordd goes down; the web app polls
 //! `GET /restart` until a later `started_ts` answers.
 
@@ -19,7 +19,7 @@ use crate::upgrade::panel::{UpgradeState, UpgradeStatus};
 const USER_ONLY: &str = "only the user's session restarts overlord from the web app";
 
 /// Why a restart is refused while `upgrade` stands: an upgrade the job took restarts overlord itself, and a restart
-/// now would cut its health check and roll it back.
+/// now would cut into it.
 fn restart_refusal(upgrade: &UpgradeStatus) -> Option<String> {
     (upgrade.state == UpgradeState::Running).then(|| match &upgrade.target {
         Some(target) => format!(

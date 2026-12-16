@@ -230,7 +230,7 @@ pub fn head_checks(
 }
 
 /// The checks of a head's rollup that gate it: every one whose name matches none of `ignored` (`merge.ignored-checks`,
-/// lowercased, `gh::ignored_checks`): the macOS workflows while that agent is down are neither red nor pending.
+/// lowercased, `gh::ignored_checks`).
 pub fn ci_gating(rollup: &[RollupItem], ignored: &[String]) -> Ci {
     let gating: Vec<RollupItem> = rollup
         .iter()

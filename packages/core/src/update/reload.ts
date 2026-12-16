@@ -17,8 +17,8 @@ export type ReloadFacts = {
   readonly servedBuild: string;
   /** The build this tab's last update reload aimed at; null when it made none. */
   readonly reloadedFor: string | null;
-  /** A person asked for the upgrade that shipped the served build (`upgradedByHandSince`). */
-  readonly byHand: boolean;
+  /** A person asked for the upgrade that shipped the served build (`upgradeRequestedSince`). */
+  readonly requested: boolean;
   /** The page holds something a reload would lose (`pageBusy`). */
   readonly busy: boolean;
 };
@@ -31,19 +31,19 @@ export function reloadDecision(facts: ReloadFacts): ReloadDecision {
   if (facts.servedBuild === facts.pageBuild || facts.reloadedFor === facts.servedBuild) {
     return "stay";
   }
-  return facts.byHand || !facts.busy ? "reload" : "defer";
+  return facts.requested || !facts.busy ? "reload" : "defer";
 }
 
 /**
- * Whether the newest upgrade was a person's request made since the page loaded: `requestedByHandTs` is the upgrade
- * status's `requested_by_hand_ts` (seconds), `pageLoadedMs` the page's start (milliseconds). An older request shipped
+ * Whether the newest upgrade was a person's request made since the page loaded: `lastRequestedTs` is the upgrade
+ * status's `last_requested_ts` (seconds), `pageLoadedMs` the page's start (milliseconds). An older request shipped
  * the build this page was drawn by, not the one it is offered.
  */
-export function upgradedByHandSince(
-  requestedByHandTs: number | null,
+export function upgradeRequestedSince(
+  lastRequestedTs: number | null,
   pageLoadedMs: number,
 ): boolean {
-  return requestedByHandTs !== null && requestedByHandTs * 1000 >= pageLoadedMs;
+  return lastRequestedTs !== null && lastRequestedTs * 1000 >= pageLoadedMs;
 }
 
 export type PageState = {

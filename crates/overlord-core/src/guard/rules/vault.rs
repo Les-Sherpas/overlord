@@ -9,8 +9,6 @@ use crate::guard::{Hit, Rule};
 
 use super::context::{assignment, hit};
 
-/// The keychain service name the node stores its vault session under.
-const KEYCHAIN_SERVICE: &str = "io.spare-cycles.overlord.vault";
 /// `op`'s options that take the next word, which must not read as its subcommand.
 const OP_VALUES: &[&str] = &["--account", "--config", "--format", "--session", "--vault"];
 /// `bw`'s options that take the next word.
@@ -82,25 +80,12 @@ fn bw_habit(args: &[String]) -> Option<Hit> {
     }
 }
 
-fn security_habit(args: &[String]) -> Option<Hit> {
-    let reads = args
-        .iter()
-        .any(|a| a == "find-generic-password" || a == "find-internet-password");
-    (reads && args.iter().any(|a| a.contains(KEYCHAIN_SERVICE))).then(|| {
-        caught(&format!(
-            "security find-generic-password {KEYCHAIN_SERVICE}"
-        ))
-    })
-}
-
 /// The refusal for the program `name` run with `args`, once wrappers and shells are unwrapped; `None` for any other
 /// program and for `op --version`, `op account list`, `op whoami`, `bw status`.
 pub fn vault_habit(name: &str, args: &[String]) -> Option<Hit> {
     match name {
         "op" => op_habit(args),
         "bw" => bw_habit(args),
-        "security" => security_habit(args),
-        "overlord-vault-helper" => Some(caught("overlord-vault-helper")),
         _ => None,
     }
 }

@@ -149,16 +149,9 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
         ("version", bare_verb("the installed version and commit (the running tree's version.json) and the newest release of Les-Sherpas/overlord, with its notes", vec![
             Opt::flag("no-fetch").help("report the last release check instead of asking GitHub"),
         ])),
-        ("upgrade", bare_verb("hand a release of Les-Sherpas/overlord to the upgrade job: the LaunchAgent on macOS, which downloads it, restarts overlord on it, and rolls back unless overlordd answers as it; overlord-upgrade.service on an apt server, which installs it with apt", vec![
+        ("upgrade", bare_verb("hand a release of Les-Sherpas/overlord to the upgrade job: overlord-upgrade.service on an apt server, which installs it with apt; overlord-stack-follow.service on a server's compose stack, which pulls its images", vec![
             Opt::string("ref").default_str("latest").help("latest, or a release version (X.Y.Z or vX.Y.Z)"),
             Opt::flag("check").help("resolve and report only; hands nothing off"),
-            Opt::flag("cancel").help("stop an armed upgrade before overlordd hands it off"),
-            Opt::flag("rollback").help("hand the job a return to the previous version"),
-            Opt::string("apply").help("the upgrade job's own step, outside the core job: install release <X.Y.Z> or rollback here, now"),
-            Opt::string("install").help("the installer's step: install the release tarball <file> into <root>/versions/<X.Y.Z> and link bin/ through current; restarts nothing"),
-            Opt::string("sums").help("with --install: the release's SHA256SUMS (default: SHA256SUMS beside the tarball)"),
-            Opt::string("root").help("with --install: the runtime root (default OVERLORD_ROOT, else ~/.local/share/overlord)"),
-            Opt::flag("activate").help("with --install: point current at it, and previous at the version current named"),
         ])),
         ("workspaces", db_verb("db: list workspaces, key and name (admin; no rows)", vec![])),
         ("init", keyed_verb("db: record a workspace and its main session (idempotent)", vec![
@@ -404,11 +397,9 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             Opt::flag("all").help("include closed tickets"),
             Opt::flag("json").help("return the machine-readable JSON (workspace, tickets, sessions) instead of Markdown"),
         ])),
-        ("doctor", bare_verb("replay check and shadow diff of a COPY of overlord.db (facts slice 1): --seed seeds new rows, --repair rebuilds the shadow tables; --host checks this Mac's tools", vec![
+        ("doctor", bare_verb("replay check and shadow diff of a COPY of overlord.db (facts slice 1): --seed seeds new rows, --repair rebuilds the shadow tables; --host checks this host's tools", vec![
             Opt::string("db").help("the overlord.db copy to check; the live db is refused"),
-            Opt::flag("host").help("check this Mac's tools against packaging/pins.lock and the provider instead; exits 1 when a hard tool is missing or too old"),
-            Opt::flag("fix").help("with --host: install the pinned version of each tool that is missing, too old or another version"),
-            Opt::string("tool").help("with --fix: only this tool"),
+            Opt::flag("host").help("check this host's tools against packaging/pins.lock and the provider instead; exits 1 when a hard tool is missing or too old"),
             Opt::flag("json").help("every diff, not the first 20"),
             Opt::flag("repair").help("rebuild the shadow tables from the log when the replay check fails"),
             Opt::flag("seed").help("append a seed for each row with no fact yet"),

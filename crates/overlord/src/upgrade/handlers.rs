@@ -12,7 +12,7 @@ use crate::cron::seed::{CronSeed, ensure_host_cron};
 use crate::jobs::{JobDeps, JobHandler, JobPayload, handler, payload_key};
 use crate::store::workspaces::host_workspace;
 
-/// `upgrade.advise`: is a newer release out, and the countdown or the handoff that follows from it. Payload
+/// `upgrade.advise`: is a newer release out, and has the upgrade job finished the one handed to it. Payload
 /// `{key}`; `{summary}`.
 pub async fn upgrade_advise(p: JobPayload, deps: JobDeps) -> Result<Value, Error> {
     let key = payload_key(&p);

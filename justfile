@@ -1,5 +1,5 @@
-# Rust coverage counts the product code: the test-only crate and the two `main.rs` entry points (a 10-line wrapper over
-# overlord::client::main, and Overlord.app's exec of its launcher script) stay out. Test code is not counted: llvm-cov
+# Rust coverage counts the product code: the test-only crate and the `main.rs` entry point (a 10-line wrapper over
+# overlord::client::main) stay out. Test code is not counted: llvm-cov
 # leaves out `src/tests/`, and scripts/coverage-table.ts drops the inline `#[cfg(test)] mod tests` functions.
 cov_ignore := 'crates/overlord-testkit/|crates/[^/]+/src/main\.rs$'
 # The floor, in percent of lines, of each side (Rust workspace, web/src, extension/) and of all three together. The
@@ -21,7 +21,6 @@ test:
     just --justfile "{{justfile()}}" coverage-extension || status=$?
     bun test "{{justfile_directory()}}/scripts" || status=$?
     bun test "{{justfile_directory()}}/plugin-sdk" || status=$?
-    python3 -m unittest discover -s "{{justfile_directory()}}/scripts/release" -p 'test_*.py' || status=$?
     if [ "$status" -ne 0 ]; then exit "$status"; fi
     just --justfile "{{justfile()}}" coverage-rust-report
 
@@ -78,13 +77,6 @@ check-light:
     tree="$(cargo tree --locked -p overlord -e normal,features -i overlord-db)" && ! printf '%s' "$tree" | grep unsynced
     bun run check
 
-# No pull request runs on macOS (`release / macos` is the only macOS job), so this is what catches a `#[cfg(target_os =
-# "linux")]` item reached from code built on macOS before a release does.
-[doc("cargo check of every workspace target for aarch64-apple-darwin on Linux: the C deps' build scripts get scripts/ci/macos-check-stub-cc.sh, since nothing links")]
-check-macos:
-    rustup target add aarch64-apple-darwin
-    CC_aarch64_apple_darwin="$PWD/scripts/ci/macos-check-stub-cc.sh" CXX_aarch64_apple_darwin="$PWD/scripts/ci/macos-check-stub-cc.sh" AR_aarch64_apple_darwin=ar cargo check --locked --workspace --all-targets --target aarch64-apple-darwin
-
 [doc("The leak gate CI runs on a pull request (.github/workflows/pr.yml), against the merge base of HEAD and BASE: gitleaks over the commits when it is on PATH, then scripts/synthetic-data.ts over the changed files")]
 leaks base="origin/main":
     #!/usr/bin/env bash
@@ -139,28 +131,19 @@ build:
     cargo build --locked --release -p overlord --bin overlord
 
 # The mechanical half of a lavish-axi pin bump; README "Requirements" lists the other steps.
-[doc("Pin lavish-axi at <version>: rewrite packaging/lavish/package.json, regenerate its lockfile with the found npm, write the version and the lockfile's sha256 into the `npm lavish-axi` row of packaging/pins.lock")]
+[doc("Pin lavish-axi at <version>: rewrite packaging/lavish/package.json, regenerate its lockfile with the found npm, write the version into the `npm lavish-axi` row of packaging/pins.lock")]
 lavish-pin version:
     bun scripts/lavish-pin.ts {{ quote(version) }}
 
-# lavish-axi <version> (default: the pin) into <root>. The pin goes through `overlord doctor --host --fix --tool lavish-axi`,
-# the installer every Overlord host runs; any other version through scripts/lavish-install.ts, from a lockfile npm
-# generates now, with nothing under packaging/ touched. The doctor's exit code also reports tools that have nothing to do
-# with lavish (a missing hard tool in the temporary root), so what is checked is the install itself; its report is shown
-# only when that fails.
+# lavish-axi <version> (default: the pin) into <root>, through scripts/lavish-install.ts, from a lockfile npm generates
+# now, with nothing under packaging/ touched.
 [private]
 _lavish-install root version="":
     #!/usr/bin/env bash
     set -euo pipefail
     root={{ quote(root) }} version={{ quote(version) }}
     pin=$(awk '$1 == "npm" && $2 == "lavish-axi" { print $3 }' packaging/pins.lock)
-    if [ -z "$version" ] || [ "$version" = "$pin" ]; then
-      said=$(OVERLORD_ROOT="$root" cargo run --locked -q -p overlord --bin overlord -- doctor --host --fix --tool lavish-axi 2>&1 || true)
-      [ -f "$root/tools/lavish-axi-$pin/node_modules/lavish-axi/dist/cli.mjs" ] || { echo "$said" >&2; echo "_lavish-install: lavish-axi $pin was not installed" >&2; exit 1; }
-      echo "$said" | grep '^fixed: lavish-axi' || true
-    else
-      bun scripts/lavish-install.ts "$version" "$root"
-    fi
+    bun scripts/lavish-install.ts "${version:-$pin}" "$root"
 
 [doc("Re-record crates/overlord/tests/fixtures/lavish/<pinned version>/ from the pin, installed into a temporary root (scripts/lavish-record.sh); review the diff, a changed route, message or injected tag shows there first")]
 lavish-record:
@@ -313,92 +296,3 @@ web-storybook:
 [doc('Build the static Storybook into web/storybook-static')]
 web-storybook-build:
     bun run build-storybook
-
-# ── overlord native on this Mac (packaging/macos) ───────────────────────────────────────────────────────────────────
-# The runtime under ~/.local/share/overlord (OVERLORD_ROOT): GitHub Releases of Les-Sherpas/overlord only, two
-# LaunchAgents in gui/$(id -u), and Overlord.app. Nothing installed reads this checkout.
-
-[group('mac')]
-[doc("Install the newest release when none is installed (--latest: even when one is), then load the LaunchAgents")]
-install *args:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # The release's signature is checked by Overlord.app's executable (`Overlord verify-release`), built here.
-    cargo build --locked --release -p overlord-app
-    OVERLORD_RELEASE_VERIFIER="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)/release/overlord-app" \
-      packaging/macos/install {{ args }}
-
-[group('mac')]
-[doc("Hand release <version> (default latest) to the upgrade job: it downloads, restarts, and rolls back on failure")]
-upgrade version="latest":
-    "$HOME/.local/bin/overlord" upgrade --ref {{ version }}
-
-[group('mac')]
-[doc("Uninstall: the LaunchAgents, the runtime and ~/.local/bin/overlord; state stays")]
-remove:
-    packaging/macos/uninstall
-    rm -rf "${OVERLORD_ROOT:-$HOME/.local/share/overlord}"
-    rm -f "$HOME/.local/bin/overlord"
-
-[group('release')]
-[doc("The release tarball and SHA256SUMS of this checkout's HEAD into <out>, as CI builds them (version: Cargo.toml's)")]
-release-build out *args:
-    scripts/cut-release.py build {{ args }} "{{ out }}"
-
-# Cut a release from this Mac in place of release-please, release-build and homebrew-tap: bump + CHANGELOG + Cargo
-# versions + release commit and vX.Y.Z tag, the GitHub release, the runtime tarball and SHA256SUMS, Overlord-X.Y.Z.zip,
-# then the Les Sherpas tap. Every step checks the remote first, so an interrupted cut resumes where it stopped; each is
-# also a recipe of its own. The release PR is merged through a merge slot, never from here (--self-merge, for a human, merges it
-# from the script); `release-cut <version>` again then finds the release commit on main and only tags it. Identities: OVERLORD_RELEASE_GH_ACCOUNT writes Les-Sherpas/overlord,
-# OVERLORD_TAP_GH_ACCOUNT pushes Les-Sherpas/homebrew-tap. Every release-* recipe takes --agent in *args: no live
-# display, one JSON report at the end.
-release-cut version="auto" *args:
-    scripts/cut-release.py all --version "{{version}}" {{args}}
-
-# Version, CHANGELOG, Cargo.toml and Cargo.lock, the release commit and tag, pushed. Prints the version it cut.
-release-bump version="auto" *args:
-    scripts/cut-release.py bump --version "{{version}}" {{args}}
-
-# The GitHub release, its notes the changelog entry.
-release-publish version="auto" *args:
-    scripts/cut-release.py publish --version "{{version}}" {{args}}
-
-# overlord-X.Y.Z-darwin-arm64.tar.gz and SHA256SUMS at the tag, checked, attached.
-release-runtime version="auto" *args:
-    scripts/cut-release.py runtime --version "{{version}}" {{args}}
-
-# Overlord-X.Y.Z.zip: the app built at the version, signed, checked, attached with its SHA256SUMS line.
-release-app version="auto" *args:
-    scripts/cut-release.py app --version "{{version}}" {{args}}
-
-# The zip, the runtime tarball and SHA256SUMS to the tap's overlord-vX.Y.Z release, and Casks/overlord.rb pointed at it.
-release-tap version="auto" *args:
-    scripts/cut-release.py tap --version "{{version}}" {{args}}
-
-# A scratch install never touches the live one: its runtime is <dir>/root, its state <dir>/state, its jobs are labelled
-# .scratch. It installs a dev build of this checkout's HEAD (committed: the build exports the commit, not the working
-# tree), the only place a build that is no release ever runs.
-[group('mac')]
-[doc('The same jobs as .scratch labels from a dev build of HEAD, with <dir>/root, <dir>/state and port 17380')]
-scratch dir *args:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    mkdir -p "{{ dir }}/dist"
-    root=$(cd "{{ dir }}" && pwd -P)
-    packaging/release/build.sh {{ args }} "$root/dist"
-    packaging/macos/install --scratch "$root" --tarball "$(ls "$root"/dist/overlord-*-darwin-arm64.tar.gz | tail -n 1)" --sums "$root/dist/SHA256SUMS"
-
-[group('mac')]
-[doc('Boot out and remove the LaunchAgents; state and runtime stay')]
-mac-uninstall:
-    packaging/macos/uninstall
-
-[group('mac')]
-[doc('Boot out and remove the .scratch LaunchAgents; <dir> stays')]
-uninstall-scratch dir:
-    packaging/macos/uninstall --scratch "{{ dir }}"
-
-[group('mac')]
-[doc('Assemble Overlord.app into <out>, signed ad hoc')]
-mac-app out:
-    packaging/macos/build-app.sh "{{ out }}"

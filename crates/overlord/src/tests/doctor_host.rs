@@ -1,5 +1,5 @@
 //! `overlord doctor --host`: every tool of `packaging/pins.lock` at its pinned version, what is missing, too old or another
-//! version, the exact command that fixes each, and whether the provider answers (which never fails the check). Every
+//! version, where each comes from, and whether the provider answers (which never fails the check). Every
 //! probe is injected, so nothing here reads the host; the `SystemHost` cases run its probes on a temp `PATH` and root.
 
 use std::collections::BTreeSet;
@@ -14,17 +14,13 @@ use overlord_core::Env;
 use overlord_core::exec::{FakeExec, Ran};
 use overlord_testkit::fake_anthropic::{FakeAnthropic, refused_origin};
 
-/// Every pin the doctor checks on this host: what is installed or provided as a program; macOS's own parts only on macOS.
+/// What the doctor says about a tool off its pin that nothing but the image or the deb provides.
+const IMAGE_PROVIDES: &str =
+    "provided by the server image or the deb: rebuild or pull the image, or upgrade the package";
+
+/// Every pin the doctor checks on this host.
 fn checked() -> Vec<&'static Pin> {
-    tool_pins::all()
-        .iter()
-        .filter(|p| {
-            matches!(
-                p.kind,
-                Kind::Binary | Kind::App | Kind::Toolchain | Kind::System | Kind::Npm
-            ) && (cfg!(target_os = "macos") || !p.macos_only())
-        })
-        .collect()
+    tool_pins::all().iter().collect()
 }
 
 /// A host with every tool at its pinned version, but `missing` and the versions `says` overrides (by tool name).
@@ -131,7 +127,7 @@ fn every_tool_at_its_pin_is_ok_with_nothing_to_fix() {
             .iter()
             .all(|r| r.status == Status::Ok && r.fix.is_none())
     );
-    assert!(!render_host(&report).contains("--fix"));
+    assert!(!render_host(&report).contains("provided by"));
 }
 
 #[test]
@@ -141,13 +137,10 @@ fn a_missing_tool_only_one_feature_needs_is_reported_with_its_fix_and_passes_the
     let fd = row(&report, "fd");
     assert_eq!((fd.found, fd.status), (false, Status::Missing));
     assert_eq!(fd.need, "agents");
-    assert_eq!(
-        fd.fix.as_deref(),
-        Some("overlord doctor --host --fix --tool fd")
-    );
+    assert_eq!(fd.fix.as_deref(), Some(IMAGE_PROVIDES));
     let text = render_host(&report);
     assert!(
-        text.contains("\nfd: overlord doctor --host --fix --tool fd\n"),
+        text.contains(&format!("\nfd: {IMAGE_PROVIDES}\n")),
         "{text}"
     );
     let squeezed: Vec<String> = text
@@ -162,22 +155,14 @@ fn a_missing_tool_only_one_feature_needs_is_reported_with_its_fix_and_passes_the
 
 #[test]
 fn a_missing_hard_tool_fails_the_check() {
-    let macos_only = ["launchctl"];
-    for tool in ["gh", "just", "omp", "git"]
-        .into_iter()
-        .chain(macos_only.into_iter().filter(|_| cfg!(target_os = "macos")))
-    {
+    for tool in ["gh", "just", "omp", "git"] {
         let report = doctor_host(&Deps::new().missing(&[tool]));
         assert!(!report.ok, "{tool}");
         assert_eq!(row(&report, tool).status, Status::Missing);
         assert_eq!(row(&report, tool).need, "hard");
     }
     let git = doctor_host(&Deps::new().missing(&["git"]));
-    assert_eq!(
-        row(&git, "git").fix.as_deref(),
-        Some("xcode-command-line-tools: xcode-select --install")
-    );
-    assert!(!row(&git, "git").fixable);
+    assert_eq!(row(&git, "git").fix.as_deref(), Some("apt install git"));
 }
 
 #[test]
@@ -190,13 +175,12 @@ fn an_omp_below_its_minimum_is_too_old_and_fails_with_omps_own_install_as_the_fi
         (Status::TooOld, Some("19.0.0"))
     );
     assert_eq!(omp.fix.as_deref(), Some(crate::omp::OMP_INSTALL));
-    assert!(!omp.fixable, "overlord never installs omp");
     assert!(render_host(&report).contains("TOO OLD"));
 }
 
 #[test]
 fn an_omp_at_any_version_from_its_minimum_is_ok_since_omp_upgrades_itself() {
-    for said in ["omp/19.4.0 darwin-arm64 bun-1.3", "omp/99.0.0"] {
+    for said in ["omp/19.4.0 linux-arm64 bun-1.3", "omp/99.0.0"] {
         let report = doctor_host(&Deps::new().version("omp", said));
         assert!(report.ok);
         assert_eq!(row(&report, "omp").status, Status::Ok, "{said}");
@@ -213,21 +197,6 @@ fn a_version_that_is_not_the_pin_but_passes_the_minimum_is_a_mismatch_that_does_
 }
 
 #[test]
-fn a_mimic_inside_the_rows_accept_range_is_ok_and_past_it_a_mismatch() {
-    if !cfg!(target_os = "macos") {
-        return;
-    }
-    // Mimic ships often: `accept=^1.12.0` takes every later 1.x without a mismatch, while the row keeps the one
-    // version and sha256 `--fix` installs.
-    let later = doctor_host(&Deps::new().version("mimic", "1.13.4"));
-    assert!(later.ok);
-    assert_eq!(row(&later, "mimic").status, Status::Ok);
-    let next = doctor_host(&Deps::new().version("mimic", "2.0.0"));
-    assert!(next.ok);
-    assert_eq!(row(&next, "mimic").status, Status::Mismatch);
-}
-
-#[test]
 fn a_version_that_does_not_parse_is_unknown_and_a_mismatch() {
     let report = doctor_host(&Deps::new().version("omp", "omp dev"));
     let omp = row(&report, "omp");
@@ -239,38 +208,15 @@ fn a_version_that_does_not_parse_is_unknown_and_a_mismatch() {
 }
 
 #[test]
-fn macos_tools_without_a_version_pass_when_found_and_bun_is_fixed_by_the_runtime() {
-    let report = doctor_host(&Deps::new().version("launchctl", "usage: launchctl"));
-    if cfg!(target_os = "macos") {
-        let launchctl = row(&report, "launchctl");
-        assert_eq!((launchctl.found, launchctl.status), (true, Status::Ok));
-    } else {
-        // Off macOS it is not checked at all.
-        assert!(report.rows.iter().all(|r| r.tool != "launchctl"));
-    }
+fn bun_is_fixed_by_the_runtime() {
     let bun = doctor_host(&Deps::new().version("bun", "1.0.0"));
     let bun = row(&bun, "bun");
     assert_eq!(bun.status, Status::TooOld);
-    assert!(!bun.fixable);
     assert!(
         bun.fix
             .as_deref()
-            .is_some_and(|f| f.contains("packaging/macos/install"))
+            .is_some_and(|f| f.contains("runtime image"))
     );
-}
-
-#[test]
-fn off_macos_mimic_app_is_never_reported_missing_its_hub_is_asked_instead() {
-    // A server's Mimic is its own service (the compose stack's `mimic` container): no /Applications/Mimic.app, and
-    // `doctor --host --fix --tool mimic` would install nothing there. Only the provider check asks it.
-    let report = doctor_host(&Deps::new().missing(&["mimic"]));
-    let text = render_host(&report);
-    if cfg!(target_os = "macos") {
-        assert_eq!(row(&report, "mimic").status, Status::Missing);
-    } else {
-        assert!(report.rows.iter().all(|r| r.tool != "mimic"), "{text}");
-        assert!(!text.contains("--tool mimic"), "{text}");
-    }
 }
 
 #[test]
@@ -285,15 +231,12 @@ fn an_os_tool_is_found_or_not_whatever_its_version() {
 }
 
 #[test]
-fn the_toolchain_and_the_app_are_read_through_their_own_commands() {
+fn the_toolchain_is_read_through_its_own_command() {
     let report = doctor_host(
         &Deps::new()
             .missing(&["mimic"])
             .version("cargo", "cargo 1.99.0"),
     );
-    if cfg!(target_os = "macos") {
-        assert_eq!(row(&report, "mimic").status, Status::Missing);
-    }
     assert_eq!(row(&report, "cargo").status, Status::TooOld);
     assert_eq!(row(&report, "cargo").pinned, "1.100.1");
     assert!(report.ok);
@@ -354,24 +297,14 @@ fn a_library_the_images_own_binary_cannot_load_is_named_with_its_package() {
 }
 
 #[test]
-fn vigie_is_a_feature_tool_the_doctor_reports_and_installs_by_name_and_never_fails_on() {
+fn vigie_is_a_feature_tool_the_doctor_reports_and_never_fails_on() {
     let report = doctor_host(&Deps::new().missing(&["vigie"]));
     let vigie = row(&report, "vigie");
     assert_eq!(vigie.status, Status::Missing);
     assert_eq!(vigie.need, "vigie");
-    assert!(vigie.fixable);
-    assert_eq!(
-        vigie.fix.as_deref(),
-        Some("overlord doctor --host --fix --tool vigie")
-    );
+    assert_eq!(vigie.fix.as_deref(), Some(IMAGE_PROVIDES));
     assert!(report.ok);
-    let pin = tool_pins::get(Kind::Binary, "vigie").unwrap();
-    assert!(
-        pin.url().starts_with("gh:Les-Sherpas/vigie@v"),
-        "{}",
-        pin.url()
-    );
-    assert_eq!(pin.bins(), ["vigie", "vigied"]);
+    assert!(tool_pins::get(Kind::Binary, "vigie").is_some());
 }
 
 #[test]
@@ -387,7 +320,7 @@ fn the_table_has_a_header_and_a_fix_line_for_each_tool_off_its_pin_then_the_prov
     );
     assert!(lines.contains(&"provider: ok (fake lists 1 models)"));
     assert_eq!(
-        lines.iter().filter(|l| l.contains("--fix --tool")).count(),
+        lines.iter().filter(|l| l.contains(IMAGE_PROVIDES)).count(),
         1,
         "{text}"
     );

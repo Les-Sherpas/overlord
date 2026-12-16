@@ -302,12 +302,9 @@ pub trait StatusSections: Send + Sync + fmt::Debug {
 pub struct Sections;
 
 impl StatusSections for Sections {
-    /// `behindNote`: the installed version against the newest release the last check of the host's channel found.
+    /// `behindNote`: the installed version against the newest release the last check found.
     fn upgrade_behind<'a>(&'a self, s: &'a Swarm) -> BoxFuture<'a, Option<String>> {
-        Box::pin(async move {
-            let channel = crate::upgrade::channel::host_channel_in(&s.db(), &s.env)?;
-            Ok(crate::upgrade::behind::behind_note(&s.env, channel))
-        })
+        Box::pin(async move { Ok(crate::upgrade::behind::behind_note(&s.env)) })
     }
 
     /// Vigie's scouts (`GET /v1/scouts`); none while Vigie is off or does not answer.

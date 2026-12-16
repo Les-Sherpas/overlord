@@ -312,8 +312,8 @@ fn config_set_as(session: &str, id: &str) -> (i32, String) {
 #[test]
 fn a_main_only_setting_is_refused_to_a_worker_with_its_main_only_reason_and_the_main_session_sets_it()
  {
-    assert!(overlord_core::main_only::main_only("upgrade.auto").is_some());
-    let (code, out) = config_set_as("Ann", "upgrade.auto");
+    assert!(overlord_core::main_only::main_only("panel.section.todos").is_some());
+    let (code, out) = config_set_as("Ann", "panel.section.todos");
     assert_eq!(code, 1, "{out}");
     assert!(
         out.contains(
@@ -321,7 +321,7 @@ fn a_main_only_setting_is_refused_to_a_worker_with_its_main_only_reason_and_the_
         ),
         "{out}"
     );
-    let (code, out) = config_set_as("Lead", "upgrade.auto");
+    let (code, out) = config_set_as("Lead", "panel.section.todos");
     assert_eq!(code, 0, "{out}");
     let row: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(row["value"], "on", "{out}");

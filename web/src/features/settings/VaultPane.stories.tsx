@@ -57,7 +57,7 @@ const POPULATED: VaultView = {
       online: true,
       upgrade: {
         at: NOW_S - 600,
-        detail: "sha256: overlord-10.19.0-darwin-arm64.tar.gz is 3f9a…, SHA256SUMS says 07c1…",
+        detail: "the upgrade unit overlord-upgrade.path did not start overlord-upgrade.service within 30s",
         state: "failed",
         version: "10.19.0",
       },

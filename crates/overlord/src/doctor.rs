@@ -2,7 +2,6 @@
 //! `overlord_db::state`), and the host check ([`host`]). The copy check refuses the live db before anything opens it;
 //! it never opens the default db on its way in either.
 
-pub mod fix;
 pub mod host;
 
 use std::path::{Path, PathBuf};

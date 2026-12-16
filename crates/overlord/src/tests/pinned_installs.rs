@@ -27,7 +27,7 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 fn scanned() -> Vec<(String, String)> {
     let root = repo();
     let mut files: Vec<PathBuf> = vec![root.join("justfile")];
-    for entry in std::fs::read_dir(root.join("packaging/macos"))
+    for entry in std::fs::read_dir(root.join("packaging/linux"))
         .unwrap()
         .flatten()
     {
@@ -172,20 +172,6 @@ fn the_scan_flags_each_unversioned_form_and_passes_the_versioned_one() {
 }
 
 #[test]
-fn every_download_url_carries_its_version_and_never_a_moving_target() {
-    for pin in tool_pins::all()
-        .iter()
-        .filter(|p| matches!(p.kind, Kind::Binary | Kind::App))
-    {
-        let url = pin.url();
-        assert!(url.contains(&pin.version), "{}: {url}", pin.name);
-        for moving in ["/latest", "/main/", "/master/", "nightly"] {
-            assert!(!url.contains(moving), "{}: {url}", pin.name);
-        }
-    }
-}
-
-#[test]
 fn the_cargo_pin_is_the_toolchain_file_and_omps_minimum_is_not_above_its_pin() {
     let toolchain = std::fs::read_to_string(repo().join("rust-toolchain.toml")).unwrap();
     let channel = Regex::new(r#"channel\s*=\s*"([^"]+)""#)
@@ -198,15 +184,6 @@ fn the_cargo_pin_is_the_toolchain_file_and_omps_minimum_is_not_above_its_pin() {
         cargo.version, channel,
         "pins.lock and rust-toolchain.toml name one rust"
     );
-    let components = Regex::new(r"components\s*=\s*\[([^\]]*)\]")
-        .unwrap()
-        .captures(&toolchain)
-        .unwrap()[1]
-        .split(',')
-        .map(|c| c.trim().trim_matches('"').to_owned())
-        .collect::<Vec<_>>()
-        .join(",");
-    assert_eq!(cargo.attrs.get("components"), Some(&components));
     let omp = tool_pins::get(Kind::Binary, "omp").unwrap();
     assert!(crate::doctor::host::at_least(&omp.version, omp.min()));
 }

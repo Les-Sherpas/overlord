@@ -119,7 +119,7 @@ impl Probe for NodeProbe {
                 exec_mode: self.caps.exec,
             },
             host: HostFacts {
-                os: "macos".to_owned(),
+                os: "linux".to_owned(),
                 arch: "aarch64".to_owned(),
                 cpus: 8,
                 memory_total_bytes: FAKE_NODE_FREE_BYTES,

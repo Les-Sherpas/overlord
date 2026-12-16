@@ -16,7 +16,7 @@
 //!    the flags it lists for it, no stdin; the program is taken from [`SYSTEM_BIN`] only.
 //! 3. Anything else runs only once the user approved it on the node itself ([`super::local_approval`]): a dialog
 //!    showing the full argv, its directory, its stdin and that the central asked for it, then Touch ID or the Mac
-//!    password. A node with no such confirm (not macOS, no helper) runs the allowlist alone.
+//!    password. A node with no such confirm (no Mac helper socket) runs the allowlist alone.
 //!
 //! The central changes `nodes.exec` only by asking the node (`exec_mode`, [`NodeExecs::set_mode`]): a change up
 //! [`ExecMode`]'s order (more runs unattended) is written only once the user approved it in the same confirm; a change
@@ -680,7 +680,7 @@ impl NodeExecs {
             Confirmed::Unavailable => (
                 "unavailable",
                 kept(&format!(
-                    "this node has no local approver (overlord-vault-helper on macOS, with Touch ID or a Mac \
+                    "this node has no local approver (the Mac's helper, with Touch ID or a Mac \
                      password) to approve it: its user sets it in {} on the node itself",
                     crate::config::daemon::DaemonFile::of(&self.env)
                         .path()
@@ -791,7 +791,7 @@ fn mode_confirm_text(central: &str, change: &ExecModeBody, now: ExecMode) -> Str
 fn unavailable_why() -> String {
     let programs: Vec<&str> = READ_ONLY.iter().map(|entry| entry.program).collect();
     format!(
-        "this node has no local approver (overlord-vault-helper on macOS, with Touch ID or a Mac password), and a \
+        "this node has no local approver (the Mac's helper, with Touch ID or a Mac password), and a \
          `node exec` runs on a node only once its user approves it there: only the read-only allowlist runs \
          unattended ({}, as argv with their listed flags and no stdin)",
         programs.join(", ")

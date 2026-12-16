@@ -1,4 +1,4 @@
-//! overlordd's open files. launchd starts a `LaunchAgent` with a soft limit of 256, and overlordd holds about four per
+//! overlordd's open files. A process starts with a soft limit as low as 1024, and overlordd holds about four per
 //! session (its child's pipes, its MCP socket) on top of its db handles: past ~50 sessions every open fails with
 //! « Too many open files (os error 24) », the db's included. [`raise_limit`] lifts the soft limit at the daemon's start,
 //! whatever job or script launched it; [`FdWatchLoop`] logs an error and raises a host alert on every panel while the
@@ -15,8 +15,7 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use super::Loop;
 use crate::store::host_alerts;
 
-/// The soft limits [`raise_limit`] tries, in order, each capped by the hard limit. macOS refuses (EINVAL) a soft limit
-/// above `kern.maxfilesperproc`, which is 10240 or more.
+/// The soft limits [`raise_limit`] tries, in order, each capped by the hard limit.
 const WANTED: [u64; 2] = [65_536, 10_240];
 
 /// The share of the soft limit past which the open files are an alert.

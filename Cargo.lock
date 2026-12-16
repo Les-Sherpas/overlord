@@ -1623,12 +1623,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hmac-sha256"
-version = "1.1.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ad320b3b96fb2a455a0726d16efe0a5afdbd34b71dea5bc53b05ea057714d4e"
-
-[[package]]
 name = "hpke"
 version = "0.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2356,12 +2350,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
-name = "lzma-rust2"
-version = "0.15.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e20f57f9918e5bd7bc58c22cdd70a6afc7375d4dd9683af5f2b34bd3d2bba619"
-
-[[package]]
 name = "macro_rules_attribute"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2898,7 +2886,6 @@ dependencies = [
  "ort-sys",
  "smallvec",
  "tracing",
- "ureq",
 ]
 
 [[package]]
@@ -2906,11 +2893,6 @@ name = "ort-sys"
 version = "2.0.0-rc.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d22b0417f1838db5a3ac0b3f98dfe39f6fb73624aa0a27c6bbb5040b9c7db2b"
-dependencies = [
- "hmac-sha256",
- "lzma-rust2",
- "ureq",
-]
 
 [[package]]
 name = "os_info"
@@ -2960,10 +2942,8 @@ dependencies = [
  "overlord-core",
  "overlord-db",
  "overlord-node-proto",
- "overlord-release-signature",
  "overlord-testkit",
  "percent-encoding",
- "plist",
  "posthog",
  "pty-process",
  "regex",
@@ -2973,7 +2953,6 @@ dependencies = [
  "rustix",
  "rustls",
  "schemars",
- "security-framework",
  "semver",
  "serde",
  "serde_json",
@@ -2999,16 +2978,6 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "yaml-rust2",
-]
-
-[[package]]
-name = "overlord-app"
-version = "12.1.0"
-dependencies = [
- "aws-lc-rs",
- "base64 0.22.1",
- "overlord-release-signature",
- "tempfile",
 ]
 
 [[package]]
@@ -3057,15 +3026,6 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "overlord-release-signature"
-version = "12.1.0"
-dependencies = [
- "aws-lc-rs",
- "base64 0.22.1",
- "tempfile",
 ]
 
 [[package]]
@@ -3233,18 +3193,6 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
-
-[[package]]
-name = "plist"
-version = "1.10.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7a42747bbcc4374e6922a15040dccacf720e4ce48a77e668f7116b9aa19a0a"
-dependencies = [
- "base64 0.23.1",
- "indexmap",
- "quick-xml",
- "time",
-]
 
 [[package]]
 name = "poly1305"
@@ -3446,15 +3394,6 @@ checksum = "5f0cff49b5194f464ce14bfaef7d6dba180889934e9bfa37ca5f2528ea515c0b"
 dependencies = [
  "rustix",
  "tokio",
-]
-
-[[package]]
-name = "quick-xml"
-version = "0.42.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
-dependencies = [
- "memchr",
 ]
 
 [[package]]

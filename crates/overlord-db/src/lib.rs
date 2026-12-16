@@ -20,7 +20,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use overlord_core::state::{live_state_dir, refuse_live};
-use overlord_core::version::{install_dir, installed_exe};
+use overlord_core::version::install_dir;
 use overlord_core::{Env, Error};
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
@@ -340,9 +340,7 @@ impl Db {
     /// test build skips the fsync per commit (`unsynced_in_tests`). The code that may migrate is the running
     /// executable's install.
     pub fn open(path: &Path, env: &Env) -> Result<Db, Error> {
-        Db::open_with_code(path, env, || {
-            std::env::current_exe().map(|exe| installed_exe(&exe))
-        })
+        Db::open_with_code(path, env, std::env::current_exe)
     }
 
     /// [`Db::open`] as the executable `code` names would open it: `code` is what `may_migrate` weighs, asked only once

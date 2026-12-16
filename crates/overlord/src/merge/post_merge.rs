@@ -267,7 +267,7 @@ mod tests {
             commit(
                 "c3",
                 vec![check("main / rust", CheckState::Failure)],
-                vec![check("release / macos", CheckState::Failure)],
+                vec![check("release / deb", CheckState::Failure)],
             ),
             commit(
                 "c2",
@@ -280,7 +280,7 @@ mod tests {
             commit(
                 "c1",
                 vec![check("main / rust", CheckState::Failure)],
-                vec![check("release / macos", CheckState::Failure)],
+                vec![check("release / deb", CheckState::Failure)],
             ),
         ];
         let reds: Vec<(&str, PostMergeOn, &str)> = reds_of(&history, "c2")
@@ -291,7 +291,7 @@ mod tests {
             reds,
             [
                 ("c2", PostMergeOn::Push, "main / rust"),
-                ("c3", PostMergeOn::Tag, "release / macos"),
+                ("c3", PostMergeOn::Tag, "release / deb"),
             ],
             "c3's run is c3's merge's, c1's release job holds no c2"
         );

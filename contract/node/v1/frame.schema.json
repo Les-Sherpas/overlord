@@ -601,7 +601,7 @@
       "type": "object",
       "properties": {
         "os": {
-          "description": "Rust's `std::env::consts::OS`: `macos`, `linux`.",
+          "description": "Rust's `std::env::consts::OS`: `linux`.",
           "type": "string"
         },
         "arch": {
@@ -1277,7 +1277,7 @@
           ]
         },
         {
-          "description": "Run `command`, approved by the `approve` of `request`; the node runs it only when its SHA-256 is the approved\none (`approval_mismatch` otherwise). A `sudo` in it asks for the password in the node's own dialog; the user\ncancelling it is answered with `prompt_cancelled`.",
+          "description": "Run `command`, approved by the `approve` of `request`; the node runs it only when its SHA-256 is the approved\none (`approval_mismatch` otherwise). The user denying or cancelling the node's confirm\nis answered with `prompt_cancelled`.",
           "type": "object",
           "properties": {
             "kind": {

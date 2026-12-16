@@ -1,9 +1,9 @@
 /**
  * `bun scripts/lavish-install.ts <x.y.z> <root>`: lavish-axi at any published version into `<root>/tools/lavish-axi-<version>/`
- * with `<root>/bin/lavish-axi` linked to it, the way `overlord doctor --host --fix` lays out the pin, but from a lockfile
- * npm generates now (the contract tests and the design lint of a candidate, `just lavish-upgrade-check`). Nothing under
+ * with `<root>/bin/lavish-axi` linked to it, the way the host lays out the pin, from a lockfile
+ * npm generates now (the contract tests, the re-record and the design lint, `just lavish-record`, `just lavish-upgrade-check`). Nothing under
  * packaging/ is read or written. The lockfile must be v3 and pin the version with an integrity on every package
- * (`lavish-pin.ts`'s check); `npm ci` then installs from it with scripts off, as the doctor does.
+ * (`lavish-pin.ts`'s check); `npm ci` then installs from it with scripts off.
  */
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
@@ -44,9 +44,7 @@ export async function install(o: Options): Promise<string> {
   if (!existsSync(dir)) {
     const binary = findNpm(o.root, o.env["PATH"] ?? "");
     if (binary === undefined) {
-      throw new PinError(
-        `no npm in ${join(o.root, "bin")} or on PATH: run overlord doctor --host --fix`,
-      );
+      throw new PinError(`no npm in ${join(o.root, "bin")} or on PATH: install node`);
     }
     mkdirSync(tools, { recursive: true });
     const work = await mkdtemp(join(tools, "overlord-tool-"));

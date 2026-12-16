@@ -1,6 +1,6 @@
-//! `overlord doctor --host`: whether this Mac has every tool of `packaging/pins.lock` at its pinned version, what
-//! installs each one that is missing, too old or another version (`--fix`), and whether the provider answers. A hard
-//! tool (`need=hard`) that is missing or older than its minimum fails the check: the installer runs it. A tool only
+//! `overlord doctor --host`: whether this host has every tool of `packaging/pins.lock` at its pinned version, where
+//! each one that is missing, too old or another version comes from, and whether the provider answers. A hard
+//! tool (`need=hard`) that is missing or older than its minimum fails the check. A tool only
 //! one feature needs, and a version that differs from the pin but passes the minimum, are reported and never fail it.
 //! A fresh install has no provider until the setup page's check says how to add one. omp (≥ its minimum) is one of the
 //! hard tools: every session runs on it.
@@ -36,13 +36,10 @@ pub enum Provided {
 /// The audit behind the list -- every `Call`/`Command` on a path the daemon runs, against the image:
 /// - backup: `rsync`, `ssh`, `sh`, `tar` (unpack), `shasum`/`sha256sum`, `rm`/`ls` (remote, over ssh);
 /// - `run_process`, services and jobs: `sh -c`, and whatever the user's own command names;
-/// - installer and upgrade: `curl`, `shasum`, `tar`, `gh` (a pin), `unzip` for a `.zip` pin (macOS assets only: the
-///   Linux image takes its tools from the tools stage, so no Linux path execs it);
+/// - upgrade: `curl`, `shasum`, `tar`, `gh` (a pin), `unzip` for a `.zip` pin;
 /// - sessions, catalog and lavish: `omp`, `bun`, `node`, `git`, `just` (pins);
 /// - swarm, merge and secrets: `git`, `gh` (pins), `sops` (a pin; it carries its own age);
 /// - doctor: each pin's own check command, and `pgrep` (procps) and `df` (coreutils), both in the base image.
-///
-/// Left out as macOS-only, so a Linux container is not warned about them on every start: `open`, `launchctl`, `ditto`.
 ///
 /// [`missing_runtime_programs`] reports and [`warn_missing_programs`] warns about them at start;
 /// `tests::pinned_installs::the_docker_runtime_stage_installs_every_package_the_runtime_programs_need` holds the
@@ -77,7 +74,7 @@ pub const RUNTIME_PROGRAMS: [RuntimeProgram; 7] = [
         provided: Provided::Base,
     },
     // Unpacking: the backup's own archive and a release's tree go through the `tar` crate, in-process, and a `.zip`
-    // pin's through `unzip` (`ensure_bun`, `doctor --host --fix`).
+    // pin's through `unzip` (the runtime upgrade).
     RuntimeProgram {
         program: "tar",
         need: "install",
@@ -170,8 +167,8 @@ pub trait HostDeps {
     /// The command's path (a bare name is looked up in the runtime's `bin/`, then on `PATH`; an absolute path is
     /// checked as it is), or none.
     fn which(&self, cmd: &str) -> Option<String>;
-    /// The link `<root>/bin/<name>` the installer made for an npm package, when it names a file; never looked up on
-    /// `PATH`, where another install of the package may be.
+    /// The link `<root>/bin/<name>` for an npm package (`scripts/lavish-install.ts` makes it), when it names a file;
+    /// never looked up on `PATH`, where another install of the package may be.
     fn linked(&self, name: &str) -> Option<String>;
     /// What the command printed, or none when it could not run.
     fn version(&self, argv: &[String]) -> Option<String>;
@@ -213,10 +210,8 @@ pub struct HostRow {
     pub pinned: String,
     pub min: String,
     pub status: Status,
-    /// The exact command that puts the pinned version in place; none for a tool that is already as pinned.
+    /// Where the pinned version comes from; none for a tool that is already as pinned.
     pub fix: Option<String>,
-    /// Whether `doctor --host --fix` installs it (not the OS's own, not the runtime's bun).
-    pub fixable: bool,
 }
 
 impl HostRow {
@@ -242,22 +237,6 @@ impl HostReport {
     }
 }
 
-/// The rows the doctor checks: what is installed or provided as a program (binaries, apps, toolchains, the OS's own,
-/// npm packages), in `pins.lock`'s order. Off macOS, macOS's own parts (`launchctl`) are left out: no other host has them.
-fn checked(pins: &[Pin]) -> impl Iterator<Item = &Pin> {
-    checked_on(pins, cfg!(target_os = "macos"))
-}
-
-/// [`checked`] on a host that is macOS or not.
-fn checked_on(pins: &[Pin], macos: bool) -> impl Iterator<Item = &Pin> {
-    pins.iter().filter(move |p| {
-        matches!(
-            p.kind,
-            Kind::Binary | Kind::App | Kind::Toolchain | Kind::System | Kind::Npm
-        ) && (macos || !p.macos_only())
-    })
-}
-
 /// TS `Number` of each dot-separated part, missing parts 0.
 fn parts(version: &str) -> Vec<f64> {
     version
@@ -266,8 +245,7 @@ fn parts(version: &str) -> Vec<f64> {
         .collect()
 }
 
-/// True when `version` is at least `min`, over `min`'s parts (TS `Number`s): unlike the pins' `accept=` ranges, a
-/// leading `v` is not dropped, and a part that is no number (NaN, TS `a !== b` for everything, itself included) is
+/// True when `version` is at least `min`, over `min`'s parts (TS `Number`s): a leading `v` is not dropped, and a part that is no number (NaN, TS `a !== b` for everything, itself included) is
 /// never equal and never greater, so it makes the version too old.
 pub fn at_least(version: &str, min: &str) -> bool {
     tool_pins::parts_at_least(&parts(version), &parts(min), 0.0)
@@ -284,18 +262,16 @@ pub fn version_in(said: &str) -> Option<String> {
 static SEMVER: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"[0-9]+\.[0-9]+\.[0-9]+").ok());
 
-/// The command that installs `pin` at its pinned version.
+/// Where `pin`'s tool at its pinned version comes from.
 fn fix_of(pin: &Pin) -> String {
     match pin.kind {
         _ if pin.runtime_managed() => {
-            "installed with the runtime: run packaging/macos/install again".to_owned()
+            "installed with the runtime image: rebuild or pull the image".to_owned()
         }
         _ if pin.user_managed() => crate::omp::OMP_INSTALL.to_owned(),
-        Kind::System if pin.name == "git" => {
-            "xcode-command-line-tools: xcode-select --install".to_owned()
-        }
-        Kind::System => "part of macOS".to_owned(),
-        _ => format!("overlord doctor --host --fix --tool {}", pin.name),
+        Kind::System if pin.name == "git" => "apt install git".to_owned(),
+        Kind::System => "part of the base image".to_owned(),
+        _ => "provided by the server image or the deb: rebuild or pull the image, or upgrade the package".to_owned(),
     }
 }
 
@@ -328,17 +304,15 @@ fn probe(deps: &dyn HostDeps, pin: &Pin) -> HostRow {
     } else {
         None
     };
-    // A version of 0 is a tool the OS ships without one (launchctl): there is nothing to compare.
-    let unversioned = pin.version == "0";
     let status = if !found {
         Status::Missing
-    } else if unversioned || pin.kind == Kind::System {
+    } else if pin.kind == Kind::System {
         // The OS's own tools are found or not: their version is shown, never held against the pin.
         Status::Ok
     } else {
         match version.as_deref() {
             Some(v) if !at_least(v, pin.min()) => Status::TooOld,
-            Some(v) if pin.accepts(v) || pin.user_managed() => Status::Ok,
+            Some(v) if v == pin.version || pin.user_managed() => Status::Ok,
             _ => Status::Mismatch,
         }
     };
@@ -351,17 +325,12 @@ fn probe(deps: &dyn HostDeps, pin: &Pin) -> HostRow {
         min: pin.min().to_owned(),
         status,
         fix: (status != Status::Ok).then(|| fix_of(pin)),
-        fixable: matches!(
-            pin.kind,
-            Kind::Binary | Kind::App | Kind::Toolchain | Kind::Npm
-        ) && !pin.runtime_managed()
-            && !pin.user_managed(),
     }
 }
 
 /// Probe every tool of `pins`, without the provider.
 pub fn check_tools(deps: &dyn HostDeps, pins: &[Pin]) -> Vec<HostRow> {
-    checked(pins).map(|pin| probe(deps, pin)).collect()
+    pins.iter().map(|pin| probe(deps, pin)).collect()
 }
 
 /// What overlordd says at start about each tool off its pin: one warning each, naming what needs it and the command
@@ -507,8 +476,8 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// The program `cmd` names on this host: an absolute path as it is (when executable), else the runtime's `bin/` (the
-/// pinned tools the installer links there), else the first `PATH` entry holding it. The one lookup the doctor, the
-/// installer and the lavish runtime share: node and npm are the pinned ones wherever they are, `<root>/bin` or Homebrew's.
+/// pinned tools linked there), else the first `PATH` entry holding it. The one lookup the doctor and
+/// the lavish runtime share: node and npm are the pinned ones wherever they are.
 pub fn find_program(env: &Env, cmd: &str) -> Option<PathBuf> {
     if cmd.starts_with('/') {
         return is_executable(Path::new(cmd)).then(|| PathBuf::from(cmd));
@@ -531,7 +500,7 @@ pub fn which_on_path(env: &Env, cmd: &str) -> Option<String> {
 }
 
 impl HostDeps for SystemHost {
-    /// The runtime's `bin/` first (the pinned tools the installer links there, as the jobs' `PATH` has them), then the
+    /// The runtime's `bin/` first (the pinned tools linked there, as the jobs' `PATH` has them), then the
     /// first `PATH` entry holding an executable regular file of that name; an absolute path as it is.
     fn which(&self, cmd: &str) -> Option<String> {
         find_program(&self.env, cmd).map(|path| path.to_string_lossy().into_owned())
@@ -571,29 +540,4 @@ pub async fn check_provider(env: &Env) -> Result<String, String> {
         gateway.url(),
         models.len()
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-
-    use super::*;
-
-    const LOCK: &str = "\
-system git 2.54.0 - xcode-command-line-tools need=hard
-system launchctl 0 - macos need=hard
-gh-extension gh-x v1 - o/gh-x need=x
-app mimic 1.12.0 0000000000000000000000000000000000000000000000000000000000000000 gh:o/tap@mimic-v{version}/Mimic-{version}.zip dest=/Applications bundle=Mimic.app probe=/Applications/Mimic.app/Contents/MacOS/Mimic min=1.8.0 need=mimic
-";
-
-    fn names(pins: &[Pin], macos: bool) -> Vec<&str> {
-        checked_on(pins, macos).map(|p| p.name.as_str()).collect()
-    }
-
-    #[test]
-    fn off_macos_the_doctor_leaves_out_macoss_own_parts_and_apps_and_keeps_git() {
-        let pins = crate::tool_pins::read(LOCK).unwrap();
-        assert_eq!(names(&pins, false), ["git"]);
-        assert_eq!(names(&pins, true), ["git", "launchctl", "mimic"]);
-    }
 }

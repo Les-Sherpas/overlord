@@ -1664,21 +1664,6 @@ pub struct UpgradeBody {
     pub target: String,
 }
 
-/// What `POST /api/upgrade/quiesce` found: how long overlordd waited for its quiet point, and the tool calls its stop
-/// cut (none at a quiet point).
-#[derive(Debug, Serialize, ToSchema)]
-pub struct UpgradeQuiesce {
-    pub waited_s: f64,
-    #[schema(inline)]
-    pub cut: Vec<UpgradeQuiesceCutItem>,
-}
-
-#[derive(Debug, Serialize, ToSchema)]
-pub struct UpgradeQuiesceCutItem {
-    pub session: String,
-    pub call: String,
-}
-
 /// overlordd as a restart sees it: when this run started (epoch seconds, which a restarted overlordd answers anew), and
 /// why a restart is refused now (an upgrade's own restart runs), `null` while one may run.
 #[derive(Debug, Serialize, ToSchema)]

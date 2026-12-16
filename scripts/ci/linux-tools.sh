@@ -6,7 +6,7 @@
 # web: just and bun (node comes from the workflow's setup-node step, vitest's fork pool needs it).
 #
 # Every download is checksummed: the sha256 pins are of the exact artifacts these lines fetch, so a changed upstream
-# fails the gate instead of silently shipping new bytes. packaging/pins.lock pins the macOS bun the runtime ships;
+# fails the gate instead of silently shipping new bytes. packaging/pins.lock pins bun;
 # this Linux gate takes the same version.
 set -euo pipefail
 kind=${1:?usage: linux-tools.sh rust|web}

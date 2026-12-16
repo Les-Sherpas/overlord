@@ -8,7 +8,7 @@ import {
   type PageState,
   pageBusy,
   reloadDecision,
-  upgradedByHandSince,
+  upgradeRequestedSince,
 } from "@overlord/core/update/reload";
 import type { QueryClient } from "@tanstack/react-query";
 import { createListeners } from "@/lib/listeners";
@@ -141,11 +141,11 @@ async function answerNewBuild(
   if (deferring) {
     return;
   }
-  const byHand = await upgradedByHand(queryClient);
+  const requested = await upgradeRequested(queryClient);
   const attempt = async (): Promise<void> => {
     const decision = reloadDecision({
       busy: pageBusy(pageState()),
-      byHand,
+      requested,
       pageBuild,
       reloadedFor: tabStore.read(RELOADED_FOR),
       servedBuild,
@@ -175,11 +175,11 @@ async function answerNewBuild(
 }
 
 /** Whether the newest upgrade was a person's request made since this page loaded (an automatic one is not). */
-async function upgradedByHand(queryClient: QueryClient): Promise<boolean> {
+async function upgradeRequested(queryClient: QueryClient): Promise<boolean> {
   try {
     // Fresh and asked once: the reload decision must not run on a cached status, nor wait out a retry.
     const status = await queryClient.fetchQuery({ ...upgradeQuery, retry: false, staleTime: 0 });
-    return upgradedByHandSince(status.requested_by_hand_ts, performance.timeOrigin);
+    return upgradeRequestedSince(status.last_requested_ts, performance.timeOrigin);
   } catch {
     return false;
   }

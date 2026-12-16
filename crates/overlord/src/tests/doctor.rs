@@ -234,11 +234,11 @@ fn bare_doctor_is_a_usage_error_naming_the_missing_option() {
 }
 
 #[test]
-fn host_takes_only_fix_and_tool() {
+fn host_takes_no_other_option() {
     let world = World::new();
     let out = run(&world, &["--host", "--seed"]);
     assert_eq!(out.code, 2);
-    assert!(text(&out).starts_with("error: --host takes only --fix and --tool\n"));
+    assert!(text(&out).starts_with("error: --host takes no other option\n"));
 }
 
 #[test]
@@ -255,12 +255,7 @@ fn host_prints_the_tool_table_and_exits_by_its_verdict() {
     assert_eq!(out.code, 1);
     let stdout = out.stdout.clone();
     assert!(stdout.starts_with("tool"), "{stdout}");
-    // launchctl is part of macOS: no other host is told it is missing.
-    let macos_only = ["launchctl"];
-    for hard in ["git", "gh", "just", "omp"]
-        .into_iter()
-        .chain(macos_only.into_iter().filter(|_| cfg!(target_os = "macos")))
-    {
+    for hard in ["git", "gh", "just", "omp"] {
         assert!(
             stdout
                 .lines()
@@ -268,20 +263,15 @@ fn host_prints_the_tool_table_and_exits_by_its_verdict() {
             "{hard}: {stdout}"
         );
     }
-    if !cfg!(target_os = "macos") {
-        assert!(
-            !stdout.lines().any(|l| l.starts_with("launchctl")),
-            "{stdout}"
-        );
-    }
+    assert!(
+        !stdout.lines().any(|l| l.starts_with("launchctl")),
+        "{stdout}"
+    );
     assert!(
         stdout.contains(&format!("\nomp: {}\n", crate::omp::OMP_INSTALL)),
         "{stdout}"
     );
-    assert!(
-        stdout.contains("git: xcode-command-line-tools: xcode-select --install"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("git: apt install git"), "{stdout}");
     assert!(
         stdout.contains("provider: not ready: ") && stdout.contains("Mimic is not set up"),
         "{stdout}"

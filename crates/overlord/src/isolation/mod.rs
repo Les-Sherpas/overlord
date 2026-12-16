@@ -27,7 +27,7 @@ use std::sync::Arc;
 use overlord_core::{Env, Error};
 
 /// `session` as a directory name: `[A-Za-z0-9_-]` kept, every other byte `%XX`; never `.`-led, never a `/`. Built on
-/// every platform: the session temp directories (`rpc::supervisor::tmpdir`) use it on macOS too.
+/// every platform.
 pub fn encoded(session: &str) -> String {
     use std::fmt::Write as _;
     let mut out = String::with_capacity(session.len());

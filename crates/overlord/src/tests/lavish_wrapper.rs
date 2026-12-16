@@ -201,7 +201,7 @@ fn a_missing_install_says_to_run_doctor() {
         &["design"],
     );
     assert_eq!((code, out.as_str()), (1, ""));
-    assert!(err.contains("overlord doctor --host --fix"), "{err}");
+    assert!(err.contains("scripts/lavish-install.ts"), "{err}");
 }
 
 #[test]

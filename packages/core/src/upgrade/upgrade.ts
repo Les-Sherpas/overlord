@@ -13,8 +13,6 @@ export function upgradeWord(s: UpgradeStatus): string {
       return `Update available · ${versionText(s.target)}`;
     case "failed":
       return "Upgrade failed";
-    case "armed":
-      return s.fire_ts === null ? "Upgrading soon" : `Upgrading at ${clockTime(msOf(s.fire_ts))}`;
     case "running":
       return "Upgrading…";
     case "current":
@@ -39,8 +37,6 @@ export function summary(s: UpgradeStatus): string {
       return `Release ${target} is out; ${versionText(s.installed)} is installed.`;
     case "failed":
       return `The upgrade to ${target} failed (${(s.outcome ?? "").replace(/^failed: /u, "")}). Upgrade now tries it again.`;
-    case "armed":
-      return `Upgrading to ${target} at ${s.fire_ts === null ? "the next check" : clockTime(msOf(s.fire_ts))}.`;
     case "running":
       return `Upgrading to ${target} since ${s.requested_ts === null ? "now" : clockTime(msOf(s.requested_ts))}: the app restarts when it is done.`;
     case "current":
@@ -67,9 +63,9 @@ export function checkedLine(s: UpgradeStatus): string {
 }
 
 /**
- * Whether Upgrade now is offered: something to install, a failure to retry, or a countdown to fire now; only where an
- * upgrade job installs releases (the Mac's, an apt server's upgrade unit), never where the host's image or install does.
+ * Whether Upgrade now is offered: something to install or a failure to retry; only where an upgrade job installs
+ * releases (an apt server's upgrade unit), never where the host's image or install does.
  */
 export function canUpgrade(s: UpgradeStatus): boolean {
-  return s.installs_now && (s.state === "available" || s.state === "failed" || s.state === "armed");
+  return s.installs_now && (s.state === "available" || s.state === "failed");
 }

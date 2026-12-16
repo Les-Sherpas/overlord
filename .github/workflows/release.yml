@@ -1,27 +1,25 @@
 # Cuts a release and ships it: on each push to main, `please` looks whether a release pull request was merged; if one
 # was, `cut` tags and releases it, then `release-pr` opens or updates the next one. The tag to ship (the one `cut`
-# made, or a workflow_dispatch's) runs the downstream jobs in this same run, ordered by `needs`: macos builds the
-# runtime tarball and Overlord.app while deb builds the Debian packages (amd64 and arm64, each on a runner of its
-# architecture), each handing its files over as a run artifact and attaching nothing. Only when every build passed does
-# publish attach them to the release, then tap ships the Homebrew cask and servers publishes the amd64 deb to
-# apt.sherpas.com and builds, pushes and signs the server images: a failed build releases nothing anywhere. publish
-# attests every file's build provenance before attaching it. No apt or
-# AWS key is a GitHub secret: servers reaches the credential broker, whose signing oracle holds the apt key, with its
-# OIDC token. A workflow_dispatch names a `tag` to (re)build and an optional `dry_run`, and checks the tag out itself, so
-# no tag-push webhook relays anything; a dispatch that publishes to apt runs on the tag ref (`gh workflow run
+# made, or a workflow_dispatch's) runs the downstream jobs in this same run, ordered by `needs`: deb builds the Debian
+# packages (amd64 and arm64, each on a runner of its architecture), handing its files over as a run artifact and
+# attaching nothing. Only when every build passed does publish attach them to the release, then servers publishes the
+# amd64 deb to apt.sherpas.com and builds, pushes and signs the server images: a failed build releases nothing
+# anywhere. publish attests every file's build provenance before attaching it. No apt or AWS key is a GitHub secret:
+# servers reaches the credential broker, whose signing oracle holds the apt key, with its OIDC token. A
+# workflow_dispatch names a `tag` to (re)build and an optional `dry_run`, and checks the tag out itself, so no
+# tag-push webhook relays anything; a dispatch that publishes to apt runs on the tag ref (`gh workflow run
 # release.yml --ref vX.Y.Z`): the oracle signs for the commit the run's token names.
 #
 # Every secret lives in the `release` environment, never in the repository: it deploys from main and v* tags only
-# (no reviewer: merging the release pull request is the approval), so a branch's own workflow gets none. Only cut, macos (the Developer ID
-# that signs the vault helper and Overlord.app, and the notary key that notarises the app), tap, and servers (no
-# secret: its OIDC token's subject names the environment, which is what the credential broker trusts) run in it: a
-# release asks nothing once its pull request is merged. A secret sits in the `env` of the one step that spends it, never a job's (gha-trust.ts). A release is
-# never ad hoc signed nor shipped unnotarised: a missing signing or notary secret fails it. Only the mint steps hold the `gh_app_id` and
-# `gh_app_pem` secrets (the release GitHub App, AGENTS.md "CI"): the token cut tags with (the tag ruleset lets only the
-# App create v* tags), a read token where a job only looks, and the write token tap pushes the cask with. The workflow's own token does everything else, with each job's `permissions`:
-# release-pr opens the release pull request with it, release-gates dispatches the pull request gates on it (a pull
-# request that token opens starts no workflow), and publish attaches with it. Every third-party action is pinned to
-# the commit its name comments; every binary a step downloads is checksummed.
+# (no reviewer: merging the release pull request is the approval), so a branch's own workflow gets none. Only cut
+# (the release GitHub App's credentials) and servers (no secret: its OIDC token's subject names the environment,
+# which is what the credential broker trusts) run in it: a release asks nothing once its pull request is merged. A
+# secret sits in the `env` of the one step that spends it, never a job's (gha-trust.ts). Only cut's mint step holds
+# the `gh_app_id` and `gh_app_pem` secrets (the release GitHub App, AGENTS.md "CI"): the token cut tags with (the tag
+# ruleset lets only the App create v* tags). The workflow's own token does everything else, with each job's
+# `permissions`: release-pr opens the release pull request with it, release-gates dispatches the pull request gates on
+# it (a pull request that token opens starts no workflow), and publish attaches with it. Every third-party action is
+# pinned to the commit its name comments; every binary a step downloads is checksummed.
 name: release
 on:
   push:
@@ -195,199 +193,7 @@ jobs:
           if [ "$gated" -gt 0 ]; then echo "$branch at $sha already has its gates"; exit 0; fi
           gh workflow run pr.yml --repo "$CI_REPO" --ref "$branch"
 
-  # The builds look at the release with the workflow's read-only token. macos runs in the `release` environment for
-  # the Developer ID and the notary key its two signing steps alone read; deb holds no secret.
-  macos:
-    name: macos
-    needs: [please, cut]
-    if: ${{ !cancelled() && (needs.cut.outputs.tag || needs.please.outputs.tag) != '' }}
-    environment: release
-    runs-on: macos-15
-    env:
-      CI_PIPELINE_EVENT: tag
-      CI_COMMIT_TAG: ${{ needs.cut.outputs.tag || needs.please.outputs.tag }}
-      CI_REPO: ${{ github.repository }}
-      CI_WORKSPACE: ${{ github.workspace }}
-      DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
-    steps:
-      # No cache: a release builds from nothing, so a cache a pull request wrote can never reach the bytes Macs
-      # install (gha-trust.ts holds the gate open). persist-credentials: false: the build runs third-party code (bun
-      # postinstalls, build.rs, proc macros), and the checkout's token must not sit in the workspace's .git/config;
-      # only the step that looks at the release gets the workflow's token.
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          ref: refs/tags/${{ env.CI_COMMIT_TAG }}
-          persist-credentials: false
-      - name: read the tag
-        run: bash scripts/ci/macos-release-source.sh
-      - name: tools
-        run: |
-          . scripts/ci/macos-release-env.sh
-          bash "$SCRIPTS/macos-tools.sh" rust nextest
-      # The job only reads the release: publish attaches what it builds.
-      - name: look for a runtime already on the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          . scripts/ci/macos-release-env.sh
-          # A dry run only proves the token reads the release, and builds everything.
-          tarball="overlord-$VERSION-darwin-arm64.tar.gz"
-          if gh release view "$TAG" --repo "$CI_REPO" --json assets --jq '.assets[].name' | grep -qxF "$tarball"; then
-            if [ "$PUBLISH" != 1 ]; then echo "dry run: $TAG already carries $tarball; a real run would add only the app"; exit 0; fi
-            echo "$TAG already carries $tarball: it stays, only the app is added"
-            echo "PUBLISHED=1" >> "$HOME/release.env"
-            gh release download "$TAG" --repo "$CI_REPO" --pattern SHA256SUMS --dir dist/published
-          fi
-      # The vault helper, signed with the Les Sherpas Developer ID (team 2A799699M5) so its code identity, and with it
-      # the "Always Allow" on its login-keychain item, survives upgrades. The only step holding the signing secrets: it
-      # runs swiftc and codesign on the tag's own helper and script, nothing third-party, and the script deletes its
-      # throwaway keychain. A release never ships an ad hoc helper: a missing secret, or a tag older than the script,
-      # fails the job.
-      - name: sign the vault helper
-        env:
-          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
-          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
-        run: |
-          . scripts/ci/macos-release-env.sh
-          if [ "${PUBLISHED:-}" = 1 ]; then echo "the release carries its runtime: kept"; exit 0; fi
-          if [ ! -x packaging/release/vault-helper.sh ]; then echo "FATAL: $TAG predates vault-helper.sh: its helper cannot be signed with the Developer ID" >&2; exit 1; fi
-          if [ -z "$MACOS_SIGNING_P12" ] || [ -z "$MACOS_SIGNING_P12_PASSWORD" ]; then
-            echo "FATAL: the release environment lacks MACOS_SIGNING_P12 or MACOS_SIGNING_P12_PASSWORD: a release is never signed ad hoc" >&2
-            exit 1
-          fi
-          packaging/release/vault-helper.sh "$RUNNER_TEMP/overlord-vault-helper"
-      - name: build the runtime
-        run: |
-          . scripts/ci/macos-release-env.sh
-          if [ "${PUBLISHED:-}" = 1 ]; then echo "the release carries its runtime: kept"; exit 0; fi
-          helper=()
-          if [ -f "$RUNNER_TEMP/overlord-vault-helper" ]; then helper=(--vault-helper "$RUNNER_TEMP/overlord-vault-helper"); fi
-          "$TREE/packaging/release/build.sh" --tag "$TAG" ${helper[@]+"${helper[@]}"} dist
-      # A tree whose version.json is not the tag's would install under a wrong version.
-      - name: check the tarball
-        run: |
-          . scripts/ci/macos-release-env.sh
-          if [ "${PUBLISHED:-}" = 1 ]; then exit 0; fi
-          tarball="dist/overlord-$VERSION-darwin-arm64.tar.gz"
-          (cd dist && shasum -a 256 -c SHA256SUMS)
-          # The helper as a Mac unpacks it: the identifier and team its keychain item's "Always Allow" is bound to.
-          helper="overlord-$VERSION/bin/overlord-vault-helper"
-          if tar -tzf "$tarball" | grep -xF "$helper" >/dev/null; then
-            unpacked="$(mktemp -d)"
-            tar -xzf "$tarball" -C "$unpacked" "$helper"
-            codesign --verify --strict "$unpacked/$helper"
-            codesign -dv --requirements - "$unpacked/$helper" 2>&1
-          fi
-          stamped="$(tar -xzOf "$tarball" "overlord-$VERSION/version.json")"
-          echo "$stamped"
-          [ "$(jq -r .version <<<"$stamped")" = "$VERSION" ] \
-            || { echo "FATAL: version.json says $(jq -r .version <<<"$stamped"), the tag $VERSION" >&2; exit 1; }
-          [ "$(jq -r .tag <<<"$stamped")" = "$TAG" ] || { echo "FATAL: version.json names another tag" >&2; exit 1; }
-          [ "$(jq -r .commit <<<"$stamped")" = "$(git rev-parse HEAD)" ] \
-            || { echo "FATAL: version.json names another commit" >&2; exit 1; }
-      # The tag's own build-app.sh assembles the app (cargo, third-party build code: no secret here); its Info.plist
-      # says 1.0 at every tag, so the version is stamped here. Stamping breaks build-app.sh's ad hoc signature: the next
-      # step signs it with the Developer ID.
-      - name: build Overlord.app
-        run: |
-          . scripts/ci/macos-release-env.sh
-          app="$(packaging/macos/build-app.sh dist/app)"
-          plutil -replace CFBundleShortVersionString -string "$VERSION" "$app/Contents/Info.plist"
-          plutil -replace CFBundleVersion -string "$VERSION" "$app/Contents/Info.plist"
-      # The only step holding the Developer ID and the notary key: it runs the tag's signing and notarising scripts,
-      # codesign, notarytool and stapler, nothing third-party. A missing signing or notary secret, a tag older than the
-      # scripts, or a notarisation Apple does not accept fails the job: a release is never ad hoc signed nor shipped
-      # unnotarised, and the step has no path that skips notarize.sh (gha-trust.ts refuses one).
-      - name: sign and notarise Overlord.app
-        env:
-          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
-          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
-          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
-          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
-          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
-        run: |
-          . scripts/ci/macos-release-env.sh
-          for script in developer-id-sign.sh notarize.sh; do
-            [ -x "packaging/release/$script" ] || { echo "FATAL: $TAG predates packaging/release/$script: its app cannot be notarised" >&2; exit 1; }
-          done
-          app=dist/app/Overlord.app
-          packaging/release/developer-id-sign.sh io.spare-cycles.overlord.app "$app"
-          packaging/release/notarize.sh "$app"
-          ditto -c -k --keepParent "$app" "dist/Overlord-$VERSION.zip"
-      # What a Mac unpacks, checked rather than what was zipped: the Les Sherpas Developer ID signature, a stapled
-      # notarisation ticket (stapler validate) Gatekeeper accepts as a notarised Developer ID app (spctl), the tag's
-      # version, and an installer the launcher can run. Either check failing fails the job (pipefail covers the tee).
-      - name: check the app
-        run: |
-          . scripts/ci/macos-release-env.sh
-          unpacked="$(mktemp -d)"
-          ditto -x -k "dist/Overlord-$VERSION.zip" "$unpacked"
-          app="$unpacked/Overlord.app"
-          codesign --verify --strict --verbose=2 "$app"
-          codesign -dv "$app" 2>&1 | grep -qx "TeamIdentifier=2A799699M5" \
-            || { echo "FATAL: the app is not signed by the Les Sherpas Developer ID (team 2A799699M5)" >&2; exit 1; }
-          xcrun stapler validate "$app"
-          spctl --assess --type execute --verbose=4 "$app" 2>&1 | tee "$unpacked/spctl"
-          grep -q "source=Notarized Developer ID" "$unpacked/spctl" \
-            || { echo "FATAL: Gatekeeper does not see a notarised Developer ID app" >&2; exit 1; }
-          for key in CFBundleShortVersionString CFBundleVersion; do
-            stamped="$(plutil -extract "$key" raw "$app/Contents/Info.plist")"
-            [ "$stamped" = "$VERSION" ] || { echo "FATAL: the app's $key says $stamped, the tag $VERSION" >&2; exit 1; }
-          done
-          [ -x "$app/Contents/MacOS/Overlord" ] && [ -x "$app/Contents/Resources/launcher.sh" ] \
-            && [ -x "$app/Contents/Resources/install" ] && [ -x "$app/Contents/Resources/core-app" ] \
-            || { echo "FATAL: the app's executable, launcher or installer is not executable" >&2; exit 1; }
-          file -b "$app/Contents/MacOS/Overlord" | grep -q '^Mach-O 64-bit executable arm64' \
-            || { echo "FATAL: the app's main executable is not an arm64 Mach-O" >&2; exit 1; }
-      # SHA256SUMS gains the zip's line; every reader of it looks its own file up by name. On a release that already
-      # carries its runtime, that is the published SHA256SUMS, so the tarball's line stays the one Macs checked.
-      - name: checksum them
-        run: |
-          . scripts/ci/macos-release-env.sh
-          tarball="overlord-$VERSION-darwin-arm64.tar.gz"
-          zip="Overlord-$VERSION.zip"
-          if [ "${PUBLISHED:-}" = 1 ]; then
-            grep -q " \*\{0,1\}$tarball\$" dist/published/SHA256SUMS \
-              || { echo "FATAL: the published SHA256SUMS has no line for $tarball" >&2; exit 1; }
-            grep -v " \*\{0,1\}$zip\$" dist/published/SHA256SUMS >dist/SHA256SUMS || true
-          fi
-          (cd dist && shasum -a 256 "$zip" >>SHA256SUMS && shasum -a 256 -c SHA256SUMS --ignore-missing)
-          cat dist/SHA256SUMS
-      # The only step holding the release signing key: it runs nothing but the copy of release-sign.ts checked against
-      # the sha256 it pins, with nothing else in its environment, from a temporary directory. Nodes, upgrades and
-      # Overlord.app's first install take a release only when SHA256SUMS.sig verifies against the key their binary pins
-      # (crates/overlord-release-signature).
-      - name: sign SHA256SUMS
-        env:
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: |
-          set -eu
-          sums="$PWD/dist/SHA256SUMS"
-          t=$(mktemp -d)
-          curl -q -fsSLo "$t/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-darwin-aarch64.zip
-          echo "c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510  $t/bun.zip" | shasum -a 256 -c -
-          unzip -q "$t/bun.zip" -d "$t"
-          cp scripts/release-sign.ts "$t/"
-          echo "9ab8ec4903913e8c79e0adf17bbf7284d8b142bb8c172f38c847ffa827a11815  $t/release-sign.ts" | shasum -a 256 -c -
-          cd "$t"
-          env -i HOME="$t" PATH=/usr/bin:/bin RELEASE_SIGNING_KEY="$RELEASE_SIGNING_KEY" \
-            "$t/bun-darwin-aarch64/bun" release-sign.ts --sums "$sums" --out "$sums.sig" \
-            --expect-key naK2m7xropqMIJB4eNynsBUWJgQ1OBiMeXxtwbFZrgI
-      # What publish attaches: the zip, the tarball unless the release carries its own, SHA256SUMS and its signature.
-      - name: stage them for publish
-        run: |
-          . scripts/ci/macos-release-env.sh
-          mkdir -p dist/publish
-          cp "dist/Overlord-$VERSION.zip" dist/SHA256SUMS dist/SHA256SUMS.sig dist/publish/
-          if [ "${PUBLISHED:-}" != 1 ]; then cp "dist/overlord-$VERSION-darwin-arm64.tar.gz" dist/publish/; fi
-          ls -l dist/publish
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos
-          path: dist/publish/
-          if-no-files-found: error
-          retention-days: 7
-
+  # The deb builds look at the release with the workflow's read-only token and hold no secret.
   # One deb per architecture, each built natively: amd64 for the servers and apt.sherpas.com, arm64 for the linux/arm64
   # server image Mac nodes will run (apt.sherpas.com stays amd64). A leg with a deb to attach (none on a dry run, or when the release
   # carries its own) uploads it as the artifact deb-<arch>; publish attaches whichever there are.
@@ -439,13 +245,13 @@ jobs:
 
   publish:
     name: publish
-    # Nothing is attached unless every build passed: a failed or skipped macos or deb skips publish, and with it tap
+    # Nothing is attached unless every build passed: a failed or skipped deb skips publish, and with it servers
     # (and leaves the apt pipeline waiting for a deb that never comes). No step here runs repository or third-party build code: it attaches the builds' files as they are, with
     # the workflow's token, which this job alone may write the repository's contents with. It first attests their
     # build provenance (Sigstore, through the workflow's OIDC token): `gh attestation verify <file> --repo
     # Les-Sherpas/overlord` proves a file came out of this workflow at the tag's commit.
-    needs: [please, cut, macos, deb]
-    if: ${{ !cancelled() && needs.macos.result == 'success' && needs.deb.result == 'success' }}
+    needs: [please, cut, deb]
+    if: ${{ !cancelled() && needs.deb.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -462,10 +268,6 @@ jobs:
         with:
           ref: refs/tags/${{ env.CI_COMMIT_TAG }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: macos
-          path: dist/macos
       # deb-amd64 and deb-arm64, those the deb legs uploaded (none when the release carries its own).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -477,22 +279,7 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/macos/*.tar.gz
-            dist/macos/*.zip
-            dist/macos/SHA256SUMS
-            dist/macos/SHA256SUMS.sig
             dist/deb/*.deb
-      # The tarball and the zip land before the SHA256SUMS that names them.
-      - name: attach the macOS files
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          ls -l dist/macos
-          if [ -n "$DRY_RUN" ]; then echo "dry run: nothing attached to $CI_COMMIT_TAG"; exit 0; fi
-          shopt -s nullglob
-          gh release upload "$CI_COMMIT_TAG" dist/macos/*.tar.gz dist/macos/*.zip --clobber --repo "$CI_REPO"
-          gh release upload "$CI_COMMIT_TAG" dist/macos/SHA256SUMS dist/macos/SHA256SUMS.sig --clobber --repo "$CI_REPO"
       # The deb was built by third-party code on another runner: the upload runs the copy of gh-release-asset.ts
       # checked against the sha256 this step pins, from a temporary directory, with nothing else in its environment;
       # the debs are the only workspace files it reads, and the workflow's token reaches it as a file outside the workspace.
@@ -523,43 +310,6 @@ jobs:
             env -i HOME="$t" PATH=/usr/bin:/bin "$t/bun-linux-x64/bun" gh-release-asset.ts --repo "$CI_REPO" --tag "$tag" \
               --file "$deb" --token-file "$t/token-$(basename "$deb")"
           done
-
-  tap:
-    name: tap
-    needs: [please, cut, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
-    environment: release
-    runs-on: ubuntu-24.04
-    env:
-      CI_PIPELINE_EVENT: tag
-      CI_COMMIT_TAG: ${{ needs.cut.outputs.tag || needs.please.outputs.tag }}
-      CI_REPO: ${{ github.repository }}
-      CI_WORKSPACE: ${{ github.workspace }}
-      DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
-    steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          ref: refs/tags/${{ env.CI_COMMIT_TAG }}
-          persist-credentials: false
-      # A token reading this repository and one writing Les-Sherpas/homebrew-tap; the ship step never holds the key.
-      - name: mint the tokens
-        env:
-          GH_APP_ID: ${{ secrets.gh_app_id }}
-          GH_APP_PEM: ${{ secrets.gh_app_pem }}
-        run: |
-          set -eu
-          t=$(mktemp -d)
-          curl -fsSLo "$t/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
-          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  $t/bun.zip" | sha256sum -c -
-          unzip -q "$t/bun.zip" -d "$t"
-          cp scripts/gh-app-token.ts "$t/"
-          echo "f3e20c8485d7d380d9c570afba00bb84db2786a65926f633a94fe197d76d88e6  $t/gh-app-token.ts" | sha256sum -c -
-          cd "$t"
-          mint() { env -i HOME="$t" PATH=/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" "$t/bun-linux-x64/bun" gh-app-token.ts "$@"; }
-          mint --repo "$CI_REPO" --permission contents=read --out "$CI_WORKSPACE/.ci-tokens/release-read"
-          mint --repo Les-Sherpas/homebrew-tap --permission contents=write --out "$CI_WORKSPACE/.ci-tokens/tap-write"
-      - name: ship to the Homebrew tap
-        run: bash scripts/ci/linux-homebrew-tap.sh
 
   # What the servers install: the amd64 deb publish attached, in the apt repository, and the server images
   # (overlord-server, overlord-chrome; linux/amd64) built from it. It holds no secret: its credentials come from the

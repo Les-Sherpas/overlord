@@ -7,17 +7,14 @@ const A = "0.3.0";
 const B = "0.4.0";
 
 const AVAILABLE: UpgradeStatus = {
-  auto: false,
   check_error: null,
   checked_ts: 1_800_000_000,
-  fire_ts: null,
-  host_managed: null,
   installs_now: true,
   log_tail: null,
   installed: A,
   installed_commit: "a".repeat(40),
   installed_why: null,
-  requested_by_hand_ts: null,
+  last_requested_ts: null,
   latest: B,
   notes_url: "https://github.com/Les-Sherpas/overlord/releases/tag/v0.4.0",
   outcome: null,

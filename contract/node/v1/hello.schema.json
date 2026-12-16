@@ -101,7 +101,7 @@
       "type": "object",
       "properties": {
         "os": {
-          "description": "Rust's `std::env::consts::OS`: `macos`, `linux`.",
+          "description": "Rust's `std::env::consts::OS`: `linux`.",
           "type": "string"
         },
         "arch": {

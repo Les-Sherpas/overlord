@@ -1,7 +1,6 @@
 # The pull request gates. Every job's check run reads `<workflow> / <job>` (`pr / rust`): the names overlordd's merge
-# gating reads and `merge.ignored-checks` matches. Every gate runs on GitHub-hosted Linux: the only macOS job is the
-# release's (release.yml `macos`), which builds and signs what Macs install. A new push to a pull request cancels the
-# run on its previous head (`concurrency`).
+# gating reads and `merge.ignored-checks` matches. Every gate runs on GitHub-hosted Linux. A new push to a pull request cancels the run on its previous head
+# (`concurrency`).
 #
 # The `changes` job computes each gate's paths from the pull request's own diff (`base...head`), because GitHub's
 # `paths` filters cannot express "skip only when EVERY changed file matches": an empty diff runs every gate. `leaks`
@@ -90,20 +89,14 @@ jobs:
         run: |
           . scripts/ci/linux-env-rust.sh
           just check-light
-      - name: just check-macos
-        run: |
-          . scripts/ci/linux-env-rust.sh
-          just check-macos
       # What `just check`'s workspace clippy checks: every lint of every workspace target, any warning an error at the
-      # end of the build (`build.warnings`). The Mac-only overlord-app's bin outside its tests is no test target, so it
-      # is linted on its own.
+      # end of the build (`build.warnings`).
       - name: build, linted
         env:
           CARGO_BUILD_WARNINGS: deny
         run: |
           . scripts/ci/linux-env-rust.sh
           cargo llvm-cov nextest --locked --workspace --no-report -E 'none()' --no-tests=pass
-          cargo clippy --locked -p overlord-app -- -D warnings
       - name: just test
         run: |
           . scripts/ci/linux-env-rust.sh

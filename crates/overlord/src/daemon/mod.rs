@@ -3,7 +3,7 @@
 //! adds its parts there.
 //!
 //! An API that cannot bind ends the daemon non-zero, so its supervisor starts it again, where a daemon without its API
-//! would run on and look healthy to launchd. SIGTERM or SIGINT stops the sessions' children at once (kept for the next
+//! would run on and look healthy to its supervisor. SIGTERM or SIGINT stops the sessions' children at once (kept for the next
 //! start), then the loops once they end their pass, waiting at most [`LOOP_GRACE`].
 
 pub mod boot;
@@ -47,7 +47,7 @@ use crate::swarm::hooks::Hooks;
 /// Opens one handle of the state dir's db; each loop and each pass takes its own.
 type OpenDb = Arc<dyn Fn() -> Result<Db, Error> + Send + Sync>;
 
-/// How long shutdown waits for the loops to end their pass; launchd kills a job 20 s after its SIGTERM by default.
+/// How long shutdown waits for the loops to end their pass; a container's runtime kills it 10 s after its SIGTERM by default.
 pub const LOOP_GRACE: Duration = Duration::from_secs(5);
 
 /// A loop's wake channel: whoever holds a clone can make the loop run its next pass now instead of at its interval.
@@ -563,7 +563,7 @@ async fn serve(
         prepare_omp(&env, &clock).await;
         spawn_host_probes(&env);
         // The API both UIs read and act through: one that cannot bind or build ends overlordd non-zero, so its
-        // supervisor starts it again, where an overlordd without its API would run on and look healthy to launchd.
+        // supervisor starts it again, where an overlordd without its API would run on and look healthy to it.
         let tables = JobTables::compose(tables)?;
         let listener = listen(&env).await?;
         let lavish = Arc::new(crate::lavish::Lavish::new(&env, Arc::clone(&clock)));

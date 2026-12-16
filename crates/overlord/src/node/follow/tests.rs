@@ -5,29 +5,23 @@
     clippy::indexing_slicing
 )]
 
-//! A node follows its central's release, end to end over an in-process uplink, against a fake release served over
-//! HTTP from a local directory: the tarball, its `SHA256SUMS` and `SHA256SUMS.sig`, as a GitHub release carries them,
-//! signed with the tests' release key ([`crate::upgrade::signature::test_signer`]).
+//! A node follows its central's release, end to end over an in-process uplink, against a fake Mac upgrade job sharing
+//! a directory with the node's container.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlord_core::clock::FakeClock;
-use overlord_core::exec::{FakeExec, RealExec};
+use overlord_core::exec::FakeExec;
 use overlord_core::{Env, Error};
 use overlord_db::{Db, testdb};
 use overlord_node_proto::{
     HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps, NodeUpgrade, NodeUpgradeState,
 };
-use sha2::{Digest as _, Sha256};
 
-use super::{
-    Follow, FollowConfig, Install, MARKER, OPT_LINK, Quiesce, Started, at_start, roll_back,
-    settle_start,
-};
+use super::{Follow, FollowConfig, Install, MARKER, Quiesce, Started, at_start, settle_start};
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::link::Links;
@@ -37,79 +31,10 @@ use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig};
 use crate::node::wire::Wire;
 use crate::rpc::backend::BoxFuture;
 use crate::rpc::fake::{FakeHost, FakeRpc};
-use crate::upgrade::signature::{ReleaseKey, SIGNATURE, key_of, sign, test_signer};
+use crate::upgrade::queue::UpgradeJob;
 
 const A: &str = "10.1.0";
 const B: &str = "10.2.0";
-
-/// The key the tests' releases are signed with.
-fn test_key() -> ReleaseKey {
-    key_of(&test_signer())
-}
-
-/// Release `version`'s tarball, `SHA256SUMS` and its `SHA256SUMS.sig` by the tests' key under
-/// `<releases>/v<version>/`, its binary a script that answers; `sums` overrides the digest listed.
-fn publish(releases: &Path, version: &str, sums: Option<&str>) {
-    let dir = releases.join(format!("v{version}"));
-    let src = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(src.path().join("bin")).unwrap();
-    std::fs::write(
-        src.path().join("version.json"),
-        format!(
-            r#"{{"version":"{version}","tag":"v{version}","commit":"{}"}}"#,
-            "a".repeat(40)
-        ),
-    )
-    .unwrap();
-    let bin = src.path().join("bin/overlord");
-    std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::create_dir_all(&dir).unwrap();
-    let name = format!("overlord-{version}-darwin-arm64.tar.gz");
-    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
-        std::fs::File::create(dir.join(&name)).unwrap(),
-        flate2::Compression::fast(),
-    ));
-    tar.append_dir_all(format!("overlord-{version}"), src.path())
-        .unwrap();
-    tar.into_inner().unwrap().finish().unwrap();
-    let digest = sums.map_or_else(
-        || crate::digest::hex(&Sha256::digest(std::fs::read(dir.join(&name)).unwrap())),
-        str::to_owned,
-    );
-    let listed = format!("{digest}  {name}\n");
-    std::fs::write(dir.join("SHA256SUMS"), &listed).unwrap();
-    std::fs::write(dir.join(SIGNATURE), sign(&test_signer(), listed.as_bytes())).unwrap();
-}
-
-/// `releases` served over HTTP on the loopback: its base URL.
-async fn serve_releases(releases: PathBuf) -> String {
-    let app = axum::Router::new().fallback_service(tower_http::services::ServeDir::new(releases));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    format!("http://{addr}")
-}
-
-/// The node role's layout on a node of release `running`: `<opt>/overlord-<running>/bin/overlord` and the link.
-fn opt_with(running: &str) -> tempfile::TempDir {
-    let opt = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(opt.path().join(format!("overlord-{running}/bin"))).unwrap();
-    std::fs::write(
-        opt.path().join(format!("overlord-{running}/bin/overlord")),
-        "",
-    )
-    .unwrap();
-    std::os::unix::fs::symlink(format!("overlord-{running}"), opt.path().join(OPT_LINK)).unwrap();
-    opt
-}
-
-fn link_of(opt: &Path) -> String {
-    std::fs::read_link(opt.join(OPT_LINK))
-        .unwrap()
-        .to_string_lossy()
-        .into_owned()
-}
 
 /// A central running `release`, with one node enrolled: the central's links, its db, and the node's identity.
 fn central(release: &str) -> (Arc<Links>, Arc<Mutex<Db>>, Arc<NodeIdentity>) {
@@ -213,15 +138,15 @@ impl Probe for NodeProbe {
 struct NodeRun {
     follow: Arc<Follow>,
     quiesced: Arc<AtomicUsize>,
+    clock: FakeClock,
     done: tokio::task::JoinHandle<String>,
 }
 
 fn run_node(
     running: &str,
     started: &Started,
-    opt: &Path,
+    install: Install,
     marker: PathBuf,
-    releases: &str,
     central: (&Arc<Links>, &Arc<Mutex<Db>>, &Arc<NodeIdentity>),
 ) -> NodeRun {
     let (links, db, identity) = central;
@@ -237,17 +162,11 @@ fn run_node(
     let follow = Follow::new(
         FollowConfig {
             running: running.to_owned(),
-            install: Install::Opt {
-                opt: opt.to_path_buf(),
-            },
-            releases: releases.to_owned(),
-            release_key: test_key(),
+            install,
             marker,
             supervised: true,
-            env: Env::empty(),
         },
         started,
-        Arc::new(RealExec::new(Env::empty())),
         Arc::new(clock.clone()),
         quiesce,
     );
@@ -283,7 +202,6 @@ fn run_node(
             exec: Arc::new(FakeExec::new()),
             snapshots: home.join("snapshots"),
             sessions_root: home.join("sessions"),
-            prompt: None,
             local: crate::node::local_approval::NodeLocal::with(
                 std::sync::Arc::new(crate::node::local_approval::NoConfirm),
                 &std::env::temp_dir(),
@@ -295,7 +213,7 @@ fn run_node(
         &Env::empty(),
     );
     let done = {
-        let follow = Arc::clone(&follow);
+        let (follow, clock) = (Arc::clone(&follow), clock.clone());
         tokio::spawn(async move {
             let to: Arc<Mutex<Option<String>>> = Arc::default();
             let stop = {
@@ -311,11 +229,12 @@ fn run_node(
     NodeRun {
         follow,
         quiesced,
+        clock,
         done,
     }
 }
 
-/// Wait, in real time, until `ready` holds: the move downloads and runs a process.
+/// Wait, in real time, until `ready` holds: the node's tasks run beside the test.
 async fn until(what: &str, mut ready: impl FnMut() -> bool) {
     for _ in 0..3_000 {
         if ready() {
@@ -326,12 +245,39 @@ async fn until(what: &str, mut ready: impl FnMut() -> bool) {
     panic!("never: {what}");
 }
 
+/// A node in a container on a Mac: its Mac's upgrade job shares `dir`.
+fn container(dir: &Path) -> Install {
+    Install::Container {
+        job: UpgradeJob::MacNode {
+            dir: dir.to_owned(),
+        },
+    }
+}
+
+/// The Mac's job: takes the request out of `<dir>/queue` as `overlord-mac-node follow` does and records `code`, on a
+/// clock the test moves.
+async fn mac_job(dir: PathBuf, clock: FakeClock, code: i32) -> String {
+    let queued = dir.join("queue/request");
+    loop {
+        if let Ok(()) = std::fs::rename(&queued, dir.join("taken")) {
+            break;
+        }
+        clock.advance(Duration::from_millis(500));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let request = std::fs::read_to_string(dir.join("taken")).unwrap();
+    let now = overlord_core::Clock::now(&clock).ceil();
+    std::fs::write(
+        dir.join("last"),
+        format!("{now:.0} {} {code}\n", request.trim()),
+    )
+    .unwrap();
+    request
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_on_a_moves_to_the_central_s_b_restarts_into_it_and_links_again_on_b() {
-    let releases = tempfile::tempdir().unwrap();
-    publish(releases.path(), B, None);
-    let url = serve_releases(releases.path().to_owned()).await;
-    let opt = opt_with(A);
+    let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let marker = state.path().join(MARKER);
     let (links, db, identity) = central(B);
@@ -339,34 +285,27 @@ async fn a_node_on_a_moves_to_the_central_s_b_restarts_into_it_and_links_again_o
     let first = run_node(
         A,
         &Started::Fresh,
-        opt.path(),
+        container(dir.path()),
         marker.clone(),
-        &url,
         (&links, &db, &identity),
     );
-    let to = tokio::time::timeout(Duration::from_secs(30), first.done)
-        .await
-        .expect("the node restarts once the release is in place")
-        .unwrap();
+    let job = tokio::spawn(mac_job(dir.path().to_owned(), first.clock.clone(), 0));
+    let done = first.done;
+    tokio::pin!(done);
+    let to = loop {
+        tokio::select! {
+            to = &mut done => break to.unwrap(),
+            () = tokio::time::sleep(Duration::from_millis(5)) => {
+                first.clock.advance(Duration::from_secs(2));
+            }
+        }
+    };
     assert_eq!(to, B);
+    assert_eq!(job.await.unwrap(), format!("{B}\n"));
     assert_eq!(
         first.quiesced.load(Ordering::SeqCst),
         1,
         "the sessions stopped at their quiet point once"
-    );
-    assert_eq!(
-        link_of(opt.path()),
-        format!("overlord-{B}"),
-        "the service runs B's binary now"
-    );
-    assert!(
-        opt.path()
-            .join(format!("overlord-{B}/bin/overlord"))
-            .exists()
-    );
-    assert!(
-        !opt.path().join(format!(".overlord-{B}.download")).exists(),
-        "no download is left beside the trees"
     );
     let live = links.live();
     assert_eq!(live[0].version(), Some(A));
@@ -375,24 +314,16 @@ async fn a_node_on_a_moves_to_the_central_s_b_restarts_into_it_and_links_again_o
         "a node on A takes no session of a central on B"
     );
 
-    // The service manager starts B's binary: it reads the marker, settles, and links again.
-    let install = Install::Opt {
-        opt: opt.path().to_owned(),
-    };
-    let started = at_start(&marker, &install, B, 3_000.0);
+    // The Mac replaces the container with B's image: it reads the marker, settles, and links again.
+    let started = at_start(&marker, B, 3_000.0);
     assert_eq!(started, Started::Arrived { from: A.to_owned() });
-    settle_start(&marker, &install, B, &started);
+    settle_start(&marker);
     assert!(!marker.exists());
-    assert!(
-        opt.path().join(format!("overlord-{A}")).exists(),
-        "the release it came from stays until the next move"
-    );
     let second = run_node(
         B,
         &started,
-        opt.path(),
+        container(dir.path()),
         marker,
-        &url,
         (&links, &db, &identity),
     );
     until("the central sees the node on B", || {
@@ -411,11 +342,7 @@ async fn a_node_on_a_moves_to_the_central_s_b_restarts_into_it_and_links_again_o
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bad_checksum_leaves_the_node_on_a_and_reports_the_failure_once() {
-    let releases = tempfile::tempdir().unwrap();
-    publish(releases.path(), B, Some(&"0".repeat(64)));
-    let url = serve_releases(releases.path().to_owned()).await;
-    let opt = opt_with(A);
+async fn an_install_nothing_upgrades_leaves_the_node_on_a_and_reports_the_failure_once() {
     let state = tempfile::tempdir().unwrap();
     let marker = state.path().join(MARKER);
     let (links, db, identity) = central(B);
@@ -423,9 +350,10 @@ async fn a_bad_checksum_leaves_the_node_on_a_and_reports_the_failure_once() {
     let run = run_node(
         A,
         &Started::Fresh,
-        opt.path(),
+        Install::Unmanaged {
+            why: "a test install".to_owned(),
+        },
         marker.clone(),
-        &url,
         (&links, &db, &identity),
     );
     let mut failures = Vec::new();
@@ -438,16 +366,10 @@ async fn a_bad_checksum_leaves_the_node_on_a_and_reports_the_failure_once() {
     assert_eq!(failures[0].name, "laptop");
     assert_eq!(failures[0].running.as_deref(), Some(A));
     assert_eq!(failures[0].upgrade.version, B);
-    let detail = failures[0].upgrade.detail.clone().unwrap();
-    assert!(detail.contains("sha256"), "{detail}");
-
     assert_eq!(
-        link_of(opt.path()),
-        format!("overlord-{A}"),
-        "the node runs A still"
+        failures[0].upgrade.detail.as_deref(),
+        Some("a test install")
     );
-    assert!(!opt.path().join(format!("overlord-{B}")).exists());
-    assert!(!opt.path().join(format!(".overlord-{B}.download")).exists());
     assert!(!marker.exists());
     assert_eq!(
         run.quiesced.load(Ordering::SeqCst),
@@ -468,74 +390,11 @@ async fn a_bad_checksum_leaves_the_node_on_a_and_reports_the_failure_once() {
 }
 
 #[test]
-fn a_release_that_dies_before_it_is_ready_twice_rolls_the_link_back_and_its_predecessor_reports_it()
-{
-    let opt = opt_with(A);
-    std::fs::create_dir_all(opt.path().join(format!("overlord-{B}/bin"))).unwrap();
-    super::swap_link(&opt.path().join(OPT_LINK), &format!("overlord-{B}")).unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let marker = state.path().join(MARKER);
-    let install = Install::Opt {
-        opt: opt.path().to_owned(),
-    };
-    super::write_marker(
-        &marker,
-        &super::Marker {
-            from: A.to_owned(),
-            to: B.to_owned(),
-            at: 1.0,
-            failed: None,
-            starts: 0,
-        },
-    )
-    .unwrap();
-
-    assert_eq!(
-        at_start(&marker, &install, B, 10.0),
-        Started::Arrived { from: A.to_owned() }
-    );
-    // B died before it settled: its service manager starts it again.
-    assert_eq!(at_start(&marker, &install, B, 20.0), Started::RolledBack);
-    assert_eq!(link_of(opt.path()), format!("overlord-{A}"));
-    let Started::Failed(upgrade) = at_start(&marker, &install, A, 30.0) else {
-        panic!("A reports the failed move");
-    };
-    assert_eq!(
-        (upgrade.state, upgrade.version.as_str(), upgrade.at),
-        (NodeUpgradeState::Failed, B, 30.0)
-    );
-    assert!(upgrade.detail.unwrap().contains("did not start"));
-}
-
-#[test]
-fn a_new_release_that_cannot_start_points_the_link_back() {
-    let opt = opt_with(A);
-    super::swap_link(&opt.path().join(OPT_LINK), &format!("overlord-{B}")).unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let marker = state.path().join(MARKER);
-    let install = Install::Opt {
-        opt: opt.path().to_owned(),
-    };
-    roll_back(
-        &marker,
-        &install,
-        &Started::Arrived { from: A.to_owned() },
-        B,
-        "no node identity",
-    );
-    assert_eq!(link_of(opt.path()), format!("overlord-{A}"));
-    let Started::Failed(NodeUpgrade { detail, .. }) = at_start(&marker, &install, A, 1.0) else {
-        panic!("A reports the failed move");
-    };
-    assert!(detail.unwrap().contains("no node identity"));
-}
-
-#[test]
 fn a_move_that_failed_in_the_last_run_is_not_tried_on_this_run_s_first_word_but_on_the_next() {
     let started = Started::Failed(NodeUpgrade {
         state: NodeUpgradeState::Failed,
         version: B.to_owned(),
-        detail: Some("the link failed".to_owned()),
+        detail: Some("the job failed".to_owned()),
         at: 1.0,
     });
     let follow = Follow::new(
@@ -544,14 +403,10 @@ fn a_move_that_failed_in_the_last_run_is_not_tried_on_this_run_s_first_word_but_
             install: Install::Unmanaged {
                 why: "a test install".to_owned(),
             },
-            releases: "http://127.0.0.1:9".to_owned(),
-            release_key: test_key(),
             marker: PathBuf::from("/nonexistent/marker"),
             supervised: true,
-            env: Env::empty(),
         },
         &started,
-        Arc::new(FakeExec::new()),
         Arc::new(FakeClock::new(1.0)),
         Arc::new(|| Box::pin(async { Ok(()) })),
     );
@@ -573,44 +428,74 @@ fn a_move_that_failed_in_the_last_run_is_not_tried_on_this_run_s_first_word_but_
 }
 
 #[test]
-fn only_the_node_role_s_layout_on_an_apple_silicon_mac_moves_by_tarball() {
-    let opt = opt_with(A);
-    let exe = opt.path().join(format!("overlord-{A}/bin/overlord"));
-    assert_eq!(
-        Install::of(&exe, true, false),
-        Install::Opt {
-            opt: opt.path().to_owned()
-        }
-    );
+fn the_apt_package_is_the_install_a_node_moves_by_when_dpkg_owns_it() {
     assert!(matches!(
-        Install::of(&exe, false, false),
-        Install::Unmanaged { .. }
-    ));
-    assert!(matches!(
-        Install::of(Path::new("/opt/overlord/bin/overlord"), false, true),
+        Install::of(Path::new("/usr/bin/overlord"), true),
         Install::Apt { .. }
     ));
     assert!(matches!(
-        Install::of(Path::new("/usr/local/bin/overlord"), true, false),
+        Install::of(Path::new("/usr/local/bin/overlord"), false),
         Install::Unmanaged { .. }
     ));
 }
 
-/// A follower on release `running`, installed as `install`, downloading from `releases`, linked to no central: each
-/// state it reports counts one in the returned counter.
-fn lone(running: &str, install: Install, releases: &str) -> (Arc<Follow>, Arc<AtomicUsize>) {
+#[test]
+fn a_marker_names_the_arrival_or_the_failure_of_the_last_move() {
+    let state = tempfile::tempdir().unwrap();
+    let marker = state.path().join(MARKER);
+    assert_eq!(at_start(&marker, A, 1.0), Started::Fresh);
+    super::write_marker(
+        &marker,
+        &super::Marker {
+            from: A.to_owned(),
+            to: B.to_owned(),
+            at: 1.0,
+            failed: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        at_start(&marker, B, 10.0),
+        Started::Arrived { from: A.to_owned() }
+    );
+    let Started::Failed(upgrade) = at_start(&marker, A, 30.0) else {
+        panic!("A reports the failed move");
+    };
+    assert_eq!(
+        (upgrade.state, upgrade.version.as_str(), upgrade.at),
+        (NodeUpgradeState::Failed, B, 30.0)
+    );
+    assert_eq!(
+        upgrade.detail.as_deref(),
+        Some("the restart into 10.2.0 came back on 10.1.0")
+    );
+    super::write_marker(
+        &marker,
+        &super::Marker {
+            from: A.to_owned(),
+            to: B.to_owned(),
+            at: 1.0,
+            failed: Some("the job failed".to_owned()),
+        },
+    )
+    .unwrap();
+    let Started::Failed(upgrade) = at_start(&marker, A, 40.0) else {
+        panic!("A reports the failed move");
+    };
+    assert_eq!(upgrade.detail.as_deref(), Some("the job failed"));
+}
+
+/// A follower on release `running`, installed as `install`, linked to no central: each state it reports counts one in
+/// the returned counter.
+fn lone(running: &str, install: Install) -> (Arc<Follow>, Arc<AtomicUsize>) {
     let follow = Follow::new(
         FollowConfig {
             running: running.to_owned(),
             install,
-            releases: releases.to_owned(),
-            release_key: test_key(),
             marker: tempfile::tempdir().unwrap().keep().join(MARKER),
             supervised: true,
-            env: Env::empty(),
         },
         &Started::Fresh,
-        Arc::new(RealExec::new(Env::empty())),
         Arc::new(FakeClock::new(1.0)),
         Arc::new(|| Box::pin(async { Ok(()) })),
     );
@@ -624,83 +509,13 @@ fn lone(running: &str, install: Install, releases: &str) -> (Arc<Follow>, Arc<At
     (follow, announced)
 }
 
-/// A node on A told the central runs B, against `releases` as `tamper` left B's release: the failure it reports.
-async fn move_to_b_fails(tamper: impl FnOnce(&Path)) -> String {
-    let releases = tempfile::tempdir().unwrap();
-    publish(releases.path(), B, None);
-    tamper(&releases.path().join(format!("v{B}")));
-    let url = serve_releases(releases.path().to_owned()).await;
-    let opt = opt_with(A);
-    let (follow, _) = lone(
-        A,
-        Install::Opt {
-            opt: opt.path().to_owned(),
-        },
-        &url,
-    );
-    follow.want(B);
-    until("the move fails", || {
-        follow
-            .upgrade()
-            .is_some_and(|u| u.state == NodeUpgradeState::Failed)
-    })
-    .await;
-    assert_eq!(
-        link_of(opt.path()),
-        format!("overlord-{A}"),
-        "the node runs A still"
-    );
-    assert!(!opt.path().join(format!("overlord-{B}")).exists());
-    assert!(!opt.path().join(format!(".overlord-{B}.download")).exists());
-    follow.upgrade().unwrap().detail.unwrap()
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unsigned_release_is_refused_before_its_tarball_is_downloaded() {
-    let detail = move_to_b_fails(|dir| {
-        std::fs::remove_file(dir.join(SIGNATURE)).unwrap();
-        // Were the tarball fetched first, the refusal would name its missing download.
-        std::fs::remove_file(dir.join(format!("overlord-{B}-darwin-arm64.tar.gz"))).unwrap();
-    })
-    .await;
-    assert!(
-        detail.contains("unsigned release is not installed"),
-        "{detail}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_release_signed_by_another_key_is_refused() {
-    let detail = move_to_b_fails(|dir| {
-        let stranger = aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
-        let sums = std::fs::read(dir.join("SHA256SUMS")).unwrap();
-        std::fs::write(dir.join(SIGNATURE), sign(&stranger, &sums)).unwrap();
-    })
-    .await;
-    assert!(detail.contains("does not verify"), "{detail}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sha256sums_changed_after_it_was_signed_is_refused() {
-    let detail = move_to_b_fails(|dir| {
-        let mut sums = std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
-        sums.push_str(&"0".repeat(64));
-        sums.push_str("  evil.tar.gz\n");
-        std::fs::write(dir.join("SHA256SUMS"), sums).unwrap();
-    })
-    .await;
-    assert!(detail.contains("does not verify"), "{detail}");
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_refuses_to_downgrade_reports_it_once_and_ignores_its_own_release() {
-    let opt = opt_with(B);
     let (follow, announced) = lone(
         B,
-        Install::Opt {
-            opt: opt.path().to_owned(),
+        Install::Unmanaged {
+            why: "a test install".to_owned(),
         },
-        "http://127.0.0.1:9",
     );
     follow.want(B);
     assert_eq!(follow.upgrade(), None, "its own release: nothing to do");
@@ -714,7 +529,7 @@ async fn a_node_refuses_to_downgrade_reports_it_once_and_ignores_its_own_release
     assert_eq!(
         upgrade.detail.unwrap(),
         format!(
-            "refuses to downgrade from {B} to {A}: a node follows its central only to a newer release; to downgrade, run the node role with overlord {A} on this machine"
+            "refuses to downgrade from {B} to {A}: a node follows its central only to a newer release; to downgrade, reinstall overlord {A} by hand"
         )
     );
     assert!(!follow.moving());
@@ -724,8 +539,24 @@ async fn a_node_refuses_to_downgrade_reports_it_once_and_ignores_its_own_release
         1,
         "the refusal is announced once"
     );
-    assert_eq!(link_of(opt.path()), format!("overlord-{B}"));
-    assert!(!opt.path().join(format!("overlord-{A}")).exists());
+}
+
+/// A node in a container on a Mac of release `running`, its Mac's upgrade job sharing `dir`, on a clock the test moves.
+fn in_container(running: &str, dir: &Path) -> (Arc<Follow>, FakeClock, PathBuf) {
+    let clock = FakeClock::new(100.0);
+    let marker = tempfile::tempdir().unwrap().keep().join(MARKER);
+    let follow = Follow::new(
+        FollowConfig {
+            running: running.to_owned(),
+            install: container(dir),
+            marker: marker.clone(),
+            supervised: true,
+        },
+        &Started::Fresh,
+        Arc::new(clock.clone()),
+        Arc::new(|| Box::pin(async { Ok(()) })),
+    );
+    (follow, clock, marker)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -734,11 +565,10 @@ async fn a_debian_node_refuses_to_downgrade_before_handing_anything_to_the_apt_u
     let (follow, _) = lone(
         B,
         Install::Apt {
-            job: crate::upgrade::queue::UpgradeJob::Apt {
+            job: UpgradeJob::Apt {
                 dir: dir.path().to_owned(),
             },
         },
-        "http://127.0.0.1:9",
     );
     follow.want(A);
     let detail = follow.upgrade().unwrap().detail.unwrap();
@@ -754,62 +584,13 @@ async fn a_debian_node_refuses_to_downgrade_before_handing_anything_to_the_apt_u
     );
 }
 
-/// A node in a container on a Mac of release `running`, its Mac's upgrade job sharing `dir`, on a clock the test moves.
-fn in_container(running: &str, dir: &Path) -> (Arc<Follow>, Arc<FakeClock>, PathBuf) {
-    let clock = Arc::new(FakeClock::new(100.0));
-    let marker = tempfile::tempdir().unwrap().keep().join(MARKER);
-    let follow = Follow::new(
-        FollowConfig {
-            running: running.to_owned(),
-            install: Install::Container {
-                job: crate::upgrade::queue::UpgradeJob::MacNode {
-                    dir: dir.to_owned(),
-                },
-            },
-            releases: "http://127.0.0.1:9".to_owned(),
-            release_key: test_key(),
-            marker: marker.clone(),
-            supervised: true,
-            env: Env::empty(),
-        },
-        &Started::Fresh,
-        Arc::new(RealExec::new(Env::empty())),
-        {
-            let clock: Arc<dyn overlord_core::Clock> = Arc::<FakeClock>::clone(&clock);
-            clock
-        },
-        Arc::new(|| Box::pin(async { Ok(()) })),
-    );
-    (follow, clock, marker)
-}
-
-/// The Mac's job: takes the request out of `<dir>/queue` as `overlord-mac-node follow` does and records `code`.
-async fn mac_job(dir: PathBuf, clock: Arc<FakeClock>, code: i32) -> String {
-    let queued = dir.join("queue/request");
-    loop {
-        if let Ok(()) = std::fs::rename(&queued, dir.join("taken")) {
-            break;
-        }
-        clock.advance(Duration::from_millis(500));
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let request = std::fs::read_to_string(dir.join("taken")).unwrap();
-    let now = overlord_core::Clock::now(clock.as_ref()).ceil();
-    std::fs::write(
-        dir.join("last"),
-        format!("{now:.0} {} {code}\n", request.trim()),
-    )
-    .unwrap();
-    request
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_in_a_container_hands_the_centrals_release_to_its_macs_job_and_restarts_into_it() {
     let dir = tempfile::tempdir().unwrap();
     let (follow, clock, marker) = in_container(A, dir.path());
 
     follow.want(B);
-    let job = tokio::spawn(mac_job(dir.path().to_owned(), Arc::clone(&clock), 0));
+    let job = tokio::spawn(mac_job(dir.path().to_owned(), clock.clone(), 0));
     let restart = tokio::spawn({
         let follow = Arc::clone(&follow);
         async move { follow.restart_requested().await }
@@ -835,7 +616,7 @@ async fn a_failed_run_of_the_macs_job_is_left_in_the_marker_for_the_restart_on_t
     let (follow, clock, marker) = in_container(A, dir.path());
 
     follow.want(B);
-    let job = tokio::spawn(mac_job(dir.path().to_owned(), Arc::clone(&clock), 5));
+    let job = tokio::spawn(mac_job(dir.path().to_owned(), clock.clone(), 5));
     let restart = tokio::spawn({
         let follow = Arc::clone(&follow);
         async move { follow.restart_requested().await }
@@ -852,12 +633,7 @@ async fn a_failed_run_of_the_macs_job_is_left_in_the_marker_for_the_restart_on_t
         failed.contains("the upgrade job on the Mac failed (exit 5)"),
         "{failed}"
     );
-    let Started::Failed(upgrade) = at_start(
-        &marker,
-        &Install::Unmanaged { why: String::new() },
-        A,
-        200.0,
-    ) else {
+    let Started::Failed(upgrade) = at_start(&marker, A, 200.0) else {
         panic!("the restart on {A} reads the failure");
     };
     assert_eq!(upgrade.version, B);

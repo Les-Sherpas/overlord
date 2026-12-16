@@ -2,9 +2,9 @@
 # Overlord's daemon and web app in one Linux image, built from this checkout:
 #   docker compose up -d --build        (docker-compose.yml)
 #
-# The image holds what the macOS runtime tree holds (`bin/overlord`, `web/dist`, `version.json`, under
-# $OVERLORD_INSTALL_DIR) plus the tools packaging/pins.lock names for Linux. Nothing here runs launchd: the container
-# is the supervisor (`restart: unless-stopped`), so the self-upgrade job has nothing to restart; upgrade by rebuilding.
+# The image holds `bin/overlord`, `web/dist` and `version.json` under $OVERLORD_INSTALL_DIR, plus the tools
+# packaging/pins.lock names for Linux. The container is the supervisor (`restart: unless-stopped`); upgrade by
+# rebuilding.
 
 ARG DEBIAN=bookworm
 ARG RUST_VERSION=1.100.1

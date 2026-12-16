@@ -3,7 +3,7 @@
 //! and reaps the children a previous overlordd left running; [`Hosting::resume`] relaunches the stored sessions, once
 //! the API listens (an omp child connects to `/api/mcp` once, at its start); [`Hosting::close`] stops every child at
 //! once, keeping each for the next start. An upgrade's restart stops them at their quiet point first
-//! ([`Supervisor::quiesce`], `POST /api/upgrade/quiesce`).
+//! ([`Supervisor::quiesce`]).
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
@@ -294,7 +294,7 @@ impl Hosting {
     }
 
     /// Resolves once the user asked overlordd to restart (`POST /api/restart`, [`Supervisor::request_restart`]). overlordd's
-    /// `serve` stops on it as on SIGTERM and exits; its supervisor (the core `LaunchAgent`'s `supervise.sh`, the
+    /// `serve` stops on it as on SIGTERM and exits; its supervisor (the
     /// container's restart policy) starts it again, and the boot resumes the sessions.
     pub async fn restart_requested(&self) {
         self.supervisor.restart_requested().await;

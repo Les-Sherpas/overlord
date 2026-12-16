@@ -75,7 +75,7 @@ impl Suite {
             Arc::new(FakeHost::of(Arc::new(Mutex::new(rpc)))),
         );
         // The world is written before its server starts, and one server answers every command the suite runs: the
-        // 43-row sweep below starts it per command otherwise, which takes minutes under coverage and trips nextest's
+        // 39-row sweep below starts it per command otherwise, which takes minutes under coverage and trips nextest's
         // 60 s kill for a test that is slow, not hung.
         {
             let db = Suite::open(&world);
@@ -245,7 +245,11 @@ fn a_cli_set_and_unset_record_the_setting_the_actor_and_the_outcome() {
 #[test]
 fn a_refused_cli_set_is_recorded_as_refused_on_the_id() {
     let s = Suite::new();
-    let refused = s.run(MAIN, "set", &["--id", "upgrade.auto", "--value", "maybe"]);
+    let refused = s.run(
+        MAIN,
+        "set",
+        &["--id", "panel.section.todos", "--value", "maybe"],
+    );
     assert_ne!(refused.code, 0, "{} {}", refused.out, refused.err);
     let (subject, verb, target, outcome, detail) = s
         .audit()
@@ -262,7 +266,7 @@ fn a_refused_cli_set_is_recorded_as_refused_on_the_id() {
         (
             Some("session:Q"),
             "setting.set",
-            Some("upgrade.auto"),
+            Some("panel.section.todos"),
             "refused"
         )
     );
@@ -276,8 +280,8 @@ fn a_refused_cli_set_is_recorded_as_refused_on_the_id() {
 fn unset_is_the_main_sessions_on_a_main_only_setting_a_worker_is_refused_the_main_session_gives_the_default_back()
  {
     let s = Suite::new();
-    let id = "upgrade.auto";
-    let set = s.run(MAIN, "set", &["--id", id, "--value", "on"]);
+    let id = "panel.section.todos";
+    let set = s.run(MAIN, "set", &["--id", id, "--value", "off"]);
     assert_eq!(set.code, 0, "{} {}", set.out, set.err);
     let refused = s.run(SESSION, "unset", &["--id", id]);
     assert_ne!(refused.code, 0);
@@ -287,7 +291,7 @@ fn unset_is_the_main_sessions_on_a_main_only_setting_a_worker_is_refused_the_mai
     let row = done.json();
     assert_eq!(
         (&row["default"], &row["id"], &row["value"]),
-        (&json!("off"), &json!(id), &json!("off"))
+        (&json!("on"), &json!(id), &json!("on"))
     );
 }
 
@@ -304,23 +308,6 @@ fn only_the_main_session_names_the_user_and_the_name_is_one_plain_line() {
     let set = s.run(MAIN, "set", &["--id", "user.name", "--value", "Ada"]);
     assert_eq!(set.code, 0, "{} {}", set.out, set.err);
     assert_eq!(set.json()["value"], json!("Ada"));
-}
-
-#[test]
-fn the_main_session_picks_the_update_channel_and_a_worker_is_refused() {
-    let s = Suite::new();
-    let id = "upgrade.channel";
-    let refused = s.run(SESSION, "set", &["--id", id, "--value", "homebrew-tap"]);
-    assert_ne!(refused.code, 0);
-    let set = s.run(MAIN, "set", &["--id", id, "--value", "homebrew-tap"]);
-    assert_eq!(set.code, 0, "{} {}", set.out, set.err);
-    let row = set.json();
-    assert_eq!(
-        (&row["default"], &row["value"]),
-        (&json!("repository"), &json!("homebrew-tap"))
-    );
-    let bad = s.run(MAIN, "set", &["--id", id, "--value", "brew"]);
-    assert_ne!(bad.code, 0);
 }
 
 #[test]
@@ -654,8 +641,8 @@ fn timeout_ids() -> Vec<&'static str> {
 fn every_timeout_row_is_readable_and_writable_through_the_config_verb() {
     let s = Suite::new();
     let ids = timeout_ids();
-    assert_eq!(ids.len(), 43, "{ids:?}");
-    // `config get` lists every row; each of the 43 must be one of them, with the default it documents.
+    assert_eq!(ids.len(), 39, "{ids:?}");
+    // `config get` lists every row; each of the 39 must be one of them, with the default it documents.
     let all = s.run(MAIN, "get", &[]);
     assert_eq!(all.code, 0, "config get: {}", all.err);
     let listed: Vec<(String, Option<String>)> = all

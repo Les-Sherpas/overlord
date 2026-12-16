@@ -346,7 +346,7 @@ async fn without_node_or_the_install_nothing_is_exported_and_every_artifact_is_l
         .unwrap_err()
         .message()
         .to_owned();
-    assert!(err.contains("overlord doctor --host --fix"), "{err}");
+    assert!(err.contains("scripts/lavish-install.ts"), "{err}");
     assert_eq!(rig.row(&id).state, ArtifactState::Ended);
     assert!(rig.exec.exports().is_empty());
 }

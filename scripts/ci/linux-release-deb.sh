@@ -30,7 +30,7 @@ version="${tag#v}"
 
 repo=$CI_REPO
 here=$PWD
-# bun, at the version packaging/pins.lock pins for the macOS runtime (same build of it), per architecture.
+# bun, at the version packaging/pins.lock pins, per architecture.
 bun=1.4.4
 case "$(uname -m)" in
   x86_64) arch=amd64 bun_arch=x64 bun_sha256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c ;;
