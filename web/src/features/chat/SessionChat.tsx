@@ -15,7 +15,7 @@ import { useDockOrNull } from "@/features/dock/DockProvider";
 import { NoPopUpOverChat } from "@/features/notify/PopUp";
 import { useReading } from "@/features/reading/reading";
 import { NodeBadge } from "@/features/sessions/NodeBadge";
-import { ChatActions, ChatTitle } from "./ChatHead";
+import { ChatNotices, ChatTitle, TerminalButton } from "./ChatHead";
 import { Composer } from "./Composer";
 import { ChatViewItems } from "./ComposerMenus";
 import { useChatDetails } from "./details";
@@ -132,6 +132,7 @@ export function SessionChat({
           : {})}
         // On a phone the toolbar is the state's one chip: the title takes the rest of the line.
         compactToolbar
+        actions={phone ? undefined : <TerminalButton project={project} session={session} />}
         title={
           <ChatTitle
             main={isMain}
@@ -175,9 +176,7 @@ export function SessionChat({
               </span>
             )}
             {/* A phone's head has room for the state alone: a queue shows over the box, a lost stream on the chip. */}
-            {phone ? null : (
-              <ChatActions notLive={notLive} project={project} queued={queued} session={session} />
-            )}
+            {phone ? null : <ChatNotices notLive={notLive} queued={queued} />}
           </div>
         }
       />

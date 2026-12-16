@@ -24,10 +24,10 @@ function DockToggleButton() {
   return (
     <Button
       aria-label="Show panel"
-      className="ml-auto shrink-0 animate-in text-muted-foreground duration-(--motion-duration) ease-out fade-in-0 max-md:w-header-control max-md:px-0"
+      className="shrink-0 animate-in text-muted-foreground duration-(--motion-duration) ease-out fade-in-0"
       onClick={dock.show}
       ref={ref}
-      size="header"
+      size="icon-header"
       title={`Show panel (${DOCK_SHORTCUT})`}
       variant="outline"
     >
