@@ -111,7 +111,7 @@ function SourceCell({ channels }: { readonly channels: TodoRow["channels"] }) {
         <SourceMarks channels={channels} />
         <span
           aria-hidden="true"
-          className="truncate text-xs text-muted-foreground max-sm:hidden @max-[7rem]/source:hidden"
+          className="truncate text-xs text-muted-foreground max-sm:hidden @max-[8rem]/source:hidden"
         >
           {channels.map(sourceLabel).join(", ")}
         </span>

@@ -164,7 +164,7 @@ export function SessionChat({
             {profile === null ? null : <span className="shrink-0 max-lg:hidden">{profile}</span>}
             {phone || task === null ? null : (
               <TaskLink
-                className="shrink text-xs @max-[40rem]:hidden"
+                className="shrink text-xs @max-[46rem]:hidden"
                 project={project}
                 task={task}
               />

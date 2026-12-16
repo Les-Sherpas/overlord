@@ -10,22 +10,55 @@ export const fontMono = '"Geist Mono Variable", ui-monospace, "SF Mono", Menlo, 
 export const fontReadingMono =
   '"JetBrains Mono Variable", "Nerd Symbols Subset", ui-monospace, monospace';
 
-/** The body size: 13px, since the UI face is monospaced and a mono 14px runs a third wider than the same sans. */
-export const textSm = { lineHeight: "1.5", size: "0.8125rem" } as const;
+/**
+ * Every font size in the web app is its design size times `--type-scale`: the text scale below, the chat's sizes and
+ * their floors, the Reading setting's steps (`index.css`) and the few literal sizes in components. Spacing, icons and
+ * control heights stay on the root rem, so only type grows. Line heights are ratios and follow.
+ */
+export const TYPE_SCALE = 1.15;
 
-/** An extra step under the base scale: size and line height. */
-export const text2xs = { lineHeight: "1.4", size: "0.6875rem" } as const;
+/** A design size in rem, scaled: `calc(<rem>rem * var(--type-scale))`. */
+export function scaledRem(rem: number): string {
+  return `calc(${rem}rem * var(--type-scale))`;
+}
+
+/**
+ * The text scale every `text-*` utility reads, at its design size (rem) with a unitless line height: Tailwind's own
+ * steps, but `sm` is 13px, the body size, since the UI face is monospaced and a mono 14px runs a third wider than the
+ * same sans, and `2xs` (11px) is an extra step under the scale.
+ */
+export const textScale: Readonly<
+  Record<string, { readonly rem: number; readonly lineHeight: string }>
+> = {
+  "2xs": { lineHeight: "1.4", rem: 0.6875 },
+  xs: { lineHeight: "calc(1 / 0.75)", rem: 0.75 },
+  sm: { lineHeight: "1.5", rem: 0.8125 },
+  base: { lineHeight: "1.5", rem: 1 },
+  lg: { lineHeight: "calc(1.75 / 1.125)", rem: 1.125 },
+  xl: { lineHeight: "calc(1.75 / 1.25)", rem: 1.25 },
+  "2xl": { lineHeight: "calc(2 / 1.5)", rem: 1.5 },
+  "3xl": { lineHeight: "calc(2.25 / 1.875)", rem: 1.875 },
+  "4xl": { lineHeight: "calc(2.5 / 2.25)", rem: 2.25 },
+  "5xl": { lineHeight: "1", rem: 3 },
+  "6xl": { lineHeight: "1", rem: 3.75 },
+  "7xl": { lineHeight: "1", rem: 4.5 },
+  "8xl": { lineHeight: "1", rem: 6 },
+  "9xl": { lineHeight: "1", rem: 8 },
+};
 
 /**
  * The Reading setting (Settings → Reading) as `data-reading-*` on the root element; these are its defaults. The chat's
  * sizes derive from the setting: every one in rem, so the browser's text size, page zoom and (on iOS) Dynamic Type
- * through `--os-text-scale` reach them. Secondary text (names, times, tool rows) scales with the body: 11.7px for
- * labels at the default. The small print (event lines, times, the names over a message) never drops under 11px, at the
- * desk or on a phone: DESIGN.md's meta size; the ratios alone would draw it at 9 to 10px.
+ * through `--os-text-scale` reach them. Secondary text (names, times, tool rows) scales with the body: 13.4px for
+ * labels at the default. The small print (event lines, times, the names over a message) never drops under the 2xs size
+ * (12.65px), at the desk or on a phone: DESIGN.md's meta size; the ratios alone would draw it smaller.
+ *
+ * The composer reads `--chat-text` too (`COMPOSER_TEXT`), at every size and on a touch screen: one token, so what is typed
+ * is as large as what is read.
  */
 export const readingDefaults: TokenGroup = {
   values: {
-    "chat-size": "calc(1rem / 1.2)",
+    "chat-size": "calc(1rem / 1.2 * var(--type-scale))",
     "chat-leading": "1.6",
     "chat-para": "1em",
     "measure-em": "36",
@@ -34,13 +67,7 @@ export const readingDefaults: TokenGroup = {
     "reading-adjust": "ex-height 0.5",
     "chat-text": "calc(var(--chat-size) * var(--os-text-scale, 1))",
     "chat-label": "calc(var(--chat-text) * 0.875)",
-    "chat-meta": "max(0.6875rem, calc(var(--chat-text) * 0.75))",
-    "chat-micro": "max(0.6875rem, calc(var(--chat-text) * 0.6875))",
-    "composer-text": "var(--chat-text)",
+    "chat-meta": `max(${scaledRem(0.6875)}, calc(var(--chat-text) * 0.75))`,
+    "chat-micro": `max(${scaledRem(0.6875)}, calc(var(--chat-text) * 0.6875))`,
   },
 };
-
-/**
- * On a touch screen the composer and the chips drawn over it share one size: the chat's, never under 16px, where iOS Safari zooms the page on focus.
- */
-export const coarseComposerText = "max(1rem, var(--chat-text))";

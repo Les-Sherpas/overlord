@@ -256,6 +256,8 @@ Three surfaces, each a clear step from the next: the canvas (`background`, the d
 
 Geist Mono Variable sets the whole interface (`font-sans` and `font-mono` both resolve to it), with ligatures off and tabular figures on, so columns, ids and counts sit on one grid. The chat's reading column and long prose (`--reading-font`, Settings → Reading) default to JetBrains Mono Variable with contextual ligatures (only that face; the rest of the UI keeps them off) and a Symbols Nerd Font Mono subset for powerline and devicon glyphs; Geist stays a choice there. Body is 13px, not 14: a mono runs a third wider than the same sans.
 
+**Every type size renders at 1.15× its design size.** The px figures in this document are design sizes; the app multiplies every font size by `--type-scale` (1.15, `TYPE_SCALE` in `packages/core/src/tokens/typography.ts`): the `text-*` scale, the chat's sizes and floors, the Reading steps and the few literal sizes in components (written `text-(length:--text-sm)` or `calc(<size>*var(--type-scale))`, never a bare px). Body 13px draws at 14.95px, meta 11px at 12.65px. Spacing, icons and control heights stay on the root rem and do not scale.
+
 ### Type scale
 
 | Style | Weight, size, line height, tracking | Used for |
@@ -264,12 +266,14 @@ Geist Mono Variable sets the whole interface (`font-sans` and `font-mono` both r
 | Headline entity | 600, 18px | a page whose title is the thing itself: a workspace's name on its panel, a session's name on its chat |
 | Title | 600, 14px, -0.005em | card and dialog titles |
 | Body | 400, 13px, 1.5 | everything else, rows included |
-| Chat | 400, 16px, 1.6 | what sessions and the owner say in a chat, the composer, an inline question |
+| Chat | 400, `--chat-text`, 1.6 | what sessions and the owner say in a chat, the composer (the same token, at every Reading size and on every screen), an inline question |
 | Section label | 600, 11px, 0.08em, uppercase | panel section headings, table column heads and group rows, muted, followed by a tabular count |
 | Meta | 500, 11px, 0.01em | badges, timestamps, the product's name under the workspace's in the rail's head, card descriptions |
 | Mono | 400, 12px | ids, commands, tool calls, model names; badges switch to mono with -0.01em tracking |
 
-**Chat text scales with the Reading setting.** Chat sizes are set in `em` of `--chat-text`, which Settings → Reading moves to 11.7, 12.5, 13.3, 15 or 16.7px, in JetBrains Mono (the default), Geist, Atkinson Hyperlegible Next or Literata. At the default size, code is 11.7px/1.6, tables 12.5px/1.5, headings 16.7px and 14.2px, names 11.7px, event lines (below) 10px, the prose of an opened one 11.7px and times 9.2px; all of them scale with the setting.
+**Chat text scales with the Reading setting.** Chat sizes are set in `em` of `--chat-text`, which Settings → Reading moves to 13.4, 14.4, 15.3, 17.3 or 19.2px (rendered, type scale included), in JetBrains Mono (the default), Geist, Atkinson Hyperlegible Next or Literata. At the default size, code is 13.4px/1.6, tables 14.4px/1.5, headings 19.2px and 16.3px, names 13.4px, event lines (below) 11.5px, the prose of an opened one 13.4px and times 12.65px (the meta floor); all of them scale with the setting.
+
+**The composer is set at the chat's size.** Its text reads `--chat-text` itself, the token the replies read, so at every Reading size, at the desk and on a phone, a typed line is exactly as large as the chat's: in the UI mono, like a shell's prompt, drawn at the reading face's x-height (`font-size-adjust: var(--reading-adjust)`). It has no 16px floor on a touch screen: on iOS the viewport's `maximum-scale=1` stops Safari's zoom on focus instead (a pinch still zooms). `bun scripts/composer-type.ts` (in `just web-chat-room`) measures it.
 
 ## Layout
 
@@ -388,7 +392,7 @@ Cards sit on `card` at elevation 1, with a 1px default border and 16px internal 
 - **Style:** 32px tall, card fill, 1px `field` border, 12px horizontal padding, placeholder in subtle foreground. Hover strengthens the border.
 - **Focus:** the border turns ring-coloured and a 3px ring of the ring colour at 50% surrounds it; chips focus the same way.
 - **Error and disabled:** `aria-invalid` turns border and ring destructive; disabled fills muted with subtle text.
-- **Touch:** on touch devices fields render at 16px, so iOS doesn't zoom.
+- **Touch:** on touch devices fields render at 16px, so iOS doesn't zoom; the composer alone keeps the chat's size (see Typography).
 
 ### Navigation
 

@@ -177,7 +177,7 @@ export function EventLine({
               "min-w-[4.6em] shrink-0 text-right",
               // A phone's log keeps the line's room for its words: a closed row shows the time alone, its date heard
               // and back once the row is opened. A row that cannot open keeps its date in view.
-              opens && !open && "@max-[32rem]:[&_[data-day]]:sr-only",
+              opens && !open && "@max-[37rem]:[&_[data-day]]:sr-only",
               wrapped && "mt-0.5",
             )}
           >

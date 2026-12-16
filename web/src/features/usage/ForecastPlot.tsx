@@ -1,4 +1,5 @@
 import { LOCALE } from "@overlord/core/time";
+import { TYPE_SCALE } from "@overlord/core/tokens/typography";
 import type { Forecast } from "@overlord/core/usage/forecast";
 import {
   type ForecastReading,
@@ -17,6 +18,8 @@ const TOP = 20;
 const PLOT_H = 140;
 const AXIS_H = 20;
 export const HEIGHT = TOP + PLOT_H + AXIS_H;
+/** The chart's labels, in px (the drawing's units are px): 10px scaled with the app's type. */
+const AXIS_FONT_PX = 10 * TYPE_SCALE;
 /** Refills closer than this share a chip. */
 const CHIP_GAP_PX = 30;
 /** A lockout drawn wider than this is labelled with how long it lasts. */
@@ -111,9 +114,9 @@ function Axes({ forecast, chart }: { readonly forecast: Forecast; readonly chart
   });
   return (
     <>
-      <g className="fill-muted-foreground" fontSize={10}>
+      <g className="fill-muted-foreground" fontSize={AXIS_FONT_PX}>
         {[100, 50, 0].map((pct) => (
-          <text key={pct} textAnchor="end" x={GUTTER - 6} y={chart.y(pct) + 3.5}>
+          <text key={pct} textAnchor="end" x={GUTTER - 4} y={chart.y(pct) + 3.5}>
             {pct}
           </text>
         ))}
@@ -179,7 +182,7 @@ function Lockouts({
         {span >= LOCK_LABEL_PX ? (
           <text
             className="fill-current"
-            fontSize={10}
+            fontSize={AXIS_FONT_PX}
             textAnchor="middle"
             x={x + span / 2}
             y={TOP + 13}
@@ -261,7 +264,7 @@ function Chips({
         />
         <text
           className={cn("fill-current", lit && "font-semibold")}
-          fontSize={10}
+          fontSize={AXIS_FONT_PX}
           textAnchor={chipAnchor(x, chart)}
           x={x}
           y={TOP - 8}

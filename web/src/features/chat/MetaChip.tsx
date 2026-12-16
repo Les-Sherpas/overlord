@@ -56,7 +56,7 @@ export function MetaChip({
       {...props}
       aria-label={label}
       className={cn(
-        "max-w-[60%] min-w-0 shrink gap-1.25 @max-[430px]:gap-1 @max-[430px]:px-1 pointer-coarse:min-w-11 font-medium shadow-none ring-1 ring-inset",
+        "max-w-[60%] min-w-0 shrink gap-1.25 @max-[495px]:gap-1 @max-[495px]:px-1 pointer-coarse:min-w-11 font-medium shadow-none ring-1 ring-inset",
         TONES[tone],
       )}
       data-tone={tone}
@@ -77,7 +77,7 @@ export function ChipValue({
   readonly className?: string;
 }) {
   return (
-    <span className={cn("min-w-0 truncate @max-[520px]:max-w-29 @max-[300px]:hidden", className)}>
+    <span className={cn("min-w-0 truncate @max-[600px]:max-w-29 @max-[345px]:hidden", className)}>
       {children}
     </span>
   );
@@ -86,7 +86,7 @@ export function ChipValue({
 /** The chip's chevron in its muted voice. */
 export function ChipChevron() {
   return (
-    <span className="text-muted-foreground @max-[430px]:hidden">
+    <span className="text-muted-foreground @max-[495px]:hidden">
       <Chevron />
     </span>
   );

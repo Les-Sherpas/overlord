@@ -66,7 +66,7 @@ function ScheduleLine({
           <div className="flex flex-wrap items-baseline gap-x-2">
             <span className="font-medium [overflow-wrap:break-word]">{row.label}</span>
             {queues === "" ? null : (
-              <span className="text-[0.8125rem] text-muted-foreground">{queues}</span>
+              <span className="text-(length:--text-sm) text-muted-foreground">{queues}</span>
             )}
           </div>
           <p className="flex flex-wrap items-baseline gap-x-2 text-sm">

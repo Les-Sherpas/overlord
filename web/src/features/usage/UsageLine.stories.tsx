@@ -51,7 +51,7 @@ export const Fallback: Story = {
 /** Every case of Mimic's golden file, named, as a reviewer compares them. */
 export const AllCases: Story = {
   render: ({ now }) => (
-    <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-[0.8125rem]">
+    <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-(length:--text-sm)">
       {CASES.map((c) => (
         <div className="contents" key={c.name}>
           <dt className="text-muted-foreground">{c.name}</dt>

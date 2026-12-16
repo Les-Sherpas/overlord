@@ -33,7 +33,7 @@ export function Callout({
   return (
     <Alert
       className={cn(
-        "max-w-[32rem] flex-col items-start gap-0.5 text-[0.8125rem]",
+        "max-w-[32rem] flex-col items-start gap-0.5 text-(length:--text-sm)",
         onDismiss && "pr-10",
         className,
       )}
@@ -50,7 +50,7 @@ export function Callout({
         />
         {title}
       </AlertTitle>
-      <AlertDescription className="text-pretty text-[0.8125rem] [overflow-wrap:break-word] [&_p:not(:last-child)]:mb-1">
+      <AlertDescription className="text-pretty text-(length:--text-sm) [overflow-wrap:break-word] [&_p:not(:last-child)]:mb-1">
         {children}
       </AlertDescription>
       {onDismiss === undefined ? null : (

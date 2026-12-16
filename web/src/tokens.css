@@ -4,10 +4,34 @@
   --font-heading: var(--font-sans);
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
-  --text-sm: 0.8125rem;
-  --text-sm--line-height: 1.5;
-  --text-2xs: 0.6875rem;
+  --text-2xs: calc(0.6875rem * var(--type-scale));
   --text-2xs--line-height: 1.4;
+  --text-xs: calc(0.75rem * var(--type-scale));
+  --text-xs--line-height: calc(1 / 0.75);
+  --text-sm: calc(0.8125rem * var(--type-scale));
+  --text-sm--line-height: 1.5;
+  --text-base: calc(1rem * var(--type-scale));
+  --text-base--line-height: 1.5;
+  --text-lg: calc(1.125rem * var(--type-scale));
+  --text-lg--line-height: calc(1.75 / 1.125);
+  --text-xl: calc(1.25rem * var(--type-scale));
+  --text-xl--line-height: calc(1.75 / 1.25);
+  --text-2xl: calc(1.5rem * var(--type-scale));
+  --text-2xl--line-height: calc(2 / 1.5);
+  --text-3xl: calc(1.875rem * var(--type-scale));
+  --text-3xl--line-height: calc(2.25 / 1.875);
+  --text-4xl: calc(2.25rem * var(--type-scale));
+  --text-4xl--line-height: calc(2.5 / 2.25);
+  --text-5xl: calc(3rem * var(--type-scale));
+  --text-5xl--line-height: 1;
+  --text-6xl: calc(3.75rem * var(--type-scale));
+  --text-6xl--line-height: 1;
+  --text-7xl: calc(4.5rem * var(--type-scale));
+  --text-7xl--line-height: 1;
+  --text-8xl: calc(6rem * var(--type-scale));
+  --text-8xl--line-height: 1;
+  --text-9xl: calc(8rem * var(--type-scale));
+  --text-9xl--line-height: 1;
   --spacing-header-control: var(--header-control-h);
   --spacing-rail: var(--rail-gap);
   --spacing-rail-inset: var(--rail-inset);
@@ -102,6 +126,10 @@
   --rail-label-h: 1.5rem;
 
   --radius: 0.25rem;
+
+  /* What every font size is multiplied by (`tokens/typography.ts`, `TYPE_SCALE`): the text scale, the chat's sizes and
+     the Reading setting's steps. Spacing, icons and control heights do not read it. */
+  --type-scale: 1.15;
 
   /* One outer height, border included, for every control in a header bar (page header, panel and dialog headers,
      the toolbars in them): 32px, a finger's 44px on a touch screen. Utilities: `h-header-control`,
@@ -214,7 +242,7 @@
   --elevation-2: 0 8px 20px -8px rgb(22 26 33 / 0.28), 0 0 0 1px rgb(22 26 33 / 0.04);
   --elevation-3: 0 20px 40px -12px rgb(22 26 33 / 0.36), 0 0 0 1px rgb(22 26 33 / 0.06);
 
-  --chat-size: calc(1rem / 1.2);
+  --chat-size: calc(1rem / 1.2 * var(--type-scale));
   --chat-leading: 1.6;
   --chat-para: 1em;
   --measure-em: 36;
@@ -223,9 +251,8 @@
   --reading-adjust: ex-height 0.5;
   --chat-text: calc(var(--chat-size) * var(--os-text-scale, 1));
   --chat-label: calc(var(--chat-text) * 0.875);
-  --chat-meta: max(0.6875rem, calc(var(--chat-text) * 0.75));
-  --chat-micro: max(0.6875rem, calc(var(--chat-text) * 0.6875));
-  --composer-text: var(--chat-text);
+  --chat-meta: max(calc(0.6875rem * var(--type-scale)), calc(var(--chat-text) * 0.75));
+  --chat-micro: max(calc(0.6875rem * var(--type-scale)), calc(var(--chat-text) * 0.6875));
 
   color-scheme: light;
 }
@@ -234,7 +261,6 @@
   :root {
     --header-control-h: 2.75rem;
     --rail-item-h: 2.75rem;
-    --composer-text: max(1rem, var(--chat-text));
   }
 }
 

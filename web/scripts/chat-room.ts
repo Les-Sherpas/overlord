@@ -10,9 +10,10 @@
  * stays above it, uncovered, with no tab bar, and one tap sends.
  * Exits non-zero naming every case and measure that failed.
  */
-import { join, normalize } from "node:path";
+import { join } from "node:path";
 import process from "node:process";
 import { chromium, type Page } from "playwright";
+import { serveStorybook } from "./serveStorybook";
 
 /**
  * The thread's least share of the window's height: 40% is 296px at 360×740, about eleven lines of the chat's 16px text
@@ -246,30 +247,8 @@ async function questionsHoldWhatWaits(page: Page, touch: boolean): Promise<strin
   return null;
 }
 
-/** Serves `dir` (a static Storybook) on a free port of 127.0.0.1. */
-function serve(dir: string) {
-  return Bun.serve({
-    fetch: (request) => {
-      const path = normalize(decodeURIComponent(new URL(request.url).pathname)).replace(
-        /^\/+/u,
-        "",
-      );
-      if (path.startsWith("..")) {
-        return new Response("outside the build", { status: 403 });
-      }
-      const file = Bun.file(join(dir, path === "" ? "index.html" : path));
-      // A story's live calls (the change stream) are not in the build: a 404, as overlordd unreachable answers them.
-      return file.size === 0
-        ? new Response("not in the build", { status: 404 })
-        : new Response(file);
-    },
-    hostname: "127.0.0.1",
-    port: 0,
-  });
-}
-
 async function main(dir: string): Promise<number> {
-  const server = serve(dir);
+  const server = serveStorybook(dir);
   const browser = await chromium.launch();
   const failed: string[] = [];
   try {

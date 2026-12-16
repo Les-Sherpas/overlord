@@ -5,11 +5,11 @@
  */
 import { z } from "zod";
 
-const SIZES = ["xs", "s", "m", "l", "xl"] as const;
+export const READING_SIZES = ["xs", "s", "m", "l", "xl"] as const;
 /** `fluid` fills the page beside the navigator and the right pane; the others cap the line at a measure. */
 const WIDTHS = ["fluid", "narrow", "normal", "wide"] as const;
 const SPACINGS = ["tight", "normal", "relaxed"] as const;
-const FONTS = ["mono", "geist", "atkinson", "literata"] as const;
+export const READING_FONTS = ["mono", "geist", "atkinson", "literata"] as const;
 /** The conversation's navigator: none, a table of contents, or a minimap. */
 const NAVIGATORS = ["off", "contents", "minimap"] as const;
 /** How the minimap draws the conversation: VS Code's texture of lines, or soft blocks. */
@@ -22,10 +22,10 @@ const SUGGESTIONS = ["on", "off"] as const;
 
 export type Reading = {
   readonly code: (typeof CODE_LINES)[number];
-  readonly size: (typeof SIZES)[number];
+  readonly size: (typeof READING_SIZES)[number];
   readonly width: (typeof WIDTHS)[number];
   readonly spacing: (typeof SPACINGS)[number];
-  readonly font: (typeof FONTS)[number];
+  readonly font: (typeof READING_FONTS)[number];
   readonly navigator: (typeof NAVIGATORS)[number];
   readonly minimapLook: MinimapLook;
   readonly suggest: (typeof SUGGESTIONS)[number];
@@ -48,10 +48,10 @@ export const READING_KEY = "overlord-reading";
 const schema = z.object({
   code: z.enum(CODE_LINES).catch(DEFAULT_READING.code),
   // A stored choice with no face was made when Geist was the only one.
-  font: z.enum(FONTS).catch(DEFAULT_READING.font).default("geist"),
+  font: z.enum(READING_FONTS).catch(DEFAULT_READING.font).default("geist"),
   minimapLook: z.enum(MINIMAP_LOOKS).catch(DEFAULT_READING.minimapLook),
   navigator: z.enum(NAVIGATORS).catch(DEFAULT_READING.navigator),
-  size: z.enum(SIZES).catch(DEFAULT_READING.size),
+  size: z.enum(READING_SIZES).catch(DEFAULT_READING.size),
   spacing: z.enum(SPACINGS).catch(DEFAULT_READING.spacing),
   suggest: z.enum(SUGGESTIONS).catch(DEFAULT_READING.suggest),
   width: z.enum(WIDTHS).catch(DEFAULT_READING.width),

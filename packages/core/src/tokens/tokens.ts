@@ -22,12 +22,12 @@ import {
   railLabelHeight,
 } from "./spacing";
 import {
-  coarseComposerText,
   fontMono,
   fontSans,
   readingDefaults,
-  text2xs,
-  textSm,
+  scaledRem,
+  TYPE_SCALE,
+  textScale,
 } from "./typography";
 
 /** Every design token, grouped by the CSS block it is declared in. */
@@ -56,7 +56,6 @@ export const tokens: Tokens = {
       values: {
         "header-control-h": headerControlHeight.coarse,
         "rail-item-h": railItemHeight.coarse,
-        "composer-text": coarseComposerText,
       },
     },
   ],
@@ -75,6 +74,11 @@ closed away folded. The icon rail is one item wide plus two insets. Utilities: \
       },
     },
     { values: { radius: baseRadius } },
+    {
+      comment: `What every font size is multiplied by (\`tokens/typography.ts\`, \`TYPE_SCALE\`): the text scale, the chat's sizes and
+the Reading setting's steps. Spacing, icons and control heights do not read it.`,
+      values: { "type-scale": String(TYPE_SCALE) },
+    },
     {
       comment: `One outer height, border included, for every control in a header bar (page header, panel and dialog headers,
 the toolbars in them): 32px, a finger's 44px on a touch screen. Utilities: \`h-header-control\`,
@@ -107,10 +111,12 @@ own stacking context. Utilities: \`z-float\`, \`z-pane-popover\`, \`z-chrome\`, 
         "font-heading": "var(--font-sans)",
         "font-sans": fontSans,
         "font-mono": fontMono,
-        "text-sm": textSm.size,
-        "text-sm--line-height": textSm.lineHeight,
-        "text-2xs": text2xs.size,
-        "text-2xs--line-height": text2xs.lineHeight,
+        ...Object.fromEntries(
+          Object.entries(textScale).flatMap(([step, { rem, lineHeight }]) => [
+            [`text-${step}`, scaledRem(rem)],
+            [`text-${step}--line-height`, lineHeight],
+          ]),
+        ),
         "spacing-header-control": "var(--header-control-h)",
         "spacing-rail": "var(--rail-gap)",
         "spacing-rail-inset": "var(--rail-inset)",
