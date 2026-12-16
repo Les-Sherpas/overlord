@@ -8,10 +8,12 @@ import {
   inboxDims,
   sameValues,
 } from "@overlord/core/inbox/filters";
+import { needsReplyOn, withNeedsReply } from "@overlord/core/inbox/view";
 import { sameFilters, setColumnFilter } from "@overlord/core/table/filters";
 import type { View } from "@overlord/core/table/view";
+import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
-import { ChevronDownIcon, RotateCcwIcon } from "lucide-react";
+import { ChevronDownIcon, ReplyIcon, RotateCcwIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { SourceMark } from "@/components/SourceMark";
 import { Button } from "@/components/ui/button";
@@ -222,9 +224,47 @@ function MoreFilters({
 }
 
 /**
- * The Inbox's filters: Attention and Priority as buttons under the header, the rest (State, Age, Committed, Source) in
- * More filters. Each is a multi-select counted by the server under every other filter (one filter's values ORed, the
- * filters ANDed), all in the URL. Reset brings back the default (the actionable todos) once the view strays from it.
+ * The Needs reply filter's chip: on, the page shows the inbound messages the messaging scouts found that the user can
+ * still act on, grouped by where each stands on its reply (`NEEDS_REPLY_VIEW`); off, the default view again. It reads on
+ * while the view's filters are its own, however the user got there.
+ */
+function NeedsReplyChip({
+  view,
+  onView,
+  vocab,
+}: {
+  readonly view: View;
+  readonly onView: (view: View) => void;
+  readonly vocab: Vocab;
+}) {
+  const on = needsReplyOn(view);
+  return (
+    <Button
+      aria-pressed={on}
+      className={cn(
+        "shrink-0",
+        on && "border-accent-border bg-accent text-accent-foreground hover:bg-accent/80",
+      )}
+      onClick={() => onView(withNeedsReply(view, !on))}
+      size="header"
+      title={
+        on
+          ? `Showing the messages waiting on your reply: click for every ${word(vocab, "todo")} again`
+          : "Show only the Slack, Gmail, WhatsApp and iMessage messages waiting on your reply"
+      }
+      variant={on ? "outline" : "ghost"}
+    >
+      <ReplyIcon aria-hidden="true" />
+      Needs reply
+    </Button>
+  );
+}
+
+/**
+ * The Messages page's filters: the Needs reply chip first, then Attention and Priority as buttons under the header, the
+ * rest (State, Age, Committed, Source) in More filters. Each is a multi-select counted by the server under every other
+ * filter (one filter's values ORed, the filters ANDed), all in the URL. Reset brings back the default (the actionable
+ * todos) once the view strays from it.
  */
 export function InboxFilters({
   view,
@@ -253,6 +293,7 @@ export function InboxFilters({
       className="flex shrink-0 flex-wrap items-center gap-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%_-_2rem),transparent)] max-sm:[scrollbar-width:none]"
       role="group"
     >
+      <NeedsReplyChip onView={onView} view={view} vocab={vocab} />
       {primary.map((dim) => (
         <FilterMenu
           base={defaults[dim.id]}
@@ -267,7 +308,11 @@ export function InboxFilters({
       {changed ? (
         <Button
           className="shrink-0"
-          onClick={() => onView({ ...view, filters: defaults })}
+          onClick={() =>
+            onView(
+              needsReplyOn(view) ? withNeedsReply(view, false) : { ...view, filters: defaults },
+            )
+          }
           size="header"
           variant="ghost"
         >

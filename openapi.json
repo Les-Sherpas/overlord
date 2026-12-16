@@ -3987,7 +3987,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The reads of the workspace and of the host that changed, as `changed` events naming their topics (`snapshot`, `sessions`, `todos`, `processes`, `usage`, `upgrade`, `preflight`, `mcp-auth`, `skills`, `mimic`, `artifacts`, `node-approvals`, `approvals`, per plugin `plugin:<id>` and `plugin-files:<id>`, per session `status:<session>` and `titles:<session>`, and per framed open artifact `artifact:<id>`); unless `opens_artifacts=false`, an `artifact` event (`StreamArtifact`) for each artifact a session of the workspace publishes, for the page to show; and a `ping` event every 15 s",
+            "description": "The reads of the workspace and of the host that changed, as `changed` events naming their topics (`snapshot`, `sessions`, `todos`, `processes`, `usage`, `upgrade`, `preflight`, `mcp-auth`, `skills`, `mimic`, `artifacts`, `chantiers`, `node-approvals`, `approvals`, per plugin `plugin:<id>` and `plugin-files:<id>`, per session `status:<session>` and `titles:<session>`, and per framed open artifact `artifact:<id>`); unless `opens_artifacts=false`, an `artifact` event (`StreamArtifact`) for each artifact a session of the workspace publishes, for the page to show; and a `ping` event every 15 s",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -9912,6 +9912,276 @@
             }
           }
         ]
+      }
+    },
+    "/api/chantiers": {
+      "get": {
+        "tags": [
+          "chantiers"
+        ],
+        "responses": {
+          "200": {
+            "description": "The chantiers that still have a step to do or being done, in file order; `configured` is false while `chantiers.file` or `chantiers.done-file` is empty, and `error` says why the file could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChantiersView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/chantiers/done": {
+      "post": {
+        "tags": [
+          "chantiers"
+        ],
+        "responses": {
+          "200": {
+            "description": "The step's line moved from the chantiers file to the done file under the same title; the chantiers left, as `GET /chantiers` answers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChantiersView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query or the body does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller is not the user's web session, no such workspace, the two files are not set, or the step is no longer in the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChantierDoneBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/chantiers/add": {
+      "post": {
+        "tags": [
+          "chantiers"
+        ],
+        "responses": {
+          "200": {
+            "description": "`- [ ] text` added after the last step of the chantier (its heading added when missing); the chantiers as `GET /chantiers` answers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChantiersView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query or the body does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller is not the user's web session, no such workspace, the two files are not set, or the text or title is not one line",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChantierAddBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/chantiers/undone": {
+      "post": {
+        "tags": [
+          "chantiers"
+        ],
+        "responses": {
+          "200": {
+            "description": "The step's line back among the open steps of its chantier, its `- [x]` line gone from the done file; the chantiers as `GET /chantiers` answers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChantiersView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query or the body does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller is not the user's web session, no such workspace, the two files are not set, the line is not an open step line of that text, or the step is no longer in the done file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChantierUndoBody"
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/api/files/read": {
@@ -18176,6 +18446,175 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "Chantier": {
+        "type": "object",
+        "description": "A `## Title` section and its open steps.",
+        "required": [
+          "title",
+          "steps"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChantierStep"
+            }
+          }
+        }
+      },
+      "ChantierAddBody": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "chantier": {
+            "type": "string",
+            "description": "The `## ` title the step goes under; the workspace's `chantiers.default-section` when absent. Added to the file when missing.",
+            "minLength": 1
+          },
+          "text": {
+            "type": "string",
+            "description": "The step's one line of text.",
+            "minLength": 1
+          }
+        }
+      },
+      "ChantierDoneBody": {
+        "type": "object",
+        "required": [
+          "chantier",
+          "text"
+        ],
+        "properties": {
+          "chantier": {
+            "type": "string",
+            "description": "The chantier's title, as `GET /chantiers` answered it.",
+            "minLength": 1
+          },
+          "text": {
+            "type": "string",
+            "description": "The step's text, as `GET /chantiers` answered it.",
+            "minLength": 1
+          }
+        }
+      },
+      "ChantierStep": {
+        "type": "object",
+        "description": "A step that is not done: its text without the trailing ` · 40%`, and that percentage for a step being done.",
+        "required": [
+          "text",
+          "line",
+          "position",
+          "state"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string",
+            "description": "The ticket this step follows (`[ticket:<slug>]` in its text): the daemon ticks the step once that ticket is closed."
+          },
+          "line": {
+            "type": "string",
+            "description": "The line as the file holds it (marker and percent included), which an Undo writes back."
+          },
+          "position": {
+            "type": "integer",
+            "description": "How many open steps of the chantier come before it.",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/ChantierStepState"
+          },
+          "percent": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0 to 100; null for a step to do, or doing with no percentage."
+          }
+        }
+      },
+      "ChantierStepState": {
+        "type": "string",
+        "description": "Where an open step stands.",
+        "enum": [
+          "todo",
+          "doing"
+        ]
+      },
+      "ChantierUndoBody": {
+        "type": "object",
+        "required": [
+          "chantier",
+          "text",
+          "line",
+          "position"
+        ],
+        "properties": {
+          "chantier": {
+            "type": "string",
+            "description": "The chantier's title.",
+            "minLength": 1
+          },
+          "text": {
+            "type": "string",
+            "description": "The step's text, as `GET /chantiers` answered it before the tick.",
+            "minLength": 1
+          },
+          "line": {
+            "type": "string",
+            "description": "The step's `line`, as `GET /chantiers` answered it before the tick.",
+            "minLength": 1
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The step's `position`, as `GET /chantiers` answered it before the tick."
+          }
+        }
+      },
+      "ChantiersView": {
+        "type": "object",
+        "description": "What `GET /chantiers` answers.",
+        "required": [
+          "configured",
+          "chantiers",
+          "titles",
+          "default_section"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "Whether both paths are set; the pane is hidden otherwise."
+          },
+          "chantiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Chantier"
+            },
+            "description": "The chantiers with a step left to do, in file order."
+          },
+          "titles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every `## Title` of the file, the ones with nothing left to do included: where a new step may go."
+          },
+          "default_section": {
+            "type": "string",
+            "description": "The section a new step goes under when none is named (`chantiers.default-section`), added when missing."
+          },
+          "error": {
+            "type": "string",
+            "description": "Why the file could not be read, when it could not."
           }
         }
       },

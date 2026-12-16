@@ -5,9 +5,8 @@ import { word } from "./vocab";
 /** Each page's name, in the tab and in a screen reader's announcement of the page it landed on. */
 const TITLES: readonly (readonly [RegExp, string | ((v: Vocab) => string)])[] = [
   [/^\/tasks/u, (v) => word(v, "ticket", { many: true, sentence: true })],
-  [/^\/inbox/u, "Inbox"],
+  [/^\/(messages|inbox)/u, "Messages"],
   [/^\/notes/u, "Notes"],
-  [/^\/messages/u, "Messages"],
   [/^\/processes/u, "Processes"],
   [/^\/browser/u, "Browser"],
   [/^\/roles/u, (v) => word(v, "special-roles", { many: true, sentence: true })],

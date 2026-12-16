@@ -63,15 +63,27 @@ describe("the home and the old addresses", () => {
     expect(router.state.location.search).toEqual({ project: "/p", q: "wire" });
   });
 
-  it("an Inbox link with Show closed opens with no band filter", async () => {
+  it("a legacy /inbox link with Show closed opens with no band filter", async () => {
     const router = await openAt("/inbox?project=%2Fp&closed=1");
-    expect(router.state.location.pathname).toBe("/inbox");
+    expect(router.state.location.pathname).toBe("/messages");
     expect(router.state.location.search).toEqual({ f: "", project: "/p" });
   });
 
-  it("an Inbox link filtering on `investigating` filters on `in_progress`, its other values kept", async () => {
+  it("an old Messages page link opens the Needs reply filter, its words kept", async () => {
+    const router = await openAt("/messages?project=%2Fp&q=refund&f=state%3Aanswer");
+    expect(router.state.location.pathname).toBe("/messages");
+    expect(router.state.location.search).toEqual({
+      f: "band:needs,hand,later;source:slack,gmail-work,gmail-perso,whatsapp,imessage",
+      group: "reply",
+      project: "/p",
+      q: "refund",
+      sort: "-age",
+    });
+  });
+
+  it("a legacy /inbox link filtering on `investigating` filters on `in_progress`, its other values kept", async () => {
     const router = await openAt("/inbox?project=%2Fp&f=state%3Anew%2Cinvestigating%3Blevel%3AHIGH");
-    expect(router.state.location.pathname).toBe("/inbox");
+    expect(router.state.location.pathname).toBe("/messages");
     expect(router.state.location.search).toEqual({
       f: "state:new,in_progress;level:HIGH",
       project: "/p",

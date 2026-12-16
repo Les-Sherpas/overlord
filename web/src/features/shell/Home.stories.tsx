@@ -33,7 +33,7 @@ const MAIN: MainState = { asks: 1, name: "Lead", state: "Idle", tone: "idle" };
 
 const LINKS: readonly RailLink[] = [
   { alarm: 1, count: 3, label: "Tasks", tip: null, to: "/tasks", words: null },
-  { alarm: 0, count: 2, label: "Inbox", tip: null, to: "/inbox", words: null },
+  { alarm: 0, count: 2, label: "Messages", tip: null, to: "/messages", words: null },
   { alarm: 0, count: 3, label: "Notes", tip: null, to: "/notes", words: null },
   { alarm: 0, count: 1, label: "Processes", tip: null, to: "/processes", words: null },
   { alarm: 0, count: 2, label: "Roles & jobs", tip: null, to: "/roles", words: null },

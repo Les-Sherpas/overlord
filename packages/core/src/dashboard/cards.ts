@@ -2,7 +2,7 @@
  * The dashboard's cards as data: the default ones (tasks, the week, the merge queue), each only while it has something
  * to say, then the plugin screens that opted in as cards. The page draws them; `%` and Cite read their facts.
  */
-import type { Snapshot } from "@overlord/api/client/types.gen";
+import type { Chantier, ChantiersView, Snapshot } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
 import type { ScreenEntry } from "../plugins/registry";
 import { word } from "../vocab";
@@ -20,6 +20,14 @@ import {
 } from "./metrics";
 
 export type DashboardCard =
+  | {
+      readonly kind: "chantiers";
+      readonly item: DashboardItem;
+      readonly chantiers: readonly Chantier[];
+      readonly titles: readonly string[];
+      readonly defaultSection: string;
+      readonly error: string | null;
+    }
   | { readonly kind: "tasks"; readonly item: DashboardItem; readonly mix: TaskMix }
   | { readonly kind: "week"; readonly item: DashboardItem; readonly days: readonly Day[] }
   | { readonly kind: "merge"; readonly item: DashboardItem; readonly mix: MergeMix }
@@ -27,6 +35,10 @@ export type DashboardCard =
 
 /** What a card is before the user sizes it: one column wide; a plugin card's declared `size` sets its rows. */
 export function defaultSize(card: DashboardCard): Size {
+  if (card.kind === "chantiers") {
+    // A list the owner reads and types into: both columns, four rows, scrolling inside past that.
+    return { h: 4, w: 2 };
+  }
   return { h: card.kind === "plugin" ? rowsOfSize(card.screen.card?.size) : 2, w: 1 };
 }
 
@@ -39,10 +51,29 @@ export function dashboardCards(
   snapshot: Snapshot,
   plugins: readonly ScreenEntry[],
   now: number,
+  chantiers: ChantiersView | undefined,
 ): DashboardCard[] {
   const vocab: Vocab = snapshot.vocab;
   const tasks = word(vocab, "ticket", { many: true, sentence: true });
   const cards: DashboardCard[] = [];
+  if (chantiers?.configured === true) {
+    cards.push({
+      chantiers: chantiers.chantiers,
+      defaultSection: chantiers.default_section,
+      error: chantiers.error ?? null,
+      item: {
+        facts:
+          chantiers.error === undefined
+            ? chantiers.chantiers.map((c) => `${c.title}: ${c.steps.length} to do`)
+            : [`the chantiers file cannot be read: ${chantiers.error}`],
+        kind: "card",
+        ref: "chantiers",
+        title: "Chantiers",
+      },
+      kind: "chantiers",
+      titles: chantiers.titles,
+    });
+  }
   const mix = taskMix(snapshot);
   const open = openCount(mix);
   if (open > 0) {

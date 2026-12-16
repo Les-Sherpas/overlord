@@ -1,0 +1,163 @@
+#![allow(clippy::unwrap_used)]
+
+//! `GET /api/chantiers`, `POST /api/chantiers/done` and `/undone` through the router: hidden until both paths are set,
+//! the tick and its Undo moving the line between the two files, and only the user's web session writing them.
+
+use axum::http::{Method, StatusCode};
+use serde_json::json;
+
+use super::api_support::{As, Fixture, KEY, T0, app, get, send, sign_in};
+use crate::chantiers::{ChantiersPass, Files, tick_closed_tickets};
+use crate::config::stored::{CHANTIERS_DONE_FILE, CHANTIERS_FILE};
+use crate::daemon::boot::Pass;
+use crate::store::stored::store_value;
+use crate::store::tickets::{NewTicket, add, close};
+
+fn path(route: &str) -> String {
+    format!("/api/chantiers{route}?project={}", KEY.replace('/', "%2F"))
+}
+
+#[tokio::test]
+async fn the_card_reads_ticks_and_brings_back_a_step_for_the_web_session_alone() {
+    let f = Fixture::new();
+    let dir = tempfile::tempdir().unwrap();
+    let chantiers = dir.path().join("chantiers.md");
+    let done = dir.path().join("faits.md");
+    std::fs::write(&chantiers, "## SEO\n- [~] un · 40%\n- [ ] deux\n").unwrap();
+    let mut deps = f.deps_at(T0);
+    deps.web = Some(Fixture::web());
+    let session = As::Session(sign_in(&f.open_db(), T0));
+    let api = app(deps);
+
+    assert_eq!(
+        get(&api, &path("")).await.json(),
+        json!({ "configured": false, "chantiers": [], "titles": [], "default_section": "To do" })
+    );
+
+    let db = f.open_db();
+    store_value(&db, KEY, CHANTIERS_FILE, chantiers.to_str().unwrap(), T0).unwrap();
+    store_value(&db, KEY, CHANTIERS_DONE_FILE, done.to_str().unwrap(), T0).unwrap();
+    let read = get(&api, &path("")).await.json();
+    assert_eq!(read["configured"], true);
+    assert_eq!(read["chantiers"][0]["steps"][0]["percent"], 40);
+    assert_eq!(read["chantiers"][0]["steps"][1]["line"], "- [ ] deux");
+
+    let tick = json!({ "chantier": "SEO", "text": "deux" }).to_string();
+    let refused = send(&api, Method::POST, &path("/done"), &As::Bearer, Some(&tick)).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    assert!(!done.exists());
+
+    let ticked = send(&api, Method::POST, &path("/done"), &session, Some(&tick)).await;
+    assert_eq!(ticked.status, StatusCode::OK, "{}", ticked.text);
+    assert_eq!(
+        ticked.json()["chantiers"][0]["steps"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        std::fs::read_to_string(&chantiers).unwrap(),
+        "## SEO\n- [~] un · 40%\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&done).unwrap(),
+        "## SEO\n- [x] deux\n"
+    );
+
+    let again = send(&api, Method::POST, &path("/done"), &session, Some(&tick)).await;
+    assert_eq!(
+        again.status,
+        StatusCode::CONFLICT,
+        "a step already moved is refused: {}",
+        again.text
+    );
+
+    let added = json!({ "text": "trois [ticket:fix-login]" }).to_string();
+    let refused = send(&api, Method::POST, &path("/add"), &As::Bearer, Some(&added)).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    let added_ok = send(&api, Method::POST, &path("/add"), &session, Some(&added)).await;
+    assert_eq!(added_ok.status, StatusCode::OK, "{}", added_ok.text);
+    assert_eq!(
+        std::fs::read_to_string(&chantiers).unwrap(),
+        "## SEO\n- [~] un · 40%\n\n## To do\n- [ ] trois [ticket:fix-login]\n",
+        "no chantier named: the default section, added at the end"
+    );
+    assert_eq!(added_ok.json()["titles"], json!(["SEO", "To do"]));
+    let named = json!({ "chantier": "SEO", "text": "quatre" }).to_string();
+    send(&api, Method::POST, &path("/add"), &session, Some(&named)).await;
+    assert!(
+        std::fs::read_to_string(&chantiers)
+            .unwrap()
+            .starts_with("## SEO\n- [~] un · 40%\n- [ ] quatre\n")
+    );
+    std::fs::write(&chantiers, "## SEO\n- [~] un · 40%\n").unwrap();
+
+    let undo = json!({ "chantier": "SEO", "text": "deux", "line": "- [ ] deux", "position": 1 })
+        .to_string();
+    let back = send(&api, Method::POST, &path("/undone"), &session, Some(&undo)).await;
+    assert_eq!(back.status, StatusCode::OK, "{}", back.text);
+    assert_eq!(
+        std::fs::read_to_string(&chantiers).unwrap(),
+        "## SEO\n- [~] un · 40%\n- [ ] deux\n"
+    );
+    assert_eq!(std::fs::read_to_string(&done).unwrap(), "## SEO\n");
+}
+
+#[tokio::test]
+async fn a_step_follows_its_ticket_to_the_done_file_once_it_is_closed_and_not_before() {
+    let f = Fixture::new();
+    let db = f.open_db();
+    for slug in ["still-open", "ended"] {
+        add(
+            &db,
+            KEY,
+            &NewTicket {
+                slug,
+                title: slug,
+                ..NewTicket::default()
+            },
+            T0,
+        )
+        .unwrap();
+    }
+    close(&db, KEY, "ended", "test", "done", T0 + 1.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let files = Files {
+        chantiers: dir.path().join("chantiers.md"),
+        done: dir.path().join("faits.md"),
+    };
+    let md = "## A\n- [ ] Ship [ticket:ended]\n- [ ] Wait [ticket:still-open]\n- [ ] Ghost [ticket:unknown]\n- [ ] By hand\n- [~] Half [ticket:ended] · 50%\n";
+    std::fs::write(&files.chantiers, md).unwrap();
+    for (id, path) in [
+        (CHANTIERS_FILE, &files.chantiers),
+        (CHANTIERS_DONE_FILE, &files.done),
+    ] {
+        store_value(&db, KEY, id, path.to_str().unwrap(), T0).unwrap();
+    }
+    let ticked = tick_closed_tickets(&db, KEY, dir.path()).unwrap();
+    assert_eq!(ticked, ["Ship [ticket:ended]", "Half [ticket:ended]"]);
+    assert_eq!(
+        std::fs::read_to_string(&files.chantiers).unwrap(),
+        "## A\n- [ ] Wait [ticket:still-open]\n- [ ] Ghost [ticket:unknown]\n- [ ] By hand\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&files.done).unwrap(),
+        "## A\n- [x] Half [ticket:ended]\n- [x] Ship [ticket:ended]\n"
+    );
+    assert_eq!(
+        tick_closed_tickets(&db, KEY, dir.path()).unwrap(),
+        Vec::<String>::new()
+    );
+
+    std::fs::write(&files.chantiers, "## A\n- [ ] Again [ticket:ended]\n").unwrap();
+    let swarm = f.swarm(T0 + 60.0);
+    ChantiersPass.run(&swarm).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&files.chantiers).unwrap(), "## A\n");
+    assert!(
+        std::fs::read_to_string(&files.done)
+            .unwrap()
+            .contains("- [x] Again [ticket:ended]"),
+        "the daemon's round ticks it, as a click would"
+    );
+}

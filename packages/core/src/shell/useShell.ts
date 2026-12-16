@@ -65,9 +65,8 @@ function joined(parts: readonly (string | null)[]): string | null {
 
 export type RailPage =
   | "/tasks"
-  | "/inbox"
-  | "/notes"
   | "/messages"
+  | "/notes"
   | "/processes"
   | "/browser"
   | "/roles"
@@ -90,9 +89,8 @@ export type RailLink = {
 
 /**
  * The rail's links under the workspace, each with the count it shows: the tickets running now, with the sessions
- * stopped or stalled in the danger tone beside them; the Inbox with the new todos waiting on the user; the Notes with
- * the open notes and documents of the main session and the workspace's jobs; the Messages
- * waiting on a reply, which carry no count; the processes on this Mac; the server browser, which carries no count; the
+ * stopped or stalled in the danger tone beside them; the Messages with the new todos waiting on the user; the Notes with
+ * the open notes and documents of the main session and the workspace's jobs; the processes on this Mac; the server browser, which carries no count; the
  * standing roles and jobs at work now; the schedules, which carry no count.
  *
  * The list never changes with the data: every page is always an item, so a count arriving never pushes the ones below
@@ -137,9 +135,9 @@ function useRailLinks(
     {
       alarm: 0,
       count: todos.data ?? null,
-      label: "Inbox",
+      label: "Messages",
       tip: null,
-      to: "/inbox",
+      to: "/messages",
       words: null,
     },
     {
@@ -148,14 +146,6 @@ function useRailLinks(
       label: "Notes",
       tip: null,
       to: "/notes",
-      words: null,
-    },
-    {
-      alarm: 0,
-      count: null,
-      label: "Messages",
-      tip: null,
-      to: "/messages",
       words: null,
     },
     {

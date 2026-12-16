@@ -1,7 +1,7 @@
 import type { TodoListed } from "@overlord/api/client/types.gen";
 import { followup } from "@overlord/api/testing/followups";
 import { describe, expect, it } from "vitest";
-import { messageRowOf, messageRows, messageStateOf } from "./rows";
+import { messageRowOf, messageStateOf } from "./rows";
 
 function todo(patch: Partial<TodoListed> & Pick<TodoListed, "id">): TodoListed {
   return {
@@ -121,17 +121,5 @@ describe("messageRowOf", () => {
       sender: null,
       sentTs: 1_800_000_100,
     });
-  });
-});
-
-describe("messageRows", () => {
-  it("lists to-answer first and each state oldest message first", () => {
-    const rows = messageRows([
-      todo({ cited_ts: 30, id: "new-answer" }),
-      todo({ band: "closed", cited_ts: 5, id: "answered", state: "done" }),
-      todo({ cited_ts: 10, id: "old-answer" }),
-      todo({ band: "closed", cited_ts: 1, id: "ignored", state: "noise" }),
-    ]);
-    expect(rows.map((r) => r.id)).toEqual(["old-answer", "new-answer", "answered", "ignored"]);
   });
 });

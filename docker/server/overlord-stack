@@ -24,7 +24,11 @@ set -euo pipefail
 
 dir=${OVERLORD_STACK_DIR:-/opt/overlord-stack}
 key=${OVERLORD_STACK_COSIGN_KEY:-/etc/overlord/cosign.pub}
-self=/usr/local/sbin/overlord-stack
+self=${OVERLORD_STACK_SELF:-/usr/local/sbin/overlord-stack}
+# The one directory docker logs in to and cosign reads its registry credentials from. cosign finds them only through
+# $DOCKER_CONFIG or $HOME/.docker, and a systemd unit (Upgrade now, the nightly upgrade) has no $HOME: without this its
+# `cosign verify` reaches the registry anonymously, gets a 401 and the image is refused as unsigned.
+export DOCKER_CONFIG=${OVERLORD_STACK_DOCKER_CONFIG:-/root/.docker}
 # overlordd's state (its hub key: mimic-key) and Mimic's hub on the host network.
 state=${OVERLORD_STACK_STATE:-/var/lib/overlord/.local/state/overlord}
 hub_url=${OVERLORD_STACK_HUB_URL:-http://127.0.0.1:8080}
@@ -74,8 +78,9 @@ resolve() {
   docker pull --quiet "$repo:$tag" >/dev/null
   digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$repo:$tag" | grep -m1 "^$repo@") \
     || die "no digest for $repo:$tag"
-  cosign verify --key "$key" --insecure-ignore-tlog=true "$digest" >/dev/null 2>&1 \
-    || die "$digest is not signed by $key: refusing it (nothing changed)"
+  local why
+  why=$(cosign verify --key "$key" --insecure-ignore-tlog=true "$digest" 2>&1 >/dev/null) \
+    || die "$digest did not verify against $key: refusing it (nothing changed): ${why##*$'\n'}"
   echo "$digest"
 }
 

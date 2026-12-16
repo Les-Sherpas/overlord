@@ -50,9 +50,9 @@ describe("the web app manifest", () => {
     expect(pngSize("icons/apple-touch-icon.png")).toBe("180x180");
   });
 
-  it("offers the Inbox and the main session's chat as shortcuts", () => {
+  it("offers the Messages and the main session's chat as shortcuts", () => {
     expect(parsed.shortcuts.map((s) => [s.name, s.url])).toEqual([
-      ["Inbox", "/inbox"],
+      ["Messages", "/messages"],
       ["Main session chat", "/"],
     ]);
   });

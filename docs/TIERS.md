@@ -48,7 +48,7 @@ Each cell lists the features a tier adds; they stay in every tier above.
 | Alerts | Alerts band; each remedy asks the main session, after a confirm | — | — |
 | Merge | No lanes: sessions open PRs, the "PR" column links them, you merge on GitHub | `/merge` page; lanes set to "Waiting for you"; overlord lane waits for CI | Lanes that merge by themselves ("Merging by itself") |
 | Processes and usage | Budget on, page hidden; the "running · queued" counter shows in the status bar only while a job is queued, and opens "Run it now?" | Usage bar; counter always shown | `/processes`: Cancel, Services, "Stop tracking" |
-| Inbox | — | — | `/inbox` in full: filters, pages, cell editing, ⋯ menu (Hand off…), commitments, follow-ups, bulk selection; Scouts and their icons (Settings › Integrations) |
+| Messages | — | — | `/messages` in full: filters, pages, cell editing, ⋯ menu (Hand off…), commitments, follow-ups, bulk selection; Scouts and their icons (Settings › Integrations) |
 | Roles and automation | — | Settings › Sessions: Models, Roles | `/roles` (Roles & jobs), `/schedules` |
 | Settings | Tier picker ("Niveau"); auto-upgrade toggle | Sessions tab: Models, Roles; Merge: how long a land may go without progress, each repository's account and method | Scout, Processes, watchers; per-switch overrides |
 | System | Upgrades; offline banner; dismissible notifications | — | Taught, not gated: CLI `overlord session …`; `$OVERLORD_AGENT_DIR`; PWA |
@@ -98,7 +98,7 @@ A tier is a preset of `feature.*` switches. Each switch gates one feature, so a 
 | `feature.schedules` | `/schedules`. Off: no schedule fires | daemon | off | off | on | `feature.roles` |
 | `feature.tasks.watchers` | Watchers run, the "Progress" column, "Watch open tickets" | daemon | off | off | on | — |
 | `feature.scout` | Scout scans, Settings › Scout and its source icons | daemon | off | off | on | — |
-| `feature.inbox` | `/inbox`: pages, filters, cell editing, ⋯ menu | web | off | off | on | `feature.scout` |
+| `feature.inbox` | `/messages`: pages, filters, cell editing, ⋯ menu | web | off | off | on | `feature.scout` |
 | `feature.inbox.commitments` | "Committed", deadlines | web | off | off | on | `feature.inbox` |
 | `feature.inbox.followups` | Suggested follow-ups: Accept, Refuse, Create event | web | off | off | on | `feature.inbox` |
 | `feature.inbox.bulk` | "Select all N todos" | web | off | off | on | `feature.inbox` |
@@ -173,7 +173,7 @@ Overlord has no French locale (no `fr` or i18n file under `web/src/`). These lab
 | Progress | Avancement |
 | Stop tracking | Ne plus suivre |
 | Roles & jobs / Schedules | Rôles et travaux / Planifications |
-| Inbox | Inbox |
+| Messages | Inbox |
 
 ## Critical constraints (repeat)
 

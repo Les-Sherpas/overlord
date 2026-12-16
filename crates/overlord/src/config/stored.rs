@@ -271,6 +271,10 @@ pub const UPGRADE_CHANNEL: &str = "upgrade.channel";
 pub const PANEL_INTERVAL: &str = "panel.interval";
 pub const USAGE_RESET: &str = "panel.usage-reset";
 pub const CHAT_NOTICES: &str = "chat.internal-notices";
+/// The Chantiers card's files (`crate::chantiers`): the owner's chantiers markdown and the file a ticked step moves to.
+pub const CHANTIERS_FILE: &str = "chantiers.file";
+pub const CHANTIERS_DONE_FILE: &str = "chantiers.done-file";
+pub const CHANTIERS_DEFAULT_SECTION: &str = "chantiers.default-section";
 /// The workspace's kill switch for plugin screens (`crate::plugins::shown`).
 pub const PLUGINS_ENABLED: &str = "plugins.enabled";
 
@@ -386,6 +390,23 @@ const fn text(fallback: &'static str) -> StoredKind {
     StoredKind::Text {
         fallback,
         check: None,
+        empty: Empty::Default,
+    }
+}
+
+/// A file path: absolute or `~/…`, empty when the feature is not used.
+const fn path_text() -> StoredKind {
+    StoredKind::Text {
+        fallback: "",
+        check: Some(crate::chantiers::check_path),
+        empty: Empty::Value,
+    }
+}
+
+const fn section_text() -> StoredKind {
+    StoredKind::Text {
+        fallback: crate::chantiers::DEFAULT_SECTION,
+        check: Some(crate::chantiers::check_section),
         empty: Empty::Default,
     }
 }
@@ -1372,6 +1393,30 @@ pub const STORED: &[StoredSpec] = &[
             )
         },
         ..plain(PLUGINS_ENABLED, Section::Panel, choice("on", ON_OFF))
+    },
+    StoredSpec {
+        label: |_| "Chantiers file".to_owned(),
+        note: |_| {
+            "A markdown file of chantiers: a `## Title` per chantier, one `- [ ]` (to do), `- [~]` (doing, optionally ending ` · 40%`) or `- [x]` (done) line per step. A step carrying `[ticket:<slug>]` is ticked by overlordd once that ticket is closed. The dashboard's Chantiers card lists the steps not done, and shows only once this and the done file are both set. Absolute, or ~/… for your home directory."
+                .to_owned()
+        },
+        ..plain(CHANTIERS_FILE, Section::Panel, path_text())
+    },
+    StoredSpec {
+        label: |_| "Chantiers done file".to_owned(),
+        note: |_| {
+            "Where a step ticked in the Chantiers card goes: its line is moved here, as `- [x]`, under the same `## Title` (added when missing), newest first. Created when it does not exist. Absolute, or ~/… for your home directory."
+                .to_owned()
+        },
+        ..plain(CHANTIERS_DONE_FILE, Section::Panel, path_text())
+    },
+    StoredSpec {
+        label: |_| "Chantiers: section for new steps".to_owned(),
+        note: |_| {
+            "The `## ` title a step added from the Chantiers card goes under when you pick no other chantier; the heading is added to the file when it is missing."
+                .to_owned()
+        },
+        ..plain(CHANTIERS_DEFAULT_SECTION, Section::Panel, section_text())
     },
     StoredSpec {
         label: |_| "Upgrade workspace by itself".to_owned(),

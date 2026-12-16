@@ -7,6 +7,7 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { agentCountsQuery } from "../agentCounts/query";
 import { userApprovalsQuery } from "../approvals/approvals";
 import { artifactsKey, frameKey } from "../artifacts/api";
+import { chantiersQuery } from "../chantiers/query";
 import { sessionLastRequestQuery, sessionStatusQuery } from "../chat/query";
 import { titlesKey } from "../chat/titles";
 import { zStreamArtifact, zStreamChanged } from "../client/zod.gen";
@@ -86,6 +87,8 @@ export function topicKeys(project: string, topic: string): readonly QueryKey[] {
       return [sessionsQuery(project).queryKey];
     case "artifacts":
       return [artifactsKey(project)];
+    case "chantiers":
+      return [chantiersQuery(project).queryKey];
     case "todos":
       return [todosKey(project)];
     case "processes":
