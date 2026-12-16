@@ -167,7 +167,9 @@ fn engine(state_dir: &std::path::Path, config: Config) -> Result<Engine, Error> 
 }
 
 async fn dispatch(m: &ArgMatches, state_dir: PathBuf) -> Result<(), Error> {
-    let (verb, args) = m.subcommand().ok_or_else(|| Error::refused("a verb is required"))?;
+    let (verb, args) = m
+        .subcommand()
+        .ok_or_else(|| Error::refused("a verb is required"))?;
     if verb == "token" {
         return token(args, &state_dir);
     }
@@ -298,7 +300,9 @@ async fn dispatch(m: &ArgMatches, state_dir: PathBuf) -> Result<(), Error> {
 
 /// `token add <name>` (prints the new token, the only time it is shown) and `token revoke <name>`; no config needed.
 fn token(args: &ArgMatches, state_dir: &std::path::Path) -> Result<(), Error> {
-    let (sub, targs) = args.subcommand().ok_or_else(|| Error::refused("token add|revoke"))?;
+    let (sub, targs) = args
+        .subcommand()
+        .ok_or_else(|| Error::refused("token add|revoke"))?;
     let name = targs.get_one::<String>("name").cloned().unwrap_or_default();
     std::fs::create_dir_all(state_dir).map_err(|e| Error::io(state_dir, &e))?;
     let store = Store::open(state_dir)?;
