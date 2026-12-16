@@ -21,7 +21,7 @@ use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_db::Db;
 use overlord_node_proto::vault::{
     APPROVAL_WITHIN_S, GRANT_DEFAULT_S, GRANT_REFS_MAX, GrantInfo, Provider, VaultAnswer,
-    VaultCall, VaultRefusal, items_cover, items_problem,
+    VaultCall, VaultRefusal, grant_items, items_cover, items_problem,
 };
 use serde_json::{Value, json};
 
@@ -224,13 +224,7 @@ async fn grant_verb(mut ctx: Ctx) -> Result<Output, Error> {
         .map_or(Ok(GRANT_DEFAULT_S), parse_duration)
         .map_err(Error::refused);
     let reason = ctx.required("reason")?.to_owned();
-    let items: Vec<String> = ctx
-        .args
-        .strs("items")
-        .unwrap_or_default()
-        .iter()
-        .map(|item| item.trim().to_owned())
-        .collect();
+    let items = grant_items(ctx.args.strs("items").unwrap_or_default());
     let mut detail = json!({
         "provider": ctx.args.str("provider"),
         "duration": ctx.args.str("duration"),

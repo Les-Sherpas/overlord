@@ -750,7 +750,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
         ("credential", group("credentials from the user's password manager, through a grant a node holds (1Password, Bitwarden)", vec![
             ("grant", keyed_verb("Ask for time-boxed access to named items of the user's password manager and wait for Touch ID on a node. The grant is yours alone, covers only those items and up to 256 refs; your open grant covering them all is returned at once. Prints {grant, node, provider, items, opened_ts, until_ts, reused, how}.", vec![
                 Opt::string("provider").help("1password or bitwarden; default: either"),
-                Opt::strings("items").required().help("1 to 16 items the grant covers, each an item's title or id (GitHub), or vault/item for 1Password (Private/GitHub); shown on the approval"),
+                Opt::strings("items").required().help("1 to 16 items the grant covers, each an item's title or id (GitHub), vault/item for 1Password (Private/GitHub), or a ref of the item (op://Private/GitHub/token covers the whole item Private/GitHub); shown on the approval"),
                 Opt::string("duration").help("5m to 360m, or 1h to 6h; default 15m"),
                 Opt::string("reason").required().help("why, short and plain, e.g. \"AWS admin for the sesame rollout\": Touch ID shows its first 60 characters (1 to 200)"),
             ])),

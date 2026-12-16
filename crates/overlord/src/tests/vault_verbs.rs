@@ -304,6 +304,54 @@ async fn refs_with_spaces_and_a_one_time_password_run_in_the_session_s_own_direc
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_naming_its_items_by_ref_finds_and_fills_those_refs() {
+    let s = Suite::new().await;
+    let grant = |s: &Suite| {
+        s.json(
+            "Ann",
+            &[
+                "credential",
+                "grant",
+                "--items",
+                "op://Loup Shared/AWS - Sherpas - Loup/secret key",
+                "--items",
+                "op://Loup Shared/AWS - Sherpas - Loup/one-time password",
+                "--duration",
+                "1h",
+                "--reason",
+                "aws",
+            ],
+        )
+    };
+    let granted = grant(&s);
+    assert_eq!(granted["reused"], false, "{granted}");
+    assert_eq!(
+        granted["items"],
+        serde_json::json!(["Loup Shared/AWS - Sherpas - Loup"]),
+        "{granted}"
+    );
+    let found = s.json("Ann", &["credential", "search", "AWS"]);
+    assert_eq!(found["items"][0]["item"], "AWS - Sherpas - Loup", "{found}");
+    let ran = s.json(
+        "Ann",
+        &[
+            "credential",
+            "run",
+            "--command",
+            r#"test "$SECRET" = aws-loup-secret-FAKE-55 && echo filled"#,
+            "--env",
+            "SECRET=op://Loup Shared/AWS - Sherpas - Loup/secret key",
+        ],
+    );
+    assert_eq!(ran["exit_code"], 0, "{ran}");
+    assert_eq!(ran["stdout"], "filled\n", "{ran}");
+    let again = grant(&s);
+    assert_eq!(again["reused"], true, "{again}");
+    assert_eq!(again["grant"], granted["grant"]);
+    s.node.task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_binary_attachment_reaches_its_file_byte_for_byte_and_env_refuses_it() {
     let s = Suite::new().await;
     s.json(
