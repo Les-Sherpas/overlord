@@ -387,3 +387,48 @@ impl VaultRefusal {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{grant_item, grant_items};
+
+    #[test]
+    fn a_ref_given_as_a_grant_item_names_its_vault_and_item() {
+        for (given, kept) in [
+            (
+                "op://Loup/AWS - Sherpas - Loup/one-time password",
+                "Loup/AWS - Sherpas - Loup",
+            ),
+            (
+                "op://Loup/AWS - Sherpas - Loup/id",
+                "Loup/AWS - Sherpas - Loup",
+            ),
+            ("op://Loup/Flock/master-key", "Loup/Flock"),
+            ("op://Loup Shared/Flock", "Loup Shared/Flock"),
+            ("op://Private/GitHub/token?attribute=otp", "Private/GitHub"),
+            ("bw://bw-gh/password", "bw-gh"),
+            ("bw://bw-gh", "bw-gh"),
+            ("  GitHub ", "GitHub"),
+            ("Work/AWS prod", "Work/AWS prod"),
+            ("op://", "op://"),
+            ("op://Loup", "op://Loup"),
+            ("op:///Flock/id", "op:///Flock/id"),
+            ("bw:///password", "bw:///password"),
+        ] {
+            assert_eq!(grant_item(given), kept, "grant_item({given:?})");
+        }
+    }
+
+    #[test]
+    fn grant_items_keeps_each_item_once_in_its_first_order() {
+        let given = [
+            "op://Loup/AWS - Sherpas - Loup/id",
+            "op://Loup/AWS - Sherpas - Loup/secret",
+            "GitHub",
+            "op://loup/aws - sherpas - loup/account id",
+            "github",
+        ]
+        .map(str::to_owned);
+        assert_eq!(grant_items(&given), ["Loup/AWS - Sherpas - Loup", "GitHub"]);
+    }
+}
