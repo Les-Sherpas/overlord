@@ -121,7 +121,8 @@ tree group overlord-main rw setgid "$H/.local/share/overlord/agent"
 tree group overlord-agents rw setgid "$H/code"
 tree group overlord-agents rw setgid "$H/.herdr/worktrees"
 tree group overlord-agents rw setgid "$S/plugins/personal"
-# The agent mesh's daemon dir (its store, its logs), shared by every session; the token above stays read-only.
+# The agent mesh's daemon dir (its store, its logs), shared by every session; the token keeps its 0640 above (the group
+# can still replace it, the directory being theirs to write: the mesh is shared, a known limit of the spec).
 tree group overlord-agents rw setgid "$H/.local/share/overlord/omp/root/run/daemon" --skip token
 # overlordd's session and workspace dirs: several sessions, each its own user, start in a workspace's, and a session's
 # outlives its lease; overlordd shares each with the agents' group, and what overlordd or an earlier user left inside

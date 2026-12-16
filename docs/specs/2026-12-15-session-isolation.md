@@ -92,7 +92,11 @@ session's transcript, each `EACCES`; `overlord guard check` on a git push passin
 
 ## Known limits
 
-- The agent mesh's daemon dir is shared (`2770 overlord-agents`): a session can see mesh traffic, as today.
+- The agent mesh's daemon dir is shared (`2770 overlord-agents`): a session can see mesh traffic, as today, and could
+  replace the mesh's token, which overlordd takes back at the next session start.
+- overlordd's session and workspace directories (`<state>/sessions/*`, `<state>/workspaces/*`) are the agents' group:
+  a session reaches another's working directory (never its area, its transcripts or its agent dir), as it reaches the
+  code tree.
 - MCP servers whose secrets sit in `mcp.json` reach every session given that server (per-role sets: sec-api-trust).
 - A non-main session has no MCP OAuth login (those live in the shared `agent.db`).
 - `/proc` `hidepid=2` (gid exception for `overlord`) and `ptrace_scope=2` remain host hardening on top.

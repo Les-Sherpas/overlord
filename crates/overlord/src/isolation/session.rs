@@ -182,6 +182,8 @@ pub struct Isolation {
     daemon_dir: PathBuf,
     overlord_exe: String,
     leases: Mutex<()>,
+    /// Held while the agent mesh's token is made or taken back ([`Isolation::share_daemon_token`]).
+    mesh: Mutex<()>,
 }
 
 impl Isolation {
@@ -213,6 +215,7 @@ impl Isolation {
             daemon_dir: crate::omp::daemon_dir(env),
             overlord_exe: overlord_exe.to_owned(),
             leases: Mutex::new(()),
+            mesh: Mutex::new(()),
         }))
     }
 
@@ -233,6 +236,7 @@ impl Isolation {
             daemon_dir: home.join(".local/share/overlord/omp/root/run/daemon"),
             overlord_exe: "/opt/overlord/bin/overlord".to_owned(),
             leases: Mutex::new(()),
+            mesh: Mutex::new(()),
         }
     }
 
@@ -603,6 +607,8 @@ impl Isolation {
     /// omp made, and replaces one another user made, which only that user reads. The daemon dir is `2770` of the
     /// agents' group, the directories on the way `0711`.
     fn share_daemon_token(&self) -> Result<(), Error> {
+        // Sessions start concurrently: one at a time here, for the directories on the way and the temp file's name.
+        let _alone = lock(&self.mesh);
         let agents = self.agents_gid()?;
         let dir = &self.daemon_dir;
         let missing: Vec<&Path> = dir
@@ -617,7 +623,8 @@ impl Isolation {
         }
         self.shared_dir(dir, agents, 0o2770)?;
         let token = dir.join("token");
-        loop {
+        // Bounded: a token another omp keeps making under overlordd fails the start rather than looping.
+        for _ in 0..3 {
             match std::fs::symlink_metadata(&token) {
                 Ok(meta) if meta.is_file() && meta.uid() == self.own_uid => {
                     if meta.gid() != agents {
@@ -651,6 +658,11 @@ impl Isolation {
                 Err(e) => return Err(Error::io(&token, &e)),
             }
         }
+        Err(refused(format!(
+            "{} keeps being made by another user: it must be overlordd's, readable by {}",
+            token.display(),
+            super::AGENTS_GROUP
+        )))
     }
 
     /// The session ended: its area becomes overlordd's alone (`0700`, overlordd's group), its `tmp/` goes, and a pool
