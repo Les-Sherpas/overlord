@@ -16,7 +16,7 @@ use crate::rpc::backend::{Backend, BoxFuture, WatchStream};
 use crate::rpc::protocol::{Foreground, StatusReply};
 use crate::rpc::watch::WatchCursor;
 use crate::store::asks::{
-    Ask, AskState, add_ask, ask_of, gone_asks, keep_ask, raise_tool_ask, withdraw_ask,
+    Ask, AskState, add_ask, ask_of, gone_asks, keep_ask, raise_card, raise_tool_ask, withdraw_ask,
 };
 use crate::store::overrides::{ModelOverride, override_of, put_override};
 use crate::store::sessions::{NewSession, add_worker, session_load};
@@ -475,6 +475,25 @@ async fn mimic_says_where_it_is_whether_it_answers_and_what_it_serves() {
             .contains("refused its key"),
         "{refused}"
     );
+    // A hub that takes the key but has no Claude account is its own state: the card offers the sign-in.
+    fake.require_key(overlord_testkit::fake_anthropic::API_KEY);
+    fake.serve_no_account();
+    let mut deps = deps_on(&f, &clock);
+    deps.env = fake.mimic_env(dir.path());
+    let empty = get(&app(deps), &path).await.json();
+    assert_eq!(
+        (&empty["status"], &empty["models"]),
+        (&json!("no-account"), &json!([])),
+        "{empty}"
+    );
+    assert!(
+        empty["detail"]
+            .as_str()
+            .unwrap()
+            .contains("has no Claude account connected: connect one in Settings › Models"),
+        "{empty}"
+    );
+    fake.fail_models(None);
     // A key file that is no key is a fault to show, not "not configured".
     let mut deps = deps_on(&f, &clock);
     deps.env = fake.mimic_env(dir.path());
@@ -1491,6 +1510,85 @@ async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a
             "steer",
             "Lead",
             "[ask toolu_2] the user dismissed your ask without answering it. Don't ask it again unless something changed.",
+            []
+        ]))
+    );
+}
+
+/// The main session's action card: the snapshot lists it with its card, a bearer or client token cannot click it
+/// (`user_only`, 409), an unknown button leaves it open, and the user's click reaches the main session as a message
+/// naming the button and their note; a click that never reached her leaves the card open, to click again.
+#[tokio::test]
+async fn the_users_click_on_the_main_sessions_card_reaches_it_as_a_message() {
+    let f = Fixture::new();
+    let now = T0 + 10.0;
+    let args = json!({
+        "id": "tasks-panel",
+        "title": "Tasks panel v2",
+        "body": "<p>Ready</p>",
+        "actions": [{"id": "ship", "label": "Ship it", "default": true}, {"id": "wait", "label": "Wait"}]
+    });
+    let id = raise_card(
+        &f.open_db(),
+        "Lead",
+        "toolu_c",
+        args.as_object().unwrap(),
+        T0,
+    )
+    .unwrap()
+    .id
+    .unwrap();
+    let mut deps = f.deps_at(now);
+    deps.web = Some(Fixture::web());
+    let api = app(deps);
+    let snap = get(&api, &format!("/api/snapshot?{}", project()))
+        .await
+        .json();
+    assert_eq!(snap["asks"][0]["call"], json!("toolu_c"));
+    assert_eq!(snap["asks"][0]["card"]["id"], json!("tasks-panel"));
+    assert_eq!(
+        snap["asks"][0]["card"]["actions"][0],
+        json!({"id": "ship", "label": "Ship it", "default": true, "danger": false})
+    );
+    let path = format!("/api/asks/{id}/answer");
+    let click = json!({ "data": { "action": "wait", "note": "after the demo" }, "lines": "Wait" });
+    let user = crate::store::tokens::mint_user_token(&f.open_db(), "laptop", now).unwrap();
+    for who in [As::Bearer, As::Header(format!("Bearer {user}"))] {
+        let refused = post_as(&api, &who, &path, &click).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    }
+    let browser = As::Session(sign_in(&f.open_db(), now));
+    let unknown = post_as(
+        &api,
+        &browser,
+        &path,
+        &json!({ "data": { "action": "drop" } }),
+    )
+    .await;
+    assert!(!unknown.status.is_success(), "{}", unknown.text);
+    assert_eq!(f.rpc.calls(), Vec::<Value>::new());
+    f.rpc
+        .0
+        .lock()
+        .unwrap()
+        .refuse
+        .insert("steer".into(), "rpc Lead is not running".into());
+    let lost = post_as(&api, &browser, &path, &click).await;
+    assert!(!lost.status.is_success(), "{}", lost.text);
+    assert_eq!(
+        ask_of(&f.open_db(), id).unwrap().unwrap().state,
+        AskState::Pending
+    );
+    f.rpc.0.lock().unwrap().refuse.clear();
+    let res = post_as(&api, &browser, &path, &click).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
+    assert_eq!(res.json(), json!({ "id": id, "state": "answered" }));
+    assert_eq!(
+        f.rpc.calls().last().cloned(),
+        Some(json!([
+            "steer",
+            "Lead",
+            "[ask toolu_c] Card \"Tasks panel v2\": the user chose \"Wait\" (wait).\nTheir note: after the demo",
             []
         ]))
     );

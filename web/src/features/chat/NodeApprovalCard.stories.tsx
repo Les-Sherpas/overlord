@@ -19,7 +19,7 @@ const PENDING: NodeApproval = {
   why: "Homebrew is not installed on this laptop; the task needs `brew install jq`.",
 };
 
-/** A machine change a session on a node asks for, in its chat, over the composer. */
+/** A machine change a session on a node asks for, as the Brief lists it. */
 const meta = {
   args: {
     card: cardView(PENDING),

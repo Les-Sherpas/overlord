@@ -36,11 +36,20 @@ impl MimicError {
         }
     }
 
+    /// Mimic answers and takes the key but has no Claude account to serve with: proxyd answers its model routes 503
+    /// "the hub has no account connected" (a hub) or "Mimic has no account connected" (a Mac's Mimic).
+    pub fn is_no_account(&self) -> bool {
+        matches!(self, MimicError::Status { status: 503, text, .. } if text.contains(NO_ACCOUNT))
+    }
+
     /// The message: `Mimic unreachable at <url>: <why>`, `Mimic at <url> refused its key (<status>)`, …
     pub fn report(&self) -> String {
         self.to_string()
     }
 }
+
+/// The words proxyd's 503 carries when its pool is empty, on a hub and on a Mac alike.
+const NO_ACCOUNT: &str = "has no account connected";
 
 impl fmt::Display for MimicError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -69,6 +78,10 @@ impl fmt::Display for MimicError {
             } => {
                 write!(f, "Mimic at {url} refused its key: set the key again")
             }
+            e @ MimicError::Status { url, .. } if e.is_no_account() => write!(
+                f,
+                "Mimic at {url} has no Claude account connected: connect one in Settings › Models (or `overlord-stack mimic-login` on a server's compose stack)"
+            ),
             MimicError::Status { url, text, .. } => write!(f, "Mimic at {url} answered {text}"),
         }
     }

@@ -35,7 +35,6 @@ pub const fn mcp_setting_id(profile: Profile) -> &'static str {
         Profile::Documentalist => "sessions.mcp.documentalist",
         Profile::Reviewer => "sessions.mcp.reviewer",
         Profile::Orchestrator => "sessions.mcp.orchestrator",
-        Profile::Sweeper => "sessions.mcp.sweeper",
     }
 }
 
@@ -47,7 +46,6 @@ pub const fn skills_setting_id(profile: Profile) -> &'static str {
         Profile::Documentalist => "sessions.skills.documentalist",
         Profile::Reviewer => "sessions.skills.reviewer",
         Profile::Orchestrator => "sessions.skills.orchestrator",
-        Profile::Sweeper => "sessions.skills.sweeper",
     }
 }
 
@@ -57,9 +55,7 @@ pub const fn skills_setting_id(profile: Profile) -> &'static str {
 pub const fn skills_default(profile: Profile) -> &'static str {
     match profile {
         Profile::Lead | Profile::Documentalist => "",
-        Profile::Worker | Profile::Reviewer | Profile::Orchestrator | Profile::Sweeper => {
-            "-research,-cite-or-refuse"
-        }
+        Profile::Worker | Profile::Reviewer | Profile::Orchestrator => "-research,-cite-or-refuse",
     }
 }
 
@@ -72,13 +68,13 @@ pub const fn skills_default(profile: Profile) -> &'static str {
 pub const MCP_DENIED_TO_TICKET_SESSIONS: &str = "-slack*,-whatsapp*,-imessage*,-google-perso*,-google-workspace*,-gmail*,-stripe*,-tesla*,-argocd*,-splitwise*,-agent-mail*,-dagu*,-medicap*,-nidi*";
 
 /// What `sessions.mcp.<profile>` holds while nothing is stored. The Lead starts with every server: the main session
-/// speaks for the user under rule voice. A reviewer, an orchestrator and a sweeper start with `lsp` alone (and
+/// speaks for the user under rule voice. A reviewer and an orchestrator start with `lsp` alone (and
 /// `overlord`, which [`allowed_servers`] always adds): they read code and call verbs, nothing else. A worker and a
 /// documentalist start with every server but [`MCP_DENIED_TO_TICKET_SESSIONS`].
 pub const fn mcp_default(profile: Profile) -> &'static str {
     match profile {
         Profile::Lead => "",
-        Profile::Reviewer | Profile::Orchestrator | Profile::Sweeper => "lsp",
+        Profile::Reviewer | Profile::Orchestrator => "lsp",
         Profile::Worker | Profile::Documentalist => MCP_DENIED_TO_TICKET_SESSIONS,
     }
 }
@@ -473,9 +469,9 @@ mod tests {
     }
 
     #[test]
-    fn an_unset_reviewer_orchestrator_or_sweeper_starts_with_lsp_and_the_verbs_alone() {
+    fn an_unset_reviewer_or_orchestrator_starts_with_lsp_and_the_verbs_alone() {
         let db = workspace_db();
-        for profile in [Profile::Reviewer, Profile::Orchestrator, Profile::Sweeper] {
+        for profile in [Profile::Reviewer, Profile::Orchestrator] {
             let spec = stored_value(&db, WS, mcp_setting_id(profile)).unwrap();
             assert_eq!(
                 allowed_servers(&spec, &names(&CONFIGURED)),

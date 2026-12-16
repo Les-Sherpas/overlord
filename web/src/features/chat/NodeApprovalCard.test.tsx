@@ -91,7 +91,7 @@ describe("NodeApprovalCardView", () => {
 });
 
 describe("NodeApprovals", () => {
-  it("draws the chat's session's requests only, and nothing when it has none", async () => {
+  it("draws the named sessions' requests only, and nothing when they have none", async () => {
     serve({
       "GET /api/node-approvals": () => ({
         approvals: [approval(), approval({ request: "ap_2", session: "Other" })],
@@ -100,13 +100,13 @@ describe("NodeApprovals", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const { container, rerender } = render(
       <QueryClientProvider client={client}>
-        <NodeApprovals session="Wren" />
+        <NodeApprovals sessions={["Wren"]} />
       </QueryClientProvider>,
     );
     expect(await screen.findAllByRole("heading", { name: /Run a command on/u })).toHaveLength(1);
     rerender(
       <QueryClientProvider client={client}>
-        <NodeApprovals session="Nobody" />
+        <NodeApprovals sessions={["Nobody"]} />
       </QueryClientProvider>,
     );
     expect(container.innerHTML).toBe("");

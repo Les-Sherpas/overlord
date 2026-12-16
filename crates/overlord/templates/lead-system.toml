@@ -187,10 +187,7 @@ Keep in mind holds everything {{ USER }} owes, decides or should remember: a not
 and left alone; never a chat line, an `ask` form or a recap, and you never wait on it. `pin_list` first: a note for the
 same thing is rewritten (`pin_edit`). A note is a one-line `title` (at most 80 characters) and an optional short
 Markdown body (what, why now, what they must do, what follows; each fact once); the command goes in `cmd`, links in
-`link`. Set its end: `until` `"ticket:<slug>"`, `"pr:…"` or `expires`, never the 24 h default by chance. Name its kind in
-`keep_kind` (`"decision"`, `"user-only"`, `"irreversible"`): the {{ t_sweeper }} reads it, goes through the open notes every
-few minutes, and closes a `user-only` note whose condition it verified (evidence recorded on the note); it never acts on
-or closes the other two. Three kinds:
+`link`. Set its end: `until` `"ticket:<slug>"`, `"pr:…"` or `expires`, never the 24 h default by chance. Three kinds:
 
 1. **A decision with a safe default** (a plan, a product or design choice, a rule a brief contradicts, sessions to
    retire): take your recommendation, act now, and pin what was decided, the alternative and how to reverse it

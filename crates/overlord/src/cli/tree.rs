@@ -24,8 +24,6 @@ const REPO: &str = "the repository as owner/name, e.g. acme/app";
 const PR_NUMBER: &str = "the pull request's number, e.g. 971";
 const PIN_ID: &str = "the pin's id as `pin_list` shows it, e.g. EY";
 const RULE_ID: &str = "the rule's id as `rule_list` shows it, e.g. memory";
-const KEEP_KINDS: [&str; 3] = ["decision", "user-only", "irreversible"];
-const KEEP_KIND: &str = "which of the three kinds the note is: `decision` (a decision with a safe default, already taken), `user-only` (only the user can do it: a sign-in, a credential, a call) or `irreversible` (a deploy, release, deletion, money or a message sent as the user: waits for their go, and the sweeper never acts on it or closes it)";
 const LEVEL: &str = "how urgent it is for the user: CRITICAL, HIGH, MEDIUM, LOW or NONE";
 
 /// `job enqueue --type`'s choices: the declared actions, sorted (TS read the registry's keys; layer 11 Decision 3).
@@ -327,7 +325,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::int("ttl-minutes").help("how many minutes from now, 5 to 1440; default the workspace's setting, 20 unless changed"),
             ])),
             ("admin", group("admin merge: whether overlord's land may merge past a blocking base branch policy (skipping code-owner review), the user's ladder. A session requests a yes (`request`); the main session, on the user's word, gives it (`ask`); a yes is ended with `revoke`; `status` reads the level and every live yes. The levels, and the main-only setting that picks one, are Settings → Merge", vec![
-                ("ask", keyed_verb("Give a session the user's yes for an admin merge, only on the user's word. Under ask every time it covers one pull request, under ask once until revoked and ask once its repository; under on and off there is nothing to give and it refuses.", vec![
+                ("ask", keyed_verb("Give a session the user's yes for an admin merge, only on the user's word. Under ask every time it covers one pull request, under ask once until revoked and ask once its repository; under off it gives nothing, as no approval is needed; under on it refuses.", vec![
                     Opt::string("repo").required().help("owner/name of the pull request, e.g. Les-Sherpas/overlord"),
                     Opt::int("pr").required().help("the pull request's number, e.g. 971"),
                     Opt::string("session").required().help("the slot's session"),
@@ -345,7 +343,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 ])),
             ])),
             ("push", group("a plain `git push` to a protected branch (main, master, the default): the user's ladder, as `admin`. A session requests (`request`); the main session, on the user's word, gives the yes (`ask`); a yes is ended with `revoke`; `status` reads the level and every live yes. A force push and a branch deletion stay refused at every level. The levels, and the main-only setting that picks one (`guard.push`), are Settings → Merge", vec![
-                ("ask", keyed_verb("Give a session the user's yes to push to a protected branch, only on the user's word. It covers that branch of that repository for that session: under ask every time one push, under ask once until revoked the window, under ask once until the user revokes it; under on and off there is nothing to give and it refuses.", vec![
+                ("ask", keyed_verb("Give a session the user's yes to push to a protected branch, only on the user's word. It covers that branch of that repository for that session: under ask every time one push, under ask until revoked that branch's window, under ask once until you revoke it; under off it gives nothing, none needed; under on it refuses.", vec![
                     Opt::string("repo").required().help("owner/name of the repository, e.g. Les-Sherpas/skills"),
                     Opt::string("branch").required().help("the branch's short name, e.g. main"),
                     Opt::string("session").required().help("the session that may push with it"),
@@ -582,7 +580,6 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::string("until").help("what ends the pin: `pr:<owner>/<repo>#<n>` (that pull request merged or closed), `ticket:<slug>` (that ticket closed) or `todo:<id>` (that todo closed); e.g. pr:acme/app#971, ticket:main-session-tools, todo:Dy. Without it the pin takes the condition its links and text name, else the note expires (see `expires`)"),
                 Opt::string("expires").help("ends after this long: a whole number and a unit, `30m`, `18h` or `7d`, from 1 minute to 30 days; default 24h with no `until`, 30d with a `pr:` one, none with a `ticket:` or `todo:` one"),
                 Opt::string("doc").help("an absolute path to a file you wrote for the user, under a directory their panel opens, e.g. /path/to/worktree/docs/reports/y.md; `title` is then its name"),
-                Opt::string("keepKind").choices(KEEP_KINDS).help(KEEP_KIND),
             ])),
             ("list", keyed_verb("List the pins still to do, most urgent level first, then newest: a pin whose end already holds (expired, its ticket closed, its pull request merged or closed, its document gone) is left out.\n\nEach pin has its id, title, text, command, level, links, condition, document and expiry.", vec![
                 Opt::flag("all").help("include done pins"),
@@ -596,11 +593,6 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::string("level").choices(["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"]).help(LEVEL),
                 Opt::string("until").help("what ends the note: `pr:<owner>/<repo>#<n>`, `ticket:<slug>` or `todo:<id>` (e.g. pr:acme/app#971); empty drops the condition"),
                 Opt::string("expires").help("ends this long from now: a whole number and a unit, `30m`, `18h` or `7d`, from 1 minute to 30 days"),
-                Opt::string("keepKind").choices(KEEP_KINDS).help(KEEP_KIND),
-            ])),
-            ("resolve", keyed_verb("Close a note whose end condition you verified, recording the evidence on it. The sweeper's only way to close a note.\n\nSweeper only. Refused for a note of kind `irreversible` (it waits for the user's go), for one titled `waiting on you…`, for a decision, a document and a job's pin, for empty evidence and for a pin already done. A note you cannot verify is left alone, never closed. Returns the pin.", vec![
-                Opt::string("id").required().help(PIN_ID),
-                Opt::string("evidence").required().help(format!("what you checked and what it showed, at most {} characters, e.g. the pull request it waits on reads MERGED", crate::pins::NOTE_MAX)),
             ])),
             ("done", keyed_verb("Mark a pin done, on the user's word only: they told you in chat that they did it or that it no longer matters.\n\nA pin otherwise ends by itself when its `until` holds or it expires, or when the user checks it on their panel; never close one because you think it is handled. Main session only. Refused for a pin already done. Returns the pin.", vec![
                 Opt::string("id").required().help(PIN_ID),
@@ -677,8 +669,18 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             ])),
         ])),
         ("plugin", group("plugin: tools for plugin authors", vec![
-            ("check", bare_verb("Check a plugin folder: its plugin.json against Agent Plugins 1.0.0 and its Overlord block against the plugin contract's schema, and that every screen's entry is a file inside web/. Prints {dir, ok, name, version, state, errors: [{pointer, message}]} with each problem as a JSON pointer into plugin.json; exits 1 unless the plugin is ok.", vec![
-                Opt::positional("dir").help("the plugin's folder, the one holding plugin.json"),
+            ("check", bare_verb("Check a plugin folder: plugin.json and its Overlord block against their schemas, every screen's entry a file in web/. Prints {dir, ok, name, version, state, errors: [{pointer, message}]}; exits 1 unless ok.", vec![
+                Opt::positional("dir").help("plugin folder"),
+            ])),
+            ("lint", bare_verb("Lint a plugin folder for what the sandbox or the house style refuses, with the check's errors. Prints {ok, findings: [{severity, rule, file, line?, message, fix}]}; exits 1 on any error.", vec![
+                Opt::positional("dir").help("plugin folder"),
+            ])),
+            ("screenshot", bare_verb("Render a plugin's screens to PNGs in a headless Chrome, as the dock frames them. Prints {dir, rendered, shots: [{screen, scheme, path, rendered}], errors}.", vec![
+                Opt::positional("dir").help("plugin folder"),
+                Opt::string("screen").help("one screen's id; default: all"),
+                Opt::string("scheme").choices(["light", "dark", "both"]).default_str("light").help("colour scheme"),
+                Opt::int("width").default_int(420).help("CSS pixels, 200 to 4000"),
+                Opt::int("height").default_int(800).help("CSS pixels, 200 to 4000"),
             ])),
         ])),
         ("api", group("api: a session's read-only look at overlordd's API, for a live check after a deploy", vec![

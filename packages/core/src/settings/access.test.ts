@@ -82,7 +82,6 @@ describe("what a role is allowed, name by name", () => {
         ],
       },
       { role: "orchestrator", verbs: [{ name: "merge_call", summary: "Call a slot." }] },
-      { role: "sweeper", verbs: [{ name: "merge_call", summary: "Call a slot." }] },
     ];
     expect(verbAllowance(verbs, "worker")).toEqual({
       allowed: [{ name: "subject_note", summary: "Add a note." }],

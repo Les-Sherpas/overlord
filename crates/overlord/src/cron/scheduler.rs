@@ -95,7 +95,7 @@ fn in_flight(db: &Db, key: &str, name: &str) -> Result<Option<i64>, Error> {
 
 /// A firing the scheduler made (its tick, or an event through [`CronScheduler::fire_now`]): [`fire`], unless the
 /// row's last job is still in the queue. Two jobs of one row never run at once: overlordd runs several consumers, and
-/// a pass that tells first and records after (the supervisor's pushes, the sweeper's flush) would tell twice.
+/// a pass that tells first and records after (the supervisor's pushes) would tell twice.
 async fn fire_scheduled(
     db: &Arc<Mutex<Db>>,
     key: &str,

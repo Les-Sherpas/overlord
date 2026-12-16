@@ -150,7 +150,8 @@ fn nothing_to(level: &str, what: &str) -> Option<Error> {
     match stance(level) {
         Stance::Ask => None,
         Stance::Allow => Some(Error::refused(format!(
-            "`{ADMIN_MERGE}` is `off`: every merge already runs with `--admin`, nothing to {what}"
+            "`{ADMIN_MERGE}` is `off`: no yes is needed, overlord's land merges any pull request its base branch policy \
+             blocks past it and records the skipped review on its ticket; nothing to {what}"
         ))),
         Stance::Refuse => Some(Error::refused(format!(
             "`{ADMIN_MERGE}` is `{level}`: `gh pr merge --admin` is always refused; only the user turns it off"
@@ -288,15 +289,16 @@ pub fn revoke(
 }
 
 /// Record a merge overlord's land made past a blocking base branch policy (`merge::land`) for `session`, the slot's
-/// holder: refused unless `session` holds the called slot of `pr` and its yes (or `off`) really allows it. An
-/// `ask-every-time` yes is spent on it, that session's own and only for that pull request; lasting yeses stay. The
-/// ticket says the code-owner review was skipped.
+/// holder, as `merged_as` (`gh account loup`): refused unless `session` holds the called slot of `pr` and its yes (or
+/// `off`) really allows it. An `ask-every-time` yes is spent on it, that session's own and only for that pull request;
+/// lasting yeses stay. The ticket says the required review was skipped, and as whom.
 pub fn record_merge(
     db: &Db,
     key: &str,
     session: &str,
     repo: &str,
     pr: i64,
+    merged_as: &str,
     now: f64,
 ) -> Result<(), Error> {
     named_repo(repo)?;
@@ -325,10 +327,18 @@ pub fn record_merge(
                 by: session,
                 kind: "merged",
             },
-            "",
+            merged_as,
             now,
         )?;
-        ticket_line(db, key, repo, pr, session, (now, id), Line::Merged)
+        ticket_line(
+            db,
+            key,
+            repo,
+            pr,
+            session,
+            (now, id),
+            Line::Merged(merged_as),
+        )
     })?;
     // The call is spent by this merge: the ticket's own TTL is measured from here, so the passes that weigh it run
     // now instead of at the round's own wait (`daemon::events`).
@@ -368,7 +378,8 @@ enum Line<'a> {
     Requested,
     Granted(&'a str),
     Revoked(&'a str),
-    Merged,
+    /// Merged as this identity.
+    Merged(&'a str),
 }
 
 /// The one line the pull request's ticket history gains: a request, a yes, an end, or the merge that skipped the review.
@@ -405,10 +416,12 @@ fn ticket_line(
             Tier::Milestone,
             format!("`--admin` for {session} on {label} ended."),
         ),
-        Line::Merged => (
+        Line::Merged(merged_as) => (
             Kind::PrMerged,
             Tier::Milestone,
-            format!("{label} merged with `--admin` (the code-owner review was skipped)."),
+            format!(
+                "{label} merged past its base branch policy as {merged_as}: the required review was skipped."
+            ),
         ),
     };
     crate::store::history::append(
@@ -439,6 +452,7 @@ mod tests {
     const ANN: &str = "Ann";
     const BOB: &str = "Bob";
     const LEAD: &str = "Lead";
+    const MERGED_AS: &str = "gh account loup";
 
     /// A workspace at `KEY`, with its settings table.
     fn world() -> Db {
@@ -513,7 +527,7 @@ mod tests {
         assert!(!can(&db, REPO, 6, ANN, T0), "another pull request");
         assert!(!can(&db, REPO, 5, BOB, T0), "another session");
         assert!(!can(&db, "o/other", 5, ANN, T0), "another repository");
-        record_merge(&db, KEY, ANN, REPO, 5, T0).unwrap();
+        record_merge(&db, KEY, ANN, REPO, 5, MERGED_AS, T0).unwrap();
         assert!(!can(&db, REPO, 5, ANN, T0), "spent");
     }
 
@@ -528,7 +542,7 @@ mod tests {
         assert!(!can(&db, REPO, 6, BOB, T0), "Ann's, not Bob's");
         assert!(!can(&db, "o/other", 6, ANN, T0), "another repository");
         // A merge spends no lasting yes.
-        record_merge(&db, KEY, ANN, REPO, 6, T0).unwrap();
+        record_merge(&db, KEY, ANN, REPO, 6, MERGED_AS, T0).unwrap();
         assert!(can(&db, REPO, 7, ANN, T0));
         // Ending Bob's (none) leaves Ann's; ending Ann's ends it.
         assert_eq!(revoke(&db, KEY, REPO, Some(BOB), LEAD, T0).unwrap(), 0);
@@ -644,15 +658,15 @@ mod tests {
         grant(&db, KEY, REPO, 5, ANN, LEAD, T0).unwrap();
         grant(&db, KEY, REPO, 6, BOB, LEAD, T0).unwrap();
         // Bob holds no slot for #5, whatever he claims: nothing is recorded, and Ann's yes is not his to spend.
-        assert!(record_merge(&db, KEY, BOB, REPO, 5, T0).is_err());
+        assert!(record_merge(&db, KEY, BOB, REPO, 5, MERGED_AS, T0).is_err());
         // No wildcard: pull request 0 or a negative one is no merge.
-        assert!(record_merge(&db, KEY, ANN, REPO, 0, T0).is_err());
-        assert!(record_merge(&db, KEY, ANN, REPO, -1, T0).is_err());
+        assert!(record_merge(&db, KEY, ANN, REPO, 0, MERGED_AS, T0).is_err());
+        assert!(record_merge(&db, KEY, ANN, REPO, -1, MERGED_AS, T0).is_err());
         assert!(can(&db, REPO, 5, ANN, T0), "Ann's yes survives");
         assert!(can(&db, REPO, 6, BOB, T0), "and Bob's");
         // A holder without a yes records nothing either.
         set_level(&db, "on");
-        assert!(record_merge(&db, KEY, ANN, REPO, 5, T0).is_err());
+        assert!(record_merge(&db, KEY, ANN, REPO, 5, MERGED_AS, T0).is_err());
         let logged: i64 = db
             .conn()
             .query_row(
@@ -664,7 +678,7 @@ mod tests {
         assert_eq!(logged, 0);
         // The right session, the right pull request: recorded, spent, and only Ann's own row goes.
         set_level(&db, "ask-every-time");
-        record_merge(&db, KEY, ANN, REPO, 5, T0).unwrap();
+        record_merge(&db, KEY, ANN, REPO, 5, MERGED_AS, T0).unwrap();
         assert!(!can(&db, REPO, 5, ANN, T0));
         assert!(can(&db, REPO, 6, BOB, T0));
     }
@@ -674,7 +688,7 @@ mod tests {
         let db = world();
         claim(&db, REPO, 5, ANN);
         set_level(&db, "off");
-        record_merge(&db, KEY, ANN, REPO, 5, T0).unwrap();
+        record_merge(&db, KEY, ANN, REPO, 5, MERGED_AS, T0).unwrap();
         let (kind, text, by): (String, String, Option<String>) = db
             .conn()
             .query_row(
@@ -684,7 +698,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kind, "pr_merged");
-        assert!(text.contains("merged with `--admin`"), "{text}");
+        assert!(
+            text.contains("merged past its base branch policy as gh account loup")
+                && text.contains("the required review was skipped"),
+            "{text}"
+        );
         assert_eq!(by.as_deref(), Some("Ann"));
     }
 

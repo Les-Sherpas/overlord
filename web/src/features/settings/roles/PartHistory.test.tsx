@@ -14,7 +14,6 @@ const TITLES: Readonly<Partial<Record<Profile, string>>> = {
   lead: "Main session",
   orchestrator: "Orchestrator",
   reviewer: "Reviewer",
-  sweeper: "Sweeper",
   worker: "Worker",
 };
 
@@ -189,7 +188,7 @@ describe("a part's history", () => {
     expect(within(dialog).getByText(/Main session · Worker · Documentalist/u)).toBeTruthy();
     expect(within(dialog).getByText("Told now: Ada, Ann")).toBeTruthy();
     await userEvent.type(within(dialog).getByRole("textbox"), "the header was a test");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Restore for 6 roles" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Restore for 5 roles" }));
     await vi.waitFor(() => expect(writes()).toHaveLength(1));
     expect(writes()[0]).toMatchObject({
       body: { note: "the header was a test", rev: 1 },

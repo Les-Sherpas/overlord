@@ -2,7 +2,8 @@ import type { MimicState } from "@overlord/api/client/types.gen";
 import { serve } from "@overlord/api/testing/fakeOverlordd";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
 import { MimicCard } from "./MimicCard";
 
 const PROJECT = "/test/workspace";
@@ -59,6 +60,55 @@ describe("the Mimic card", () => {
     expect(await screen.findByText("Not set up")).toBeTruthy();
     expect(screen.getByText("Set Mimic's address and key above.")).toBeTruthy();
     expect(screen.queryByText("http://127.0.0.1:7777")).toBeNull();
+  });
+
+  it("connects a first Claude account when Mimic has none: the sign-in tab, the pasted code, then Mimic running", async () => {
+    const tab = { close: vi.fn(), location: { href: "" }, opener: {} as object | null };
+    vi.stubGlobal(
+      "open",
+      vi.fn(() => tab),
+    );
+    let accounts = 0;
+    const finished: unknown[] = [];
+    serve({
+      "GET /api/mimic": () =>
+        accounts === 0
+          ? state({ detail: "has no Claude account connected", models: [], status: "no-account" })
+          : state({}),
+      "GET /api/setup/preflight": () => ({ checks: [], mimic: "connected", ok: true }),
+      "GET /api/usage/status": () => ({ at: Date.now(), status: null }),
+      "POST /api/mimic/accounts/sign-in": () => ({
+        url: "https://claude.example/oauth/authorize?state=s1",
+      }),
+      "POST /api/mimic/accounts/sign-in/finish": ({ body }) => {
+        finished.push(body);
+        accounts += 1;
+        return { at: Date.now(), status: null };
+      },
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MimicCard project={PROJECT} />
+      </QueryClientProvider>,
+    );
+    const connect = await screen.findByRole("group", { name: "Connect your Claude account" });
+    expect(screen.queryByText("has no Claude account connected")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Open the sign-in page" }));
+    await vi.waitFor(() =>
+      expect(tab.location.href).toBe("https://claude.example/oauth/authorize?state=s1"),
+    );
+    const code = screen.getByLabelText("Code");
+    await userEvent.type(code, "abc{Enter}");
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Paste the whole code, with the part after #.",
+    );
+    await userEvent.type(code, "#s1");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByText("Running")).toBeTruthy();
+    expect(connect.isConnected).toBe(false);
+    expect(finished).toEqual([{ code: "abc#s1" }]);
+    vi.unstubAllGlobals();
   });
 
   it("lists the flags Mimic reports, and only those", async () => {

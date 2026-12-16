@@ -104,13 +104,6 @@ pub const IDLE_HELD_MINUTES: i64 = 3;
 /// session is told), and again before the review is taken back and handed to another reviewer.
 pub const WORKING_HELD_SETTING: &str = "reviewers.working-held-minutes";
 pub const WORKING_HELD_MINUTES: i64 = 30;
-/// The sweeper (`crate::sweeper`): on by default, the minutes before an unchanged
-/// note is checked again, and the minutes a run may last before it is aborted.
-pub const SWEEPER_ENABLED: &str = "sweeper.enabled";
-pub const SWEEPER_RECHECK_SETTING: &str = "sweeper.recheck-minutes";
-pub const SWEEPER_RECHECK_MINUTES: i64 = 15;
-pub const SWEEPER_TURN_SETTING: &str = "sweeper.turn-minutes";
-pub const SWEEPER_TURN_MINUTES: i64 = 10;
 pub const FOOTPRINT_MODEL: &str = "footprint.model";
 /// The ticket watchers: one structured call every ~30 s per open ticket a session is on.
 pub const WATCHERS_ENABLED: &str = "watchers.enabled";
@@ -344,9 +337,6 @@ pub const RESUME_SETTLE_SECONDS: i64 = 600;
 /// How often resuming the main session checks whether its turn has ended.
 pub const RESUME_SETTLE_POLL_SETTING: &str = "supervisor.resume-settle-poll-ms";
 pub const RESUME_SETTLE_POLL_MS: i64 = 250;
-/// At most one 'sweeper failed' pin per this window.
-pub const FAILURE_PIN_EVERY_SETTING: &str = "sweeper.failure-pin-seconds";
-pub const FAILURE_PIN_EVERY_SECONDS: i64 = 900;
 /// A reviewer slot whose spawn failed waits this long before the next try.
 pub const SPAWN_BACKOFF_SETTING: &str = "reviewers.spawn-backoff-seconds";
 pub const SPAWN_BACKOFF_SECONDS: i64 = 600;
@@ -457,7 +447,6 @@ fn role_word(v: &Vocabulary, profile: Profile) -> String {
     match profile {
         Profile::Lead => word(v, TermId::MainSession, Say::ONE),
         Profile::Orchestrator => word(v, TermId::Orchestrator, Say::ONE),
-        Profile::Sweeper => word(v, TermId::Sweeper, Say::ONE),
         Profile::Reviewer => word(v, TermId::Reviewer, Say::MANY),
         Profile::Worker => word(v, TermId::Session, Say::MANY),
         Profile::Documentalist => word(v, TermId::Documentalist, Say::MANY),
@@ -768,14 +757,6 @@ pub const STORED: &[StoredSpec] = &[
         ..skills_spec(Profile::Orchestrator)
     },
     StoredSpec {
-        label: |v| format!("MCP servers of the {}", role_word(v, Profile::Sweeper)),
-        ..mcp_servers_spec(Profile::Sweeper)
-    },
-    StoredSpec {
-        label: |v| format!("Skills of the {}", role_word(v, Profile::Sweeper)),
-        ..skills_spec(Profile::Sweeper)
-    },
-    StoredSpec {
         label: |v| format!("MCP servers of the {}", role_word(v, Profile::Reviewer)),
         ..mcp_servers_spec(Profile::Reviewer)
     },
@@ -830,14 +811,6 @@ pub const STORED: &[StoredSpec] = &[
         ..browser_spec(Profile::Orchestrator)
     },
     StoredSpec {
-        label: |v| format!("Server browser of the {}", role_word(v, Profile::Sweeper)),
-        note: |_| {
-            "On: its sessions drive the server's Chrome, which stays signed in between sessions, through omp's browser tool; you watch and take over its tabs in the Browser page. Off: they do not get it. Takes effect when a session starts."
-                .to_owned()
-        },
-        ..browser_spec(Profile::Sweeper)
-    },
-    StoredSpec {
         label: |v| format!("Server browser of the {}", role_word(v, Profile::Reviewer)),
         note: |_| {
             "On: its sessions drive the server's Chrome, which stays signed in between sessions, through omp's browser tool; you watch and take over its tabs in the Browser page. Off: they do not get it. Takes effect when a session starts."
@@ -865,54 +838,6 @@ pub const STORED: &[StoredSpec] = &[
                 .to_owned()
         },
         ..browser_spec(Profile::Documentalist)
-    },
-    StoredSpec {
-        label: |v| {
-            format!(
-                "{}: go through Keep in mind",
-                word(v, TermId::Sweeper, Say::case(WordCase::Title))
-            )
-        },
-        note: |v| {
-            format!(
-                "On (the default): every few minutes (the `sweeper-pass` schedule) the {} reads the open Keep in mind notes and closes those whose end condition it verified, with its evidence on the note, then tells the {} and the sessions the note concerns. It never acts on a note waiting for your go. Off: it stops; notes stay as they are.",
-                word(v, TermId::Sweeper, Say::ONE),
-                word(v, TermId::MainSession, Say::ONE)
-            )
-        },
-        ..plain(SWEEPER_ENABLED, Section::Sessions, choice("on", ON_OFF))
-    },
-    StoredSpec {
-        label: |v| {
-            format!(
-                "{}: minutes before a note is checked again",
-                word(v, TermId::Sweeper, Say::case(WordCase::Title))
-            )
-        },
-        note: |_| {
-            "A note nothing changed on, and the sweeper could not close, is left alone this long before the next check.".to_owned()
-        },
-        ..plain(
-            SWEEPER_RECHECK_SETTING,
-            Section::Sessions,
-            int(SWEEPER_RECHECK_MINUTES, 5),
-        )
-    },
-    StoredSpec {
-        label: |v| {
-            format!(
-                "{}: minutes a run may last",
-                word(v, TermId::Sweeper, Say::case(WordCase::Title))
-            )
-        },
-        note: |_| {
-            "A run still going after this long is aborted, so a stuck check never holds the next run back or costs more.".to_owned()
-        },
-        ..plain(
-            SWEEPER_TURN_SETTING,
-            Section::Sessions,
-            int(SWEEPER_TURN_MINUTES, 1),
-        )
     },
     StoredSpec {
         label: |_| "Watch open tickets".to_owned(),
@@ -1224,6 +1149,21 @@ pub const STORED: &[StoredSpec] = &[
             StoredKind::Text {
                 fallback: "",
                 check: Some(crate::merge::policy::check_accounts),
+                empty: Empty::Default,
+            },
+        )
+    },
+    StoredSpec {
+        label: |_| "Your GitHub login".to_owned(),
+        note: |_| {
+            "Your own GitHub login on this host (octocat): the only account overlord merges a pull request as past its base branch policy when Admin merges allows it, and it must be signed in to `gh` here. Never another person's account, never overlord's GitHub App. Empty: such a merge is refused. One login holds in every workspace.".to_owned()
+        },
+        ..plain(
+            crate::merge::policy::GITHUB_USER,
+            Section::Merge,
+            StoredKind::Text {
+                fallback: "",
+                check: Some(crate::merge::policy::check_github_user),
                 empty: Empty::Default,
             },
         )
@@ -1599,17 +1539,6 @@ pub const STORED: &[StoredSpec] = &[
             RESUME_SETTLE_POLL_SETTING,
             Section::Capacity,
             int(RESUME_SETTLE_POLL_MS, 1),
-        )
-    },
-    StoredSpec {
-        label: |_| "Failure pin window: seconds between two 'sweeper failed' pins".to_owned(),
-        note: |_| {
-            "At most one 'sweeper failed' pin per this window. 15 min: enough to notice without nagging".to_owned()
-        },
-        ..plain(
-            FAILURE_PIN_EVERY_SETTING,
-            Section::Sessions,
-            int(FAILURE_PIN_EVERY_SECONDS, 1),
         )
     },
     StoredSpec {

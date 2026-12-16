@@ -94,16 +94,18 @@ pub struct OverlordSecrets {
     pub ntfy_token: SecretRef,
     pub otel_headers: SecretRef,
     pub posthog_token: SecretRef,
+    pub google_client_secret: SecretRef,
 }
 
 impl OverlordSecrets {
     /// Every handle, in the registry's order.
-    pub const fn all(&self) -> [&SecretRef; 4] {
+    pub const fn all(&self) -> [&SecretRef; 5] {
         [
             &self.slack_user_token,
             &self.ntfy_token,
             &self.otel_headers,
             &self.posthog_token,
+            &self.google_client_secret,
         ]
     }
 }
@@ -126,6 +128,7 @@ pub const OVERLORD_SECRETS: OverlordSecrets = OverlordSecrets {
         note: "the EU PostHog project token (`phc_…`) `/api/mcp`'s tool calls are sent to as `$mcp_tool_call` events, \
                read once at overlordd's start: restart overlordd. Unset: nothing is sent",
     },
+    google_client_secret: per_call("GOOGLE_CLIENT_SECRET", &["Google sign-in"]),
 };
 
 /// The scout sources, whose `SCOUT_<SOURCE>_…` secrets a scout of

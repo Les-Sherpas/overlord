@@ -53,7 +53,6 @@ pub enum PassName {
     Guard,
     Reviewers,
     Orchestrator,
-    Sweeper,
     Tickets,
     Telemetry,
     Jobs,
@@ -61,7 +60,7 @@ pub enum PassName {
 
 /// The order a round runs them in: prs before reconcile, whose weighing reads the pull requests it records; nodes
 /// before waits, which releases the `node:<name>` facts the nodes pass holds.
-pub const PASS_ORDER: [PassName; 24] = [
+pub const PASS_ORDER: [PassName; 23] = [
     PassName::Snapshot,
     PassName::PromptOverrides,
     PassName::Prs,
@@ -82,7 +81,6 @@ pub const PASS_ORDER: [PassName; 24] = [
     PassName::Guard,
     PassName::Reviewers,
     PassName::Orchestrator,
-    PassName::Sweeper,
     PassName::Tickets,
     PassName::Telemetry,
     PassName::Jobs,

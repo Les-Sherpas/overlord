@@ -9,7 +9,7 @@ import { useIsMobile } from "@/components/ui/use-mobile";
 export const BAND_ROW = "flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 py-1";
 
 /**
- * The one warn band what blocks the owner is drawn in, above the main session's chat on the home and above the table on Tasks:
+ * The one warn band what blocks the owner is drawn in, in the Brief, on a home no session leads and above the table on Tasks:
  * every row in it blocks (an ask, a stopped session, an alert). It opens by default, and its first row, the first
  * blocking item with its action, stays open even folded. Below 768px it folds, behind a 44px control, to `line`, which
  * names who; at the desk every row shows. `rows` are its `<li>`s, the first blocking one first.

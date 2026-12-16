@@ -12,6 +12,7 @@ use crate::api::auth::sessions::{
 };
 use crate::api::web::web_deps;
 use crate::config::daemon::DaemonFile;
+use crate::secrets::{PutKind, Scope, SecretStore};
 use api_support::{KEY, ORIGIN, SUBJECT, TOKEN, audit_rows};
 use auth_support::{EMAIL, GOOGLE, Server, login_of, query_of, sid_of};
 use axum::http::{Method, StatusCode};
@@ -252,6 +253,69 @@ async fn off_loopback_google_returns_to_this_listener_on_127_0_0_1() {
     );
 }
 
+/// The server, its client of type `kind` (`OVERLORD_GOOGLE_CLIENT_TYPE`).
+fn client_of(kind: &str) -> Server {
+    let kind = kind.to_owned();
+    Server::with(None, move |_, deps| {
+        deps.env = deps.env.clone().with("OVERLORD_GOOGLE_CLIENT_TYPE", &kind);
+    })
+}
+
+#[tokio::test]
+async fn a_web_client_returns_to_the_web_origin_of_the_host_and_signs_in_there_with_no_paste() {
+    let s = client_of("web");
+    let host = ORIGIN.split_once("://").unwrap().1;
+    let started = s.start(host, Some("/tickets")).await;
+    let to_google = location(&started).to_owned();
+    assert_eq!(
+        query_of(&to_google)["redirect_uri"],
+        format!("{ORIGIN}/api/auth/google/callback")
+    );
+    let (code, state) = s.google.consent(&to_google, EMAIL, true);
+    let back = s.callback(host, &code, &state).await;
+    assert_eq!(location(&back), "/tickets");
+    assert_eq!(
+        s.google.exchanges()[0]["redirect_uri"],
+        format!("{ORIGIN}/api/auth/google/callback")
+    );
+    let port = api_port(&s.env);
+    // A Host that is another listed origin's returns there; one no origin lists, to the web origin, never to loopback.
+    let local = format!("localhost:{port}");
+    for (host, origin) in [
+        (local.as_str(), format!("http://{local}")),
+        (TAILNET, ORIGIN.to_owned()),
+    ] {
+        let started = s.start(host, None).await;
+        assert_eq!(
+            query_of(location(&started))["redirect_uri"],
+            format!("{origin}/api/auth/google/callback"),
+            "{host}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_client_type_neither_desktop_nor_web_starts_no_sign_in() {
+    let s = client_of("Web app");
+    let started = s.start(LOCAL, None).await;
+    assert_ne!(started.status, StatusCode::FOUND, "{}", started.text);
+    assert!(
+        started.text.contains("OVERLORD_GOOGLE_CLIENT_TYPE"),
+        "{}",
+        started.text
+    );
+    assert_eq!(challenge_rows(&s), 0);
+    let s = client_of("desktop");
+    let started = s.start(TAILNET, None).await;
+    assert_eq!(
+        query_of(location(&started))["redirect_uri"],
+        format!(
+            "http://127.0.0.1:{}/api/auth/google/callback",
+            api_port(&s.env)
+        )
+    );
+}
+
 // --- the paste ---
 
 /// The callback's address a browser on another machine ended on, with Google's `code` and `state`.
@@ -273,16 +337,80 @@ async fn a_non_ascii_redirect_returns_to_the_root() {
 }
 
 #[tokio::test]
-async fn the_shipped_placeholder_client_refuses_the_trip_to_google() {
-    // No real client yet: the constants in api/auth/google.rs name it, or an environment does.
-    let s = Server::with(None, |_, deps| {
+async fn an_install_without_its_own_client_id_or_secret_never_goes_to_google() {
+    for missing in ["OVERLORD_GOOGLE_CLIENT_ID", "OVERLORD_GOOGLE_CLIENT_SECRET"] {
+        let s = Server::with(None, |_, deps| {
+            deps.env = deps.env.clone().without(missing);
+        });
+        let started = s.start(LOCAL, None).await;
+        assert_eq!(location(&started), "/login?error=unconfigured", "{missing}");
+        assert_eq!(challenge_rows(&s), 0, "{missing}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_set_in_overlordd_json_and_the_secrets_store_signs_in() {
+    #[expect(
+        deprecated,
+        reason = "the code under test opens X25519 identities only, so test keys are X25519"
+    )]
+    let identity = age::x25519::Identity::generate();
+    let s = Server::with(None, |fixture, deps| {
+        let keys = fixture.world.root().join("keys.txt");
+        std::fs::write(
+            &keys,
+            format!(
+                "{}\n",
+                age::secrecy::ExposeSecret::expose_secret(&identity.to_string())
+            ),
+        )
+        .unwrap();
         deps.env = deps
             .env
             .clone()
-            .with("OVERLORD_GOOGLE_CLIENT_ID", "OVERLORD_SHIPPED_CLIENT_ID");
+            .without("OVERLORD_GOOGLE_CLIENT_ID")
+            .without("OVERLORD_GOOGLE_CLIENT_SECRET")
+            .with("SOPS_AGE_KEY_FILE", keys.to_string_lossy())
+            .with(
+                "OVERLORD_BACKUP_RECIPIENT",
+                identity.to_public().to_string(),
+            );
+        DaemonFile::of(&deps.env)
+            .write("OVERLORD_GOOGLE_CLIENT_ID", auth_support::CLIENT_ID)
+            .unwrap();
+        SecretStore::new(&fixture.open_db(), &deps.env)
+            .put(
+                Scope::Perso,
+                "GOOGLE_CLIENT_SECRET",
+                auth_support::CLIENT_SECRET,
+                api_support::T0,
+                PutKind::Set,
+                false,
+            )
+            .unwrap();
     });
-    let started = s.start(LOCAL, None).await;
-    assert_eq!(location(&started), "/login?error=unconfigured");
+    login_of(&s.sign_in_as(EMAIL, true).await);
+    let read = SecretStore::new(&s.db, &s.env)
+        .stored_one(Scope::Perso, "GOOGLE_CLIENT_SECRET")
+        .unwrap()
+        .unwrap();
+    assert!(read.last_read_ts.is_some());
+}
+
+#[test]
+fn the_client_id_row_refuses_a_pasted_secret_and_anything_but_a_google_client_id() {
+    use crate::api::auth::google::check_client_id;
+    let pasted = format!("{}-{}", "GOCSPX", "x".repeat(28));
+    let refused = check_client_id(&pasted).unwrap_err();
+    assert!(
+        refused.message().contains("GOOGLE_CLIENT_SECRET"),
+        "{}",
+        refused.message()
+    );
+    assert!(!refused.message().contains(&pasted));
+    assert!(check_client_id("my client").is_err());
+    assert!(check_client_id("123-abc.example.com").is_err());
+    check_client_id("123-abc.apps.googleusercontent.com").unwrap();
 }
 
 #[tokio::test]

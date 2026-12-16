@@ -21,7 +21,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::api::auth::challenges::{ChallengeKind, consume_challenge, store_challenge};
-use crate::api::auth::google::{Google, Pending, Pkce};
+use crate::api::auth::google::{ClientType, Google, Pending, Pkce, client_type};
 use crate::api::auth::sessions::{
     SESSION_SECONDS, Session, create_session, csrf_ok, revoke_all, session_count, sweep_sessions,
 };
@@ -195,8 +195,8 @@ enum Slug {
     Exchange,
     /// `OVERLORD_AUTH_ALLOW` lists nobody.
     Disabled,
-    /// The Google client is still the shipped placeholder: the registration in Google Cloud Console has not been
-    /// done, or the binary predates it.
+    /// This install has no Google OAuth client: its id (`auth.google-client-id`) or its secret (`GOOGLE_CLIENT_SECRET`)
+    /// is unset.
     Unconfigured,
 }
 
@@ -243,12 +243,30 @@ fn local_path(redirect: Option<String>) -> String {
     }
 }
 
-/// The redirect URI Google returns to. On a loopback Host (`localhost` or `127.0.0.1`, any port) it is that Host's own
-/// callback, so the session cookie lands on the host the browser already uses; overlordd's listener speaks plain http
-/// there. Any other Host (a tailnet name) is not one Google returns to for this loopback client: the callback is this
-/// listener's on 127.0.0.1, which only a browser on this machine reaches, and the web app offers the paste.
-fn redirect_uri(call: &Call) -> String {
+/// The redirect URI Google returns to.
+///
+/// A `web` client: the callback under the web origin (`OVERLORD_WEB_ORIGINS`) whose host is the request's Host, so the
+/// session cookie lands on the host the browser already uses; else under the first, the web origin. Each origin's
+/// callback is registered in the console.
+///
+/// A `desktop` client: on a loopback Host (`localhost` or `127.0.0.1`, any port) that Host's own callback, overlordd's
+/// listener speaking plain http there. Any other Host (a tailnet name) is not one Google returns to for this loopback
+/// client: the callback is this listener's on 127.0.0.1, which only a browser on this machine reaches, and the web app
+/// offers the paste.
+fn redirect_uri(call: &Call, client: ClientType) -> String {
     let host = call.header("host").unwrap_or_default();
+    if client == ClientType::Web {
+        let origins = call.deps.origins();
+        let origin = origins
+            .iter()
+            .find(|o| {
+                o.split_once("://")
+                    .is_some_and(|(_, h)| h.trim_end_matches('/') == host)
+            })
+            .or_else(|| origins.first())
+            .map_or("", |o| o.trim_end_matches('/'));
+        return format!("{origin}{CALLBACK}");
+    }
     let (name, port) = host.rsplit_once(':').unwrap_or((host, ""));
     let loopback =
         matches!(name, "localhost" | "127.0.0.1") && port.bytes().all(|b| b.is_ascii_digit());
@@ -308,12 +326,12 @@ fn start(call: &Call, query: schema::GoogleStart) -> Answer {
     if allowed_emails(&call.deps.env)?.is_empty() {
         return moved(&Slug::Disabled.page(), &[]);
     }
-    // Nor with the shipped placeholder client: Google would answer it with its opaque `invalid_client` page. Not
+    // Nor without a client of this install's own: Google would answer with its opaque `invalid_client` page. Not
     // audited: nobody is named yet.
-    if !Google::of(&call.deps.env).configured() {
+    let Some(google) = Google::of(&call.deps.env, &call.deps.db(), call.now())? else {
         return moved(&Slug::Unconfigured.page(), &[]);
-    }
-    let redirect_uri = redirect_uri(call);
+    };
+    let redirect_uri = redirect_uri(call, client_type(&call.deps.env)?);
     let state = base64url(&random_bytes(32)?);
     let pkce = Pkce::new()?;
     let pending = Pending {
@@ -328,11 +346,7 @@ fn start(call: &Call, query: schema::GoogleStart) -> Answer {
         &stringify(&serde_json::to_value(&pending)?),
         call.now(),
     )?;
-    let to = Google::of(&call.deps.env).authorization_url(
-        &pending.redirect_uri,
-        &state,
-        &pkce.challenge,
-    );
+    let to = google.authorization_url(&pending.redirect_uri, &state, &pkce.challenge);
     moved(&to, &[])
 }
 
@@ -362,13 +376,21 @@ async fn finish(
         audit_sign_in(call, None, (None, ip), Some(why));
         return Ok(Outcome::Refused(Slug::Disabled));
     }
-    let profile = match code {
-        Ok(code) => {
-            Google::of(env)
+    // The client is read before any await: the db guard must not be held across one.
+    let google = Google::of(env, &call.deps.db(), call.now());
+    let profile = match (code, google) {
+        (Ok(code), Ok(Some(google))) => {
+            google
                 .profile(env, &code, &pending.verifier, &pending.redirect_uri)
                 .await
         }
-        Err(why) => Err(why),
+        (Err(why), _) => Err(why),
+        (Ok(_), Ok(None)) => {
+            let why = "this install's Google OAuth client was unset during the sign-in".to_owned();
+            audit_sign_in(call, None, (None, ip), Some(why));
+            return Ok(Outcome::Refused(Slug::Unconfigured));
+        }
+        (Ok(_), Err(e)) => Err(e.message().to_owned()),
     };
     let profile = match profile {
         Ok(profile) => profile,
@@ -549,7 +571,7 @@ pub fn router() -> OpenApiRouter<Shared> {
     tag = "auth",
     params(schema::GoogleStart),
     responses(
-        (status = 302, description = "To Google's authorization endpoint (PKCE S256, scope `openid email`), whose redirect URI is this Host's callback on loopback, else 127.0.0.1's at this listener's port; to `/login?error=disabled` when `OVERLORD_AUTH_ALLOW` lists nobody"),
+        (status = 302, description = "To Google's authorization endpoint (PKCE S256, scope `openid email`), whose redirect URI is, for a `web` client (`OVERLORD_GOOGLE_CLIENT_TYPE`), the callback under the web origin whose host is this Host, else under the first; for a `desktop` client, this Host's callback on loopback, else 127.0.0.1's at this listener's port; to `/login?error=disabled` when `OVERLORD_AUTH_ALLOW` lists nobody"),
         (status = 400, description = "The query does not fit", body = schema::Error),
         (status = 404, description = "The web app is off: this overlordd serves the JSON API alone", body = schema::Error),
         (status = 429, description = "Too many logins from this address, or in flight", body = schema::Error),

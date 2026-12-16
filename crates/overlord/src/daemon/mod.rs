@@ -697,10 +697,18 @@ fn spawn_host_probes(env: &Env) {
             crate::doctor::host::warn_missing_programs(&env);
         }
     });
+    tokio::task::spawn_blocking({
+        let env = env.clone();
+        move || {
+            let exec = overlord_core::RealExec::new(env.clone());
+            crate::plugins::marketplace::migrate_at_start(&env, &exec);
+        }
+    });
+    // The personal plugin workspace and its authoring skill, as this release ships them (crate::plugins::personal).
     let env = env.clone();
     tokio::task::spawn_blocking(move || {
         let exec = overlord_core::RealExec::new(env.clone());
-        crate::plugins::marketplace::migrate_at_start(&env, &exec);
+        crate::plugins::personal::seed(&env, &exec);
     });
 }
 

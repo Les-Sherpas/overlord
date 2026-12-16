@@ -109,13 +109,6 @@ fn a_request_gives_nothing_and_is_refused_where_the_level_has_nothing_to_ask() {
             "{}",
             refused.error()
         );
-        let given = admin_approved(
-            &s,
-            Some(MAIN),
-            "ask",
-            &["--repo", REPO, "--pr", "971", "--session", ANN],
-        );
-        assert_eq!(given.code, 1, "{fixed}: {}", given.out);
     }
     level(&s, "ask-every-time");
     let asked = admin(&s, Some(ANN), "request", &["--repo", REPO, "--pr", "971"]);
@@ -123,6 +116,34 @@ fn a_request_gives_nothing_and_is_refused_where_the_level_has_nothing_to_ask() {
     assert_eq!(asked.json()["level"], json!("ask-every-time"));
     let status = admin(&s, Some(ANN), "status", &[]);
     assert_eq!(status.json()["grants"], json!([]), "a request is no yes");
+}
+
+#[test]
+fn the_main_sessions_ask_raises_no_approval_where_the_level_gives_no_yes() {
+    let s = Suite::new();
+    let ask = ["--repo", REPO, "--pr", "971", "--session", ANN];
+    level(&s, "off");
+    let answered = admin(&s, Some(MAIN), "ask", &ask);
+    assert_eq!(answered.code, 0, "{}", answered.err);
+    let answer = answered.json();
+    assert_eq!(answer["approval_needed"], json!(false), "{answer}");
+    assert!(
+        answer["note"]
+            .as_str()
+            .unwrap()
+            .contains("past its base branch policy by itself"),
+        "{answer}"
+    );
+    level(&s, "on");
+    let refused = admin(&s, Some(MAIN), "ask", &ask);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    assert!(
+        refused.error().contains("always refused"),
+        "{}",
+        refused.error()
+    );
+    let status = admin(&s, Some(ANN), "status", &[]);
+    assert_eq!(status.json()["grants"], json!([]), "neither gives a yes");
 }
 
 #[test]

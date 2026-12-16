@@ -12,6 +12,10 @@ use crate::store::stored::{is_stored, stored_text};
 /// `github.accounts`: `owner=account` pairs, comma separated. The `gh` account that reads and merges the repositories
 /// of each owner (owners compared in any case); an owner not listed uses the active `gh` account.
 pub const GITHUB_ACCOUNTS: &str = "github.accounts";
+/// `github.user`: the GitHub login of the person who runs this Overlord. The only identity a land may merge a pull
+/// request as past its base branch policy (`merge.admin`): never another person's account, never overlordd's App.
+/// Only the user's own hand sets it (`config::user_decides`, the `github.` prefix).
+pub const GITHUB_USER: &str = "github.user";
 /// `merge.conventional-owners`: the GitHub owners whose pull request titles must be Conventional Commit headers,
 /// comma separated; empty for none.
 pub const CONVENTIONAL_OWNERS: &str = "merge.conventional-owners";
@@ -55,6 +59,35 @@ pub fn check_accounts(text: &str) -> Result<(), Error> {
             overlord_core::json::repr(&entry)
         ))
     })
+}
+
+/// Refuses a `github.user` value that is not one GitHub login. Empty is allowed: it forgets the login.
+pub fn check_github_user(text: &str) -> Result<(), Error> {
+    let login = text.trim();
+    if login.is_empty() || is_github_name(login) {
+        Ok(())
+    } else {
+        Err(Error::refused(format!(
+            "{GITHUB_USER} takes your own GitHub login (octocat), not {}",
+            overlord_core::json::repr(text)
+        )))
+    }
+}
+
+/// The GitHub login of the person who runs this Overlord: this workspace's `github.user`, else the one stored last in
+/// any workspace (one person runs the host), else none.
+pub fn github_user(db: &Db, key: &str) -> Result<Option<String>, Error> {
+    use rusqlite::OptionalExtension as _;
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT value FROM settings WHERE id=? AND trim(value)<>''
+             ORDER BY workspace=? DESC, updated_ts DESC LIMIT 1",
+            [GITHUB_USER, key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|login| login.trim().to_owned()))
 }
 
 /// Refuses a `merge.conventional-owners` value that is not comma separated GitHub owners.

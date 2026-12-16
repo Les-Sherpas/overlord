@@ -5,8 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 /**
- * A verb that acts for the user (an admin merge, a rule, a guard setting…) that the main session, a client token or
- * the bearer asked to run, as a chat shows it: it ran nothing, and runs once only after the user approves it here.
+ * A verb that acts for the user (an admin merge, a rule, a guard setting…) that a session, a client token or the
+ * bearer asked to run, as the Brief shows it: it ran nothing, and runs once only after the user approves it there.
  * overlordd decides what needs it and binds the approval to the exact call (`crates/overlord/src/approvals.rs`).
  */
 
@@ -81,27 +81,26 @@ export function userApprovalCardView(approval: UserApproval): UserApprovalCard {
   };
 }
 
-/** The chat whose cards are drawn: its session, whether it is the main session, its workspace. */
-export type ApprovalsChat = {
-  readonly session: string;
-  readonly main: boolean;
+/** The workspace whose approvals the Brief lists: its key and the names of its sessions. */
+export type ApprovalsScope = {
   readonly project: string;
+  readonly sessions: readonly string[];
 };
 
 /**
- * The approvals still waiting that a session's chat shows over its composer, oldest first: the ones that session asked
- * for; the main session's chat also shows those a client token or the bearer asked for in its workspace (or naming
- * none). An answered one leaves the chat: what came of it goes to the notifications (`approvalOutcomes`).
+ * The approvals still waiting that the Brief lists, oldest first: the ones the workspace's sessions asked for, and
+ * those a client token or the bearer asked for in the workspace (or naming none). An answered one leaves the Brief: what
+ * came of it goes to the notifications (`approvalOutcomes`).
  */
 export function userApprovalCards(
   approvals: readonly UserApproval[],
-  chat: ApprovalsChat,
+  scope: ApprovalsScope,
 ): UserApprovalCard[] {
   return approvals
     .filter((a) =>
       a.requester_kind === "session"
-        ? a.requester === chat.session
-        : chat.main && (a.workspace === chat.project || a.workspace === ""),
+        ? scope.sessions.includes(a.requester)
+        : a.workspace === scope.project || a.workspace === "",
     )
     .filter((a) => a.state === "pending")
     .sort((a, b) => a.id - b.id)
@@ -111,13 +110,13 @@ export function userApprovalCards(
 /** An answer overlordd refused or never answered, on the card it was for. */
 export type UserApprovalFailure = { readonly id: number; readonly message: string };
 
-/** A chat's approval cards and the user's two answers. */
-export function useUserApprovalCards(chat: ApprovalsChat) {
+/** A workspace's approval cards and the user's two answers. */
+export function useUserApprovalCards(scope: ApprovalsScope) {
   const { data } = useQuery(userApprovalsQuery);
   const decide = useDecideUserApproval();
   const [deciding, setDeciding] = useState<number | null>(null);
   const [failure, setFailure] = useState<UserApprovalFailure | null>(null);
-  const cards = userApprovalCards(data?.approvals ?? [], chat);
+  const cards = userApprovalCards(data?.approvals ?? [], scope);
   const answer = async (card: UserApprovalCard, approve: boolean): Promise<void> => {
     setDeciding(card.id);
     setFailure(null);

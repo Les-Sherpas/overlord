@@ -17,6 +17,8 @@ pub enum Standing {
     Unreachable,
     /// It answers 401 or 403: the key is wrong.
     Refused,
+    /// It takes the key but has no Claude account connected: its model routes answer 503 until one signs in.
+    NoAccount,
     /// Its `/v1/models` answered with the key.
     Connected,
 }
@@ -67,6 +69,12 @@ pub async fn probe(env: &Env) -> Probe {
             detail: Some(e.report()),
             models: Vec::new(),
         },
+        Err(e) if e.is_no_account() => Probe {
+            standing: Standing::NoAccount,
+            url: Some(gateway.url().to_owned()),
+            detail: Some(e.report()),
+            models: Vec::new(),
+        },
         Err(e) => Probe {
             standing: Standing::Unreachable,
             url: Some(gateway.url().to_owned()),
@@ -82,6 +90,8 @@ pub async fn probe(env: &Env) -> Probe {
 pub enum MimicStatus {
     NotConfigured,
     Unreachable,
+    /// It answers with its key but has no Claude account: the card offers the sign-in.
+    NoAccount,
     Running,
 }
 
@@ -125,6 +135,7 @@ pub async fn read(env: &Env, status: &dyn MimicRead, checked_at_ms: f64) -> Mimi
         status: match probe.standing {
             Standing::Unconfigured => MimicStatus::NotConfigured,
             Standing::Unreachable | Standing::Refused => MimicStatus::Unreachable,
+            Standing::NoAccount => MimicStatus::NoAccount,
             Standing::Connected => MimicStatus::Running,
         },
         url: probe.url,

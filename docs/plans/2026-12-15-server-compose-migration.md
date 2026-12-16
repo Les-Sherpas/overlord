@@ -125,8 +125,17 @@ $S overlord-stack keys
 ```
 
 `up` runs `setup` first, which prints every owner and mode it changes (the session-isolation layout of overlordd's home,
-the code tree's group overlord-agents, the services' directories), then starts mimic, overlordd, Vigie and Caddy, and
-waits for overlordd's `/healthz`. `keys` mints nothing on this host unless a key file is missing.
+the code tree's group overlord-agents, the services' directories), then starts mimic, overlordd, Vigie and Caddy,
+waits for overlordd's `/healthz`, and ends with what the hub serves: `the hub serves <n> models`, or `the hub has no
+Claude account connected`. `keys` mints nothing on this host unless a key file is missing.
+
+A fresh stack's hub has no Claude account until one signs in. Either:
+
+- `$S overlord-stack mimic-login` (with a terminal: `ssh -t`): it prints the sign-in link, reads the `<code>#<state>` the
+  page ends on, gives it to the hub and waits for `/v1/models` to answer 200; overlordd writes its `models.yml` within a
+  minute. Without a terminal, it prints the link and stops; `$S "overlord-stack mimic-login '<code>#<state>'"` finishes
+  that sign-in (a new start replaces it).
+- or the web app: Settings › Models (and the setup page) show "Connect your Claude account" while the hub has none.
 
 ## 8. Check (downtime ends when these pass)
 

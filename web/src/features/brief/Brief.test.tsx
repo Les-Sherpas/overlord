@@ -298,6 +298,31 @@ describe("the main session's Brief", () => {
     },
   );
 
+  it("lists what else waits on the owner beside the main session's questions: another session's ask and every session's approvals, the main session's too", async () => {
+    const approval = (id: number, requester: string) => ({
+      argv: ["merge", "admin", "ask", "--repo", "o/r", "--pr", "7"],
+      decided: null,
+      id,
+      requested: "2027-01-15T08:00:00Z",
+      requester,
+      requester_kind: "session",
+      state: "pending",
+      verb: "merge admin ask",
+      why: "an admin merge is the user's yes",
+      workspace: PROJECT,
+    });
+    calls = serve({
+      "GET /api/approvals": () => ({ approvals: [approval(7, "Ann"), approval(8, "Lead")] }),
+      "GET /api/node-approvals": () => ({ approvals: [] }),
+      "GET /api/snapshot": () => snapshot,
+    });
+    renderBrief();
+    const region = await brief();
+    expect(await within(region).findByRole("region", { name: /^Approval #7/u })).toBeTruthy();
+    expect(within(region).getByRole("region", { name: /^Approval #8/u })).toBeTruthy();
+    expect(within(region).getByText("Ship it?")).toBeTruthy();
+  });
+
   it("draws no band while the main session asks nothing", async () => {
     snapshot = fixture;
     renderBrief();
@@ -715,40 +740,10 @@ describe("the main session's Brief", () => {
     expect(within(section).queryByRole("button", { name: /^Show \d+ more/u })).toBeNull();
   });
 
-  const withSweeper = (status: string) => ({
-    ...fixture,
-    status: {
-      ...fixture.status,
-      sessions: [
-        ...fixture.status.sessions,
-        { ...fixture.status.sessions[0], name: "Sweep", profile: "sweeper", status },
-      ],
-    },
-  });
-
-  it("shows the sweeper's face at the end of the Keep in mind title, resting while it is idle", async () => {
-    snapshot = withSweeper("idle");
-    renderBrief();
-    const section = await screen.findByRole("region", { name: "Keep in mind" });
-    const face = await within(section).findByRole("img", { name: /resting/u });
-    expect(face.getAttribute("data-sweeping")).toBe("false");
-    expect(section.querySelector('[data-sweeping="true"]')).toBeNull();
-  });
-
-  it("wakes the sweeper's face and lights the cards while it is in a turn", async () => {
-    snapshot = withSweeper("working");
-    renderBrief();
-    const section = await screen.findByRole("region", { name: "Keep in mind" });
-    const face = await within(section).findByRole("img", { name: /going through your notes/u });
-    expect(face.getAttribute("data-sweeping")).toBe("true");
-    expect(section.querySelector('ul[data-sweeping="true"]')).not.toBeNull();
-  });
-
-  const SWEPT = {
+  const MARKED = {
     ...NOTE,
     done: new Date(Date.now() - 2 * 3_600_000).toISOString(),
-    ended: "swept",
-    evidence: "`overlord mcp-auth status` lists no expired login",
+    ended: "done",
     expires: null,
     id: "H",
     title: "Sign in to Slack again",
@@ -758,14 +753,13 @@ describe("the main session's Brief", () => {
     ...NOTE,
     done: new Date(Date.now() - 3_600_000).toISOString(),
     ended: "pr",
-    evidence: null,
     id: "M",
     title: "Merge the billing fix",
     until: { kind: "pr", ref: "Les-Sherpas/overlord#687" },
   };
 
   it("keeps what ended out of Keep in mind, folded under Done with why and when", async () => {
-    snapshot = { ...fixture, status: { ...fixture.status, pins_done: [SWEPT, MERGED] } };
+    snapshot = { ...fixture, status: { ...fixture.status, pins_done: [MARKED, MERGED] } };
     renderBrief();
     const aside = await brief();
     const section = await within(aside).findByRole("region", { name: "Keep in mind" });
@@ -774,7 +768,7 @@ describe("the main session's Brief", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     await userEvent.click(toggle);
     expect(await within(aside).findByText("Sign in to Slack again")).toBeTruthy();
-    expect(within(aside).getByText(`Closed by the sweeper: ${SWEPT.evidence}`)).toBeTruthy();
+    expect(within(aside).getByText("Marked done")).toBeTruthy();
     expect(within(aside).getByText(/ended 2h ago/u)).toBeTruthy();
     expect(within(aside).getByText("#687 merged or closed")).toBeTruthy();
     expect(
@@ -790,8 +784,8 @@ describe("the main session's Brief", () => {
     expect(within(aside).queryByRole("button", { name: /^Done/u })).toBeNull();
   });
 
-  it("reopens a note the sweeper closed on Undo", async () => {
-    snapshot = { ...fixture, status: { ...fixture.status, pins_done: [SWEPT] } };
+  it("reopens a note marked done on Undo from Done", async () => {
+    snapshot = { ...fixture, status: { ...fixture.status, pins_done: [MARKED] } };
     renderBrief();
     const aside = await brief();
     await userEvent.click(await within(aside).findByRole("button", { name: /^Done 1$/u }));
@@ -800,7 +794,7 @@ describe("the main session's Brief", () => {
     );
     await waitFor(() =>
       expect(
-        calls.find((c) => c.method === "POST" && c.path === `/api/pins/${SWEPT.id}/undone`),
+        calls.find((c) => c.method === "POST" && c.path === `/api/pins/${MARKED.id}/undone`),
       ).toMatchObject({ query: { project: PROJECT } }),
     );
     await waitFor(() => expect(lastNotice()).toMatchObject({ kind: "success", title: "Reopened" }));
@@ -977,14 +971,14 @@ function renderToggle() {
 }
 
 describe("the page head's dock button", () => {
-  it("counts the main session's questions in the warn tone and names them in full", async () => {
+  it("counts everything that waits in the Brief in the warn tone and names it in full: every session's questions", async () => {
     renderToggle();
-    const button = await screen.findByRole("button", { name: "Show panel: 1 ask waiting on you" });
+    const button = await screen.findByRole("button", { name: "Show panel: 2 asks waiting on you" });
     expect(button.className).toMatch(/\btext-warn\b/u);
   });
 
-  it("is a plain button while the main session asks nothing", async () => {
-    snapshot = fixture;
+  it("is a plain button while nothing waits on the owner", async () => {
+    snapshot = { ...fixture, asks: [] };
     renderToggle();
     const button = await screen.findByRole("button", { name: "Show panel" });
     expect(button.className).not.toMatch(/\btext-warn\b/u);
@@ -997,15 +991,14 @@ describe("the page head's dock button", () => {
     expect(JSON.parse(window.localStorage.getItem(storageKey(PROJECT)) ?? "{}").folded).toBe(false);
   });
 
-  it("drops the question's count once the question is answered", async () => {
+  it("drops the count once a question is answered", async () => {
     renderToggle();
-    await screen.findByRole("button", { name: "Show panel: 1 ask waiting on you" });
+    await screen.findByRole("button", { name: "Show panel: 2 asks waiting on you" });
     // overlordd closes the ask as the answer lands: the snapshot read after it has none of the main session's.
     snapshot = fixture;
     await userEvent.click(await screen.findByRole("button", { name: /^Now: /u }));
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: /waiting on you/u })).toBeNull(),
-    );
-    expect(screen.getByRole("button", { name: "Show panel" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "Show panel: 1 ask waiting on you" }),
+    ).toBeTruthy();
   });
 });

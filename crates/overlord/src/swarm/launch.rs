@@ -232,6 +232,10 @@ pub fn launch_for(s: &Swarm, key: &str, who: &Starting<'_>) -> Result<Launch, Er
         )?)
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
+    let plugin_dirs = crate::plugins::personal::session_plugin_dirs(&s.env, &db)
+        .iter()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .collect();
     drop(db);
     Ok(Launch {
         model: who.model.clone(),
@@ -239,13 +243,7 @@ pub fn launch_for(s: &Swarm, key: &str, who: &Starting<'_>) -> Result<Launch, Er
         env: session_env(who.name, who.profile, who.main, key, &s.env, &token),
         append_system_prompt: vec![prompt.to_string_lossy().into_owned()],
         config: overlays,
-        // A setting that cannot be read starts the session without dev folders; `GET /api/plugins` says why.
-        plugin_dirs: crate::plugins::dev::dev_dirs(&s.env)
-            .unwrap_or_default()
-            .iter()
-            .filter(|dir| dir.is_dir())
-            .map(|dir| dir.to_string_lossy().into_owned())
-            .collect(),
+        plugin_dirs,
         cwd: who.cwd.clone(),
     })
 }

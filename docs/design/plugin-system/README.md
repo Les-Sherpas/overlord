@@ -1,6 +1,10 @@
 # Overlord plugins: dock screens first
 
-Status: **proposed, waiting for the owner's approval.** Nothing here is built. Base: `main` at `d8385dd1` (10.0.0).
+Status: **built**, except as noted. Plan tickets T1 to T4 and T9 are in Overlord; the first-party plugins `chantiers`,
+`decisions` and `journal` (T5 to T7) live in Les-Sherpas/overlord-plugins; Messages and Actions (T8) are not ported.
+Agent-made plugins are section 13 (plan T10). The text below is the design as approved; where the code differs, the code
+holds.
+
 Companion files: [plan.md](plan.md) (implementation tickets), [decisions.md](decisions.md) (every default taken, and how
 to reverse it).
 
@@ -727,3 +731,45 @@ the reference plugin, and records the result in its notes:
 - `parent.document` throws.
 
 A browser test for this is decisions D22.
+
+## 13. Agent-made plugins
+
+The main session can write, check, screenshot and revise a plugin from the chat, and show it to the user in a card.
+Nothing about consent changes: a plugin an agent built waits for the user's review like any other.
+
+**The personal workspace.** `<state dir>/plugins/personal/` is a git repository overlordd seeds at every start
+(`crates/overlord/src/plugins/personal.rs`): `git init --shared=group` and a first commit by `Overlord
+<overlord@localhost>` when it is none, then the files of `crates/overlord/templates/personal-plugins/` exactly as
+shipped, a drifted one rewritten. It never touches another folder nor any commit after the first. A seed that fails
+(a parent it cannot write) is logged and overlordd goes on. The template is:
+
+- `AGENTS.md`: the workspace's rules (one folder per plugin, no build step, no network, the check loop, commit each
+  revision);
+- `.overlord-authoring/`: an omp plugin with no Overlord block carrying the `overlord-plugin` skill. A dot folder, so
+  the dock never lists it; overlordd passes it to every omp session it starts as `--plugin-dir`. A file in it the
+  template does not ship is removed at the next start, since omp loads it unreviewed.
+
+Each other immediate folder of the workspace holding a `plugin.json` is a dev folder (section 8, Hot reload) with no
+setting written: `dev_dirs` returns the configured `plugins.dev_dirs`, then these, sorted, each once. So it is listed as
+`<name>@dev`, served `no-store`, and reloads its tab on a save. Under session isolation
+(`docs/specs/2026-12-15-session-isolation.md`) sessions run as other users: overlordd makes `<state dir>/plugins`
+`0711` and the workspace `2770` (setgid), and the host gives the workspace and its contents the group `overlord-agents`
+(the stack's `docker/server/setup`, overlord-ansible's `session_isolation` role); overlordd changes no owner (decisions
+D25).
+
+**The skill.** `overlord-plugin` tells the agent the manifest, the kit, the sandbox's limits, the check loop, the
+consent rule and how to show the result. It names the workspace by its absolute path, filled in at seeding.
+
+**The check loop.** `overlord plugin check <dir>` (section 8), `overlord plugin lint <dir>` (the page against the
+sandbox and the theme) and `overlord plugin screenshot <dir>` (each screen rendered as the dock draws it, to PNG), also
+the tools `plugin_check`, `plugin_lint` and `plugin_screenshot`.
+
+**Cards.** The `card` tool shows the user a title, an HTML body drawn in a sandboxed frame (`allow-scripts` only, CSP
+`default-src 'none'`, no network) and, from the main session only, 2 or 3 buttons the host draws outside the frame.
+The click reaches the main session as a message, `[ask <call>] Card "<title>": the user chose "<label>" (<id>).`. A
+worker's cards are display-only: no buttons, no answer (decisions D27).
+
+**Consent.** A personal plugin with permissions, skills or MCP servers says **Needs your review** and its frame is
+refused (`409`) until the web user allows its exact `grant_key` (`POST /api/plugins/{id}/allow`, user only: a session's
+token cannot). Until then omp's sessions do not get it as `--plugin-dir` either, so an agent's skill or MCP server
+never runs unreviewed; a plugin named in `plugins.dev_dirs` is its author's and is passed as before (decisions D26).

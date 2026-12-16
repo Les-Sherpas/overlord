@@ -110,9 +110,9 @@ export function useSessionChat(
     () => (panel.data?.asks ?? NO_ASKS).filter((a) => a.session === session),
     [panel.data?.asks, session],
   );
-  // The main session's asks are the home's to draw (its Brief, its strip); a stopped session answers none. Another
-  // session's chat draws the ones its transcript holds as cards, and the rest here, once the transcript is read so a card
-  // still coming is not taken for lost.
+  // The main session's asks are the Brief's band's; a stopped session answers none. Another session's chat draws the
+  // ones its transcript holds as cards; the rest wait in the Brief and its state chip says so, once the transcript is
+  // read so a card still coming is not taken for lost.
   const main = status.data?.main === true;
   const { loaded, state: chatState } = chat;
   const ownerAsks = useMemo(
@@ -147,7 +147,7 @@ export function useSessionChat(
     inTranscript,
     /** Why the composer cannot send; null when it can. */
     notReady: notReady(session, status.data, status.error),
-    /** The asks of this session its transcript draws no card for: they wait on the owner here. */
+    /** The asks of this session its transcript draws no card for: they wait on the owner in the Brief. */
     ownerAsks,
     /** The node the session runs on, from the snapshot; null for a session this machine runs. */
     node: panel.data === undefined ? null : (sessionNodes(panel.data).get(session) ?? null),

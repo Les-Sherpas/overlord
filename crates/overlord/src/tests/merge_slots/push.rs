@@ -88,14 +88,24 @@ fn a_request_gives_nothing_and_is_refused_where_the_level_has_nothing_to_ask() {
             "{}",
             refused.error()
         );
-        let given = push_approved(
-            &s,
-            Some(MAIN),
-            "ask",
-            &["--repo", REPO, "--branch", "main", "--session", ANN],
-        );
-        assert_eq!(given.code, 1, "{fixed}: {}", given.out);
     }
+    level(&s, "off");
+    let answered = push(
+        &s,
+        Some(MAIN),
+        "ask",
+        &["--repo", REPO, "--branch", "main", "--session", ANN],
+    );
+    assert_eq!(answered.code, 0, "off: {}", answered.err);
+    assert_eq!(answered.json()["approval_needed"], json!(false));
+    level(&s, "on");
+    let refused = push(
+        &s,
+        Some(MAIN),
+        "ask",
+        &["--repo", REPO, "--branch", "main", "--session", ANN],
+    );
+    assert_eq!(refused.code, 1, "on: {}", refused.out);
     level(&s, "ask-every-time");
     let asked = push(
         &s,

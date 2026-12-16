@@ -1,10 +1,12 @@
 import { useMimicCard } from "@overlord/core/settings/mimic";
 import { Callout } from "@/components/panel/Callout";
 import { Badge } from "@/components/ui/badge";
+import { ConnectClaudeAccount } from "../usage/ConnectClaudeAccount";
 
 /**
  * The Models page's Mimic card: where Mimic is, whether it answers with its key, the models it lists and when it was
- * last read. Mimic not answering, or not set up, is a callout saying what to do.
+ * last read. Mimic not answering, or not set up, is a callout saying what to do; Mimic with no Claude account is the
+ * sign-in that connects one.
  */
 export function MimicCard({ project }: { readonly project: string }) {
   const card = useMimicCard(project);
@@ -34,6 +36,8 @@ export function MimicCard({ project }: { readonly project: string }) {
         <p className="max-w-[65ch] text-pretty text-muted-foreground" role="status">
           {look.says}
         </p>
+      ) : state.status === "no-account" ? (
+        <ConnectClaudeAccount project={project} />
       ) : (
         <Callout className="max-w-[65ch]" title={look.badge} tone="fault">
           <p>{look.says}</p>
@@ -41,7 +45,7 @@ export function MimicCard({ project }: { readonly project: string }) {
         </Callout>
       )}
       {state.url === undefined ? null : <p className="font-mono text-xs">{state.url}</p>}
-      {state.detail === undefined ? null : (
+      {state.detail === undefined || state.status === "no-account" ? null : (
         <p className="text-pretty text-muted-foreground text-xs">{state.detail}</p>
       )}
       {extra.length === 0 ? null : (

@@ -4184,8 +4184,8 @@ fn step_97_refuses_a_second_live_singleton_and_retires_the_older_one_it_finds() 
          UPDATE sessions SET retired_ts = 9 WHERE name = 'OrchestratorDead';",
     )
     .unwrap();
-    migrate(&c, MIGRATIONS).unwrap();
-    assert_eq!(version(&c), SCHEMA_VERSION);
+    migrate(&c, &MIGRATIONS[..97]).unwrap();
+    assert_eq!(version(&c), 97);
     // Every instance keeps its newest row and only its newest, a row already retired stays retired.
     assert_eq!(
         live(&c, "profile IN ('orchestrator','sweeper')"),
@@ -4821,6 +4821,108 @@ fn step_105_admits_superseded_and_supersedes_the_open_tool_asks_a_newer_one_foll
     );
 }
 
+/// Step 109: `asks.kind` admits `card`, and an ask kept before it reads back unchanged.
+#[test]
+fn step_109_admits_card_asks() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..108]).unwrap();
+    c.execute_batch(
+        "INSERT INTO asks (id, session, pid, request, html, created_ts, state, kind) VALUES
+           (1, 'Lead', 0, 'a', '<form></form>', 1, 'pending', 'tool');",
+    )
+    .unwrap();
+    let card = "INSERT INTO asks (id, session, pid, request, html, created_ts, kind) VALUES (2, 'Lead', 0, 'b', '{}', 2, 'card')";
+    assert!(c.execute(card, []).is_err(), "the kind is the step's");
+    migrate(&c, MIGRATIONS).unwrap();
+    c.execute(card, []).unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT id || ' ' || kind || ' ' || state FROM asks ORDER BY id"
+        ),
+        ["1 tool pending", "2 card pending"]
+    );
+    assert!(
+        c.execute("UPDATE asks SET kind = 'note' WHERE id = 2", [])
+            .is_err()
+    );
+}
+
+/// Step 110: the sweeper's rows, tables, settings and pin columns go; a note it closed reads as marked done, its own
+/// failure pin closes, and the other profiles', jobs' and pins' rows stay.
+#[test]
+fn step_110_removes_the_sweeper_and_keeps_every_other_row() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..109]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO sessions (workspace, name, profile, created_ts) VALUES
+           ('/w', 'Sweep', 'sweeper', 1), ('/w', 'Orch', 'orchestrator', 1);
+         INSERT INTO crons (workspace, name, schedule, action, created_ts, updated_ts) VALUES
+           ('/w', 'sweeper-pass', '*/5 * * * *', 'sweeper.pass', 1, 1),
+           ('/w', 'supervisor-pass', '* * * * *', 'supervisor.pass', 1, 1);
+         INSERT INTO cron_schedule (workspace, name, schedule, next_run) VALUES
+           ('/w', 'sweeper-pass', '*/5 * * * *', 5), ('/w', 'supervisor-pass', '* * * * *', 5);
+         INSERT INTO jobs (type, payload, enqueued) VALUES ('sweeper.pass', '{}', 1), ('supervisor.pass', '{}', 1);
+         INSERT INTO job_state (workspace, job, last_end_ts) VALUES ('/w', 'sweeper', 1), ('/w', 'supervisor', 1);
+         INSERT INTO sweeper_runs (workspace, ts, outcome) VALUES ('/w', 1, 'sent');
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'sweeper.enabled', 'off', 1), ('/w', 'sweeper.failure-pin-seconds', '60', 1),
+           ('/w', 'sessions.mcp.sweeper', 'exa', 1), ('/w', 'sessions.mcp.worker', 'exa', 1);
+         INSERT INTO role_models (workspace, role, model, set_ts) VALUES
+           ('/w', 'sweeper', 'p/cheap', 1), ('/w', 'reviewer', 'p/x', 1);
+         INSERT INTO role_stacks (workspace, role, includes, set_ts) VALUES
+           ('/w', 'sweeper', '[]', 1), ('/w', 'worker', '[]', 1);
+         INSERT INTO part_rules (workspace, part, id, origin, text, set_ts) VALUES
+           ('/w', 'sweeper', 'mine', 'workspace', 'Mine.', 1), ('/w', 'worker', 'mine', 'workspace', 'Mine.', 1);
+         INSERT INTO pins (workspace, id, text, level, created_ts, updated_ts, done_ts, keep_kind, resolved_by,
+                           evidence, end_reason, source) VALUES
+           ('/w', 'A', 'a', 'NONE', 1, 1, 2, 'user-only', 'Sweep', 'PR merged', 'swept', NULL),
+           ('/w', 'B', 'b', 'NONE', 1, 1, NULL, 'decision', NULL, NULL, NULL, NULL),
+           ('/w', 'C', 'c', 'NONE', 1, 1, NULL, NULL, NULL, NULL, NULL, 'sweeper'),
+           ('/w', 'D', 'd', 'NONE', 1, 1, 2, NULL, NULL, NULL, 'expired', NULL);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..110]).unwrap();
+    assert_eq!(version(&c), 110);
+    assert_eq!(rows_of(&c, "SELECT name FROM sessions"), ["Orch"]);
+    assert_eq!(rows_of(&c, "SELECT name FROM crons"), ["supervisor-pass"]);
+    assert_eq!(
+        rows_of(&c, "SELECT name FROM cron_schedule"),
+        ["supervisor-pass"]
+    );
+    assert_eq!(rows_of(&c, "SELECT type FROM jobs"), ["supervisor.pass"]);
+    assert_eq!(rows_of(&c, "SELECT job FROM job_state"), ["supervisor"]);
+    assert!(c.prepare("SELECT 1 FROM sweeper_runs").is_err());
+    assert!(c.prepare("SELECT 1 FROM sweeper_checks").is_err());
+    assert_eq!(
+        rows_of(&c, "SELECT id FROM settings"),
+        ["sessions.mcp.worker"]
+    );
+    assert_eq!(rows_of(&c, "SELECT role FROM role_models"), ["reviewer"]);
+    assert_eq!(rows_of(&c, "SELECT role FROM role_stacks"), ["worker"]);
+    assert_eq!(rows_of(&c, "SELECT part FROM part_rules"), ["worker"]);
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT id || ' ' || (done_ts IS NOT NULL) || ' ' || coalesce(end_reason, '-') FROM pins ORDER BY id"
+        ),
+        ["A 1 done", "B 0 -", "C 1 done", "D 1 expired"]
+    );
+    assert!(c.prepare("SELECT keep_kind FROM pins").is_err());
+    assert!(
+        c.prepare("SELECT resolved_by, evidence, told_ts FROM pins")
+            .is_err()
+    );
+    for refused in [
+        "INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'S2', 'sweeper', 2)",
+        "INSERT INTO job_state (workspace, job) VALUES ('/w', 'sweeper')",
+        "UPDATE pins SET end_reason = 'swept' WHERE id = 'A'",
+    ] {
+        assert!(c.execute(refused, []).is_err(), "{refused}");
+    }
+}
+
 /// Step 106: a link's stored check keeps its row, not queued and with no GitHub times until the next read writes them,
 /// and `check_durations` refuses a negative duration.
 #[test]
@@ -4896,7 +4998,7 @@ fn step_107_deletes_the_empty_mcp_lists_of_every_profile_but_the_lead() {
            ('/w', 'sessions.skills.worker', '', 1);",
     )
     .unwrap();
-    migrate(&c, MIGRATIONS).unwrap();
+    migrate(&c, &MIGRATIONS[..107]).unwrap();
     assert_eq!(
         rows_of(&c, "SELECT id || '=' || value FROM settings ORDER BY id"),
         [

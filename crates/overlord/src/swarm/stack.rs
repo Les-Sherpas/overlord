@@ -8,12 +8,10 @@
 //! Documentalist  Common → Peers → Documentalist
 //! Reviewer       Common → Merge → Peers → Delivery basics → Reviewer
 //! Orchestrator   Common → Merge → Peers → Delivery basics → Orchestrator
-//! Sweeper        Common → Merge → Peers → Sweeper
 //! ```
 //!
 //! Each rule a part cites by id (``rule `gate` ``) is one its readers' stacks hold: Delivery basics is shared so the
-//! orchestrator's citation of its rules resolves, Delegate to omp so the Lead System's does; the merge procedure, which
-//! the sweeper reads without Delivery basics, describes the gate and the title instead of citing their rules.
+//! orchestrator's citation of its rules resolves, Delegate to omp so the Lead System's does.
 //!
 //! A workspace may set its own (`role_stacks`); without a row a role reads the shipped one. A session's prompt file is
 //! the fixed section, then each part of its stack rendered with the one value set (`brief::prompt_values`), one line
@@ -65,15 +63,13 @@ impl Include {
 
 /// The stack the binary ships for `role`: Common, the shared parts the role reads, then the role's own parts. The main
 /// session never merges and a documentalist never opens the delivery cycle: neither reads the merge procedure or
-/// delivery basics; the sweeper opens no pull request and reads no delivery basics; the main session's peers are its
-/// Lead System's.
+/// delivery basics; the main session's peers are its Lead System's.
 pub fn shipped_stack(role: Profile) -> Vec<Include> {
     let shared: &[&str] = match role {
         Profile::Lead => &[DELEGATE_TO_OMP],
         Profile::Worker => &[MERGE, PEERS, DELIVERY_BASICS, DELEGATE_TO_OMP],
         Profile::Documentalist => &[PEERS],
         Profile::Reviewer | Profile::Orchestrator => &[MERGE, PEERS, DELIVERY_BASICS],
-        Profile::Sweeper => &[MERGE, PEERS],
     };
     let own: &[&str] = match role {
         Profile::Lead => &[Profile::Lead.prompt_id(), LEAD_PERSONALITY_PROMPT_ID],
@@ -886,17 +882,8 @@ mod tests {
             ["common", "merge", "peers", "delivery-basics", "reviewer"]
         );
         assert_eq!(
-            ids(&shipped_stack(Profile::Sweeper)),
-            ["common", "merge", "peers", "sweeper"]
-        );
-        assert_eq!(
             readers_of(&db, KEY, "merge").unwrap(),
-            [
-                Profile::Worker,
-                Profile::Reviewer,
-                Profile::Orchestrator,
-                Profile::Sweeper
-            ]
+            [Profile::Worker, Profile::Reviewer, Profile::Orchestrator]
         );
     }
 

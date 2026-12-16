@@ -17,6 +17,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
+use super::action_card::{ActionCard, CARD, action_card_of};
 use super::cursor::ReadEntry;
 use super::entry::{Entry, IRC_INCOMING, object_of};
 use super::ticket_card::{Card, TICKET_CARD, card_line, card_of};
@@ -141,6 +142,10 @@ pub struct TranscriptEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub card: Option<Card>,
+    /// What a `card` call's action card shows: its title, HTML body and buttons.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub action_card: Option<ActionCard>,
     /// A result that reports its tool failed (`Some` on every result).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -533,6 +538,7 @@ impl Base {
             error: None,
             images: Vec::new(),
             card: None,
+            action_card: None,
             skill: None,
             steering: false,
             from: None,
@@ -550,12 +556,19 @@ fn call(id: &str, name: &str) -> ToolCall {
     }
 }
 
-/// A call the chat draws as its own entry, an ask or a ticket card, in place of its tool line.
+/// A call the chat draws as its own entry, an ask, an action card or a ticket card, in place of its tool line.
 fn shown_of(block: &Entry, base: &Base) -> Option<TranscriptEntry> {
     let call_id = string_of(block, "id");
     if let Some(html) = ask_of(block) {
         let mut e = base.entry(Role::Ask, html);
         e.call = Some(call(call_id, ASK));
+        return Some(e);
+    }
+    if is_call(block, CARD) {
+        let card = action_card_of(args_of(block).as_ref(), call_id)?;
+        let mut e = base.entry(Role::Card, card.title.clone());
+        e.call = Some(call(call_id, CARD));
+        e.action_card = Some(card);
         return Some(e);
     }
     let card = ticket_card_of(block)?;
@@ -583,7 +596,7 @@ fn result_entries(m: &Entry, base: &Base, blobs: &Path) -> Vec<TranscriptEntry> 
     let failed = m.get("isError") == Some(&Value::Bool(true));
     // A shown ask's or card's result says nothing the user needs: its card replaces it. A refused one stays, as a failed
     // call.
-    if matches!(tool, Some(ASK | TICKET_CARD)) && !failed {
+    if matches!(tool, Some(ASK | CARD | TICKET_CARD)) && !failed {
         return Vec::new();
     }
     let Some(call_id) = m.get("toolCallId").and_then(Value::as_str) else {
@@ -786,6 +799,7 @@ fn custom_message_entries(
                 error: None,
                 images: Vec::new(),
                 card: None,
+                action_card: None,
                 skill: None,
                 steering: false,
                 from: None,
@@ -858,6 +872,57 @@ mod tests {
                 "{html:?}"
             );
         }
+    }
+
+    /// A `card` call draws an action card in place of its tool line exactly when the shared rule passes its arguments
+    /// (`action_card` rows); a refused one stays a tool line, and a shown one's result is not drawn.
+    #[test]
+    fn a_card_call_draws_an_action_card_on_the_shared_fixture_rows() {
+        let rules: Value = serde_json::from_str(include_str!(
+            "../../../overlord-core/tests/fixtures/lead-rules.json"
+        ))
+        .unwrap();
+        for row in rules["action_card"].as_array().unwrap() {
+            let m = json!({
+                "role": "assistant",
+                "content": [{"type": "toolCall", "id": "toolu_9", "name": "card", "arguments": row["args"]}],
+            });
+            let entries: Vec<Value> =
+                message_entries(m.as_object().unwrap(), Some("e1"), None, Path::new("/"))
+                    .iter()
+                    .map(|e| serde_json::to_value(e).unwrap())
+                    .collect();
+            if row["problem"].is_null() {
+                assert_eq!(entries[0]["role"], json!("card"), "{row}");
+                assert_eq!(entries[0]["call"], json!({"id": "toolu_9", "name": "card"}));
+                let card = &entries[0]["action_card"];
+                let id = row["args"].get("id").cloned().unwrap_or(json!("toolu_9"));
+                assert_eq!(card["id"], id, "{row}");
+                assert_eq!(
+                    card["title"],
+                    json!(row["args"]["title"].as_str().unwrap().trim())
+                );
+                assert_eq!(entries[0]["text"], card["title"]);
+                let actions = row["args"]
+                    .get("actions")
+                    .map_or(0, |a| a.as_array().unwrap().len());
+                assert_eq!(card["actions"].as_array().unwrap().len(), actions, "{row}");
+            } else {
+                assert_eq!(entries[0]["role"], json!("tool"), "{row}");
+                assert_eq!(entries[0].get("action_card"), None);
+            }
+        }
+        let result = json!({
+            "role": "toolResult", "toolCallId": "toolu_9", "toolName": "card",
+            "content": [{"type": "text", "text": "Card shown: t (t)."}],
+        });
+        let drawn = message_entries(
+            result.as_object().unwrap(),
+            Some("e2"),
+            None,
+            Path::new("/"),
+        );
+        assert_eq!(drawn.len(), 0, "a card's tool result is not drawn");
     }
 
     fn custom(details: &Value) -> ReadEntry {

@@ -116,11 +116,9 @@ impl std::fmt::Debug for SetModelOptions {
 fn busy(db: &Db, key: &str, profile: Profile, session: &str) -> Result<Option<String>, Error> {
     match profile {
         // Its work is a call, a db row its relaunch keeps: nothing to cut.
-        Profile::Lead
-        | Profile::Worker
-        | Profile::Documentalist
-        | Profile::Orchestrator
-        | Profile::Sweeper => Ok(None),
+        Profile::Lead | Profile::Worker | Profile::Documentalist | Profile::Orchestrator => {
+            Ok(None)
+        }
         Profile::Reviewer => Ok(held_by(db, key, session)?
             .map(|held| format!("mid-review of {}", describe_request(&held)))),
     }
@@ -129,11 +127,7 @@ fn busy(db: &Db, key: &str, profile: Profile, session: &str) -> Result<Option<St
 /// Close the cut run on a forced relaunch, so the role does not wait on a turn nothing resumes.
 fn cut(db: &Db, key: &str, profile: Profile, session: &str, now: f64) -> Result<(), Error> {
     match profile {
-        Profile::Lead
-        | Profile::Worker
-        | Profile::Documentalist
-        | Profile::Orchestrator
-        | Profile::Sweeper => {}
+        Profile::Lead | Profile::Worker | Profile::Documentalist | Profile::Orchestrator => {}
         // A relaunched agent has lost the review it was on: the request goes back to the head of the pool's queue.
         Profile::Reviewer => {
             take_back_from(

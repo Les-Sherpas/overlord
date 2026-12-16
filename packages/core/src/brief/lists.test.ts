@@ -106,13 +106,11 @@ describe("endedLabel and undoable", () => {
     ...NOTE,
     done: "2027-01-15T07:00:00Z",
     ended: why,
-    evidence: why === "swept" ? "PR #7 reads MERGED" : null,
     expires,
     until,
   });
 
   it("says why a pin ended in the workspace's words", () => {
-    expect(endedLabel(ended("swept"), VOCAB)).toBe("Closed by the sweeper: PR #7 reads MERGED");
     expect(endedLabel(ended("ticket", { kind: "ticket", ref: "fix-login" }), VOCAB)).toBe(
       "Job fix-login closed",
     );
@@ -127,7 +125,7 @@ describe("endedLabel and undoable", () => {
 
   it("offers Undo only where reopening holds: never after its condition or its expiry ended it", () => {
     expect(undoable(ended("done"), NOW)).toBe(true);
-    expect(undoable(ended("swept", null, "2027-01-16T08:00:00Z"), NOW)).toBe(true);
+    expect(undoable(ended("artifact", null, "2027-01-16T08:00:00Z"), NOW)).toBe(true);
     expect(undoable(ended("done", null, "2027-01-15T07:59:00Z"), NOW)).toBe(false);
     expect(undoable(ended("ticket", { kind: "ticket", ref: "fix-login" }), NOW)).toBe(false);
     expect(undoable(ended("pr", { kind: "pr", ref: "acme/app#687" }), NOW)).toBe(false);

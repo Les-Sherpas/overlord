@@ -1,20 +1,41 @@
-//! `overlord plugin check <dir>`: checks a plugin folder ([`crate::plugins::check::check_folder`]) and prints the report as
-//! JSON, `{dir, ok, name, version, state, contract?, errors: [{pointer, message}]}`; exit 1 unless `ok`.
+//! `overlord plugin check|lint|screenshot <dir>`, the verbs of a plugin's author (an agent writing one included).
+//! `check` runs [`crate::plugins::check::check_folder`] and prints `{dir, ok, name, version, state, contract?,
+//! errors: [{pointer, message}]}`, exit 1 unless `ok`; `lint` ([`crate::plugins::lint`]) prints the findings in
+//! `web/`; `screenshot` ([`crate::plugins::screenshot`]) renders the screens to PNGs.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use overlord_core::Error;
 use overlord_core::json::dumps;
+use overlord_core::state::StateDir;
 use serde::Serialize;
 use serde_json::to_value;
 
 use super::{Ctx, Handler, Output, Registry};
 use crate::plugins::check::{FolderReport, check_folder};
+use crate::plugins::lint::lint_folder;
 use crate::plugins::loader::PluginState;
 use crate::plugins::manifest::ContractVersion;
+use crate::plugins::screenshot::{Rig, Scheme, capture, find_chrome, kit_dir};
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
-    registry.set("plugin check", Handler::sync(|ctx| check(&ctx)))
+    registry.set("plugin check", Handler::sync(|ctx| check(&ctx)))?;
+    registry.set("plugin lint", Handler::sync(|ctx| lint(&ctx)))?;
+    registry.set("plugin screenshot", Handler::async_fn(screenshot))
+}
+
+/// The folder the verb names: an absolute path as it is, a relative one against the client's working directory.
+fn folder(ctx: &Ctx) -> Result<PathBuf, Error> {
+    let dir = ctx
+        .args
+        .str("dir")
+        .ok_or_else(|| Error::refused("the following arguments are required: dir"))?;
+    let given = Path::new(dir);
+    Ok(match (&ctx.inputs.cwd, given.is_absolute()) {
+        (Some(cwd), false) => Path::new(cwd).join(given),
+        _ => given.to_path_buf(),
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -65,15 +86,53 @@ fn report_of(dir: &Path, found: FolderReport) -> CheckReport {
 }
 
 fn check(ctx: &Ctx) -> Result<Output, Error> {
-    let Some(dir) = ctx.args.str("dir") else {
-        return Ok(Output::Usage(
-            "the following arguments are required: dir".to_owned(),
-        ));
-    };
-    let report = report_of(Path::new(dir), check_folder(Path::new(dir)));
+    let dir = folder(ctx)?;
+    let report = report_of(&dir, check_folder(&dir));
     let out = format!("{}\n", dumps(&to_value(&report).map_err(Error::internal)?));
     Ok(Output::Raw {
         code: i32::from(!report.ok),
+        err: String::new(),
+        out,
+    })
+}
+
+fn lint(ctx: &Ctx) -> Result<Output, Error> {
+    let report = lint_folder(&folder(ctx)?);
+    let out = format!("{}\n", dumps(&to_value(&report).map_err(Error::internal)?));
+    Ok(Output::Raw {
+        code: i32::from(!report.ok),
+        err: String::new(),
+        out,
+    })
+}
+
+/// The window's width and height in CSS pixels: a Chrome window below 200 or above 4000 is a typo.
+fn side(ctx: &Ctx, key: &str, default: u32) -> Result<u32, Error> {
+    match ctx.args.int(key) {
+        None => Ok(default),
+        Some(n) => u32::try_from(n)
+            .ok()
+            .filter(|n| (200..=4000).contains(n))
+            .ok_or_else(|| Error::refused(format!("--{key} takes 200 to 4000 pixels; not {n}"))),
+    }
+}
+
+async fn screenshot(ctx: Ctx) -> Result<Output, Error> {
+    let dir = folder(&ctx)?;
+    let schemes = Scheme::parse(ctx.args.str("scheme").unwrap_or("light"))?;
+    let size = (side(&ctx, "width", 420)?, side(&ctx, "height", 800)?);
+    let rig = Rig {
+        exec: Arc::clone(&ctx.exec),
+        chrome: find_chrome(&ctx.env)?,
+        kit_dir: kit_dir(&ctx.env)?,
+        out_dir: StateDir::resolve(&ctx.env)?.path().join("plugin-shots"),
+        no_sandbox: rustix::process::geteuid().is_root(),
+        stamp: format!("{:.0}", ctx.now),
+    };
+    let report = capture(&rig, &dir, ctx.args.str("screen"), &schemes, size).await?;
+    let out = format!("{}\n", dumps(&to_value(&report).map_err(Error::internal)?));
+    Ok(Output::Raw {
+        code: i32::from(!report.rendered),
         err: String::new(),
         out,
     })

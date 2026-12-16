@@ -36,7 +36,6 @@ use crate::store::stored::stored_text;
 use crate::store::tokens::ever_issued;
 use crate::store::workspaces::{read_workspace, workspace_label};
 use crate::supervisor::incidents::{Incident, incidents};
-use crate::sweeper::checks::{PassView, recent_runs};
 use crate::vigie::merge::ScoutItem;
 use crate::watcher::store::{WatchersView, watchers_view};
 
@@ -86,7 +85,7 @@ pub struct WorkerSession {
     pub view: HomeView,
 }
 
-/// The orchestrator or the sweeper.
+/// The orchestrator.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct StandingSession {
     pub name: String,
@@ -222,9 +221,6 @@ pub struct JobView {
     #[schema(required = true)]
     pub last_end: Option<String>,
     pub run: RunView,
-    /// The sweeper's record of what it saw, handed over, resolved and why it skipped, newest first.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub runs: Option<Vec<PassView>>,
 }
 
 /// The session map, the later layers' parts and the open pins (`overlord status`).
@@ -324,16 +320,12 @@ impl StatusSections for Sections {
         let mut out = BTreeMap::new();
         for (job, spec) in JOBS {
             if cron_fire(db, key, spec.cron)?.is_some() {
-                let runs = (job == overlord_core::jobs::JobName::Sweeper)
-                    .then(|| recent_runs(db, key, RECENT_RUNS_LISTED))
-                    .transpose()?;
                 out.insert(
                     job.name().to_owned(),
                     JobView {
                         cron: spec.cron.to_owned(),
                         last_end: iso(last_end(db, key, job)?),
                         run: job_run(db, key, job, now)?,
-                        runs,
                     },
                 );
             }
@@ -538,9 +530,6 @@ fn auto_merge_change(db: &Db, key: &str) -> Result<Option<String>, Error> {
 /// How far back the Brief's Done part lists ended notes and documents, and how many at most.
 const ENDED_WINDOW_SECONDS: f64 = 7.0 * 86_400.0;
 const ENDED_LIMIT: usize = 30;
-
-/// How many of the sweeper's newest runs the jobs part lists.
-const RECENT_RUNS_LISTED: usize = 10;
 
 /// The workers and bare sessions of `rows` (every session but the standing ones), in their order, each with its pane's
 /// view.

@@ -1,6 +1,6 @@
 import { snapshotQuery } from "@overlord/api/snapshot";
 import { NO_VOCAB } from "@overlord/api/vocab";
-import { useBriefPanel } from "@overlord/core/brief/useBriefPanel";
+import { useBriefPanel, workspaceSessions } from "@overlord/core/brief/useBriefPanel";
 import type { OpenParam } from "@overlord/core/files/search";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import type { PanelLink } from "@overlord/core/panel/context";
@@ -9,17 +9,21 @@ import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { Section } from "@/components/panel/Section";
 import { WorkspacePage } from "@/features/asks/WorkspacePage";
+import { NodeApprovals } from "@/features/chat/NodeApprovalCard";
+import { UserApprovals } from "@/features/chat/UserApprovalCard";
 import { useDock } from "@/features/dock/DockProvider";
+import { NeedsYou } from "@/features/home/NeedsYou";
 import { DonePins } from "./Done";
 import { EMPTY } from "./MarkDone";
 import { Pinned } from "./Pinned";
 import { QuestionBand } from "./QuestionBand";
-import { SweeperFace } from "./SweeperFace";
 
 /**
- * What the Brief shows, in the dock's Brief tab: the main session's open questions first, then Keep in mind's list
- * (every note and document still to do, a workspace job's included) and, folded under it, what ended lately, while the
- * workspace shows its pins. Answer and Open take the ask dialog the other pages use, stepping through the main session's questions.
+ * What the Brief shows, in the dock's Brief tab: the main session's open questions first, then what else waits on the
+ * owner (the sessions stopped or stalled, the other sessions' asks, the approvals still waiting: nothing waits over the
+ * chat's composer, DESIGN.md rule one), then Keep in mind's list (every note and document still to do, a workspace
+ * job's included) and, folded under it, what ended lately, while the workspace shows its pins. Answer and Open take the
+ * ask dialog the other pages use, stepping through the main session's questions.
  */
 function BriefBody({
   main,
@@ -46,7 +50,8 @@ function BriefBody({
       </p>
     );
   }
-  const { asks, done, panel, pins, pinsOn, sweeping } = brief;
+  const { asks, done, panel, pins, pinsOn } = brief;
+  const sessions = workspaceSessions(panel);
   return (
     <WorkspacePage
       asks={panel.asks}
@@ -57,16 +62,17 @@ function BriefBody({
       vocab={panel.vocab}
     >
       <QuestionBand asks={asks} main={main} now={now} />
+      <NeedsYou className="" project={project} withoutAsksOf={main} />
+      <div className="flex min-w-0 flex-col gap-3 empty:hidden">
+        <UserApprovals project={project} sessions={sessions} />
+        <NodeApprovals sessions={sessions} />
+      </div>
       {pinsOn ? (
-        <Section
-          action={<SweeperFace sweeping={sweeping} />}
-          count={pins?.length}
-          title="Keep in mind"
-        >
+        <Section count={pins?.length} title="Keep in mind">
           {pins === null ? (
             <p className={EMPTY}>Can't read Keep in mind right now.</p>
           ) : (
-            <Pinned now={now} onFile={onFile} pins={pins} sweeping={sweeping} />
+            <Pinned now={now} onFile={onFile} pins={pins} />
           )}
           <DonePins now={now} pins={done} />
         </Section>

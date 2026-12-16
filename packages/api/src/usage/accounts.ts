@@ -7,6 +7,8 @@ import {
   putApiMimicAccountsOrder,
 } from "../client/sdk.gen";
 import type { MimicSignIn, UsageStatus } from "../client/types.gen";
+import { mimicQuery } from "../settings/mimic";
+import { preflightQuery } from "../setup/query";
 import { usageStatusQuery } from "./query";
 
 /** Every change answers the usage status read afresh: the bar and the list show it without waiting for the stream. */
@@ -35,13 +37,22 @@ export function useStartMimicSignIn<C>(callbacks: {
   });
 }
 
-/** Finishes the sign-in with the code Anthropic's page showed, `label` naming the new account. */
+/**
+ * Finishes the sign-in with the code Anthropic's page showed, `label` naming the new account. A first account turns a
+ * hub with none into one that serves models: Mimic's card and the setup's preflight are read again.
+ */
 export function useFinishMimicSignIn(project: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (body: { readonly code: string; readonly label?: string }) =>
       (await postApiMimicAccountsSignInFinish({ body, throwOnError: true })).data,
-    onSuccess: (fresh) => showFresh(queryClient, project, fresh),
+    onSuccess: async (fresh) => {
+      showFresh(queryClient, project, fresh);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: mimicQuery(project).queryKey }),
+        queryClient.invalidateQueries({ queryKey: preflightQuery.queryKey }),
+      ]);
+    },
   });
 }
 

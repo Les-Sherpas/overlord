@@ -10239,7 +10239,7 @@
         ],
         "responses": {
           "302": {
-            "description": "To Google's authorization endpoint (PKCE S256, scope `openid email`), whose redirect URI is this Host's callback on loopback, else 127.0.0.1's at this listener's port; to `/login?error=disabled` when `OVERLORD_AUTH_ALLOW` lists nobody"
+            "description": "To Google's authorization endpoint (PKCE S256, scope `openid email`), whose redirect URI is, for a `web` client (`OVERLORD_GOOGLE_CLIENT_TYPE`), the callback under the web origin whose host is this Host, else under the first; for a `desktop` client, this Host's callback on loopback, else 127.0.0.1's at this listener's port; to `/login?error=disabled` when `OVERLORD_AUTH_ALLOW` lists nobody"
           },
           "400": {
             "description": "The query does not fit",
@@ -17085,6 +17085,32 @@
           }
         }
       },
+      "ActionCard": {
+        "type": "object",
+        "description": "What a `card` call shows. `id` is the card's own when the call named one, else the tool call's: a card raised again\nwith the same id revises the open one.",
+        "required": [
+          "id",
+          "title",
+          "actions"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CardAction"
+            }
+          }
+        }
+      },
       "AgentCounts": {
         "type": "object",
         "description": "Every workspace's sessions, how many of their omp agents run, and how many subagents (`task` children) those agents\nrun now; `subagents` is null when omp's agent mesh cannot say.",
@@ -17408,7 +17434,7 @@
       },
       "AskJson": {
         "type": "object",
-        "description": "A pending ask as the API and the panel show it: what to ask, and whose. `call` is the main session's `ask` tool call it\ncame from, so the chat draws it in place; a native form has none.",
+        "description": "A pending ask as the API and the panel show it: what to ask, and whose. `call` is the main session's `ask` or `card`\ntool call it came from, so the chat draws it in place; a native form has none. A card's `html` is a form of its\nbuttons ([`card_form_html`]), for the places that answer any ask as a form; the chat draws `card` itself.",
         "required": [
           "session",
           "call",
@@ -17437,6 +17463,9 @@
           },
           "id": {
             "type": "integer"
+          },
+          "card": {
+            "$ref": "#/components/schemas/ActionCard"
           }
         }
       },
@@ -17856,6 +17885,32 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "CardAction": {
+        "type": "object",
+        "description": "One host-drawn button.",
+        "required": [
+          "id",
+          "label",
+          "default",
+          "danger"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "default": {
+            "type": "boolean",
+            "description": "The recommended action: drawn as the primary button."
+          },
+          "danger": {
+            "type": "boolean",
+            "description": "An action that destroys or cannot be undone: drawn as a destructive button."
           }
         }
       },
@@ -20177,16 +20232,6 @@
           },
           "run": {
             "$ref": "#/components/schemas/RunView"
-          },
-          "runs": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "$ref": "#/components/schemas/PassView"
-            },
-            "description": "The sweeper's record of what it saw, handed over, resolved and why it skipped, newest first."
           }
         }
       },
@@ -21457,6 +21502,7 @@
         "enum": [
           "not-configured",
           "unreachable",
+          "no-account",
           "running"
         ]
       },
@@ -21908,16 +21954,6 @@
       },
       "Num": {
         "type": "number"
-      },
-      "Outcome": {
-        "type": "string",
-        "description": "How a pass ended.",
-        "enum": [
-          "sent",
-          "skipped",
-          "aborted",
-          "error"
-        ]
       },
       "OverlordHello": {
         "type": "object",
@@ -22588,49 +22624,6 @@
           }
         }
       },
-      "PassView": {
-        "type": "object",
-        "description": "One recorded pass as the status prints it.",
-        "required": [
-          "at",
-          "outcome",
-          "open",
-          "sent",
-          "resolved",
-          "detail"
-        ],
-        "properties": {
-          "at": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "outcome": {
-            "$ref": "#/components/schemas/Outcome"
-          },
-          "open": {
-            "type": "integer"
-          },
-          "sent": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The notes handed to the sweeper, by id."
-          },
-          "resolved": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The notes resolved, by id."
-          },
-          "detail": {
-            "type": "string"
-          }
-        }
-      },
       "Permission": {
         "oneOf": [
           {
@@ -22862,10 +22855,9 @@
       },
       "PinEnd": {
         "type": "string",
-        "description": "Why a pin ended (`pins.end_reason`): `done` marked done, `swept` the sweeper verified it (`evidence` says how),\n`expired`, `ticket` its ticket closed, `pr` its pull request merged or closed, `todo` its to-do closed, `file` its\ndocument went, `artifact` its artifact was answered or ended, `replaced` a newer pin of the same document.",
+        "description": "Why a pin ended (`pins.end_reason`): `done` marked done, `expired`, `ticket` its ticket closed, `pr` its pull request\nmerged or closed, `todo` its to-do closed, `file` its document went, `artifact` its artifact was answered or ended,\n`replaced` a newer pin of the same document.",
         "enum": [
           "done",
-          "swept",
           "expired",
           "ticket",
           "pr",
@@ -22993,15 +22985,12 @@
           "cmd",
           "created",
           "done",
-          "evidence",
           "expires",
           "id",
-          "keep_kind",
           "kind",
           "level",
           "links",
           "path",
-          "resolved_by",
           "source",
           "text",
           "title",
@@ -23027,13 +23016,6 @@
               "null"
             ]
           },
-          "evidence": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The evidence the sweeper recorded when it closed the note on a condition it verified; null otherwise."
-          },
           "expires": {
             "type": [
               "string",
@@ -23042,13 +23024,6 @@
           },
           "id": {
             "type": "string"
-          },
-          "keep_kind": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "`decision`, `user-only` or `irreversible` (rule `keep-in-mind`); null when the main session named none, and for a\njob's pin or a document."
           },
           "kind": {
             "$ref": "#/components/schemas/PinKind",
@@ -23069,13 +23044,6 @@
               "null"
             ],
             "description": "A document pin's file, absolute."
-          },
-          "resolved_by": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The session that closed the note on verified evidence (the sweeper); null for any other end."
           },
           "source": {
             "type": [
@@ -24706,6 +24674,7 @@
               "unconfigured",
               "unreachable",
               "refused",
+              "no-account",
               "connected"
             ]
           },
@@ -24940,8 +24909,7 @@
           "worker",
           "documentalist",
           "reviewer",
-          "orchestrator",
-          "sweeper"
+          "orchestrator"
         ]
       },
       "Projection": {
@@ -26721,6 +26689,10 @@
                     "$ref": "#/components/schemas/Card",
                     "description": "What a ticket card names."
                   },
+                  "action_card": {
+                    "$ref": "#/components/schemas/ActionCard",
+                    "description": "What a `card` call's action card shows: its title, HTML body and buttons."
+                  },
                   "error": {
                     "type": "boolean",
                     "description": "A result that reports its tool failed (`Some` on every result)."
@@ -27009,7 +26981,6 @@
               "documentalist",
               "reviewer",
               "orchestrator",
-              "sweeper",
               null
             ]
           },
@@ -27090,7 +27061,6 @@
               "documentalist",
               "reviewer",
               "orchestrator",
-              "sweeper",
               null
             ]
           },
@@ -27768,7 +27738,7 @@
           },
           "section": {
             "type": "string",
-            "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,\nwhile Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole\n(`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the sweeper, the\nwatchers, memory).",
+            "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,\nwhile Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole\n(`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the watchers,\nmemory).",
             "enum": [
               "Roles",
               "Task prompts",
@@ -28138,7 +28108,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,\nwhile Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole\n(`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the sweeper, the\nwatchers, memory).",
+              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,\nwhile Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole\n(`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the watchers,\nmemory).",
               "enum": [
                 "Roles",
                 "Task prompts",
@@ -28208,7 +28178,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,\nwhile Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole\n(`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the sweeper, the\nwatchers, memory).",
+              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,\nwhile Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole\n(`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the watchers,\nmemory).",
               "enum": [
                 "Roles",
                 "Task prompts",
@@ -28926,7 +28896,7 @@
             }
           }
         ],
-        "description": "The orchestrator or the sweeper."
+        "description": "The orchestrator."
       },
       "StateView": {
         "type": "string",
@@ -31031,6 +31001,10 @@
           "card": {
             "$ref": "#/components/schemas/Card",
             "description": "What a ticket card names."
+          },
+          "action_card": {
+            "$ref": "#/components/schemas/ActionCard",
+            "description": "What a `card` call's action card shows: its title, HTML body and buttons."
           },
           "error": {
             "type": "boolean",

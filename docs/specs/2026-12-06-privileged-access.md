@@ -41,7 +41,7 @@ agent that sets out to steal a credential.
 | D8 | Cleaning (`[secret]`) runs on the `with_credentials` answer and on every tool result of every session, from the first value handed out until overlordd restarts. | no cleaning outside `with_credentials` |
 | D9 | A secret scan refuses `git commit` and `git push` holding a value handed out, inside the guard's `tool_call` check. | git hooks in worktrees |
 | D10 | Bad habits (`op read`, `bw get`, session files…) are refused by guard rule `vault-habit`. | silent blocking |
-| D11 | The tools are the Main and Builder roles'. Reviewers, the orchestrator, the sweeper and documentalists never get them. | every role |
+| D11 | The tools are the Main and Builder roles'. Reviewers, the orchestrator and documentalists never get them. | every role |
 | D12 | The node's `op` runs with `OP_BIOMETRIC_UNLOCK_ENABLED=false`: the CLI's own sign-in with the password the node holds, never the 1Password app's (whose approval the node cannot draw for itself). | the app integration |
 
 ## The op session trap

@@ -22,6 +22,9 @@ POST /api/merge/{repo}/{pr}/unpin API path removed without deprecation
 POST /api/merge/{repo}/{pr}/yield API path removed without deprecation
 GET /api/processes removed the required property `entries/items/gate` from the response with the `200` status
 GET /api/mimic added the new `not-configured` enum value to the `status` response property for the response status `200`
+GET /api/mimic added the new `no-account` enum value to the `status` response property for the response status `200`
+POST /api/setup/models/mimic added the new `no-account` enum value to the `mimic` response property for the response status `200`
+GET /api/setup/preflight added the new `no-account` enum value to the `mimic` response property for the response status `200`
 GET /api/mimic removed the required property `delegated` from the response with the `200` status
 GET /api/mimic removed the required property `tier` from the response with the `200` status
 POST /api/setup/models/anthropic API path removed without deprecation
@@ -181,3 +184,28 @@ GET /api/auth/passkeys API path removed without deprecation
 POST /api/auth/passkeys API path removed without deprecation
 POST /api/auth/register API path removed without deprecation
 POST /api/auth/register/options API path removed without deprecation
+POST /api/parts removed the enum value `sweeper` of the request property `confirm/roles/items` (shared schema: `Profile`, also at `roles/items/role`)
+DELETE /api/parts/{id} removed the enum value `sweeper` of the request property `confirm/roles/items`
+DELETE /api/parts/{id}/blocks/{block} removed the enum value `sweeper` of the request property `confirm/roles/items`
+PUT /api/parts/{id}/blocks/{block} removed the enum value `sweeper` of the request property `confirm/roles/items`
+POST /api/parts/{id}/fork removed the enum value `sweeper` of the request property `confirm/roles/items` (shared schema: `Profile`, also at `role`)
+POST /api/parts/{id}/preview removed `subschema #9, subschema #10` from the `change` request property `oneOf` list
+POST /api/parts/{id}/reset removed the enum value `sweeper` of the request property `confirm/roles/items`
+POST /api/parts/{id}/restore removed the enum value `sweeper` of the request property `confirm/roles/items`
+POST /api/parts/{id}/rules removed the enum value `sweeper` of the request property `confirm/roles/items`
+DELETE /api/parts/{id}/rules/{rule} removed the enum value `sweeper` of the request property `confirm/roles/items`
+PUT /api/parts/{id}/rules/{rule} removed the enum value `sweeper` of the request property `confirm/roles/items`
+POST /api/parts/{id}/rules/{rule}/restore removed the enum value `sweeper` of the request property `confirm/roles/items`
+POST /api/pins/{id}/done removed the required property `evidence` from the response with the `200` status
+POST /api/pins/{id}/done removed the required property `keep_kind` from the response with the `200` status
+POST /api/pins/{id}/done removed the required property `resolved_by` from the response with the `200` status
+POST /api/pins/{id}/undone removed the required property `evidence` from the response with the `200` status
+POST /api/pins/{id}/undone removed the required property `keep_kind` from the response with the `200` status
+POST /api/pins/{id}/undone removed the required property `resolved_by` from the response with the `200` status
+GET /api/roles/{role}/assembly removed the enum value `sweeper` from the `path` request parameter `role`
+PUT /api/roles/{role}/model removed the enum value `sweeper` from the `path` request parameter `role`
+DELETE /api/roles/{role}/stack removed the enum value `sweeper` from the `path` request parameter `role`
+DELETE /api/roles/{role}/stack removed the enum value `sweeper` of the request property `confirm/roles/items`
+PUT /api/roles/{role}/stack removed the enum value `sweeper` from the `path` request parameter `role`
+PUT /api/roles/{role}/stack removed the enum value `sweeper` of the request property `confirm/roles/items`
+POST /api/roles/{role}/stack/preview removed the enum value `sweeper` from the `path` request parameter `role`

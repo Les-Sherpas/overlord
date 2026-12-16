@@ -121,34 +121,3 @@ describe("the watchers' row on Roles & jobs", () => {
     expect(kept.find((r) => r.kind === "watcher")?.watchers?.enabled).toBe(false);
   });
 });
-
-/** The fixture with the workspace's sweeper session in `status`. */
-function withSweeper(status: string) {
-  return snapshotOf({
-    ...fixture,
-    status: {
-      ...fixture.status,
-      sessions: [
-        ...fixture.status.sessions,
-        { ...fixture.status.sessions[0], name: "Sweep", profile: "sweeper", status },
-      ],
-    },
-  });
-}
-
-describe("the sweeper's row on Roles & jobs", () => {
-  it("is its own kind, running and going through Keep in mind while in a turn", () => {
-    const row = roleRows(withSweeper("working")).find((r) => r.name === "Sweep");
-    expect(row?.kind).toBe("sweeper");
-    expect(row?.running).toBe(true);
-    expect(row?.session?.doing).toBe("going through Keep in mind");
-  });
-
-  it("waits for its schedule between runs, never counted as a reviewer", () => {
-    const rows = roleRows(withSweeper("idle"));
-    const row = rows.find((r) => r.name === "Sweep");
-    expect(row?.running).toBe(false);
-    expect(row?.session?.doing).toMatch(/runs on its schedule$/u);
-    expect(rows.filter((r) => r.kind === "reviewer").map((r) => r.name)).not.toContain("Sweep");
-  });
-});

@@ -33,7 +33,7 @@ under setpriv as its own user, with only the listed capabilities ambient.
 
 | Service | Runs as | `cap_add` (ambient after the drop) | Listens | Writes (bind mounts, same path) |
 |---|---|---|---|---|
-| `setup` (one-shot, first) | root | CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID | – | every root below: owners, modes |
+| `setup` (one-shot, first) | root | CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, FSETID (root has only gid 0: without FSETID its `chmod g+s` clears the setgid bit on the shared directories) | – | every root below: owners, modes |
 | `mimic` | mimic | SETUID, SETGID (none) | 127.0.0.1:8080 | /var/lib/mimic |
 | `overlord` | overlord | SETUID, SETGID, KILL (all three) | 127.0.0.1:7380 | /var/lib/overlord, -sessions, -slots, -code; /run/overlord-chrome |
 | `vigie` (profile) | overlord | SETUID, SETGID (none) | 127.0.0.1:8790 | ~overlord/.local/state/vigie, ~overlord/.config/vigie |
@@ -115,6 +115,11 @@ pull, `cosign verify --key /etc/overlord/cosign.pub` (refuses an unsigned digest
 replace itself with the image's copy. `overlord-stack rollback` restores the previous digests. `overlord-stack keys`
 mints the Mimic keys that are missing (overlordd's admin, or issuer with access levels; the sessions' gateway key;
 Vigie's) and sets enrolled nodes' instances to gateway, what mimic_hub, session_isolation's `mimic.yml` and vigie did.
+`overlord-stack mimic-login [<code>#<state>]` connects a Claude account to the hub with overlordd's key over its network
+router (`/control/oauth/start`, `/control/oauth/finish`, then `/v1/models` until 200); the web app's Mimic card and setup
+page offer the same sign-in while `GET /api/mimic` says `no-account`. `up` ends by saying which applies.
+Off macOS, `doctor --host` and overlordd's start leave out the pins of macOS apps (Mimic.app): the stack's Mimic is its
+own service, which the provider check asks.
 The host play's timer runs `overlord-stack upgrade latest` nightly, as unattended-upgrades did for the deb.
 
 ## 7. Host vs container

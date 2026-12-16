@@ -1,4 +1,4 @@
-import { useBriefAsks } from "@overlord/core/brief/useBriefPanel";
+import { useBriefWaiting } from "@overlord/core/brief/useBriefPanel";
 import { cn } from "cn";
 import { MessageCircleQuestionIcon, PanelRightOpenIcon } from "lucide-react";
 import { useRef } from "react";
@@ -9,7 +9,7 @@ import { DOCK_SHORTCUT } from "./shortcut";
 
 /**
  * The page head's dock button, drawn by `PageHeader` at its outer edge on every page while the column is folded, and
- * always where the dock is a sheet (behind the open sheet, so closing it hands the focus back here): the icon, and the Brief's ask count on the warn triplet while questions wait. It reopens
+ * always where the dock is a sheet (behind the open sheet, so closing it hands the focus back here): the icon, and the count of what waits in the Brief on the warn triplet while anything does. It reopens
  * the dock on the tab it last showed, so it names no tab. Nothing outside the shell has a dock, so nothing is drawn there.
  */
 export function DockToggle() {
@@ -23,7 +23,7 @@ function DockToggleButton() {
   const dock = useDock();
   const ref = useRef<HTMLButtonElement>(null);
   useFocusRequest("toggle", () => ref.current?.focus());
-  const asks = useBriefAsks(dock.main, dock.project);
+  const asks = useBriefWaiting(dock.main, dock.project);
   const warn = asks.count > 0;
   return (
     <Button

@@ -687,7 +687,8 @@ fn find(env: &Env, exec: &dyn Exec, id: &str) -> Result<Option<InstalledPlugin>,
 /// A dev folder is Overlord's reading of a folder, not omp's install.
 fn dev_folder(id: &str) -> ManageError {
     ManageError::Refused(format!(
-        "`{id}` is a dev folder, which omp does not manage: remove it from `plugins.dev_dirs`"
+        "`{id}` is a dev folder, which omp does not manage: remove it from `plugins.dev_dirs`, or delete its folder \
+         in the personal plugin workspace"
     ))
 }
 

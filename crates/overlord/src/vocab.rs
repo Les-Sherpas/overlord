@@ -59,7 +59,6 @@ terms! {
     Documentalist => "documentalist" = "documentalist|documentalists",
     Reviewer => "reviewer" = "reviewer",
     Orchestrator => "orchestrator" = "orchestrator",
-    Sweeper => "sweeper" = "sweeper",
     Supervisor => "supervisor" = "supervisor",
     Pin => "pin" = "pin",
     Pinned => "pinned" = "pinned|pinned",

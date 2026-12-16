@@ -17,6 +17,8 @@ declare module "@oh-my-pi/pi-coding-agent" {
     Type: {
       Object: <P extends Record<string, Schema<unknown>>>(properties: P) => Schema<ObjectOf<P>>;
       String: (options?: { description?: string }) => Schema<string>;
+      Boolean: (options?: { description?: string }) => Schema<boolean>;
+      Optional: <T>(item: Schema<T>) => Schema<T | undefined>;
       Array: <T>(item: Schema<T>, options?: { description?: string }) => Schema<T[]>;
       Literal: <const L extends string>(value: L) => Schema<L>;
       Union: <T>(items: readonly Schema<T>[], options?: { description?: string }) => Schema<T>;

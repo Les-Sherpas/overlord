@@ -6,7 +6,7 @@
 
 - Passkeys go entirely: routes, store, webauthn-rs, enrollment token, `/enroll` page. No fallback path.
 - Who signs in: an email allowlist in `overlordd.json` (`auth.allow`, comma-separated, case-insensitive). Empty list = nobody signs in; the login card says so.
-- The Google OAuth client ships with Overlord: client id and secret as constants in the binary (env-overridable), registered for loopback redirect URIs whose port Google ignores (`http://localhost` and `http://127.0.0.1`, no port).
+- Overlord ships no Google OAuth client: no client id or secret is in the source, the binary or the release pipeline. Each install registers its own, of type **Desktop app**, and configures it (see Config). A shared secret committed for 6b724011b's branch leaked publicly (commit 92f4738, PR #203's refs) and is revoked in the console; the leaks gate now refuses any `GOCSPX-` literal.
 - Everything else is the boring default: authorization code + PKCE (S256), the backend exchanges the code and reads the profile straight from Google's token and userinfo endpoints over TLS — no JWT/JWKS verification, because nothing is trusted but Google's own endpoints. Sessions, CSRF, rate limits, audit rows and Origin guards are unchanged.
 
 ## Flow
@@ -23,10 +23,19 @@ After the redirect lands in the app, `meQuery` succeeds and its `csrf` member is
 ## Config
 
 - `auth.allow` in `overlordd.json`, read the way `configured_origins` reads `OVERLORD_WEB_ORIGINS` (env `OVERLORD_AUTH_ALLOW`, comma-separated).
-- `OVERLORD_GOOGLE_CLIENT_ID`, `OVERLORD_GOOGLE_CLIENT_SECRET`: the shipped constants' overrides (forks, tests).
+- The client id: the setting `auth.google-client-id` (Settings → Secrets, user-only), stored as `OVERLORD_GOOGLE_CLIENT_ID` in `overlordd.json`, else that environment variable. A `GOCSPX-` value is refused there: that is the secret.
+- The client secret: the perso secret `GOOGLE_CLIENT_SECRET` (sealed in `state.db`, Settings → Secrets), else `OVERLORD_GOOGLE_CLIENT_SECRET` in `overlordd.json` (0600), else that environment variable. Never logged, never in an audit row.
+- Either unset: `start` redirects to `/login?error=unconfigured`; the login page says Google sign-in is off and how to set the client, and the Settings row carries the same warning. Everything but Google sign-in keeps working.
+- The client's type: `OVERLORD_GOOGLE_CLIENT_TYPE` in `overlordd.json`, else that environment variable: `desktop` (unset) or `web`; any other value refuses the start. It decides the redirect URI step 2 names: `desktop` as described there; `web` the callback under the `OVERLORD_WEB_ORIGINS` entry whose host is the request's Host, else under the first entry. A `web` client never needs the paste.
 - `OVERLORD_GOOGLE_AUTH_URL`, `OVERLORD_GOOGLE_TOKEN_URL`, `OVERLORD_GOOGLE_USERINFO_URL`: endpoint overrides; tests point them at a local fake Google.
 
-The shipped client id/secret constants are placeholders until the real loopback client is registered in Google Cloud Console — a manual step outside this repository.
+### Setting up an install's client
+
+1. Google Cloud Console → APIs & Services → Credentials (Clients) → Create OAuth client ID → Application type **Desktop app**. Google treats a Desktop client as public ("Desktop apps are public clients and cannot keep secrets confidential. Always use PKCE", [native-app guide](https://developers.google.com/identity/protocols/oauth2/native-app)); PKCE (S256) is what binds a code to the overlordd that asked for it. A **Web application** client accepts only registered redirect URIs with their exact port (else `redirect_uri_mismatch`), so it needs `OVERLORD_GOOGLE_CLIENT_TYPE` `web` (step 4).
+2. No redirect URI to register: a Desktop client accepts `http://127.0.0.1:<port>` and `http://localhost:<port>` on any port. Overlord's are `http://<localhost|127.0.0.1>:<this listener's port>/api/auth/google/callback` (from a loopback Host), else `http://127.0.0.1:<port>/api/auth/google/callback` with the paste for a remote browser.
+3. First sign-in (no panel yet to approve a `secret set`): add `"OVERLORD_GOOGLE_CLIENT_ID"` and `"OVERLORD_GOOGLE_CLIENT_SECRET"` to `overlordd.json`, next to `"OVERLORD_AUTH_ALLOW"`. Signed in, Settings → Secrets can seal the secret as `GOOGLE_CLIENT_SECRET` and the file's key can go.
+4. A server reached from other machines (an `https://` origin behind a proxy) can skip the paste with a **Web application** client instead: register `<origin>/api/auth/google/callback` for each `OVERLORD_WEB_ORIGINS` entry as an authorized redirect URI, set its id and secret as above, and set `"OVERLORD_GOOGLE_CLIENT_TYPE": "web"`. Google then returns the browser straight to the app.
+5. Rotation: add a new secret to the client in the console, set it (`GOOGLE_CLIENT_SECRET` in Settings → Secrets, or the file), sign in once to prove it, then delete the old secret in the console. Read at each sign-in: no restart.
 
 ## Removals (clean cutover)
 
@@ -48,5 +57,5 @@ The shipped client id/secret constants are placeholders until the real loopback 
 
 ## Out of scope
 
-- The Google Cloud Console registration of the shared loopback client (manual, fills the constants).
+- The Google Cloud Console registration of each install's client (manual, per install).
 - The Mac app's first-run copy beyond `launcher.sh` (its app code lives elsewhere; it should write `auth.allow` at setup).

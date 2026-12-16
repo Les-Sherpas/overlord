@@ -8,7 +8,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -438,17 +438,21 @@ function renderMainChat() {
 
 describe("the main session's own chat", () => {
   for (const phone of [true, false]) {
-    it(`${phone ? "on a phone" : "at the desk"} opens its "Needs you" bar onto every item the bar counts`, async () => {
+    it(`${phone ? "on a phone" : "at the desk"} puts nothing between the thread and the message box but the queue`, async () => {
       stubMatchMedia(phone);
       renderMainChat();
-      // The fixture holds one open ask, Ann's: the bar says so, and what it opens draws it.
-      const bar = await screen.findByRole("button", { name: /^Needs you: 1 ask\./u });
-      expect(bar.textContent).toContain("1");
-      await userEvent.click(bar);
-      const opened = phone
-        ? await screen.findByRole("dialog", { name: "Needs you" })
-        : screen.getByRole("region", { name: "What needs you" });
-      expect(within(opened).getByText("Ship it?")).toBeTruthy();
+      const box = await screen.findByRole("combobox", { name: "Message" });
+      // The fixture holds one open ask, Ann's, and stalled sessions: they wait in the Brief, not over the composer.
+      const column = box.closest(".chat-column");
+      if (!(column instanceof HTMLElement)) {
+        throw new Error("the message box has no chat column");
+      }
+      const strays = [...column.children].filter(
+        (child) => !child.contains(box) && child.getAttribute("data-slot") !== "chat-queue",
+      );
+      expect(strays.map((s) => s.outerHTML.slice(0, 80))).toEqual([]);
+      expect(screen.queryByText("Ship it?")).toBeNull();
+      expect(screen.queryByRole("region", { name: /needs you/iu })).toBeNull();
     });
   }
 });

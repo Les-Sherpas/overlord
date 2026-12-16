@@ -12,7 +12,6 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { createPopoverHandle } from "@/components/ui/popover";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { useDockOrNull } from "@/features/dock/DockProvider";
-import { NeedsYou } from "@/features/home/NeedsYou";
 import { NoPopUpOverChat } from "@/features/notify/PopUp";
 import { useReading } from "@/features/reading/reading";
 import { NodeBadge } from "@/features/sessions/NodeBadge";
@@ -20,23 +19,19 @@ import { ChatActions, ChatTitle } from "./ChatHead";
 import { Composer } from "./Composer";
 import { ChatViewItems } from "./ComposerMenus";
 import { useChatDetails } from "./details";
-import { NodeApprovals } from "./NodeApprovalCard";
-import { OwnerAsks } from "./OwnerAsks";
-import { PendingDock } from "./PendingDock";
 import { Queued } from "./Queued";
 import { StateChip } from "./StateChip";
 import { Stopped } from "./Stopped";
 import { TaskLink } from "./TaskLink";
 import { Transcript } from "./Transcript";
 import { transcriptDepths } from "./transcriptDepths";
-import { UserApprovals } from "./UserApprovalCard";
-import { usePendingSummary } from "./usePendingSummary";
 
 /**
  * A chat with any session of the workspace: its history, its live stream, and a composer to prompt, steer or abort it.
  * The page of `/sessions/$name`, and the home page's chat with the main session. Its `cite` is registered with the dock
- * while it is on screen, so an artifact can cite into this chat's composer. The main session's chat, on `/` and on
- * `/sessions/<main>` alike, holds the workspace's "Needs you" strip in its bar; another session's holds its own asks.
+ * while it is on screen, so an artifact can cite into this chat's composer. Between the thread and the composer sit only
+ * the queue and the steering messages: what waits on the owner (asks, approvals, stalled sessions) is in the Brief
+ * (DESIGN.md rule one).
  */
 export function SessionChat({
   session,
@@ -122,13 +117,6 @@ export function SessionChat({
   // A session on a task: the task is one tap away, a link in the head and the way back on a phone.
   const task = isMain ? null : (state?.task ?? null);
   const notLive = chat.loaded && !chat.connected && !chat.unrecorded && !stopped;
-  const pending = usePendingSummary({
-    main: isMain,
-    ownAsks: ownerAsks.length,
-    project,
-    session,
-    vocab: words,
-  });
   return (
     // `reading`: the chat's text, measure and paper, set by Settings → Reading (`index.css`).
     <div className="reading flex h-full min-w-0 flex-col gap-3">
@@ -237,18 +225,13 @@ export function SessionChat({
           state={chat.state}
         />
         {/* Below the log, in the log's own column (`chat-column`): the composer's edges are the message text's. */}
-        {/* `min-h-0`: what waits and the queue give way before the thread does (DESIGN.md rule one). */}
+        {/* Only the queue and the composer, nothing else (DESIGN.md rule one); `min-h-0`: the queue gives way before the thread does. */}
         <div className="chat-column flex min-h-0 min-w-0 flex-col gap-3">
-          <PendingDock count={pending.count} line={pending.line}>
-            {isMain || panel === undefined ? null : (
-              <OwnerAsks all={panel.asks} asks={ownerAsks} project={project} vocab={words} />
-            )}
-            {isMain ? <NeedsYou className="" project={project} /> : null}
-            <UserApprovals main={isMain} project={project} session={session} />
-            <NodeApprovals session={session} />
-          </PendingDock>
           {/* A long queue scrolls in a third of the window: it never pushes the thread or the box off (rule one). */}
-          <div className="flex min-w-0 flex-col empty:hidden max-h-[30dvh] overflow-y-auto">
+          <div
+            className="flex min-w-0 flex-col empty:hidden max-h-[30dvh] overflow-y-auto"
+            data-slot="chat-queue"
+          >
             <Queued
               deliver={deliver}
               dismiss={dismiss}
