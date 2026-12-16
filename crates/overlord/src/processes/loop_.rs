@@ -13,7 +13,7 @@ use overlord_db::Db;
 use super::files::{processes_dir, s_to_ms};
 use super::host::{alive, kill_group, known_session, processes_enabled, working_sessions};
 use super::load::Ranked;
-use super::measure::{HostLoad, HostSampler, LoadMeter};
+use super::measure::HostLoad;
 use super::pass::{PassDeps, RankRequest, process_pass};
 use super::pool::{Res, capacity_override, host_capacity_with};
 use crate::daemon::Loop;
@@ -49,8 +49,8 @@ impl ProcessLoop {
         ProcessLoop { pass }
     }
 
-    /// overlordd's loop over its own connection (`open_db`'s, opened once the host's sampler started): the host's
-    /// capacity read once, its load sampled each pass, and each request's commands ranked by `ranked_for`.
+    /// overlordd's loop over its own connection (`open_db`'s): the host's
+    /// capacity read once, and each request's commands ranked by `ranked_for`.
     pub fn overlordd(
         env: &Env,
         clock: Arc<dyn Clock>,
@@ -58,20 +58,7 @@ impl ProcessLoop {
         open_db: &dyn Fn() -> Result<Db, Error>,
         ranked_for: RankedFor,
     ) -> Result<ProcessLoop, Error> {
-        // Measured on a Mac whose capacity is its own; a set capacity is not this host's to measure against.
         let set = capacity_override(env);
-        let host = if cfg!(target_os = "macos") && set.is_none() {
-            if let Some(sampler) = HostSampler::new() {
-                HostMeter::Measuring(LoadMeter::new(Box::new(sampler)))
-            } else {
-                tracing::info!(
-                    "overlordd: processes: the host's load is unreadable: declared loads only"
-                );
-                HostMeter::Unreadable
-            }
-        } else {
-            HostMeter::Declared
-        };
         Ok(ProcessLoop::new(Box::new(DaemonPass {
             db: Arc::new(Mutex::new(open_db()?)),
             env: env.clone(),
@@ -81,20 +68,8 @@ impl ProcessLoop {
             dir: processes_dir(StateDir::resolve(env)?.path()),
             ranked_for,
             count: SessionCount::default(),
-            host,
-            measured: false,
         })))
     }
-}
-
-/// How the pass learns the host's load.
-#[derive(Debug)]
-enum HostMeter {
-    Measuring(LoadMeter),
-    /// The sampler could not start.
-    Unreadable,
-    /// Not measured by design.
-    Declared,
 }
 
 impl Loop for ProcessLoop {
@@ -146,7 +121,7 @@ fn ticket_open(db: &Db, workspace: &str, ticket: &str) -> bool {
     crate::store::tickets::record_of(db, workspace, ticket).map_or(true, |t| t.is_open())
 }
 
-/// overlordd's pass: count the sessions in a turn every [`COUNT_MS`], sample the host, then admit what fits.
+/// overlordd's pass: count the sessions in a turn every [`COUNT_MS`], then admit what fits.
 struct DaemonPass {
     db: Arc<Mutex<Db>>,
     env: Env,
@@ -156,10 +131,6 @@ struct DaemonPass {
     dir: PathBuf,
     ranked_for: RankedFor,
     count: SessionCount,
-    host: HostMeter,
-    /// Whether the last pass measured the host: a read that stops is logged once, when it stops (the first pass, the
-    /// sampler still warming up, is not).
-    measured: bool,
 }
 
 impl AdmissionPass for DaemonPass {
@@ -168,18 +139,6 @@ impl AdmissionPass for DaemonPass {
             let now_ms = s_to_ms(self.clock.now());
             // Sessions in a turn cost the pool their baseline.
             let sessions = self.count.refresh(now_ms, self.rpc.as_ref()).await;
-            let host = match &mut self.host {
-                HostMeter::Measuring(meter) => meter.read(now_ms),
-                HostMeter::Unreadable => HostLoad::Unsampled,
-                HostMeter::Declared => HostLoad::Declared,
-            };
-            let measured = host.measured().is_some();
-            if self.measured && !measured {
-                tracing::info!(
-                    "overlordd: processes: the host's load is unread: declared loads only until it reads"
-                );
-            }
-            self.measured = measured;
             let db = lock(&self.db);
             let ranked_for = &self.ranked_for;
             process_pass(&PassDeps {
@@ -188,7 +147,7 @@ impl AdmissionPass for DaemonPass {
                 capacity: self.capacity,
                 enabled: processes_enabled(&self.env),
                 sessions,
-                host,
+                host: HostLoad::Declared,
                 known: &|workspace, session| known_session(&db, workspace, session),
                 alive: &alive,
                 kill: &kill_group,

@@ -160,7 +160,8 @@ describe("Settings → Vault", () => {
             on_central_release: false,
             upgrade: {
               at: NOW_S,
-              detail: "sha256: overlord-10.2.0-darwin-arm64.tar.gz is 00, SHA256SUMS says ff",
+              detail:
+                "the upgrade unit overlord-upgrade.path did not start overlord-upgrade.service within 30s",
               state: "failed",
               version: "10.2.0",
             },
@@ -180,9 +181,9 @@ describe("Settings → Vault", () => {
       ),
     ).toBeTruthy();
     expect(row("build").getByText("Overlord 10.1.0")).toBeTruthy();
-    expect(row("build").getByText(/^Could not move to 10\.2\.0: sha256/u).textContent).toMatch(
-      /tries again on its next connection\.$/u,
-    );
+    expect(
+      row("build").getByText(/^Could not move to 10\.2\.0: the upgrade unit/u).textContent,
+    ).toMatch(/tries again on its next connection\.$/u);
   });
 
   it("says why the vault could not be read when overlordd refuses it", async () => {

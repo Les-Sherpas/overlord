@@ -31,9 +31,9 @@ use super::stored::{
     STALL_ESCALATE_SETTING, STALL_HELD_SETTING, STALL_HUNG_SESSION_SETTING, STALL_HUNG_SETTING,
     STALL_PROGRESS_SETTING, STARVED_BACKOFF_SETTING, STUCK_SETTING, StoredSpec,
     TICKET_NUDGE_SETTING, TICKET_TTL_SETTING, TITLES_ENABLED, TITLES_MODEL,
-    TOOL_CALL_GRACE_SETTING, UPGRADE_AUTO, UPGRADE_CHANNEL, USAGE_RESET, WAIT_STALL_SETTING,
-    WATCHER_HISTORY_SETTING, WATCHERS_ENABLED, WATCHERS_INTERVAL, WATCHERS_MODEL,
-    WORKING_HELD_SETTING, forget_stored, stored_row, stored_spec, write_stored,
+    TOOL_CALL_GRACE_SETTING, USAGE_RESET, WAIT_STALL_SETTING, WATCHER_HISTORY_SETTING,
+    WATCHERS_ENABLED, WATCHERS_INTERVAL, WATCHERS_MODEL, WORKING_HELD_SETTING, forget_stored,
+    stored_row, stored_spec, write_stored,
 };
 use super::vocab_rows::{vocab_rows, vocab_term, write_vocab};
 use crate::cron::settings::cron_rows;
@@ -200,7 +200,6 @@ const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
     Daemon(super::daemon::VERB_TIMEOUT),
     Daemon(super::daemon::APPROVAL_REQUEST_TTL),
     Daemon(super::daemon::APPROVAL_RUN),
-    Daemon(super::daemon::DOCTOR_STEP_TIMEOUT),
     Daemon(super::daemon::QUEUE_WAIT),
     Daemon(super::daemon::RUN),
     Daemon(super::daemon::RUN_MAX),
@@ -257,13 +256,8 @@ const SECRET_AND_OTEL_ROWS: &[ById] = &[
 
 /// Upgrades, then the usage reset.
 const UPGRADE_ROWS: &[ById] = &[
-    Stored(UPGRADE_AUTO),
-    Daemon(super::daemon::UPGRADE_STEP_TIMEOUT),
-    Daemon(super::daemon::UPGRADE_DOWNLOAD_TIMEOUT),
     Daemon(super::daemon::RELEASE_POLL),
-    Daemon(super::daemon::UPGRADE_COUNTDOWN),
     Daemon(super::daemon::UPGRADE_NO_RESULT),
-    Stored(UPGRADE_CHANNEL),
     Stored(USAGE_RESET),
 ];
 

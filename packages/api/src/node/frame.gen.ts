@@ -647,7 +647,7 @@ export interface NodeCaps {
  */
 export interface HostFacts {
   /**
-   * Rust's `std::env::consts::OS`: `macos`, `linux`.
+   * Rust's `std::env::consts::OS`: `linux`.
    */
   os: string;
   /**

@@ -72,7 +72,10 @@ export function lavishCli(o: Options): string {
   try {
     return realpathSync(resolve(o.repo, given));
   } catch (cause) {
-    throw new LintError(`no lavish-axi at ${given}: run overlord doctor --host --fix`, { cause });
+    throw new LintError(
+      `no lavish-axi at ${given}: run bun scripts/lavish-install.ts <version> <root>`,
+      { cause },
+    );
   }
 }
 
@@ -81,9 +84,7 @@ function nodeFor(o: Options): string {
   const pinned = join(root, "bin/node");
   const found = existsSync(pinned) ? pinned : Bun.which("node");
   if (found === null) {
-    throw new LintError(
-      "no node in the runtime's bin/ or on PATH: run overlord doctor --host --fix",
-    );
+    throw new LintError("no node in the runtime's bin/ or on PATH: install node");
   }
   return found;
 }

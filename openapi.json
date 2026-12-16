@@ -9161,7 +9161,7 @@
         ],
         "responses": {
           "200": {
-            "description": "What is installed, what origin/main offers, and the upgrade in flight",
+            "description": "What is installed, what the newest GitHub release offers, and the upgrade in flight",
             "content": {
               "application/json": {
                 "schema": {
@@ -9270,75 +9270,6 @@
         }
       }
     },
-    "/api/upgrade/cancel": {
-      "post": {
-        "tags": [
-          "upgrade"
-        ],
-        "responses": {
-          "200": {
-            "description": "The countdown stopped, or the row closed as already installed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UpgradeCancelled"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or wrong bearer token, and no session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Not the user's session, or nothing is counting down",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "The body is larger than this route's cap",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "A session's mutation past its address's or its session's action bucket",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/upgrade/check": {
       "post": {
         "tags": [
@@ -9397,55 +9328,6 @@
           },
           "429": {
             "description": "A session's mutation past its address's or its session's action bucket",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/upgrade/quiesce": {
-      "post": {
-        "tags": [
-          "upgrade"
-        ],
-        "responses": {
-          "200": {
-            "description": "overlordd waited for its sessions' quiet point (no tool call running), at most 15 minutes, then stopped every session, keeping each for its next start; no session starts until it restarts",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UpgradeQuiesce"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or wrong bearer token, and no session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Not overlordd's bearer token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "The body is larger than this route's cap",
             "content": {
               "application/json": {
                 "schema": {
@@ -32010,82 +31892,6 @@
           }
         }
       },
-      "UpgradeCancelled": {
-        "oneOf": [
-          {
-            "type": "object",
-            "description": "The target is installed: the row closed as landed.",
-            "required": [
-              "landed"
-            ],
-            "properties": {
-              "landed": {
-                "type": "string"
-              }
-            }
-          },
-          {
-            "type": "object",
-            "description": "The job ended the row already, with this outcome.",
-            "required": [
-              "settled",
-              "outcome"
-            ],
-            "properties": {
-              "settled": {
-                "type": "string"
-              },
-              "outcome": {
-                "type": "string"
-              }
-            }
-          },
-          {
-            "type": "object",
-            "description": "The countdown stopped.",
-            "required": [
-              "cancelled"
-            ],
-            "properties": {
-              "cancelled": {
-                "type": "string"
-              }
-            }
-          }
-        ],
-        "description": "How a cancel ended: the row's target landed already, the job had settled it, or the countdown stopped."
-      },
-      "UpgradeQuiesce": {
-        "type": "object",
-        "description": "What `POST /api/upgrade/quiesce` found: how long overlordd waited for its quiet point, and the tool calls its stop\ncut (none at a quiet point).",
-        "required": [
-          "waited_s",
-          "cut"
-        ],
-        "properties": {
-          "waited_s": {
-            "type": "number"
-          },
-          "cut": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": [
-                "session",
-                "call"
-              ],
-              "properties": {
-                "session": {
-                  "type": "string"
-                },
-                "call": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        }
-      },
       "UpgradeRequested": {
         "type": "object",
         "description": "What upgrading now answers: the request the job took.",
@@ -32132,11 +31938,9 @@
         "type": "object",
         "description": "The status the web shows.",
         "required": [
-          "auto",
           "checked_ts",
           "check_error",
-          "fire_ts",
-          "host_managed",
+          "host_says",
           "installs_now",
           "log_tail",
           "installed",
@@ -32149,12 +31953,9 @@
           "requested_ts",
           "state",
           "target",
-          "requested_by_hand_ts"
+          "last_requested_ts"
         ],
         "properties": {
-          "auto": {
-            "type": "boolean"
-          },
           "checked_ts": {
             "type": [
               "number",
@@ -32169,22 +31970,13 @@
             ],
             "description": "Why the last check failed."
           },
-          "fire_ts": {
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "host_managed": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Set when this app arms no countdown (apt on a server, the container image, a host's own install): the sentence\nthe web shows instead of its Upgrade automatically switch. `None` on macOS, whose upgrade job arms them."
+          "host_says": {
+            "type": "string",
+            "description": "Where this host's releases come from ([`UpgradeSource::host_says`]): the sentence the web shows."
           },
           "installs_now": {
             "type": "boolean",
-            "description": "Whether Upgrade now hands a release to an upgrade job here: the `LaunchAgent` on macOS, the root\n`overlord-upgrade.service` on an apt server."
+            "description": "Whether Upgrade now hands a release to an upgrade job here: the root `overlord-upgrade.service` on an apt\nserver, the host's `overlord-stack-follow.service` on a stack."
           },
           "log_tail": {
             "type": [
@@ -32234,7 +32026,7 @@
           },
           "workspace": {
             "type": "string",
-            "description": "The host workspace, whose `upgrade.auto` the advise cron reads."
+            "description": "The host workspace the advise cron runs for."
           },
           "requested_ts": {
             "type": [
@@ -32248,7 +32040,6 @@
               "unknown",
               "current",
               "available",
-              "armed",
               "running",
               "failed"
             ]
@@ -32258,14 +32049,14 @@
               "string",
               "null"
             ],
-            "description": "What Upgrade now installs, or what is armed or running."
+            "description": "What Upgrade now installs, or what is running."
           },
-          "requested_by_hand_ts": {
+          "last_requested_ts": {
             "type": [
               "number",
               "null"
             ],
-            "description": "When a person (`overlord upgrade`, the web's Upgrade now) requested the newest upgrade; `None` when overlordd's\ncountdown fired it or none was ever requested. The web reloads onto a new build at once after such an upgrade,\nand waits for a safe moment after an automatic one."
+            "description": "When the newest upgrade was requested (`overlord upgrade`, the web's Upgrade now); `None` when none ever was.\nThe web reloads onto a new build at once after such an upgrade."
           }
         }
       },

@@ -1,7 +1,6 @@
-//! The TS upgrade advise and panel cases against a state dir holding the last release check,
-//! and the `version` and `upgrade` verbs run in this process against a `gh` scripted on a `FakeExec`. `store`, `queue`,
-//! `apply`, `release` and `statusOf` are the modules' own unit tests. `packaging/macos/upgrade-job.sh` runs against fake
-//! Rust trees (`bin/overlord`), and refuses a rollback to a pre-cutover TS one (no `bin/overlord`).
+//! The upgrade advise and panel cases against a state dir holding the last release check, and the `version` and
+//! `upgrade` verbs run in this process against a `gh` scripted on a `FakeExec`. `store`, `queue`, `release` and
+//! `statusOf` are the modules' own unit tests.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,22 +10,18 @@ use super::log_support::capture;
 use crate::cli::{Inputs, Invocation, registry};
 use crate::pins::{PinInput, Store};
 use crate::rpc::fake::FakeHost;
-use crate::store::stored::{forget_value, store_value};
 use crate::upgrade::advise::{AdviseDeps, NO_RESULT_SECONDS, PIN_SOURCE, advise_pass};
-use crate::upgrade::channel::Channel;
-use crate::upgrade::panel::{PanelDeps, UpgradeState, cancel_now, read_status, upgrade_now};
+use crate::upgrade::panel::{PanelDeps, UpgradeState, read_status, upgrade_now};
 use crate::upgrade::queue::{Handoff, LastResult, UpgradeJob};
 use crate::upgrade::release::{Latest, Release, cached, latest_file};
-use crate::upgrade::run::{HandOffFn, UpgradeDeps, User, health_commit, rollback_run};
 use crate::upgrade::source::UpgradeSource;
-use crate::upgrade::store::{arm, cancel, fail, latest, mark_requested, open_upgrade};
+use crate::upgrade::store::{fail, latest, open_upgrade, request_now};
 use overlord_core::exec::{Exec, FakeExec, Ran};
-use overlord_core::http::HttpRoute;
 use overlord_core::levels::Level;
 use overlord_core::version::Pin;
 use overlord_core::{Clock, Env, Error, FixedClock};
 use overlord_db::{Db, testdb};
-use overlord_testkit::{World, fake_origin, json_reply};
+use overlord_testkit::World;
 use serde_json::{Value, json};
 
 const T0: f64 = 1_800_000_000.0;
@@ -46,7 +41,6 @@ fn release(version: &str) -> Release {
 fn keep_latest(state: &Path, version: Option<&str>, ts: f64) {
     let latest = Latest {
         checked_ts: ts,
-        channel: Channel::Repository,
         release: version.map(release),
         error: None,
     };
@@ -94,7 +88,7 @@ pub(super) fn gh_answering(releases: &Value) -> FakeExec {
         .otherwise(Ran::code(1))
 }
 
-/// One GitHub release as its API lists it, carrying its runtime.
+/// One GitHub release as its API lists it, carrying its `.deb`.
 pub(super) fn gh_release(version: &str) -> Value {
     json!({
         "tag_name": format!("v{version}"),
@@ -102,8 +96,7 @@ pub(super) fn gh_release(version: &str) -> Value {
         "prerelease": false,
         "html_url": format!("https://github.com/Les-Sherpas/overlord/releases/tag/v{version}"),
         "assets": [
-            { "name": format!("overlord-{version}-darwin-arm64.tar.gz") },
-            { "name": "SHA256SUMS" },
+            { "name": format!("overlord_{version}_amd64.deb") },
         ],
     })
 }
@@ -118,7 +111,6 @@ struct Advise {
     checked: Arc<AtomicBool>,
     db: Mutex<Db>,
     rewrite: Arc<Mutex<Vec<String>>>,
-    handed: Arc<Mutex<Vec<String>>>,
     source: UpgradeSource,
 }
 
@@ -130,8 +122,6 @@ impl Advise {
     fn with_exec(exec: FakeExec) -> Advise {
         let dir = tempfile::tempdir().unwrap();
         let db = world_db();
-        // Auto-upgrade is opt-in: the tests that arm a countdown run with it on.
-        store_value(&db, KEY, "upgrade.auto", "on", T0).unwrap();
         Advise {
             state: dir.path().join("state"),
             cursor: dir.path().join("cursor"),
@@ -140,8 +130,7 @@ impl Advise {
             checked: Arc::new(AtomicBool::new(true)),
             db: Mutex::new(db),
             rewrite: Arc::new(Mutex::new(Vec::new())),
-            handed: Arc::new(Mutex::new(Vec::new())),
-            source: UpgradeSource::Launchd,
+            source: UpgradeSource::Apt,
         }
     }
 
@@ -151,7 +140,6 @@ impl Advise {
     }
 
     fn deps(&self, installed: Option<&str>, last: Option<LastResult>, now: f64) -> AdviseDeps {
-        let handed = Arc::clone(&self.handed);
         let rewrite = Arc::clone(&self.rewrite);
         AdviseDeps {
             now,
@@ -164,17 +152,8 @@ impl Advise {
             cursor: self.cursor.clone(),
             state: self.state.clone(),
             checked: Arc::clone(&self.checked),
-            hand_off: Arc::new(move |request: String| {
-                handed.lock().unwrap().push(request);
-                Box::pin(std::future::ready(Ok(Handoff::Taken)))
-            }),
-            source: self.source,
             last_result: Arc::new(move || last.clone()),
-            job: UpgradeJob::of(
-                self.source,
-                &Env::empty().with("OVERLORD_STATE_DIR", "/state"),
-            )
-            .unwrap(),
+            job: UpgradeJob::of(self.source),
             env: Env::empty(),
             github: Arc::new(crate::github_app::daemon::DaemonGithub::none()),
         }
@@ -198,10 +177,6 @@ impl Advise {
         Store::new(&self.db(), KEY).list(false).unwrap()
     }
 
-    fn handed(&self) -> Vec<String> {
-        self.handed.lock().unwrap().clone()
-    }
-
     fn github_calls(&self) -> usize {
         self.exec
             .calls()
@@ -209,39 +184,6 @@ impl Advise {
             .filter(|c| c.argv.join(" ").contains("releases?per_page=30"))
             .count()
     }
-}
-
-#[tokio::test]
-async fn arms_a_countdown_marks_it_told_without_telling_the_main_and_keeps_the_pin_still() {
-    let (_log, logs) = capture();
-    let a = Advise::new();
-    a.released(NEWEST);
-    a.pass(Some(INSTALLED), None).await;
-    let text = logs.text();
-    assert!(
-        text.contains("overlordd: upgrade: 0.4.0 armed, fires at "),
-        "{text}"
-    );
-    assert!(
-        text.contains("overlordd: upgrade /test/r: main session not told (quiet): "),
-        "{text}"
-    );
-    let open = open_upgrade(&a.db()).unwrap().unwrap();
-    assert_eq!((open.target.as_str(), open.requested_ts), (NEWEST, None));
-    assert_eq!(open.fire_ts, Some(T0 + 600.0));
-    assert!(
-        open.told.as_deref().is_some_and(|t| t.contains("armed")),
-        "{:?}",
-        open.told
-    );
-    let pins = a.pins();
-    assert_eq!(pins[0].level, Level::Medium);
-    assert_eq!(pins[0].cmd.as_deref(), Some("overlord upgrade --cancel"));
-    assert!(pins[0].title.contains(NEWEST), "{}", pins[0].title);
-
-    a.pass(Some(INSTALLED), None).await;
-    assert_eq!(a.pins().len(), 1);
-    assert_eq!(open_upgrade(&a.db()).unwrap().unwrap().told, open.told);
 }
 
 impl Advise {
@@ -255,13 +197,13 @@ impl Advise {
 }
 
 #[tokio::test]
-async fn a_host_that_arms_no_countdown_hears_of_the_release_but_is_never_armed_or_handed_off() {
+async fn every_host_hears_of_the_release_and_the_advisor_gives_none_a_row() {
     for (source, cmd) in [
         (UpgradeSource::Apt, Some("overlord upgrade --ref 0.4.0")),
+        (UpgradeSource::Stack, Some("overlord upgrade --ref 0.4.0")),
         (UpgradeSource::Container, None),
         (UpgradeSource::Host, None),
     ] {
-        // `upgrade.auto` is on in this world, and the countdown's ten minutes pass.
         let a = Advise::from(source);
         a.released(NEWEST);
         let out = a.pass(Some(INSTALLED), None).await;
@@ -275,10 +217,9 @@ async fn a_host_that_arms_no_countdown_hears_of_the_release_but_is_never_armed_o
         a.pass_at(Some(INSTALLED), None, T0 + 3600.0).await;
         assert_eq!(open_upgrade(&a.db()).unwrap(), None);
         assert_eq!(latest(&a.db()).unwrap(), None);
-        assert_eq!(a.handed(), Vec::<String>::new());
         let pins = a.pins();
         assert_eq!(pins.len(), 1);
-        // apt's upgrade unit installs on demand: the pin offers the command that asks it.
+        // The host's upgrade unit installs on demand: the pin offers the command that asks it.
         assert_eq!(
             (pins[0].title.as_str(), pins[0].cmd.as_deref()),
             ("Overlord 0.4.0 is released (installed 0.3.0)", cmd)
@@ -296,12 +237,12 @@ async fn asks_github_at_its_first_pass_then_only_once_the_kept_check_is_old() {
     a.checked.store(false, Ordering::SeqCst);
     a.pass(Some(INSTALLED), None).await;
     assert_eq!(a.github_calls(), 1);
-    let kept = cached(&a.state, Channel::Repository).unwrap();
+    let kept = cached(&a.state).unwrap();
     assert_eq!(
         (kept.checked_ts, kept.release, kept.error),
         (T0, Some(release(NEWEST)), None)
     );
-    assert_eq!(open_upgrade(&a.db()).unwrap().unwrap().target, NEWEST);
+    assert!(a.pins()[0].title.contains(NEWEST), "{}", a.pins()[0].title);
     // Every pass reads the kept check until it is fifteen minutes old.
     a.pass_at(Some(INSTALLED), None, T0 + 300.0).await;
     assert_eq!(a.github_calls(), 1);
@@ -322,67 +263,10 @@ async fn a_failed_check_keeps_the_release_the_last_one_found() {
         "{}",
         logs.text()
     );
-    let kept = cached(&a.state, Channel::Repository).unwrap();
+    let kept = cached(&a.state).unwrap();
     assert_eq!(kept.release, Some(release(NEWEST)));
     assert!(kept.error.unwrap().contains("no way to read GitHub"));
-    assert_eq!(open_upgrade(&a.db()).unwrap().unwrap().target, NEWEST);
-}
-
-#[tokio::test]
-async fn a_switch_of_channel_asks_the_new_one_at_once_and_never_offers_the_old_ones_release() {
-    // The tap ships the installed version; the repository's fresh check found a newer one.
-    let a = Advise::with_exec(fake_tap(INSTALLED, &[INSTALLED]));
-    a.released(NEWEST);
-    store_value(&a.db(), KEY, "upgrade.channel", "homebrew-tap", T0).unwrap();
-    let out = a.pass(Some(INSTALLED), None).await;
-    let cask_reads = a
-        .exec
-        .calls()
-        .iter()
-        .filter(|c| c.argv.join(" ").contains("contents/Casks/overlord.rb"))
-        .count();
-    assert_eq!(
-        cask_reads, 1,
-        "a fresh check of the other channel is no check"
-    );
-    assert_eq!(open_upgrade(&a.db()).unwrap(), None);
-    assert!(
-        out["summary"]
-            .as_str()
-            .unwrap()
-            .starts_with("current 0.3.0"),
-        "{out}"
-    );
-    assert_eq!(a.pins(), []);
-    assert_eq!(
-        cached(&a.state, Channel::HomebrewTap)
-            .unwrap()
-            .release
-            .unwrap()
-            .tag,
-        "overlord-v0.3.0"
-    );
-}
-
-#[tokio::test]
-async fn fires_at_its_fire_time() {
-    let (_log, logs) = capture();
-    let a = Advise::new();
-    a.released(NEWEST);
-    arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, Some(INSTALLED)).unwrap();
-    a.pass(Some(INSTALLED), None).await;
-    assert!(
-        logs.text()
-            .contains("overlordd: upgrade: 0.4.0 handed to the upgrade job"),
-        "{}",
-        logs.text()
-    );
-    assert_eq!(a.handed(), [NEWEST]);
-    assert_eq!(
-        open_upgrade(&a.db()).unwrap().unwrap().requested_ts,
-        Some(T0)
-    );
-    assert_eq!(a.pins()[0].cmd, None);
+    assert!(a.pins()[0].title.contains(NEWEST), "{}", a.pins()[0].title);
 }
 
 #[tokio::test]
@@ -390,8 +274,7 @@ async fn reports_the_jobs_failure_once_and_offers_the_retry() {
     let (_log, logs) = capture();
     let a = Advise::new();
     a.released(NEWEST);
-    let row = arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, None).unwrap();
-    mark_requested(&a.db(), row.id, T0 - 900.0, None).unwrap();
+    request_now(&a.db(), NEWEST, "user", T0 - 900.0, None).unwrap();
     let last = LastResult {
         ts: 1_800_000_000 - 800,
         target: NEWEST.to_owned(),
@@ -427,7 +310,7 @@ async fn reports_the_jobs_failure_once_and_offers_the_retry() {
         pins[0].cmd,
         Some(format!("overlord upgrade --ref {NEWEST}"))
     );
-    assert!(pins[0].title.contains("failed on the Mac"));
+    assert!(pins[0].title.contains("failed on the server"));
     assert!(pins[0].text.starts_with("exit 1"), "{}", pins[0].text);
 
     a.pass(Some(INSTALLED), Some(last)).await;
@@ -440,9 +323,7 @@ async fn lands_the_open_row_from_the_jobs_exit_0_after_the_request() {
     let (_log, logs) = capture();
     let a = Advise::new();
     a.released(NEWEST);
-    let row = arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, None).unwrap();
-    mark_requested(&a.db(), row.id, T0 - 900.0, None).unwrap();
-    store_value(&a.db(), KEY, "upgrade.auto", "off", T0).unwrap();
+    let row = request_now(&a.db(), NEWEST, "user", T0 - 900.0, None).unwrap();
     // An exit 0 from before the request is another run's: it settles nothing.
     let early = LastResult {
         ts: 1_800_000_000 - 2000,
@@ -475,8 +356,7 @@ async fn lands_rewrites_every_workspaces_briefs_once_and_closes_the_pin() {
     let (_log, logs) = capture();
     let a = Advise::new();
     a.released(NEWEST);
-    let row = arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, None).unwrap();
-    mark_requested(&a.db(), row.id, T0 - 900.0, None).unwrap();
+    request_now(&a.db(), NEWEST, "user", T0 - 900.0, None).unwrap();
     let running = PinInput {
         title: "running".into(),
         text: String::new(),
@@ -514,94 +394,11 @@ async fn lands_rewrites_every_workspaces_briefs_once_and_closes_the_pin() {
 }
 
 #[tokio::test]
-async fn with_upgrade_auto_off_or_unset_only_the_advice_pin() {
-    for unset in [false, true] {
-        let a = Advise::new();
-        a.released(NEWEST);
-        if unset {
-            forget_value(&a.db(), KEY, "upgrade.auto").unwrap();
-        } else {
-            store_value(&a.db(), KEY, "upgrade.auto", "off", T0).unwrap();
-        }
-        a.pass(Some(INSTALLED), None).await;
-        assert_eq!(open_upgrade(&a.db()).unwrap(), None);
-        let pins = a.pins();
-        assert_eq!(pins[0].level, Level::Low);
-        assert_eq!(
-            pins[0].cmd,
-            Some(format!("overlord upgrade --ref {NEWEST}"))
-        );
-        assert!(pins[0].title.contains(&format!("installed {INSTALLED}")));
-    }
-}
-
-#[tokio::test]
-async fn never_rearms_a_cancelled_release_and_a_newer_one_does() {
-    let a = Advise::new();
-    a.released(NEWEST);
-    arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, None).unwrap();
-    cancel(&a.db(), "Q", T0 - 1100.0).unwrap();
-    a.pass(Some(INSTALLED), None).await;
-    assert_eq!(open_upgrade(&a.db()).unwrap(), None);
-
-    a.released("0.4.1");
-    a.pass(Some(INSTALLED), None).await;
-    assert_eq!(open_upgrade(&a.db()).unwrap().unwrap().target, "0.4.1");
-}
-
-#[tokio::test]
-async fn turning_upgrade_auto_off_cancels_an_armed_countdown_and_leaves_the_advice() {
+async fn an_upgrade_the_job_never_answers_fails_once_its_silence_runs_out() {
     let (_log, logs) = capture();
     let a = Advise::new();
     a.released(NEWEST);
-    a.pass(Some(INSTALLED), None).await;
-    let armed = open_upgrade(&a.db()).unwrap().unwrap();
-    store_value(&a.db(), KEY, "upgrade.auto", "off", T0).unwrap();
-    a.pass_at(Some(INSTALLED), None, T0 + 60.0).await;
-    assert!(
-        logs.text()
-            .contains("overlordd: upgrade: 0.4.0 cancelled, upgrade.auto is off"),
-        "{}",
-        logs.text()
-    );
-    assert_eq!(open_upgrade(&a.db()).unwrap(), None);
-    let row = latest(&a.db()).unwrap().unwrap();
-    assert_eq!(row.id, armed.id);
-    let outcome = row.outcome.unwrap();
-    assert!(
-        outcome.starts_with("cancelled") && outcome.contains("upgrade.auto off"),
-        "{outcome}"
-    );
-    let pins = a.pins();
-    assert_eq!(pins[0].level, Level::Low);
-    assert_eq!(
-        pins[0].cmd,
-        Some(format!("overlord upgrade --ref {NEWEST}"))
-    );
-    assert_eq!(a.handed(), Vec::<String>::new());
-}
-
-#[tokio::test]
-async fn a_newer_release_retargets_the_armed_countdown_in_place() {
-    let a = Advise::new();
-    a.released(NEWEST);
-    a.pass(Some(INSTALLED), None).await;
-    let armed = open_upgrade(&a.db()).unwrap().unwrap();
-    a.released("0.4.1");
-    a.pass_at(Some(INSTALLED), None, T0 + 60.0).await;
-    let open = open_upgrade(&a.db()).unwrap().unwrap();
-    assert_eq!((open.id, open.target.as_str()), (armed.id, "0.4.1"));
-    assert_eq!(open.requested_ts, None);
-    assert_eq!(a.handed(), Vec::<String>::new());
-}
-
-#[tokio::test]
-async fn a_fired_upgrade_the_job_never_answers_fails_once_its_silence_runs_out() {
-    let (_log, logs) = capture();
-    let a = Advise::new();
-    a.released(NEWEST);
-    let row = arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, None).unwrap();
-    mark_requested(&a.db(), row.id, T0 - 900.0, None).unwrap();
+    let row = request_now(&a.db(), NEWEST, "user", T0 - 900.0, None).unwrap();
     a.pass_at(Some(INSTALLED), None, T0 - 900.0 + NO_RESULT_SECONDS)
         .await;
     assert_eq!(open_upgrade(&a.db()).unwrap().unwrap().id, row.id);
@@ -619,52 +416,6 @@ async fn a_fired_upgrade_the_job_never_answers_fails_once_its_silence_runs_out()
         "{}",
         logs.text()
     );
-}
-
-#[tokio::test]
-async fn a_firing_the_job_does_not_take_fails_its_row_with_the_reason() {
-    let (_log, logs) = capture();
-    let a = Advise::new();
-    a.released(NEWEST);
-    let row = arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, Some(INSTALLED)).unwrap();
-    let mut deps = a.deps(Some(INSTALLED), None, T0);
-    deps.hand_off = Arc::new(|_request: String| {
-        Box::pin(std::future::ready(Ok(Handoff::NotTaken(
-            "not loaded".to_owned(),
-        ))))
-    });
-    advise_pass(&a.db, KEY, &deps).await.unwrap();
-    assert_eq!(open_upgrade(&a.db()).unwrap(), None);
-    let settled = latest(&a.db()).unwrap().unwrap();
-    assert_eq!(settled.id, row.id);
-    assert_eq!(settled.outcome.as_deref(), Some("failed: not loaded"));
-    assert!(
-        logs.text()
-            .contains("overlordd: upgrade: 0.4.0 not handed off: not loaded"),
-        "{}",
-        logs.text()
-    );
-}
-
-#[tokio::test]
-async fn a_hand_off_that_errors_fails_the_row_with_the_error_and_the_next_firing_retries() {
-    let a = Advise::new();
-    a.released(NEWEST);
-    let row = arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, Some(INSTALLED)).unwrap();
-    let mut deps = a.deps(Some(INSTALLED), None, T0);
-    deps.hand_off = Arc::new(|_request: String| {
-        Box::pin(std::future::ready(Err(Error::refused(
-            "not a release version",
-        ))))
-    });
-    advise_pass(&a.db, KEY, &deps).await.unwrap();
-    let settled = latest(&a.db()).unwrap().unwrap();
-    assert_eq!(settled.id, row.id);
-    assert_eq!(
-        settled.outcome.as_deref(),
-        Some("failed: not a release version")
-    );
-    assert_eq!(open_upgrade(&a.db()).unwrap(), None);
 }
 
 #[tokio::test]
@@ -713,7 +464,7 @@ async fn with_no_release_known_the_summary_is_unknown_and_unversioned() {
 }
 
 #[tokio::test]
-async fn at_or_past_the_newest_release_nothing_is_armed_or_pinned() {
+async fn at_or_past_the_newest_release_nothing_is_requested_or_pinned() {
     let a = Advise::new();
     a.released(NEWEST);
     for installed in [NEWEST, "0.5.0"] {
@@ -725,7 +476,6 @@ async fn at_or_past_the_newest_release_nothing_is_armed_or_pinned() {
         assert_eq!(open_upgrade(&a.db()).unwrap(), None);
         assert_eq!(a.pins(), []);
     }
-    assert_eq!(a.handed(), Vec::<String>::new());
 }
 
 // ── the panel ──
@@ -750,7 +500,7 @@ impl Panel {
             state,
             db: Mutex::new(world_db()),
             handed: Arc::new(Mutex::new(Vec::new())),
-            source: UpgradeSource::Launchd,
+            source: UpgradeSource::Apt,
             job: None,
         }
     }
@@ -796,26 +546,20 @@ impl Panel {
 }
 
 #[tokio::test]
-async fn a_host_that_installs_releases_itself_says_so_reads_auto_as_off_and_refuses_upgrade_now() {
+async fn a_host_that_installs_releases_itself_says_so_and_refuses_upgrade_now() {
     let mut p = Panel::new(NEWEST);
-    store_value(&p.db(), KEY, "upgrade.auto", "on", T0).unwrap();
-    let launchd = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
+    let apt = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
     assert_eq!(
-        (launchd.auto, launchd.host_managed, launchd.installs_now),
-        (true, None, true)
+        (apt.host_says.as_str(), apt.installs_now),
+        (UpgradeSource::Apt.host_says(), true)
     );
     for source in [UpgradeSource::Container, UpgradeSource::Host] {
         p.source = source;
-        let says = source.host_says().unwrap();
+        let says = source.host_says();
         let status = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
         assert_eq!(
-            (
-                status.auto,
-                status.host_managed.as_deref(),
-                status.installs_now,
-                status.state
-            ),
-            (false, Some(says), false, UpgradeState::Available)
+            (status.host_says.as_str(), status.installs_now, status.state),
+            (says, false, UpgradeState::Available)
         );
         assert_eq!(status.target.as_deref(), Some(NEWEST));
         let err = p.upgrade_now(NEWEST, &p.deps(INSTALLED)).await.unwrap_err();
@@ -826,9 +570,8 @@ async fn a_host_that_installs_releases_itself_says_so_reads_auto_as_off_and_refu
 }
 
 #[tokio::test]
-async fn an_apt_server_upgrades_now_shows_the_units_log_and_its_failure_and_arms_nothing() {
+async fn an_apt_server_upgrades_now_and_shows_the_units_log_and_its_failure() {
     let mut p = Panel::new(NEWEST);
-    store_value(&p.db(), KEY, "upgrade.auto", "on", T0).unwrap();
     let apt = tempfile::tempdir().unwrap();
     let dir = apt.path().to_owned();
     p.source = UpgradeSource::Apt;
@@ -837,14 +580,12 @@ async fn an_apt_server_upgrades_now_shows_the_units_log_and_its_failure_and_arms
     let status = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
     assert_eq!(
         (
-            status.auto,
-            status.host_managed.as_deref(),
+            status.host_says.as_str(),
             status.installs_now,
             status.state,
             status.log_tail
         ),
         (
-            false,
             UpgradeSource::Apt.host_says(),
             true,
             UpgradeState::Available,
@@ -912,23 +653,16 @@ async fn an_apt_server_upgrades_now_shows_the_units_log_and_its_failure_and_arms
 }
 
 #[test]
-fn shows_the_newest_release_and_reads_upgrade_auto_on_the_host_workspace() {
+fn shows_the_newest_release_on_the_host_workspace() {
     let p = Panel::new(NEWEST);
-    let off = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
-    assert!(!off.auto);
-    assert_eq!(off.workspace, KEY);
-    assert_eq!(off.state, UpgradeState::Available);
-    assert_eq!(off.target.as_deref(), Some(NEWEST));
-    assert_eq!(off.installed.as_deref(), Some(INSTALLED));
-    assert_eq!(off.latest.as_deref(), Some(NEWEST));
-    assert_eq!(off.notes_url, Some(release(NEWEST).notes_url));
-    assert_eq!(off.checked_ts, Some(T0 - 60.0));
-    store_value(&p.db(), KEY, "upgrade.auto", "on", T0).unwrap();
-    assert!(read_status(&p.db(), &p.deps(INSTALLED)).unwrap().auto);
-    // Another channel's check is no check: nothing is offered until the new channel answers.
-    store_value(&p.db(), KEY, "upgrade.channel", "homebrew-tap", T0).unwrap();
-    let tap = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
-    assert_eq!((tap.latest, tap.state), (None, UpgradeState::Unknown));
+    let s = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
+    assert_eq!(s.workspace, KEY);
+    assert_eq!(s.state, UpgradeState::Available);
+    assert_eq!(s.target.as_deref(), Some(NEWEST));
+    assert_eq!(s.installed.as_deref(), Some(INSTALLED));
+    assert_eq!(s.latest.as_deref(), Some(NEWEST));
+    assert_eq!(s.notes_url, Some(release(NEWEST).notes_url));
+    assert_eq!(s.checked_ts, Some(T0 - 60.0));
 }
 
 #[test]
@@ -939,19 +673,14 @@ fn is_current_at_the_newest_release_and_follows_the_open_row() {
         UpgradeState::Current
     );
     keep_latest(&p.state, Some(NEWEST), T0);
-    let armed = arm(&p.db(), &Env::empty(), NEWEST, T0, Some(INSTALLED)).unwrap();
+    let row = request_now(&p.db(), NEWEST, "user", T0 + 600.0, Some(INSTALLED)).unwrap();
     let s = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
     assert_eq!(
-        (s.state, s.target.as_deref()),
-        (UpgradeState::Armed, Some(NEWEST))
+        (s.state, s.target.as_deref(), s.requested_ts),
+        (UpgradeState::Running, Some(NEWEST), Some(T0 + 600.0))
     );
-    mark_requested(&p.db(), armed.id, T0 + 600.0, Some(INSTALLED)).unwrap();
-    let s = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
-    assert_eq!(
-        (s.state, s.requested_ts),
-        (UpgradeState::Running, Some(T0 + 600.0))
-    );
-    fail(&p.db(), armed.id, "exit 1", T0 + 700.0, "t").unwrap();
+    assert_eq!(s.last_requested_ts, Some(T0 + 600.0));
+    fail(&p.db(), row.id, "exit 1", T0 + 700.0, "t").unwrap();
     let s = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
     assert_eq!(
         (s.state, s.outcome.as_deref()),
@@ -962,10 +691,7 @@ fn is_current_at_the_newest_release_and_follows_the_open_row() {
 #[test]
 fn settles_a_running_upgrade_as_soon_as_its_end_is_known() {
     let p = Panel::new(NEWEST);
-    let id = arm(&p.db(), &Env::empty(), NEWEST, T0, Some(INSTALLED))
-        .unwrap()
-        .id;
-    mark_requested(&p.db(), id, T0 + 600.0, Some(INSTALLED)).unwrap();
+    request_now(&p.db(), NEWEST, "user", T0 + 600.0, Some(INSTALLED)).unwrap();
     // The new overlordd answers from the target before the job writes its result: the pin is the install.
     let s = read_status(&p.db(), &p.deps(NEWEST)).unwrap();
     assert_eq!(
@@ -978,10 +704,7 @@ fn settles_a_running_upgrade_as_soon_as_its_end_is_known() {
     );
 
     keep_latest(&p.state, Some("0.5.0"), T0 + 650.0);
-    let id = arm(&p.db(), &Env::empty(), "0.5.0", T0 + 700.0, Some(NEWEST))
-        .unwrap()
-        .id;
-    mark_requested(&p.db(), id, T0 + 800.0, Some(NEWEST)).unwrap();
+    request_now(&p.db(), "0.5.0", "user", T0 + 800.0, Some(NEWEST)).unwrap();
     let last = LastResult {
         ts: 1_800_000_900,
         target: "0.5.0".to_owned(),
@@ -995,13 +718,8 @@ fn settles_a_running_upgrade_as_soon_as_its_end_is_known() {
 }
 
 #[test]
-fn a_cancelled_countdown_reads_available_and_no_check_yet_unknown() {
+fn no_check_yet_reads_unknown() {
     let p = Panel::new(NEWEST);
-    arm(&p.db(), &Env::empty(), NEWEST, T0, Some(INSTALLED)).unwrap();
-    cancel(&p.db(), "user", T0 + 1.0).unwrap();
-    let s = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
-    assert_eq!(s.state, UpgradeState::Available);
-    assert!(s.outcome.unwrap().starts_with("cancelled"));
     std::fs::remove_file(latest_file(&p.state)).unwrap();
     let s = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
     assert_eq!(
@@ -1015,8 +733,6 @@ async fn upgrade_now_hands_the_newest_release_and_refuses_a_current_or_running_o
     let p = Panel::new(NEWEST);
     let err = p.upgrade_now(NEWEST, &p.deps(NEWEST)).await.unwrap_err();
     assert!(err.message().contains("nothing to upgrade to"), "{err}");
-    // An armed countdown fires now, with its own row.
-    let armed = arm(&p.db(), &Env::empty(), NEWEST, T0, Some(INSTALLED)).unwrap();
     let out = p.upgrade_now(NEWEST, &p.deps(INSTALLED)).await.unwrap();
     assert_eq!(
         (out["action"].as_str(), out["target"].as_str()),
@@ -1024,7 +740,7 @@ async fn upgrade_now_hands_the_newest_release_and_refuses_a_current_or_running_o
     );
     assert_eq!(p.handed(), [NEWEST]);
     let open = open_upgrade(&p.db()).unwrap().unwrap();
-    assert_eq!((open.id, open.by.as_str()), (armed.id, "web:user"));
+    assert_eq!(open.by.as_str(), "web:user");
     assert!(open.requested_ts.is_some());
     let err = p.upgrade_now(NEWEST, &p.deps(INSTALLED)).await.unwrap_err();
     assert!(err.message().contains("already running"), "{err}");
@@ -1054,21 +770,6 @@ async fn a_job_that_does_not_take_the_request_fails_the_row_and_asks_a_person() 
     );
 }
 
-#[test]
-fn cancel_now_cancels_an_armed_countdown_and_refuses_with_none() {
-    let p = Panel::new(NEWEST);
-    arm(&p.db(), &Env::empty(), NEWEST, T0, Some(INSTALLED)).unwrap();
-    assert_eq!(
-        cancel_now(&p.db(), "web:user", &p.deps(INSTALLED)).unwrap(),
-        crate::upgrade::run::UpgradeCancelled::Cancelled {
-            cancelled: NEWEST.to_owned()
-        }
-    );
-    assert_eq!(open_upgrade(&p.db()).unwrap(), None);
-    let err = cancel_now(&p.db(), "web:user", &p.deps(INSTALLED)).unwrap_err();
-    assert!(err.message().contains("nothing to cancel"));
-}
-
 // ── the verbs ──
 
 /// `gh` logged in to one account whose release list is `releases`, each also answering by its tag; any other tag is
@@ -1086,39 +787,6 @@ pub(super) fn fake_github(releases: &[Value]) -> Arc<FakeExec> {
         "releases/tags/",
         Ran::code(1).with_err("HTTP 404: Not Found"),
     ))
-}
-
-/// A gh that reads only the tap: its cask ships `ships`, and each of `versions` has its own `overlord-v<v>` release
-/// carrying the app and the runtime. the repository answers nothing.
-pub(super) fn fake_tap(ships: &str, versions: &[&str]) -> FakeExec {
-    let mut exec = FakeExec::new()
-        .on(
-            "gh auth status",
-            Ran::ok(r#"{"hosts":{"github.com":[{"login":"t","active":true,"state":"success"}]}}"#),
-        )
-        .on("gh auth token", Ran::ok("tok\n"))
-        .on(
-            "repos/Les-Sherpas/homebrew-tap/contents/Casks/overlord.rb",
-            Ran::ok(format!(
-                "cask \"overlord\" do\n  version \"{ships}\"\nend\n"
-            )),
-        );
-    for v in versions {
-        let release = json!({
-            "tag_name": format!("overlord-v{v}"),
-            "html_url": format!("https://github.com/Les-Sherpas/homebrew-tap/releases/tag/overlord-v{v}"),
-            "assets": [
-                { "name": format!("Overlord-{v}.zip") },
-                { "name": format!("overlord-{v}-darwin-arm64.tar.gz") },
-                { "name": "SHA256SUMS" },
-            ],
-        });
-        exec = exec.on(
-            &format!("repos/Les-Sherpas/homebrew-tap/releases/tags/overlord-v{v}"),
-            Ran::ok(release.to_string()),
-        );
-    }
-    exec.otherwise(Ran::code(1).with_err("HTTP 404: Not Found"))
 }
 
 pub(super) fn install_pin(world: &World, version: &str) {
@@ -1219,46 +887,6 @@ fn version_asks_github_for_the_newest_release_and_keeps_it() {
 }
 
 #[test]
-fn version_reads_the_channel_the_host_workspace_stores() {
-    let world = World::new();
-    install_pin(&world, INSTALLED);
-    let db = Db::open(&overlord_db::path_in(&world.state_dir()), &world.env).unwrap();
-    db.conn()
-        .execute(
-            "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/perso/overlord', ?1, ?1)",
-            [T0],
-        )
-        .unwrap();
-    store_value(
-        &db,
-        "/perso/overlord",
-        "upgrade.channel",
-        "homebrew-tap",
-        T0,
-    )
-    .unwrap();
-    drop(db);
-    let tap = Arc::new(fake_tap(NEWEST, &[NEWEST]));
-    let (code, out, err) = overlord_through(tap, &world, &["version"], &[], None);
-    assert_eq!(code, 0, "{err}");
-    assert_eq!(
-        (
-            &out["channel"],
-            &out["repo"],
-            &out["latest"],
-            &out["latest_tag"]
-        ),
-        (
-            &json!("homebrew-tap"),
-            &json!("Les-Sherpas/homebrew-tap"),
-            &json!(NEWEST),
-            &json!("overlord-v0.4.0")
-        )
-    );
-    assert_eq!(out["up_to_date"], false);
-}
-
-#[test]
 fn upgrade_check_resolves_a_release_and_hands_nothing_off() {
     let world = World::new();
     install_pin(&world, INSTALLED);
@@ -1272,7 +900,6 @@ fn upgrade_check_resolves_a_release_and_hands_nothing_off() {
             "installed": INSTALLED,
             "installed_commit": "c".repeat(40),
             "installed_why": null,
-            "channel": "repository",
             "repo": "Les-Sherpas/overlord",
             "notes_url": release(NEWEST).notes_url,
             "tag": format!("v{NEWEST}"),
@@ -1297,136 +924,6 @@ fn upgrade_check_resolves_a_release_and_hands_nothing_off() {
     assert!(err.contains("not a release version"), "{err}");
 }
 
-#[test]
-fn upgrade_apply_is_refused_to_a_session_and_cancel_with_nothing_armed() {
-    let world = World::new();
-    let (code, _, err) = overlord(
-        &world,
-        &["upgrade", "--apply", NEWEST],
-        &[("OVERLORD_SESSION", "Ann")],
-    );
-    assert_ne!(code, 0);
-    assert!(err.contains("--apply is the upgrade job's"), "{err}");
-    let (code, _, err) = overlord(&world, &["upgrade", "--cancel"], &[]);
-    assert_ne!(code, 0);
-    assert!(err.contains("nothing to cancel"), "{err}");
-}
-
-/// A release tarball of `version` (its tree `overlord-<version>` with a `version.json`, a `pins.lock` and a
-/// `bin/overlord` that answers its smoke) and its `SHA256SUMS`, under `dir`.
-pub(super) fn release_tarball(dir: &Path, version: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
-    let src = dir.join("src");
-    std::fs::create_dir_all(src.join("packaging")).unwrap();
-    std::fs::create_dir_all(src.join("bin")).unwrap();
-    std::fs::write(
-        src.join("version.json"),
-        json!({ "version": version, "tag": format!("v{version}"), "commit": "c".repeat(40) })
-            .to_string(),
-    )
-    .unwrap();
-    std::fs::write(
-        src.join("packaging/pins.lock"),
-        format!(
-            "binary bun 1.4.4 {} https://x/bun-darwin-aarch64.zip\n",
-            "a".repeat(64)
-        ),
-    )
-    .unwrap();
-    std::fs::write(src.join("bin/overlord"), "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(
-        src.join("bin/overlord"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    let name = format!("overlord-{version}-darwin-arm64.tar.gz");
-    let tarball = dir.join(&name);
-    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
-        std::fs::File::create(&tarball).unwrap(),
-        flate2::Compression::fast(),
-    ));
-    tar.append_dir_all(format!("overlord-{version}"), &src)
-        .unwrap();
-    tar.into_inner().unwrap().finish().unwrap();
-    let digest = crate::digest::sha256_hex(&std::fs::read(&tarball).unwrap());
-    std::fs::write(dir.join("SHA256SUMS"), format!("{digest}  {name}\n")).unwrap();
-    tarball
-}
-
-#[test]
-fn upgrade_install_is_refused_to_a_session_and_installs_a_relative_tarball_with_the_sums_beside_it()
-{
-    let world = World::new();
-    let dir = world.root().join("download");
-    std::fs::create_dir_all(&dir).unwrap();
-    release_tarball(&dir, NEWEST);
-    let root = world.root().join("runtime");
-    std::fs::create_dir_all(root.join("bun-1.4.4")).unwrap();
-    std::fs::write(root.join("bun-1.4.4/bun"), "").unwrap();
-    let root_text = root.to_string_lossy().into_owned();
-    let relative = format!("overlord-{NEWEST}-darwin-arm64.tar.gz");
-    let install = [
-        "upgrade",
-        "--install",
-        relative.as_str(),
-        "--root",
-        root_text.as_str(),
-        "--activate",
-    ];
-
-    let installer = || Arc::new(FakeExec::new().otherwise(Ran::ok("")));
-    let (code, _, said) = overlord_through(
-        installer(),
-        &world,
-        &install,
-        &[("OVERLORD_SESSION", "Ann")],
-        Some(&dir),
-    );
-    assert_ne!(code, 0);
-    assert!(said.contains("--install is the installer's"), "{said}");
-    assert!(!root.join("versions").exists());
-
-    let (code, done, said) = overlord_through(installer(), &world, &install, &[], Some(&dir));
-    assert_eq!(code, 0, "{said}");
-    assert_eq!(
-        (
-            &done["activated"],
-            &done["unpacked"],
-            &done["version"],
-            &done["commit"]
-        ),
-        (
-            &json!(true),
-            &json!(true),
-            &json!(NEWEST),
-            &json!("c".repeat(40))
-        )
-    );
-    assert_eq!(
-        done["path"],
-        json!(root.join("versions").join(NEWEST).to_string_lossy())
-    );
-    assert_eq!(
-        std::fs::read_link(root.join("current")).unwrap(),
-        PathBuf::from(format!("versions/{NEWEST}"))
-    );
-}
-
-#[test]
-fn upgrade_cancel_is_refused_to_a_session_the_rpc_child_does_not_prove() {
-    let world = World::new();
-    let (code, _, err) = overlord(
-        &world,
-        &["upgrade", "--cancel"],
-        &[("OVERLORD_SESSION", "Ann")],
-    );
-    assert_ne!(code, 0);
-    assert!(
-        err.contains("Ann is not proven here") && err.contains("sessions never upgrade overlord"),
-        "{err}"
-    );
-}
-
 /// `World`'s env with its state dir made, as overlordd runs with it.
 pub(super) fn world_env(world: &World) -> Env {
     std::fs::create_dir_all(world.state_dir()).unwrap();
@@ -1443,14 +940,14 @@ fn the_daemons_advise_deps_refuse_a_relative_state_dir() {
         &env,
         &clock,
         Arc::new(FakeHost::down()),
-        UpgradeSource::Launchd,
+        UpgradeSource::Apt,
     )
     .unwrap_err();
     assert!(err.message().contains("OVERLORD_STATE_DIR"), "{err}");
 }
 
 #[test]
-fn the_daemons_advise_deps_read_the_pin_the_last_run_and_the_log_under_the_state_dir() {
+fn the_daemons_advise_deps_read_the_pin_and_name_the_upgrade_job() {
     let world = World::new();
     let env = world_env(&world);
     let state = world.state_dir();
@@ -1463,8 +960,6 @@ fn the_daemons_advise_deps_read_the_pin_the_last_run_and_the_log_under_the_state
             .to_string(),
     )
     .unwrap();
-    std::fs::create_dir_all(state.join("upgrade")).unwrap();
-    std::fs::write(state.join("upgrade/last"), "1800000000 rollback 0\n").unwrap();
     let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(T0));
 
     let deps = AdviseDeps::of(
@@ -1472,7 +967,7 @@ fn the_daemons_advise_deps_read_the_pin_the_last_run_and_the_log_under_the_state
         &env,
         &clock,
         Arc::new(FakeHost::down()),
-        UpgradeSource::Launchd,
+        UpgradeSource::Apt,
     )
     .unwrap();
 
@@ -1485,151 +980,11 @@ fn the_daemons_advise_deps_read_the_pin_the_last_run_and_the_log_under_the_state
     assert_eq!(deps.state, state);
     assert_eq!(deps.cursor, state.join("upgrade-installed"));
     assert_eq!(
-        deps.job.as_ref().map(UpgradeJob::log),
-        Some(state.join("logs/upgrade.log"))
-    );
-    assert_eq!(
-        (deps.last_result)(),
-        Some(LastResult {
-            ts: 1_800_000_000,
-            target: "rollback".into(),
-            code: 0,
-        })
-    );
-    let apt = AdviseDeps::of(
-        Path::new("/db"),
-        &env,
-        &clock,
-        Arc::new(FakeHost::down()),
-        UpgradeSource::Apt,
-    )
-    .unwrap();
-    assert_eq!(
-        apt.job,
+        deps.job,
         Some(UpgradeJob::Apt {
             dir: PathBuf::from("/var/lib/overlord-upgrade")
         })
     );
-    assert_eq!(apt.source, UpgradeSource::Apt);
-}
-
-/// `rollback_run`'s deps: User asks, `hand_off` answers `answer` and records each request.
-fn rollback_deps(env: &Env, answer: Handoff) -> (UpgradeDeps, Arc<Mutex<Vec<String>>>) {
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&asked);
-    let hand_off: HandOffFn = Arc::new(move |request: String| {
-        seen.lock().unwrap().push(request);
-        let answer = answer.clone();
-        Box::pin(async move { Ok(answer) })
-    });
-    let deps = UpgradeDeps {
-        env: env.clone(),
-        exec: Arc::new(FakeExec::new()),
-        clock: Arc::new(FixedClock::new(T0)),
-        identify: Arc::new(User),
-        hand_off,
-        source: UpgradeSource::Launchd,
-        last_result: Arc::new(|| None),
-    };
-    (deps, asked)
-}
-
-#[tokio::test]
-async fn a_rollback_the_job_takes_answers_handed_off_with_its_log() {
-    let world = World::new();
-    let env = world_env(&world);
-    let (deps, asked) = rollback_deps(&env, Handoff::Taken);
-    let out = rollback_run(&deps).await.unwrap();
-    assert_eq!(
-        out,
-        json!({
-            "action": "handed-off",
-            "log": world.state_dir().join("logs/upgrade.log").to_string_lossy(),
-            "target": "rollback",
-        })
-    );
-    assert_eq!(*asked.lock().unwrap(), ["rollback"]);
-}
-
-#[tokio::test]
-async fn a_rollback_the_job_does_not_take_asks_a_person_why() {
-    let world = World::new();
-    let env = world_env(&world);
-    let (deps, asked) = rollback_deps(&env, Handoff::NotTaken("not loaded".into()));
-    let err = rollback_run(&deps).await.unwrap_err();
-    let Error::NeedsHuman { message, detail } = err else {
-        panic!("{err:?}");
-    };
-    assert_eq!(message, "not loaded");
-    assert_eq!(detail["reason"], "not loaded");
-    assert_eq!(detail["target"], "rollback");
-    assert_eq!(
-        detail["log"],
-        world
-            .state_dir()
-            .join("logs/upgrade.log")
-            .to_string_lossy()
-            .as_ref()
-    );
-    assert_eq!(*asked.lock().unwrap(), ["rollback"]);
-}
-
-/// A `/healthz` on a route of the world's network answering `status` and `body`; the env points the api port at it.
-fn healthz(world: &World, status: u16, body: &'static str) -> Env {
-    let origin = fake_origin();
-    world.env.http_routes().serve(
-        &origin,
-        HttpRoute::from_fn(move |request| {
-            if request.uri().path() != "/healthz" {
-                return json_reply(404, &[], Vec::new());
-            }
-            json_reply(
-                status,
-                &[("content-type".to_owned(), "text/plain".to_owned())],
-                body.as_bytes().to_vec(),
-            )
-        }),
-    );
-    at_origin(world.env.clone(), &origin)
-}
-
-/// `env` with overlordd's address set to `origin` (`http://host:port`).
-pub(super) fn at_origin(env: Env, origin: &str) -> Env {
-    let (host, port) = origin
-        .trim_start_matches("http://")
-        .split_once(':')
-        .unwrap();
-    env.with("OVERLORD_API_HOST", host)
-        .with("OVERLORD_API_PORT", port)
-}
-
-/// `env` with overlordd's address set to a port that refuses every connection.
-pub(super) fn at_refused_port(env: &Env) -> Env {
-    let origin = fake_origin();
-    env.http_routes().serve(&origin, HttpRoute::Refused);
-    at_origin(env.clone(), &origin)
-}
-
-#[tokio::test]
-async fn health_reads_the_commit_overlordd_names_and_nothing_else() {
-    let world = World::new();
-    let named = healthz(&world, 200, r#"{"ok":true,"commit":"abc1234"}"#);
-    assert_eq!(health_commit(&named).await.as_deref(), Some("abc1234"));
-    for (status, body) in [
-        (503, r#"{"commit":"abc1234"}"#),
-        (200, "not json"),
-        (200, r#"{"ok":true}"#),
-        // An overlordd whose omp is unusable: the upgrade onto it rolls back.
-        (
-            200,
-            r#"{"commit":null,"ok":false,"omp":"omp ≥ 19.4.0 is required"}"#,
-        ),
-    ] {
-        let env = healthz(&world, status, body);
-        assert_eq!(health_commit(&env).await, None, "{status} {body}");
-    }
-    let silent = at_refused_port(&world.env);
-    assert_eq!(health_commit(&silent).await, None);
 }
 
 #[tokio::test]
@@ -1645,7 +1000,7 @@ async fn the_daemons_rebrief_refuses_a_workspace_the_db_does_not_hold_and_the_de
         &env,
         &clock,
         Arc::new(FakeHost::down()),
-        UpgradeSource::Launchd,
+        UpgradeSource::Apt,
     )
     .unwrap();
     let err = (deps.rebrief)("/nowhere".to_owned()).await.unwrap_err();

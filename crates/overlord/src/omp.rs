@@ -250,7 +250,7 @@ pub async fn refresh_readiness(env: &Env) {
     *kept = now.map(|_| ());
 }
 
-/// Remove `<overlord root>/bin/omp` when it links to a copy of omp `overlord doctor --host --fix` once downloaded
+/// Remove `<overlord root>/bin/omp` when it links to a copy of omp that an older install downloaded
 /// (`../tools/omp-<version>/omp`) and another omp is on `PATH`: that link comes first on overlordd's `PATH` and would
 /// shadow the user's own omp. Any other `bin/omp`, or the only omp there is, is left alone. Run once at overlordd's
 /// start; whether a link was removed.

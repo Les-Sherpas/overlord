@@ -28,7 +28,7 @@ export function footerStatus(
   if (loud(upgrade)) {
     return { line: upgradeWord(upgrade), tone: "loud" };
   }
-  if (upgrade.state === "armed" || upgrade.state === "running") {
+  if (upgrade.state === "running") {
     return { line: upgradeWord(upgrade), tone: "busy" };
   }
   return { line: upgradeWord(upgrade), tone: "ok" };

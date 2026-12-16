@@ -119,7 +119,6 @@ fn node_with(exec: FakeExec) -> Node {
             exec: Arc::<FakeExec>::clone(&exec),
             snapshots: home.path().join(".snapshots"),
             sessions_root: home.path().join(".sessions"),
-            prompt: None,
             local: crate::node::local_approval::NodeLocal::with(
                 std::sync::Arc::new(crate::node::local_approval::NoConfirm),
                 &std::env::temp_dir(),

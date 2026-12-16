@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { pageBusy, reloadDecision, upgradedByHandSince } from "./reload";
+import { pageBusy, reloadDecision, upgradeRequestedSince } from "./reload";
 
 const FACTS = {
   busy: false,
-  byHand: false,
+  requested: false,
   pageBuild: "a1",
   reloadedFor: null,
   servedBuild: "b2",
@@ -11,7 +11,7 @@ const FACTS = {
 
 describe("reloadDecision", () => {
   it("stays on the build the page runs, however the worker is asked", () => {
-    expect(reloadDecision({ ...FACTS, servedBuild: "a1", byHand: true })).toBe("stay");
+    expect(reloadDecision({ ...FACTS, servedBuild: "a1", requested: true })).toBe("stay");
   });
 
   it("reloads an idle page at once onto a new build", () => {
@@ -23,11 +23,11 @@ describe("reloadDecision", () => {
   });
 
   it("reloads a manual upgrade at once, even on a busy page: its drafts are carried over", () => {
-    expect(reloadDecision({ ...FACTS, busy: true, byHand: true })).toBe("reload");
+    expect(reloadDecision({ ...FACTS, busy: true, requested: true })).toBe("reload");
   });
 
   it("does not reload again for a build this tab already reloaded onto, so a stale page cannot loop", () => {
-    expect(reloadDecision({ ...FACTS, reloadedFor: "b2", byHand: true })).toBe("stay");
+    expect(reloadDecision({ ...FACTS, reloadedFor: "b2", requested: true })).toBe("stay");
   });
 
   it("reloads again for a later build than the one the tab last reloaded onto", () => {
@@ -35,11 +35,11 @@ describe("reloadDecision", () => {
   });
 });
 
-describe("upgradedByHandSince", () => {
+describe("upgradeRequestedSince", () => {
   it("is true for a request made after the page loaded, false for one before or none", () => {
-    expect(upgradedByHandSince(1_000, 999_000)).toBe(true);
-    expect(upgradedByHandSince(998, 999_000)).toBe(false);
-    expect(upgradedByHandSince(null, 0)).toBe(false);
+    expect(upgradeRequestedSince(1_000, 999_000)).toBe(true);
+    expect(upgradeRequestedSince(998, 999_000)).toBe(false);
+    expect(upgradeRequestedSince(null, 0)).toBe(false);
   });
 });
 

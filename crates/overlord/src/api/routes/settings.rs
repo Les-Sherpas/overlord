@@ -20,14 +20,12 @@ use utoipa_axum::routes;
 use crate::api::extract::{Json, Path, Query, RawBody, decode};
 use crate::api::gate::{BodyCap, audited, read};
 use crate::api::http::{Params, param};
-use crate::api::routes::upgrade::upgrade_source;
 use crate::api::schema::{self, Project};
 use crate::api::setup::{CatalogFn, model_keys, no_tool_choice, read_catalog};
 use crate::api::{ApiError, BODY_MAX, Call, Principal, Reply, Shared, Target, Verbs, ok};
 use crate::config::row::{
     AllowlistSource, Section, SettingRow, TAB_META, is_changed, tab_of, visible_rows,
 };
-use crate::config::stored::UPGRADE_AUTO;
 use crate::config::{
     OwnVerb, Planned, Setting, Writer, control_kind, overlord_writes, plan_set, plan_unset, reread,
     settings, user_decides, written_detail,
@@ -458,10 +456,6 @@ async fn setting_set(
     if let Some(answer) = write_node_exec(&call, &project, &id, Some(&value)).await? {
         let detail = written_detail(false, control_kind(&answer.row.control), &value);
         return Ok(ok(answer)?.detail(detail));
-    }
-    if id == UPGRADE_AUTO && value == "on" {
-        // Only the upgrade job installs a release and restarts overlord; a host that installs them itself never arms one.
-        upgrade_source(&call.deps).ensure_launchd("Upgrade automatically")?;
     }
     if vigie_owns(&call, &project, &id).await? {
         let path = format!("/settings/{}", encode_uri_component(&id));

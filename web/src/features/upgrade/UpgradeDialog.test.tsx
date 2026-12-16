@@ -11,17 +11,15 @@ import { UpgradeDialog } from "./UpgradeDialog";
 
 const CHECKED = 1_800_000_000;
 const CURRENT: UpgradeStatus = {
-  auto: false,
   check_error: null,
   checked_ts: CHECKED,
-  fire_ts: null,
-  host_managed: null,
+  host_says: "Upgrade now installs the release on this server at once, with apt.",
   installs_now: true,
   log_tail: null,
   installed: "0.4.0",
   installed_commit: "a".repeat(40),
   installed_why: null,
-  requested_by_hand_ts: null,
+  last_requested_ts: null,
   latest: "0.4.0",
   notes_url: "https://github.com/Les-Sherpas/overlord/releases/tag/v0.4.0",
   outcome: null,
@@ -101,9 +99,6 @@ describe("Check now", () => {
     await user.click(within(dialog).getByRole("button", { name: "Check now" }));
     const checking = await within(dialog).findByRole("button", { name: "Checking…" });
     expect(disabled(checking)).toBe(true);
-    expect(disabled(within(dialog).getByRole("switch", { name: "Upgrade automatically" }))).toBe(
-      true,
-    );
     resolve(FOUND);
     expect(
       await within(dialog).findByText("Release 0.5.0 is out; 0.4.0 is installed."),
@@ -196,19 +191,18 @@ describe("Upgrade now", () => {
   });
 });
 
-describe("where this app arms no countdown", () => {
+describe("where upgrades come from", () => {
   const APT =
     "Upgrade now installs the release on this server at once, with apt; apt also installs each new release by itself every night (unattended-upgrades).";
   const IMAGE =
     "Upgrades come from the host: this runs from a container image, so a new release is a new image.";
 
-  it("offers Upgrade now on an apt server and says apt also upgrades it every night, without the switch", async () => {
+  it("offers Upgrade now on an apt server and says apt also upgrades it every night", async () => {
     const user = userEvent.setup();
-    status = { ...FOUND, host_managed: APT };
+    status = { ...FOUND, host_says: APT };
     renderDialog();
     const dialog = await screen.findByRole("dialog", { name: "Upgrade" });
     expect(dialog.textContent).toContain(APT);
-    expect(within(dialog).queryByRole("switch", { name: "Upgrade automatically" })).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "Upgrade now" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(calls).toContainEqual({
@@ -219,8 +213,8 @@ describe("where this app arms no countdown", () => {
     });
   });
 
-  it("shows where upgrades come from instead of Upgrade now and the switch where no job installs them", async () => {
-    status = { ...FOUND, host_managed: IMAGE, installs_now: false };
+  it("shows where upgrades come from instead of Upgrade now where no job installs them", async () => {
+    status = { ...FOUND, host_says: IMAGE, installs_now: false };
     renderDialog();
     const dialog = await screen.findByRole("dialog", { name: "Upgrade" });
     expect(
@@ -228,16 +222,7 @@ describe("where this app arms no countdown", () => {
     ).toBeTruthy();
     expect(dialog.textContent).toContain(IMAGE);
     expect(within(dialog).queryByRole("button", { name: "Upgrade now" })).toBeNull();
-    expect(within(dialog).queryByRole("switch", { name: "Upgrade automatically" })).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Check now" })).toBeTruthy();
-  });
-
-  it("keeps Upgrade now and the switch where this app upgrades itself", async () => {
-    status = FOUND;
-    renderDialog();
-    const dialog = await screen.findByRole("dialog", { name: "Upgrade" });
-    expect(await within(dialog).findByRole("button", { name: "Upgrade now" })).toBeTruthy();
-    expect(within(dialog).getByRole("switch", { name: "Upgrade automatically" })).toBeTruthy();
   });
 });
 
@@ -272,16 +257,6 @@ describe("the state's sentence", () => {
       "a failed upgrade, without the outcome's prefix",
       { outcome: "failed: exit 1", state: "failed", target: "0.5.0" },
       "The upgrade to 0.5.0 failed (exit 1). Upgrade now tries it again.",
-    ],
-    [
-      "an upgrade armed for the next check",
-      { fire_ts: null, state: "armed", target: "0.5.0" },
-      "Upgrading to 0.5.0 at the next check.",
-    ],
-    [
-      "an upgrade armed for a time",
-      { fire_ts: CHECKED + 3600, state: "armed", target: "0.5.0" },
-      `Upgrading to 0.5.0 at ${clockTime((CHECKED + 3600) * 1000)}.`,
     ],
     [
       "an install with no release version, and why",

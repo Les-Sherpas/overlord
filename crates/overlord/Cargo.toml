@@ -14,7 +14,6 @@ path = "src/main.rs"
 [dependencies]
 overlord-core = { workspace = true, features = ["rt"] }
 overlord-github-app-key.workspace = true
-overlord-release-signature.workspace = true
 overlord-node-proto.workspace = true
 frizbee.workspace = true
 overlord-db.workspace = true
@@ -54,8 +53,6 @@ similar.workspace = true
 # The todo list's `titleKey` (todo/dedupe.rs): NFKD before the marks go.
 unicode-normalization.workspace = true
 tempfile.workspace = true
-# The self-upgrade's LaunchAgent template check: comments and layout ignored (`upgrade::run`).
-plist.workspace = true
 # The cron trigger: crontab expressions on the Europe/Paris wall clock.
 croner.workspace = true
 shlex.workspace = true
@@ -93,23 +90,13 @@ yaml-rust2.workspace = true
 # 2xx JSON answer against the OpenAPI document's schema for it.
 jsonschema.workspace = true
 schemars.workspace = true
-# The local memory's embeddings and rerank (`memory::local_model`): ONNX models on the CPU, in-process. The ONNX
-# Runtime linkage is per target below.
-fastembed.workspace = true
-toml = "1"
-
-# The self-upgrade's Keychain read (`upgrade::release`).
-[target.'cfg(target_os = "macos")'.dependencies]
-security-framework.workspace = true
-# ONNX Runtime linked in: pyke's prebuilt macOS arm64 build, fetched at build time.
-fastembed = { workspace = true, features = ["ort-download-binaries-rustls-tls"] }
-
-# Linux loads ONNX Runtime at run time (`memory::local_model`): pyke's prebuilt one needs glibc 2.38, past Debian
-# bookworm's; Microsoft's release build (glibc 2.28) ships beside the binary in the image. `ort` is named only for
-# `init_from`, which loads a library from an existing path instead of panicking on a missing one.
-[target.'cfg(target_os = "linux")'.dependencies]
+# The local memory's embeddings and rerank (`memory::local_model`): ONNX models on the CPU, in-process. ONNX Runtime
+# is loaded at run time: pyke's prebuilt one needs glibc 2.38, past Debian bookworm's; Microsoft's release build
+# (glibc 2.28) ships beside the binary in the image. `ort` is named only for `init_from`, which loads a library from an
+# existing path instead of panicking on a missing one.
 fastembed = { workspace = true, features = ["ort-load-dynamic"] }
 ort.workspace = true
+toml = "1"
 
 [dev-dependencies]
 overlord-testkit.workspace = true

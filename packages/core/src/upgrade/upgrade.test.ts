@@ -1,20 +1,17 @@
 import type { UpgradeStatus } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
-import { clockTime } from "../time";
 import { canUpgrade, summary, upgradeWord } from "./upgrade";
 
 const AVAILABLE: UpgradeStatus = {
-  auto: false,
   check_error: null,
   checked_ts: 1_800_000_000,
-  fire_ts: null,
-  host_managed: null,
+  host_says: "Upgrade now installs the release on this server at once, with apt.",
   installs_now: true,
   log_tail: null,
   installed: "0.3.0",
   installed_commit: "a".repeat(40),
   installed_why: null,
-  requested_by_hand_ts: null,
+  last_requested_ts: null,
   latest: "0.4.0",
   notes_url: "https://github.com/Les-Sherpas/overlord/releases/tag/v0.4.0",
   outcome: null,
@@ -30,9 +27,6 @@ describe("upgradeWord", () => {
     expect(upgradeWord({ ...AVAILABLE, state: "current", target: null })).toBe("Up to date");
     expect(upgradeWord({ ...AVAILABLE, state: "failed" })).toBe("Upgrade failed");
     expect(upgradeWord({ ...AVAILABLE, requested_ts: 1, state: "running" })).toBe("Upgrading…");
-    expect(upgradeWord({ ...AVAILABLE, fire_ts: 1_800_000_600, state: "armed" })).toBe(
-      `Upgrading at ${clockTime(1_800_000_600_000)}`,
-    );
     expect(upgradeWord({ ...AVAILABLE, installed: null, state: "unknown", target: null })).toBe(
       "Version unknown",
     );
@@ -53,15 +47,12 @@ describe("canUpgrade", () => {
   it("offers Upgrade now for what can be installed, and only where an upgrade job installs releases", () => {
     expect(canUpgrade(AVAILABLE)).toBe(true);
     expect(canUpgrade({ ...AVAILABLE, state: "failed" })).toBe(true);
-    expect(canUpgrade({ ...AVAILABLE, fire_ts: 1_800_000_600, state: "armed" })).toBe(true);
     expect(canUpgrade({ ...AVAILABLE, state: "current", target: null })).toBe(false);
     expect(canUpgrade({ ...AVAILABLE, requested_ts: 1, state: "running" })).toBe(false);
-    // An apt server: apt upgrades it nightly, and Upgrade now asks its upgrade unit at once.
-    expect(canUpgrade({ ...AVAILABLE, host_managed: "apt also installs…" })).toBe(true);
     expect(
       canUpgrade({
         ...AVAILABLE,
-        host_managed: "Upgrades come from the host.",
+        host_says: "Upgrades come from the host.",
         installs_now: false,
       }),
     ).toBe(false);

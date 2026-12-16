@@ -153,7 +153,7 @@ const ENV = { CI_PIPELINE_EVENT: "tag", GH_APP_ID: "4242", GH_APP_PEM: PEM };
 describe("main", () => {
   it("asks GitHub for exactly the repositories and permissions named, and writes the token 0600", async () => {
     dir = await mkdtemp(join(tmpdir(), "gh-app-token-"));
-    const out = join(dir, ".ci-tokens/tap-write");
+    const out = join(dir, ".ci-tokens/write-token");
     const { calls, fetch } = github({
       permissions: { contents: "write", metadata: "read" },
       repositories: [{ name: "homebrew-tap" }],

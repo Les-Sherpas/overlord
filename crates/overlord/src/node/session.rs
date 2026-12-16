@@ -49,7 +49,7 @@ use overlord_node_proto::{
     SessionEvent, SpawnBody, StopBody, StopMode,
 };
 
-use super::approval::{NodeApprovals, PasswordPrompt};
+use super::approval::NodeApprovals;
 use super::follow::Follow;
 use super::lease::EpochFloor;
 use super::local_approval::NodeLocal;
@@ -173,8 +173,6 @@ pub struct NodeSessionsConfig {
     pub snapshots: PathBuf,
     /// This machine's omp sessions root (`<agent dir>/sessions`), where a move reads and writes a transcript.
     pub sessions_root: PathBuf,
-    /// How an approved command's `sudo` asks for the password on this node ([`PasswordPrompt::for_node`]).
-    pub prompt: Option<PasswordPrompt>,
     /// The node's own confirm of what the central asks it to run, and its `node exec` audit log
     /// ([`NodeLocal::for_node`]).
     pub local: NodeLocal,
@@ -198,7 +196,6 @@ impl NodeSessions {
             exec,
             snapshots,
             sessions_root,
-            prompt,
             local,
             vault,
             follow,
@@ -209,7 +206,6 @@ impl NodeSessions {
             Arc::clone(&uplink),
             Arc::clone(&exec),
             Arc::clone(&clock),
-            prompt,
             Arc::clone(&local.approver),
             env,
         );

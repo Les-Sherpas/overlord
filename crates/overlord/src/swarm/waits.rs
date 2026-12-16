@@ -169,13 +169,8 @@ pub fn parse_fact(text: &str, own: Option<&GithubRepo>) -> Result<Fact, Error> {
 
 /// Whether Les-Sherpas/overlord has `sha` as a commit (GitHub's commits API), read as `app` first when given: the only
 /// shas a `live:<sha>` wait can ever see.
-pub fn sha_in_overlord(
-    exec: &dyn Exec,
-    env: &overlord_core::Env,
-    app: Option<&GhAuth>,
-    sha: &str,
-) -> bool {
-    release::commit_exists(exec, env, app, sha)
+pub fn sha_in_overlord(exec: &dyn Exec, app: Option<&GhAuth>, sha: &str) -> bool {
+    release::commit_exists(exec, app, sha)
 }
 
 /// Refused unless `agent` holds the open ticket `slug` (TS's `startSubject` claim, under the light model).
@@ -544,7 +539,6 @@ fn folded(repo: Option<&GithubRepo>) -> Option<String> {
 #[derive(Debug, Clone)]
 struct Ship {
     pin: Option<String>,
-    env: overlord_core::Env,
     app: Option<GhAuth>,
 }
 
@@ -560,7 +554,6 @@ impl Ship {
         Ship {
             pin: overlord_core::version::read_pin(&overlord_core::version::version_file(env))
                 .commit,
-            env: env.clone(),
             app,
         }
     }
@@ -574,13 +567,13 @@ impl Ship {
         let Some(pin) = &self.pin else {
             return false;
         };
-        release::contains(exec, &self.env, self.app.as_ref(), pin, sha) == Some(true)
+        release::contains(exec, self.app.as_ref(), pin, sha) == Some(true)
     }
 
     /// Whether an overlord commit runs where it ships; none when GitHub cannot say what it changes. Blocking: GitHub
     /// is asked through `exec`.
     fn sha_live(&self, exec: &dyn Exec, sha: &str) -> Option<bool> {
-        let files = release::files_of(exec, &self.env, self.app.as_ref(), sha)?;
+        let files = release::files_of(exec, self.app.as_ref(), sha)?;
         Some(self.runs_at(exec, ships_in_image(&files), sha))
     }
 

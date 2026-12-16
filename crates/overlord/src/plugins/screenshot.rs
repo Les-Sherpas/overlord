@@ -90,8 +90,8 @@ const PATH_NAMES: [&str; 5] = [
     "chrome",
 ];
 
-/// The Chrome for Testing omp downloads (`~/.omp/puppeteer/chrome/<platform>-<version>/<folder>/<binary>`), the newest
-/// version first.
+/// The Chrome for Testing omp downloads (`~/.omp/puppeteer/chrome/<platform>-<version>/chrome-linux64/chrome`), the
+/// newest version first.
 fn omp_chromes(home: &Path) -> Vec<PathBuf> {
     let root = home.join(".omp/puppeteer/chrome");
     let Ok(read) = std::fs::read_dir(&root) else {
@@ -102,19 +102,12 @@ fn omp_chromes(home: &Path) -> Vec<PathBuf> {
     versions.reverse();
     versions
         .into_iter()
-        .flat_map(|version| {
-            [
-                "chrome-linux64/chrome",
-                "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-                "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-            ]
-            .map(|tail| version.join(tail))
-        })
+        .map(|version| version.join("chrome-linux64/chrome"))
         .collect()
 }
 
 /// A Chrome that `plugin screenshot` runs: `plugins.chrome` (`OVERLORD_CHROME`), else the one omp downloaded, else one on
-/// `PATH`, else the macOS application. The error names every place that was looked in.
+/// `PATH`. The error names every place that was looked in.
 pub fn find_chrome(env: &Env) -> Result<PathBuf, Error> {
     use crate::config::daemon::daemon_setting;
     use crate::doctor::host::find_program;
@@ -144,11 +137,6 @@ pub fn find_chrome(env: &Env) -> Result<PathBuf, Error> {
         }
     }
     searched.push(format!("PATH: none of {}", PATH_NAMES.join(", ")));
-    let mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-    if let Some(found) = find_program(env, mac) {
-        return Ok(found);
-    }
-    searched.push(mac.to_owned());
     Err(Error::refused(format!(
         "no Chrome to take the screenshot with. Looked in: {}. Install Chrome or Chromium, or name one with \
          `overlord config set {CHROME_ID} /path/to/chrome` (or {CHROME_ENV}); on a server the docker `chrome` profile \

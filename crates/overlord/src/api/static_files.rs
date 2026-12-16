@@ -20,7 +20,7 @@ pub async fn serve(deps: &Shared, req: Request) -> Response {
             if dist {
                 "no such route"
             } else {
-                "no web bundle: set OVERLORD_WEB_DIST or install one (packaging/macos)"
+                "no web bundle: set OVERLORD_WEB_DIST or install one"
             },
         )
     };

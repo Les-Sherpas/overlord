@@ -1,7 +1,6 @@
 //! The upgrade as the web app drives it: one status read (the installed version, the newest release as the last
-//! check found it, the open row, `upgrade.auto` on the host workspace the advise cron runs for), and the user's three
-//! buttons. Reads never ask GitHub: the advise pass does, at start and every six hours, and Check now and
-//! `overlord upgrade` on demand.
+//! check found it, the open row), and the user's two buttons. Reads never ask GitHub: the advise pass does, at start and
+//! every six hours, and Check now and `overlord upgrade` on demand.
 
 use std::fmt;
 use std::io::{Read, Seek, SeekFrom};
@@ -16,18 +15,12 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::advise::{LastFn, settle_open};
-use super::channel::{Channel, channel_in};
 use super::queue::UpgradeJob;
 use super::release::{Latest, cached, check, is_newer};
-use super::run::{
-    HandOffFn, UpgradeCancelled, UpgradeDeps, User, cancelled_on, real_hand_off, real_last_result,
-    request_hand_off,
-};
+use super::run::{HandOffFn, UpgradeDeps, User, real_hand_off, real_last_result, request_hand_off};
 use super::source::UpgradeSource;
 use super::store::{Upgrade, last_for, latest as newest_upgrade, open_upgrade};
-use crate::config::stored::{AUTO_CHOICES, AUTO_DEFAULT, UPGRADE_AUTO};
 use crate::github_app::daemon::GhAuth;
-use crate::store::stored::stored_choice;
 use crate::store::workspaces::host_workspace;
 
 /// Who a status read settles the open row as.
@@ -43,7 +36,6 @@ pub enum UpgradeState {
     Unknown,
     Current,
     Available,
-    Armed,
     Running,
     Failed,
 }
@@ -51,21 +43,16 @@ pub enum UpgradeState {
 /// The status the web shows.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct UpgradeStatus {
-    pub auto: bool,
     /// When GitHub was last asked; `None` when never on this install.
     #[schema(required = true)]
     pub checked_ts: Option<f64>,
     /// Why the last check failed.
     #[schema(required = true)]
     pub check_error: Option<String>,
-    #[schema(required = true)]
-    pub fire_ts: Option<f64>,
-    /// Set when this app arms no countdown (apt on a server, the container image, a host's own install): the sentence
-    /// the web shows instead of its Upgrade automatically switch. `None` on macOS, whose upgrade job arms them.
-    #[schema(required = true)]
-    pub host_managed: Option<String>,
-    /// Whether Upgrade now hands a release to an upgrade job here: the `LaunchAgent` on macOS, the root
-    /// `overlord-upgrade.service` on an apt server.
+    /// Where this host's releases come from ([`UpgradeSource::host_says`]): the sentence the web shows.
+    pub host_says: String,
+    /// Whether Upgrade now hands a release to an upgrade job here: the root `overlord-upgrade.service` on an apt
+    /// server, the host's `overlord-stack-follow.service` on a stack.
     pub installs_now: bool,
     /// The last lines of the upgrade job's log, verbatim, while an upgrade runs or once it failed; `None` otherwise or
     /// when the log is missing.
@@ -86,30 +73,27 @@ pub struct UpgradeStatus {
     pub notes_url: Option<String>,
     #[schema(required = true)]
     pub outcome: Option<String>,
-    /// The host workspace, whose `upgrade.auto` the advise cron reads.
+    /// The host workspace the advise cron runs for.
     pub workspace: String,
     #[schema(required = true)]
     pub requested_ts: Option<f64>,
     #[schema(inline)]
     pub state: UpgradeState,
-    /// What Upgrade now installs, or what is armed or running.
+    /// What Upgrade now installs, or what is running.
     #[schema(required = true)]
     pub target: Option<String>,
-    /// When a person (`overlord upgrade`, the web's Upgrade now) requested the newest upgrade; `None` when overlordd's
-    /// countdown fired it or none was ever requested. The web reloads onto a new build at once after such an upgrade,
-    /// and waits for a safe moment after an automatic one.
+    /// When the newest upgrade was requested (`overlord upgrade`, the web's Upgrade now); `None` when none ever was.
+    /// The web reloads onto a new build at once after such an upgrade.
     #[schema(required = true)]
-    pub requested_by_hand_ts: Option<f64>,
+    pub last_requested_ts: Option<f64>,
 }
 
 /// What a status read stands on.
 #[derive(Debug, Clone)]
 pub struct StatusInput {
     pub workspace: String,
-    /// `upgrade.auto` as it counts: always off where this app arms no countdown.
-    pub auto: bool,
     /// [`UpgradeSource::host_says`].
-    pub host_managed: Option<&'static str>,
+    pub host_says: &'static str,
     /// [`UpgradeSource::installs_now`].
     pub installs_now: bool,
     /// The upgrade job's log end ([`log_tail`]), shown while running or failed.
@@ -123,15 +107,13 @@ pub struct StatusInput {
     pub newest: Option<Upgrade>,
 }
 
-/// The state the web shows; the first that holds wins: running, armed, unknown, current, failed, available.
+/// The state the web shows; the first that holds wins: running, unknown, current, failed, available.
 pub fn status_of(input: StatusInput) -> UpgradeStatus {
     let release = input.latest.as_ref().and_then(|l| l.release.clone());
     let mut s = UpgradeStatus {
-        auto: input.auto,
         checked_ts: input.latest.as_ref().map(|l| l.checked_ts),
         check_error: input.latest.as_ref().and_then(|l| l.error.clone()),
-        fire_ts: None,
-        host_managed: input.host_managed.map(str::to_owned),
+        host_says: input.host_says.to_owned(),
         installs_now: input.installs_now,
         log_tail: None,
         installed: input.pin.version.clone(),
@@ -144,22 +126,13 @@ pub fn status_of(input: StatusInput) -> UpgradeStatus {
         requested_ts: None,
         state: UpgradeState::Unknown,
         target: None,
-        requested_by_hand_ts: input
-            .newest
-            .as_ref()
-            .filter(|row| row.by_hand())
-            .and_then(|row| row.requested_ts),
+        last_requested_ts: input.newest.as_ref().and_then(|row| row.requested_ts),
     };
     if let Some(open) = &input.open {
         s.target = Some(open.target.clone());
-        if open.requested_ts.is_some() {
-            s.requested_ts = open.requested_ts;
-            s.state = UpgradeState::Running;
-            s.log_tail = input.log_tail;
-        } else {
-            s.fire_ts = open.fire_ts;
-            s.state = UpgradeState::Armed;
-        }
+        s.requested_ts = open.requested_ts;
+        s.state = UpgradeState::Running;
+        s.log_tail = input.log_tail;
         return s;
     }
     let Some(release) = release else {
@@ -219,11 +192,11 @@ impl PanelDeps {
             state,
             pin: Arc::new(move || read_pin(&version_file(&pin_env))),
             exec: Arc::new(RealExec::new(env.clone())),
-            hand_off: real_hand_off(env, Arc::clone(&clock), source),
+            hand_off: real_hand_off(Arc::clone(&clock), source),
             source,
             clock,
-            last_result: real_last_result(env, source),
-            job: UpgradeJob::of(source, env)?,
+            last_result: real_last_result(source),
+            job: UpgradeJob::of(source),
         })
     }
 }
@@ -265,16 +238,14 @@ pub fn read_status(db: &Db, deps: &PanelDeps) -> Result<UpgradeStatus, Error> {
         deps.clock.now(),
         READ,
     )?;
-    let latest = cached(&deps.state, channel_in(db, &workspace)?);
-    let auto = deps.source.host_says().is_none()
-        && stored_choice(db, &workspace, UPGRADE_AUTO, &AUTO_CHOICES, AUTO_DEFAULT)? == "on";
+    let latest = cached(&deps.state);
     let last = match latest.as_ref().and_then(|l| l.release.as_ref()) {
         Some(r) => last_for(db, &r.version)?,
         None => None,
     };
     let open = open_upgrade(db)?;
     // Only a running or a failed upgrade shows its log: the file is read for those alone.
-    let shows_log = open.as_ref().is_some_and(|o| o.requested_ts.is_some())
+    let shows_log = open.is_some()
         || last
             .as_ref()
             .and_then(|l| l.outcome.as_deref())
@@ -286,8 +257,7 @@ pub fn read_status(db: &Db, deps: &PanelDeps) -> Result<UpgradeStatus, Error> {
         .and_then(|job| log_tail(&job.log()));
     Ok(status_of(StatusInput {
         workspace,
-        auto,
-        host_managed: deps.source.host_says(),
+        host_says: deps.source.host_says(),
         installs_now: deps.source.installs_now(),
         log_tail,
         pin,
@@ -367,30 +337,11 @@ pub async fn upgrade_now(
     })
 }
 
-/// Check now: ask `channel` for the newest release as the advise pass does, the answer (or its failure) kept in
+/// Check now: ask GitHub for the newest release as the advise pass does, the answer (or its failure) kept in
 /// `<state>/upgrade/latest.json` for every reader. Nothing is handed off. Blocks on `gh`: run it off the async workers
 /// and without the db.
-pub fn check_now(deps: &PanelDeps, app: Option<&GhAuth>, channel: Channel) -> Latest {
-    check(
-        deps.exec.as_ref(),
-        &deps.env,
-        app,
-        channel,
-        &deps.state,
-        deps.clock.now(),
-    )
-}
-
-/// Cancel countdown: `overlord upgrade --cancel` as `by`.
-pub fn cancel_now(db: &Db, by: &str, deps: &PanelDeps) -> Result<UpgradeCancelled, Error> {
-    cancelled_on(
-        db,
-        &deps.env,
-        by,
-        (deps.pin)().version.as_deref(),
-        &deps.last_result,
-        deps.clock.now(),
-    )
+pub fn check_now(deps: &PanelDeps, app: Option<&GhAuth>) -> Latest {
+    check(deps.exec.as_ref(), app, &deps.state, deps.clock.now())
 }
 
 #[cfg(test)]
@@ -411,13 +362,11 @@ mod tests {
         }
     }
 
-    fn row(outcome: Option<&str>, fire: Option<f64>, requested: Option<f64>) -> Upgrade {
+    fn row(outcome: Option<&str>, requested: Option<f64>) -> Upgrade {
         Upgrade {
             id: 1,
             target: "0.4.0".into(),
             by: "t".into(),
-            armed_ts: fire.map(|f| f - 600.0),
-            fire_ts: fire,
             requested_ts: requested,
             outcome: outcome.map(str::to_owned),
             outcome_ts: None,
@@ -429,7 +378,6 @@ mod tests {
     fn latest(version: Option<&str>) -> Latest {
         Latest {
             checked_ts: T0,
-            channel: Channel::Repository,
             release: version.map(|v| Release {
                 version: v.into(),
                 tag: format!("v{v}"),
@@ -442,8 +390,7 @@ mod tests {
     fn base() -> StatusInput {
         StatusInput {
             workspace: "/test/r".into(),
-            auto: false,
-            host_managed: None,
+            host_says: "hosted",
             installs_now: true,
             log_tail: Some("apt said".into()),
             pin: pin_of(Some("0.3.0")),
@@ -457,20 +404,15 @@ mod tests {
     #[test]
     fn the_log_tail_shows_while_running_and_once_failed_only() {
         let running = status_of(StatusInput {
-            open: Some(row(None, None, Some(T0))),
+            open: Some(row(None, Some(T0))),
             ..base()
         });
         assert_eq!(running.log_tail.as_deref(), Some("apt said"));
         let failed = status_of(StatusInput {
-            last: Some(row(Some("failed: exit 100"), None, None)),
+            last: Some(row(Some("failed: exit 100"), None)),
             ..base()
         });
         assert_eq!(failed.log_tail.as_deref(), Some("apt said"));
-        let armed = status_of(StatusInput {
-            open: Some(row(None, Some(T0 + 600.0), None)),
-            ..base()
-        });
-        assert_eq!(armed.log_tail, None);
         assert_eq!(status_of(base()).log_tail, None);
         assert!(status_of(base()).installs_now);
     }
@@ -498,22 +440,14 @@ mod tests {
     }
 
     #[test]
-    fn a_row_handed_to_the_mac_is_running_and_an_armed_one_armed() {
+    fn a_row_handed_to_the_job_is_running() {
         let s = status_of(StatusInput {
-            open: Some(row(None, None, Some(T0))),
+            open: Some(row(None, Some(T0))),
             ..base()
         });
         assert_eq!(
             (s.state, s.requested_ts, s.target.as_deref()),
             (UpgradeState::Running, Some(T0), Some("0.4.0"))
-        );
-        let s = status_of(StatusInput {
-            open: Some(row(None, Some(T0 + 600.0), None)),
-            ..base()
-        });
-        assert_eq!(
-            (s.state, s.fire_ts),
-            (UpgradeState::Armed, Some(T0 + 600.0))
         );
     }
 
@@ -529,7 +463,7 @@ mod tests {
             Some("https://github.com/Les-Sherpas/overlord/releases/tag/v0.4.0")
         );
         let s = status_of(StatusInput {
-            last: Some(row(Some("failed: exit 1"), None, None)),
+            last: Some(row(Some("failed: exit 1"), None)),
             ..base()
         });
         assert_eq!(s.state, UpgradeState::Failed);
@@ -575,30 +509,12 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_row_names_its_request_time_only_when_a_person_asked_for_it() {
-        let by = |who: &str| Upgrade {
-            by: who.into(),
-            ..row(Some("landed"), None, Some(T0))
-        };
+    fn the_newest_row_names_its_request_time() {
         let s = status_of(StatusInput {
-            newest: Some(by("user")),
+            newest: Some(row(Some("landed"), Some(T0))),
             ..base()
         });
-        assert_eq!(s.requested_by_hand_ts, Some(T0));
-        let s = status_of(StatusInput {
-            newest: Some(by(super::super::store::COUNTDOWN_BY)),
-            ..base()
-        });
-        assert_eq!(s.requested_by_hand_ts, None);
-        let armed = Upgrade {
-            by: "user".into(),
-            ..row(None, Some(T0 + 600.0), None)
-        };
-        let s = status_of(StatusInput {
-            newest: Some(armed),
-            ..base()
-        });
-        assert_eq!(s.requested_by_hand_ts, None);
-        assert_eq!(status_of(base()).requested_by_hand_ts, None);
+        assert_eq!(s.last_requested_ts, Some(T0));
+        assert_eq!(status_of(base()).last_requested_ts, None);
     }
 }

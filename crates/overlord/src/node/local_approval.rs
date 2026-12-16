@@ -4,10 +4,9 @@
 //! every approved machine change ([`super::approval`]) waits for this confirm, and runs only when the user approves it
 //! here.
 //!
-//! - [`LocalConfirm`]: the dialog. Where the node reaches the Mac's helper ([`MacHelper::for_node`]: beside a native
-//!   node's executable, or its socket for a node in a container on a Mac), [`MacHelper`] runs its `confirm`, the full
-//!   text on its stdin (never its argv); elsewhere, and in every test process, [`NoConfirm`] answers
-//!   [`Confirmed::Unavailable`].
+//! - [`LocalConfirm`]: the dialog. Where the node reaches the Mac's helper ([`MacHelper::for_node`]: the socket of a
+//!   node in a container on a Mac), [`MacHelper`] runs its `confirm`, the full text on its stdin (never its argv);
+//!   elsewhere, and in every test process, [`NoConfirm`] answers [`Confirmed::Unavailable`].
 //! - [`LocalApprover`]: one dialog at a time, each within its caller's time, the wait for an earlier one included.
 //! - [`NodeLocal`]: what the node daemon gives its sessions: the approver and the `node exec` audit log's path.
 
@@ -38,7 +37,7 @@ pub enum Confirmed {
     Cancelled,
     /// Nobody answered in time.
     TimedOut,
-    /// No confirm can be drawn here: not macOS, no helper, no Touch ID nor Mac password, a test process.
+    /// No confirm can be drawn here: no helper socket, a test process.
     Unavailable,
 }
 
@@ -64,7 +63,7 @@ pub trait LocalConfirm: Send + Sync + fmt::Debug {
     ) -> Pending<'a, Confirmed>;
 }
 
-/// No dialog can be drawn: off macOS, a build without the helper, a test process.
+/// No dialog can be drawn: no helper socket, a test process.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoConfirm;
 
@@ -92,7 +91,7 @@ impl LocalConfirm for MacHelper {
     }
 }
 
-/// `overlord-vault-helper confirm`'s answer from its exit: 0 approved; 1 denied, or cancelled when its stderr says
+/// The helper's `confirm` answer from its exit: 0 approved; 1 denied, or cancelled when its stderr says
 /// so; 2 timed out; 4 unavailable, as is 64 (a helper that does not know `confirm`). Anything else is denied: nothing
 /// runs on an answer the node cannot read.
 fn from_exit(code: Option<i32>, stderr: &str) -> Confirmed {

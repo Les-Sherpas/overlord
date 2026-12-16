@@ -1,5 +1,5 @@
-//! The workspace's one `upgrade` pin, from what the advisor saw: a newer release while nothing is armed, the countdown
-//! while one is, the upgrade job's run, or the last failure. The title says which; a failure's body says why and where
+//! The workspace's one `upgrade` pin, from what the advisor saw: a newer release, the upgrade job's run, or the last
+//! failure. The title says which; a failure's body says why and where
 //! its log is. The body never runs past `NOTE_MAX`, and the command is always the one thing to do next.
 
 use overlord_core::json::slice_utf16;
@@ -14,7 +14,6 @@ use crate::pins::{NOTE_MAX, PinInput, fit_title};
 pub struct PinRow {
     pub requested_ts: Option<f64>,
     pub target: String,
-    pub fire_ts: Option<f64>,
     pub outcome: Option<String>,
 }
 
@@ -25,7 +24,7 @@ pub struct PinState<'a> {
     /// The newest release, when it is newer than the installed version.
     pub newer: Option<&'a str>,
     pub open: Option<PinRow>,
-    /// The newest row for `newer`: a failed or cancelled one keeps its own pin.
+    /// The newest row for `newer`: a failed one keeps its own pin.
     pub last: Option<PinRow>,
     pub now: f64,
     /// The upgrade job, whose place and log a run's and a failure's pin name; `None` where none installs releases
@@ -55,28 +54,15 @@ fn pin(cmd: Option<String>, level: Level, title: &str, text: &str) -> Want {
 
 /// The `upgrade` pin for this state.
 pub fn pin_for(s: &PinState<'_>) -> Want {
-    let cancel = "overlord upgrade --cancel".to_owned();
     let place = s.job.map_or("here", UpgradeJob::place);
     if let Some(open) = &s.open {
-        if let Some(requested) = open.requested_ts {
-            return pin(
-                None,
-                Level::Low,
-                &format!(
-                    "Overlord upgrade to {} running {place} since {}",
-                    open.target,
-                    hhmm(requested)
-                ),
-                "",
-            );
-        }
         return pin(
-            Some(cancel),
-            Level::Medium,
+            None,
+            Level::Low,
             &format!(
-                "Overlord upgrades itself to {} at {}",
+                "Overlord upgrade to {} running {place} since {}",
                 open.target,
-                hhmm(open.fire_ts.unwrap_or(s.now))
+                hhmm(open.requested_ts.unwrap_or(s.now))
             ),
             "",
         );
@@ -103,14 +89,6 @@ pub fn pin_for(s: &PinState<'_>) -> Want {
             &format!("{why}\n\nLog: `{log}`"),
         );
     }
-    if outcome.starts_with("cancelled") {
-        return pin(
-            manual,
-            Level::Low,
-            &format!("Overlord upgrade to {newer} {outcome}, not fired"),
-            "",
-        );
-    }
     pin(
         manual,
         Level::Low,
@@ -127,9 +105,8 @@ mod tests {
 
     use super::*;
 
-    static MAC: LazyLock<UpgradeJob> = LazyLock::new(|| UpgradeJob::Launchd {
-        state: PathBuf::from("/s"),
-        label: "io.spare-cycles.overlord.upgrade".into(),
+    static MAC: LazyLock<UpgradeJob> = LazyLock::new(|| UpgradeJob::MacNode {
+        dir: PathBuf::from("/s"),
     });
     static APT: LazyLock<UpgradeJob> = LazyLock::new(|| UpgradeJob::Apt {
         dir: PathBuf::from("/var/lib/overlord-upgrade"),
@@ -150,7 +127,6 @@ mod tests {
         PinRow {
             requested_ts: requested,
             target: "0.4.0".into(),
-            fire_ts: Some(600.0),
             outcome: outcome.map(str::to_owned),
         }
     }
@@ -188,14 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn the_countdown_offers_cancel_and_the_run_offers_nothing() {
-        let armed = pin_for(&state(Some("0.4.0"), Some(row(None, None)), None));
-        assert_eq!(text(&armed).1, Some("overlord upgrade --cancel"));
-        assert!(
-            text(&armed)
-                .0
-                .starts_with("Overlord upgrades itself to 0.4.0 at ")
-        );
+    fn the_run_offers_nothing() {
         let running = pin_for(&state(Some("0.4.0"), Some(row(Some(5.0), None)), None));
         assert_eq!(text(&running).1, None);
     }
@@ -215,7 +184,7 @@ mod tests {
             )
         );
         let Want::Pin(p) = &w else { panic!("closed") };
-        assert_eq!(p.text, "exit 1\n\nLog: `/s/logs/upgrade.log`");
+        assert_eq!(p.text, "exit 1\n\nLog: `/s/upgrade.log`");
     }
 
     #[test]

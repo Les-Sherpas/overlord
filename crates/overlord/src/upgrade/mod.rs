@@ -1,22 +1,18 @@
-//! Overlord upgrading itself, from GitHub Releases only ([`release`]), on the update channel the host workspace picks
-//! ([`channel`]). The advisor (`upgrade.advise`) learns of a newer release, arms a countdown when `upgrade.auto` is on,
-//! and hands its version to the upgrade `LaunchAgent` ([`queue`]), which runs `overlord upgrade --apply <X.Y.Z>`
-//! outside the core job ([`run`]): download and install `versions/<X.Y.Z>` ([`runtime`]), flip `current`, restart, and
-//! keep it only once `/healthz` reports its commit. The `upgrades` rows ([`store`]) are folded from upgrade facts; the
-//! web app reads and drives them through [`panel`].
+//! Overlord upgrading itself, from GitHub Releases only ([`release`]). The advisor (`upgrade.advise`) learns of a newer
+//! release and announces it, and settles the hand-off of Upgrade now: the user's request ([`run`], [`panel`]) reaches
+//! the host's upgrade job through [`queue`] (apt's unit, a server stack's follow unit), which installs the release
+//! outside overlordd, and the row it opened lands once the installed version holds the target. The `upgrades` rows
+//! ([`store`]) are folded from upgrade facts; the web app reads and drives them through [`panel`]. [`source`] says
+//! which of those jobs, if any, a host has.
 
 pub mod advise;
 pub mod behind;
-pub mod channel;
-mod core_job;
 pub mod handlers;
 pub mod panel;
 pub mod pin;
 pub mod queue;
 pub mod release;
 pub mod run;
-pub mod runtime;
-pub mod signature;
 pub mod source;
 pub mod store;
 

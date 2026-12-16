@@ -20,7 +20,7 @@ use crate::secrets::age;
 use crate::telemetry::config as otel;
 
 /// The environment variables the file may set.
-pub const DAEMON_SETTINGS: [&str; 55] = [
+pub const DAEMON_SETTINGS: [&str; 51] = [
     crate::github_broker::TOKEN_SOURCE_SETTING,
     "OVERLORD_JOB_CONSUMERS",
     "OVERLORD_BACKUP_TARGET",
@@ -60,11 +60,7 @@ pub const DAEMON_SETTINGS: [&str; 55] = [
     APPROVAL_REQUEST_TTL,
     APPROVAL_RUN,
     NODE_EXEC,
-    DOCTOR_STEP_TIMEOUT,
-    UPGRADE_STEP_TIMEOUT,
-    UPGRADE_DOWNLOAD_TIMEOUT,
     RELEASE_POLL,
-    UPGRADE_COUNTDOWN,
     UPGRADE_NO_RESULT,
     QUEUE_WAIT,
     RUN,
@@ -142,21 +138,9 @@ pub fn exec_modes() -> String {
     ExecMode::ALL.map(ExecMode::as_str).join(", ")
 }
 
-/// `doctor.step-timeout-seconds`: One doctor fix step (download/unpack) may take this long.
-pub const DOCTOR_STEP_TIMEOUT: &str = "doctor.step-timeout-seconds";
-pub const DOCTOR_STEP_TIMEOUT_DEFAULT: i64 = 900;
-/// `upgrade.step-timeout-seconds`: One runtime step (a bun download on a cold cache) may take this long.
-pub const UPGRADE_STEP_TIMEOUT: &str = "upgrade.step-timeout-seconds";
-pub const UPGRADE_STEP_TIMEOUT_DEFAULT: i64 = 1800;
-/// `upgrade.download-timeout-seconds`: A release download may take this long.
-pub const UPGRADE_DOWNLOAD_TIMEOUT: &str = "upgrade.download-timeout-seconds";
-pub const UPGRADE_DOWNLOAD_TIMEOUT_DEFAULT: i64 = 900;
 /// `upgrade.release-poll-seconds`: The cached newest release is re-read from GitHub only when older than this: a new release can go unnoticed this long.
 pub const RELEASE_POLL: &str = "upgrade.release-poll-seconds";
 pub const RELEASE_POLL_DEFAULT: i64 = 900;
-/// `upgrade.countdown-seconds`: How long an automatic upgrade is announced before it fires.
-pub const UPGRADE_COUNTDOWN: &str = "upgrade.countdown-seconds";
-pub const UPGRADE_COUNTDOWN_DEFAULT: i64 = 600;
 /// `upgrade.no-result-seconds`: An upgrade handoff with no install and no result by then is reported failed.
 pub const UPGRADE_NO_RESULT: &str = "upgrade.no-result-seconds";
 pub const UPGRADE_NO_RESULT_DEFAULT: i64 = 5400;
@@ -572,23 +556,6 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         warning: None,
         control: || Control::Number { min: 1 },
         fallback: Some(|| APPROVAL_RUN_DEFAULT.to_string()),
-    },
-    DaemonRow {
-        id: "doctor.step-timeout-seconds",
-        name: DOCTOR_STEP_TIMEOUT,
-        section: Section::Capacity,
-        label: "Doctor step timeout: seconds one fix step may take",
-        note: || {
-            "One doctor fix step (download/unpack) may take this long. 15 min (keep): a cold-network download".to_owned()
-        },
-        applies: Applies::Live,
-        current: |env| {
-            Ok(daemon_number(env, DOCTOR_STEP_TIMEOUT, DOCTOR_STEP_TIMEOUT_DEFAULT)?.to_string())
-        },
-        check: |_, v| check_number("doctor.step-timeout-seconds", v),
-        warning: None,
-        control: || Control::Number { min: 1 },
-        fallback: Some(|| DOCTOR_STEP_TIMEOUT_DEFAULT.to_string()),
     },
     DaemonRow {
         id: "processes.queue-wait-seconds",
@@ -1078,45 +1045,6 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     // The timeout policy: the upgrade's own clocks, the Vigie inbox retention, the secrets self-service's
     // cooldown and grant, a lavish capability link's life, and the backup pruner's retention.
     DaemonRow {
-        id: "upgrade.step-timeout-seconds",
-        name: UPGRADE_STEP_TIMEOUT,
-        section: Section::Upgrade,
-        label: "Upgrade step timeout: seconds one runtime step may take",
-        note: || {
-            "One runtime step (a bun download on a cold cache) may take this long. 30 min (keep): a cold bun download".to_owned()
-        },
-        applies: Applies::Live,
-        current: |env| {
-            Ok(daemon_number(env, UPGRADE_STEP_TIMEOUT, UPGRADE_STEP_TIMEOUT_DEFAULT)?.to_string())
-        },
-        check: |_, v| check_number("upgrade.step-timeout-seconds", v),
-        warning: None,
-        control: || Control::Number { min: 1 },
-        fallback: Some(|| UPGRADE_STEP_TIMEOUT_DEFAULT.to_string()),
-    },
-    DaemonRow {
-        id: "upgrade.download-timeout-seconds",
-        name: UPGRADE_DOWNLOAD_TIMEOUT,
-        section: Section::Upgrade,
-        label: "Upgrade download timeout: seconds a release download may take",
-        note: || {
-            "A release download may take this long. 15 min (keep): tens of megabytes".to_owned()
-        },
-        applies: Applies::Live,
-        current: |env| {
-            Ok(daemon_number(
-                env,
-                UPGRADE_DOWNLOAD_TIMEOUT,
-                UPGRADE_DOWNLOAD_TIMEOUT_DEFAULT,
-            )?
-            .to_string())
-        },
-        check: |_, v| check_number("upgrade.download-timeout-seconds", v),
-        warning: None,
-        control: || Control::Number { min: 1 },
-        fallback: Some(|| UPGRADE_DOWNLOAD_TIMEOUT_DEFAULT.to_string()),
-    },
-    DaemonRow {
         id: "upgrade.release-poll-seconds",
         name: RELEASE_POLL,
         section: Section::Upgrade,
@@ -1130,23 +1058,6 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         warning: None,
         control: || Control::Number { min: 1 },
         fallback: Some(|| RELEASE_POLL_DEFAULT.to_string()),
-    },
-    DaemonRow {
-        id: "upgrade.countdown-seconds",
-        name: UPGRADE_COUNTDOWN,
-        section: Section::Upgrade,
-        label: "Upgrade countdown: seconds an automatic upgrade is announced",
-        note: || {
-            "How long an automatic upgrade is announced before it fires. 10 min. The timeouts review recommends 5 min before an automatic upgrade fires".to_owned()
-        },
-        applies: Applies::Live,
-        current: |env| {
-            Ok(daemon_number(env, UPGRADE_COUNTDOWN, UPGRADE_COUNTDOWN_DEFAULT)?.to_string())
-        },
-        check: |_, v| check_number("upgrade.countdown-seconds", v),
-        warning: None,
-        control: || Control::Number { min: 1 },
-        fallback: Some(|| UPGRADE_COUNTDOWN_DEFAULT.to_string()),
     },
     DaemonRow {
         id: "upgrade.no-result-seconds",

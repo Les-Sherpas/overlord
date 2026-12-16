@@ -13,7 +13,6 @@ use overlord_core::state::StateDir;
 use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::{Body, Frame};
 
-use super::approval::PasswordPrompt;
 use super::follow::{self, Follow, FollowConfig, Install, Quiesce, Started};
 use super::host::{HostProbe, MeshPeersFacts, RunningSessions, UpgradeFacts, VaultFacts};
 use super::identity::NodeIdentity;
@@ -156,25 +155,14 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     let state = StateDir::resolve(&env)?;
     let marker = state.path().join(follow::MARKER);
     let install = Install::of_running(&env);
-    let started = follow::at_start(&marker, &install, RELEASE, clock.now());
-    if started == Started::RolledBack {
-        return Err(Error::refused(format!(
-            "{RELEASE} stopped before it was ready to serve on its last start: the node goes back to the release it came from"
-        )));
-    }
+    let started = follow::at_start(&marker, RELEASE, clock.now());
     let Ready {
         identity,
         mimic,
         home,
         hosting,
-    } = match ready(&env, central).await {
-        Ok(ready) => ready,
-        Err(e) => {
-            follow::roll_back(&marker, &install, &started, RELEASE, e.message());
-            return Err(e);
-        }
-    };
-    follow::settle_start(&marker, &install, RELEASE, &started);
+    } = ready(&env, central).await?;
+    follow::settle_start(&marker);
     if let Started::Arrived { from } = &started {
         tracing::info!("overlordd: node moved from {from} to {}", RELEASE);
     }
@@ -199,14 +187,10 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
             FollowConfig {
                 running: RELEASE.to_owned(),
                 install,
-                releases: follow::releases_url(),
-                release_key: crate::upgrade::signature::ReleaseKey::pinned(),
                 marker,
                 supervised: follow::supervised(&env),
-                env: env.clone(),
             },
             &started,
-            Arc::new(RealExec::new(env.clone())),
             Arc::clone(&clock),
             quiesce,
         )
@@ -279,7 +263,6 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
             exec: Arc::new(RealExec::new(env.clone())),
             snapshots: state.node_snapshots_dir(),
             sessions_root: overlord_core::version::agent_dir(&env).join("sessions"),
-            prompt: PasswordPrompt::for_node(&env, state.node_approval_runs_dir()),
             local: NodeLocal::for_node(&env, state.path()),
             vault: Some(Arc::clone(&node_vault)),
             follow: Some(Arc::clone(&follow)),

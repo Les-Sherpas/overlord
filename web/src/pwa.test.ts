@@ -14,11 +14,9 @@ import {
 import { lastNotice, posted } from "./test/notices";
 
 const UPGRADE = {
-  auto: false,
   check_error: null,
   checked_ts: 1_800_000_000,
-  fire_ts: null,
-  host_managed: null,
+  host_says: "Upgrade now installs the release on this server at once, with apt.",
   installs_now: true,
   log_tail: null,
   installed: "1.0.0",
@@ -54,7 +52,7 @@ describe("the update reload", () => {
   const activated = (version: string) => message({ type: "overlord-sw-activated", version });
   const upgrade = (requested: number | null) =>
     ({
-      "GET /api/upgrade": () => Response.json({ ...UPGRADE, requested_by_hand_ts: requested }),
+      "GET /api/upgrade": () => Response.json({ ...UPGRADE, last_requested_ts: requested }),
     }) as const;
 
   let queryClient: QueryClient;
@@ -87,12 +85,12 @@ describe("the update reload", () => {
     serve(upgrade(null));
     queryClient.setQueryData(upgradeQuery.queryKey, {
       ...UPGRADE,
-      requested_by_hand_ts: 1,
+      last_requested_ts: 1,
     } as never);
     offerReload("a1", queryClient)(activated("b2"));
     await vi.waitFor(() =>
       expect(queryClient.getQueryData(upgradeQuery.queryKey)).toMatchObject({
-        requested_by_hand_ts: null,
+        last_requested_ts: null,
       }),
     );
   });

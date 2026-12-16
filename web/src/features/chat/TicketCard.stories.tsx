@@ -87,17 +87,15 @@ const CITE = ticket(
 );
 
 const STATUS: UpgradeStatus = {
-  auto: false,
   check_error: null,
   checked_ts: 1_800_000_000,
-  fire_ts: null,
-  host_managed: null,
+  host_says: "Upgrade now installs the release on this server at once, with apt.",
   installs_now: true,
   log_tail: null,
   installed: INSTALLED,
   installed_commit: null,
   installed_why: null,
-  requested_by_hand_ts: null,
+  last_requested_ts: null,
   latest: LATEST,
   notes_url: null,
   outcome: null,

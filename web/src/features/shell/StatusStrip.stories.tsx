@@ -16,17 +16,15 @@ const NOW = Date.now();
 const HOUR = 3_600_000;
 
 const UPGRADE: UpgradeStatus = {
-  auto: false,
   check_error: null,
   checked_ts: Math.floor(NOW / 1000) - 3600,
-  fire_ts: null,
-  host_managed: null,
+  host_says: "Upgrade now installs the release on this server at once, with apt.",
   installs_now: true,
   log_tail: null,
   installed: "6.3.0",
   installed_commit: "a".repeat(40),
   installed_why: null,
-  requested_by_hand_ts: null,
+  last_requested_ts: null,
   latest: "6.3.0",
   notes_url: null,
   outcome: null,

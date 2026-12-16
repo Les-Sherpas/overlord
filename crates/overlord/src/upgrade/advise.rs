@@ -1,15 +1,12 @@
 //! overlordd's `upgrade.advise` (cron `upgrade-advise`, every five minutes): whether a newer release of overlord is
-//! out, and installing it without the user at the Mac.
+//! out.
 //!
 //! GitHub is asked at the first pass after the daemon starts and then every `upgrade.release-poll-seconds`; the
-//! passes between read the answer kept in `<state>/upgrade/latest.json` and only settle rows and fire countdowns. A
-//! release newer than the installed version is announced by the workspace's one `upgrade` pin. With `upgrade.auto` on (off by default) a
-//! countdown is armed: the pin tells when it fires (what overlordd would tell the main session is a quiet kind, logged,
-//! never sent), and `overlord upgrade --cancel` stops it. At
-//! fire time the row is marked requested and handed to the upgrade job. It lands once the installed version holds the
-//! target or the job reports it installed; it fails on the job's non-zero exit (the job's `--apply` fails it itself)
-//! or on silence past `upgrade.no-result-seconds`, and a release that failed or was cancelled is never re-armed by
-//! itself.
+//! passes between read the answer kept in `<state>/upgrade/latest.json` and only settle rows. A release newer than the
+//! installed version is announced by the workspace's one `upgrade` pin; installing it is the user's (Upgrade now,
+//! `overlord upgrade --ref`) or the host's own (apt's unattended-upgrades, a stack's nightly job). A row handed to the
+//! upgrade job lands once the installed version holds the target or the job reports it installed; it fails on the
+//! job's non-zero exit or on silence past `upgrade.no-result-seconds`.
 //! Every new installed version, however it got there, rewrites every workspace's briefs.
 
 use std::fmt;
@@ -17,30 +14,24 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use overlord_core::state::{StateDir, hhmm};
-use overlord_core::version::{Pin, read_pin, version_file};
+use overlord_core::state::StateDir;
+use overlord_core::version::{Pin, RELEASE_REPO, read_pin, version_file};
 use overlord_core::{Clock, Env, Error, Exec, RealExec};
 use overlord_db::Db;
 use serde_json::{Value, json};
 
 use super::Fut;
-use super::channel::{Channel, channel_in};
 use super::pin::{PinRow, PinState, Want, pin_for};
-use super::queue::{Handoff, LastResult, UpgradeJob, last_result};
+use super::queue::{LastResult, UpgradeJob, last_result};
 use super::release::{self, Latest, holds, is_newer};
-use super::run::{HandOffFn, contains, real_hand_off};
+use super::run::contains;
 use super::source::UpgradeSource;
-use super::store::{
-    Upgrade, arm, cancel, fail, last_for, latest, mark_requested, mark_told, open_upgrade,
-    record_installed, retarget,
-};
-use crate::config::stored::{AUTO_CHOICES, AUTO_DEFAULT, UPGRADE_AUTO};
+use super::store::{Upgrade, fail, last_for, latest, mark_told, open_upgrade, record_installed};
 use crate::github_app::daemon::DaemonGithub;
 use crate::locks::lock;
 use crate::notice::{Notice, OVERLORD};
 use crate::pins::Store;
 use crate::rpc::backend::Backend;
-use crate::store::stored::stored_choice;
 use crate::store::workspaces::list_workspaces;
 use crate::swarm::Swarm;
 
@@ -117,15 +108,12 @@ pub struct AdviseDeps {
     pub state: PathBuf,
     /// Whether this process asked GitHub already; false makes the pass ask.
     pub checked: Arc<AtomicBool>,
-    pub hand_off: HandOffFn,
-    /// Who installs a release here: off macOS nothing is armed, and only apt's upgrade unit is handed a release too.
-    pub source: UpgradeSource,
     pub last_result: LastFn,
     /// The upgrade job, named in the failure notice and pin; `None` where none installs releases.
     pub job: Option<UpgradeJob>,
     /// The environment the release check runs under.
     pub env: Env,
-    /// Who the release check reads GitHub as: overlordd's App where it is installed on the channel's repository.
+    /// Who the release check reads GitHub as: overlordd's App where it is installed on the release repository.
     pub github: Arc<DaemonGithub>,
 }
 
@@ -151,7 +139,7 @@ impl AdviseDeps {
         let state_path = state.path().to_path_buf();
         let (rebrief_env, rebrief_clock, path) =
             (env.clone(), Arc::clone(clock), db_path.to_path_buf());
-        let job = UpgradeJob::of(source, env)?;
+        let job = UpgradeJob::of(source);
         let last_job = job.clone();
         Ok(AdviseDeps {
             now: clock.now(),
@@ -173,8 +161,6 @@ impl AdviseDeps {
             cursor: state_path.join("upgrade-installed"),
             state: state_path,
             checked: Arc::clone(&CHECKED_SINCE_START),
-            hand_off: real_hand_off(env, Arc::clone(clock), source),
-            source,
             last_result: Arc::new(move || last_job.as_ref().and_then(last_result)),
             job,
             env: env.clone(),
@@ -183,11 +169,11 @@ impl AdviseDeps {
     }
 }
 
-/// The newest release on `channel` as this pass sees it: asked of GitHub when this process never asked, or the kept
-/// answer is missing, older than `upgrade.release-poll-seconds` (the daemon's `overlordd.json`, which
-/// [`AdviseDeps::env`] carries) or another channel's; the kept answer otherwise.
-async fn latest_release(deps: &AdviseDeps, channel: Channel) -> Option<Latest> {
-    let kept = release::cached(&deps.state, channel);
+/// The newest release as this pass sees it: asked of GitHub when this process never asked, or the kept answer is
+/// missing or older than `upgrade.release-poll-seconds` (the daemon's `overlordd.json`, which [`AdviseDeps::env`]
+/// carries); the kept answer otherwise.
+async fn latest_release(deps: &AdviseDeps) -> Option<Latest> {
+    let kept = release::cached(&deps.state);
     let poll = poll_seconds(&deps.env);
     let stale = kept
         .as_ref()
@@ -196,24 +182,18 @@ async fn latest_release(deps: &AdviseDeps, channel: Channel) -> Option<Latest> {
         return kept;
     }
     deps.checked.store(true, Ordering::SeqCst);
-    let app = match deps.github.app_auth(channel.repo()).await {
+    let app = match deps.github.app_auth(RELEASE_REPO).await {
         Ok(app) => app,
         Err(e) => {
             tracing::info!("overlordd: upgrade: GitHub App: {}", e.message());
             None
         }
     };
-    let (exec, env, dir, now) = (
-        Arc::clone(&deps.exec),
-        deps.env.clone(),
-        deps.state.clone(),
-        deps.now,
-    );
-    let latest = tokio::task::spawn_blocking(move || {
-        release::check(exec.as_ref(), &env, app.as_ref(), channel, &dir, now)
-    })
-    .await
-    .ok();
+    let (exec, dir, now) = (Arc::clone(&deps.exec), deps.state.clone(), deps.now);
+    let latest =
+        tokio::task::spawn_blocking(move || release::check(exec.as_ref(), app.as_ref(), &dir, now))
+            .await
+            .ok();
     if let Some(e) = latest.as_ref().and_then(|l| l.error.as_deref()) {
         tracing::info!("overlordd: upgrade: release check failed: {e}");
     }
@@ -276,7 +256,7 @@ async fn reinject_if_new(
 }
 
 /// Close the open row when its outcome is known: the installed version holds its target ([`record_installed`]), the
-/// job's result for it (exit 0 is the install, health-checked; anything else fails it), or silence past
+/// job's result for it (exit 0 is the install; anything else fails it), or silence past
 /// `upgrade.no-result-seconds`. Every verb that touches a row runs it first, and so does the web's status read, so a row
 /// the job ended never refuses what follows.
 pub fn settle_open(
@@ -312,7 +292,7 @@ pub fn settle_open(
         .filter(|r| r.target == open.target && r.ts as f64 >= requested - CLOCK_SLACK_SECONDS);
     match ours {
         Some(r) if r.code == 0 => {
-            // The job exits 0 only once overlordd's /healthz reported the target: that is its install.
+            // The job exits 0 only once the release is installed: that is its install.
             if record_installed(db, Some(&open.target), &|_| true, now, by)?.is_some() {
                 // The row landed on the job's own result: that result is the event `upgrade.no-result-seconds` waits
                 // for, so the advise pass runs now instead of at the round's own wait.
@@ -359,121 +339,8 @@ pub fn settle_open(
     Ok(())
 }
 
-/// What one advise pass knows when it decides what to do with the open row.
-struct AdviseFacts<'a> {
-    /// `upgrade.auto` is on and this host lets the upgrade job install.
-    auto: bool,
-    now: f64,
-    /// The newest release when it is past the installed version.
-    newer: Option<&'a str>,
-    installed: Option<&'a str>,
-}
-
-/// Arm, retarget, cancel, or fire the open row; every decision keeps at most one row open.
-async fn act(
-    db: &Mutex<Db>,
-    env: &Env,
-    facts: AdviseFacts<'_>,
-    hand: &HandOffFn,
-) -> Result<Option<Upgrade>, Error> {
-    let AdviseFacts {
-        auto,
-        now,
-        newer,
-        installed,
-    } = facts;
-    let fired = {
-        let db = lock(db);
-        let mut open = open_upgrade(&db)?;
-        if let Some(o) = open.as_ref().filter(|o| o.requested_ts.is_none() && !auto) {
-            cancel(&db, &format!("{UPGRADE_AUTO} off"), now)?;
-            tracing::info!(
-                "overlordd: upgrade: {} cancelled, {UPGRADE_AUTO} is off",
-                o.target
-            );
-            open = None;
-        }
-        let Some(newer) = newer else {
-            return open_upgrade(&db);
-        };
-        let refused = last_for(&db, newer)?
-            .and_then(|l| l.outcome)
-            .is_some_and(|o| o.starts_with("failed") || o.starts_with("cancelled"));
-        if open.is_none() && auto && !refused {
-            let armed = arm(&db, env, newer, now, installed)?;
-            tracing::info!(
-                "overlordd: upgrade: {newer} armed, fires at {}",
-                hhmm(armed.fire_ts.unwrap_or(now))
-            );
-            return Ok(Some(armed));
-        }
-        let Some(mut row) = open.filter(|o| o.requested_ts.is_none()) else {
-            return open_upgrade(&db);
-        };
-        if row.target != newer {
-            if !retarget(&db, row.id, newer, now)? {
-                tracing::info!(
-                    "overlordd: upgrade: row {} no longer armed, not retargeted: no change",
-                    row.id
-                );
-            }
-            let Some(again) = open_upgrade(&db)? else {
-                return Ok(None);
-            };
-            row = again;
-        }
-        if now >= row.fire_ts.unwrap_or(now) {
-            mark_requested(&db, row.id, now, installed)?
-        } else {
-            return Ok(Some(row));
-        }
-    };
-    let why = match hand(fired.target.clone()).await {
-        Ok(Handoff::Taken) => {
-            tracing::info!(
-                "overlordd: upgrade: {} handed to the upgrade job",
-                fired.target
-            );
-            None
-        }
-        Ok(Handoff::NotTaken(why)) => Some(why),
-        Err(e) => Some(e.message().to_owned()),
-    };
-    let db = lock(db);
-    if let Some(why) = why {
-        fail(&db, fired.id, &why, now, ADVISE)?;
-        tracing::info!("overlordd: upgrade: {} not handed off: {why}", fired.target);
-    }
-    open_upgrade(&db)
-}
-
-/// The two notices, both quiet (logged, marked told): the countdown once it is armed, and a failure once it is known.
-fn tell_states(
-    db: &Mutex<Db>,
-    key: &str,
-    deps: &AdviseDeps,
-    notes_url: Option<&str>,
-    open: Option<&Upgrade>,
-) -> Result<(), Error> {
-    let now = deps.now;
-    if let Some(open) = open.filter(|o| o.requested_ts.is_none() && o.told.is_none()) {
-        let notes = notes_url.map_or_else(String::new, |u| format!(" Its notes: {u}."));
-        let body = [
-            format!(
-                "It installs release {}, then restarts overlord on it.{notes}",
-                open.target
-            ),
-            "`overlord upgrade --cancel` stops it; a newer release arms it again.".to_owned(),
-        ]
-        .join("\n\n");
-        let subject = format!(
-            "overlord upgrades itself to {} at {}",
-            open.target,
-            hhmm(open.fire_ts.unwrap_or(now))
-        );
-        tell_main(key, &subject, &body);
-        mark_told(&lock(db), open.id, "armed", now)?;
-    }
+/// The failure notice, quiet (logged, marked told): once a failed row is known.
+fn tell_failure(db: &Mutex<Db>, key: &str, deps: &AdviseDeps) -> Result<(), Error> {
     let newest = latest(&lock(db))?;
     if let Some(newest) = newest.filter(|n| {
         n.outcome
@@ -498,14 +365,14 @@ fn tell_states(
                 newest.outcome.as_deref().unwrap_or(""),
             ),
             format!(
-                "A newer release arms it again; `overlord upgrade --ref {}` retries now. When the job is missing: {repair}.",
+                "`overlord upgrade --ref {}` retries now. When the job is missing: {repair}.",
                 newest.target,
             ),
         ]
         .join("\n\n");
         let subject = format!("{} failed {place}", newest.target);
         tell_main(key, &subject, &body);
-        mark_told(&lock(db), newest.id, "failed", now)?;
+        mark_told(&lock(db), newest.id, "failed", deps.now)?;
     }
     Ok(())
 }
@@ -514,7 +381,6 @@ fn pin_row(u: &Upgrade) -> PinRow {
     PinRow {
         requested_ts: u.requested_ts,
         target: u.target.clone(),
-        fire_ts: u.fire_ts,
         outcome: u.outcome.clone(),
     }
 }
@@ -535,35 +401,13 @@ pub async fn advise_pass(db: &Mutex<Db>, key: &str, deps: &AdviseDeps) -> Result
         deps.now,
         ADVISE,
     )?;
-    let channel = channel_in(&lock(db), key)?;
-    let checked = latest_release(deps, channel).await;
+    let checked = latest_release(deps).await;
     let release = checked.as_ref().and_then(|c| c.release.clone());
     let newer = release
         .as_ref()
         .map(|r| r.version.clone())
         .filter(|v| is_newer(v, installed.as_deref()));
-    // Only the upgrade job installs and restarts: where the host installs releases itself, `upgrade.auto` arms nothing.
-    let auto = deps.source.host_says().is_none()
-        && stored_choice(&lock(db), key, UPGRADE_AUTO, &AUTO_CHOICES, AUTO_DEFAULT)? == "on";
-    let open = act(
-        db,
-        &deps.env,
-        AdviseFacts {
-            auto,
-            now: deps.now,
-            newer: newer.as_deref(),
-            installed: installed.as_deref(),
-        },
-        &deps.hand_off,
-    )
-    .await?;
-    tell_states(
-        db,
-        key,
-        deps,
-        release.as_ref().map(|r| r.notes_url.as_str()),
-        open.as_ref(),
-    )?;
+    tell_failure(db, key, deps)?;
 
     let db = lock(db);
     let open = open_upgrade(&db)?;
@@ -590,8 +434,7 @@ pub async fn advise_pass(db: &Mutex<Db>, key: &str, deps: &AdviseDeps) -> Result
             .name(),
     };
     let state = match &open {
-        Some(o) if o.requested_ts.is_some() => "requested",
-        Some(_) => "armed",
+        Some(_) => "requested",
         None if newer.is_some() => "available",
         None if installed
             .as_deref()

@@ -67,7 +67,7 @@ impl fmt::Display for SemVer {
     }
 }
 
-/// The runtime's root (`OVERLORD_ROOT`, which the `LaunchAgents` carry; a scratch install has its own): `versions/`,
+/// The runtime's root (`OVERLORD_ROOT`; a scratch install has its own): `versions/`,
 /// `current`, `bin/`.
 pub fn overlord_root(env: &Env) -> PathBuf {
     env.get("OVERLORD_ROOT")
@@ -81,7 +81,7 @@ pub fn agent_dir(env: &Env) -> PathBuf {
         .map_or_else(|| overlord_root(env).join("agent"), PathBuf::from)
 }
 
-/// The native install: the `current` link to `versions/<version>`, which the CLI and the `LaunchAgents` run from.
+/// The install: the `current` link to `versions/<version>`, which the CLI runs from.
 pub fn install_dir(env: &Env) -> PathBuf {
     env.get("OVERLORD_INSTALL_DIR")
         .map_or_else(|| overlord_root(env).join("current"), PathBuf::from)
@@ -90,25 +90,6 @@ pub fn install_dir(env: &Env) -> PathBuf {
 pub fn version_file(env: &Env) -> PathBuf {
     env.get("OVERLORD_VERSION_FILE")
         .map_or_else(|| install_dir(env).join("version.json"), PathBuf::from)
-}
-
-/// The file in `OverlordCore.app/Contents/Resources` naming the release binary (`<root>/versions/<v>/bin/overlord`) the
-/// bundle's copy was made from (packaging/macos/core-app).
-pub const BUNDLE_SOURCE_FILE: &str = "source-exe";
-
-/// The release binary `exe` stands for: `exe` itself, or, when `exe` is the executable of the signed bundle the core job
-/// runs (`<bundle>/Contents/MacOS/overlord`), the `versions/<v>/bin/overlord` its marker names. The install and the
-/// tree are found from that path, never from the bundle's copy.
-pub fn installed_exe(exe: &Path) -> PathBuf {
-    let marker = exe
-        .parent()
-        .and_then(Path::parent)
-        .map(|contents| contents.join("Resources").join(BUNDLE_SOURCE_FILE));
-    marker
-        .and_then(|file| std::fs::read_to_string(file).ok())
-        .map(|text| PathBuf::from(text.trim()))
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| exe.to_path_buf())
 }
 
 /// A full or abbreviated lowercase hex sha (`/^[0-9a-f]{7,40}$/`).
@@ -159,31 +140,11 @@ pub fn read_pin(file: &Path) -> Pin {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
-    use super::{SemVer, agent_dir, install_dir, installed_exe, read_pin, version_file};
+    use super::{SemVer, agent_dir, install_dir, read_pin, version_file};
     use crate::Env;
     use std::path::{Path, PathBuf};
 
     const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-    #[test]
-    fn a_bundle_executable_stands_for_the_release_binary_its_marker_names() {
-        let dir = tempfile::tempdir().unwrap();
-        let macos = dir.path().join("OverlordCore.app/Contents/MacOS");
-        let resources = dir.path().join("OverlordCore.app/Contents/Resources");
-        std::fs::create_dir_all(&macos).unwrap();
-        std::fs::create_dir_all(&resources).unwrap();
-        let exe = macos.join("overlord");
-        assert_eq!(installed_exe(&exe), exe, "no marker: the executable itself");
-        std::fs::write(
-            resources.join("source-exe"),
-            "/r/versions/9.2.0/bin/overlord\n",
-        )
-        .unwrap();
-        assert_eq!(
-            installed_exe(&exe),
-            Path::new("/r/versions/9.2.0/bin/overlord")
-        );
-    }
 
     fn pin_of(body: &str) -> super::Pin {
         let dir = tempfile::tempdir().unwrap();

@@ -33,8 +33,7 @@ use tokio::task::JoinHandle;
 use crate::locks::lock;
 use crate::mesh::{DELIVERED, Mesh, MeshPeerFacts, Pending, TITLE, join_as, write_line};
 
-/// The lowest pid a proxy takes: above every pid a host hands out (Linux's `pid_max` tops at 2^22, macOS's at
-/// 99 999), so a proxy never takes a real omp's place on the mesh, which keys its peers by pid.
+/// The lowest pid a proxy takes: above every pid a host hands out (Linux's `pid_max` tops at 2^22), so a proxy never takes a real omp's place on the mesh, which keys its peers by pid.
 pub const PROXY_PID_FLOOR: u32 = 4_200_000_000;
 /// How long a message to another host's session may take, its receipt included: under the 30 s the omp daemon waits
 /// for a `deliver`'s receipt before it fails the send.

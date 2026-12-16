@@ -1,4 +1,4 @@
-import type { SettingRow, UpgradeStatus } from "@overlord/api/client/types.gen";
+import type { UpgradeStatus } from "@overlord/api/client/types.gen";
 import { useChangeStream } from "@overlord/api/shell/useChangeStream";
 import { type Call, type Handler, notFound, serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
@@ -28,17 +28,15 @@ const B = "0.4.0";
 const PROJECT = "/test/workspace";
 
 const AVAILABLE: UpgradeStatus = {
-  auto: false,
   check_error: null,
   checked_ts: 1_800_000_000,
-  fire_ts: null,
-  host_managed: null,
+  host_says: "Upgrade now installs the release on this server at once, with apt.",
   installs_now: true,
   log_tail: null,
   installed: A,
   installed_commit: "a".repeat(40),
   installed_why: null,
-  requested_by_hand_ts: null,
+  last_requested_ts: null,
   latest: B,
   notes_url: "https://github.com/Les-Sherpas/overlord/releases/tag/v0.4.0",
   outcome: null,
@@ -65,20 +63,6 @@ const up =
     }
     return answer(received);
   };
-
-const AUTO: SettingRow = {
-  applies: "live",
-  changed: true,
-  control: { k: "switch" },
-  id: "upgrade.auto",
-  label: "Upgrade automatically",
-  note: "",
-  section: "Upgrade",
-  source: "settings",
-  tab: "automation",
-  value: "on",
-  visible: true,
-};
 
 /** The shell's change stream, without the shell. */
 function StreamProbe() {
@@ -143,8 +127,6 @@ beforeEach(() => {
       row: 1,
       target: B,
     })),
-    "POST /api/upgrade/cancel": up(() => ({ cancelled: B })),
-    "PUT /api/settings/:id": up(() => AUTO),
   });
 });
 
@@ -176,39 +158,6 @@ describe("overlordd's cell", () => {
         body: { target: B },
         method: "POST",
         path: "/api/upgrade",
-        query: {},
-      }),
-    );
-  });
-
-  it("turns auto-upgrade on in the host's own settings", async () => {
-    const user = userEvent.setup();
-    renderFooter();
-    await openMenu(/Update available/u);
-    await user.click(screen.getByRole("menuitem", { name: /^Upgrade…/u }));
-    await user.click(await screen.findByRole("switch", { name: "Upgrade automatically" }));
-    await waitFor(() =>
-      expect(calls).toContainEqual({
-        body: { value: "on" },
-        method: "PUT",
-        path: "/api/settings/upgrade.auto",
-        query: { project: "/perso/workspace" },
-      }),
-    );
-  });
-
-  it("offers Cancel countdown while armed", async () => {
-    const user = userEvent.setup();
-    status = { ...AVAILABLE, fire_ts: 1_800_000_600, state: "armed" };
-    renderFooter();
-    await openMenu(/Upgrading at/u);
-    await user.click(screen.getByRole("menuitem", { name: /^Upgrade…/u }));
-    await user.click(await screen.findByRole("button", { name: "Cancel countdown" }));
-    await waitFor(() =>
-      expect(calls).toContainEqual({
-        body: undefined,
-        method: "POST",
-        path: "/api/upgrade/cancel",
         query: {},
       }),
     );

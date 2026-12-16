@@ -209,5 +209,15 @@ DELETE /api/roles/{role}/stack removed the enum value `sweeper` of the request p
 PUT /api/roles/{role}/stack removed the enum value `sweeper` from the `path` request parameter `role`
 PUT /api/roles/{role}/stack removed the enum value `sweeper` of the request property `confirm/roles/items`
 POST /api/roles/{role}/stack/preview removed the enum value `sweeper` from the `path` request parameter `role`
+GET /api/upgrade removed the required property `auto` from the response with the `200` status
+GET /api/upgrade removed the required property `fire_ts` from the response with the `200` status
+GET /api/upgrade removed the required property `host_managed` from the response with the `200` status
+GET /api/upgrade removed the required property `requested_by_hand_ts` from the response with the `200` status
+POST /api/upgrade/cancel API path removed without deprecation
+POST /api/upgrade/check removed the required property `auto` from the response with the `200` status
+POST /api/upgrade/check removed the required property `fire_ts` from the response with the `200` status
+POST /api/upgrade/check removed the required property `host_managed` from the response with the `200` status
+POST /api/upgrade/check removed the required property `requested_by_hand_ts` from the response with the `200` status
+POST /api/upgrade/quiesce API path removed without deprecation
 GET /api/plugins added the new `l` enum value to the `plugins/items/screens/items/card/oneOf[#/components/schemas/CardDecl]/size` response property for the response status `200`
 POST /api/plugins/{id}/allow added the new `l` enum value to the `screens/items/card/oneOf[#/components/schemas/CardDecl]/size` response property for the response status `200`

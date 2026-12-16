@@ -472,7 +472,7 @@ pub fn lavish_root(world: &World) -> Env {
     let cli = root
         .join("tools")
         .join(format!("{}-{}", pin.name, pin.version))
-        .join(&pin.bins()[0]);
+        .join(pin.bin().unwrap());
     std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
     std::fs::write(&cli, "").unwrap();
     exe(&root.join("bin/node"));

@@ -280,7 +280,7 @@ fn declare(
             f.target.clone_from(&question.target);
         }
     }
-    let sha = |commit: &str| sha_in_overlord(ctx.exec.as_ref(), &ctx.env, app, commit);
+    let sha = |commit: &str| sha_in_overlord(ctx.exec.as_ref(), app, commit);
     let waits = declare_wait(db, key, slug, session, &facts, ctx.now, &sha)?;
     Ok(Output::Json(
         serde_json::json!({ "waits": serde_json::to_value(waits).map_err(Error::internal)? }),

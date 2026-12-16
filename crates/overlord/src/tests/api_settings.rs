@@ -79,31 +79,6 @@ struct Setup {
     env: Vec<(&'static str, String)>,
 }
 
-/// The upgrade panel's deps on a host whose upgrades are the upgrade job's, which no test asks to do anything.
-fn launchd_panel(env: &Env) -> crate::upgrade::panel::PanelDeps {
-    crate::upgrade::panel::PanelDeps {
-        env: env.clone(),
-        state: std::path::PathBuf::from("/nonexistent"),
-        pin: Arc::new(|| overlord_core::version::Pin {
-            version: None,
-            tag: None,
-            commit: None,
-            file: std::path::PathBuf::from("test"),
-            why: None,
-        }),
-        exec: Arc::new(overlord_core::exec::FakeExec::new()),
-        clock: Arc::new(FakeClock::new(T0)),
-        hand_off: Arc::new(|_| {
-            Box::pin(std::future::ready(Ok(
-                crate::upgrade::queue::Handoff::Taken,
-            )))
-        }),
-        source: crate::upgrade::source::UpgradeSource::Launchd,
-        last_result: Arc::new(|| None),
-        job: None,
-    }
-}
-
 fn api(setup: Setup) -> Api {
     let f = Fixture::new();
     let clock = FakeClock::new(T0);
@@ -144,8 +119,6 @@ fn api(setup: Setup) -> Api {
         }
         None => deps.seams.settings.fetch_catalog = Some(catalog),
     }
-    // Whatever host runs the suite, upgrades are the upgrade job's: `upgrade.auto` is a plain switch here.
-    deps.seams.upgrade.panel = Some(launchd_panel(&deps.env));
     deps.seams.skills.exec = Some(Arc::new(overlord_core::exec::FakeExec::new().on(
         "skill list",
         overlord_core::exec::Ran::ok(r#"{"skills":[]}"#),
@@ -390,7 +363,7 @@ async fn a_switch_set_on_reads_changed_and_its_reset_gives_the_default_back() {
     let set = a
         .call(
             Method::PUT,
-            &format!("/settings/upgrade.auto?{}", p()),
+            &format!("/settings/processes.enabled?{}", p()),
             Some(json!({"value": "on"})),
             true,
         )
@@ -403,9 +376,12 @@ async fn a_switch_set_on_reads_changed_and_its_reset_gives_the_default_back() {
             row["id"].clone(),
             row["value"].clone()
         ),
-        (json!(true), json!("upgrade.auto"), json!("on"))
+        (json!(true), json!("processes.enabled"), json!("on"))
     );
-    assert_eq!(row_of(&a.list().await, "upgrade.auto")["changed"], true);
+    assert_eq!(
+        row_of(&a.list().await, "processes.enabled")["changed"],
+        true
+    );
     let (subject, verb, target, outcome, _) = a.last_audit();
     assert_eq!(
         (
@@ -414,12 +390,17 @@ async fn a_switch_set_on_reads_changed_and_its_reset_gives_the_default_back() {
             target.as_deref(),
             outcome.as_str()
         ),
-        (Some("web:user"), "setting.set", Some("upgrade.auto"), "ok")
+        (
+            Some("web:user"),
+            "setting.set",
+            Some("processes.enabled"),
+            "ok"
+        )
     );
     let reset = a
         .call(
             Method::DELETE,
-            &format!("/settings/upgrade.auto?{}", p()),
+            &format!("/settings/processes.enabled?{}", p()),
             None,
             true,
         )
@@ -442,7 +423,7 @@ async fn a_switch_set_on_reads_changed_and_its_reset_gives_the_default_back() {
 async fn every_kind_of_setting_written_from_the_page_reads_back_the_same_after_a_reload() {
     let a = api(Setup::default());
     let cases = [
-        ("upgrade.auto", "on", "on"),
+        ("processes.enabled", "on", "on"),
         ("memory.backend", "hindsight", "hindsight"),
         ("reviewers.pool_size", "2", "2"),
         (
@@ -1037,7 +1018,7 @@ async fn takes_a_body_past_64_kib_refuses_a_value_past_the_stores_and_a_body_pas
     let elsewhere = a
         .call(
             Method::PUT,
-            &format!("/settings/upgrade.auto?{}", p()),
+            &format!("/settings/processes.enabled?{}", p()),
             Some(json!({"value": "x".repeat(70 * 1024)})),
             true,
         )

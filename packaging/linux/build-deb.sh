@@ -3,7 +3,7 @@
 # binary, écluse's, and the web bundle's dist/) into <out-dir>/overlord_X.Y.Z_<arch>.deb with nfpm
 # (packaging/linux/nfpm.yaml), <arch> the binary's
 # own (amd64 or arm64, read from its ELF header). The version is the
-# tag's, and /opt/overlord/version.json says it with the tag and the commit, as macOS's runtime tree does. nfpm is a
+# tag's, and /opt/overlord/version.json says it with the tag and the commit. nfpm is a
 # pinned, checksummed download into a temporary directory unless the pinned version is on PATH. The archive's
 # timestamps follow SOURCE_DATE_EPOCH when it is set.
 set -euo pipefail

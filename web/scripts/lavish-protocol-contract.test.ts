@@ -9,7 +9,7 @@ const root = new URL("../../", import.meta.url);
 /** The pinned lavish-axi version: `packaging/pins.lock`'s `npm lavish-axi` row. */
 function pinned(): string {
   const pins = readFileSync(new URL("packaging/pins.lock", root), "utf8");
-  const version = /^npm lavish-axi (\S+) /mu.exec(pins)?.[1];
+  const version = /^npm lavish-axi (\S+)/mu.exec(pins)?.[1];
   if (version === undefined) {
     throw new Error("packaging/pins.lock has no `npm lavish-axi` row");
   }

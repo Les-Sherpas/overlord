@@ -185,7 +185,7 @@ fn the_answer_parser_reads_each_part() {
 }
 
 /// The Mac's real wrapper (docker/server/mac-node/overlord-mac-helper) behind the socket, run once per connection as
-/// launchd's inetd mode runs it, with a fake `swiftc` whose "compiled helper" answers `approve` with a password and
+/// socket activation runs it, with a fake `swiftc` whose "compiled helper" answers `approve` with a password and
 /// `store` by reading stdin: the node's side and the Mac's side of the wire agree.
 #[tokio::test]
 async fn the_node_and_the_macs_wrapper_agree_on_the_wire() {

@@ -80,7 +80,6 @@ export type UpgradeView = {
 function badgeOf(status: UpgradeStatus | null): UpgradeBadge {
   switch (status?.state) {
     case "running":
-    case "armed":
       return "upgrading";
     case "current":
       return "upgraded";

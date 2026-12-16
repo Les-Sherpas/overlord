@@ -128,12 +128,12 @@ env -i bun gh-app-token.ts --repo o/r --out .ci-tokens/release-read`),
           on: { push: { branches: ["main"] }, workflow_dispatch: {} },
           jobs: {
             build: {
-              "runs-on": "macos-15",
+              "runs-on": "ubuntu-24.04",
               steps: [
                 { uses: "actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8" },
                 {
                   uses: "actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809",
-                  with: { path: "~/cache", key: "macos-rust" },
+                  with: { path: "~/cache", key: "rust" },
                 },
               ],
             },
@@ -215,7 +215,7 @@ env -i bun gh-app-token.ts --repo o/r --out .ci-tokens/release-read`),
                 { run: "bash scripts/ci/linux-apt.sh" },
               ],
             },
-            tap: {
+            publish: {
               environment: "release",
               env: { APT_BUCKET: "sherpas-apt" },
               steps: [
@@ -231,160 +231,6 @@ env -i bun gh-app-token.ts --repo o/r --out .ci-tokens/release-read`),
     ).toEqual([
       expect.stringContaining('release.yml: job "apt" puts a secret in the job\'s `env`'),
     ]);
-  });
-
-  it("refuses an ad hoc signature or an unnotarised Overlord.app in the release workflow only", () => {
-    const build = {
-      name: "build Overlord.app",
-      run: 'app="$(packaging/macos/build-app.sh dist/app)"',
-    };
-    const sign = {
-      name: "sign",
-      run: "packaging/release/developer-id-sign.sh io.spare-cycles.overlord.app dist/app/Overlord.app",
-    };
-    const notarize = {
-      name: "notarise",
-      run: "packaging/release/notarize.sh dist/app/Overlord.app",
-    };
-    const adHoc = {
-      name: "re-sign",
-      run: 'codesign --force --sign - "$app"\ncodesign --verify --strict "$app"',
-    };
-    const identity = {
-      name: "identity",
-      run: 'codesign --force --sign "$sha" --options runtime "$app"',
-    };
-    const checks = {
-      name: "check",
-      run: 'xcrun stapler validate "$app"\nspctl --assess --type execute "$app"',
-    };
-    expect(
-      check({
-        "release.yml": {
-          on: { push: { branches: ["main"] } },
-          jobs: {
-            shipped: { steps: [build, sign, notarize, identity, checks] },
-            "ad-hoc": { steps: [build, adHoc, checks] },
-            "signed-only": { steps: [build, sign, checks] },
-          },
-        },
-        "pr.yml": { on: { pull_request: {} }, jobs: { macos: { steps: [build, adHoc] } } },
-      }),
-    ).toEqual([
-      expect.stringContaining('release.yml: job "ad-hoc", step "re-sign" signs ad hoc'),
-      expect.stringContaining(
-        'release.yml: job "ad-hoc" builds Overlord.app but never runs developer-id-sign.sh',
-      ),
-      expect.stringContaining(
-        'release.yml: job "ad-hoc" builds Overlord.app but never runs notarize.sh',
-      ),
-      expect.stringContaining(
-        'release.yml: job "signed-only" builds Overlord.app but never runs notarize.sh',
-      ),
-    ]);
-  });
-
-  it("refuses any release fallback that ships Overlord.app unnotarised or unchecked", () => {
-    const build = { name: "build", run: "packaging/macos/build-app.sh dist/app" };
-    const sign = {
-      name: "sign",
-      run: "packaging/release/developer-id-sign.sh id dist/app/Overlord.app",
-    };
-    const notarize = { name: "notarise", run: 'packaging/release/notarize.sh "$app"' };
-    const checks = {
-      name: "check",
-      run: 'xcrun stapler validate "$app"\nspctl --assess --type execute "$app"',
-    };
-    const job = (...steps: unknown[]) => ({ steps: [build, sign, ...steps] });
-    const violations = check({
-      "release.yml": {
-        on: { push: { branches: ["main"] } },
-        jobs: {
-          mandatory: job(notarize, checks),
-          "skips-without-key": job(
-            {
-              name: "notarise",
-              run: 'if [ -n "$MACOS_NOTARY_KEY" ]; then\n  packaging/release/notarize.sh "$app"\nfi',
-            },
-            checks,
-          ),
-          "step-if": job({ ...notarize, if: "${{ env.HAS_KEY }}" }, checks),
-          continues: job({ ...notarize, "continue-on-error": true }, checks),
-          swallows: job(notarize, {
-            name: "check",
-            run: 'xcrun stapler validate "$app" || true\nspctl --assess --type execute "$app"',
-          }),
-          "swallows-then-runs": job(
-            { name: "notarise", run: 'packaging/release/notarize.sh "$app" || true; echo done' },
-            checks,
-          ),
-          "swallows-then-chains": job(
-            { name: "notarise", run: 'packaging/release/notarize.sh "$app" || true && echo ok' },
-            checks,
-          ),
-          "derived-if": job(
-            {
-              name: "notarise",
-              run: 'if [ -n "${NOTARY_KEY:-}" ]; then\n  packaging/release/notarize.sh "$app"\nfi',
-            },
-            checks,
-          ),
-          "inline-and": job(
-            { name: "notarise", run: '[ -s key ] && packaging/release/notarize.sh "$app"' },
-            checks,
-          ),
-          wrapper: job({ name: "notarise", run: './scripts/maybe-notarize.sh "$app"' }, checks),
-          "wrong-order": job(notarize, {
-            name: "check",
-            run: 'spctl --assess --type execute "$app"\nxcrun stapler validate "$app"',
-          }),
-          unchecked: job(notarize),
-        },
-      },
-    });
-    expect(violations).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining(
-          'release.yml: job "skips-without-key", step "notarise" mentions MACOS_NOTARY_*',
-        ),
-        expect.stringContaining('release.yml: job "skips-without-key", step "notarise" branches'),
-        expect.stringContaining(
-          'release.yml: job "step-if", step "notarise" runs notarize.sh, stapler validate or spctl --assess under an `if`',
-        ),
-        expect.stringContaining(
-          'release.yml: job "continues", step "notarise" runs notarize.sh, stapler validate or spctl --assess under an `if`',
-        ),
-        expect.stringContaining(
-          'release.yml: job "swallows", step "check" swallows the failure of `xcrun stapler validate "$app" || true`',
-        ),
-        expect.stringContaining(
-          'release.yml: job "swallows-then-runs", step "notarise" swallows the failure of `packaging/release/notarize.sh "$app" || true; echo done`',
-        ),
-        expect.stringContaining(
-          'release.yml: job "swallows-then-chains", step "notarise" swallows the failure of `packaging/release/notarize.sh "$app" || true && echo ok`',
-        ),
-        expect.stringContaining('release.yml: job "derived-if", step "notarise" branches'),
-        expect.stringContaining(
-          'release.yml: job "inline-and", step "notarise" runs `[ -s key ] && packaging/release/notarize.sh "$app"` as more than a bare command line',
-        ),
-        expect.stringContaining(
-          'release.yml: job "wrapper", step "notarise" runs `./scripts/maybe-notarize.sh "$app"` as more than a bare command line',
-        ),
-        expect.stringContaining(
-          'release.yml: job "wrapper" builds Overlord.app but never runs notarize.sh',
-        ),
-        expect.stringContaining(
-          'release.yml: job "wrong-order" runs notarize.sh, stapler validate and spctl',
-        ),
-        expect.stringContaining(
-          'release.yml: job "unchecked" builds Overlord.app but never runs `stapler validate`',
-        ),
-        expect.stringContaining(
-          'release.yml: job "unchecked" builds Overlord.app but never runs `spctl --assess`',
-        ),
-      ]),
-    );
-    expect(violations.filter((line) => line.includes('job "mandatory"'))).toEqual([]);
   });
 
   it("refuses a release job that attaches files without attesting their provenance", () => {

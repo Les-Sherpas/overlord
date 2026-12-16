@@ -7,18 +7,17 @@ use crate::tests::api_support;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use crate::upgrade::channel::Channel;
 use crate::upgrade::panel::PanelDeps;
 use crate::upgrade::queue::Handoff;
 use crate::upgrade::release::{Latest, Release, latest_file};
 use crate::upgrade::source::UpgradeSource;
-use crate::upgrade::store::{arm, open_upgrade, request_now};
+use crate::upgrade::store::{open_upgrade, request_now};
 use api_support::{As, Fixture, KEY, T0, app, audit_rows, send, sign_in};
 use axum::Router;
 use axum::http::{Method, StatusCode};
 use overlord_core::exec::{FakeExec, Ran};
 use overlord_core::version::Pin;
-use overlord_core::{Env, Error, FixedClock};
+use overlord_core::{Error, FixedClock};
 use serde_json::{Value, json};
 
 struct Upgrade {
@@ -43,7 +42,7 @@ fn upgrade_from(source: UpgradeSource) -> Upgrade {
 
 /// [`upgrade`] with `exec` as the `gh` Check now asks.
 fn upgrade_with(exec: FakeExec) -> Upgrade {
-    upgrade_on(exec, UpgradeSource::Launchd)
+    upgrade_on(exec, UpgradeSource::Apt)
 }
 
 fn upgrade_on(exec: FakeExec, source: UpgradeSource) -> Upgrade {
@@ -52,7 +51,6 @@ fn upgrade_on(exec: FakeExec, source: UpgradeSource) -> Upgrade {
     let (installed, tip) = ("0.3.0".to_owned(), "0.4.0".to_owned());
     let latest = Latest {
         checked_ts: T0,
-        channel: Channel::Repository,
         release: Some(Release {
             version: tip.clone(),
             tag: format!("v{tip}"),
@@ -151,8 +149,7 @@ fn gh_release(version: &str) -> Value {
         "prerelease": false,
         "html_url": format!("https://github.com/Les-Sherpas/overlord/releases/tag/v{version}"),
         "assets": [
-            { "name": format!("overlord-{version}-darwin-arm64.tar.gz") },
-            { "name": "SHA256SUMS" },
+            { "name": format!("overlord_{version}_amd64.deb") },
         ],
     })
 }
@@ -165,18 +162,8 @@ async fn get_answers_the_status_to_the_bearer_and_to_a_session_alike() {
         assert_eq!(res.status, StatusCode::OK, "{}", res.text);
         let body = res.json();
         assert_eq!(
-            (
-                &body["auto"],
-                &body["workspace"],
-                &body["state"],
-                &body["target"]
-            ),
-            (
-                &json!(false),
-                &json!(KEY),
-                &json!("available"),
-                &json!(u.tip)
-            )
+            (&body["workspace"], &body["state"], &body["target"]),
+            (&json!(KEY), &json!("available"), &json!(u.tip))
         );
     }
 }
@@ -205,13 +192,13 @@ async fn post_hands_the_shown_target_off_for_the_users_session_audited() {
 }
 
 #[tokio::test]
-async fn an_apt_server_hands_upgrade_now_to_its_upgrade_unit_and_refuses_auto() {
+async fn an_apt_server_hands_upgrade_now_to_its_upgrade_unit() {
     let u = upgrade_from(UpgradeSource::Apt);
-    let says = UpgradeSource::Apt.host_says().unwrap();
+    let says = UpgradeSource::Apt.host_says();
     let status = u.call(Method::GET, "/upgrade", true, None).await.json();
     assert_eq!(
         (
-            &status["host_managed"],
+            &status["host_says"],
             &status["installs_now"],
             &status["state"]
         ),
@@ -234,32 +221,16 @@ async fn an_apt_server_hands_upgrade_now_to_its_upgrade_unit_and_refuses_auto() 
     assert_eq!(u.last_audit(), ("upgrade.request".into(), "ok".into()));
     let running = u.call(Method::GET, "/upgrade", true, None).await.json();
     assert_eq!(running["state"], "running");
-    let project = format!("project={}", KEY.replace('/', "%2F"));
-    let auto = u
-        .call(
-            Method::PUT,
-            &format!("/settings/upgrade.auto?{project}"),
-            true,
-            Some(json!({ "value": "on" })),
-        )
-        .await;
-    assert_eq!(auto.status, StatusCode::CONFLICT, "{}", auto.text);
-    assert!(
-        auto.text
-            .contains("Upgrade automatically is not available here"),
-        "{}",
-        auto.text
-    );
 }
 
 #[tokio::test]
-async fn a_host_that_installs_releases_itself_says_so_and_refuses_upgrade_now_and_auto() {
+async fn a_host_that_installs_releases_itself_says_so_and_refuses_upgrade_now() {
     let u = upgrade_from(UpgradeSource::Container);
-    let says = UpgradeSource::Container.host_says().unwrap();
+    let says = UpgradeSource::Container.host_says();
     let status = u.call(Method::GET, "/upgrade", true, None).await.json();
     assert_eq!(
         (
-            &status["host_managed"],
+            &status["host_says"],
             &status["installs_now"],
             &status["state"],
             &status["target"]
@@ -282,36 +253,7 @@ async fn a_host_that_installs_releases_itself_says_so_and_refuses_upgrade_now_an
     assert_eq!(pressed.status, StatusCode::CONFLICT, "{}", pressed.text);
     assert!(pressed.text.contains(says), "{}", pressed.text);
     assert_eq!(u.last_audit(), ("upgrade.request".into(), "refused".into()));
-    let project = format!("project={}", KEY.replace('/', "%2F"));
-    let auto = u
-        .call(
-            Method::PUT,
-            &format!("/settings/upgrade.auto?{project}"),
-            true,
-            Some(json!({ "value": "on" })),
-        )
-        .await;
-    assert_eq!(auto.status, StatusCode::CONFLICT, "{}", auto.text);
-    assert!(auto.text.contains(says), "{}", auto.text);
-    // Off is what it already is there: never refused.
-    let off = u
-        .call(
-            Method::PUT,
-            &format!("/settings/upgrade.auto?{project}"),
-            true,
-            Some(json!({ "value": "off" })),
-        )
-        .await;
-    assert_eq!(off.status, StatusCode::OK, "{}", off.text);
     assert_eq!(u.handed(), Vec::<String>::new());
-    let launchd = upgrade().call(Method::GET, "/upgrade", true, None).await;
-    assert_eq!(
-        (
-            &launchd.json()["host_managed"],
-            &launchd.json()["installs_now"]
-        ),
-        (&Value::Null, &json!(true))
-    );
 }
 
 #[tokio::test]
@@ -346,25 +288,6 @@ async fn post_refuses_the_bearer_a_stale_target_and_a_malformed_one() {
         .await;
     assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
     assert_eq!(u.handed(), Vec::<String>::new());
-}
-
-#[tokio::test]
-async fn cancel_stops_an_armed_countdown_for_the_users_session_and_refuses_the_bearer() {
-    let u = upgrade();
-    arm(
-        &u.f.open_db(),
-        &Env::empty(),
-        &u.tip,
-        T0,
-        Some(&u.installed),
-    )
-    .unwrap();
-    let bearer = u.call(Method::POST, "/upgrade/cancel", false, None).await;
-    assert_eq!(bearer.status, StatusCode::CONFLICT);
-    let res = u.call(Method::POST, "/upgrade/cancel", true, None).await;
-    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
-    assert_eq!(res.json(), json!({ "cancelled": u.tip }));
-    assert_eq!(u.last_audit(), ("upgrade.cancel".into(), "ok".into()));
 }
 
 #[tokio::test]
@@ -430,23 +353,6 @@ async fn check_refuses_the_bearer_and_leaves_the_last_check_as_it_was() {
         (&read["latest"], &read["checked_ts"]),
         (&json!(u.tip), &json!(1_800_000_000))
     );
-}
-
-#[tokio::test]
-async fn quiesce_stops_the_sessions_for_the_bearer_alone_audited() {
-    let u = upgrade();
-    let refused = u.call(Method::POST, "/upgrade/quiesce", true, None).await;
-    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
-    assert_eq!(u.last_audit(), ("upgrade.quiesce".into(), "refused".into()));
-    assert_eq!(u.f.rpc.calls(), Vec::<Value>::new());
-    let res = u.call(Method::POST, "/upgrade/quiesce", false, None).await;
-    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
-    assert_eq!(
-        res.json(),
-        json!({"waited_s": 1.5, "cut": [{"session": "Ann", "call": "call-1"}]})
-    );
-    assert_eq!(u.f.rpc.calls(), [json!(["quiesce"])]);
-    assert_eq!(u.last_audit(), ("upgrade.quiesce".into(), "ok".into()));
 }
 
 #[tokio::test]

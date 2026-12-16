@@ -5,8 +5,7 @@
 use super::path::resolve;
 use super::{Probe, ProbeError};
 
-/// The temp directories of every host: `/var/folders` holds macOS's per-user `TMPDIR`, which a guard reading another
-/// process's session cannot ask for.
+/// The temp directories a guard reading another process's session cannot ask for.
 const TEMP_DIRS: [&str; 5] = [
     "/tmp",
     "/private/tmp",

@@ -1,5 +1,5 @@
-//! What runs lavish-axi on this host: the node `doctor --host` finds (the runtime's `bin/`, else `PATH`: Homebrew's counts),
-//! lavish's own `cli.mjs` from the install `doctor --host --fix` made, and the environment every lavish process gets. The
+//! What runs lavish-axi on this host: the node `doctor --host` finds (the runtime's `bin/`, else `PATH`),
+//! lavish's own `cli.mjs` from the install under `<root>/tools` (`scripts/lavish-install.ts`), and the environment every lavish process gets. The
 //! supervisor (`runtime`), the wrapper command and the archive all start from here.
 
 use std::path::{Path, PathBuf};
@@ -54,7 +54,7 @@ impl Tools {
         state: PathBuf,
         version: Option<&str>,
     ) -> Result<Tools, Error> {
-        let fix = "run `overlord doctor --host --fix`";
+        let fix = "install it (the server image ships node; `bun scripts/lavish-install.ts` installs lavish-axi)";
         let node = find_program(env, "node").ok_or_else(|| {
             Error::refused(format!(
                 "node is in neither the runtime's bin/ nor on PATH: {fix}"
@@ -76,7 +76,7 @@ impl Tools {
             .ok_or_else(|| Error::internal("pins.lock has no lavish-axi row"))?;
         let version = version.unwrap_or(&pin.version);
         let root = overlord_root(env);
-        let bin = pin.bins().into_iter().next().unwrap_or_default();
+        let bin = pin.bin().unwrap_or_default();
         let cli = root
             .join("tools")
             .join(format!("{}-{version}", pin.name))
@@ -173,7 +173,7 @@ mod tests {
             let file = root
                 .join("tools")
                 .join(format!("{}-{}", pin.name, pin.version))
-                .join(&pin.bins()[0]);
+                .join(pin.bin().unwrap());
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, "").unwrap();
         }
@@ -243,7 +243,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            refused.contains("node") && refused.contains("overlord doctor --host --fix"),
+            refused.contains("node") && refused.contains("scripts/lavish-install.ts"),
             "{refused}"
         );
         let homebrew = tempfile::tempdir().unwrap();
@@ -258,7 +258,7 @@ mod tests {
             .to_string();
         assert!(
             bare.contains("lavish-axi 0.1.100 is not installed")
-                && bare.contains("overlord doctor --host --fix"),
+                && bare.contains("scripts/lavish-install.ts"),
             "{bare}"
         );
     }
@@ -272,7 +272,7 @@ mod tests {
             .to_string();
         assert!(
             missing.contains("lavish-axi 9.9.9 is not installed")
-                && missing.contains("overlord doctor --host --fix"),
+                && missing.contains("scripts/lavish-install.ts"),
             "{missing}"
         );
         let file = dir

@@ -15,7 +15,6 @@ overlord-core = { path = "crates/overlord-core" }
 overlord-db = { path = "crates/overlord-db" }
 overlord-node-proto = { path = "crates/overlord-node-proto" }
 overlord-testkit = { path = "crates/overlord-testkit" }
-overlord-release-signature = { path = "crates/overlord-release-signature" }
 overlord-github-app-key = { path = "crates/overlord-github-app-key" }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: object keys print in insertion order, as JSON.stringify prints them.
@@ -68,8 +67,6 @@ unicode-normalization = "0.1"
 # The guard's code rules need lookaround (`overlord_core::guard::rules::code`).
 fancy-regex = "0.20"
 tempfile = "3"
-# The self-upgrade's LaunchAgent template check: plists compared as launchd reads them (`upgrade::run`).
-plist = { version = "1.10", default-features = false }
 # The guard's shell parser front end (`overlord_core::guard::shell`). Exact pin: its 0.x releases break nearly every time.
 brush-parser = "=0.5.0"
 # `models.yml`, which setup writes and omp reads (`overlord::models_file`); no default encoding detection.
@@ -97,7 +94,7 @@ shlex = "2.0.1"
 # default features: no image models, rustls not native TLS, and the ONNX Runtime linkage chosen per target by the
 # overlord crate.
 fastembed = { version = "=7.8.0", default-features = false, features = ["hf-hub-rustls-tls", "fancy-regex"] }
-# fastembed's ONNX Runtime binding, named by the overlord crate on Linux only, for `init_from` (the library loaded from
+# fastembed's ONNX Runtime binding, named by the overlord crate for `init_from` (the library loaded from
 # an existing path). The exact version fastembed pins.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "std"] }
 # JS `Number#toString` (`overlord_core::json::js_number`): Ryū's shortest digits, laid out as ECMAScript prints them.
@@ -127,9 +124,6 @@ opentelemetry-appender-tracing = { version = "0.33.1", default-features = false 
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # `github.graphql` (`plugins::github`): a plugin's document is parsed so only one query operation reaches GitHub.
 graphql-parser = "0.4"
-# The self-upgrade's GitHub token in the Keychain (`upgrade::release`), read without spawning `security`; macOS
-# only, already in the lock through rustls.
-security-framework = { version = "3.7", default-features = false }
 # overlordd's PostHog MCP Analytics (`telemetry::mcp_analytics`): each `/api/mcp` tool call as a `$mcp_tool_call`
 # event. The SDK's manual API only, as `/api/mcp` is hand-rolled JSON-RPC; reqwest's rustls, no openssl.
 posthog = { version = "1.20", default-features = false, features = ["mcp", "tls"] }

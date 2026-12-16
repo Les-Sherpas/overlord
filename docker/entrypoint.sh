@@ -1,6 +1,6 @@
 #!/bin/bash
 # The container's one process: prepare what `overlord daemon` reads, then run it as given. The container's restart
-# policy is the supervisor (packaging/macos/supervise.sh does that under launchd).
+# policy is the supervisor.
 set -euo pipefail
 
 state=${OVERLORD_STATE_DIR:?}

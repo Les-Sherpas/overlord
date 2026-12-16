@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { findNpm, lockProblem, main, PinError, pin, repinRow } from "./lavish-pin.ts";
 
 const ROW_TAIL =
-  "lavish-axi need=design bin=node_modules/lavish-axi/dist/cli.mjs probe=lavish-axi check=node {path} --version";
-const PINS = `# header\nbinary bun 1.4.4 aa https://x/bun need=hard\nnpm lavish-axi 0.1.100 0000 ${ROW_TAIL}\n`;
+  "need=design bin=node_modules/lavish-axi/dist/cli.mjs probe=lavish-axi check=node {path} --version";
+const PINS = `# header\nbinary bun 1.4.4 need=hard\nnpm lavish-axi 0.1.100 ${ROW_TAIL}\n`;
 const PACKAGE = `{\n  "name": "overlord-lavish",\n  "version": "0.0.0",\n  "private": true,\n  "dependencies": {\n    "lavish-axi": "0.1.100"\n  }\n}\n`;
 const OLD_LOCK = `{"lockfileVersion":3,"packages":{"":{},"node_modules/lavish-axi":{"version":"0.1.100","integrity":"sha512-old"}}}`;
 let dir = "";
@@ -44,11 +44,11 @@ async function files(s: Scratch): Promise<string[]> {
 }
 
 describe("repinRow", () => {
-  it("rewrites the version and checksum of the lavish row and nothing else", () => {
-    expect(repinRow(PINS, "0.2.0", "abc")).toBe(PINS.replace("0.1.100 0000", "0.2.0 abc"));
+  it("rewrites the version of the lavish row and nothing else", () => {
+    expect(repinRow(PINS, "0.2.0")).toBe(PINS.replace("0.1.100", "0.2.0"));
   });
   it("refuses a pins.lock without the row", () => {
-    expect(() => repinRow("npm other 1.0.0 x y\n", "0.2.0", "abc")).toThrow(PinError);
+    expect(() => repinRow("npm other 1.0.0\n", "0.2.0")).toThrow(PinError);
   });
 });
 
@@ -100,7 +100,7 @@ describe("pin", () => {
       pin({ env: s.env, repo: s.repo, root: s.root, version: "latest" }),
     ).rejects.toThrow("'latest' is no x.y.z");
     expect(await files(s)).toEqual(before);
-    await writeFile(join(s.repo, "packaging/pins.lock"), "npm other 1.0.0 x y\n");
+    await writeFile(join(s.repo, "packaging/pins.lock"), "npm other 1.0.0\n");
     await expect(pin({ env: s.env, repo: s.repo, root: s.root, version: "0.2.0" })).rejects.toThrow(
       "no npm lavish-axi row",
     );

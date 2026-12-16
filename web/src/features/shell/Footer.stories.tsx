@@ -12,17 +12,15 @@ const B = "0.4.0";
 const TS = Math.floor(Date.now() / 1000) - 3600;
 
 const AVAILABLE: UpgradeStatus = {
-  auto: false,
   check_error: null,
   checked_ts: TS,
-  fire_ts: null,
-  host_managed: null,
+  host_says: "Upgrade now installs the release on this server at once, with apt.",
   installs_now: true,
   log_tail: null,
   installed: A,
   installed_commit: "a".repeat(40),
   installed_why: null,
-  requested_by_hand_ts: null,
+  last_requested_ts: null,
   latest: B,
   notes_url: "https://github.com/Les-Sherpas/overlord/releases/tag/v0.4.0",
   outcome: null,
@@ -74,14 +72,6 @@ type Story = StoryObj<typeof meta>;
 export const UpToDate: Story = { parameters: { api: { "GET /api/upgrade": CURRENT } } };
 
 export const UpdateAvailable: Story = { parameters: { api: { "GET /api/upgrade": AVAILABLE } } };
-
-export const Armed: Story = {
-  parameters: {
-    api: {
-      "GET /api/upgrade": { ...AVAILABLE, fire_ts: TS + 3600 + 600, state: "armed" },
-    },
-  },
-};
 
 export const Upgrading: Story = {
   parameters: {

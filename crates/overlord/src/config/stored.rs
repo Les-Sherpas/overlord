@@ -22,7 +22,6 @@ use crate::store::stored::{
     forget_value, is_stored, store_value, stored_choice, stored_int, stored_text,
 };
 use crate::store::workspaces::assert_workspace;
-use crate::upgrade::channel::Channel;
 use crate::vocab::{Say, TermId, Vocabulary, WordCase, a_word, word};
 
 /// What a stored setting holds.
@@ -265,9 +264,6 @@ const AUTO_MERGE_OPTIONS: &[StoredOption] = &[
 ];
 const AUTO_MERGE_CHOICES: [&str; 3] = ["yes", "no", "ask"];
 pub const FALLBACK_SETTING: &str = "model.fallback";
-pub const UPGRADE_AUTO: &str = "upgrade.auto";
-/// Where releases are read and downloaded from (`crate::upgrade::channel`).
-pub const UPGRADE_CHANNEL: &str = "upgrade.channel";
 pub const PANEL_INTERVAL: &str = "panel.interval";
 pub const USAGE_RESET: &str = "panel.usage-reset";
 pub const CHAT_NOTICES: &str = "chat.internal-notices";
@@ -291,9 +287,6 @@ pub const TICKET_TTL_MAX: i64 = 24 * 60;
 /// The model a session falls back to on a provider refusal, and the value that turns the fallback off.
 pub const FALLBACK_DEFAULT: &str = "mimic/auto-max";
 pub const FALLBACK_OFF: &str = "off";
-/// Auto-upgrade is opt-in: an install that never stored `upgrade.auto` only advises.
-pub const AUTO_CHOICES: [&str; 2] = ["on", "off"];
-pub const AUTO_DEFAULT: &str = "off";
 
 // ── The timeout policy ──────────────────────────────────────────────────────────────────────────────
 //
@@ -1417,46 +1410,6 @@ pub const STORED: &[StoredSpec] = &[
                 .to_owned()
         },
         ..plain(CHANTIERS_DEFAULT_SECTION, Section::Panel, section_text())
-    },
-    StoredSpec {
-        label: |_| "Upgrade workspace by itself".to_owned(),
-        note: |v| {
-            format!(
-                "Off (the default): the upgrade pin announces a new version and nothing installs until you ask. On: a 10-minute countdown shows in the pin, then it installs. Only the host {} reads it.",
-                word(v, TermId::Workspace, Say::ONE)
-            )
-        },
-        ..plain(
-            UPGRADE_AUTO,
-            Section::Upgrade,
-            choice(AUTO_DEFAULT, &AUTO_CHOICES),
-        )
-    },
-    StoredSpec {
-        label: |_| "Update channel".to_owned(),
-        note: |v| {
-            format!(
-                "Where overlord looks for new versions and downloads them; each needs read access to its repository. Only a version past the installed one is offered. Only the host {} reads it.",
-                word(v, TermId::Workspace, Say::ONE)
-            )
-        },
-        options: &[
-            StoredOption {
-                value: Channel::Repository.value(),
-                label: Channel::Repository.title(),
-                description: "Les-Sherpas/overlord's own releases",
-            },
-            StoredOption {
-                value: Channel::HomebrewTap.value(),
-                label: Channel::HomebrewTap.title(),
-                description: "The copy Les-Sherpas/homebrew-tap keeps of each release, minutes after it",
-            },
-        ],
-        ..plain(
-            UPGRADE_CHANNEL,
-            Section::Upgrade,
-            choice(Channel::Repository.value(), &Channel::VALUES),
-        )
     },
     // The timeout policy's rows: their section draws each among the rows of its tab.
     StoredSpec {

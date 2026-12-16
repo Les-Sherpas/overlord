@@ -4,9 +4,8 @@
 //! downloads: a recall, a dispatch's included, loads a model only once a pass has fetched it ([`ready`]), so it never
 //! waits on the network.
 //!
-//! ONNX Runtime comes in per target: macOS links pyke's prebuilt build; Linux loads Microsoft's `libonnxruntime.so`
-//! at run time from `$ORT_DYLIB_PATH`, else `<install dir>/lib/` (pyke's build needs glibc 2.38, which Debian
-//! bookworm lacks). Without the library there are no local models ([`availability`] says why), never a panic: the
+//! ONNX Runtime is Microsoft's `libonnxruntime.so`, loaded at run time from
+//! `$ORT_DYLIB_PATH`, else `<install dir>/lib/` (pyke's build needs glibc 2.38, which Debian bookworm lacks). Without the library there are no local models ([`availability`] says why), never a panic: the
 //! `ort` loader panics on a missing library, so it is only called on a path that exists.
 //!
 //! A failed load (offline first run, a corrupt cache) is remembered for [`RETRY_AFTER`], so a recall does not retry a
@@ -64,8 +63,7 @@ fn not_downloaded(name: &str) -> String {
     format!("the {name} model is not downloaded yet (`overlord memory init` downloads it)")
 }
 
-/// The ONNX Runtime library Linux loads: `$ORT_DYLIB_PATH`, else `<install dir>/lib/libonnxruntime.so`.
-#[cfg(target_os = "linux")]
+/// The ONNX Runtime library: `$ORT_DYLIB_PATH`, else `<install dir>/lib/libonnxruntime.so`.
 fn runtime_library(env: &Env) -> PathBuf {
     env.get("ORT_DYLIB_PATH")
         .filter(|p| !p.is_empty())
@@ -84,7 +82,6 @@ pub fn availability(env: &Env) -> Result<(), String> {
     if env.get("OVERLORD_UNDER_TEST").is_some() {
         return Err("local models do not run under test".to_owned());
     }
-    #[cfg(target_os = "linux")]
     {
         let library = runtime_library(env);
         if !library.is_file() {
@@ -100,7 +97,6 @@ pub fn availability(env: &Env) -> Result<(), String> {
 
 /// The ONNX Runtime environment over the loaded library (Linux), made once per process and handed to every model:
 /// `ort` allows one environment per process. A failure is the same on every call.
-#[cfg(target_os = "linux")]
 fn runtime(env: &Env) -> Result<ort::environment::Environment, String> {
     static LOADED: std::sync::OnceLock<Result<ort::environment::Environment, String>> =
         std::sync::OnceLock::new();
@@ -190,7 +186,6 @@ pub fn embed_blocking(env: &Env, texts: Vec<String>, query: bool) -> Result<Vec<
                 .with_cache_dir(model_dir(env))
                 .with_show_download_progress(false)
                 .with_auto_device(AutoDevicePolicy::PreferCPU);
-            #[cfg(target_os = "linux")]
             let options = options.with_environment(runtime(env)?);
             let model = TextEmbedding::try_new(options)
                 .map_err(|e| format!("the embedding model did not load: {e}"))?;
@@ -238,7 +233,6 @@ fn rerank_with(
                 .with_cache_dir(model_dir(env))
                 .with_show_download_progress(false)
                 .with_auto_device(AutoDevicePolicy::PreferCPU);
-            #[cfg(target_os = "linux")]
             let options = options.with_environment(runtime(env)?);
             let model = TextRerank::try_new(options)
                 .map_err(|e| format!("the rerank model did not load: {e}"))?;
@@ -354,7 +348,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn without_the_runtime_library_local_models_are_unavailable_and_say_why() {
         let env = Env::empty().with("ORT_DYLIB_PATH", "/nonexistent/libonnxruntime.so");

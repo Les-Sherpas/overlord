@@ -400,52 +400,6 @@ fn a_row_with_its_own_verb_runs_it_when_the_writer_holds_one() {
 }
 
 #[test]
-fn upgrade_by_itself_stays_off_until_the_user_opts_in() {
-    let ws = Ws::new();
-    let row = ws.row("upgrade.auto");
-    assert_eq!(
-        (row.section, row.value.as_deref()),
-        (Section::Upgrade, Some("off"))
-    );
-    ws.set("upgrade.auto", "on").unwrap();
-    assert_eq!(ws.row("upgrade.auto").value.as_deref(), Some("on"));
-}
-
-#[test]
-fn the_update_channel_offers_mimics_two_sources_round_trips_and_refuses_any_other() {
-    let ws = Ws::new();
-    let row = ws.row("upgrade.channel");
-    assert_eq!(
-        (row.section, row.value.as_deref()),
-        (Section::Upgrade, Some("repository"))
-    );
-    let Control::Submenu { options } = &row.control else {
-        panic!("{:?}", row.control)
-    };
-    assert_eq!(
-        options
-            .iter()
-            .map(|o| (o.value.as_str(), o.label.as_str()))
-            .collect::<Vec<_>>(),
-        [
-            ("repository", "Les-Sherpas/overlord GitHub Releases"),
-            ("homebrew-tap", "Les-Sherpas Homebrew Tap"),
-        ]
-    );
-    ws.set("upgrade.channel", "homebrew-tap").unwrap();
-    assert_eq!(
-        ws.row("upgrade.channel").value.as_deref(),
-        Some("homebrew-tap")
-    );
-    assert!(ws.set("upgrade.channel", "brew").is_err());
-    ws.unset("upgrade.channel").unwrap();
-    assert_eq!(
-        ws.row("upgrade.channel").value.as_deref(),
-        Some("repository")
-    );
-}
-
-#[test]
 fn a_land_may_go_from_five_minutes_to_a_day_without_progress() {
     let ws = Ws::new();
     assert_eq!(
@@ -705,10 +659,9 @@ fn the_processing_queues_switch_is_off_by_default_and_takes_on_or_off_only() {
 }
 
 #[test]
-fn the_upgrade_mac_session_rows_are_gone_and_refused() {
+fn the_upgrade_mac_session_rows_are_refused() {
     let ws = Ws::new();
     let rows = ws.rows();
-    assert!(ids(&rows).contains(&"upgrade.auto"));
     assert!(
         ids(&rows)
             .iter()
@@ -1329,7 +1282,6 @@ fn the_rows_come_in_their_fixed_order_with_the_schedules_in_their_place() {
         "otel.sample_ratio",
         "vocab.workspace",
         "vocab.time.now",
-        "upgrade.auto",
         "panel.section.roles",
         "panel.interval",
         "chat.internal-notices",
@@ -1796,8 +1748,8 @@ pub(crate) const TIMEOUT_STORED: [(&str, i64); 23] = {
     ]
 };
 
-/// The 20 host-wide timeout-policy rows (`overlordd.json`), each with its code default in the unit its id names.
-pub(crate) const TIMEOUT_DAEMON: [(&str, i64); 20] = {
+/// The 16 host-wide timeout-policy rows (`overlordd.json`), each with its code default in the unit its id names.
+pub(crate) const TIMEOUT_DAEMON: [(&str, i64); 16] = {
     use crate::config::daemon::*;
     [
         (MCP_CHECK_EVERY, MCP_CHECK_EVERY_DEFAULT),
@@ -1805,11 +1757,7 @@ pub(crate) const TIMEOUT_DAEMON: [(&str, i64); 20] = {
         (VERB_TIMEOUT, VERB_TIMEOUT_DEFAULT),
         (APPROVAL_REQUEST_TTL, APPROVAL_REQUEST_TTL_DEFAULT),
         (APPROVAL_RUN, APPROVAL_RUN_DEFAULT),
-        (DOCTOR_STEP_TIMEOUT, DOCTOR_STEP_TIMEOUT_DEFAULT),
-        (UPGRADE_STEP_TIMEOUT, UPGRADE_STEP_TIMEOUT_DEFAULT),
-        (UPGRADE_DOWNLOAD_TIMEOUT, UPGRADE_DOWNLOAD_TIMEOUT_DEFAULT),
         (RELEASE_POLL, RELEASE_POLL_DEFAULT),
-        (UPGRADE_COUNTDOWN, UPGRADE_COUNTDOWN_DEFAULT),
         (UPGRADE_NO_RESULT, UPGRADE_NO_RESULT_DEFAULT),
         (QUEUE_WAIT, QUEUE_WAIT_DEFAULT),
         (RUN, RUN_DEFAULT),
@@ -2008,21 +1956,8 @@ fn daemon_timeout_readings(env: &Env) -> Vec<(&'static str, f64)> {
             APPROVAL_RUN,
             whole_secs(crate::node::approval::run_for(env)),
         ),
-        (
-            DOCTOR_STEP_TIMEOUT,
-            whole_secs(crate::doctor::fix::step_timeout(env)),
-        ),
-        (
-            UPGRADE_STEP_TIMEOUT,
-            whole_secs(crate::upgrade::runtime::step_timeout(env)),
-        ),
-        (
-            UPGRADE_DOWNLOAD_TIMEOUT,
-            whole_secs(crate::upgrade::release::download_timeout(env)),
-        ),
         (UPGRADE_NO_RESULT, crate::upgrade::advise::no_result(env)),
         (RELEASE_POLL, crate::upgrade::advise::poll_seconds(env)),
-        (UPGRADE_COUNTDOWN, crate::upgrade::store::countdown(env)),
         (QUEUE_WAIT, run.queued_s),
         (RUN, run.run_s),
         (RUN_MAX, run.max_s),

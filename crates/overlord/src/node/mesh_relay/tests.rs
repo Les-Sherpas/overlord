@@ -62,7 +62,7 @@ impl Probe for BridgeProbe {
                 exec_mode: 0,
             },
             host: HostFacts {
-                os: "macos".to_owned(),
+                os: "linux".to_owned(),
                 arch: "aarch64".to_owned(),
                 cpus: 8,
                 memory_total_bytes: 1,

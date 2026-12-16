@@ -36,8 +36,6 @@ use crate::node::wire::Wire;
 use crate::rpc::backend::BoxFuture;
 use crate::rpc::fake::{FakeHost, FakeRpc};
 
-mod prompt;
-
 const LAPTOP: &str = "laptop-work-fpwffdbk";
 const CWD: &str = "/home/node/.overlord/home/folders/setup";
 const INSTALL: &str = "/bin/bash -c \"$(curl -fsSL https://brew.example/install.sh)\"";
@@ -132,7 +130,6 @@ fn node_on(confirm: Arc<FakeConfirm>, env: &Env) -> Node {
         Arc::<Sent>::clone(&sent),
         Arc::<FakeExec>::clone(&exec),
         Arc::new(FakeClock::new(1_000.0)),
-        None,
         Arc::new(LocalApprover::new(Arc::<FakeConfirm>::clone(&confirm))),
         env,
     );
@@ -488,7 +485,6 @@ async fn the_node_takes_approve_deny_and_run_frames_off_its_uplink() {
             exec: Arc::<FakeExec>::clone(&exec),
             snapshots: std::env::temp_dir().join("snapshots"),
             sessions_root: std::env::temp_dir().join("sessions"),
-            prompt: None,
             local: approved_local(),
             vault: None,
             follow: None,
@@ -757,7 +753,6 @@ async fn a_request_no_answer_came_for_is_forgotten_after_its_ttl_and_never_runs(
         Arc::<Sent>::clone(&sent),
         Arc::new(FakeExec::new()),
         Arc::new(clock.clone()),
-        None,
         approved(),
         &Env::empty(),
     );
@@ -958,7 +953,7 @@ impl Probe for LaptopProbe {
                 exec_mode: 0,
             },
             host: HostFacts {
-                os: "macos".to_owned(),
+                os: "linux".to_owned(),
                 arch: "aarch64".to_owned(),
                 cpus: 8,
                 memory_total_bytes: 1,
@@ -1041,7 +1036,6 @@ async fn approved_runs_denied_never_runs_a_mismatch_is_refused_and_no_frame_carr
             exec: Arc::<FakeExec>::clone(&exec),
             snapshots: std::env::temp_dir().join("snapshots"),
             sessions_root: std::env::temp_dir().join("sessions"),
-            prompt: None,
             local: approved_local(),
             vault: None,
             follow: None,
@@ -1231,7 +1225,6 @@ async fn a_session_s_ask_reaches_a_card_and_the_user_s_approval_runs_it() {
             exec: Arc::<FakeExec>::clone(&exec),
             snapshots: std::env::temp_dir().join("snapshots"),
             sessions_root: std::env::temp_dir().join("sessions"),
-            prompt: None,
             local: approved_local(),
             vault: None,
             follow: None,
