@@ -178,7 +178,7 @@ export const Empty: Story = {
 /** Empty, in the dark. */
 export const EmptyDark: Story = { ...Empty, globals: { theme: "dark" } };
 
-/** The Dashboard in a dock `width` px wide: under 28rem one column, above it two. */
+/** The Dashboard in a dock `width` px wide: two columns at any width. */
 const atWidth = (width: number): Story => ({
   parameters: {
     api: {
@@ -196,11 +196,8 @@ const atWidth = (width: number): Story => ({
   ),
 });
 
-/** The dock's default width: one column, in the stored order. */
+/** The dock's default width: two columns, the arranged layout, grips present. */
 export const Width384 = atWidth(384);
-
-/** A phone's width: one column. */
-export const Width390 = atWidth(390);
 
 /** A wide dock: two columns, the arranged layout. */
 export const Width1440 = atWidth(1440);

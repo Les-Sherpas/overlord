@@ -33,13 +33,13 @@ export type DashboardCard =
   | { readonly kind: "merge"; readonly item: DashboardItem; readonly mix: MergeMix }
   | { readonly kind: "plugin"; readonly item: DashboardItem; readonly screen: ScreenEntry };
 
-/** What a card is before the user sizes it: one column wide; a plugin card's declared `size` sets its rows. */
+/** What a card is before the user sizes it: both columns wide, so a narrow dock never squeezes it; a plugin card's declared `size` sets its rows. */
 export function defaultSize(card: DashboardCard): Size {
   if (card.kind === "chantiers") {
     // A list the owner reads and types into: both columns, four rows, scrolling inside past that.
     return { h: 4, w: 2 };
   }
-  return { h: card.kind === "plugin" ? rowsOfSize(card.screen.card?.size) : 2, w: 1 };
+  return { h: card.kind === "plugin" ? rowsOfSize(card.screen.card?.size) : 2, w: 2 };
 }
 
 function counted(parts: readonly [number, string][]): string[] {

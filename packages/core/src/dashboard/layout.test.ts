@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   cellAt,
-  collapsed,
   keyCard,
   type Layout,
   moveCard,
@@ -118,13 +117,7 @@ describe("keyboard", () => {
   });
 });
 
-describe("one column", () => {
-  it("collapses a dock under 28rem, whatever the root font size", () => {
-    expect(collapsed(447, 16)).toBe(true);
-    expect(collapsed(448, 16)).toBe(false);
-    expect(collapsed(448, 20)).toBe(true);
-  });
-
+describe("stack order", () => {
   it("stacks the cards in reading order", () => {
     const layout: Layout = {
       c: { col: 0, h: 1, row: 2, w: 1 },

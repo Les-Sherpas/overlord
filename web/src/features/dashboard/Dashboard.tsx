@@ -3,13 +3,7 @@ import { snapshotQuery } from "@overlord/api/snapshot";
 import { NO_VOCAB, type Vocab } from "@overlord/api/vocab";
 import type { DashboardCard } from "@overlord/core/dashboard/cards";
 import { defaultSize } from "@overlord/core/dashboard/cards";
-import {
-  collapsed as isCollapsed,
-  type Layout,
-  repair,
-  sameLayout,
-  stackOrder,
-} from "@overlord/core/dashboard/layout";
+import { type Layout, repair, sameLayout, stackOrder } from "@overlord/core/dashboard/layout";
 import type { Day, MergeMix, TaskMix } from "@overlord/core/dashboard/metrics";
 import { openCount } from "@overlord/core/dashboard/metrics";
 import { useDashboardCards } from "@overlord/core/dashboard/useCardItems";
@@ -19,7 +13,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { PanelRightOpenIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ROW_FOCUS } from "@/components/panel/Section";
 import { Button } from "@/components/ui/button";
 import { useDock } from "@/features/dock/DockProvider";
@@ -319,29 +313,15 @@ function Invite({
  * With no card, an invitation to have one built.
  */
 export function Dashboard() {
-  const { main, project } = useDock();
+  const { main, mode, project } = useDock();
   const cards = useDashboardCards(project);
   const vocab = useQuery({ ...snapshotQuery(project), select: (s) => s.vocab }).data ?? NO_VOCAB;
   const stored = useQuery(dashboardLayoutQuery(project));
   const write = useWriteDashboardLayout(project);
   const mainWord = main === null ? word(vocab, "main-session") : main;
-  const scroller = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
-  const [narrow, setNarrow] = useState(false);
+  const narrow = mode === "sheet";
   const [said, say] = useState("");
-
-  useEffect(() => {
-    const el = scroller.current;
-    if (el === null) {
-      return;
-    }
-    const root = () => Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const measure = () => setNarrow(isCollapsed(el.clientWidth, root()));
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
 
   const byRef = useMemo(() => new Map(cards.map((card) => [card.item.ref, card])), [cards]);
   const refs = useMemo(() => cards.map((card) => card.item.ref), [cards]);
@@ -369,7 +349,7 @@ export function Dashboard() {
 
   const ready = !stored.isPending;
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3" ref={scroller}>
+    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
       {ready && cards.length > 0 ? (
         <div
           className="grid min-w-0"
