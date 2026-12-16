@@ -59,38 +59,48 @@ export function ChatTitle({
 }
 
 /**
- * The right of the chat head, off a phone: the queue's count, a lost stream and the Terminal, an icon alone. The
- * navigator, the system prompt and Details are rows of the composer's "…" door.
+ * The right of the chat head's toolbar, off a phone: the queue's count and a lost stream.
  */
-export function ChatActions({
+export function ChatNotices({
   notLive,
-  project,
   queued,
-  session,
 }: {
   /** The stream is lost while the session runs. */
   readonly notLive: boolean;
-  readonly project: string;
   /** How many messages the agent holds in its queue. */
   readonly queued: number;
+}) {
+  return (
+    <span className="ml-auto flex shrink-0 items-center gap-x-3">
+      {queued > 0 ? <span className="tabular-nums">{queued} queued</span> : null}
+      {notLive ? <NotLive /> : null}
+    </span>
+  );
+}
+
+/**
+ * The chat head's Terminal, an icon alone, off a phone. The page header draws it in its edge group, one family with the
+ * Questions and dock buttons. The navigator, the system prompt and Details are rows of the composer's "…" door.
+ */
+export function TerminalButton({
+  project,
+  session,
+}: {
+  readonly project: string;
   readonly session: string;
 }) {
   const dock = useDockOrNull();
   const openTerminal = useOpenTerminal(project);
   return (
-    <span className="ml-auto flex shrink-0 items-center gap-x-3">
-      {queued > 0 ? <span className="tabular-nums">{queued} queued</span> : null}
-      {notLive ? <NotLive /> : null}
-      <Button
-        aria-label="Open a terminal"
-        className="text-muted-foreground"
-        onClick={() => void openTerminal(session === dock?.main ? {} : { session })}
-        size="icon-header"
-        title="Terminal"
-        variant="outline"
-      >
-        <SquareTerminalIcon aria-hidden="true" />
-      </Button>
-    </span>
+    <Button
+      aria-label="Open a terminal"
+      className="text-muted-foreground"
+      onClick={() => void openTerminal(session === dock?.main ? {} : { session })}
+      size="icon-header"
+      title="Terminal"
+      variant="outline"
+    >
+      <SquareTerminalIcon aria-hidden="true" />
+    </Button>
   );
 }
