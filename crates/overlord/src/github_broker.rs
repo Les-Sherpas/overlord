@@ -340,6 +340,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_token_ask_after_the_setting_changes_uses_the_new_source_without_a_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let env = Env::empty()
+            .with("HOME", home.path().to_str().unwrap())
+            .with("OVERLORD_STATE_DIR", state.path().to_str().unwrap());
+        let exec = Arc::new(FakeExec::new().on("auth token -u octocat", Ran::ok("gho_abc\n")));
+        let built = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&built);
+        let source = LiveTokenSource::new(
+            env.clone(),
+            exec,
+            Arc::new(move |_| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let stub: Arc<dyn GithubTokenSource> = Arc::new(StubApp);
+                Ok(stub)
+            }),
+        );
+
+        assert_eq!(
+            source.issue(&request()).await.unwrap().source,
+            TokenSourceKind::Account
+        );
+
+        DaemonFile::of(&env)
+            .write(TOKEN_SOURCE_SETTING, "app")
+            .unwrap();
+        let via_app = source.issue(&request()).await.unwrap();
+        assert_eq!(
+            (via_app.source, via_app.token.as_str()),
+            (TokenSourceKind::App, "ghs_stub")
+        );
+        source.issue(&request()).await.unwrap();
+        assert_eq!(
+            built.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the App source is kept across asks while its files stay the same"
+        );
+
+        DaemonFile::of(&env)
+            .write(TOKEN_SOURCE_SETTING, "account")
+            .unwrap();
+        let back = source.issue(&request()).await.unwrap();
+        assert_eq!(
+            (back.source, back.token.as_str()),
+            (TokenSourceKind::Account, "gho_abc")
+        );
+    }
+
+    #[test]
+    fn the_setting_takes_account_or_app_and_app_only_once_an_app_is_registered() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::empty()
+            .with("HOME", dir.path().to_str().unwrap())
+            .with("OVERLORD_STATE_DIR", dir.path().to_str().unwrap());
+        check_token_source(&env, "account").unwrap();
+        let refused = check_token_source(&env, "pat").unwrap_err();
+        assert!(
+            refused.message().contains("`account` or `app`"),
+            "{refused:?}"
+        );
+        let refused = check_token_source(&env, "app").unwrap_err();
+        assert!(refused.message().contains("exchange.sh"), "{refused:?}");
+    }
+
+    #[tokio::test]
     async fn the_app_source_refuses_a_state_dir_overlordd_itself_refuses() {
         let dir = tempfile::tempdir().unwrap();
         let env = Env::empty()

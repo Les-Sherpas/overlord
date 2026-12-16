@@ -414,6 +414,28 @@ fn text_mono() -> Control {
 /// Every host-wide row, by id, in `config get`'s order within each slot.
 pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
+        id: crate::github_broker::TOKEN_SOURCE_SETTING,
+        name: crate::github_broker::TOKEN_SOURCE_SETTING,
+        section: Section::Merge,
+        label: "GitHub token source",
+        note: || {
+            "For every workspace on this Mac: where the GitHub tokens overlordd hands its sessions come from. `account`: the signed-in `gh` account's own token, which lasts until revoked. `app`: short-lived installation tokens of the GitHub App registered in the state dir; refused while no App is registered. Applies at once, to the next token a session asks for: no restart, no session ends.".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| {
+            Ok(
+                daemon_setting(env, crate::github_broker::TOKEN_SOURCE_SETTING)?
+                    .unwrap_or_else(|| "account".to_owned()),
+            )
+        },
+        check: |env, v| crate::github_broker::check_token_source(env, v),
+        warning: None,
+        control: || Control::Enum {
+            values: vec!["account".to_owned(), "app".to_owned()],
+        },
+        fallback: Some(|| "account".to_owned()),
+    },
+    DaemonRow {
         id: JOB_CONSUMERS,
         name: "OVERLORD_JOB_CONSUMERS",
         section: Section::Capacity,
@@ -1274,6 +1296,30 @@ fn js_parse_int(text: &str) -> Option<i64> {
 /// The host-wide row `id`.
 pub fn daemon_spec(id: &str) -> Option<&'static DaemonRow> {
     DAEMON_ROWS.iter().find(|row| row.id == id)
+}
+
+/// What a [`Applies::Restart`] row's note says when its own words name no restart: the change waits for overlordd.
+pub const OVERLORDD_RESTART_NOTE: &str = "Read when overlordd starts: a change holds only once overlordd restarts, which ends every session.";
+
+/// The note a row shows: its own, and for a row that holds only after a restart, [`OVERLORDD_RESTART_NOTE`] when its
+/// own words do not already say what to restart. A user sees that before they change it or approve a change.
+pub fn shown_note(spec: &DaemonRow) -> String {
+    let note = (spec.note)();
+    if spec.applies == Applies::Live || note.contains("restart") {
+        return note;
+    }
+    format!("{note} {OVERLORDD_RESTART_NOTE}")
+}
+
+/// What a [`Applies::Restart`] row says must restart before a change holds: its own note when it names the restart,
+/// else [`OVERLORDD_RESTART_NOTE`].
+pub fn restart_note(spec: &DaemonRow) -> String {
+    let note = (spec.note)();
+    if note.contains("restart") {
+        note
+    } else {
+        OVERLORDD_RESTART_NOTE.to_owned()
+    }
 }
 
 /// A daemon setting's row. A malformed overlordd.json leaves the row unreadable, with no editor: it is repaired by

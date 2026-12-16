@@ -597,6 +597,20 @@ mod tests {
     }
 
     #[test]
+    fn the_card_says_before_approval_when_a_setting_will_not_apply_at_once() {
+        let live = approval_why("config set", Some("github.token-source")).unwrap();
+        assert!(!live.contains("does not apply now"), "{live}");
+        let restart = approval_why("config set", Some("otel.enabled")).unwrap();
+        assert!(restart.contains("does not apply now"), "{restart}");
+        assert!(restart.contains("overlordd restarts"), "{restart}");
+        let next_sessions = approval_why("config set", Some("sessions.mcp.worker")).unwrap();
+        assert!(
+            next_sessions.contains("sessions started after"),
+            "{next_sessions}"
+        );
+    }
+
+    #[test]
     fn a_ladders_ask_waits_for_the_user_only_where_its_level_asks() {
         let typed = words(&[
             "merge",
