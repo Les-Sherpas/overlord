@@ -23,7 +23,8 @@ project on its Linux host, with no resource cap on anything Overlord runs. It re
 - **Least privilege per service.** `cap_drop: [ALL]`, `no-new-privileges` everywhere; each service adds only what its
   systemd unit had. Never `privileged`, never the Docker socket in a container.
 - **Upgrades are images.** A release publishes signed images; the host verifies the signature, pins digests and runs
-  `docker compose up -d` (§6). overlordd reports `UpgradeSource::Container`: nothing inside upgrades itself.
+  `docker compose up -d` (§6). overlordd reports `UpgradeSource::Stack`: nothing inside upgrades itself; Upgrade now
+  queues a request the host's `overlord-stack follow` runs.
 
 ## 2. Services
 
@@ -120,7 +121,13 @@ router (`/control/oauth/start`, `/control/oauth/finish`, then `/v1/models` until
 page offer the same sign-in while `GET /api/mimic` says `no-account`. `up` ends by saying which applies.
 Off macOS, `doctor --host` and overlordd's start leave out the pins of macOS apps (Mimic.app): the stack's Mimic is its
 own service, which the provider check asks.
-The host play's timer runs `overlord-stack upgrade latest` nightly, as unattended-upgrades did for the deb.
+The host play's timer runs `overlord-stack upgrade latest` nightly, as unattended-upgrades did for the deb. Upgrade now
+is the apt server's hand-off (`packaging/linux/overlord-upgrade.sh`'s contract) moved to the host: `overlord-stack up`
+makes `/var/lib/overlord-stack-upgrade` (root's, `queue/` overlordd's uid 1000) and writes and enables
+`overlord-stack-follow.path`, which starts `overlord-stack-follow.service` (`overlord-stack follow`) when overlordd renames
+`queue/request` (`X.Y.Z`) in; `follow` runs `overlord-stack upgrade vX.Y.Z` and writes `last` and `upgrade.log`, which
+overlordd reads through its read-only mount of the directory. overlordd reports `UpgradeSource::Stack` when it runs in a
+container that sees `queue/`, else `Container` (no Upgrade now).
 
 ## 7. Host vs container
 

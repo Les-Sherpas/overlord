@@ -104,6 +104,11 @@ services:
       - /var/lib/overlord-tmp:/tmp
       - /var/lib/overlord-tmp:/var/tmp
       - /run/overlord-chrome:/run/overlord-chrome
+      # Upgrade now: overlordd renames a request into queue/, the host's overlord-stack-follow.path runs
+      # `overlord-stack follow` on it, and overlordd reads its `last` and log (crates/overlord/src/upgrade/queue.rs).
+      # Made by `overlord-stack up`; the rest of the directory is root's, so read-only here.
+      - /var/lib/overlord-stack-upgrade:/var/lib/overlord-stack-upgrade:ro
+      - /var/lib/overlord-stack-upgrade/queue:/var/lib/overlord-stack-upgrade/queue
       # The ops and bws shell functions (overlord-ansible's roles/shell/files/session-tools.zsh), which name the team's
       # vault servers: the host's copy, read-only, where the zshrc's Oh My Zsh looks for its custom files.
       - /usr/local/share/oh-my-zsh-custom:/usr/local/share/oh-my-zsh-custom:ro

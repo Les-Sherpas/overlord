@@ -7,6 +7,7 @@
 #   overlord-stack upgrade <vX.Y.Z|latest>   pull, then `up -d` and wait for overlordd
 #   overlord-stack up                        `up -d` on the pinned digests, wait for overlordd
 #   overlord-stack rollback                  the digests before the last upgrade, `up -d`
+#   overlord-stack follow                    the Upgrade now job: upgrade to the release overlordd queued (systemd)
 #   overlord-stack keys                      mint the Mimic hub keys that are missing (overlordd's, the sessions', Vigie's)
 #   overlord-stack mimic-login [code#state]  connect a Claude account to the hub: prints the sign-in link, takes the code
 #   overlord-stack status                    the services, their state and health
@@ -14,7 +15,11 @@
 #
 # Files (all in /opt/overlord-stack): compose.yml (from the image), host.env (the host play's settings: the broker,
 # profiles, backup, Vigie, names), images.env (OVERLORD_SERVER_IMAGE / OVERLORD_CHROME_IMAGE by digest, this tool's),
-# images.env.previous (the ones before the last upgrade).
+# images.env.previous (the ones before the last upgrade). /var/lib/overlord-stack-upgrade: the Upgrade now queue,
+# shared with overlordd's container (crates/overlord/src/upgrade/queue.rs `UpgradeJob::Stack`), and the units
+# overlord-stack-follow.{path,service} that run `follow` on it, both put in place by `up`.
+#
+# OVERLORD_STACK_UPGRADE (tests only): the command `follow` runs instead of `overlord-stack upgrade`, given v<X.Y.Z>.
 set -euo pipefail
 
 dir=${OVERLORD_STACK_DIR:-/opt/overlord-stack}
@@ -23,6 +28,10 @@ self=/usr/local/sbin/overlord-stack
 # overlordd's state (its hub key: mimic-key) and Mimic's hub on the host network.
 state=${OVERLORD_STACK_STATE:-/var/lib/overlord/.local/state/overlord}
 hub_url=${OVERLORD_STACK_HUB_URL:-http://127.0.0.1:8080}
+upgrade_dir=${OVERLORD_STACK_UPGRADE_DIR:-/var/lib/overlord-stack-upgrade}
+units=${OVERLORD_STACK_UNITS:-/etc/systemd/system}
+# overlordd's uid and gid in the image (docker/server/Dockerfile): the one writer of the queue.
+overlord_id=1000:1000
 
 die() { echo "overlord-stack: $*" >&2; exit 1; }
 say() { echo "overlord-stack: $*"; }
@@ -30,7 +39,7 @@ setting() { sed -n "s/^$1=//p" "$dir/host.env" | tail -1; }
 compose() { docker compose --project-directory "$dir" -f "$dir/compose.yml" --env-file "$dir/host.env" --env-file "$dir/images.env" "$@"; }
 
 [ "$(id -u)" = 0 ] || die "run as root"
-[ -f "$dir/host.env" ] || die "$dir/host.env is missing: the host play writes it"
+[ "${1:-}" = follow ] || [ -f "$dir/host.env" ] || die "$dir/host.env is missing: the host play writes it"
 
 registry=
 
@@ -112,8 +121,87 @@ pull() {
   fi
 }
 
+# write_unit <name> <content>: a systemd unit, rewritten only when it changed; prints its name when it did.
+write_unit() {
+  [ -f "$units/$1" ] && [ "$(cat "$units/$1")" = "$2" ] && return 0
+  printf '%s\n' "$2" >"$units/$1.new"
+  mv -f "$units/$1.new" "$units/$1"
+  echo "$1"
+}
+
+# The Upgrade now job: the queue overlordd's container writes (root's directory, queue/ overlordd's alone) and the
+# path unit that runs `follow` when a request lands in it. Before `compose up`: the queue is one of overlordd's mounts.
+follow_job() {
+  local changed
+  install -d -o root -g root -m 0755 "$upgrade_dir"
+  install -d -o "${overlord_id%%:*}" -g "${overlord_id#*:}" -m 0755 "$upgrade_dir/queue"
+  changed=$(
+    write_unit overlord-stack-follow.path "# Written by overlord-stack.
+[Unit]
+Description=Overlord: an Upgrade now request from the web app
+[Path]
+PathExists=$upgrade_dir/queue/request
+Unit=overlord-stack-follow.service
+[Install]
+WantedBy=paths.target"
+    write_unit overlord-stack-follow.service "# Written by overlord-stack.
+[Unit]
+Description=Overlord: upgrade the compose stack to the release Upgrade now asked for
+After=docker.service network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=$self follow
+TimeoutStartSec=20min"
+  )
+  [ -z "$changed" ] || systemctl daemon-reload
+  systemctl enable --now --quiet overlord-stack-follow.path
+}
+
+# The Upgrade now job (packaging/linux/overlord-upgrade.sh's contract): overlordd renames queue/request (one line X.Y.Z)
+# in; this takes it by renaming it out within 30 s, refuses one older than 10 minutes or not X.Y.Z, and writes
+# `last` = "<epoch> <X.Y.Z> <exit code>" once a valid request ran, its output in upgrade.log.
+follow() {
+  local queue=$upgrade_dir/queue req=$upgrade_dir/taken stale target rc=0
+  rm -rf "$req"
+  mv -T "$queue/request" "$req" 2>/dev/null || exit 0
+  exec >"$upgrade_dir/upgrade.log" 2>&1
+  if [ -L "$req" ] || [ ! -f "$req" ]; then
+    echo "overlord-stack: queue/request is not a regular file; refused"
+    rm -rf "$req"
+    exit 2
+  fi
+  echo "overlord-stack: start $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  stale=$(find "$req" -mmin +10)
+  target=$(head -c 64 "$req" | tr -d '[:space:]')
+  rm -f "$req"
+  record() {
+    printf '%s %s %s\n' "$(date +%s)" "$target" "$1" >"$upgrade_dir/last.tmp"
+    mv -f "$upgrade_dir/last.tmp" "$upgrade_dir/last"
+  }
+  if [[ ! $target =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "overlord-stack: the request is not a release version (X.Y.Z); refused"
+    exit 2
+  fi
+  if [ -n "$stale" ]; then
+    echo "overlord-stack: request for $target is older than 10 minutes; refused"
+    record 3
+    exit 3
+  fi
+  # Its own process, so errexit still stops the upgrade at its first failure and this job records the exit code.
+  if [ -n "${OVERLORD_STACK_UPGRADE:-}" ]; then
+    "$OVERLORD_STACK_UPGRADE" "v$target" || rc=$?
+  else
+    "$self" upgrade "v$target" || rc=$?
+  fi
+  record "$rc"
+  echo "overlord-stack: end $(date -u +%Y-%m-%dT%H:%M:%SZ), exit $rc"
+  exit "$rc"
+}
+
 up() {
   [ -f "$dir/images.env" ] || die "no $dir/images.env: \`overlord-stack pull <tag>\` first"
+  follow_job
   compose up -d --remove-orphans
   wait_healthy
   hub_says
@@ -133,6 +221,7 @@ rollback() {
   local server
   server=$(sed -n 's/^OVERLORD_SERVER_IMAGE=//p' "$dir/images.env")
   extract "$server" /usr/local/share/overlord-server/compose.yml "$dir/compose.yml" 0644
+  follow_job
   compose up -d --remove-orphans
   wait_healthy
   say "rolled back to $server (the images it replaced: $dir/images.env.rolled-back)"
@@ -301,9 +390,10 @@ case $cmd in
   upgrade) upgrade "$@" ;;
   up) up ;;
   rollback) rollback ;;
+  follow) follow ;;
   keys) keys ;;
   mimic-login) mimic_login "$@" ;;
   status) compose ps ;;
   compose) compose "$@" ;;
-  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,14p' "$0" >&2; exit 2 ;;
 esac
