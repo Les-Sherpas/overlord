@@ -136,7 +136,10 @@ function stubPull(): Record<string, string> {
   };
   mkdirSync(join(home, "fake-root"));
   writeFileSync(join(home, "image-file"), "from the image\n");
-  stub("sesame", 'case $1 in aws) echo "export AWS_ACCESS_KEY_ID=a AWS_SECRET_ACCESS_KEY=b AWS_SESSION_TOKEN=c";; *) echo pw;; esac');
+  stub(
+    "sesame",
+    'case $1 in aws) echo "export AWS_ACCESS_KEY_ID=a AWS_SECRET_ACCESS_KEY=b AWS_SESSION_TOKEN=c";; *) echo pw;; esac',
+  );
   stub("curl", "cat >/dev/null; echo '<Account>123456789012</Account>'");
   stub(
     "docker",
@@ -151,7 +154,10 @@ esac`,
     "cosign",
     `[ -f "\${DOCKER_CONFIG:-\${HOME:-/nonexistent}/.docker}/config.json" ] || { echo "Error: GET https://${registry}/v2/overlord-server/manifests/sha256-x.sig: unexpected status code 401 Unauthorized" >&2; exit 1; }`,
   );
-  writeFileSync(join(home, "stack/host.env"), "OVERLORD_OWNER=anna\nSESAME_AUTH=x\nSESAME_ECR_ROLE=ecr-pull-overlord\n");
+  writeFileSync(
+    join(home, "stack/host.env"),
+    "OVERLORD_OWNER=anna\nSESAME_AUTH=x\nSESAME_ECR_ROLE=ecr-pull-overlord\n",
+  );
   return {
     OVERLORD_STACK_DOCKER_CONFIG: join(home, "docker-config"),
     OVERLORD_STACK_SELF: join(home, "self"),
@@ -162,7 +168,9 @@ it("`pull` verifies the signature with the credentials its own docker login wrot
   const run = await stack(["pull", "v12.2.0"], "", stubPull());
   expect(run.stderr).toBe("");
   expect(run.code).toBe(0);
-  expect(run.stdout).toContain(`images: 123456789012.dkr.ecr.eu-west-3.amazonaws.com/overlord-server@sha256:${"a".repeat(64)}\n`);
+  expect(run.stdout).toContain(
+    `images: 123456789012.dkr.ecr.eu-west-3.amazonaws.com/overlord-server@sha256:${"a".repeat(64)}\n`,
+  );
 });
 
 it("`up` ends by saying the hub has no Claude account and what connects one", async () => {
