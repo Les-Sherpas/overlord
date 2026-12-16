@@ -44,6 +44,51 @@ const withCard = (size: "s" | "m" | "l") => ({
   })),
 });
 
+/** Two chantiers as `GET /api/chantiers` reads them from the owner's file: made-up steps, one in progress. */
+const CHANTIERS = {
+  chantiers: [
+    {
+      steps: [
+        {
+          line: "- [~] Rewrite the pricing page · 40%",
+          percent: 40,
+          position: 0,
+          state: "doing",
+          text: "Rewrite the pricing page",
+        },
+        {
+          line: "- [ ] Check the redirects after the move [ticket:fix-redirects]",
+          position: 1,
+          state: "todo",
+          text: "Check the redirects after the move [ticket:fix-redirects]",
+          ticket: "fix-redirects",
+        },
+        {
+          line: "- [ ] Fix the footer links on the help centre pages, then re-import the export and check that no page lost its table of contents",
+          position: 2,
+          state: "todo",
+          text: "Fix the footer links on the help centre pages, then re-import the export and check that no page lost its table of contents",
+        },
+      ],
+      title: "Website",
+    },
+    {
+      steps: [
+        {
+          line: "- [ ] Publish the March issue",
+          position: 0,
+          state: "todo",
+          text: "Publish the March issue",
+        },
+      ],
+      title: "Newsletter",
+    },
+  ],
+  configured: true,
+  default_section: "To do",
+  titles: ["Website", "Newsletter"],
+};
+
 const PLUGINS_OFF = { ...REFERENCE_VIEW, plugins: [] };
 
 const NO_LAYOUT = { cards: [] };
@@ -77,6 +122,20 @@ type Story = StoryObj<typeof meta>;
 
 /** Tasks, the week and the merge queue, from the fixture workspace. */
 export const Default: Story = {};
+
+/** The owner's chantiers (`chantiers.file` and `chantiers.done-file` set): a tick moves a step to the done file. */
+export const WithChantiers: Story = {
+  parameters: {
+    api: {
+      "GET /api/chantiers": CHANTIERS,
+      "GET /api/plugins": PLUGINS_OFF,
+      "GET /api/snapshot": BUSY,
+    },
+  },
+};
+
+/** The chantiers in the dark. */
+export const WithChantiersDark: Story = { ...WithChantiers, globals: { theme: "dark" } };
 
 /** The same in the dark. */
 export const DefaultDark: Story = { globals: { theme: "dark" } };

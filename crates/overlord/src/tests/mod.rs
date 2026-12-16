@@ -51,6 +51,7 @@ mod api_approvals;
 mod api_artifacts;
 mod api_auth;
 mod api_auth_guards;
+mod api_chantiers;
 mod api_commands;
 mod api_dashboard;
 mod api_events;
