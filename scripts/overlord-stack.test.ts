@@ -144,7 +144,7 @@ function stubPull(): Record<string, string> {
   stub(
     "docker",
     `case $1 in
-  login) d=\${DOCKER_CONFIG:-${join(home, "fake-root")}}; mkdir -p "$d"; echo '{"auths":{}}' >"$d/config.json" ;;
+  login) cat >/dev/null; d=\${DOCKER_CONFIG:-${join(home, "fake-root")}}; mkdir -p "$d"; echo '{"auths":{}}' >"$d/config.json" ;;
   image) echo "${registry}/overlord-server@${digest}" ;;
   create) echo id ;;
   cp) tar -c -f - -C ${home} image-file ;;
