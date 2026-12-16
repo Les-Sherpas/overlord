@@ -1104,6 +1104,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
+name = "ecluse"
+version = "12.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "base64 0.22.1",
+ "clap",
+ "http-body-util",
+ "jiff",
+ "overlord-core",
+ "overlord-github-app-key",
+ "percent-encoding",
+ "reqwest 0.13.5",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2959,6 +2986,7 @@ dependencies = [
  "ort",
  "overlord-core",
  "overlord-db",
+ "overlord-github-app-key",
  "overlord-node-proto",
  "overlord-release-signature",
  "overlord-testkit",
@@ -3047,6 +3075,16 @@ dependencies = [
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+]
+
+[[package]]
+name = "overlord-github-app-key"
+version = "12.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "overlord-core",
+ "serde_json",
 ]
 
 [[package]]
