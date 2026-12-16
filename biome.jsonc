@@ -115,7 +115,7 @@
           "complexity": { "noExcessiveLinesPerFunction": "off" },
           // Regexes in assertions run once per test.
           "performance": { "useTopLevelRegex": "off" },
-          // Tests set the environment the code under test reads (OVERLORD_DB, PATH for a child process).
+          // Tests set the environment the code under test reads (OVERLORD_STATE_DIR, PATH for a child process).
           "style": { "noProcessEnv": "off" }
         }
       }

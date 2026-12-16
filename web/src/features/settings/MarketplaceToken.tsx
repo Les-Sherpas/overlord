@@ -1,5 +1,5 @@
 /**
- * A private marketplace's token in Settings → Marketplaces: which secret of Settings → Security git sends when omp
+ * A private marketplace's token in Settings → Integrations → Marketplaces: which secret of Settings → Security git sends when omp
  * clones the marketplace. The value never reaches the page: the select names a secret, shown by scope, name and last 4
  * characters.
  */

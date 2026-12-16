@@ -43,7 +43,7 @@ pub fn refuse_live(path: &Path, env: &Env) -> Result<PathBuf, Error> {
     }
     if resolve(path).starts_with(resolve(&live_state_dir(env))) {
         return Err(Error::refused(format!(
-            "a test must not open the live state dir ({}): set OVERLORD_STATE_DIR and OVERLORD_DB to a temp dir, as test/state-dir.ts does",
+            "a test must not open the live state dir ({}): set OVERLORD_STATE_DIR to a temp dir",
             path.display()
         )));
     }

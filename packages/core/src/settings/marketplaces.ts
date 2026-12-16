@@ -1,5 +1,5 @@
 /**
- * Settings → Marketplaces: omp's marketplaces, each with its token, its refresh and what it provides (its catalog's
+ * Settings → Integrations, where the marketplaces are: omp's marketplaces, each with its token, its refresh and what it provides (its catalog's
  * plugins, and the skills and MCP servers its installed plugins bring), Overlord's own offered while omp has none from
  * its source, and the add form. Settings → Skills and Settings → Plugins only link here.
  */
@@ -18,8 +18,8 @@ import { useContext, useState } from "react";
 import { Announce } from "./announce";
 import { outcomeText } from "./plugins";
 
-/** The section id of Settings → Marketplaces, as the page's URL names it. */
-export const MARKETPLACES_SECTION = "marketplaces";
+/** The section id of Settings → Integrations, where the marketplaces are, as the page's URL names it. */
+export const MARKETPLACES_SECTION = "integrations";
 
 const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -57,7 +57,7 @@ export function marketplaceProvides(
   return said.join(" · ");
 }
 
-/** The line Skills and Plugins show above their list, before the link to Settings → Marketplaces. */
+/** The line Skills and Plugins show above their list, before the link to Settings → Integrations, where the marketplaces are. */
 export function fromMarketplaces(count: number): string {
   return `From ${count === 0 ? "no marketplace" : counted(count, "marketplace", "marketplaces")}`;
 }

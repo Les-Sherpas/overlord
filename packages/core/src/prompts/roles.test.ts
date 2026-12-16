@@ -293,7 +293,6 @@ describe("the Roles section's settings rows", () => {
     note: "",
     section: "Roles",
     source: "s",
-    tab: "sessions",
     value: "",
     visible: true,
   });

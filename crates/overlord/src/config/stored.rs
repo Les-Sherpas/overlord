@@ -539,7 +539,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             crate::vocab::USER_NAME_SETTING,
-            Section::Sessions,
+            Section::Roles,
             StoredKind::Text {
                 fallback: "",
                 check: Some(crate::vocab::check_user_name),
@@ -564,7 +564,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             CAPACITY_SCALE_IN,
-            Section::Capacity,
+            Section::Sessions,
             int(SCALE_IN_MINUTES, 1),
         )
     },
@@ -578,7 +578,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             STALL_HUNG_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(STALL_HUNG_MINUTES, 1),
         )
     },
@@ -598,7 +598,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             STALL_PROGRESS_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(STALL_PROGRESS_MINUTES, 1),
         )
     },
@@ -612,7 +612,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             STALL_ESCALATE_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(STALL_ESCALATE_MINUTES, 1),
         )
     },
@@ -626,7 +626,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             PLACEMENT_LONG_TASK_SETTING,
-            Section::Capacity,
+            Section::Nodes,
             int(overlord_core::placement::LONG_TASK_MINUTES_DEFAULT, 1),
         )
     },
@@ -638,7 +638,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             PLACEMENT_MIN_DISK_SETTING,
-            Section::Capacity,
+            Section::Nodes,
             int(overlord_core::placement::MIN_DISK_FREE_GIB_DEFAULT, 0),
         )
     },
@@ -650,7 +650,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             crate::node::replica::GENERATED_SETTING,
-            Section::Capacity,
+            Section::Nodes,
             StoredKind::Text {
                 fallback: crate::node::replica::GENERATED_DEFAULT,
                 check: Some(crate::node::replica::check_generated),
@@ -666,7 +666,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             crate::vault::route::NODE_PREFERENCE_SETTING,
-            Section::Capacity,
+            Section::Nodes,
             StoredKind::Text {
                 fallback: "",
                 check: Some(crate::vault::route::check_preference),
@@ -894,7 +894,7 @@ pub const STORED: &[StoredSpec] = &[
         note: |_| {
             "On (the default): the chat's contents and minimap title each message with a few words a model writes once. Off: they show the message's first sentence, cut short.".to_owned()
         },
-        ..plain(TITLES_ENABLED, Section::Sessions, choice("on", ON_OFF))
+        ..plain(TITLES_ENABLED, Section::Panel, choice("on", ON_OFF))
     },
     StoredSpec {
         label: |_| "Chat navigator: model".to_owned(),
@@ -941,7 +941,7 @@ pub const STORED: &[StoredSpec] = &[
         ],
         ..plain(
             MEMORY_BACKEND,
-            Section::Sessions,
+            Section::Memory,
             choice(MEMORY_BACKEND_DEFAULT, MEMORY_BACKENDS),
         )
     },
@@ -956,7 +956,7 @@ pub const STORED: &[StoredSpec] = &[
             "Off (the default): only tickets, their notes and Keep in mind pins are indexed. On: each message a session wrote or was sent is indexed too, at each ticket close and by `overlord memory init`.".to_owned()
         },
         when: Some((MEMORY_BACKEND, "local")),
-        ..plain(MEMORY_SESSIONS, Section::Sessions, choice("off", ON_OFF))
+        ..plain(MEMORY_SESSIONS, Section::Memory, choice("off", ON_OFF))
     },
     StoredSpec {
         label: |_| "Memory: embeddings".to_owned(),
@@ -983,7 +983,7 @@ pub const STORED: &[StoredSpec] = &[
         when: Some((MEMORY_BACKEND, "local")),
         ..plain(
             MEMORY_EMBEDDER,
-            Section::Sessions,
+            Section::Memory,
             choice("local", MEMORY_EMBEDDERS),
         )
     },
@@ -995,7 +995,7 @@ pub const STORED: &[StoredSpec] = &[
         when: Some((MEMORY_EMBEDDER, "api")),
         ..plain(
             MEMORY_API_MODEL,
-            Section::Sessions,
+            Section::Memory,
             text(MEMORY_API_MODEL_DEFAULT),
         )
     },
@@ -1005,7 +1005,7 @@ pub const STORED: &[StoredSpec] = &[
             "On (the default): a small local model reorders the best hits, downloaded once by `overlord memory init`. Without it, recall keeps the keyword and meaning order.".to_owned()
         },
         when: Some((MEMORY_BACKEND, "local")),
-        ..plain(MEMORY_RERANK, Section::Sessions, choice("on", ON_OFF))
+        ..plain(MEMORY_RERANK, Section::Memory, choice("on", ON_OFF))
     },
     StoredSpec {
         label: |v| {
@@ -1162,7 +1162,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING,
-            Section::Merge,
+            Section::Sessions,
             int(DOCUMENTALIST_CLOSE_AFTER_IDLE_MINUTES, 1),
         )
     },
@@ -1399,7 +1399,7 @@ pub const STORED: &[StoredSpec] = &[
                 word(v, TermId::Workspace, Say::ONE)
             )
         },
-        ..plain(PLUGINS_ENABLED, Section::Panel, choice("on", ON_OFF))
+        ..plain(PLUGINS_ENABLED, Section::Integrations, choice("on", ON_OFF))
     },
     StoredSpec {
         label: |_| "Chantiers file".to_owned(),
@@ -1433,7 +1433,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             WAIT_STALL_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(WAIT_STALL_SECONDS, 1),
         )
     },
@@ -1444,7 +1444,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             STALL_HELD_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(STALL_HELD_SECONDS, 1),
         )
     },
@@ -1455,7 +1455,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             TICKET_NUDGE_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(TICKET_NUDGE_SECONDS, 1),
         )
     },
@@ -1473,7 +1473,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             NO_TURN_RED_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(NO_TURN_RED_SECONDS, 1),
         )
     },
@@ -1484,7 +1484,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             IDLE_NUDGE_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(IDLE_NUDGE_MINUTES, 1),
         )
     },
@@ -1495,7 +1495,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             NUDGE_WINDOW_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(NUDGE_WINDOW_MINUTES, 1),
         )
     },
@@ -1509,7 +1509,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             MAIN_WAIT_REMIND_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(MAIN_WAIT_REMIND_MINUTES, 1),
         )
     },
@@ -1520,7 +1520,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             INCIDENT_WINDOW_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(INCIDENT_WINDOW_SECONDS, 1),
         )
     },
@@ -1531,7 +1531,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             STALL_HUNG_SESSION_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(STALL_HUNG_SESSION_SECONDS, 1),
         )
     },
@@ -1544,7 +1544,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             TOOL_CALL_GRACE_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(TOOL_CALL_GRACE_SECONDS, 1),
         )
     },
@@ -1555,7 +1555,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             RESUME_SETTLE_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(RESUME_SETTLE_SECONDS, 1),
         )
     },
@@ -1567,7 +1567,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             RESUME_SETTLE_POLL_SETTING,
-            Section::Capacity,
+            Section::Supervision,
             int(RESUME_SETTLE_POLL_MS, 1),
         )
     },
@@ -1613,7 +1613,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             CALLABLE_NUDGE_SETTING,
-            Section::Merge,
+            Section::Supervision,
             int(CALLABLE_NUDGE_SECONDS, 1),
         )
     },
@@ -1624,7 +1624,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             CALLABLE_PIN_SETTING,
-            Section::Merge,
+            Section::Supervision,
             int(CALLABLE_PIN_SECONDS, 1),
         )
     },

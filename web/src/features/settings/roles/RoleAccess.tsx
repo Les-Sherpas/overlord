@@ -13,7 +13,6 @@ import {
 } from "@overlord/core/settings/access";
 import { useRoleAllowance } from "@overlord/core/settings/accessCatalog";
 import type { Shown } from "@overlord/core/settings/rows";
-import { sectionId } from "@overlord/core/settings/sections";
 import { cn } from "cn";
 import { type ReactNode, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -109,7 +108,7 @@ function AllowanceLines({
                   Off for every role, under{" "}
                   <Button
                     className="h-auto p-0 text-xs pointer-coarse:min-h-11"
-                    onClick={() => onSection(sectionId(words.title))}
+                    onClick={() => onSection("integrations")}
                     variant="link"
                   >
                     {words.title}

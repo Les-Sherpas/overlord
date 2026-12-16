@@ -11,7 +11,6 @@ export function settingRow(
     section: "Merge",
     set: ["overlord", "settings", "set"],
     source: "default",
-    tab: "merge",
     value: null,
     visible: true,
     ...over,

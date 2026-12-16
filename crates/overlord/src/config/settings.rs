@@ -6,7 +6,7 @@
 //! [`unset_setting`], never a setting's file or row itself. A secret is a row with a null value, so no read here ever
 //! carries one.
 //!
-//! [`settings`] lists the rows in one fixed order, section by section.
+//! [`settings`] lists the rows group by group, in the order [`super::layout`] gives them.
 
 use overlord_core::json::{js_trim, repr};
 use overlord_core::main_only::main_only;
@@ -50,20 +50,22 @@ fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| (*w).to_owned()).collect()
 }
 
-/// The Models slot: the workspace's name (drawn under Sessions), then the stored model settings: the fallback, the 429
-/// watch, the reviewers' pool (drawn under Sessions), the footprint, the watchers, each role's access (drawn under
-/// Roles), the navigator's titles and the memory. A role's model and effort are no row: the Roles API sets them
-/// (`role_models`).
+/// The Roles heading of the workspace's name and the user's.
+const NAMES_PART: &str = "Names";
+
+/// The workspace's name, then the stored settings of the models, the pool, the watchers, each role's access, the
+/// navigator and the memory. A role's model and effort are no row: the Roles API sets them (`role_models`).
 fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error> {
     let workspace = read_workspace(db, key)?;
     let mut rows = vec![Setting {
         note: "The panel and notices show it at once.".to_owned(),
+        part: Some(NAMES_PART.to_owned()),
         set: Some(argv(&["rename", "--project", key, "--name", VALUE])),
         source: "workspaces.name".to_owned(),
         value: Some(workspace.name.clone().unwrap_or_default()),
         ..Setting::new(
             "workspace.name",
-            Section::Sessions,
+            Section::Roles,
             &format!(
                 "{} name",
                 word(v, TermId::Workspace, Say::case(WordCase::Title))
@@ -116,8 +118,6 @@ fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error>
     ] {
         rows.push(stored_row(db, key, id, v)?);
     }
-    // Roles, then Models, then Sessions, each in the order pushed: the page reads its sections in sequence.
-    rows.sort_by_key(|row| row.section);
     Ok(rows)
 }
 
@@ -156,15 +156,134 @@ enum ById {
 
 use ById::{Daemon, Stored};
 
-/// The timeout policy's Sessions and MCP login rows, whose readers hold no workspace: the RPC compaction timeout, and
-/// the MCP logins pass's two clocks. They close the Sessions group and open the MCP logins one, in section order before
-/// the schedules.
+/// The timeout policy's session and MCP login rows, whose readers hold no workspace: the RPC compaction timeout, and
+/// the MCP logins pass's two clocks; then the host's ticket worktree, server browser and plugin rows.
 const SESSION_HOST_ROWS: &[ById] = &[
     Daemon(super::daemon::COMPACT_TIMEOUT),
     Daemon(super::daemon::HIBERNATE_AFTER),
     Daemon(super::daemon::MCP_CHECK_EVERY),
     Daemon(super::daemon::MCP_RELOAD_LIMIT),
+    Daemon("worktree.command"),
+    Daemon("worktree.root"),
+    Daemon(crate::browser::SOCKET_ROW),
+    Daemon(crate::browser::PORT_ROW),
+    Daemon(crate::plugins::screenshot::CHROME_ID),
+    Daemon(crate::plugins::marketplace::MARKETPLACE_ID),
 ];
+
+/// A host setting overlordd reads from overlordd.json, else its environment, that no `config set` reaches: the page
+/// shows it read-only, its note saying where it changes. A secret shows only whether it is set.
+struct HostFileRow {
+    name: &'static str,
+    section: Section,
+    label: &'static str,
+    what: &'static str,
+    applies: Applies,
+    secret: bool,
+}
+
+const HOST_FILE_ROWS: &[HostFileRow] = &[
+    HostFileRow {
+        name: "OVERLORD_AUTH_ALLOW",
+        section: Section::Security,
+        label: "Google addresses allowed to sign in",
+        what: "The Google addresses allowed to sign in to the panel; empty lists nobody, so sign-in stays off.",
+        applies: Applies::Restart,
+        secret: false,
+    },
+    HostFileRow {
+        name: "OVERLORD_WEB_ORIGINS",
+        section: Section::Security,
+        label: "Web origins",
+        what: "The browser origins overlordd accepts; the first is the web app (CORS and the sign-in redirect).",
+        applies: Applies::Restart,
+        secret: false,
+    },
+    HostFileRow {
+        name: crate::api::auth::google::CLIENT_TYPE_SETTING,
+        section: Section::Security,
+        label: "Google OAuth client type",
+        what: "Which kind of Google OAuth client the client id and secret belong to: web (the default) or desktop.",
+        applies: Applies::Restart,
+        secret: false,
+    },
+    HostFileRow {
+        name: crate::api::auth::google::CLIENT_SECRET_SETTING,
+        section: Section::Security,
+        label: "Google OAuth client secret (host)",
+        what: "The Google OAuth client secret, read only while the GOOGLE_CLIENT_SECRET secret is not set.",
+        applies: Applies::Restart,
+        secret: true,
+    },
+    HostFileRow {
+        name: "OVERLORD_ADMIN_CONTACT",
+        section: Section::Integrations,
+        label: "Admin contact",
+        what: "The link setup shows to whoever hands out a Mimic address and key.",
+        applies: Applies::Restart,
+        secret: false,
+    },
+    HostFileRow {
+        name: "OVERLORD_API_HOST",
+        section: Section::Host,
+        label: "API listen address",
+        what: "The address the API listens on: 127.0.0.1 unless set (the docker image sets 0.0.0.0).",
+        applies: Applies::Restart,
+        secret: false,
+    },
+    HostFileRow {
+        name: "OVERLORD_PROCESSES_CAPACITY",
+        section: Section::Host,
+        label: "Processing queue capacity",
+        what: "Replaces the CPU and RAM capacity the processing queue measures on this host.",
+        applies: Applies::Live,
+        secret: false,
+    },
+    HostFileRow {
+        name: "OVERLORD_WEB_DIST",
+        section: Section::Host,
+        label: "Web bundle directory",
+        what: "The directory of the web bundle overlordd serves; unset, the one installed beside overlord.",
+        applies: Applies::Restart,
+        secret: false,
+    },
+];
+
+/// The row of `spec`; an unreadable overlordd.json shows on the row, as on every other host row, rather than failing
+/// the whole read.
+fn host_file_row(env: &Env, spec: &HostFileRow) -> Setting {
+    let (value, warning) = match (spec.secret, super::daemon::daemon_setting(env, spec.name)) {
+        (_, Err(unreadable)) => (String::new(), Some(unreadable.message().to_owned())),
+        (true, Ok(Some(_))) => ("set".to_owned(), None),
+        (true, Ok(None)) => ("not set".to_owned(), None),
+        (false, Ok(stored)) => (stored.unwrap_or_default(), None),
+    };
+    let restart = match spec.applies {
+        Applies::Restart => " and restart overlordd",
+        Applies::Live => "",
+    };
+    Setting {
+        note: format!(
+            "{} Set {} in overlordd.json (or overlordd's environment){restart}; the page cannot change it.",
+            spec.what, spec.name
+        ),
+        source: format!("overlordd.json {}, else the environment", spec.name),
+        value: Some(value),
+        warning,
+        ..Setting::new(
+            spec.name,
+            spec.section,
+            spec.label,
+            spec.applies,
+            Control::text_for(spec.name),
+        )
+    }
+}
+
+/// The ids of the rows the page shows read-only: host settings no `config set` reaches.
+pub fn read_only_ids() -> impl Iterator<Item = &'static str> {
+    HOST_FILE_ROWS.iter().map(|spec| spec.name)
+}
 
 /// Integrations: whether Vigie is on and where it answers; its token and webhook key follow. Its own rows (scouts,
 /// models, prompts, delivery) join them when Vigie is on and answers.
@@ -174,7 +293,7 @@ const VIGIE_ROWS: &[ById] = &[
     Daemon(crate::vigie::config::HOME_ROW),
 ];
 
-/// From Vigie's inbox to the backup: Capacity, then Merge, then Backup; the secrets rows follow.
+/// Vigie's inbox, the stall and node clocks, the processing queue, merging and backup.
 const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
     Daemon(super::daemon::INBOX_KEEP),
     Stored(CAPACITY_SCALE_IN),
@@ -291,24 +410,13 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     let v = vocabulary(db, key)?;
     let stored = |id: &str| stored_row(db, key, id, &v);
     let mut rows = model_rows(db, key, &v)?;
-    // The user's name sits beside the workspace's name, under Sessions.
-    let after_name = rows
-        .iter()
-        .position(|row| row.id == "workspace.name")
-        .map_or(0, |i| i + 1);
-    rows.insert(after_name, stored(crate::vocab::USER_NAME_SETTING)?);
-    // Mimic's address and key lead the Models section: nothing below works without them. Then the address nodes reach
-    // it at, which only a central with nodes sets.
-    let models = rows
-        .iter()
-        .position(|row| row.section == Section::Models)
-        .unwrap_or(rows.len());
-    rows.insert(
-        models,
-        daemon(env, key, crate::mimic::config::NODE_URL_ROW)?,
-    );
-    rows.insert(models, crate::mimic::config::key_row(env, key)?);
-    rows.insert(models, daemon(env, key, crate::mimic::config::URL_ROW)?);
+    rows.push(Setting {
+        part: Some(NAMES_PART.to_owned()),
+        ..stored(crate::vocab::USER_NAME_SETTING)?
+    });
+    rows.push(daemon(env, key, crate::mimic::config::URL_ROW)?);
+    rows.push(crate::mimic::config::key_row(env, key)?);
+    rows.push(daemon(env, key, crate::mimic::config::NODE_URL_ROW)?);
     let by_id = |rows: &mut Vec<Setting>, table: &[ById]| -> Result<(), Error> {
         for row in table {
             rows.push(match *row {
@@ -324,7 +432,7 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     rows.push(crate::vigie::config::token_row(env, key));
     rows.push(crate::vigie::config::webhook_key_row(env, key));
     by_id(&mut rows, CAPACITY_TO_BACKUP_ROWS)?;
-    // The Google sign-in client id leads the Secrets section, its warning saying what keeps sign-in off.
+    // The Google sign-in client id, its warning saying what keeps sign-in off.
     let mut google = daemon(env, key, crate::api::auth::google::CLIENT_ID_ROW)?;
     // An unreadable overlordd.json already shows on the row itself, which every other row must survive.
     google.warning = crate::api::auth::google::sign_in_off(env, db)
@@ -336,16 +444,13 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     by_id(&mut rows, SECRET_AND_OTEL_ROWS)?;
     rows.extend(vocab_rows(db, key)?);
     by_id(&mut rows, UPGRADE_ROWS)?;
-    // The panel's own rows, then its section flags: `PanelFlag::ALL` puts the experimental ones last, and each flag's
-    // own `section()` sends it to its tab (the preferences to Panel, the experimental ones to Experimental).
-    for flag in PanelFlag::SECTIONS {
+    for flag in PanelFlag::ALL {
         rows.push(flag_row(db, key, flag, &v)?);
     }
     by_id(&mut rows, PANEL_ROWS)?;
     rows.extend(prompt_rows(db, key)?);
-    for flag in PanelFlag::EXPERIMENTAL {
-        rows.push(flag_row(db, key, flag, &v)?);
-    }
+    rows.extend(HOST_FILE_ROWS.iter().map(|spec| host_file_row(env, spec)));
+    super::layout::arrange(&mut rows);
     // The page writes these itself: their verb is main-only, or the change is the owner's keypress alone.
     for row in &mut rows {
         if (row.set.is_some() || row.toggle.is_some()) && is_direct_id(&row.id) {

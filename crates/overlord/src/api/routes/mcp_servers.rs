@@ -192,7 +192,7 @@ async fn mcp_server_remove(
     Json(body): Json<schema::McpServerName>,
 ) -> Result<Reply, ApiError> {
     call.user_only(
-        "only the user's signed-in panel removes an MCP server: Settings → MCP servers",
+        "only the user's signed-in panel removes an MCP server: Settings → Integrations → MCP servers",
     )?;
     let env = call.deps.env.clone();
     let name = body.name;
@@ -225,7 +225,7 @@ async fn mcp_server_enabled(
     Json(body): Json<schema::McpServerEnabled>,
 ) -> Result<Reply, ApiError> {
     call.user_only(
-        "only the user's signed-in panel turns an MCP server on or off: Settings → MCP servers",
+        "only the user's signed-in panel turns an MCP server on or off: Settings → Integrations → MCP servers",
     )?;
     let env = call.deps.env.clone();
     let name = body.name;

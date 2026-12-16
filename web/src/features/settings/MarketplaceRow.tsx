@@ -1,4 +1,4 @@
-/** One omp marketplace in Settings → Marketplaces: its name, whether it is Overlord's own, its source, what it provides. */
+/** One omp marketplace in Settings → Integrations → Marketplaces: its name, whether it is Overlord's own, its source, what it provides. */
 
 import type { MarketplaceView } from "@overlord/api/plugins/query";
 import type { ReactNode } from "react";

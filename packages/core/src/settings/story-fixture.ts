@@ -2,7 +2,7 @@
 import type { SettingRow, Settings } from "@overlord/api/client/types.gen";
 
 const row = (
-  o: Partial<SettingRow> & Pick<SettingRow, "id" | "label" | "section" | "tab">,
+  o: Partial<SettingRow> & Pick<SettingRow, "id" | "label" | "section">,
 ): SettingRow => ({
   applies: "live",
   changed: false,
@@ -22,17 +22,15 @@ const cron = (name: string, schedule: string, action: string, enabled = true): S
     id: `cron.${name}`,
     label: name,
     note: `queues ${action}`,
-    section: "Schedules",
+    section: "Automation",
     source: "crons.schedule",
-    tab: "automation",
     value: schedule,
   }),
   row({
     id: `cron.${name}.enabled`,
     label: `${name} enabled`,
-    section: "Schedules",
+    section: "Automation",
     source: "crons.enabled",
-    tab: "automation",
     toggle: { enabled, off: ["x"], on: ["x"] },
     value: enabled ? "on" : "off",
   }),
@@ -53,7 +51,8 @@ const sealed: NonNullable<SettingRow["sealed"]> = {
 
 /** A prompt read at each use, as overlordd draws it: its note opens with what reads it and when. */
 const prompt = (
-  o: Pick<SettingRow, "id" | "label" | "section" | "note"> & {
+  o: Pick<SettingRow, "id" | "label" | "note"> & {
+    readonly part: "Voice" | "Task prompts";
     readonly shipped: string;
     readonly value?: string;
     readonly kind?: "text" | "template";
@@ -78,9 +77,9 @@ const prompt = (
       setTs: null,
       words: [],
     },
-    section: o.section,
+    part: o.part,
+    section: "Roles",
     source: "overlord.db (prompt_overrides); the default ships in the binary",
-    tab: "sessions",
     value: o.value ?? o.shipped,
   });
 
@@ -89,7 +88,7 @@ const PROMPT_ROWS: SettingRow[] = [
     id: "prompt.voice",
     label: "Voice",
     note: "Read by the `voice` tool, which every session calls before it speaks, writes or drafts in the user's name, and sent to Vigie with each reply draft it writes. How the user writes: tone, language, formality, sign-off, what never to say. Read at each use: the next one runs it.",
-    section: "Voice",
+    part: "Voice",
     shipped: "Write plainly, in the language of the message you answer.\nNo greeting, no sign-off.",
     value:
       "Write plainly, in the language of the message you answer.\nNo greeting, no sign-off.\nNever promise a date.",
@@ -98,7 +97,7 @@ const PROMPT_ROWS: SettingRow[] = [
     id: "prompt.footprint-rank",
     label: "Command footprint",
     note: "Read by the processing queue's footprint analysis, when a repository's command-defining files changed since they were last ranked. The prompt that ranks a repository's commands by the CPU and RAM they take. Read at each use: the next one runs it.",
-    section: "Task prompts",
+    part: "Task prompts",
     shipped:
       "You rank the commands a repository defines by how much CPU and RAM running them takes.",
   }),
@@ -107,14 +106,14 @@ const PROMPT_ROWS: SettingRow[] = [
     kind: "template",
     label: "Watcher state",
     note: "Read by each ticket's watcher while a session is on the ticket, at every run (every 30 s by default). The stored state, the new turns, and the fields of the ticket state the watcher answers. A template: keep its required placeholders. Read at each use: the next one runs it.",
-    section: "Task prompts",
+    part: "Task prompts",
     shipped: "The turns since your last run:\n{{ TURNS }}",
   }),
   prompt({
     id: "prompt.reply-draft",
     label: "Reply drafting",
     note: "The prompt that drafts a suggested reply to a to-do's message: the user's voice, the conversation and how many options to write.",
-    section: "Task prompts",
+    part: "Task prompts",
     shipped: "Draft a reply to the message below, in the user's voice.",
   }),
 ];
@@ -132,8 +131,8 @@ export const STORY_SETTINGS: Settings = {
       control: { k: "text" },
       id: "workspace.name",
       label: "Display name",
-      section: "Sessions",
-      tab: "sessions",
+      part: "Names",
+      section: "Roles",
       value: "Home",
     }),
     row({
@@ -141,7 +140,6 @@ export const STORY_SETTINGS: Settings = {
       id: "mimic.url",
       label: "Mimic address",
       section: "Models",
-      tab: "sessions",
       value: "http://localhost:8787",
     }),
     row({
@@ -151,14 +149,12 @@ export const STORY_SETTINGS: Settings = {
       note: "Set. Kept in the state directory, readable by this user only; omp reads it from there.",
       secret: true,
       section: "Models",
-      tab: "sessions",
     }),
     row({
       control: { k: "model" },
       id: "model.fallback",
       label: "Fallback model on a provider refusal",
       section: "Models",
-      tab: "sessions",
       value: "openrouter/deepseek/deepseek-v4-pro",
     }),
     row({
@@ -166,7 +162,6 @@ export const STORY_SETTINGS: Settings = {
       id: "reviewers.pool_size",
       label: "Reviewers in the pool",
       section: "Sessions",
-      tab: "sessions",
       value: "3",
     }),
     ...(
@@ -185,7 +180,6 @@ export const STORY_SETTINGS: Settings = {
           id: `sessions.${kind}.${role}`,
           label: `${kind === "mcp" ? "MCP servers" : "Skills"} of the ${who}`,
           section: "Roles",
-          tab: "sessions",
           value:
             role === "worker" ? { mcp: "-slack", skills: "-research,-cite-or-refuse" }[kind] : "",
         }),
@@ -195,8 +189,7 @@ export const STORY_SETTINGS: Settings = {
       control: { k: "number", min: 1 },
       id: "capacity.running",
       label: "Jobs running at once",
-      section: "Capacity",
-      tab: "sessions",
+      section: "Supervision",
       value: "1",
     }),
     row({
@@ -223,7 +216,6 @@ export const STORY_SETTINGS: Settings = {
       label: "Auto-merge",
       note: "Whether the orchestrator calls a ready merge slot: yes, for any repository and base; no, never (each slot waits for you); ask, only after you approved that slot. Applies from the next call.",
       section: "Merge",
-      tab: "merge",
       value: "no",
     }),
     row({
@@ -250,35 +242,33 @@ export const STORY_SETTINGS: Settings = {
       label: "Land past the base branch policy (skips code-owner review)",
       note: "Whether overlord's land may merge a called pull request that GitHub's base branch policy blocks (a required code-owner review). On: never; the slot waits until the policy is met. Ask every time: only after the user says yes to that pull request, which its merge spends. Ask once until revoked: one yes covers the repository until it lapses (the window below) or is revoked. Ask once: the same, never lapsing. Off: always, and its ticket records that the review was skipped. No session ever merges itself: `gh pr merge` is refused to all.",
       section: "Merge",
-      tab: "merge",
       value: "ask-until-revoked",
     }),
     row({
+      advanced: true,
       control: { k: "number", min: 1 },
       direct: true,
       id: "merge.admin.window-minutes",
       label: "Ask once until revoked: minutes a yes lasts",
       note: "An `ask until revoked` yes covers its repository this many minutes and then lapses, until the user revokes it sooner; `ask once` never lapses.",
       section: "Merge",
-      tab: "merge",
       value: "1440",
       when: { id: "merge.admin", is: "ask-until-revoked" },
     }),
     row({
+      advanced: true,
       control: { k: "number", min: 1 },
       direct: true,
       id: "merge.ticket-ttl-minutes",
       label: "Minutes a land may go without progress",
       section: "Merge",
-      tab: "merge",
       value: "20",
     }),
     row({
       id: "vigie.enabled",
       label: "Vigie",
       note: "On: Overlord shows and serves the to-dos, which Vigie holds. Off: no to-do surface exists.",
-      section: "Vigie",
-      tab: "integrations",
+      section: "Integrations",
       value: "on",
     }),
     row({
@@ -286,24 +276,22 @@ export const STORY_SETTINGS: Settings = {
       id: "vigie.url",
       label: "Vigie address",
       note: "For every workspace on this Mac: where Vigie, the service that holds the todos, answers: http://localhost:7381 on this Mac, https://<server> for a remote one.",
-      section: "Vigie",
-      tab: "integrations",
+      section: "Integrations",
       value: "http://localhost:7381",
       warning: "Vigie answered 503: db unopenable",
     }),
     row({
       id: "scout.source.slack",
       label: "Watch Slack",
-      section: "Scouts",
-      tab: "integrations",
+      part: "Scouts",
+      section: "Integrations",
     }),
     row({
       control: { k: "action", label: "Add a secret…" },
       id: "secret.key",
       key: { add: [], path: "~/.config/sops/age/keys.txt", recipient: "age1…", state: "missing" },
       label: "Key",
-      section: "Secrets",
-      tab: "security",
+      section: "Security",
       value: null,
     }),
     row({
@@ -311,59 +299,10 @@ export const STORY_SETTINGS: Settings = {
       id: "secret.perso.GITHUB_TOKEN",
       label: "GITHUB_TOKEN",
       sealed,
-      section: "Secrets",
-      tab: "security",
+      section: "Security",
       value: null,
     }),
     ...PROMPT_ROWS,
-  ],
-  sections: [
-    "Roles",
-    "Task prompts",
-    "Voice",
-    "Models",
-    "Sessions",
-    "MCP servers",
-    "Schedules",
-    "Capacity",
-    "Merge",
-    "Vigie",
-    "Scouts",
-    "Secrets",
-    "Experimental",
-  ],
-  tabs: [
-    {
-      groups: ["Roles", "Task prompts", "Voice", "Models", "Sessions", "Capacity"],
-      id: "sessions",
-      label: "Agents",
-      lead: "Who runs, and on which model.",
-    },
-    {
-      groups: ["MCP servers"],
-      id: "tools",
-      label: "MCP & skills",
-      lead: "The MCP servers and skills installed for the workspace's sessions.",
-    },
-    { groups: ["Schedules"], id: "automation", label: "Automation", lead: "What runs by itself." },
-    {
-      groups: ["Vigie", "Scouts"],
-      id: "integrations",
-      label: "Integrations",
-      lead: "The services overlord works with.",
-    },
-    { groups: ["Merge"], id: "merge", label: "Merge", lead: "How pull requests merge." },
-    {
-      groups: ["Secrets"],
-      id: "security",
-      label: "Security",
-      lead: "Who may sign in here, and the sealed secrets the workspace's sessions read.",
-    },
-    {
-      groups: ["Experimental"],
-      id: "experimental",
-      label: "Experimental",
-      lead: "Features still being built. Each is off until it is ready; turn one on to try it.",
-    },
-  ],
+  ].toSorted((a, b) => ORDER.indexOf(a.section) - ORDER.indexOf(b.section)),
+  sections: SECTIONS,
 };

@@ -1,9 +1,9 @@
 //! The settings page while Vigie is on: Vigie owns every setting Overlord builds no row for (the routes write those to
 //! `/v1/settings/{id}`), and its rows (`GET /v1/settings`) join
-//! Overlord's, each drawn where Overlord decides: the scout model among the model rows, its prompts in Task prompts
-//! beside Overlord's (Sessions tab), the delivery settings in the Vigie section, and every other row (the scouts'
-//! switches, sources, limits) in the Scouts section, both on the Integrations tab. Vigie off or down, the page shows
-//! Overlord's rows alone (§12 D11).
+//! Overlord's, each drawn where Overlord decides ([`place`]): the scout model among the model rows, its prompts under
+//! Roles' Task prompts beside Overlord's, the delivery settings in Integrations, and every other row (the scouts'
+//! switches, sources, limits) under Integrations' Scouts heading. Vigie off or down, the page shows Overlord's rows alone
+//! (§12 D11).
 //!
 //! It also merges what the snapshot and the status read from Vigie (§4.9): the scouts' state ([`scouts`]), the schedules
 //! next to Overlord's own ([`crons`]), the change counter the stream fingerprints ([`generation`]), and the `vigie.url`
@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use crate::config::row::{Section, SettingRow, Tab};
+use crate::config::prompt_rows::TASK_PROMPTS_PART;
+use crate::config::row::{Section, SettingRow};
 
 use super::client::{Caller, Request};
 use super::forward::forward;
@@ -37,17 +38,20 @@ const MODEL_ROWS: [&str; 3] = ["scout.model", "models.default", "replies.model"]
 /// The delivery settings: where Vigie sends what it announces. They belong to the Vigie section.
 const DELIVERY_PREFIX: &str = "delivery.";
 
-/// The section and tab the page draws a row of Vigie's in.
-fn place(id: &str) -> (Section, Tab) {
+/// The Integrations heading of Vigie's scout rows.
+const SCOUTS_PART: &str = "Scouts";
+
+/// The section the page draws a row of Vigie's in, and the heading it sits under there.
+pub fn place(id: &str) -> (Section, Option<&'static str>) {
     if MODEL_ROWS.contains(&id) {
-        (Section::Models, Tab::Sessions)
+        (Section::Models, None)
     } else if id.starts_with("prompt.") {
         // Vigie's prompts are one-shot prompts no session reads: Task prompts, beside Overlord's own.
-        (Section::TaskPrompts, Tab::Sessions)
+        (Section::Roles, Some(TASK_PROMPTS_PART))
     } else if id.starts_with(DELIVERY_PREFIX) {
-        (Section::Vigie, Tab::Integrations)
+        (Section::Integrations, None)
     } else {
-        (Section::Scouts, Tab::Integrations)
+        (Section::Integrations, Some(SCOUTS_PART))
     }
 }
 
@@ -84,8 +88,8 @@ pub fn in_workspace_row(row: &mut SettingRow, key: &str) {
     }
 }
 
-/// The page's rows: `overlord`'s in their order, then each of `vigie`'s in Vigie's order, drawn in the section and on
-/// the tab [`place`] gives it. `vigie` none, as when Vigie is off or does not answer: Overlord's rows alone.
+/// The page's rows: `overlord`'s in their order, then each of `vigie`'s in Vigie's order, drawn in the section and under
+/// the heading [`place`] gives it. `vigie` none, as when Vigie is off or does not answer: Overlord's rows alone.
 pub fn merge(
     overlord: Vec<SettingRow>,
     vigie: Option<Vec<SettingRow>>,
@@ -97,7 +101,9 @@ pub fn merge(
             continue;
         }
         in_workspace_row(&mut row, key);
-        (row.row.section, row.tab) = place(&row.row.id);
+        let (section, part) = place(&row.row.id);
+        row.row.section = section;
+        row.row.part = part.map(str::to_owned);
         out.push(row);
     }
     out
@@ -302,19 +308,18 @@ pub fn health_row(rows: &mut [SettingRow], found: &Health, now: f64) {
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
     use super::{PROMPTS, in_workspace_row, merge};
-    use crate::config::row::{Applies, Control, Section, Setting, SettingRow, Tab, Toggle};
+    use crate::config::row::{Applies, Control, Section, Setting, SettingRow, Toggle};
 
     fn ids(rows: &[SettingRow]) -> Vec<&str> {
         rows.iter().map(|r| r.row.id.as_str()).collect()
     }
 
-    fn row(id: &str, section: Section, tab: Tab, note: &str) -> SettingRow {
+    fn row(id: &str, section: Section, note: &str) -> SettingRow {
         SettingRow {
             row: Setting {
                 note: note.to_owned(),
                 ..Setting::new(id, section, id, Applies::Live, Control::text())
             },
-            tab,
             changed: false,
             visible: true,
         }
@@ -331,7 +336,7 @@ mod tests {
             "prompt.footprint-rank",
         ]
         .iter()
-        .map(|id| row(id, Section::Capacity, Tab::Sessions, "own"))
+        .map(|id| row(id, Section::Supervision, "own"))
         .collect();
         let vigie: Vec<SettingRow> = [
             "scout.model",
@@ -344,7 +349,7 @@ mod tests {
             "prompt.scout-scan",
         ]
         .iter()
-        .map(|id| row(id, Section::Capacity, Tab::Sessions, "vigie"))
+        .map(|id| row(id, Section::Supervision, "vigie"))
         .collect();
         let merged = merge(overlord.clone(), Some(vigie), "/w");
         assert_eq!(
@@ -365,22 +370,22 @@ mod tests {
                 "prompt.scout-scan",
             ]
         );
-        // Overlord's own rows are untouched; each of Vigie's takes the section and the tab its place gives it.
+        // Overlord's own rows are untouched; each of Vigie's takes the section and the heading its place gives it.
         assert_eq!(merged[..6], overlord[..]);
-        let placed: Vec<(&str, Section, Tab)> = merged[6..]
+        let placed: Vec<(&str, Section, Option<&str>)> = merged[6..]
             .iter()
-            .map(|r| (r.row.id.as_str(), r.row.section, r.tab))
+            .map(|r| (r.row.id.as_str(), r.row.section, r.row.part.as_deref()))
             .collect();
         assert_eq!(
             placed,
             [
-                ("scout.model", Section::Models, Tab::Sessions),
-                ("models.default", Section::Models, Tab::Sessions),
-                ("replies.model", Section::Models, Tab::Sessions),
-                ("scout.source.slack", Section::Scouts, Tab::Integrations),
-                ("scout.add", Section::Scouts, Tab::Integrations),
-                ("delivery.ntfy-url", Section::Vigie, Tab::Integrations),
-                ("prompt.scout-scan", Section::TaskPrompts, Tab::Sessions),
+                ("scout.model", Section::Models, None),
+                ("models.default", Section::Models, None),
+                ("replies.model", Section::Models, None),
+                ("scout.source.slack", Section::Integrations, Some("Scouts")),
+                ("scout.add", Section::Integrations, Some("Scouts")),
+                ("delivery.ntfy-url", Section::Integrations, None),
+                ("prompt.scout-scan", Section::Roles, Some("Task prompts")),
             ]
         );
         assert!(merged[6..].iter().all(|r| r.row.note == "vigie"));
@@ -392,24 +397,22 @@ mod tests {
     fn each_of_vigie_s_prompts_written_in_its_own_prompts_section_lands_in_task_prompts() {
         for prompt in PROMPTS {
             let id = format!("prompt.{prompt}");
-            // Vigie names its section `Prompts` and its tab `prompts`; overlordd has neither.
+            // Vigie names its section `Prompts` and sends a `prompts` tab; overlordd has neither.
             let written = serde_json::json!({
                 "id": id, "section": "Prompts", "label": prompt, "value": "text", "source": "vigie",
                 "applies": "live", "note": "", "control": {"k": "prompt"}, "tab": "prompts",
                 "changed": false, "visible": true,
             });
             let read: SettingRow = serde_json::from_value(written).unwrap();
-            assert_eq!(
-                (read.row.section, read.tab),
-                (Section::TaskPrompts, Tab::Sessions)
-            );
+            assert_eq!(read.row.section, Section::Roles);
             let merged = merge(Vec::new(), Some(vec![read]), "/w");
             let drawn = serde_json::to_value(&merged[0]).unwrap();
             assert_eq!(
-                (&drawn["section"], &drawn["tab"]),
+                (&drawn["section"], &drawn["part"], drawn.get("tab")),
                 (
+                    &serde_json::json!("Roles"),
                     &serde_json::json!("Task prompts"),
-                    &serde_json::json!("sessions")
+                    None
                 ),
                 "{id}"
             );
@@ -418,7 +421,7 @@ mod tests {
 
     #[test]
     fn vigie_s_typed_argv_name_the_workspace_too() {
-        let mut one = row("scout.source.slack", Section::Scouts, Tab::Integrations, "");
+        let mut one = row("scout.source.slack", Section::Integrations, "");
         one.row.set = Some(vec!["config".into(), "set".into(), "--value".into()]);
         one.row.unset = Some(vec!["config".into(), "--project".into(), "/other".into()]);
         one.row.remove = Some(

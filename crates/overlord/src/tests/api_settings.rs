@@ -14,7 +14,7 @@ use std::time::Duration;
 use crate::api::setup::CatalogFn;
 use crate::api::{ApiDeps, Verbs};
 use crate::catalog::CatalogEntry;
-use crate::config::row::{VALUE, is_changed, tab_of, visible_rows};
+use crate::config::row::{VALUE, is_changed, visible_rows};
 use crate::config::settings;
 use crate::model::thinking::ThinkingLevel;
 use crate::secrets::age::tests::throwaway_recipient;
@@ -186,7 +186,7 @@ fn row_of<'v>(list: &'v Value, id: &str) -> &'v Value {
 }
 
 #[tokio::test]
-async fn get_settings_lists_every_row_with_its_tab_changed_and_visible() {
+async fn get_settings_lists_every_group_then_every_row_changed_and_visible() {
     let a = api(Setup::default());
     let rows = settings(&a.f.open_db(), &a.env, KEY).unwrap();
     let visible: HashSet<String> = visible_rows(&rows, &BTreeMap::new())
@@ -194,31 +194,36 @@ async fn get_settings_lists_every_row_with_its_tab_changed_and_visible() {
         .map(|r| r.id.clone())
         .collect();
     let body = a.list().await;
-    let tabs: Vec<&str> = body["tabs"]
+    assert!(body.get("tabs").is_none());
+    let sections: Vec<&str> = body["sections"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| t["id"].as_str().unwrap())
+        .map(|s| s["id"].as_str().unwrap())
         .collect();
     assert_eq!(
-        tabs,
+        sections,
         [
-            "sessions",
-            "tools",
-            "automation",
-            "merge",
-            "security",
-            "data",
-            "panel",
-            "integrations",
-            "experimental"
+            "Models",
+            "Roles",
+            "Sessions",
+            "Supervision",
+            "Merge",
+            "Security",
+            "Nodes",
+            "Memory",
+            "Automation",
+            "Integrations",
+            "Panel",
+            "Vocabulary",
+            "Host"
         ]
     );
-    assert_eq!(body["sections"][0], "Roles");
-    assert_eq!(body["sections"][1], "Task prompts");
-    assert_eq!(body["sections"][2], "Voice");
-    assert_eq!(body["sections"][3], "Models");
-    assert_eq!(body["sections"][4], "Sessions");
+    assert_eq!(body["sections"][0]["title"], "Models and providers");
+    assert_eq!(
+        body["sections"][3]["lead"],
+        "When Overlord decides a ticket or session is stuck, and when it nudges or tells the main session."
+    );
     let ids: Vec<&str> = body["rows"]
         .as_array()
         .unwrap()
@@ -246,21 +251,9 @@ fn vigie_row(id: &str, value: &str) -> Value {
 }
 
 #[tokio::test]
-async fn the_integrations_tab_holds_the_vigie_rows_and_no_scouts_while_vigie_is_off() {
+async fn integrations_holds_the_vigie_rows_and_no_scouts_while_vigie_is_off() {
     let a = api(Setup::default());
     let body = a.list().await;
-    let tab = body["tabs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["id"] == "integrations")
-        .unwrap();
-    assert_eq!(tab["groups"], json!(["Vigie", "Scouts"]));
-    let sections = body["sections"].as_array().unwrap();
-    assert!(
-        sections.contains(&json!("Vigie")) && sections.contains(&json!("Scouts")),
-        "{sections:?}"
-    );
     for id in [
         "vigie.enabled",
         "vigie.url",
@@ -270,8 +263,8 @@ async fn the_integrations_tab_holds_the_vigie_rows_and_no_scouts_while_vigie_is_
     ] {
         let row = row_of(&body, id);
         assert_eq!(
-            (row["section"].clone(), row["tab"].clone()),
-            (json!("Vigie"), json!("integrations")),
+            (row["section"].clone(), row.get("part")),
+            (json!("Integrations"), None),
             "{id}"
         );
     }
@@ -280,7 +273,7 @@ async fn the_integrations_tab_holds_the_vigie_rows_and_no_scouts_while_vigie_is_
         .as_array()
         .unwrap()
         .iter()
-        .filter(|r| r["section"] == "Scouts")
+        .filter(|r| r["part"] == "Scouts")
         .collect();
     assert!(scouts.is_empty(), "{scouts:?}");
 }
@@ -308,27 +301,27 @@ async fn vigie_s_rows_join_overlord_s_while_it_is_on_each_placed_by_overlord() {
     let body = a.list().await;
     let placed = |id: &str| {
         let row = row_of(&body, id);
-        (row["section"].clone(), row["tab"].clone())
+        (row["section"].clone(), row["part"].clone())
     };
     assert_eq!(
         placed("scout.fetch-limit"),
-        (json!("Scouts"), json!("integrations"))
+        (json!("Integrations"), json!("Scouts"))
     );
     assert_eq!(
         placed("scout.source.slack"),
-        (json!("Scouts"), json!("integrations"))
+        (json!("Integrations"), json!("Scouts"))
     );
     assert_eq!(row_of(&body, "scout.source.slack")["channel"], "slack");
-    assert_eq!(placed("scout.model"), (json!("Models"), json!("sessions")));
+    assert_eq!(placed("scout.model"), (json!("Models"), Value::Null));
     assert_eq!(
         placed("delivery.ntfy-url"),
-        (json!("Vigie"), json!("integrations"))
+        (json!("Integrations"), Value::Null)
     );
     assert_eq!(
         placed("prompt.reply-draft"),
-        (json!("Task prompts"), json!("sessions"))
+        (json!("Roles"), json!("Task prompts"))
     );
-    assert_eq!(placed("vigie.url"), (json!("Vigie"), json!("integrations")));
+    assert_eq!(placed("vigie.url"), (json!("Integrations"), Value::Null));
     assert_eq!(fake.requests_to("GET", "/v1/settings").len(), 1);
     assert_eq!(
         fake.requests_to("GET", "/v1/settings")[0].header("vigie-caller"),

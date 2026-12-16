@@ -338,13 +338,13 @@ async fn plugin_frame(
         assert_workspace(&db, key)?;
         if !shown::plugins_on(&db, key)? {
             return Err(Error::refused(format!(
-                "plugin screens are turned off in workspace {key}: turn them on in Settings → Plugins"
+                "plugin screens are turned off in workspace {key}: turn them on in Settings → Integrations → Plugins"
             ))
             .into());
         }
         if shown::hidden(&db, key)?.contains(&id) {
             return Err(Error::refused(format!(
-                "plugin `{id}` is hidden in workspace {key}: show it in Settings → Plugins"
+                "plugin `{id}` is hidden in workspace {key}: show it in Settings → Integrations → Plugins"
             ))
             .into());
         }

@@ -9,7 +9,7 @@ use crate::vigie::client::VIGIE_USER_CALLER;
 use std::time::Duration;
 
 use crate::caller::Principal;
-use crate::config::row::{Applies, Control, Section, Setting, SettingRow, Tab};
+use crate::config::row::{Applies, Control, Section, Setting, SettingRow};
 use crate::vigie::client::{Answer as Reply, Caller, Request, Vigie};
 use crate::vigie::config;
 use crate::vigie::forward::Forwarded;
@@ -277,7 +277,6 @@ fn setting_row(id: &str, note: &str, warning: Option<&str>) -> SettingRow {
             warning: warning.map(str::to_owned),
             ..Setting::new(id, Section::Vigie, id, Applies::Live, Control::text())
         },
-        tab: Tab::Integrations,
         changed: false,
         visible: true,
     }

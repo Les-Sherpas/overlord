@@ -122,7 +122,7 @@ fn row(key: &str, name: &str, mode: ExecMode, online: bool, ask: Option<&ExecMod
         warning,
         ..Setting::new(
             &id,
-            Section::Capacity,
+            Section::Security,
             &format!("Commands on {name}"),
             Applies::Live,
             Control::Enum {

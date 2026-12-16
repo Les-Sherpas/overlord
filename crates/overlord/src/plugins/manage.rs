@@ -74,7 +74,7 @@ impl std::fmt::Display for ManageError {
             } => write!(f, "{command} failed: {message} ({})", code.as_str()),
             ManageError::NoPluginJson => write!(
                 f,
-                "Settings → Marketplaces and Settings → Plugins need omp's typed plugin answers \
+                "Settings → Integrations → Marketplaces and Plugins need omp's typed plugin answers \
                  (plugin-marketplace.schema.json v{MARKETPLACE_SCHEMA_VERSION}), which `omp plugin marketplace list \
                  --json` did not print: install the Les-Sherpas build of omp, {} or later",
                 omp_plugins_min()
@@ -84,7 +84,7 @@ impl std::fmt::Display for ManageError {
                 schema_version: None,
             } => write!(
                 f,
-                "{command} printed no schemaVersion: Settings → Marketplaces and Settings → Plugins read omp's \
+                "{command} printed no schemaVersion: Settings → Integrations → Marketplaces and Plugins read omp's \
                  plugin-marketplace.schema.json v{MARKETPLACE_SCHEMA_VERSION}, answered from omp {}: upgrade omp \
                  (`omp update`)",
                 omp_plugins_min()

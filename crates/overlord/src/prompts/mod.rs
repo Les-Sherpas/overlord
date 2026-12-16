@@ -1,5 +1,5 @@
 //! The default prompts overlord ships and the user's overrides of them (Settings → Roles for the parts of a role's
-//! stack, Settings → Task prompts and Settings → Voice for the prompts read at each use).
+//! stack, its Task prompts and Voice for the prompts read at each use).
 //!
 //! A [`PromptDef`] is one prompt compiled into the binary: its id, what it is for, its shipped default text, and for a
 //! template the placeholders it may read and those it must keep. The default is never modified: an edit is a row of

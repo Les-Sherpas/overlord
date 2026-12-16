@@ -203,7 +203,7 @@ fn mimic_settings_are_the_main_sessions_and_the_key_is_a_secret_file() {
 }
 
 #[test]
-fn settings_list_mimics_address_and_key_first_in_the_models_section_then_its_address_for_nodes() {
+fn settings_list_mimics_address_its_address_for_nodes_and_key_after_the_model_choices_in_models() {
     let f = crate::tests::api_support::Fixture::new();
     let models = |env: &overlord_core::Env| -> Vec<crate::config::row::Setting> {
         crate::config::settings::settings(&f.open_db(), env, crate::tests::api_support::KEY)
@@ -214,10 +214,20 @@ fn settings_list_mimics_address_and_key_first_in_the_models_section_then_its_add
     };
     let rows = models(&f.env);
     let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    // Proposal A's order: the model choices, then Mimic's address, its address for nodes and its key (free text).
     assert_eq!(
-        &ids[..3],
-        ["mimic.url", "mimic.key", "mimic.node_url"],
-        "{ids:?}"
+        ids,
+        [
+            "anthropic429.mimic",
+            "model.fallback",
+            "footprint.model",
+            "watchers.model",
+            "navigator.model",
+            "mimic.url",
+            "mimic.node_url",
+            "mimic.key",
+            "anthropic429.cooldown_minutes"
+        ],
     );
 
     write_daemon_row(

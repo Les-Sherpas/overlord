@@ -1,7 +1,7 @@
 /**
  * Settings' skills: every skill a session loads, turned-off ones included, each with where it comes from. A switch
  * turns a skill on or off for the sessions started after it; the list filters by source and by words. Adding a skill is
- * omp's own, named under the list; the marketplaces skills come from are Settings → Marketplaces'.
+ * omp's own, named under the list; the marketplaces skills come from are Settings → Integrations → Marketplaces'.
  */
 
 import type { Skill } from "@overlord/api/client/types.gen";

@@ -17,7 +17,7 @@ import type {
 } from "@overlord/api/client/types.gen";
 import type { PartEdit } from "@overlord/api/prompts/roles";
 import { accessRowOf, accessWords, browserRowOf } from "../settings/access";
-import type { Shown } from "../settings/rows";
+import { OVERRIDES_PART, type Shown } from "../settings/rows";
 import { capitalise } from "../text";
 
 function plural(n: number, one: string, many = `${one}s`): string {
@@ -261,12 +261,12 @@ export function roleSettings(rows: readonly SettingRow[], role: Profile): readon
 }
 
 /**
- * The Roles section's rows that belong to no one role: the override of a part of the roles' stacks that the parser
- * refuses, carried over from before parts. The shipped part runs in its place; the row stays until the override is
- * fixed or reverted, drawn above the roles since a shared part belongs to several.
+ * The Roles section's overrides of a part of the roles' stacks that the parser refuses, carried over from before parts.
+ * The shipped part runs in its place; the row stays until the override is fixed or reverted, drawn above the roles
+ * since a shared part belongs to several.
  */
 export function roleOverridesToFix(rows: readonly SettingRow[]): Shown[] {
-  return rows.filter((row) => roleOfSetting(row.id) === null).map((row) => ({ row }));
+  return rows.filter((row) => row.part === OVERRIDES_PART).map((row) => ({ row }));
 }
 
 /**

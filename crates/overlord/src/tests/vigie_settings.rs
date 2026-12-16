@@ -171,17 +171,17 @@ async fn vigie_s_rows_join_overlord_s_in_the_sections_the_merge_gives_them() {
             id => assert_eq!(merged, local, "Overlord's own row {id} is as it was"),
         }
     }
-    assert_eq!(page["tabs"], w.local["tabs"]);
     assert_eq!(page["sections"], w.local["sections"]);
-    // Vigie's rows follow, in Vigie's order, each in the section and on the tab the merge gives it, its value Vigie's.
+    // Vigie's rows follow, in Vigie's order, each in the section and under the heading the merge gives it, its value
+    // Vigie's.
     let theirs = &rows(&page)[own..];
-    let drawn: Vec<(&str, &str, &str, &str)> = theirs
+    let drawn: Vec<(&str, &str, Option<&str>, &str)> = theirs
         .iter()
         .map(|r| {
             (
                 r["id"].as_str().unwrap(),
                 r["section"].as_str().unwrap(),
-                r["tab"].as_str().unwrap(),
+                r["part"].as_str(),
                 r["value"].as_str().unwrap(),
             )
         })
@@ -189,20 +189,20 @@ async fn vigie_s_rows_join_overlord_s_in_the_sections_the_merge_gives_them() {
     assert_eq!(
         drawn,
         [
-            ("scout.model", "Models", "sessions", "mimic/from-vigie"),
-            ("models.default", "Models", "sessions", "mimic/default"),
-            ("replies.model", "Models", "sessions", "mimic/replies"),
-            ("scout.fetch-limit", "Scouts", "integrations", "42"),
+            ("scout.model", "Models", None, "mimic/from-vigie"),
+            ("models.default", "Models", None, "mimic/default"),
+            ("replies.model", "Models", None, "mimic/replies"),
+            ("scout.fetch-limit", "Integrations", Some("Scouts"), "42"),
             (
                 "delivery.ntfy-url",
-                "Vigie",
-                "integrations",
+                "Integrations",
+                None,
                 "https://ntfy.example"
             ),
             (
                 "prompt.reply-draft",
-                "Task prompts",
-                "sessions",
+                "Roles",
+                Some("Task prompts"),
                 "A voice from Vigie"
             ),
         ]
@@ -256,20 +256,20 @@ async fn vigie_0_2_1_s_scout_section_is_drawn_as_overlord_s_scouts() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.text);
     let page = page.json();
     let fetch_limit = row(&page, "scout.fetch-limit");
-    assert_eq!(fetch_limit["section"], "Scouts");
-    assert_eq!(fetch_limit["tab"], "integrations");
+    assert_eq!(fetch_limit["section"], "Integrations");
+    assert_eq!(fetch_limit["part"], "Scouts");
+    assert!(fetch_limit.get("tab").is_none());
     assert_eq!(fetch_limit["value"], "50");
 }
 
 #[test]
-fn vigie_s_scout_section_and_cloud_tab_read_as_overlord_s_and_write_back_as_overlord_names_them() {
-    use crate::config::row::{Section, SettingRow, Tab};
+fn vigie_s_scout_section_reads_as_integrations_and_its_cloud_tab_is_dropped() {
+    use crate::config::row::{Section, SettingRow};
     let row: SettingRow = serde_json::from_value(vigie_0_2_1_scout_row()).unwrap();
-    assert_eq!(row.row.section, Section::Scouts);
-    assert_eq!(serde_json::to_value(row.row.section).unwrap(), "Scouts");
-    let tab: Tab = serde_json::from_value(json!("cloud")).unwrap();
-    assert_eq!(tab, Tab::Integrations);
-    assert_eq!(serde_json::to_value(tab).unwrap(), "integrations");
+    assert_eq!(row.row.section, Section::Integrations);
+    let written = serde_json::to_value(&row).unwrap();
+    assert_eq!(written["section"], "Integrations");
+    assert!(written.get("tab").is_none(), "{written}");
 }
 
 #[tokio::test]
@@ -283,11 +283,9 @@ async fn a_vigie_row_in_a_section_overlord_does_not_know_is_still_refused() {
     assert_eq!(misfit.status, StatusCode::CONFLICT, "{}", misfit.text);
     assert!(
         misfit.text.contains(
-            "Vigie answered what does not fit: unknown variant `Radar`, expected one of `Roles`, `Task prompts`, \
-             `Voice`, `Models`, `Sessions`, `MCP servers`, `Skills`, `Plugins`, `Marketplaces`, `MCP logins`, \
-             `Schedules`, `Capacity`, `Merge`, `Backup`, \
-             `Secrets`, `Telemetry`, `Vocabulary`, `Upgrade`, `Janitor`, `Panel`, `Vigie`, `Scouts`, \
-             `Experimental`"
+            "Vigie answered what does not fit: unknown variant `Radar`, expected one of `Models`, `Roles`, \
+             `Sessions`, `Supervision`, `Merge`, `Security`, `Nodes`, `Memory`, `Automation`, `Integrations`, \
+             `Panel`, `Vocabulary`, `Host`"
         ),
         "{}",
         misfit.text
@@ -737,11 +735,11 @@ async fn a_setting_only_vigie_lists_is_written_to_vigie_and_read_back_from_it() 
     let page = w.page().await.json();
     let shown = row(&page, id);
     assert_eq!(
-        (&shown["value"], &shown["section"], &shown["tab"]),
+        (&shown["value"], &shown["section"], &shown["part"]),
         (
             &json!("Loup,Louloup"),
-            &json!("Scouts"),
-            &json!("integrations")
+            &json!("Integrations"),
+            &json!("Scouts")
         )
     );
 
