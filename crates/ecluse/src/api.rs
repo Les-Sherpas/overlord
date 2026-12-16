@@ -1,4 +1,5 @@
-//! The HTTP API, on `listen` (loopback by default). Reads need no token; writes need a bearer token made by
+//! The HTTP API, on `listen` (loopback by default). Every route but `/healthz` needs a bearer token (reads show the
+//! titles of private pull requests, and on GKE the API sits behind a public Gateway), made by
 //! `ecluse token add <name>` (stored hashed).
 //!
 //! | Call | Effect |
@@ -120,14 +121,20 @@ pub fn queues_json(engine: &Engine) -> Result<Value, overlord_core::Error> {
     Ok(Value::Array(out))
 }
 
-async fn queues(State(s): State<ApiState>) -> Response {
+async fn queues(State(s): State<ApiState>, headers: HeaderMap) -> Response {
+    if let Err((status, why)) = caller(&s, &headers) {
+        return error(status, why);
+    }
     match queues_json(&s.engine) {
         Ok(v) => Json(v).into_response(),
         Err(e) => internal(&e),
     }
 }
 
-async fn entry(State(s): State<ApiState>, Path(id): Path<i64>) -> Response {
+async fn entry(State(s): State<ApiState>, headers: HeaderMap, Path(id): Path<i64>) -> Response {
+    if let Err((status, why)) = caller(&s, &headers) {
+        return error(status, why);
+    }
     match s.engine.store().entry(id) {
         Ok(Some(e)) => Json(e).into_response(),
         Ok(None) => error(StatusCode::NOT_FOUND, format!("no entry {id}")),
@@ -395,18 +402,26 @@ mod tests {
         let (status, why) = call(&app, "POST", "/v1/entries", Some("tok"), stale).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(why["error"].as_str().unwrap().contains("queued at h5"));
-        let (status, queues) = call(&app, "GET", "/v1/queues", None, Value::Null).await;
+        assert_eq!(
+            call(&app, "GET", "/v1/queues", None, Value::Null).await.0,
+            StatusCode::UNAUTHORIZED,
+            "reads show private pull requests: they need the token too"
+        );
+        let (status, queues) = call(&app, "GET", "/v1/queues", Some("tok"), Value::Null).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(queues[0]["entries"][0]["pr"], 5);
         let id = e["id"].as_i64().unwrap();
+        let path = format!("/v1/entries/{id}");
         assert_eq!(
-            call(&app, "GET", &format!("/v1/entries/{id}"), None, Value::Null)
-                .await
-                .1["pr"],
+            call(&app, "GET", &path, None, Value::Null).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&app, "GET", &path, Some("tok"), Value::Null).await.1["pr"],
             5
         );
         assert_eq!(
-            call(&app, "GET", "/v1/entries/999", None, Value::Null)
+            call(&app, "GET", "/v1/entries/999", Some("tok"), Value::Null)
                 .await
                 .0,
             StatusCode::NOT_FOUND

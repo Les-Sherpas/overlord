@@ -1,5 +1,6 @@
 //! `ecluse <verb>`. The state dir is `--state-dir`, else `$ECLUSE_STATE_DIR`, else `~/.local/state/ecluse`; it holds
-//! `ecluse.toml`, `ecluse.db`, the App's `github-app.{json,pem}` and the clones under `mirrors/`.
+//! `ecluse.db` and the clones under `mirrors/`, and by default `ecluse.toml` (`--config`, `$ECLUSE_CONFIG`) and the
+//! App's `github-app.{json,pem}` (`--app-dir`, `$ECLUSE_APP_DIR`: on GKE a read-only Secret mount).
 //!
 //! - `serve`: the daemon (the API on `listen`, a pass over every queue each `poll_seconds`);
 //! - `status [--json]`: each queue, its entries and its last landings;
@@ -34,6 +35,18 @@ fn command() -> Command {
         .arg(
             Arg::new("state-dir")
                 .long("state-dir")
+                .global(true)
+                .value_parser(clap::value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("config")
+                .long("config")
+                .global(true)
+                .value_parser(clap::value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("app-dir")
+                .long("app-dir")
                 .global(true)
                 .value_parser(clap::value_parser!(PathBuf)),
         )
@@ -112,12 +125,20 @@ pub fn run(args: impl IntoIterator<Item = impl Into<OsString> + Clone>) -> ExitC
             };
         }
     };
-    let state_dir = matches
-        .get_one::<PathBuf>("state-dir")
-        .cloned()
-        .or_else(|| std::env::var_os("ECLUSE_STATE_DIR").map(PathBuf::from))
+    let flag_or_env = |flag: &str, env: &str| {
+        matches
+            .get_one::<PathBuf>(flag)
+            .cloned()
+            .or_else(|| std::env::var_os(env).map(PathBuf::from))
+    };
+    let state = flag_or_env("state-dir", "ECLUSE_STATE_DIR")
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/ecluse")))
         .unwrap_or_else(|| PathBuf::from("."));
+    let paths = Paths {
+        config: flag_or_env("config", "ECLUSE_CONFIG").unwrap_or_else(|| Config::path(&state)),
+        app: flag_or_env("app-dir", "ECLUSE_APP_DIR").unwrap_or_else(|| state.clone()),
+        state,
+    };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -128,7 +149,7 @@ pub fn run(args: impl IntoIterator<Item = impl Into<OsString> + Clone>) -> ExitC
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(dispatch(&matches, state_dir)) {
+    match runtime.block_on(dispatch(&matches, &paths)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("ecluse: {}", e.message());
@@ -155,30 +176,41 @@ fn queue_arg(config: &Config, text: &str) -> Result<QueueKey, Error> {
         .ok_or_else(|| Error::refused(format!("ecluse.toml serves no queue {text}")))
 }
 
-fn engine(state_dir: &std::path::Path, config: Config) -> Result<Engine, Error> {
-    let store = Store::open(state_dir)?;
-    let forge = Arc::new(GithubApp::from_state_dir(state_dir)?);
+/// Where écluse keeps and reads its files.
+#[derive(Debug, Clone)]
+struct Paths {
+    /// `ecluse.db` and `mirrors/`: the only place written.
+    state: PathBuf,
+    config: PathBuf,
+    /// The App's `github-app.json` and `github-app.pem`.
+    app: PathBuf,
+}
+
+fn engine(paths: &Paths, config: Config) -> Result<Engine, Error> {
+    let store = Store::open(&paths.state)?;
+    let forge = Arc::new(GithubApp::from_dir(&paths.app)?);
     Ok(Engine::new(
         Arc::new(config),
         store,
         forge,
-        state_dir.join("mirrors"),
+        paths.state.join("mirrors"),
     ))
 }
 
-async fn dispatch(m: &ArgMatches, state_dir: PathBuf) -> Result<(), Error> {
+async fn dispatch(m: &ArgMatches, paths: &Paths) -> Result<(), Error> {
     let (verb, args) = m
         .subcommand()
         .ok_or_else(|| Error::refused("a verb is required"))?;
+    let state_dir = paths.state.as_path();
     if verb == "token" {
-        return token(args, &state_dir);
+        return token(args, state_dir);
     }
-    let config = Config::load(&state_dir)?;
+    let config = Config::load(&paths.config)?;
     let arg = |name: &str| args.get_one::<String>(name).cloned().unwrap_or_default();
     match verb {
-        "serve" => serve(&state_dir, config).await,
+        "serve" => serve(paths, config).await,
         "check" => {
-            let e = engine(&state_dir, config)?;
+            let e = engine(paths, config)?;
             println!(
                 "ok: {} queue(s), the App's files load",
                 e.config().queues.len()
@@ -186,7 +218,7 @@ async fn dispatch(m: &ArgMatches, state_dir: PathBuf) -> Result<(), Error> {
             Ok(())
         }
         "status" => {
-            let store = Store::open(&state_dir)?;
+            let store = Store::open(state_dir)?;
             let e = Engine::new(
                 Arc::new(config),
                 store,
@@ -206,7 +238,7 @@ async fn dispatch(m: &ArgMatches, state_dir: PathBuf) -> Result<(), Error> {
         }
         "pause" | "resume" | "depth" => {
             let key = queue_arg(&config, &arg("queue"))?;
-            let store = Store::open(&state_dir)?;
+            let store = Store::open(state_dir)?;
             let st = match verb {
                 "pause" => {
                     let why = if arg("reason").is_empty() {
@@ -263,7 +295,7 @@ async fn dispatch(m: &ArgMatches, state_dir: PathBuf) -> Result<(), Error> {
             } else {
                 arg("reason")
             };
-            let e = engine(&state_dir, config)?;
+            let e = engine(paths, config)?;
             match e.dequeue(id, &why, now()).await? {
                 Ok(entry) => {
                     println!("entry {id} (#{}) dequeued", entry.pr);
@@ -273,7 +305,7 @@ async fn dispatch(m: &ArgMatches, state_dir: PathBuf) -> Result<(), Error> {
             }
         }
         "metrics" => {
-            let store = Store::open(&state_dir)?;
+            let store = Store::open(state_dir)?;
             let since = *args.get_one::<i64>("since").unwrap_or(&0);
             let keys: Vec<QueueKey> = if arg("queue").is_empty() {
                 config.queues.iter().map(|q| q.key.clone()).collect()
@@ -319,6 +351,23 @@ fn token(args: &ArgMatches, state_dir: &std::path::Path) -> Result<(), Error> {
     }
 }
 
+/// Store each `api_token_files` token under its name (replacing the older one): refused when a file is missing or
+/// empty, so a broken Secret mount stops the start instead of leaving overlordd unable to enqueue.
+fn load_token_files(e: &Engine) -> Result<(), Error> {
+    for (name, path) in &e.config().api_token_files {
+        let token = std::fs::read_to_string(path).map_err(|err| Error::io(path, &err))?;
+        let token = token.trim();
+        if token.is_empty() {
+            return Err(Error::refused(format!(
+                "api_token_files: {} is empty",
+                path.display()
+            )));
+        }
+        e.store().add_token(name, token, now())?;
+    }
+    Ok(())
+}
+
 /// A token for the API: 32 random bytes, hex.
 fn new_token() -> Result<String, Error> {
     let mut bytes = [0u8; 32];
@@ -327,11 +376,12 @@ fn new_token() -> Result<String, Error> {
     Ok(crate::model::hex(&bytes))
 }
 
-async fn serve(state_dir: &std::path::Path, config: Config) -> Result<(), Error> {
+async fn serve(paths: &Paths, config: Config) -> Result<(), Error> {
     tracing_subscriber::fmt().with_target(false).init();
     let listen = config.listen;
     let poll = Duration::from_secs(config.poll_seconds);
-    let e = engine(state_dir, config)?;
+    let e = engine(paths, config)?;
+    load_token_files(&e)?;
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .map_err(|err| Error::refused(format!("listening on {listen}: {err}")))?;
@@ -499,7 +549,9 @@ mod tests {
         );
         assert_eq!(ecluse(&dir, &["depth", "o/r#main", "1"]), ExitCode::SUCCESS);
         let db = Store::open(dir.path()).unwrap();
-        let key = Config::load(dir.path()).unwrap().queues[0].key.clone();
+        let key = Config::load(&Config::path(dir.path())).unwrap().queues[0]
+            .key
+            .clone();
         let paused = db.queue_state(&key).unwrap();
         assert!(paused.paused);
         assert_eq!(paused.depth, Some(1));
@@ -516,6 +568,67 @@ mod tests {
         );
         assert_eq!(ecluse(&dir, &["status"]), ExitCode::SUCCESS);
         assert_eq!(ecluse(&dir, &["metrics", "o/r#main"]), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn config_app_dir_and_token_files_can_live_outside_the_state_dir() {
+        let state = tempfile::tempdir().unwrap();
+        let mounts = tempfile::tempdir().unwrap();
+        let token = mounts.path().join("api-token");
+        std::fs::write(&token, "from-secret-manager\n").unwrap();
+        let config = mounts.path().join("ecluse.toml");
+        std::fs::write(
+            &config,
+            format!("[api_token_files]\noverlord = \"{}\"\n", token.display()),
+        )
+        .unwrap();
+        let paths = Paths {
+            state: state.path().to_path_buf(),
+            config: config.clone(),
+            app: mounts.path().join("app"),
+        };
+        let e = Engine::new(
+            Arc::new(Config::load(&paths.config).unwrap()),
+            Store::open(&paths.state).unwrap(),
+            Arc::new(NoForge),
+            paths.state.join("mirrors"),
+        );
+        load_token_files(&e).unwrap();
+        assert_eq!(
+            e.store()
+                .token_name("from-secret-manager")
+                .unwrap()
+                .as_deref(),
+            Some("overlord")
+        );
+        std::fs::write(&token, "\n").unwrap();
+        assert!(
+            load_token_files(&e)
+                .unwrap_err()
+                .message()
+                .contains("is empty")
+        );
+        let app = mounts.path().join("app");
+        let command_line = [
+            "ecluse",
+            "--state-dir",
+            state.path().to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--app-dir",
+            app.to_str().unwrap(),
+            "check",
+        ];
+        assert_eq!(
+            run(command_line),
+            ExitCode::from(1),
+            "no App files in --app-dir"
+        );
+        assert_eq!(
+            ecluse(&state, &["status"]),
+            ExitCode::from(1),
+            "the state dir alone has no ecluse.toml"
+        );
     }
 
     #[test]

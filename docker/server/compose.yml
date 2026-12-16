@@ -8,7 +8,7 @@
 # No service has a CPU, memory, swap, process or IO limit: the host's memory, swap and scheduler are the only policy.
 # Every service shares the host's network (loopback between them, the tailnet as the host has it, no NAT), and every
 # path they write is a bind mount of the host disk at the same path, so builds never write a container's overlay.
-# Profiles: `vigie`, `chrome`, `ecluse` and `edge` (Caddy) are turned on by COMPOSE_PROFILES in .env.
+# Profiles: `vigie`, `chrome` and `edge` (Caddy) are turned on by COMPOSE_PROFILES in .env.
 name: overlord
 
 x-common: &common
@@ -45,7 +45,6 @@ services:
       VIGIE_ENABLED: ${VIGIE_ENABLED:-0}
       VIGIE_INIT: ${VIGIE_INIT:-0}
       VIGIE_HOME: ${VIGIE_HOME:-}
-      ECLUSE_ENABLED: ${ECLUSE_ENABLED:-0}
     volumes:
       - /var/lib/overlord:/var/lib/overlord
       - /var/lib/overlord-sessions:/var/lib/overlord-sessions
@@ -144,24 +143,6 @@ services:
       - /var/lib/overlord/.config/sops/age:/var/lib/overlord/.config/sops/age:ro
       - /var/lib/overlord-tmp:/tmp
 
-  # écluse, the merge queue (crates/ecluse/README.md), on 127.0.0.1:8791, as overlordd's user, its state (ecluse.toml,
-  # ecluse.db, its App's key, its clones) in its own directory, which nothing else mounts.
-  ecluse:
-    <<: *common
-    profiles: [ecluse]
-    image: ${OVERLORD_SERVER_IMAGE}
-    command: [ecluse]
-    cap_add: [SETUID, SETGID]
-    depends_on:
-      setup: { condition: service_completed_successfully }
-    volumes:
-      - /var/lib/overlord/.local/state/ecluse:/var/lib/overlord/.local/state/ecluse
-      - /var/lib/overlord-tmp:/tmp
-    healthcheck:
-      test: [CMD, curl, -fsS, http://127.0.0.1:8791/healthz]
-      interval: 60s
-      timeout: 5s
-      start_period: 60s
 
   # Chrome for the sessions, behind overlordd (server-chrome-live-view): `overlord __browser-host` runs it on a pipe and
   # serves CDP on /run/overlord-chrome/cdp.sock, which only overlord-cdp (overlordd's user) reaches; no TCP port.

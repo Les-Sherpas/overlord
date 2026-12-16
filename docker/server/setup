@@ -7,7 +7,6 @@
 # Environment (compose passes /etc/overlord/overlord.env and the stack's .env):
 #   OVERLORD_BACKUP_TARGET, OVERLORD_BACKUP_WORKSPACE, OVERLORD_BACKUP_RECIPIENT, SOPS_AGE_KEY_FILE   the off-host backup
 #   VIGIE_ENABLED (1), VIGIE_INIT (1: make an empty Vigie when none), VIGIE_HOME (a workspace key), VIGIE_LISTEN
-#   ECLUSE_ENABLED (1: écluse's state dir, and overlordd's token for it)
 set -euo pipefail
 
 lib=/usr/local/lib/overlord-server
@@ -189,19 +188,3 @@ if [ "${VIGIE_ENABLED:-0}" = 1 ]; then
   [ -z "$out" ] || say "paired overlordd with Vigie: $(echo "$out" | tr '\n' ' ')"
 fi
 
-# --- écluse (crates/ecluse/README.md): its own state dir, and overlordd's token for its API. Never fails the stack: the
-# `ecluse` service alone needs these, and every service waits on setup.
-if [ "${ECLUSE_ENABLED:-0}" = 1 ]; then
-  estate=$H/.local/state/ecluse
-  dir "$estate" overlord overlord 0700
-  if [ ! -x /opt/overlord/bin/ecluse ]; then
-    say "ECLUSE_ENABLED=1, but this image has no /opt/overlord/bin/ecluse: the ecluse service cannot start"
-  elif [ ! -f "$estate/ecluse.toml" ]; then
-    say "ECLUSE_ENABLED=1, but $estate/ecluse.toml is missing: the ecluse service cannot start until it is written"
-  elif [ ! -s "$S/ecluse-token" ]; then
-    # shellcheck disable=SC2016 # expanded by the inner shell
-    as_overlord sh -c 'umask 077; /opt/overlord/bin/ecluse --state-dir "$1" token add overlord >"$2.new" && mv "$2.new" "$2"' \
-      _ "$estate" "$S/ecluse-token"
-    say "made overlordd's écluse token ($S/ecluse-token)"
-  fi
-fi
