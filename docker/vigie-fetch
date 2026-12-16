@@ -1,8 +1,10 @@
 #!/bin/bash
-# Download Vigie's Linux release into docker/vigie/ for docker/vigie.Dockerfile (a private repo: gh must be logged in
-# to an account that reads Les-Sherpas/vigie). Usage: docker/vigie-fetch [tag]   (default v0.1.0)
+# Download Vigie's Linux release into docker/vigie/ for docker/vigie.Dockerfile (Les-Sherpas/vigie is public: any gh
+# login reads it). Usage: docker/vigie-fetch [tag]   (default: v<VIGIE_VERSION> of docker/server/Dockerfile)
 set -euo pipefail
-tag=${1:-v0.1.0}
-cd "$(dirname "$0")/vigie"
+here=$(cd "$(dirname "$0")" && pwd)
+tag=${1:-v$(sed -n 's/^ARG VIGIE_VERSION=//p' "$here/server/Dockerfile" | head -1)}
+[ "$tag" != v ] || { echo "vigie-fetch: docker/server/Dockerfile pins no VIGIE_VERSION" >&2; exit 1; }
+cd "$here/vigie"
 gh release download "$tag" -R Les-Sherpas/vigie -p vigie-aarch64-unknown-linux-gnu.tar.gz -p SHA256SUMS --clobber
 grep " vigie-aarch64-unknown-linux-gnu.tar.gz\$" SHA256SUMS | shasum -a 256 -c

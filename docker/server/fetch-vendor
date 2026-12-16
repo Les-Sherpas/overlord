@@ -1,9 +1,9 @@
 #!/bin/bash
-# fetch-vendor [--arch amd64|arm64] [only...]: downloads one architecture's private releases docker/server/Dockerfile
+# fetch-vendor [--arch amd64|arm64] [only...]: downloads one architecture's releases docker/server/Dockerfile
 # pins (its PROXYD_*, VIGIE_*, OMP_* ARG defaults, the sha256 of <NAME>_SHA256_<arch>) into docker/server/vendor/, each
 # checked against its sha256. The architecture defaults to the host's (the image is built natively). gh needs read
-# access to Les-Sherpas/mimic, Les-Sherpas/vigie and Les-Sherpas/homebrew-tap (GH_TOKEN, or its own login). `only`
-# names a subset: proxyd vigie omp.
+# access to the private Les-Sherpas/mimic and Les-Sherpas/homebrew-tap (GH_TOKEN, or its own login); Les-Sherpas/vigie
+# is public, so any login reads it. `only` names a subset: proxyd vigie omp.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 pin() { sed -n "s/^ARG $1=//p" "$here/Dockerfile" | head -1; }

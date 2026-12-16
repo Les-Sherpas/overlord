@@ -9,9 +9,9 @@
 #   sesame        copies the sesame client out of its pinned image to $RUNNER_TEMP/sesame
 #   dist          unpacks this runner's architecture's release deb's /opt/overlord into docker/server/dist/ (the image's
 #                 overlordd is the apt release's); no credential but the workflow's read token
-#   vendor        fetches the private releases docker/server/Dockerfile pins for this runner's architecture into
-#                 docker/server/vendor/ (docker/server/fetch-vendor), each with a 1 h sesame token reading that
-#                 repository alone
+#   vendor        fetches the releases docker/server/Dockerfile pins for this runner's architecture into
+#                 docker/server/vendor/ (docker/server/fetch-vendor): the private ones (proxyd, omp) each with a 1 h
+#                 sesame token reading that repository alone, the public Vigie with the workflow's read token (GH_TOKEN)
 #   context       dist, then vendor
 #   build         builds this runner's architecture's images (amd64: server and chrome; arm64: server) to docker-archive
 #                 tarballs dist-images/<image>-<arch>.tar; holds no credential
@@ -82,10 +82,10 @@ dist() {
   echo "dist: $(cat "$ctx/dist/version.json")"
 }
 
-# vendor <arch>: with sesame read tokens.
+# vendor <arch>: the private releases with sesame read tokens, the public Vigie with the step's GH_TOKEN.
 vendor() {
   GH_TOKEN=$("$sesame" mint mimic) "$ctx/fetch-vendor" --arch "$1" proxyd
-  GH_TOKEN=$("$sesame" mint vigie) "$ctx/fetch-vendor" --arch "$1" vigie
+  GH_TOKEN=${GH_TOKEN:?} "$ctx/fetch-vendor" --arch "$1" vigie
   GH_TOKEN=$("$sesame" mint homebrew-tap) "$ctx/fetch-vendor" --arch "$1" omp
 }
 

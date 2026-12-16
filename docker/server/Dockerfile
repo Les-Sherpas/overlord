@@ -7,7 +7,7 @@
 # Build context: this directory. Two inputs are not in git:
 #   dist/    the /opt/overlord tree of the release (bin/overlord, web/dist, version.json): the `overlord` deb's, unpacked
 #            by scripts/ci/linux-server-image.sh; docker/server/ci-isolation.sh lays out a CI build instead
-#   vendor/  the private releases pinned below (proxyd, Vigie, omp), fetched by docker/server/fetch-vendor for one
+#   vendor/  the releases pinned below (proxyd, Vigie, omp), fetched by docker/server/fetch-vendor for one
 #            architecture; each one absent for the built architecture is left out of the image, and REQUIRE_VENDOR=1
 #            (the release build) refuses that
 
@@ -67,15 +67,15 @@ ARG CADDY_VERSION=2.11.9
 ARG CADDY_ROUTE53_VERSION=1.6.0
 ARG LIBDNS_ROUTE53_VERSION=1.6.0
 
-# Private releases, fetched with gh by docker/server/fetch-vendor into vendor/ before the build.
+# Releases, fetched with gh by docker/server/fetch-vendor into vendor/ before the build (proxyd and omp are private).
 # Mimic's hub: proxyd-linux-<TARGETARCH> of Les-Sherpas/mimic's proxyd-v<version> release.
 ARG PROXYD_VERSION=1.15.0
 ARG PROXYD_SHA256_amd64=7906ed1ba6606270d1d12d0959589d3dfe1bc0f7578e82da75006559422b5719
 ARG PROXYD_SHA256_arm64=d54a9bf1574b32d5846341c40956e03c4898cb35072ceeb9420454f0979f7920
-# Vigie: vigie-<GNU_ARCH>-unknown-linux-gnu.tar.gz of Les-Sherpas/vigie's v<version> release.
-ARG VIGIE_VERSION=0.3.0
-ARG VIGIE_SHA256_amd64=83f7da70f78ce4910d20f3e5c177d375f7be820ed8b1999b1b34bf67048bbfd2
-ARG VIGIE_SHA256_arm64=974ecf429cbaccb876181c222bb37292331b44e561e850afbf2de48e541bf764
+# Vigie: vigie-<GNU_ARCH>-unknown-linux-gnu.tar.gz of the public Les-Sherpas/vigie's v<version> release.
+ARG VIGIE_VERSION=0.3.1
+ARG VIGIE_SHA256_amd64=931176fc57207985b1dbada0ad7e1855a2624178209d1753e17109650f9f93a2
+ARG VIGIE_SHA256_arm64=a8b773f9d08b9a0fb7e71764fa91fa20be2eb73581baf68848ab3cd194b03542
 # omp, the Les Sherpas fork: omp_<version>_<TARGETARCH>.deb of Les-Sherpas/homebrew-tap's omp-v<version> release.
 ARG OMP_VERSION=19.6.0-spare.1
 ARG OMP_SHA256_amd64=c99216cb0693300b149a75bd4a5a855c086fc5f259737a7d2c7f4a301b57b646
@@ -219,7 +219,7 @@ RUN groupadd -g 2500 onepassword-cli \
  && git -C /usr/local/share/oh-my-zsh checkout --quiet "$OHMYZSH_COMMIT" \
  && rm -rf /usr/local/share/oh-my-zsh/.git /root/.npm
 
-# The private releases of this architecture, those present (vendor/: docker/server/fetch-vendor), mounted for this step
+# The vendored releases of this architecture, those present (vendor/: docker/server/fetch-vendor), mounted for this step
 # alone: no layer keeps vendor/, which may hold the other architecture's files too.
 RUN --mount=type=bind,source=vendor,target=/tmp/vendor \
     pin() { local n="$1_$TARGETARCH"; [ -n "${!n:-}" ] || { echo "no $n" >&2; return 1; }; printf %s "${!n}"; }; \
