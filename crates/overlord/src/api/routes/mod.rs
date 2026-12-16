@@ -6,6 +6,7 @@ pub mod approvals;
 pub mod artifacts;
 pub mod auth;
 pub mod browser;
+pub mod chantiers;
 pub mod commands;
 pub mod dashboard;
 pub mod events;
@@ -64,6 +65,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(restart::router())
         .merge(terminals::router())
         .merge(browser::router())
+        .merge(chantiers::router())
         .merge(files::router())
         .merge(titles::router())
         .merge(auth::router())

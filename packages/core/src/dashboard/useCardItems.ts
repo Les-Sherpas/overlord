@@ -1,3 +1,4 @@
+import { chantiersQuery } from "@overlord/api/chantiers/query";
 import { pluginsQuery } from "@overlord/api/plugins/query";
 import { snapshotQuery } from "@overlord/api/snapshot";
 import { useQuery } from "@tanstack/react-query";
@@ -10,11 +11,12 @@ import type { DashboardItem } from "./items";
 export function useDashboardCards(project: string): readonly DashboardCard[] {
   const snapshot = useQuery(snapshotQuery(project));
   const plugins = useQuery(pluginsQuery(project));
+  const chantiers = useQuery(chantiersQuery(project));
   const now = useNow();
   if (snapshot.data === undefined) {
     return [];
   }
-  return dashboardCards(snapshot.data, screenRegistry(plugins.data, []).cards, now);
+  return dashboardCards(snapshot.data, screenRegistry(plugins.data, []).cards, now, chantiers.data);
 }
 
 /** The dashboard's cards as `%` items. */

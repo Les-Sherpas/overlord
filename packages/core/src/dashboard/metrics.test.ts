@@ -61,11 +61,32 @@ describe("the dashboard's numbers", () => {
       ...withSubjects([]),
       status: { ...SNAPSHOT.status, merge_slots: [] },
     } as typeof SNAPSHOT;
-    expect(dashboardCards(quiet, [], NOW)).toEqual([]);
+    expect(dashboardCards(quiet, [], NOW, undefined)).toEqual([]);
   });
 
   it("gives each card a `%` handle and its facts", () => {
-    const refs = dashboardCards(SNAPSHOT, [], NOW).map((c) => c.item.ref);
+    const refs = dashboardCards(SNAPSHOT, [], NOW, undefined).map((c) => c.item.ref);
     expect(refs[0]).toBe("tasks");
+  });
+
+  it("draws the Chantiers card first, and only once its files are set", () => {
+    const step = { line: "- [ ] a", position: 0, state: "todo" as const, text: "a" };
+    const view = {
+      chantiers: [{ steps: [step], title: "SEO" }],
+      configured: true,
+      default_section: "To do",
+      titles: ["SEO"],
+    };
+    const cards = dashboardCards(SNAPSHOT, [], NOW, view);
+    expect(cards[0]?.item).toEqual({
+      facts: ["SEO: 1 to do"],
+      kind: "card",
+      ref: "chantiers",
+      title: "Chantiers",
+    });
+    const refs = (v: Parameters<typeof dashboardCards>[3]) =>
+      dashboardCards(SNAPSHOT, [], NOW, v).map((c) => c.item.ref);
+    expect(refs({ ...view, configured: false })).not.toContain("chantiers");
+    expect(refs({ ...view, chantiers: [] })).toContain("chantiers");
   });
 });
