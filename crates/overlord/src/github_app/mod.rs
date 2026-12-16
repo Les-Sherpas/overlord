@@ -8,17 +8,16 @@
 
 pub mod daemon;
 mod http;
-mod key;
 mod source;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use overlord_core::{Clock, Error};
+use overlord_github_app_key::AppKey;
 use serde_json::{Value, json};
 
 pub use http::{API_ROOT, EnvGithub, GithubHttp, GithubRequest, GithubResponse, ReqwestGithub};
-pub use key::AppKey;
 pub use source::app_source;
 
 use overlord_core::state::{GITHUB_APP_FILE as APP_FILE, GITHUB_APP_KEY_FILE as APP_KEY_FILE};

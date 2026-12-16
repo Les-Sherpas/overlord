@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 overlord-core = { workspace = true, features = ["rt"] }
+overlord-github-app-key.workspace = true
 overlord-release-signature.workspace = true
 overlord-node-proto.workspace = true
 frizbee.workspace = true

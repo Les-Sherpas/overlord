@@ -12,9 +12,9 @@ use overlord_core::Clock;
 use overlord_core::clock::FakeClock;
 use serde_json::{Value, json};
 
-use super::{
-    AppKey, GithubAppMinter, GithubHttp, GithubRequest, GithubResponse, TokenUse, split_repo,
-};
+use overlord_github_app_key::AppKey;
+
+use super::{GithubAppMinter, GithubHttp, GithubRequest, GithubResponse, TokenUse, split_repo};
 use crate::rpc::backend::BoxFuture;
 
 const NOW: f64 = 1_800_000_000.0;
