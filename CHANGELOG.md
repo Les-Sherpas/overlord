@@ -2,6 +2,18 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [12.1.0](https://github.com/Les-Sherpas/overlord/compare/v12.0.0...v12.1.0) (2026-12-16)
+
+
+### Features
+
+* **chat:** Enter queues during a turn, Ctrl/⌘+Enter steers ([#224](https://github.com/Les-Sherpas/overlord/issues/224)) ([fdb42d0](https://github.com/Les-Sherpas/overlord/commit/fdb42d02a7cb2cf6001304719ff7bdadf350c864))
+
+
+### Bug Fixes
+
+* **server:** Upgrade now on a compose-stack server hands the release to the host ([#223](https://github.com/Les-Sherpas/overlord/issues/223)) ([c3bd47a](https://github.com/Les-Sherpas/overlord/commit/c3bd47a9c22a899bd711836e56c46a361be31b32))
+
 ## [12.0.0](https://github.com/Les-Sherpas/overlord/compare/v11.0.0...v12.0.0) (2026-12-16)
 
 
