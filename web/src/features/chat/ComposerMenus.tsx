@@ -33,8 +33,9 @@ import { PopoverKey } from "./PopoverSurface";
 
 /** The popup of the bar's two doors: the bar's own surface (10px, hairline ring), rows 32px. */
 const POPUP = "w-72 rounded-md p-1 ring-foreground/8";
-const ROW = "min-h-8 gap-2 rounded-md px-2 text-[13px] [&_svg:not([class*='size-'])]:size-3.75";
-const NOTE = "ml-auto text-[11px] text-muted-foreground";
+const ROW =
+  "min-h-8 gap-2 rounded-md px-2 text-(length:--text-sm) [&_svg:not([class*='size-'])]:size-3.75";
+const NOTE = "ml-auto text-(length:--text-2xs) text-muted-foreground";
 
 /** The 28px icon button of a door: no border or fill until hovered, as the bar already frames it. */
 const DOOR = "border-transparent bg-transparent text-muted-foreground";
@@ -75,7 +76,7 @@ export function AttachMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className={POPUP} side="top">
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="flex items-center justify-between px-2 pt-1.5 pb-1 text-[11px] font-semibold tracking-[0.025em] uppercase">
+          <DropdownMenuLabel className="flex items-center justify-between px-2 pt-1.5 pb-1 text-(length:--text-2xs) font-semibold tracking-[0.025em] uppercase">
             Attach
             <span className="flex gap-1 font-normal tracking-normal normal-case">
               <PopoverKey>{ALT}</PopoverKey>
@@ -93,7 +94,7 @@ export function AttachMenu({
           </Row>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <p className="px-2 py-1.5 text-[11px] text-muted-foreground">
+        <p className="px-2 py-1.5 text-(length:--text-2xs) text-muted-foreground">
           Or paste, or drop anywhere on the bar
         </p>
       </DropdownMenuContent>
@@ -122,8 +123,10 @@ function Row({
 }
 
 /** A switch row of the view group: the checkbox item's own right padding keeps its tick clear of the label. */
-const SWITCH_ROW = "min-h-8 gap-2 rounded-md text-[13px] [&_svg:not([class*='size-'])]:size-3.75";
-const HEADING = "px-2 pt-1.5 pb-1 text-[11px] font-semibold tracking-[0.025em] uppercase";
+const SWITCH_ROW =
+  "min-h-8 gap-2 rounded-md text-(length:--text-sm) [&_svg:not([class*='size-'])]:size-3.75";
+const HEADING =
+  "px-2 pt-1.5 pb-1 text-(length:--text-2xs) font-semibold tracking-[0.025em] uppercase";
 
 /**
  * The chat's view, rows of the "…" door at every size: Details, the Navigator and the system prompt, and the Terminal

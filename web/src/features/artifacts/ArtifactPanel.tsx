@@ -165,7 +165,7 @@ export function ArtifactPanel({
                   variant="button"
                 >
                   <MousePointerClickIcon aria-hidden="true" />
-                  <span className="@max-[20rem]/row:hidden">Cite element</span>
+                  <span className="@max-[23rem]/row:hidden">Cite element</span>
                 </Toggle>
                 <EndReviewButton onEnd={() => end.mutate()} pending={end.isPending} />
               </>

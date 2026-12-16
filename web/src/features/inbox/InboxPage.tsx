@@ -2,13 +2,15 @@ import type { Snapshot, TableTicket, TodoCounts, TodoListed } from "@overlord/ap
 import { PAGE_SIZES } from "@overlord/api/todos";
 import { glanceOf } from "@overlord/core/inbox/glance";
 import { markSeenAct, newTodoPrompt } from "@overlord/core/inbox/newTodo";
+import { inReplyOrder } from "@overlord/core/inbox/rows";
 import { type Paging, useInboxPage } from "@overlord/core/inbox/useInboxPage";
-import { INBOX_VIEW, shownCount } from "@overlord/core/inbox/view";
+import { INBOX_VIEW, needsReplyOn, shownCount } from "@overlord/core/inbox/view";
 import { type PanelLink, sessionLink, usePanel } from "@overlord/core/panel/context";
+import { sameFilters } from "@overlord/core/table/filters";
 import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
-import { CheckCheckIcon, InboxIcon, PlusIcon } from "lucide-react";
+import { CheckCheckIcon, InboxIcon, MailCheckIcon, PlusIcon } from "lucide-react";
 import { useRef } from "react";
 import { ErrorLine } from "@/components/ErrorLine";
 import { PageHeader } from "@/components/page/PageHeader";
@@ -100,12 +102,14 @@ export type InboxPanel = {
 };
 
 /**
- * The Inbox: one band at a time, as tabs counting each band under every other filter, and one page of the server's
+ * The Messages page: the user's todos, the inbound messages the scouts found among them, and one page of the server's
  * answer to the view (the rows, the total, the filter menus' counts): the filters, the search, the order and the
- * paging are the server's. The pager under the table jumps to any page, which reads only that page's rows. Keep in
- * mind notes stay in the Brief. A row opens the todo's panel beside the table (named in the URL's `todo`); a linked ticket
- * in its Task cell opens that ticket's session chat. Rows select for Done, Postpone and Cancel in bulk, the page's or
- * every todo the view matches. A failed todos read says so in place of the table, never as "no todos".
+ * paging are the server's. Its default view is every todo the user can act on, most pressing first; the Needs reply
+ * chip narrows it to the inbound messages waiting on a reply, grouped by where each stands on it. The pager under the
+ * table jumps to any page, which reads only that page's rows. Keep in mind notes stay in the Brief. A row opens the
+ * todo's panel beside the table (named in the URL's `todo`); a linked ticket in its Task cell opens that ticket's
+ * session chat. Rows select for Done, Postpone and Cancel in bulk, the page's or every todo the view matches. A failed
+ * todos read says so in place of the table, never as "no todos".
  */
 export function InboxPage({
   snapshot,
@@ -142,6 +146,10 @@ export function InboxPage({
     total,
   });
   const vocab = snapshot.vocab;
+  // Nothing at all to show only under the default filters: a filter that matches nothing (Needs reply with no message)
+  // keeps its bar, so it can be switched off again.
+  const nothing = held === 0 && sameFilters(view.filters, INBOX_VIEW.filters);
+  const replyView = needsReplyOn(view);
   // The page sits outside the workspace context it provides, so Mark seen sends through its own hook.
   const act = usePanelActions(project);
   const glance = glanceOf(counts);
@@ -178,6 +186,8 @@ export function InboxPage({
       peek: dock !== null && dock.mode === "column" && dock.visible,
     }),
     defaults: {
+      // Grouped by reply (Needs reply), the messages already answered or set aside start folded under the ones to answer.
+      folded: ["reply:answered", "reply:ignored"],
       sort: INBOX_VIEW.sort,
     },
     empty: {
@@ -190,23 +200,30 @@ export function InboxPage({
         </>
       ),
       icon: <InboxIcon />,
-      title: "Your inbox is empty",
+      title: `No ${many} yet`,
     },
-    groups: [],
-    label: "Inbox",
+    groups: [{ id: "reply", label: "Reply" }],
+    label: "Messages",
     motion,
     name: "inbox",
     noun: (n) => word(vocab, "todo", { count: n }),
     onView,
     remote: {
-      empty: held === 0,
+      empty: nothing,
       count: shownCount(total, view, counts, (n) => word(vocab, "todo", { count: n })),
       defaults: INBOX_VIEW.filters,
-      none: {
-        description: `Every ${noun} that needs you, that you have in hand or left for later is handled. Reset or change the filters to see the closed ones.`,
-        icon: <CheckCheckIcon />,
-        title: "Nothing to act on",
-      },
+      none: replyView
+        ? {
+            description:
+              "Messages found in Slack, Gmail, WhatsApp and iMessage that wait on your reply show here.",
+            icon: <MailCheckIcon />,
+            title: "No message to answer",
+          }
+        : {
+            description: `Every ${noun} that needs you, that you have in hand or left for later is handled. Reset or change the filters to see the closed ones.`,
+            icon: <CheckCheckIcon />,
+            title: "Nothing to act on",
+          },
       total,
     },
     rowId: (r) => r.todo.id,
@@ -218,7 +235,7 @@ export function InboxPage({
       hint: (r) => (r.todo.unseen ? "Not seen yet" : null),
       name: (r) => r.todo.title,
     },
-    rows: drawn,
+    rows: view.group === "reply" ? inReplyOrder(drawn) : drawn,
     selectable: true,
     toolbarOptions: {
       searchLabel: `/ search ${many}`,
@@ -268,11 +285,11 @@ export function InboxPage({
             />
           )}
         </ItemSlot>
-        <PageHeader headingRef={heading} title="Inbox" toolbar={toolbar || undefined} />
+        <PageHeader headingRef={heading} title="Messages" toolbar={toolbar || undefined} />
         {glance === undefined || held === 0 || !table ? null : (
           <InboxGlance glance={glance} vocab={vocab} />
         )}
-        {held !== 0 ? (
+        {!nothing ? (
           <InboxFilters
             counts={counts}
             defaults={INBOX_VIEW.filters}

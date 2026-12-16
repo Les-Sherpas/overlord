@@ -43,6 +43,7 @@ pub const MCP_AUTH: &str = "mcp-auth";
 pub const SKILLS: &str = "skills";
 pub const MIMIC: &str = "mimic";
 pub const ARTIFACTS: &str = "artifacts";
+pub const CHANTIERS: &str = "chantiers";
 pub const NODE_APPROVALS: &str = "node-approvals";
 pub const APPROVALS: &str = "approvals";
 
@@ -81,6 +82,14 @@ fn artifacts_print(deps: &ApiDeps, project: &str) -> u64 {
         json!([rows, lavish])
     });
     fingerprint(&rows.map_err(ApiError::from))
+}
+
+/// The `chantiers` topic's print: where the two files are set, and the chantiers file's modification time and size, which
+/// any writer moves (the owner's editor, a session, a tick in the card).
+fn chantiers_print(deps: &ApiDeps, project: &str) -> u64 {
+    let files = crate::chantiers::files(&deps.db(), project, &deps.env.home())
+        .map(|files| files.map(|files| json!([files.chantiers, file_print(&files.chantiers)])));
+    fingerprint(&files.map_err(ApiError::from))
 }
 
 /// The topics of each plugin the last `/api/plugins` or `/api/plugin/v1` read listed: `plugin:<id>` over what it stores
@@ -324,6 +333,7 @@ pub(crate) async fn workspace_prints(
     out.push((TODOS.to_owned(), todos_print(deps)));
     out.extend(artifact_prints(deps, project, now));
     out.push((ARTIFACTS.to_owned(), artifacts_print(deps, project)));
+    out.push((CHANTIERS.to_owned(), chantiers_print(deps, project)));
     out.extend(plugin_prints(deps, project));
     if due(tick, PROCESSES_EVERY) {
         let read = processes_view(deps, processes, project)

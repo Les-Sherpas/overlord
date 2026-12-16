@@ -63,7 +63,7 @@ export function Underline({
           </span>
         </span>
         <button
-          className="h-5.5 shrink-0 rounded-sm bg-card px-1.75 text-[11.5px] font-medium whitespace-nowrap text-foreground ring-1 ring-border ring-inset hover:bg-muted pointer-coarse:h-11"
+          className="h-5.5 shrink-0 rounded-sm bg-card px-1.75 text-[length:calc(11.5px*var(--type-scale))] font-medium whitespace-nowrap text-foreground ring-1 ring-border ring-inset hover:bg-muted pointer-coarse:h-11"
           onClick={onDismiss}
           type="button"
         >
@@ -101,8 +101,8 @@ export function Underline({
                 <span className="pointer-coarse:hidden">Enter </span>
                 <span className="hidden pointer-coarse:inline">Sending </span>
                 <b className="font-semibold text-foreground">
-                  <span className="pointer-fine:@max-[470px]:hidden">{DELIVERY_SAID[route]}</span>
-                  <span className="hidden pointer-fine:@max-[470px]:inline">
+                  <span className="pointer-fine:@max-[540px]:hidden">{DELIVERY_SAID[route]}</span>
+                  <span className="hidden pointer-fine:@max-[540px]:inline">
                     {DELIVERY_SHORT[route]}
                   </span>
                 </b>
@@ -116,9 +116,9 @@ export function Underline({
       {notice !== null ? null : (
         <span
           className={cn(
-            "flex shrink-0 items-center gap-1 text-subtle-foreground @max-[470px]:hidden",
+            "flex shrink-0 items-center gap-1 text-subtle-foreground @max-[540px]:hidden",
             // A running turn's sentence says where Enter goes; its key legend waits until the line has room for both.
-            route !== null && "@max-[640px]:hidden",
+            route !== null && "@max-[736px]:hidden",
           )}
         >
           {route === null ? (

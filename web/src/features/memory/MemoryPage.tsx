@@ -215,7 +215,7 @@ function FailureText({
 
 /**
  * The Source and Time range filters. On a phone both groups share one row that scrolls sideways under the edge padding,
- * its right edge fading (Inbox's filter bar), so the first row stays within the first screen; a filter the page opens
+ * its right edge fading (the Messages page's filter bar), so the first row stays within the first screen; a filter the page opens
  * with (Back, a link) is brought into view. `ref` is the row, where Clear filters puts focus back.
  */
 function FilterChips({

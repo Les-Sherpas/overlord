@@ -10,6 +10,7 @@ import {
   dateTime,
   dueOf,
 } from "@overlord/core/inbox/todoAge";
+import { MESSAGE_STATE_LABELS, type MessageState } from "@overlord/core/messages/rows";
 import { sourceLabel } from "@overlord/core/sources";
 import { agoOrDay, msOf, spanShort } from "@overlord/core/time";
 import { stateWord, word } from "@overlord/core/vocab";
@@ -110,7 +111,7 @@ function SourceCell({ channels }: { readonly channels: TodoRow["channels"] }) {
         <SourceMarks channels={channels} />
         <span
           aria-hidden="true"
-          className="truncate text-xs text-muted-foreground max-sm:hidden @max-[7rem]/source:hidden"
+          className="truncate text-xs text-muted-foreground max-sm:hidden @max-[8rem]/source:hidden"
         >
           {channels.map(sourceLabel).join(", ")}
         </span>
@@ -127,7 +128,8 @@ function TitleCell({ todo }: { readonly todo: TodoRow["todo"] }) {
     sender !== null && todo.text.startsWith(sender)
       ? todo.text.slice(sender.length).replace(/^\s*[:·—-]\s*/u, "")
       : todo.text;
-  const excerpt = [sender, text].filter((part) => part !== null && part !== "").join(" — ");
+  const chat = todo.sources.find((s) => s.sender !== null)?.chat ?? todo.sources[0]?.chat ?? null;
+  const excerpt = [sender, chat, text].filter((part) => part !== null && part !== "").join(" — ");
   // Two lines, each kept inside the column: the title truncates first, the badge keeps its place (its mark alone
   // when the cell is narrow), the excerpt takes the cell's whole width. On a phone the title may wrap to two lines.
   return (
@@ -222,6 +224,16 @@ export function todoColumns(
   { peek, ...hooks }: RowHooks & { readonly peek: boolean },
 ): Col<TodoRow>[] {
   return [
+    {
+      // Where an inbound message stands on its reply: the Needs reply filter's grouping; never drawn.
+      accessorFn: (r) => r.reply ?? "",
+      id: "reply",
+      meta: {
+        groupLabel: (v) => (v === "" ? "Other" : MESSAGE_STATE_LABELS[v as MessageState]),
+        groupOnly: true,
+        label: "Reply",
+      },
+    },
     {
       accessorFn: (r) => [...r.channels],
       cell: ({ row }) => <SourceCell channels={row.original.channels} />,

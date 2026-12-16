@@ -55,7 +55,7 @@ export function ActionButton({
       aria-label={armed ? "Stop now?" : word}
       className={cn(
         // A finger's 44px square at least: a narrow row leaves it its icon alone.
-        "shrink-0 text-[12.5px] font-semibold pointer-coarse:min-w-11 disabled:border-transparent disabled:bg-muted disabled:text-subtle-foreground disabled:opacity-100",
+        "shrink-0 text-[length:calc(12.5px*var(--type-scale))] font-semibold pointer-coarse:min-w-11 disabled:border-transparent disabled:bg-muted disabled:text-subtle-foreground disabled:opacity-100",
         LOOKS[route ?? "new"],
         armed && "ring-3 ring-destructive/30",
       )}
@@ -75,10 +75,10 @@ export function ActionButton({
     >
       <Icon aria-hidden="true" />
       {/* On touch the route chooser beside it names a running turn's destination: the action keeps its glyph. */}
-      <span className={cn("@max-[400px]:hidden", route !== null && "pointer-coarse:hidden")}>
+      <span className={cn("@max-[460px]:hidden", route !== null && "pointer-coarse:hidden")}>
         {word}
       </span>
-      <HintKey className={cn("@max-[520px]:hidden", route === null && "bg-primary-foreground/16")}>
+      <HintKey className={cn("@max-[600px]:hidden", route === null && "bg-primary-foreground/16")}>
         <CornerDownLeftIcon aria-hidden="true" className="size-3" />
       </HintKey>
     </Button>

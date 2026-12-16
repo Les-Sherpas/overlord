@@ -2,6 +2,23 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [12.3.0](https://github.com/Les-Sherpas/overlord/compare/v12.2.0...v12.3.0) (2026-12-16)
+
+
+### Features
+
+* **dashboard:** Chantiers card, a markdown checklist ticked from the dock ([#237](https://github.com/Les-Sherpas/overlord/issues/237)) ([8904583](https://github.com/Les-Sherpas/overlord/commit/8904583b7a29bbe18068efd8fd5cd5c2daae30ee))
+* **ecluse:** run on the shared GKE cluster, with the phase 0 measurements ([#235](https://github.com/Les-Sherpas/overlord/issues/235)) ([780674e](https://github.com/Les-Sherpas/overlord/commit/780674eac151a409f9dc741f9299a564c7690549))
+* **messages:** one Messages page for the todos and the scouted messages, with a Needs reply filter ([#239](https://github.com/Les-Sherpas/overlord/issues/239)) ([31c5f49](https://github.com/Les-Sherpas/overlord/commit/31c5f49ccfa08f65da09bbe39cb47ee4a3931143))
+* **plugins:** large card size and a row Cite for plugin screens ([#232](https://github.com/Les-Sherpas/overlord/issues/232)) ([67a9051](https://github.com/Les-Sherpas/overlord/commit/67a9051ba4e0911ba414199ecf96deac05693f33))
+* **web:** every font size 15% larger, the composer set at the chat's size ([#240](https://github.com/Les-Sherpas/overlord/issues/240)) ([45c11f5](https://github.com/Les-Sherpas/overlord/commit/45c11f53ab55a0f225a99f1e77ccb5b43836f965))
+
+
+### Bug Fixes
+
+* **server:** omp 19.6.0-spare.2 (shared-group daemon for session isolation) ([#241](https://github.com/Les-Sherpas/overlord/issues/241)) ([7d2f2de](https://github.com/Les-Sherpas/overlord/commit/7d2f2dec311eed6fdaa48494667c49135255b3b0))
+* **stack:** cosign verify gets the docker login's credentials under systemd ([#238](https://github.com/Les-Sherpas/overlord/issues/238)) ([7576807](https://github.com/Les-Sherpas/overlord/commit/75768070930fbaab70311468f71cce49ec1c0f57))
+
 ## [12.2.0](https://github.com/Les-Sherpas/overlord/compare/v12.1.0...v12.2.0) (2026-12-16)
 
 

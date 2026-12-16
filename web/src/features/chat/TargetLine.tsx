@@ -54,8 +54,8 @@ export function TargetLine({
             <span aria-hidden="true" className="text-subtle-foreground">
               ·
             </span>
-            <span className="truncate @max-[470px]:hidden">{turn.activity ?? "thinking"}</span>
-            <span className="shrink-0 text-subtle-foreground tabular-nums @max-[470px]:hidden">
+            <span className="truncate @max-[540px]:hidden">{turn.activity ?? "thinking"}</span>
+            <span className="shrink-0 text-subtle-foreground tabular-nums @max-[540px]:hidden">
               <Elapsed since={turn.startedAt} />
             </span>
           </>

@@ -24,7 +24,7 @@ function links(counts: {
       to: "/tasks",
       words: null,
     },
-    { alarm: 0, count: counts.inbox, label: "Inbox", tip: null, to: "/inbox", words: null },
+    { alarm: 0, count: counts.inbox, label: "Messages", tip: null, to: "/messages", words: null },
     { alarm: 0, count: 3, label: "Notes", tip: null, to: "/notes", words: null },
     {
       alarm: 0,

@@ -109,7 +109,7 @@ export function ContextGauge({
       <span className={`tabular-nums font-semibold ${CONTEXT_CLASS[tone]}`} data-tone={tone}>
         {percent}%
       </span>{" "}
-      <span className="@max-[430px]:sr-only">context</span>
+      <span className="@max-[495px]:sr-only">context</span>
     </span>
   );
 }

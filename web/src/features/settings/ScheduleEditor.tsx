@@ -59,7 +59,7 @@ function EditorBody({
     >
       <DialogHeader>
         <DialogTitle>
-          Edit schedule <span className="font-mono text-[0.8125rem]">{row.label}</span>
+          Edit schedule <span className="font-mono text-(length:--text-sm)">{row.label}</span>
         </DialogTitle>
         <DialogDescription>
           {description(row)} Times are {SCHEDULE_ZONE}.

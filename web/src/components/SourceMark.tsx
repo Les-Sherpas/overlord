@@ -29,8 +29,8 @@ const LOGOS: Readonly<Record<string, string | null>> = {
 };
 
 const SIZES = {
-  md: { badge: "size-4 text-[0.6875rem]", chip: "size-8", glyph: "size-4", logo: "p-1.5" },
-  sm: { badge: "size-4 text-[0.6875rem]", chip: "size-6", glyph: "size-3.5", logo: "p-1" },
+  md: { badge: "size-4 text-(length:--text-2xs)", chip: "size-8", glyph: "size-4", logo: "p-1.5" },
+  sm: { badge: "size-4 text-(length:--text-2xs)", chip: "size-6", glyph: "size-3.5", logo: "p-1" },
 } as const;
 
 type SourceSize = keyof typeof SIZES;

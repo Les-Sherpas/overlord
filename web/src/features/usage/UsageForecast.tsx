@@ -188,7 +188,7 @@ function Week({
         </svg>
       </div>
       {forecast.alt === null ? null : (
-        <p className="m-0 flex gap-3 text-[0.6875rem] text-muted-foreground">
+        <p className="m-0 flex gap-3 text-(length:--text-2xs) text-muted-foreground">
           <span className="flex items-center gap-1.5">
             <span aria-hidden="true" className="w-4 border-t-2 border-current" style={tone} />
             at the 6h pace

@@ -13,6 +13,7 @@ import {
   socketUrl,
   verdictOf,
 } from "@overlord/core/terminal/socket";
+import { TYPE_SCALE } from "@overlord/core/tokens/typography";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -78,7 +79,7 @@ function TerminalScreen({
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: css.getPropertyValue("--font-mono").trim() || "monospace",
-      fontSize: 13,
+      fontSize: Math.round(13 * TYPE_SCALE),
       // The shell's own colours stay readable on the light theme's card: xterm lightens or darkens a colour too close.
       minimumContrastRatio: 4.5,
       scrollback: 5000,

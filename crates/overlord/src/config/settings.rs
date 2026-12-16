@@ -274,6 +274,9 @@ const PANEL_ROWS: &[ById] = &[
     Daemon(crate::plugins::dev::DEV_DIRS_ID),
     Stored(CHAT_NOTICES),
     Stored(super::stored::PLUGINS_ENABLED),
+    Stored(super::stored::CHANTIERS_FILE),
+    Stored(super::stored::CHANTIERS_DONE_FILE),
+    Stored(super::stored::CHANTIERS_DEFAULT_SECTION),
 ];
 
 fn daemon(env: &Env, key: &str, id: &str) -> Result<Setting, Error> {

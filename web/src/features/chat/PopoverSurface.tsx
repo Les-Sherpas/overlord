@@ -43,7 +43,7 @@ export function PopoverHeading({
   readonly keys?: ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-between gap-2.5 px-2 pt-1.5 pb-1 text-[11px] font-semibold tracking-[0.025em] text-muted-foreground uppercase">
+    <div className="flex items-center justify-between gap-2.5 px-2 pt-1.5 pb-1 text-(length:--text-2xs) font-semibold tracking-[0.025em] text-muted-foreground uppercase">
       <span>{children}</span>
       {keys === undefined ? null : (
         <span className="flex items-center gap-1 normal-case tracking-normal">{keys}</span>

@@ -16,6 +16,7 @@ pub mod build;
 pub mod caller;
 pub mod capability;
 pub mod catalog;
+pub mod chantiers;
 pub mod ci_main;
 pub mod cli;
 pub mod client;

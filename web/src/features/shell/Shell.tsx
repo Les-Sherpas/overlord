@@ -54,7 +54,7 @@ const HEADER_EDGE = {
   questions: <QuestionsButton />,
 };
 
-const TABBED: readonly string[] = ["/tasks", "/inbox"];
+const TABBED: readonly string[] = ["/tasks", "/messages"];
 
 /**
  * The shell's frame: fixed to what the screen shows (`lib/visualViewport`), so with an iOS keyboard up the page ends
@@ -108,15 +108,15 @@ export function TabBar({
   // This bar stands down while the composer's box has the focus: a tap on a control keeps it there (`steadyTaps`), so
   // the bar does not come back and slide the control out from under the finger.
   useEffect(() => installSteadyTaps(), []);
-  // The Inbox's tab goes while the todos are off, since the page it opens has nothing to list: the rail keeps its item,
+  // The Messages tab goes while the todos are off, since the page it opens has nothing to list: the rail keeps its item,
   // whose page says how to turn them on.
   const tabs = links.filter(
-    (link) => TABBED.includes(link.to) && (link.to !== "/inbox" || todosOn),
+    (link) => TABBED.includes(link.to) && (link.to !== "/messages" || todosOn),
   );
   return (
     <nav
       aria-label="Sections"
-      // One equal column per tab, the Inbox's only while the todos are on. Implicit columns, not a template: WebKit
+      // One equal column per tab, the Messages' only while the todos are on. Implicit columns, not a template: WebKit
       // kept a column's old width when the template's count changed in place. Gone on touch while the cursor is in the
       // chat's composer box (a button or chip taking focus raises no keyboard), and whenever a keyboard is up
       // (`data-keyboard`, `lib/visualViewport`): the box, its Send and the thread need the room the tabs would take.

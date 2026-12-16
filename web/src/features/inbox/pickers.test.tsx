@@ -86,7 +86,7 @@ function Harness() {
       now={NOW}
       onView={vi.fn()}
       open={vi.fn()}
-      panel={{ hrefOf: (id) => `/inbox?todo=${id}`, show, shown }}
+      panel={{ hrefOf: (id) => `/messages?todo=${id}`, show, shown }}
       project={PROJECT}
       snapshot={SNAPSHOT}
       todos={{
@@ -113,7 +113,7 @@ async function renderInbox(): Promise<void> {
   await screen.findByText(TITLE);
 }
 
-const table = () => screen.getByRole("table", { name: "Inbox" });
+const table = () => screen.getByRole("table", { name: "Messages" });
 const priority = (title = TITLE) =>
   within(table()).getByRole("button", { name: new RegExp(`^Priority of ${title}: `, "u") });
 const state = (title = TITLE) =>

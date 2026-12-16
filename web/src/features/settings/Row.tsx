@@ -205,7 +205,7 @@ export const Row = memo(function Row({
             ) : null}
             {text === "" ? null : (
               <p
-                className="max-w-[40rem] font-sans text-pretty text-[0.8125rem] text-muted-foreground leading-snug [overflow-wrap:break-word]"
+                className="max-w-[40rem] font-sans text-pretty text-(length:--text-sm) text-muted-foreground leading-snug [overflow-wrap:break-word]"
                 id={`${id}-desc`}
               >
                 <Ticks text={head} />
@@ -215,7 +215,7 @@ export const Row = memo(function Row({
               <details className="group/details text-muted-foreground text-xs">
                 <summary className={SUMMARY}>More</summary>
                 <p
-                  className="max-w-[40rem] pb-1 font-sans text-pretty text-[0.8125rem] leading-snug [overflow-wrap:break-word]"
+                  className="max-w-[40rem] pb-1 font-sans text-pretty text-(length:--text-sm) leading-snug [overflow-wrap:break-word]"
                   id={`${id}-rest`}
                 >
                   <Ticks text={rest} />
@@ -229,7 +229,7 @@ export const Row = memo(function Row({
             ) : null}
             {warning === "" || warningIsCallout(row) ? null : (
               <p
-                className="max-w-[32rem] text-pretty text-[0.8125rem] text-muted-foreground leading-snug [overflow-wrap:break-word]"
+                className="max-w-[32rem] text-pretty text-(length:--text-sm) text-muted-foreground leading-snug [overflow-wrap:break-word]"
                 id={ids.warn}
               >
                 <Ticks text={warning} />

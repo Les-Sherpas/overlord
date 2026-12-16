@@ -25,7 +25,7 @@ const meta = {
   component: ContextMeter,
   decorators: [
     (Story) => (
-      <div className="flex h-9 w-[min(40rem,100vw)] items-stretch border-t bg-sidebar text-[0.8125rem] leading-5">
+      <div className="flex h-9 w-[min(40rem,100vw)] items-stretch border-t bg-sidebar text-(length:--text-sm) leading-5">
         <Story />
       </div>
     ),

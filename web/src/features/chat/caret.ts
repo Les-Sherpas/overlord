@@ -18,6 +18,7 @@ const COPIED = [
   "paddingLeft",
   "fontFamily",
   "fontSize",
+  "fontSizeAdjust",
   "fontStyle",
   "fontVariant",
   "fontWeight",

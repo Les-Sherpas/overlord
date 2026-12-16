@@ -135,7 +135,7 @@ export function Queued({
             aria-label="Queued messages"
             className="mx-auto mb-2 flex w-full max-w-(--measure) min-w-0 flex-col overflow-hidden rounded-md border border-border bg-card"
           >
-            <div className="flex items-center gap-1.5 border-b border-border-faint px-2.25 py-1.25 text-[11px] font-semibold tracking-[0.08em] text-muted-foreground uppercase">
+            <div className="flex items-center gap-1.5 border-b border-border-faint px-2.25 py-1.25 text-(length:--text-2xs) font-semibold tracking-[0.08em] text-muted-foreground uppercase">
               <ListEndIcon aria-hidden="true" className="size-3" />
               <span>Queue</span>
               <span className="tabular-nums">{rows.length}</span>
@@ -173,7 +173,7 @@ export function Queued({
               ))}
             </AnimatedList>
             {steering === 0 ? null : (
-              <p className="flex items-center gap-1.5 border-t border-border-faint px-2.25 py-1.25 text-[11px] text-subtle-foreground">
+              <p className="flex items-center gap-1.5 border-t border-border-faint px-2.25 py-1.25 text-(length:--text-2xs) text-subtle-foreground">
                 <InfoIcon aria-hidden="true" className="size-3 shrink-0" />
                 {steering === 1
                   ? "1 of these reaches the turn at its next step"
@@ -210,7 +210,7 @@ function QueueRow({
   return (
     <div
       className={cn(
-        "flex min-h-8 items-center gap-2 border-t border-border-faint px-2 py-0.5 text-[13px] pointer-coarse:min-h-11 max-md:flex-wrap",
+        "flex min-h-8 items-center gap-2 border-t border-border-faint px-2 py-0.5 text-(length:--text-sm) pointer-coarse:min-h-11 max-md:flex-wrap",
         index === 1 && "border-t-0",
         row.state === "sending" && "bg-accent/50",
         row.state === "failed" && "bg-destructive-soft text-destructive",
@@ -219,7 +219,7 @@ function QueueRow({
       <span
         aria-hidden="true"
         className={cn(
-          "w-4 shrink-0 font-mono text-[11px] font-medium text-subtle-foreground",
+          "w-4 shrink-0 font-mono text-(length:--text-2xs) font-medium text-subtle-foreground",
           // The danger fill takes its own tone: the muted grey falls under 4.5:1 on it in the dark.
           row.state === "failed" && "text-destructive",
         )}
@@ -228,7 +228,7 @@ function QueueRow({
       </span>
       <span
         className={cn(
-          "shrink-0 text-[11px] text-muted-foreground",
+          "shrink-0 text-(length:--text-2xs) text-muted-foreground",
           row.kind === "steering" && "font-medium text-accent-foreground",
         )}
         title={WHEN[row.kind].full}
