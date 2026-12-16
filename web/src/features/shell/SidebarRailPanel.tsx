@@ -22,7 +22,6 @@ import {
   InboxIcon,
   ListTodoIcon,
   type LucideIcon,
-  MessagesSquareIcon,
   NotebookPenIcon,
   SettingsIcon,
 } from "lucide-react";
@@ -51,9 +50,8 @@ import { RailLinkCounts } from "./railIndicators";
 /** The icon each rail page wears. */
 const RAIL_ICONS: Readonly<Record<RailLink["to"], LucideIcon>> = {
   "/browser": GlobeIcon,
-  "/inbox": InboxIcon,
   "/memory": BrainIcon,
-  "/messages": MessagesSquareIcon,
+  "/messages": InboxIcon,
   "/notes": NotebookPenIcon,
   "/processes": CpuIcon,
   "/roles": BriefcaseBusinessIcon,

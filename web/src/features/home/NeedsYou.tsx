@@ -97,7 +97,7 @@ function Strip({
 /**
  * The "Needs you" strip: the sessions stopped (with the restart the Sessions panel's banner offers), every open ask (a
  * plain choice answered in one tap, any other in the ask dialog) and the sessions stalled, read from the snapshot the
- * shell polls. With nothing waiting it draws nothing; new todos are left to the rail's Inbox count. A home no session
+ * shell polls. With nothing waiting it draws nothing; new todos are left to the rail's Messages count. A home no session
  * leads yet heads with it; with a main session it is in the Brief, never over the chat's composer (DESIGN.md rule one).
  */
 export function NeedsYou({

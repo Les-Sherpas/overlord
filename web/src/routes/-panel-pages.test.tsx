@@ -201,29 +201,29 @@ describe("a task's panel in the URL", () => {
   });
 });
 
-describe("the Inbox while Vigie is off", () => {
+describe("the Messages page while Vigie is off", () => {
   it("reads no todo, draws no list, and links to where Vigie is turned on", async () => {
     const calls = serveWorkspace("vigie off");
-    await openAt(href("/inbox"));
-    expect(await screen.findByRole("heading", { level: 1, name: "Inbox" })).toBeTruthy();
+    await openAt(href("/messages"));
+    expect(await screen.findByRole("heading", { level: 1, name: "Messages" })).toBeTruthy();
     expect(await screen.findByText("The todos are off")).toBeTruthy();
-    expect(screen.queryByRole("table", { name: "Inbox" })).toBeNull();
+    expect(screen.queryByRole("table", { name: "Messages" })).toBeNull();
     expect(screen.queryByRole("button", { name: "New todo…" })).toBeNull();
     expect(screen.getByText("Vigie holds the todos, and it is switched off.")).toBeTruthy();
     const link = screen.getByRole("link", { name: "Turn on in Settings" });
     expect(link.getAttribute("href")).toContain("section=vigie");
     expect(calls.map((c) => c.path)).not.toContain("/api/todos");
-    // The rail keeps its Inbox item: only the page and the count go quiet.
+    // The rail keeps its Messages item: only the page and the count go quiet.
     expect(
       within(screen.getByRole("navigation", { name: "Primary" })).getByRole("link", {
-        name: /^Inbox$/u,
+        name: /^Messages$/u,
       }),
     ).toBeTruthy();
   });
 
   it("points to the Panel settings, not Vigie, when Vigie is on and the workspace hides the todos", async () => {
     serveWorkspace("hidden");
-    await openAt(href("/inbox"));
+    await openAt(href("/messages"));
     expect(await screen.findByText("The todos are off")).toBeTruthy();
     expect(screen.getByText("The todos are hidden in the Panel settings.")).toBeTruthy();
     const link = screen.getByRole("link", { name: "Turn on in Settings" });

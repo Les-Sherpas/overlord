@@ -150,7 +150,7 @@ describe("the signed-in shell", () => {
     ]);
   });
 
-  it("draws the page under a rail: the main session's chat as the home, then sessions, inbox and settings", async () => {
+  it("draws the page under a rail: the main session's chat as the home, then sessions, messages and settings", async () => {
     workspaces = [{ key: "/test/workspace", name: "Test" }];
     renderShell("/test/workspace", "/tasks");
     expect(await screen.findByText("the page")).toBeTruthy();
@@ -173,7 +173,7 @@ describe("the signed-in shell", () => {
     const dot = home.querySelector('[aria-hidden="true"] > span');
     expect(dot?.className).toContain("bg-ok-core");
     await within(nav).findByRole("link", { name: "Processes" });
-    await within(nav).findByRole("link", { name: /^Inbox/u });
+    await within(nav).findByRole("link", { name: /^Messages/u });
     expect(
       within(nav)
         .getAllByRole("link")
@@ -181,9 +181,8 @@ describe("the signed-in shell", () => {
     ).toEqual([
       "/",
       "/tasks",
-      "/inbox",
-      "/notes",
       "/messages",
+      "/notes",
       "/processes",
       "/browser",
       "/roles",
@@ -200,7 +199,7 @@ describe("the signed-in shell", () => {
         .getByRole("link", { name: /^Tasks/u })
         .getAttribute("aria-current"),
     ).toBe("page");
-    expect(href(/^Inbox/u)).toBe(withProject("/inbox", "/test/workspace"));
+    expect(href(/^Messages/u)).toBe(withProject("/messages", "/test/workspace"));
     // The fixture's three open notes and documents, counted on the rail's Notes.
     expect(href(/^Notes/u)).toBe(withProject("/notes", "/test/workspace"));
     expect(within(nav).getByRole("link", { name: /^Notes/u }).textContent).toContain("3");
@@ -364,8 +363,8 @@ describe("the signed-in shell", () => {
     });
     renderShell("/test/workspace");
     const nav = await screen.findByRole("navigation", { name: "Primary" });
-    // Inbox's count proves the snapshot and the todos were read.
-    await within(nav).findByRole("link", { name: /^Inbox\s*2$/u });
+    // Messages count proves the snapshot and the todos were read.
+    await within(nav).findByRole("link", { name: /^Messages\s*2$/u });
     await waitFor(() =>
       expect(within(nav).getByRole("link", { name: /^Tasks/u }).textContent).toBe("Tasks"),
     );
@@ -432,32 +431,32 @@ describe("the signed-in shell", () => {
     );
   });
 
-  it("counts the new todos waiting on the user beside Inbox", async () => {
+  it("counts the new todos waiting on the user beside Messages", async () => {
     workspaces = [{ key: "/test/workspace", name: "Test" }];
     renderShell("/test/workspace");
     const nav = await screen.findByRole("navigation", { name: "Primary" });
     // Both fixture todos are new and unseen.
-    expect(await within(nav).findByRole("link", { name: /^Inbox\s*2$/u })).toBeTruthy();
+    expect(await within(nav).findByRole("link", { name: /^Messages\s*2$/u })).toBeTruthy();
   });
 
-  it("keeps the Inbox item while the todos are off, reads no todo, and counts nothing", async () => {
+  it("keeps the Messages item while the todos are off, reads no todo, and counts nothing", async () => {
     reshape = (snapshot) => ({ ...snapshot, sections: { ...snapshot.sections, todos: false } });
     workspaces = [{ key: "/test/workspace", name: "Test" }];
     renderShell("/test/workspace", "/tasks");
     const nav = await screen.findByRole("navigation", { name: "Primary" });
     // The rail's items never come and go: the page's own state says how to turn the todos back on.
-    expect(within(nav).getByRole("link", { name: /^Inbox$/u })).toBeTruthy();
+    expect(within(nav).getByRole("link", { name: /^Messages$/u })).toBeTruthy();
     expect(calls.map((c) => c.path)).not.toContain("/api/todos");
   });
 
-  it("gives a phone no Inbox tab while the todos are off", async () => {
+  it("gives a phone no Messages tab while the todos are off", async () => {
     stubMatchMedia(true);
     reshape = (snapshot) => ({ ...snapshot, sections: { ...snapshot.sections, todos: false } });
     workspaces = [{ key: "/test/workspace", name: "Test" }];
     renderShell("/test/workspace", "/tasks");
     const tabs = await screen.findByRole("navigation", { name: "Sections" });
     await within(tabs).findByRole("link", { name: /^Tasks/u });
-    expect(within(tabs).queryByRole("link", { name: /^Inbox/u })).toBeNull();
+    expect(within(tabs).queryByRole("link", { name: /^Messages/u })).toBeNull();
     expect(within(tabs).getAllByRole("link")).toHaveLength(2);
   });
 
@@ -584,14 +583,14 @@ describe("the signed-in shell", () => {
     await waitFor(() => expect(link.getAttribute("aria-current")).toBe("page"));
   });
 
-  it("gives a phone tabs along the bottom: the main session, sessions and inbox with their counts, then More", async () => {
+  it("gives a phone tabs along the bottom: the main session, sessions and messages with their counts, then More", async () => {
     stubMatchMedia(true);
     workspaces = [{ key: "/test/workspace", name: "Test" }];
-    renderShell("/test/workspace", "/inbox");
+    renderShell("/test/workspace", "/messages");
     const tabs = await screen.findByRole("navigation", { name: "Sections" });
     expect(await within(tabs).findByRole("link", { name: /^Lead, Working$/u })).toBeTruthy();
     expect(within(tabs).queryByRole("link", { name: "Tickets" })).toBeNull();
-    const inbox = await within(tabs).findByRole("link", { name: /^Inbox, 2$/u });
+    const inbox = await within(tabs).findByRole("link", { name: /^Messages, 2$/u });
     expect(inbox.getAttribute("aria-current")).toBe("page");
     const tasks = await within(tabs).findByRole("link", {
       name: /^Tasks, 1 running · 1 agent needs attention$/u,
@@ -614,7 +613,7 @@ describe("the signed-in shell", () => {
     stubMatchMedia(true);
     workspaces = [{ key: "/test/workspace", name: "Test" }];
     try {
-      renderShell("/test/workspace", "/inbox");
+      renderShell("/test/workspace", "/messages");
       const tabs = await screen.findByRole("navigation", { name: "Sections" });
       const more = within(tabs).getByRole("button");
       expect(more.textContent).toBe("More");
