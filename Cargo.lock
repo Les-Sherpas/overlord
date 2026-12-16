@@ -1105,7 +1105,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "ecluse"
-version = "12.1.0"
+version = "12.2.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -2963,7 +2963,7 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "overlord"
-version = "12.1.0"
+version = "12.2.0"
 dependencies = [
  "age",
  "aws-lc-rs",
@@ -3031,7 +3031,7 @@ dependencies = [
 
 [[package]]
 name = "overlord-app"
-version = "12.1.0"
+version = "12.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -3041,7 +3041,7 @@ dependencies = [
 
 [[package]]
 name = "overlord-core"
-version = "12.1.0"
+version = "12.2.0"
 dependencies = [
  "brush-parser",
  "clap",
@@ -3067,7 +3067,7 @@ dependencies = [
 
 [[package]]
 name = "overlord-db"
-version = "12.1.0"
+version = "12.2.0"
 dependencies = [
  "overlord-core",
  "rusqlite",
@@ -3079,7 +3079,7 @@ dependencies = [
 
 [[package]]
 name = "overlord-github-app-key"
-version = "12.1.0"
+version = "12.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -3089,7 +3089,7 @@ dependencies = [
 
 [[package]]
 name = "overlord-node-proto"
-version = "12.1.0"
+version = "12.2.0"
 dependencies = [
  "jsonschema",
  "schemars",
@@ -3099,7 +3099,7 @@ dependencies = [
 
 [[package]]
 name = "overlord-release-signature"
-version = "12.1.0"
+version = "12.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -3108,7 +3108,7 @@ dependencies = [
 
 [[package]]
 name = "overlord-testkit"
-version = "12.1.0"
+version = "12.2.0"
 dependencies = [
  "http",
  "overlord-core",
