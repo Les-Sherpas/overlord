@@ -3,9 +3,9 @@
 //! parameters, command substitutions, heredocs, pipes, function definitions — and drops what does not (reserved
 //! words, comments, the redirections that neither read nor write a file).
 //!
-//! Text brush-parser cannot read is refused (`ParseError::Syntax`), never read as literal words, except the word of a
-//! parameter default (`${X:-word}`) that is no command line and expands nothing, which bash reads as one word. A compound command's
-//! header is kept as a command of its own (`for x in a b`, `case $x in pat`, `[[ … ]]`, `(( … ))`), so the
+//! Unreadable text is refused (`ParseError::Syntax`), except for the literal parameter-default fallback in
+//! [`Reader::default_script`]. A compound command's header is kept as a command of its own
+//! (`for x in a b`, `case $x in pat`, `[[ … ]]`, `(( … ))`), so the
 //! substitutions bash runs in it are checked. Not evaluated: globbing, brace and arithmetic expansion.
 //!
 //! brush-parser has no step or time budget, so the one here counts tokens and tree nodes as steps, reads the clock
@@ -1294,11 +1294,11 @@ impl Reader<'_> {
         Ok(one_word_script(self.embedded_word(texts, quoted)?))
     }
 
-    /// The word of `${X:-word}` and its kin, read as a command line so its words are fields. Text that is no command
-    /// line (`<no output>`, a lone `<`) and expands nothing (no `$`, no backquote) is one word, as bash reads it there;
-    /// unquoted, a process substitution in it stays refused (looked for once line continuations are joined, as bash
-    /// joins them). Text that expands something is never read as one word: brush-parser's word reading can miss what
-    /// bash expands there (`$'…'` in a heredoc, bash 5.3's `${ cmd; }`).
+    /// Read `${X:-word}` defaults as command lines first, so their words are fields. Only syntax errors (not
+    /// parse limits) can fall back to one word, for literals such as `<no output>` or a lone `<`.
+    /// The fallback rejects any `$` or backquote because brush-parser's word reader can miss Bash expansions
+    /// (`$'…'` in a heredoc, Bash 5.3's `${ cmd; }`). In unquoted defaults it also rejects `<(` and `>(`
+    /// markers after joining line continuations, without distinguishing literal markers from process substitutions.
     fn default_script(&mut self, text: &str, quoted: bool) -> Result<Script, ParseError> {
         let one_word = || {
             !text.contains(['$', '`'])
