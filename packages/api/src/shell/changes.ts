@@ -4,6 +4,7 @@
  */
 
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { actionsDueQuery } from "../actions/query";
 import { agentCountsQuery } from "../agentCounts/query";
 import { userApprovalsQuery } from "../approvals/approvals";
 import { artifactsKey, frameKey } from "../artifacts/api";
@@ -97,6 +98,8 @@ export function topicKeys(project: string, topic: string): readonly QueryKey[] {
       return [usageStatusQuery(project).queryKey];
     case "agent-counts":
       return [agentCountsQuery(project).queryKey];
+    case "actions-due":
+      return [actionsDueQuery(project).queryKey];
     case "upgrade":
       return [upgradeQuery.queryKey];
     case "preflight":

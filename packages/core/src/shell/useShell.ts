@@ -67,6 +67,7 @@ export type RailPage =
   | "/tasks"
   | "/messages"
   | "/notes"
+  | "/actions"
   | "/processes"
   | "/browser"
   | "/roles"
@@ -90,7 +91,7 @@ export type RailLink = {
 /**
  * The rail's links under the workspace, each with the count it shows: the tickets running now, with the sessions
  * stopped or stalled in the danger tone beside them; the Messages with the new todos waiting on the user; the Notes with
- * the open notes and documents of the main session and the workspace's jobs; the processes on this Mac; the server browser, which carries no count; the
+ * the open notes and documents of the main session and the workspace's jobs; the Actions waiting on the user, which carries no count; the processes on this Mac; the server browser, which carries no count; the
  * standing roles and jobs at work now; the schedules, which carry no count.
  *
  * The list never changes with the data: every page is always an item, so a count arriving never pushes the ones below
@@ -146,6 +147,14 @@ function useRailLinks(
       label: "Notes",
       tip: null,
       to: "/notes",
+      words: null,
+    },
+    {
+      alarm: 0,
+      count: null,
+      label: "Actions",
+      tip: null,
+      to: "/actions",
       words: null,
     },
     {

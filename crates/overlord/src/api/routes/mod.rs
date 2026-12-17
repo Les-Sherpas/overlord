@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod actions;
+pub mod actions_due;
 pub mod approvals;
 pub mod artifacts;
 pub mod auth;
@@ -49,6 +50,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(reads::router())
         .merge(accounts::router())
         .merge(actions::router())
+        .merge(actions_due::router())
         .merge(artifacts::router())
         .merge(blockers::router())
         .merge(commands::router())

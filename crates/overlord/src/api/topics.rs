@@ -10,6 +10,7 @@ use overlord_core::clock::to_ms;
 use serde_json::{Value, json};
 
 use super::reads::{agent_counts_json, roster, session_summaries, status_of};
+use super::routes::actions_due::actions_due_view;
 use super::routes::mcp_auth::login_files;
 use super::routes::panel::{Processes, processes_view};
 use super::routes::reads::{mimic_state, snapshot, usage_json};
@@ -36,6 +37,7 @@ pub const SESSIONS: &str = "sessions";
 pub const TODOS: &str = "todos";
 pub const PROCESSES: &str = "processes";
 pub const USAGE: &str = "usage";
+pub const ACTIONS_DUE: &str = "actions-due";
 pub const AGENT_COUNTS: &str = "agent-counts";
 pub const UPGRADE: &str = "upgrade";
 pub const PREFLIGHT: &str = "preflight";
@@ -342,6 +344,12 @@ pub(crate) async fn workspace_prints(
         .and_then(|sessions| serde_json::to_value(sessions).map_err(ApiError::from));
     out.push((SESSIONS.to_owned(), fingerprint(&sessions)));
     out.push((TODOS.to_owned(), todos_print(deps)));
+    out.push((
+        ACTIONS_DUE.to_owned(),
+        fingerprint(
+            &actions_due_view(deps, project, false).map(|v| json!([v.read_ts, v.reading, v.error])),
+        ),
+    ));
     out.extend(artifact_prints(deps, project, now));
     out.push((ARTIFACTS.to_owned(), artifacts_print(deps, project)));
     out.push((CHANTIERS.to_owned(), chantiers_print(deps, project)));

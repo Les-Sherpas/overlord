@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { actionsDueQuery } from "../actions/query";
 import { agentCountsQuery } from "../agentCounts/query";
 import { userApprovalsQuery } from "../approvals/approvals";
 import { artifactsKey, frameKey } from "../artifacts/api";
@@ -37,6 +38,7 @@ describe("a change's topics", () => {
     expect(topicKeys(P, "processes")).toEqual([processesQuery(P).queryKey]);
     expect(topicKeys(P, "usage")).toEqual([usageStatusQuery(P).queryKey]);
     expect(topicKeys(P, "agent-counts")).toEqual([agentCountsQuery(P).queryKey]);
+    expect(topicKeys(P, "actions-due")).toEqual([actionsDueQuery(P).queryKey]);
     expect(topicKeys(P, "upgrade")).toEqual([upgradeQuery.queryKey]);
     expect(topicKeys(P, "preflight")).toEqual([preflightQuery.queryKey]);
     expect(topicKeys(P, "mcp-auth")).toEqual([mcpServersQuery().queryKey]);

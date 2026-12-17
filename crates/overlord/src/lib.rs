@@ -5,6 +5,7 @@
 //! HTTP surface (`api`), the session host (`rpc`, `session_host`) and the session files (`session_files`). Modules
 //! mirror `src/`.
 
+pub mod actions_due;
 pub mod api;
 pub mod approvals;
 pub mod atomic_file;

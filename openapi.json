@@ -2212,6 +2212,56 @@
         }
       }
     },
+    "/api/actions-due": {
+      "get": {
+        "tags": [
+          "reads"
+        ],
+        "responses": {
+          "200": {
+            "description": "The open pull requests that ask the user for a review or are assigned to them, and the lines of the legacy list a-toi.md with the state of the pull request or issue each links to; the last GitHub read, a new one starting when it is stale",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionsDueView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
     "/api/artifacts": {
       "get": {
         "tags": [
@@ -18492,6 +18542,56 @@
           }
         }
       },
+      "ActionsDueView": {
+        "type": "object",
+        "description": "What `GET /actions-due` answers: the last read and whether one runs.",
+        "required": [
+          "read_ts",
+          "reading",
+          "error",
+          "prs",
+          "legacy",
+          "legacy_file"
+        ],
+        "properties": {
+          "read_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "When the last good read ended, epoch seconds; null before the first."
+          },
+          "reading": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last read failed; null when it did not. The previous read stays on show."
+          },
+          "prs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DuePr"
+            }
+          },
+          "legacy": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LegacyLine"
+            }
+          },
+          "legacy_file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The legacy list's path; null when it is absent (nothing to import)."
+          }
+        }
+      },
       "AgentCounts": {
         "type": "object",
         "description": "Every workspace's sessions, how many of their omp agents run, and how many subagents (`task` children) those agents\nrun now; `subagents` is null when omp's agent mesh cannot say.",
@@ -20393,6 +20493,68 @@
           "entry": {
             "type": "string",
             "description": "The entry as it was stored, `@<source>` or `-@<source>`"
+          }
+        }
+      },
+      "DuePr": {
+        "type": "object",
+        "description": "An open pull request waiting on the user.",
+        "required": [
+          "repo",
+          "number",
+          "title",
+          "url",
+          "author",
+          "draft",
+          "review_decision",
+          "created_ts",
+          "updated_ts",
+          "reasons",
+          "account"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "draft": {
+            "type": "boolean"
+          },
+          "review_decision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`; null when the repository asks for none."
+          },
+          "created_ts": {
+            "type": "number"
+          },
+          "updated_ts": {
+            "type": "number"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrReason"
+            },
+            "description": "Every reason it waits on the user, review first."
+          },
+          "account": {
+            "type": "string",
+            "description": "The `gh` account it waits on."
           }
         }
       },
@@ -22430,6 +22592,78 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "LegacyLine": {
+        "type": "object",
+        "description": "One line of the legacy list.",
+        "required": [
+          "kind",
+          "what",
+          "section",
+          "deadline",
+          "due_ts",
+          "link",
+          "created_ts",
+          "note",
+          "link_state",
+          "probably_done"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`faire`, `décider`, `approuver`, `envoyer` (as written, `faire, délégué` included)."
+          },
+          "what": {
+            "type": "string"
+          },
+          "section": {
+            "type": "string",
+            "description": "The section heading above the line (`Cette semaine`, `Sans échéance`…); empty before any."
+          },
+          "deadline": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The deadline as written; null for `—` or none."
+          },
+          "due_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The first `DD/MM` of the deadline, end of that day UTC, in the year that puts it nearest `now`; null without one."
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A URL or a path as written; null for `—` or none."
+          },
+          "created_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "`créé DD/MM`'s day, epoch seconds; null without one."
+          },
+          "note": {
+            "type": "string",
+            "description": "What follows the creation date (`go donné le 08/12`…), joined; empty without."
+          },
+          "link_state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "GitHub's state of the linked pull request or issue (`OPEN`, `MERGED`, `CLOSED`); null when the link is none or\nwas not read."
+          },
+          "probably_done": {
+            "type": "boolean",
+            "description": "The linked pull request or issue is merged or closed: the line most likely outlived what it asked."
           }
         }
       },
@@ -26762,6 +26996,14 @@
           "1w",
           "1m",
           "forever"
+        ]
+      },
+      "PrReason": {
+        "type": "string",
+        "description": "Why a pull request waits on the user.",
+        "enum": [
+          "review",
+          "assigned"
         ]
       },
       "Prediction": {

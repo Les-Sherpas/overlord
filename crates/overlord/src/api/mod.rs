@@ -146,6 +146,9 @@ pub struct ApiDeps {
     pub started_ts: f64,
     /// Where `/api/mcp` reports each tool call (`telemetry::mcp_analytics`); none: nothing is reported.
     pub mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>,
+    /// The pull requests and legacy list lines waiting on the user, as last read per workspace accounts
+    /// (`actions_due`); a read starts when `GET /actions-due` finds one stale.
+    pub actions_due: Arc<crate::actions_due::cache::ActionsDueCache>,
     /// The user's open terminals (`api::routes::terminals`); overlordd ends them as it stops.
     pub terminals: Arc<crate::terminal::Terminals>,
     /// The server's Chrome and the sessions' and live views' connections to it (`crate::browser`); off without `browser.socket`.
@@ -211,7 +214,11 @@ impl ApiDeps {
                 .flatten()
                 .map(|c| c.socket),
         ));
+        let actions_due = Arc::new(crate::actions_due::cache::ActionsDueCache::new(Arc::new(
+            overlord_core::RealExec::new(swarm.env.clone()),
+        )));
         ApiDeps {
+            actions_due,
             browser,
             github_tokens,
             terminals,

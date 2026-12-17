@@ -20,6 +20,7 @@ import {
   CpuIcon,
   GlobeIcon,
   InboxIcon,
+  ListChecksIcon,
   ListTodoIcon,
   type LucideIcon,
   NotebookPenIcon,
@@ -49,6 +50,7 @@ import { RailLinkCounts } from "./railIndicators";
 
 /** The icon each rail page wears. */
 const RAIL_ICONS: Readonly<Record<RailLink["to"], LucideIcon>> = {
+  "/actions": ListChecksIcon,
   "/browser": GlobeIcon,
   "/memory": BrainIcon,
   "/messages": InboxIcon,

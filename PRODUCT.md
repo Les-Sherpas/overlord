@@ -38,7 +38,7 @@ The owner talks to one main session, which plans, delegates to sessions, routes 
   - `/`: the main session's chat, with the Dashboard beside it and the Questions button in its head.
   - `/tasks`: a flat table of the tasks, no session in it; `/tasks?task=<slug>` opens a task beside it.
   - `/sessions/<name>`: a chat with any session.
-  - `/notes` (the notes and documents the main session pins), `/messages` (the user's todos, the inbound Slack, Gmail, WhatsApp and iMessage messages the scouts found among them; the Needs reply filter shows those waiting on a reply; `/inbox` redirects here), `/merge` (the merge queue), `/processes`, `/roles`, `/schedules` and `/settings`.
+  - `/notes` (the notes and documents the main session pins), `/messages` (the user's todos, the inbound Slack, Gmail, WhatsApp and iMessage messages the scouts found among them; the Needs reply filter shows those waiting on a reply; `/inbox` redirects here), `/actions` (everything waiting on the user, most critical first: open pins, the sessions' questions, the pull requests waiting on their review or assigned to them, and the legacy list `a-toi.md` read-only, its lines whose pull request or issue is merged or closed folded as probably done), `/merge` (the merge queue), `/processes`, `/roles`, `/schedules` and `/settings`.
   - `/setup`: the setup, one form: choose an AI model, name the workspace.
 - **No workspace:** a project with no workspace shows "No workspace exists for <project> yet.", a link to `/setup`, and the workspaces recorded on the host.
 
