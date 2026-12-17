@@ -39,8 +39,10 @@ pub enum Squash {
         sha: String,
         tree: String,
     },
-    /// The pull request does not merge onto the commit: the paths in conflict (empty when git named none).
+    /// The pull request does not merge onto the commit: the paths git left unmerged, never empty.
     Conflict(Vec<String>),
+    /// The head shares no history with the base tip: GitHub refuses it too.
+    NoCommonHistory,
 }
 
 /// The clone of one repository.
@@ -107,6 +109,8 @@ impl Mirror {
 
     /// The commit squashing `head` onto `onto`, `onto` its one parent, `message` its message; or the conflict.
     /// `base_tip` is the base branch's tip, which GitHub will squash `head` onto: the merge base comes from it.
+    /// A merge that fails without leaving an unmerged path (a missing object, a broken clone) is no conflict: it is an
+    /// error carrying git's own message.
     pub async fn squash(
         &self,
         onto: &str,
@@ -125,16 +129,15 @@ impl Mirror {
                 bases.stderr.trim()
             )));
         }
-        // No common history: GitHub refuses the merge too.
         if bases.stdout.trim().is_empty() {
-            return Ok(Squash::Conflict(Vec::new()));
+            return Ok(Squash::NoCommonHistory);
         }
         let mut args = vec!["merge-resolve"];
         args.extend(bases.stdout.split_whitespace());
         args.extend(["--", "HEAD", head]);
         let merged = self.run(&args, None).await?;
         if !merged.ok {
-            let conflicts = self
+            let conflicts: Vec<String> = self
                 .run(&["diff", "--name-only", "--diff-filter=U"], None)
                 .await?
                 .stdout
@@ -142,6 +145,13 @@ impl Mirror {
                 .map(str::to_owned)
                 .collect();
             self.reset(onto).await?;
+            if conflicts.is_empty() {
+                return Err(Error::refused(format!(
+                    "git merge-resolve {head} onto {onto} in {} failed without a conflict: {}",
+                    self.dir.display(),
+                    merged.stderr.trim()
+                )));
+            }
             return Ok(Squash::Conflict(conflicts));
         }
         let tree = self.git(&["write-tree"], None).await?;
@@ -150,6 +160,18 @@ impl Mirror {
             .await?;
         self.reset(onto).await?;
         Ok(Squash::Commit { sha, tree })
+    }
+
+    /// Make sure commit `sha` is in the clone: fetched by its name when the refs fetched so far do not reach it (GitHub
+    /// can list a pull request's new head before `refs/pull/<n>/head` points at it).
+    pub async fn ensure_commit(&self, token: Option<&str>, sha: &str) -> Result<(), Error> {
+        let spec = format!("{sha}^{{commit}}");
+        if self.run(&["cat-file", "-e", &spec], None).await?.ok {
+            return Ok(());
+        }
+        self.git(&["fetch", "--quiet", "--no-tags", "origin", sha], token)
+            .await
+            .map(drop)
     }
 
     /// Put the worktree, index and `HEAD` on `rev`, nothing else in them.
@@ -461,6 +483,27 @@ mod tests {
         );
         assert!(matches!(
             m.squash(&tip, &h2, &tip, "two alone").await.unwrap(),
+            Squash::Commit { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_head_missing_from_the_clone_is_an_error_not_a_conflict_until_fetched_by_sha() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = Remote::new(tmp.path(), &[("a.txt", "1\n")]);
+        let h = r.pull(1, &[("a.txt", "2\n")]);
+        let m = mirror(tmp.path(), &r).await;
+        m.fetch(None, "main", &[]).await.unwrap();
+        let tip = m.rev("origin/main").await.unwrap();
+        let err = m.squash(&tip, &h, &tip, "x").await.unwrap_err();
+        assert!(
+            err.message().contains(&h),
+            "the error names the missing head: {}",
+            err.message()
+        );
+        m.ensure_commit(None, &h).await.unwrap();
+        assert!(matches!(
+            m.squash(&tip, &h, &tip, "x").await.unwrap(),
             Squash::Commit { .. }
         ));
     }

@@ -614,13 +614,15 @@ impl Engine {
                 "écluse: {}\n\nentry {} of {}, built on {on}",
                 e.title, e.id, q.key
             );
+            mirror.ensure_commit(token, &e.head_sha).await?;
             match mirror.squash(&on, &e.head_sha, tip, &message).await? {
                 Squash::Conflict(paths) => {
-                    let detail = if paths.is_empty() {
-                        format!("does not merge onto {on}")
-                    } else {
-                        format!("conflicts on {}", paths.join(", "))
-                    };
+                    let detail = format!("conflicts on {}", paths.join(", "));
+                    self.eject(q, mirror, token, &e, EjectReason::Conflict, &detail, now)
+                        .await?;
+                }
+                Squash::NoCommonHistory => {
+                    let detail = format!("shares no history with {tip}");
                     self.eject(q, mirror, token, &e, EjectReason::Conflict, &detail, now)
                         .await?;
                 }

@@ -481,6 +481,28 @@ async fn a_pull_request_rebased_onto_the_last_landing_builds_behind_an_older_bui
     assert_eq!(r.queue_state().halted, None);
 }
 
+/// overlord#254: GitHub lists a head that `refs/pull/<n>/head` does not point at yet, so fetching that ref leaves the
+/// head out of the clone. The build fetches it by sha instead of calling the failed merge a conflict.
+#[tokio::test]
+async fn a_head_the_pull_ref_does_not_reach_yet_is_fetched_and_built_not_ejected() {
+    let mut r = Rig::new(1);
+    r.forge.open(1, &[("a.txt", "a1\n")]);
+    let newer = r
+        .forge
+        .remote
+        .commit_on("pr1", None, &[("b.txt", "b1\n")], "pr 1, pushed again");
+    r.forge.with_pull(1, |p| p.head_sha.clone_from(&newer));
+    r.tick().await;
+    assert_eq!(
+        r.states(),
+        [(1, EntryState::Building)],
+        "not ejected: {:?}",
+        r.forge.comments.lock().unwrap()
+    );
+    let c = r.entry(1).candidate.unwrap();
+    assert_eq!(r.forge.remote.file(&c, "b.txt").as_deref(), Some("b1\n"));
+}
+
 #[tokio::test]
 async fn a_red_build_ejects_its_entry_and_rebuilds_the_ones_behind_it_without_it() {
     let mut r = Rig::new(2);

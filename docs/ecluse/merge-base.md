@@ -32,3 +32,14 @@ until someone else pushes to the base. Every head rebased onto `main` after the 
 
 Regression test: `a_pull_request_rebased_onto_the_last_landing_builds_on_its_candidate_without_conflict`
 (`crates/ecluse/src/engine/tests.rs`).
+
+## A failed merge is not a conflict
+
+A build ejects a pull request for a conflict only when git leaves unmerged paths, and names them; a head with no history
+in common with the base tip is ejected as `shares no history with <tip>`. Any other merge failure is an error of the
+pass, with git's own message: logged, shown as the queue's `last_error`, and retried on the next pass, never an
+ejection. Before building, the head is fetched by its sha when `refs/pull/<n>/head` does not reach it yet: GitHub can
+list a pull request's new head before that ref follows, and the merge then failed on a missing object, reported as
+"does not merge onto <candidate>" with no paths (overlord#254). Regression tests:
+`a_head_the_pull_ref_does_not_reach_yet_is_fetched_and_built_not_ejected` and
+`a_head_missing_from_the_clone_is_an_error_not_a_conflict_until_fetched_by_sha`.
