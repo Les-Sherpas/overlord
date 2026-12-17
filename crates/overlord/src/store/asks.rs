@@ -2,7 +2,7 @@
 //! - `tool`: a session's own `ask` tool, which returns at once. The tool keeps it
 //!   through `overlord ask raise` ([`raise_tool_ask`]); its answer reaches the asking session as a message ([`tool_answer_text`]).
 //!   A child's exit leaves it pending: the answer goes to whichever child the asker runs then. A main session's move to another
-//!   session leaves it `gone` ([`gone_tool_asks`]), and so does the close of the ticket a session asked for
+//!   session leaves it `gone` ([`gone_tool_asks`]), and so does the close of the ticket it was raised for
 //!   ([`gone_ticket_asks`]). A session holds at most one open `tool` ask: raising a new one
 //!   closes the older as `superseded`, which no answer settles any more.
 //! - `form`: the agent's native, blocking form, which overlordd's supervisor adds when a child raises it; a child's
@@ -793,18 +793,18 @@ fn is_main(db: &Db, key: Option<&str>, session: &str) -> Result<bool, Error> {
     })
 }
 
-/// The pending `tool` asks and cards `session` raised for ticket `slug`, once the ticket closed: gone, never answered.
-/// The session that asked holds the ticket no more, so an answer would reach nobody working on it.
-pub fn gone_ticket_asks(db: &Db, session: &str, slug: &str) -> Result<(), Error> {
+/// The pending `tool` asks raised for ticket `slug` of `key`, by whichever session held it then, once the ticket
+/// closed: gone, never answered, since an answer would reach nobody working on it.
+pub fn gone_ticket_asks(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE asks SET state=? WHERE session=? AND slug=? AND kind IN (?,?) AND state=?",
+        "UPDATE asks SET state=? WHERE slug=? AND kind=? AND state=?
+            AND session IN (SELECT name FROM sessions WHERE workspace=?)",
         rusqlite::params![
             AskState::Gone.as_str(),
-            session,
             slug,
             AskKind::Tool.as_str(),
-            AskKind::Card.as_str(),
-            AskState::Pending.as_str()
+            AskState::Pending.as_str(),
+            key
         ],
     )?;
     Ok(())

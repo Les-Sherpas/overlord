@@ -820,6 +820,18 @@ fn a_workers_pending_tool_ask_is_gone_once_its_ticket_closes() {
     let db = world();
     hold(&db, "Ann", "fix-it");
     let id = raise_tool_ask(&db, KEY, "Ann", "call-a", "<p>q</p>", None, T0).unwrap();
+    // Handed to another session before it closes: the ask its earlier holder raised for it goes all the same.
+    add_worker(
+        &db,
+        KEY,
+        NewSession {
+            name: "Bob",
+            ..NewSession::default()
+        },
+        T0,
+    )
+    .unwrap();
+    tickets::assign(&db, KEY, "fix-it", "Bob", T0 + 1.0).unwrap();
     let lead = raise_tool_ask(&db, KEY, "Lead", "call-l", "<p>q</p>", None, T0).unwrap();
     tickets::close(&db, KEY, "fix-it", "Lead", "done", T0 + 5.0).unwrap();
     assert_eq!(ask_of(&db, id).unwrap().unwrap().state, AskState::Gone);

@@ -60,12 +60,13 @@ pub async fn close_pass(swarm: &Swarm, key: &str, now: f64) -> Result<Vec<String
     let mut closed = Vec::new();
     let done = autoclose::candidates(&swarm.db(), key, now)?;
     for (slug, session) in done {
-        // Settled: its agent is quiet, or gone (the host knows no such home). A host that cannot answer settles nothing.
+        // Settled: its agent is idle, or gone (the host knows no such home). A host that cannot answer, and an agent whose
+        // state is not known yet (starting, restarting), settle nothing.
         let settled = swarm
             .host
             .status(&session)
             .await
-            .is_ok_and(|pane| pane.and_then(|p| p.status).as_deref() != Some("working"));
+            .is_ok_and(|pane| pane.is_none_or(|p| p.status.as_deref() == Some("idle")));
         let closed_now = autoclose::autoclose(&swarm.db(), key, &slug, settled, now)?;
         if let Some(c) = closed_now {
             swarm.tickets.closed(swarm, key, &c).await;
