@@ -108,8 +108,9 @@ impl DaemonEvent {
                 PassName::Tickets,
             ],
             DaemonEvent::ToolResult => &[PassName::Hung],
-            DaemonEvent::Progress | DaemonEvent::BlockerMoved => {
-                &[PassName::Reconcile, PassName::Tickets]
+            DaemonEvent::Progress => &[PassName::Reconcile, PassName::Tickets],
+            DaemonEvent::BlockerMoved => {
+                &[PassName::Blockers, PassName::Reconcile, PassName::Tickets]
             }
             DaemonEvent::SlotMoved => &[
                 PassName::Prs,
@@ -119,7 +120,7 @@ impl DaemonEvent {
             ],
             DaemonEvent::WaitMoved => &[PassName::Waits, PassName::Reconcile, PassName::Tickets],
             DaemonEvent::ReviewMoved => &[PassName::Reviewers, PassName::Tickets],
-            DaemonEvent::NodeMoved => &[PassName::Nodes, PassName::Waits],
+            DaemonEvent::NodeMoved => &[PassName::Nodes, PassName::Waits, PassName::Blockers],
             DaemonEvent::CallSpent => &[PassName::Orchestrator, PassName::Tickets],
             DaemonEvent::UpgradeMoved => &[],
         }
@@ -377,7 +378,7 @@ mod tests {
         events.publish(DaemonEvent::BlockerMoved);
         assert_eq!(
             events.take_passes(),
-            BTreeSet::from([PassName::Reconcile, PassName::Tickets])
+            BTreeSet::from([PassName::Blockers, PassName::Reconcile, PassName::Tickets])
         );
         assert_eq!(events.take_jobs(), (true, false));
     }

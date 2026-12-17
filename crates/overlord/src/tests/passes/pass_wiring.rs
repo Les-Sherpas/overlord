@@ -26,28 +26,25 @@ async fn the_waits_pass_releases_a_wait_on_a_merged_pull_request_and_wakes_its_s
     );
 }
 
+/// The reconcile pass runs the end-of-turn gate: an idle session with nothing declared gets its red card after the
+/// grace, and the first rung's notice ("You stopped without a record") through the swarm's own notifier; no 180 s
+/// nudge is sent before it.
 #[tokio::test]
-async fn the_reconcile_pass_nudges_an_idle_held_ticket_after_its_first_look_and_opens_the_stall_later()
- {
-    let fx = Fx::new();
-    fx.session("Ann");
-    fx.ticket("a", "Ann", T0, None);
-    started(&fx, "a");
+async fn the_reconcile_pass_opens_the_undeclared_stop_card_through_the_gate() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
     let mut pass = ReconcilePass::new(fx.exec());
-    fx.at(T0 + 100.0);
+    fx.at(T0 + 110.0);
     pass.run(&fx.swarm).await.unwrap();
+    none(&fx.cards("a"));
     none(&fx.told.sent());
-    fx.at(T0 + 200.0);
+    fx.at(T0 + 130.0);
     pass.run(&fx.swarm).await.unwrap();
+    assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
     let sent = fx.told.sent();
     assert_eq!(sent.len(), 1, "{sent:?}");
-    assert!(body(&sent[0]).contains("You are idle with this task assigned: continue it."));
-    fx.at(T0 + 1300.0);
-    pass.run(&fx.swarm).await.unwrap();
-    assert_eq!(
-        fx.open_alert("a", "stall").unwrap(),
-        format!("Ann idle since {}", iso(Some(T0)).unwrap())
-    );
+    assert_eq!(sent[0].0, "Ann");
+    assert!(body(&sent[0]).contains("You stopped without a record."));
+    assert!(!body(&sent[0]).contains("You are idle with this task assigned"));
 }
 
 #[tokio::test]
@@ -58,6 +55,41 @@ async fn the_prs_pass_records_the_pull_request_found_on_a_tickets_branch() {
     let mut pass = PrsPass::new(fx.exec());
     pass.run(&fx.swarm).await.unwrap();
     assert_eq!(recorded(&fx, "s"), (Some(7), Some(PR.to_owned())));
+}
+
+#[tokio::test]
+async fn the_alert_pass_opens_a_pane_gone_card_on_the_head_ticket_and_clears_it_when_the_pane_is_back()
+ {
+    let fx = alert_fx();
+    fx.ticket("a", "Ann", T0, None);
+    fx.host.gone("Ann");
+    let mut pass = crate::swarm::alerts::AlertPass;
+    for t in [0.0, 60.0, 120.0] {
+        fx.at(T0 + t);
+        pass.run(&fx.swarm).await.unwrap();
+    }
+    assert_eq!(fx.cards("a"), ["broken-infra/pane-gone"]);
+    fx.host.child("Ann");
+    fx.at(T0 + 180.0);
+    pass.run(&fx.swarm).await.unwrap();
+    none(&fx.cards("a"));
+}
+
+/// A stop the main session made retires the worker: its pane is gone on purpose and no card says otherwise.
+#[tokio::test]
+async fn a_pane_gone_by_a_stop_the_main_session_made_opens_no_card() {
+    let fx = alert_fx();
+    fx.ticket("a", "Ann", T0, None);
+    fx.sql(&format!(
+        "UPDATE sessions SET retired_ts={T0} WHERE workspace='{KEY}' AND name='Ann'"
+    ));
+    fx.host.gone("Ann");
+    let mut pass = crate::swarm::alerts::AlertPass;
+    for t in [0.0, 60.0, 120.0] {
+        fx.at(T0 + t);
+        pass.run(&fx.swarm).await.unwrap();
+    }
+    none(&fx.cards("a"));
 }
 
 #[tokio::test]

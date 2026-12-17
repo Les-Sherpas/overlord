@@ -47,7 +47,14 @@
 // closed.
 import process from "node:process";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { identity, type JsonVerb, overlordJson } from "./lib/overlord.ts";
+import {
+  apiVerb,
+  endpointOf,
+  identity,
+  type JsonVerb,
+  overlordJson,
+  type Verb,
+} from "./lib/overlord.ts";
 
 /** The tool input field holding the text the fallback reads (`guard/session.rs` `fallback_field`). */
 const FALLBACK_FIELD: Readonly<Record<string, string>> = {
@@ -101,7 +108,11 @@ const UNAVAILABLE_REASON = [
 ].join("\n");
 
 /** `json` runs `overlord guard check`: the `overlord` binary unless a test hands in its own. */
-export default function (pi: ExtensionAPI, json: JsonVerb = overlordJson): void {
+export default function (
+  pi: ExtensionAPI,
+  json: JsonVerb = overlordJson,
+  verb: Verb | null = null,
+): void {
   const id = identity(process.env);
   if (id === null) {
     return;
@@ -146,9 +157,37 @@ export default function (pi: ExtensionAPI, json: JsonVerb = overlordJson): void 
     if (typeof reply["notify"] === "string") {
       ctx.ui.notify(reply["notify"], "warning");
     }
-    return reply["block"] === true
-      ? { block: true, reason: String(reply["reason"] ?? "") }
-      : undefined;
+    if (reply["block"] !== true) {
+      return undefined;
+    }
+    await recordRefusal(reply, ctx);
+    return { block: true, reason: String(reply["reason"] ?? "") };
+  };
+  // A refusal leaves an amber Blockers card on the session's ticket (`overlord subject block-rule`; overlordd finds
+  // the ticket the session holds, and a session holding none records nothing). The card is a record, never a gate:
+  // a failure to write it changes nothing for the call.
+  const recordRefusal = async (reply: Record<string, unknown>, ctx: ExtensionContext) => {
+    const rule = reply["rule"];
+    const call = reply["call"];
+    if (typeof rule !== "string" || typeof call !== "string") {
+      return;
+    }
+    const endpoint = endpointOf(process.env);
+    const send = verb ?? (endpoint === null ? null : apiVerb(endpoint));
+    if (send === null) {
+      return;
+    }
+    try {
+      await send(
+        ["subject", "block-rule"],
+        JSON.stringify({ call, reason: String(reply["reason"] ?? ""), rule }),
+      );
+    } catch (e) {
+      ctx.ui.notify(
+        `overlord-merge-guard: the refusal was not recorded (${e instanceof Error ? e.message : String(e)})`,
+        "warning",
+      );
+    }
   };
   pi.on("tool_call", (event: { toolName: string; input: unknown }, ctx: ExtensionContext) => {
     chain = chain.then(

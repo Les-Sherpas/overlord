@@ -6,13 +6,15 @@
 use crate::tests::notice_support::{Told, body, head};
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::config::daemon::DaemonFile;
 use crate::cron::index::SetEnabled;
 use crate::daemon::boot::Pass;
+use crate::idleness::gate::gate_all;
+use crate::idleness::ladder::LadderOps;
 use crate::merge::ci::slot_ci;
 use crate::merge::pass::SlotsPass;
 use crate::merge::slots::{Slot, SlotState, count_events, newest_slot_of_pr, slot_of_no};
@@ -20,6 +22,7 @@ use crate::profile::Profile;
 use crate::rpc::backend::BoxFuture;
 use crate::session_files::session::SessionModel;
 use crate::session_host::{ForegroundProcess, Home, Launch, PROGRAM, SessionHost, SessionPane};
+use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker};
 use crate::store::sessions::{GONE_SECONDS, NewSession, add_worker, record_standing};
 use crate::store::tickets::{self, NewTicket};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -359,12 +362,69 @@ impl Exec for Script {
     }
 }
 
+/// The ladder's world: every call it makes is logged in order; the catalog it reads is set by the test.
+#[derive(Debug, Default)]
+struct Ladder {
+    log: Mutex<Vec<String>>,
+    catalog: Mutex<Vec<String>>,
+    /// The host cannot compact.
+    no_compact: Mutex<bool>,
+    /// No notice reaches the session.
+    no_tell: Mutex<bool>,
+}
+
+impl Ladder {
+    fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn push(&self, line: String) {
+        self.log.lock().unwrap().push(line);
+    }
+}
+
+impl LadderOps for Ladder {
+    fn compact<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, ()> {
+        let refuse = *self.no_compact.lock().unwrap();
+        Box::pin(async move {
+            if refuse {
+                return Err(Error::refused("this host cannot compact a session"));
+            }
+            self.push(format!("compact {pane}"));
+            Ok(())
+        })
+    }
+    fn restart<'a>(&'a self, _key: &'a str, name: &'a str) -> BoxFuture<'a, ()> {
+        self.push(format!("restart {name}"));
+        Box::pin(async { Ok(()) })
+    }
+    fn tell<'a>(&'a self, session: &'a str, slug: &'a str, body: &'a str) -> BoxFuture<'a, ()> {
+        let refuse = *self.no_tell.lock().unwrap();
+        Box::pin(async move {
+            if refuse {
+                return Err(Error::refused("rpc Ann is not running"));
+            }
+            self.push(format!("tell {session} {slug}: {body}"));
+            Ok(())
+        })
+    }
+    fn catalog(&self) -> BoxFuture<'_, Vec<String>> {
+        let catalog = self.catalog.lock().unwrap().clone();
+        Box::pin(async move { Ok(catalog) })
+    }
+    fn move_to<'a>(&'a self, _key: &'a str, name: &'a str, model: &'a str) -> BoxFuture<'a, ()> {
+        self.push(format!("move {name} {model}"));
+        Box::pin(async { Ok(()) })
+    }
+}
+
 struct Fx {
     world: World,
     clock: FakeClock,
     host: Arc<Host>,
     told: Arc<Told>,
     exec: Arc<Script>,
+    ladder: Ladder,
     swarm: Swarm,
 }
 
@@ -412,6 +472,7 @@ impl Fx {
             host,
             told,
             exec: Arc::new(Script::default()),
+            ladder: Ladder::default(),
             swarm,
         }
     }
@@ -478,35 +539,59 @@ impl Fx {
 
     async fn reconcile(&self, t: f64) -> ReconcileOutcome {
         self.at(t);
-        reconcile_all(&self.swarm, self.exec().as_ref())
-            .await
-            .unwrap()
+        reconcile_all(&self.swarm).await.unwrap()
     }
 
-    /// The open alert of `kind` on `slug`: its detail.
-    fn open_alert(&self, slug: &str, kind: &str) -> Option<String> {
-        self.db()
+    /// One reconcile round, then the end-of-turn gate, at `t`.
+    async fn gate(&self, t: f64) {
+        self.at(t);
+        reconcile_all(&self.swarm).await.unwrap();
+        gate_all(&self.swarm, &self.ladder, t).await;
+    }
+
+    /// The open cards of `slug`, as `<kind>/<name>`.
+    fn cards(&self, slug: &str) -> Vec<String> {
+        blockers::open_of(&self.db(), KEY, slug)
+            .unwrap()
+            .into_iter()
+            .map(|c| format!("{}/{}", c.kind.as_str(), c.name))
+            .collect()
+    }
+
+    /// The newest card `name` of `slug`, open or cleared.
+    fn card(&self, slug: &str, name: &str) -> Option<BlockerRow> {
+        let db = self.db();
+        let id: i64 = db
             .conn()
             .query_row(
-                "SELECT detail FROM subject_alerts WHERE workspace=? AND slug=? AND kind=? AND cleared_ts IS NULL",
-                [KEY, slug, kind],
+                "SELECT MAX(id) FROM blockers WHERE workspace=? AND slug=? AND name=?",
+                [KEY, slug, name],
                 |r| r.get(0),
             )
-            .ok()
+            .ok()?;
+        blockers::get(&db, KEY, id).unwrap()
     }
 
-    fn cleared_by(&self, slug: &str, kind: &str) -> Vec<String> {
-        let db = self.db();
-        let mut stmt = db
-            .conn()
-            .prepare(
-                "SELECT cleared_by FROM subject_alerts WHERE workspace=? AND slug=? AND kind=? AND cleared_ts IS NOT NULL ORDER BY id",
-            )
-            .unwrap();
-        stmt.query_map([KEY, slug, kind], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<Vec<String>, _>>()
-            .unwrap()
+    /// A wait card the session raised: a declared stop.
+    fn declare_wait(&self, slug: &str) {
+        blockers::raise(
+            &self.db(),
+            KEY,
+            &NewBlocker {
+                slug,
+                kind: BlockerKind::Wait,
+                name: "pr-checks-done",
+                target: None,
+                prose: "waits on its checks",
+                detail: None,
+                owner: None,
+                raised_by: "Ann",
+                next_ts: None,
+                every_s: None,
+            },
+            T0,
+        )
+        .unwrap();
     }
 }
 
@@ -531,76 +616,292 @@ fn started(fx: &Fx, slug: &str) {
     ));
 }
 
-/// A ready or called slot waits on its review, its call and overlord's land, others' work: its idle session is neither
-/// nudged nor stalled (the supervisor's stuck rule watches a slot that stops moving).
-#[tokio::test]
-async fn an_idle_session_on_a_ready_or_called_slot_never_stalls() {
+/// A session whose agent wrote `file` last at `modified`, and the ticket `a` it holds: settled since then, its
+/// ticket never given a pull request.
+fn gate_fx(modified: f64) -> (Fx, PathBuf) {
     let fx = Fx::new();
     fx.session("Ann");
     fx.ticket("a", "Ann", T0, None);
-    started(&fx, "a");
-    fx.sql(&format!(
-        "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
-         VALUES ('{KEY}', 1, 'o/r', 'main', 7, 'a', 'Ann', 'h', 'ready', {T0}, {T0})"
-    ));
-    let out = fx.reconcile(T0 + 5000.0).await;
+    let file = fx.world.root().join("ann.jsonl");
+    fx.db()
+        .conn()
+        .execute(
+            "UPDATE sessions SET session_file=? WHERE workspace=? AND name='Ann'",
+            rusqlite::params![file.to_string_lossy(), KEY],
+        )
+        .unwrap();
+    stamp(&file, modified);
+    (fx, file)
+}
+
+/// `file` written at `t`.
+fn stamp(file: &Path, t: f64) {
+    let handle = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(file)
+        .unwrap();
+    handle
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs_f64(t))
+        .unwrap();
+}
+
+/// An idle session holding a ticket it never declared on: nothing opens within the grace, one red card after it, and
+/// the ladder's first rung runs at once: compact, relaunch, then the notice, in that order.
+#[tokio::test]
+async fn an_undeclared_stop_opens_one_card_after_the_grace_and_none_before_it() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    fx.gate(T0 + 110.0).await;
+    none(&fx.cards("a"));
+    none(&fx.ladder.log());
+    fx.gate(T0 + 130.0).await;
+    assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
+    let card = fx.card("a", "undeclared-stop").unwrap();
+    assert_eq!((card.rung, card.raised_by.as_str()), (1, "overlord"));
+    let log = fx.ladder.log();
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert_eq!(log[0], "compact Ann");
+    assert_eq!(log[1], "restart Ann");
     assert!(
-        out.nudged.is_empty() && out.opened.is_empty(),
-        "a ready slot is no stall: {out:?}"
+        log[2].starts_with("tell Ann a: You stopped without a record."),
+        "{}",
+        log[2]
     );
+    // The same stop is not stepped again, however many rounds see it.
+    fx.gate(T0 + 190.0).await;
+    fx.gate(T0 + 250.0).await;
+    assert_eq!(fx.ladder.log().len(), 3);
+    assert_eq!(fx.card("a", "undeclared-stop").unwrap().rung, 1);
+}
+
+#[tokio::test]
+async fn a_declared_stop_opens_no_card() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    fx.declare_wait("a");
+    fx.gate(T0 + 400.0).await;
+    assert_eq!(fx.cards("a"), ["wait/pr-checks-done"]);
+    none(&fx.ladder.log());
+}
+
+#[tokio::test]
+async fn a_ticket_whose_pull_requests_all_merged_is_a_done_not_an_undeclared_stop() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    fx.sql(&format!(
+        "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts)
+         VALUES ('{KEY}', 'a', 'o/a', 7, 'merged', 'branch', 0)"
+    ));
+    fx.gate(T0 + 400.0).await;
+    none(&fx.cards("a"));
+}
+
+#[tokio::test]
+async fn a_working_session_or_one_that_never_started_its_ticket_is_never_gated() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    fx.host.set_status("Ann", "working");
+    fx.gate(T0 + 400.0).await;
+    none(&fx.cards("a"));
+    // Its newest write is older than the ticket: it never started it, which `no-turn` weighs.
+    let (fx, _file) = gate_fx(T0 - 50.0);
+    fx.gate(T0 + 400.0).await;
+    none(&fx.cards("a"));
+    none(&fx.ladder.log());
+}
+
+/// Each further undeclared stop of the session, one turn later, climbs one rung; the third tells the user; a
+/// declaration ends the card.
+#[tokio::test]
+async fn each_new_undeclared_stop_climbs_one_rung_and_a_declaration_clears_the_card() {
+    let (fx, file) = gate_fx(T0 + 100.0);
+    *fx.ladder.catalog.lock().unwrap() =
+        strings(&["p/deepseek-v3-flash", "p/deepseek-v4-flash", "p/other"]);
+    fx.gate(T0 + 130.0).await;
+    assert_eq!(fx.card("a", "undeclared-stop").unwrap().rung, 1);
+
+    stamp(&file, T0 + 200.0);
+    fx.gate(T0 + 230.0).await;
+    let card = fx.card("a", "undeclared-stop").unwrap();
+    assert_eq!(card.rung, 2);
+    // The rescue model gets the same notice, the turn rung 3 waits for.
+    let log = fx.ladder.log();
+    assert_eq!(log[log.len() - 2], "move Ann p/deepseek-v4-flash");
+    assert!(log[log.len() - 1].starts_with("tell Ann a: You stopped without a record."));
+    let over = crate::store::overrides::override_of(&fx.db(), KEY, "Ann")
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        fx.told.sent().len(),
-        0,
-        "the ready slot told nobody anything"
+        (
+            over.model.as_str(),
+            over.reason.as_str(),
+            over.slug.as_deref()
+        ),
+        ("p/deepseek-v4-flash", "idleness rescue", Some("a"))
     );
 
-    fx.sql(&format!(
-        "UPDATE merge_slot SET state='called' WHERE workspace='{KEY}' AND slot_no=1"
-    ));
-    let out = fx.reconcile(T0 + 10000.0).await;
-    assert!(
-        out.nudged.is_empty() && out.opened.is_empty(),
-        "a landing slot is no stall: {out:?}"
+    stamp(&file, T0 + 300.0);
+    fx.gate(T0 + 330.0).await;
+    let card = fx.card("a", "undeclared-stop").unwrap();
+    assert_eq!(card.rung, 3);
+    assert!(card.detail.as_deref().unwrap().contains("told the user"));
+    let alerts = crate::store::host_alerts::live(&fx.db(), T0 + 330.0).unwrap();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert_eq!(
+        alerts[0].what,
+        format!("Ann on a stopped 3 times without a record: B{}", card.id)
+    );
+    // The ladder ends at three: a fourth stop steps nothing.
+    let calls = fx.ladder.log().len();
+    stamp(&file, T0 + 400.0);
+    fx.gate(T0 + 430.0).await;
+    assert_eq!(fx.ladder.log().len(), calls);
+
+    fx.declare_wait("a");
+    fx.gate(T0 + 460.0).await;
+    assert_eq!(fx.cards("a"), ["wait/pr-checks-done"]);
+    // The card is gone, and so is the host alert that named it.
+    none(&crate::store::host_alerts::live(&fx.db(), T0 + 460.0).unwrap());
+    assert_eq!(
+        fx.card("a", "undeclared-stop")
+            .unwrap()
+            .cleared_by
+            .as_deref(),
+        Some("overlord")
     );
 }
 
 #[tokio::test]
-async fn a_held_ticket_is_nudged_once_then_stalls_and_a_working_session_clears_it() {
+async fn rung_two_with_no_rescue_model_goes_straight_to_telling_the_user() {
+    let (fx, file) = gate_fx(T0 + 100.0);
+    *fx.ladder.catalog.lock().unwrap() = strings(&["p/claude-sonnet"]);
+    fx.gate(T0 + 130.0).await;
+    stamp(&file, T0 + 200.0);
+    fx.gate(T0 + 230.0).await;
+    let card = fx.card("a", "undeclared-stop").unwrap();
+    assert_eq!(card.rung, 3);
+    assert!(
+        card.detail
+            .as_deref()
+            .unwrap()
+            .contains("no rescue model in the live catalog; told the user")
+    );
+    assert!(!fx.ladder.log().iter().any(|l| l.starts_with("move ")));
+    assert_eq!(
+        crate::store::overrides::override_of(&fx.db(), KEY, "Ann").unwrap(),
+        None
+    );
+}
+
+/// A notice that reaches nobody provokes no turn, so no rung waits for one: the ladder goes on at once and tells the
+/// user.
+#[tokio::test]
+async fn a_session_no_notice_reaches_climbs_the_ladder_at_once() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    *fx.ladder.no_tell.lock().unwrap() = true;
+    *fx.ladder.catalog.lock().unwrap() = strings(&["p/deepseek-v4-flash"]);
+    fx.gate(T0 + 130.0).await;
+    let card = fx.card("a", "undeclared-stop").unwrap();
+    assert_eq!(card.rung, 3);
+    assert_eq!(
+        fx.ladder.log(),
+        ["compact Ann", "restart Ann", "move Ann p/deepseek-v4-flash"]
+    );
+    assert_eq!(
+        crate::store::host_alerts::live(&fx.db(), T0 + 130.0)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// A card the main session clears stays cleared for the stop it covered; only a later undeclared stop opens a new one.
+#[tokio::test]
+async fn a_card_the_main_session_clears_is_not_reopened_for_the_same_stop() {
+    let (fx, file) = gate_fx(T0 + 100.0);
+    fx.gate(T0 + 130.0).await;
+    let card = fx.card("a", "undeclared-stop").unwrap();
+    blockers::clear(&fx.db(), KEY, card.id, "Main", "nothing to do", T0 + 140.0).unwrap();
+    fx.gate(T0 + 200.0).await;
+    none(&fx.cards("a"));
+    assert_eq!(fx.ladder.log().len(), 3);
+
+    stamp(&file, T0 + 300.0);
+    fx.gate(T0 + 330.0).await;
+    assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
+    assert_eq!(fx.card("a", "undeclared-stop").unwrap().rung, 1);
+}
+
+/// A head ticket counts from when it started on its session, not from its creation: a queued ticket that only just
+/// became the head, still waiting for its start, is never gated on the turns its session took on the ticket before it.
+#[tokio::test]
+async fn a_ticket_just_taken_from_the_queue_is_not_gated_on_the_previous_tickets_turns() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    fx.ticket("b", "Ann", T0 + 10.0, None);
+    tickets::close(&fx.db(), KEY, "a", "Lead", "closed by Lead", T0 + 150.0).unwrap();
+    fx.sql(&format!(
+        "UPDATE subjects SET pending_brief='brief', started_ts=NULL WHERE workspace='{KEY}' AND slug='b'"
+    ));
+    fx.gate(T0 + 400.0).await;
+    none(&fx.cards("b"));
+    // Started after the session's last write: still no turn on it.
+    fx.sql(&format!(
+        "UPDATE subjects SET pending_brief=NULL, started_ts={} WHERE workspace='{KEY}' AND slug='b'",
+        T0 + 450.0
+    ));
+    fx.gate(T0 + 500.0).await;
+    none(&fx.cards("b"));
+    none(&fx.ladder.log());
+}
+
+#[tokio::test]
+async fn a_host_that_cannot_compact_only_relaunches() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    *fx.ladder.no_compact.lock().unwrap() = true;
+    fx.gate(T0 + 130.0).await;
+    let log = fx.ladder.log();
+    assert!(log[0] == "restart Ann" && log.len() == 2, "{log:?}");
+}
+
+/// A ready or called slot waits on its review, its call and overlord's land, others' work: its idle session opens no card
+/// (the slot is a derived wait).
+#[tokio::test]
+async fn an_idle_session_on_a_ready_or_called_slot_opens_no_card() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    fx.sql(&format!(
+        "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
+         VALUES ('{KEY}', 1, 'o/r', 'main', 7, 'a', 'Ann', 'h', 'ready', {T0}, {T0})"
+    ));
+    fx.gate(T0 + 5000.0).await;
+    none(&fx.cards("a"));
+    none(&fx.told.sent());
+
+    fx.sql(&format!(
+        "UPDATE merge_slot SET state='called' WHERE workspace='{KEY}' AND slot_no=1"
+    ));
+    fx.gate(T0 + 10000.0).await;
+    none(&fx.cards("a"));
+    none(&fx.ladder.log());
+}
+
+/// A held ticket the session host stopped restarting has a red `host-failed` card, gone once the agent runs again.
+#[tokio::test]
+async fn a_session_the_host_stopped_restarting_has_a_host_failed_card_until_it_runs_again() {
     let fx = Fx::new();
     fx.session("Ann");
     fx.ticket("a", "Ann", T0, None);
     started(&fx, "a");
-
+    let why = "exited 1, 8 times in a row, never ready for 60 s";
+    fx.host.failed("Ann", Some(why));
     let out = fx.reconcile(T0 + 100.0).await;
-    assert_eq!(out.live, strings(&["a"]));
-    none(&out.nudged);
-    assert_eq!(fx.reconcile(T0 + 200.0).await.nudged, strings(&["a"]));
-    let sent = fx.told.sent();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(head(&sent[0]), "[a] title a");
-    assert_eq!(sent[0].0, "Ann");
-    assert!(sent[0].1.contains("\nfrom overlord\n"));
-    assert!(body(&sent[0]).contains("You are idle with this task assigned: continue it."));
-    // Ten minutes quiet is no stall: overlord's CI takes longer.
-    let out = fx.reconcile(T0 + 600.0).await;
-    assert!(out.nudged.is_empty() && out.opened.is_empty());
-
-    let out = fx.reconcile(T0 + 1300.0).await;
-    assert_eq!(out.opened, strings(&["a:stall"]));
+    assert_eq!(out.opened, strings(&["a:host-failed"]));
+    assert_eq!(fx.cards("a"), ["broken-infra/host-failed"]);
     assert_eq!(
-        fx.open_alert("a", "stall").unwrap(),
-        format!("Ann idle since {}", iso(Some(T0)).unwrap())
+        fx.card("a", "host-failed").unwrap().detail.as_deref(),
+        Some(why)
     );
-    assert_eq!(
-        fx.told.sent().len(),
-        1,
-        "the stall is the alert pass's to tell"
-    );
-
-    fx.host.set_status("Ann", "working");
-    let out = fx.reconcile(T0 + 1400.0).await;
-    assert_eq!(out.cleared, strings(&["a:stall"]));
-    assert_eq!(fx.cleared_by("a", "stall"), strings(&["working"]));
+    none(&fx.reconcile(T0 + 160.0).await.opened);
+    fx.host.failed("Ann", None);
+    let out = fx.reconcile(T0 + 220.0).await;
+    assert_eq!(out.cleared, strings(&["a:host-failed"]));
+    none(&fx.cards("a"));
 }
 
 /// A session whose agent the session host stopped restarting is told to the main session once, not every minute; a
@@ -690,14 +991,29 @@ async fn a_failed_main_session_is_tried_once_and_shown_on_the_panel_until_it_run
 }
 
 #[tokio::test]
-async fn a_working_session_is_never_nudged_nor_stalled() {
+async fn a_working_session_opens_no_card() {
     let fx = Fx::new();
     fx.session("Ann");
     fx.ticket("a", "Ann", T0, None);
     started(&fx, "a");
     fx.host.set_status("Ann", "working");
     let out = fx.reconcile(T0 + 5000.0).await;
-    assert!(out.opened.is_empty() && out.nudged.is_empty());
+    none(&out.opened);
+    none(&fx.told.sent());
+}
+
+/// An idle session on a started ticket weighs nothing but the gate: no nudge is sent however long it sits.
+#[tokio::test]
+async fn an_idle_session_is_never_nudged() {
+    let fx = Fx::new();
+    fx.session("Ann");
+    fx.ticket("a", "Ann", T0, None);
+    started(&fx, "a");
+    for t in [100.0, 200.0, 1300.0] {
+        let out = fx.reconcile(T0 + t).await;
+        assert_eq!(out.live, strings(&["a"]));
+        none(&out.opened);
+    }
     none(&fx.told.sent());
 }
 
@@ -711,82 +1027,10 @@ async fn a_session_host_restart_moves_nothing_and_a_pane_gone_a_minute_is_gone()
     let out = fx.reconcile(T0 + 1300.0).await;
     assert!(out.opened.is_empty() && out.live.is_empty());
     let out = fx.reconcile(T0 + 1300.0 + GONE_SECONDS).await;
-    assert_eq!(out.opened, strings(&["a:stall"]));
     assert!(
-        fx.open_alert("a", "stall")
-            .unwrap()
-            .starts_with("Ann gone since")
+        out.opened.is_empty(),
+        "the alert pass's pane-gone card, not this pass's"
     );
-}
-
-#[tokio::test]
-async fn a_nudge_the_session_host_refuses_never_keeps_the_stall_from_opening() {
-    let fx = Fx::new();
-    fx.session("Ann");
-    fx.ticket("a", "Ann", T0, None);
-    started(&fx, "a");
-    fx.host.gone("Ann");
-    fx.told.refuse(Some("rpc Ann is not running"));
-    let out = fx.reconcile(T0 + 1300.0).await;
-    assert!(out.opened.is_empty() && out.nudged.is_empty());
-    let out = fx.reconcile(T0 + 1300.0 + GONE_SECONDS).await;
-    assert_eq!(out.opened, strings(&["a:stall"]));
-    none(&fx.told.sent());
-}
-
-/// What `git log -1 --format=%ct` prints for a commit made at `ts`.
-fn commit_time(ts: f64) -> String {
-    format!("{ts:.0}\n")
-}
-
-/// A held, started ticket `a` of Ann's in the worktree `/wt`.
-fn worktree_fx() -> Fx {
-    let fx = Fx::new();
-    fx.session("Ann");
-    fx.ticket("a", "Ann", T0, Some("/wt"));
-    started(&fx, "a");
-    fx
-}
-
-#[tokio::test]
-async fn a_commit_on_the_tickets_branch_counts_as_activity_and_an_unreadable_one_does_not() {
-    let fx = worktree_fx();
-    fx.exec
-        .on("log -1 --format=%ct", Ran::ok(commit_time(T0 + 1250.0)));
-    let out = fx.reconcile(T0 + 1300.0).await;
-    assert!(out.nudged.is_empty() && out.opened.is_empty(), "{out:?}");
-    assert_eq!(
-        fx.exec.calls("log -1 --format=%ct"),
-        ["git -C /wt log -1 --format=%ct"]
-    );
-    // The commit is old: the ticket has gone quiet since it.
-    fx.exec
-        .on("log -1 --format=%ct", Ran::ok(commit_time(T0 + 10.0)));
-    let out = fx.reconcile(T0 + 1300.0).await;
-    assert_eq!(out.opened, strings(&["a:stall"]));
-    assert!(
-        fx.open_alert("a", "stall")
-            .unwrap()
-            .contains(&iso(Some(T0 + 10.0)).unwrap())
-    );
-}
-
-#[tokio::test]
-async fn a_git_that_fails_or_prints_no_time_leaves_the_ticket_to_stall() {
-    for ran in [
-        Ran {
-            code: 1,
-            out: commit_time(T0 + 1250.0),
-            ..Ran::default()
-        },
-        Ran::ok("not a time\n"),
-        Ran::ok("0\n"),
-    ] {
-        let fx = worktree_fx();
-        fx.exec.on("log -1 --format=%ct", ran.clone());
-        let out = fx.reconcile(T0 + 1300.0).await;
-        assert_eq!(out.opened, strings(&["a:stall"]), "{ran:?}");
-    }
 }
 
 /// A held, started ticket whose session writes `file`, last modified at `modified`.
@@ -811,10 +1055,10 @@ fn session_file_fx(modified: f64) -> Fx {
 }
 
 #[tokio::test]
-async fn a_session_file_written_recently_keeps_an_idle_session_from_stalling() {
+async fn a_session_file_written_recently_has_its_activity_recorded() {
     let fx = session_file_fx(T0 + 1250.0);
     let out = fx.reconcile(T0 + 1300.0).await;
-    assert!(out.nudged.is_empty() && out.opened.is_empty(), "{out:?}");
+    assert!(out.opened.is_empty(), "{out:?}");
     let recorded: f64 = fx
         .db()
         .conn()
@@ -825,13 +1069,6 @@ async fn a_session_file_written_recently_keeps_an_idle_session_from_stalling() {
         )
         .unwrap();
     assert_eq!(recorded, T0 + 1250.0);
-}
-
-#[tokio::test]
-async fn a_session_file_untouched_for_twenty_minutes_does_not_keep_the_ticket_from_stalling() {
-    let fx = session_file_fx(T0 + 10.0);
-    let out = fx.reconcile(T0 + 1300.0).await;
-    assert_eq!(out.opened, strings(&["a:stall"]));
 }
 
 #[tokio::test]
@@ -879,32 +1116,30 @@ async fn a_standing_role_that_works_has_its_activity_recorded_like_a_worker() {
 }
 
 #[tokio::test]
-async fn a_ticket_never_started_warns_at_ten_minutes_goes_red_at_thirty_and_a_turn_clears_it() {
+async fn a_ticket_never_started_has_a_no_turn_card_from_ten_minutes_until_a_turn_clears_it() {
     let fx = Fx::new();
     fx.session("Ann");
     fx.ticket("a", "Ann", T0, None);
     none(&fx.reconcile(T0 + 300.0).await.opened);
     assert_eq!(
         fx.reconcile(T0 + 600.0).await.opened,
-        strings(&["a:assigned-no-turn"])
+        strings(&["a:no-turn"])
     );
+    assert_eq!(fx.cards("a"), ["broken-infra/no-turn"]);
     assert_eq!(
-        fx.open_alert("a", "assigned-no-turn").unwrap(),
+        fx.card("a", "no-turn").unwrap().detail.unwrap(),
         format!(
             "assigned {}; pane Ann idle; no turn on record",
             iso(Some(T0)).unwrap()
         )
     );
-    let out = fx.reconcile(T0 + 1800.0).await;
-    assert_eq!(out.opened, strings(&["a:assigned-no-turn-red"]));
-    assert_eq!(out.cleared, strings(&["a:assigned-no-turn"]));
-    assert_eq!(fx.cleared_by("a", "assigned-no-turn"), strings(&["red"]));
+    none(&fx.reconcile(T0 + 1800.0).await.opened);
     fx.host.set_status("Ann", "working");
     let out = fx.reconcile(T0 + 1900.0).await;
-    assert_eq!(out.cleared, strings(&["a:assigned-no-turn-red"]));
+    assert_eq!(out.cleared, strings(&["a:no-turn"]));
     assert_eq!(
-        fx.cleared_by("a", "assigned-no-turn-red"),
-        strings(&["started"])
+        fx.card("a", "no-turn").unwrap().cleared_by.as_deref(),
+        Some("overlord")
     );
     assert!(
         fx.told.sent().is_empty(),
@@ -913,27 +1148,18 @@ async fn a_ticket_never_started_warns_at_ten_minutes_goes_red_at_thirty_and_a_tu
 }
 
 #[tokio::test]
-async fn an_open_wait_silences_the_nudge_and_the_stall_until_its_ceiling() {
+async fn a_queued_ticket_never_gets_a_no_turn_card() {
     let fx = Fx::new();
     fx.session("Ann");
     fx.ticket("a", "Ann", T0, None);
-    fx.sql(&format!(
-        "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES ('{KEY}','a','Ann','merged','{PR}',{})",
-        T0 + 10.0
-    ));
-    let out = fx.reconcile(T0 + 3000.0).await;
-    assert!(out.nudged.is_empty() && out.opened.is_empty());
-    let out = fx.reconcile(T0 + 10.0 + 6.0 * 3600.0).await;
-    assert_eq!(out.opened, strings(&["a:stall"]));
-    assert!(
-        fx.open_alert("a", "stall")
-            .unwrap()
-            .starts_with("Ann's wait has been open since")
-    );
+    fx.ticket("b", "Ann", T0 + 1.0, None);
+    fx.reconcile(T0 + 1800.0).await;
+    assert_eq!(fx.cards("a"), ["broken-infra/no-turn"]);
+    none(&fx.cards("b"));
 }
 
 #[tokio::test]
-async fn a_session_idle_since_its_wait_was_released_is_wait_released_and_its_turn_clears_it() {
+async fn a_session_idle_since_its_wake_has_a_lost_wake_card_and_its_turn_clears_it() {
     let fx = Fx::new();
     fx.session("Ann");
     fx.ticket("a", "Ann", T0, None);
@@ -942,17 +1168,35 @@ async fn a_session_idle_since_its_wait_was_released_is_wait_released_and_its_tur
          VALUES ('{KEY}','a','Ann','merged','{PR}',{T0},{r},{r},{r})",
         r = T0 + 100.0
     ));
-    // The release restarts the idle clock: a long wait is not nudged at once.
-    none(&fx.reconcile(T0 + 200.0).await.nudged);
+    // The wake restarts the idle clock: a fresh wake is not a lost one at once.
+    none(&fx.reconcile(T0 + 200.0).await.opened);
     let out = fx.reconcile(T0 + 280.0).await;
-    assert_eq!(out.opened, strings(&["a:wait-released"]));
+    assert_eq!(out.opened, strings(&["a:lost-wake"]));
+    assert_eq!(fx.cards("a"), ["broken-agent/lost-wake"]);
     fx.host.set_status("Ann", "working");
     let out = fx.reconcile(T0 + 300.0).await;
-    assert_eq!(out.cleared, strings(&["a:wait-released"]));
+    assert_eq!(out.cleared, strings(&["a:lost-wake"]));
 }
 
 #[tokio::test]
-async fn only_the_head_is_held_and_a_closed_ticket_clears_its_alert() {
+async fn a_card_or_link_that_woke_its_holder_who_took_no_turn_is_a_lost_wake_too() {
+    let fx = Fx::new();
+    fx.session("Ann");
+    fx.ticket("a", "Ann", T0, None);
+    started(&fx, "a");
+    fx.declare_wait("a");
+    let id = fx.card("a", "pr-checks-done").unwrap().id;
+    blockers::clear(&fx.db(), KEY, id, "overlord", "passed", T0 + 100.0).unwrap();
+    blockers::mark_woken(&fx.db(), KEY, id, T0 + 100.0).unwrap();
+    none(&fx.reconcile(T0 + 200.0).await.opened);
+    assert_eq!(
+        fx.reconcile(T0 + 280.0).await.opened,
+        strings(&["a:lost-wake"])
+    );
+}
+
+#[tokio::test]
+async fn only_the_head_is_held_and_a_closed_ticket_clears_the_cards_overlord_opened() {
     let fx = Fx::new();
     fx.session("Ann");
     fx.ticket("a", "Ann", T0, None);
@@ -961,30 +1205,26 @@ async fn only_the_head_is_held_and_a_closed_ticket_clears_its_alert() {
     started(&fx, "b");
     let out = fx.reconcile(T0 + 1300.0).await;
     assert_eq!(out.live, strings(&["a"]));
-    assert_eq!(out.opened, strings(&["a:stall"]));
+    crate::idleness::records::open_broken(
+        &fx.db(),
+        KEY,
+        "a",
+        BlockerKind::BrokenAgent,
+        "undeclared-stop",
+        "Ann stopped",
+        None,
+        T0 + 1305.0,
+    )
+    .unwrap();
     tickets::close(&fx.db(), KEY, "a", "Lead", "closed by Lead", T0 + 1310.0).unwrap();
     let out = fx.reconcile(T0 + 1400.0).await;
-    assert!(out.cleared.contains(&"a:stall".to_owned()));
-    assert_eq!(fx.cleared_by("a", "stall"), strings(&["closed"]));
+    assert_eq!(out.cleared, strings(&["a:undeclared-stop"]));
+    none(&fx.cards("a"));
+    assert_eq!(
+        fx.card("a", "undeclared-stop").unwrap().outcome.as_deref(),
+        Some("closed")
+    );
     assert_eq!(out.live, strings(&["b"]));
-}
-
-#[tokio::test]
-async fn a_ticket_whose_pull_requests_all_merged_is_still_nudged_and_stalls_like_any_held_ticket() {
-    let fx = Fx::new();
-    fx.session("Ann");
-    fx.ticket("a", "Ann", T0, None);
-    started(&fx, "a");
-    fx.sql(&format!(
-        "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
-         VALUES ('{KEY}', 1, 'o/r', 'main', 7, 'a', 'Ann', 'h', 'merged', {T0}, {T0});
-         INSERT INTO merge_event (workspace, slot_no, ts, kind, detail) VALUES ('{KEY}', 1, {}, 'merged', 'abc')",
-        T0 + 50.0
-    ));
-    // A merge leaves the ticket its session's to go on with or close: idle on it, it is nudged, then stalls.
-    assert_eq!(fx.reconcile(T0 + 200.0).await.nudged, strings(&["a"]));
-    let out = fx.reconcile(T0 + 1300.0).await;
-    assert_eq!(out.opened, strings(&["a:stall"]));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

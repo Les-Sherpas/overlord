@@ -1,9 +1,9 @@
 //! Stagnation: a ticket whose session reads *working* while nothing moves. The idle nudges never see it (the session is
 //! not idle: a tool call is in flight), so the supervisor pass weighs, once a minute, every working session's head
 //! ticket on three facts and keeps one `stagnant` alert row per episode (`swarm::alerts`): the panel shows it as a
-//! stalled ticket with its reason, and the main session is told once when it opens and once more past
-//! `supervisor.stall.escalate-minutes`, never again. The stuck session itself is never nudged: it is mid tool call,
-//! and a nudge costs it a model turn; the main session decides.
+//! stalled ticket with its reason, and a broken-agent `stalled` card opens on the ticket (`idleness::records`): nobody is
+//! messaged. The stuck session itself is never nudged: it is mid tool call, and a nudge costs it a model turn. A ticket
+//! whose stop is declared (an open ask, task link, wait or parked card) is never weighed.
 //!
 //! The facts, strongest first:
 //! - **hung run**: its in-flight `run_process` (omp's session file names the call; overlordd's processing queue holds
@@ -14,9 +14,6 @@
 //! - **no progress**: working for `supervisor.stall.progress-minutes` with no commit on its branch, no file change in
 //!   its worktree, no note on the ticket, no watcher progress and no merge slot move since, while no run of it is in
 //!   flight (a run is weighed by the hung fact alone).
-//!
-//! A standing session that holds a request is weighed the same way (`check_held_reviews`): a reviewer *working* on one
-//! review past `reviewers.working-held-minutes` is told to the main session once, and once more past the escalation.
 //!
 //! Each run's CPU readings live beside its request (`<id>.sample`, `processes::files`), so they go with it.
 
@@ -33,24 +30,23 @@ use rusqlite::OptionalExtension as _;
 use super::tickets::{LiveState, Observed, js_round};
 use crate::clip::clip_chars;
 use crate::config::stored::{
-    STALL_ESCALATE_MINUTES, STALL_ESCALATE_SETTING, STALL_HUNG_MINUTES, STALL_HUNG_SETTING,
-    STALL_PROGRESS_MINUTES, STALL_PROGRESS_SETTING, WORKING_HELD_MINUTES, WORKING_HELD_SETTING,
+    STALL_HUNG_MINUTES, STALL_HUNG_SETTING, STALL_PROGRESS_MINUTES, STALL_PROGRESS_SETTING,
 };
+use crate::idleness::records::{clear_broken, covered, open_broken};
 use crate::locks::lock;
-use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::processes::files::{
     Admit, Listed, Output, Sample, list_requests, read_output, read_sample, write_sample,
 };
 use crate::processes::runner::DEADLINE_CODE;
 use crate::processes::tree::{Leaf, ProcessTrees, TreeReading};
-use crate::reviewer::requests::{
-    RequestState, ReviewRequest, describe_request, first_held, open_requests,
-};
 use crate::session_files::tools::{ToolCall, tool_calls, working_since};
-use crate::store::sessions::{live_session_file_of, main_name};
+use crate::store::blockers::{self, BlockerKind};
+use crate::store::sessions::live_session_file_of;
 use crate::store::stored::stored_minutes;
 use crate::swarm::alerts::{Fact, SubjectAlertKind, open_since, record_alert, set_open_detail};
 
+/// The cause of the broken-agent card a stalled working session gets.
+const STALLED_CAUSE: &str = "stalled";
 /// A process tree using less than this share of one core between two readings reads idle.
 pub const IDLE_CPU_SHARE: f64 = 0.02;
 /// The exit code of a run its runner's group was killed by (`SIGKILL`): a kill, like a deadline, ends a run unfinished.
@@ -65,9 +61,6 @@ const CHANGES_MAX: usize = 500;
 pub struct Thresholds {
     pub hung: f64,
     pub progress: f64,
-    pub escalate: f64,
-    /// How long a reviewer may keep working on one review before the main session is told.
-    pub working_held: f64,
 }
 
 /// [`stored_minutes`], at least a minute.
@@ -80,8 +73,6 @@ impl Thresholds {
         Ok(Thresholds {
             hung: minutes_setting(db, key, STALL_HUNG_SETTING, STALL_HUNG_MINUTES)?,
             progress: minutes_setting(db, key, STALL_PROGRESS_SETTING, STALL_PROGRESS_MINUTES)?,
-            escalate: minutes_setting(db, key, STALL_ESCALATE_SETTING, STALL_ESCALATE_MINUTES)?,
-            working_held: minutes_setting(db, key, WORKING_HELD_SETTING, WORKING_HELD_MINUTES)?,
         })
     }
 }
@@ -92,7 +83,6 @@ pub struct StagnationDeps<'a> {
     pub db: &'a std::sync::Mutex<Db>,
     pub key: &'a str,
     pub now: f64,
-    pub notify: &'a dyn Notify,
     pub observed: &'a Observed,
     /// overlordd's processing queue directory; `None` when it has none (no request, so no run is ever read hung).
     pub processes: Option<&'a Path>,
@@ -723,95 +713,6 @@ async fn assess(
     })
 }
 
-/// When `kind` was pushed for `mark`, if it was.
-fn pushed_at(db: &Db, key: &str, kind: &str, mark: &str) -> Result<Option<f64>, Error> {
-    Ok(db.conn().query_row(
-        "SELECT MAX(ts) FROM supervisor_pushes WHERE workspace=? AND kind=? AND mark=?",
-        [key, kind, mark],
-        |r| r.get::<_, Option<f64>>(0),
-    )?)
-}
-
-/// The stalled episode a push is about: what stalled (a ticket's slug, or a held review), the session it stalled in,
-/// and the episode's `mark` (`<what>@<since>`), which a push is recorded under so it is told once.
-struct Episode<'a> {
-    slug: &'a str,
-    session: &'a str,
-    mark: &'a str,
-}
-
-/// What a push tells the main session: its kind (`stalled`, `stalled-again`), the notice's subject and body, and the
-/// one line `supervisor_pushes` keeps of it.
-struct Tell<'a> {
-    kind: &'static str,
-    subject: &'a str,
-    body: &'a str,
-    line: &'a str,
-}
-
-/// The push an episode is due, from when it was first pushed (`first`) and pushed again (`again`): `stalled` until
-/// told, `stalled-again` once past `escalate` seconds after that, then none.
-fn due_push(
-    first: Option<f64>,
-    again: Option<f64>,
-    now: f64,
-    escalate: f64,
-) -> Option<&'static str> {
-    match (first, again) {
-        (None, _) => Some("stalled"),
-        (Some(at), None) if now - at >= escalate => Some("stalled-again"),
-        _ => None,
-    }
-}
-
-/// When `mark` was pushed `stalled` and `stalled-again`, if it was.
-fn pushes_of(deps: &StagnationDeps<'_>, mark: &str) -> Result<(Option<f64>, Option<f64>), Error> {
-    let db = lock(deps.db);
-    Ok((
-        pushed_at(&db, deps.key, "stalled", mark)?,
-        pushed_at(&db, deps.key, "stalled-again", mark)?,
-    ))
-}
-
-/// Tell the main session, and record it so it is never told twice; a send that fails records nothing (next pass).
-async fn notify_main(
-    deps: &StagnationDeps<'_>,
-    episode: &Episode<'_>,
-    push: &Tell<'_>,
-) -> Result<bool, Error> {
-    let Episode {
-        slug,
-        session,
-        mark,
-    } = *episode;
-    let Tell {
-        kind,
-        subject,
-        body,
-        line,
-    } = *push;
-    let main = main_name(&lock(deps.db), deps.key)?;
-    let notice = Notice {
-        tag: "supervisor",
-        subject,
-        from: OVERLORD,
-        body,
-    };
-    if let Err(e) = tell(deps.notify, &main, &notice).await {
-        tracing::info!(
-            "stagnation {}: {slug} {kind} not told: {}",
-            deps.key,
-            e.message()
-        );
-        return Ok(false);
-    }
-    lock(deps.db).conn().execute(
-        "INSERT INTO supervisor_pushes (workspace, kind, slug, session, mark, text, ts) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        rusqlite::params![deps.key, kind, slug, session, mark, line, deps.now],
-    )?;
-    Ok(true)
-}
-
 /// Open or rewrite `slug`'s `stagnant` alert with `line`, as of `since`; answers when its open episode began (`since`
 /// for a new one).
 fn open_stagnant_alert(
@@ -863,38 +764,28 @@ async fn weigh_one(
     }
     stalled.insert(p.row.slug.clone());
     let line = detail(&verdict, deps.now);
-    let since = open_stagnant_alert(
+    open_stagnant_alert(
         deps,
         &p.row.slug,
         verdict.since().unwrap_or(deps.now),
         &line,
     )?;
-    let mark = format!("{}@{}", p.row.slug, when(since));
+    let fresh = !blockers::open_of(&lock(deps.db), deps.key, &p.row.slug)?
+        .iter()
+        .any(|c| c.kind == BlockerKind::BrokenAgent && c.name == STALLED_CAUSE);
     let name = format!("{} {}", p.row.id.as_deref().unwrap_or("null"), p.row.slug);
-    let (first, again) = pushes_of(deps, &mark)?;
-    let text = body(&verdict, &p.row.session, &name, deps.now);
-    let Some(kind) = due_push(first, again, deps.now, thresholds.escalate) else {
-        return Ok(None);
-    };
-    let subject = if kind == "stalled" {
-        format!("stalled: {name}")
-    } else {
-        format!("still stalled: {name}")
-    };
-    let episode = Episode {
-        slug: &p.row.slug,
-        session: &p.row.session,
-        mark: &mark,
-    };
-    let push = Tell {
-        kind,
-        subject: &subject,
-        body: &text,
-        line: &line,
-    };
-    Ok(notify_main(deps, &episode, &push)
-        .await?
-        .then(|| format!("{kind} {}", p.row.slug)))
+    let prose = body(&verdict, &p.row.session, &name, deps.now);
+    open_broken(
+        &lock(deps.db),
+        deps.key,
+        &p.row.slug,
+        BlockerKind::BrokenAgent,
+        STALLED_CAUSE,
+        &prose,
+        Some(&line),
+        deps.now,
+    )?;
+    Ok(fresh.then(|| format!("{STALLED_CAUSE} {}", p.row.slug)))
 }
 
 /// One pass: every working session's head ticket weighed, its `stagnant` alert opened, rewritten or cleared, and the
@@ -910,7 +801,18 @@ pub async fn check(deps: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
         .map_or_default(|dir| list_requests(dir).requests);
     let mut pending = Vec::new();
     for row in rows {
-        if row.waiting || deps.observed.states.get(&row.session) != Some(&LiveState::Working) {
+        let declared = covered(
+            &lock(deps.db),
+            deps.key,
+            &row.slug,
+            Some(&row.session),
+            deps.now,
+        )?
+        .declared();
+        if declared
+            || row.waiting
+            || deps.observed.states.get(&row.session) != Some(&LiveState::Working)
+        {
             continue;
         }
         let Some(session_file) = live_session_file_of(
@@ -947,88 +849,6 @@ pub async fn check(deps: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
         }
     }
     clear_recovered(deps, &stalled)?;
-    told.extend(check_held_reviews(deps, &thresholds).await?);
-    Ok(told)
-}
-
-/// A standing session that holds a request and works on it past `reviewers.working-held-minutes`: the reviewer is
-/// told to the main session once per held request, and once more past the escalation, like a stalled ticket. The pool
-/// weighs it too, on the same setting (`reviewer::held`): a window after the report it is nudged to record its
-/// verdict, and a window after that the review is taken back, so a long turn ends in a verdict either way. Answers
-/// `<kind> <request>` per notice sent.
-async fn check_held_reviews(
-    deps: &StagnationDeps<'_>,
-    thresholds: &Thresholds,
-) -> Result<Vec<String>, Error> {
-    // Each working reviewer's first-held request only: a request pinned to a busy reviewer is assigned at once but not
-    // begun, so it is weighed from when the reviewer reached it (`first_held`), and only once it is the first.
-    let held: Vec<(ReviewRequest, String, f64)> = {
-        let db = lock(deps.db);
-        let mut reviewers: Vec<String> = Vec::new();
-        for r in open_requests(&db, deps.key)? {
-            if let (RequestState::Assigned, Some(who)) = (r.state, r.reviewer)
-                && !reviewers.contains(&who)
-            {
-                reviewers.push(who);
-            }
-        }
-        let mut held = Vec::new();
-        for who in reviewers {
-            if let Some((request, since)) = first_held(&db, deps.key, &who)? {
-                held.push((request, who, since));
-            }
-        }
-        held
-    };
-    let mut told = Vec::new();
-    for (request, reviewer, since) in held {
-        if deps.observed.states.get(&reviewer) != Some(&LiveState::Working)
-            || deps.now - since < thresholds.working_held
-        {
-            continue;
-        }
-        let what = describe_request(&request);
-        let mark = format!("review:{}@{}", request.id, when(since));
-        let (first, again) = pushes_of(deps, &mark)?;
-        let Some(kind) = due_push(first, again, deps.now, thresholds.escalate) else {
-            continue;
-        };
-        let subject = if kind == "stalled" {
-            format!("stalled review: {what} held by {reviewer}")
-        } else {
-            format!("still stalled review: {what} held by {reviewer}")
-        };
-        let line = format!(
-            "{reviewer} has worked on the review of {what} for {} with no verdict",
-            mins(deps.now - since)
-        );
-        let text = format!(
-            "**{reviewer}** has held the review of {what} since {} ({}) and is still working on it, past the {} \
-             limit (`{WORKING_HELD_SETTING}`).\n\nThe supervisor does not nudge {reviewer}: it is mid-turn, and a \
-             nudge costs it a model turn. The pool weighs the same setting and does: a reviewer still working on one \
-             review past it is nudged to record its verdict, and a window later the review is taken back and handed \
-             on. This notice is so you can look sooner if you want. If you message {reviewer} about a sub-agent it \
-             runs, tell it to kill it (`proc://<name>/kill`) and post from what it has read; never \"abandon it\" or \
-             \"stop waiting on it\", which leave it running.",
-            when(since),
-            mins(deps.now - since),
-            mins(thresholds.working_held),
-        );
-        let episode = Episode {
-            slug: &what,
-            session: &reviewer,
-            mark: &mark,
-        };
-        let push = Tell {
-            kind,
-            subject: &subject,
-            body: &text,
-            line: &line,
-        };
-        if notify_main(deps, &episode, &push).await? {
-            told.push(format!("{kind} {what}"));
-        }
-    }
     Ok(told)
 }
 
@@ -1063,6 +883,7 @@ fn clear_recovered(deps: &StagnationDeps<'_>, stalled: &BTreeSet<String>) -> Res
             deps.now,
             why,
         )?;
+        clear_broken(&db, deps.key, slug, STALLED_CAUSE, deps.now)?;
         tracing::info!("stagnation {}: {slug} cleared ({why})", deps.key);
     }
     Ok(())

@@ -537,13 +537,13 @@ fn folded(repo: Option<&GithubRepo>) -> Option<String> {
 /// answers what a commit changes and whether that commit is in it, read as overlordd's GitHub App when it is installed
 /// on overlord's repository, else with the tokens `env` gives.
 #[derive(Debug, Clone)]
-struct Ship {
+pub(crate) struct Ship {
     pin: Option<String>,
     app: Option<GhAuth>,
 }
 
 impl Ship {
-    async fn of(env: &overlord_core::Env, github: &DaemonGithub) -> Ship {
+    pub(crate) async fn of(env: &overlord_core::Env, github: &DaemonGithub) -> Ship {
         let app = match github.app_auth(RELEASE_REPO).await {
             Ok(app) => app,
             Err(e) => {
@@ -572,14 +572,19 @@ impl Ship {
 
     /// Whether an overlord commit runs where it ships; none when GitHub cannot say what it changes. Blocking: GitHub
     /// is asked through `exec`.
-    fn sha_live(&self, exec: &dyn Exec, sha: &str) -> Option<bool> {
+    pub(crate) fn sha_live(&self, exec: &dyn Exec, sha: &str) -> Option<bool> {
         let files = release::files_of(exec, self.app.as_ref(), sha)?;
         Some(self.runs_at(exec, ships_in_image(&files), sha))
     }
 
     /// Whether a merged pull request's merge commit runs where it ships: another repository's at its merge (overlord
     /// cannot see where it runs); an overlord one as [`Ship::sha_live`].
-    fn merge_live(&self, exec: &dyn Exec, pr_url: &str, merge_sha: &str) -> Option<bool> {
+    pub(crate) fn merge_live(
+        &self,
+        exec: &dyn Exec,
+        pr_url: &str,
+        merge_sha: &str,
+    ) -> Option<bool> {
         let base = pr_url
             .trim_end_matches('/')
             .rsplit_once("/pull/")

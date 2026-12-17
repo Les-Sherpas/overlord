@@ -117,6 +117,12 @@ overlord-mac-node status
 overlord-mac-node logs --tail 50 node hub-forward
 ```
 
+A Mac on the tailnet itself (Tailscale.app or a TUN tailscaled, MagicDNS on; no SOCKS5 proxy): add
+`OVERLORD_NODE_HUB_ROUTE=direct` to `~/.config/overlord-mac-node/config` before `join`. `hub-forward` is then not
+started (`logs node hub-forward` shows nothing); check the hub from the node instead:
+`docker compose -p overlord-node exec -T node curl -fsS -o /dev/null -w '%{http_code}\n' http://<hub host>:8080/healthz`
+(200), and `HUB_ADDR` in `~/.local/share/overlord-mac-node/node.env` is the hub's tailnet address.
+
 The Mac's helper asks the Keychain once, on the first `approve` (the items trusted the Developer ID helper): **Always
 Allow**. `op` inside the container, once (interactive: the sign-in address, email, Secret Key and master password are
 typed here; nothing is stored in the Keychain by this step, the helper reads the existing item `io.spare-cycles.overlord.vault`/`1password`):

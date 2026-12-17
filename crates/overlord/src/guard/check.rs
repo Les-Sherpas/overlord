@@ -13,6 +13,7 @@ use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::guard::builds::launches as builds_launch;
 use overlord_core::guard::{Defs, Hit, Probe, ProbeError, Rule, Standing, Who};
+use overlord_core::redact::redact;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -107,7 +108,7 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
         Ok(Some(hit)) => {
             let text = reason(&hit, guard.standing().as_ref());
             let warning = probe.take_scan_warning();
-            let reply = block_reply(&text, cells.state(String::new()));
+            let reply = block_reply(&hit, &text, cells.state(String::new()));
             Ok(with_scan_warning(reply, warning))
         }
         Ok(None) => {
@@ -123,8 +124,11 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
                     ),
                     in_text: false,
                 };
-                let reply =
-                    block_reply(&reason(&hit, standing.as_ref()), cells.state(String::new()));
+                let reply = block_reply(
+                    &hit,
+                    &reason(&hit, standing.as_ref()),
+                    cells.state(String::new()),
+                );
                 return Ok(with_scan_warning(reply, warning));
             }
             let reply = pass_reply(cells.state(String::new()));
@@ -136,11 +140,10 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
             });
             let failing = msg.clone();
             let standing = guard.standing();
-            let text = Guard::fallback(tool, &input, standing.as_ref())
-                .map(|hit| reason(&hit, standing.as_ref()));
+            let hit = Guard::fallback(tool, &input, standing.as_ref());
             let state = cells.state(failing);
-            let mut out = match text {
-                Some(text) => block_reply(&text, state),
+            let mut out = match hit {
+                Some(hit) => block_reply(&hit, &reason(&hit, standing.as_ref()), state),
                 None => pass_reply(state),
             };
             if let Some(object) = out.as_object_mut() {
@@ -164,8 +167,17 @@ fn with_scan_warning(mut reply: Value, warning: Option<String>) -> Value {
     reply
 }
 
-fn block_reply(text: &str, state: SessionState) -> Value {
-    json!({"block": true, "reason": text, "notify": null, "state": state_value(state)})
+/// A refusal: `rule` and `call` (the refused call, redacted) are what the guard extension records as the session's
+/// blocked-rule card (`overlord subject block-rule`).
+fn block_reply(hit: &Hit, text: &str, state: SessionState) -> Value {
+    json!({
+        "block": true,
+        "reason": text,
+        "rule": hit.rule.as_str(),
+        "call": redact(&hit.matched),
+        "notify": null,
+        "state": state_value(state),
+    })
 }
 
 fn pass_reply(state: SessionState) -> Value {
@@ -223,5 +235,32 @@ fn kind_of(v: &Value) -> &'static str {
         Value::String(_) => "a string",
         Value::Array(_) => "an array",
         Value::Object(_) => "an object",
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_names_its_rule_and_the_refused_call_for_the_blocked_rule_card() {
+        let hit = Hit {
+            rule: Rule::GhPrMerge,
+            matched: "gh pr merge 5".to_owned(),
+            in_text: false,
+        };
+        let reply = block_reply(&hit, "refused", SessionState::default());
+        assert_eq!(reply["block"], json!(true));
+        assert_eq!(reply["rule"], json!("gh-pr-merge"));
+        assert_eq!(reply["call"], json!("gh pr merge 5"));
+        assert_eq!(reply["reason"], json!("refused"));
+        let pass = pass_reply(SessionState::default());
+        assert!(pass.get("rule").is_none() && pass.get("call").is_none());
     }
 }

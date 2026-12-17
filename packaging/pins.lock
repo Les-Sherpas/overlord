@@ -11,7 +11,7 @@
 #                          scripts/lavish-install.ts); bin= is the file inside that folder lavish runs; probe= is the
 #                          name of its link in <root>/bin, which is looked up there and never on PATH
 #           system         the OS's own: found or not (git: the version it was tested with is shown)
-# version   x.y.z: the one tested with
+# version   x.y.z, or a semver x.y.z-pre (omp's Les Sherpas fork build, 19.7.0-spare.2): the one tested with
 # attrs     need=<hard|feature>  hard: `overlord doctor --host` fails without it; any other value names the one feature
 #                                that needs it: it is reported, never fails the check
 #           min=<x.y.z>          the oldest accepted (default: the pinned version)
@@ -19,8 +19,9 @@
 #           check=<command>      how the doctor reads the version; {version} is the pinned version, {path} the file probe= found
 #                                (default: <name> --version)
 #           managed=runtime      provided with the tree that pins it (bun)
-#           managed=user         installed and upgraded by the user and the tool itself (omp: `omp update`): any version
-#                                from min= passes, the row's is the one it was tested with
+#           managed=user         installed and upgraded by the user (omp: the Les Sherpas fork, whose `omp update` names
+#                                its upgrade command): any version from min= passes, the row's is the one it was tested
+#                                with, and the build both Dockerfiles install (pinned_installs checks they agree)
 #           plugins=<semver>     omp only: the first Les-Sherpas omp (pre-release -spare.N) whose `omp plugin … --json`
 #                                answers plugin-marketplace.schema.json v1, named when Settings → Plugins refuses an omp
 #                                without it. Never compared: the refusal comes from omp's own answer, as upstream omp of
@@ -31,7 +32,7 @@
 binary bun 1.4.4 need=hard managed=runtime
 binary gh 2.106.0 need=hard
 binary just 1.59.0 need=hard
-binary omp 19.4.5 min=19.4.0 plugins=19.4.9-spare.5 need=hard managed=user
+binary omp 19.7.0-spare.2 min=19.4.0 plugins=19.4.9-spare.5 need=hard managed=user
 system git 2.54.0 need=hard
 # --- per feature
 binary sops 3.13.3 need=secrets

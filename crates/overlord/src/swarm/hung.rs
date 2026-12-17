@@ -26,16 +26,19 @@ use crate::config::stored::{
 };
 use crate::daemon::boot::Pass;
 use crate::future::BoxFuture;
+use crate::idleness::records::{clear_broken, open_broken};
 use crate::locks::lock;
 use crate::notice::{Notice, OVERLORD};
 use crate::profile::Profile;
 use crate::reviewer::requests::{held_requests, take_back_from};
 use crate::session_files::entry::{Entry, as_entry, entry_ts, message_of, object_of, tail_lines};
 use crate::session_host::{PROGRAM, SessionPane, pane_session};
+use crate::store::blockers::BlockerKind;
 use crate::store::sessions::session_file_of;
 use crate::store::sessions::{ListOptions, list_sessions};
 use crate::store::sessions::{Session, standing_sessions};
 use crate::store::stored::stored_seconds;
+use crate::store::tickets::open_of_session;
 use crate::store::workspaces::workspace_keys;
 
 /// The two clocks a session's tail is read against (`supervisor.tool-call-grace-seconds`,
@@ -355,6 +358,54 @@ impl HungRun<'_> {
     }
 }
 
+/// The 4b card a relaunch leaves on the ticket `name` holds (its head): `hung`, cleared when the session recovers or
+/// next declares. A session holding no ticket (a reviewer) has none.
+fn hung_card(
+    db: &Mutex<Db>,
+    key: &str,
+    name: &str,
+    hung: Option<&Hung>,
+    now: f64,
+) -> Result<(), Error> {
+    let db = lock(db);
+    let Some(head) = open_of_session(&db, key, name)?.into_iter().next() else {
+        return Ok(());
+    };
+    match hung {
+        Some(hung) => {
+            open_broken(
+                &db,
+                key,
+                &head.slug,
+                BlockerKind::BrokenAgent,
+                "hung",
+                &format!("{name} hung and was relaunched"),
+                Some(&what_hung(hung)?),
+                now,
+            )?;
+        }
+        None => {
+            clear_broken(&db, key, &head.slug, "hung", now)?;
+        }
+    }
+    Ok(())
+}
+
+/// The relaunch of a hung session, its `hung` card first.
+async fn relaunch(
+    db: &Mutex<Db>,
+    ops: &dyn HungOps,
+    key: &str,
+    name: &str,
+    hung: &Hung,
+    now: f64,
+) -> Result<(), Error> {
+    if let Err(e) = hung_card(db, key, name, Some(hung), now) {
+        tracing::info!("hung: {key} {name}: card not opened: {}", e.message());
+    }
+    ops.restart(key, name).await
+}
+
 /// One watched agent: its name, recorded pane and home.
 struct Watched {
     name: String,
@@ -465,8 +516,11 @@ pub async fn hung_idle(
             Step::Leave => {}
             Step::Recover => {
                 episodes.remove(&id);
+                if let Err(e) = hung_card(db, key, &w.name, None, now) {
+                    tracing::info!("hung: {key} {}: card not cleared: {}", w.name, e.message());
+                }
             }
-            Step::Relaunch(hung) => match ops.restart(key, &w.name).await {
+            Step::Relaunch(hung) => match relaunch(db, ops, key, &w.name, &hung, now).await {
                 Ok(()) => {
                     episodes.insert(
                         id,

@@ -1,14 +1,14 @@
-//! A ticket that closes itself, on its own loop with no network
-//! call before the close, so one stalled pass elsewhere (a GitHub read, the session host asleep) never
-//! holds it back. The ticket's session closes it when its work is done (`subject close`), as does the main session;
-//! a merged pull request never closes it: a ticket may open several pull requests, in several repositories, and have
-//! steps left after a merge (a release, a verification, a follow-up run). An idle session on a merged ticket is nudged
-//! toward its next step or `subject close` by the supervisor (`crate::supervisor::tickets`), then the main session is
-//! told; nothing closes it for it. The one fallback here is a documentalist's ticket, which has no pull request: it
-//! closes once its session was idle `tickets.documentalist_close_after_idle` minutes, read only from what overlord
-//! already keeps (its session's profile and `last_activity_ts`, its merge slots). The close goes through
-//! [`tickets::close`] then [`TicketHooks::closed`](super::tickets::TicketHooks::closed), as `subject close` does, so
-//! every close hook runs.
+//! A ticket that closes itself, on its own loop with no network call before the close, so one stalled pass elsewhere (a
+//! GitHub read, the session host asleep) never holds it back. Two kinds close here:
+//! - a ticket whose every pull request link merged, whose session settled and that has no open ask, task link or card
+//!   (`idleness::autoclose`): its work is done. A ticket may open several pull requests, so one merge closes nothing
+//!   while another link is open; a card or link still open on it (a release to wait for, a follow-up) keeps it open;
+//! - a documentalist's ticket, which has no pull request: it closes once its session was idle
+//!   `tickets.documentalist_close_after_idle` minutes, read only from what overlord already keeps (its session's
+//!   profile and `last_activity_ts`, its merge slots).
+//!
+//! Both close through [`tickets::close`] then [`TicketHooks::closed`](super::tickets::TicketHooks::closed), as
+//! `subject close` does, so every close hook runs.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +22,7 @@ use crate::config::stored::{
 };
 use crate::daemon::Loop;
 use crate::daemon::boot::OpenSwarm;
+use crate::idleness::autoclose;
 use crate::merge::slots::ticket_live_slot_sql;
 use crate::store::stored::stored_int;
 use crate::store::tickets::{self, OPEN_TICKET_SQL};
@@ -52,10 +53,26 @@ fn closable_documentalist(db: &Db, key: &str, now: f64, idle: f64) -> Result<Vec
     Ok(slugs)
 }
 
-/// Close every documentalist ticket of `key` whose session went idle, then run the close hooks (the main session is
-/// told nothing). A hook that fails is logged: the close stands, and the main session reads it on the ticket. Returns the
-/// slugs closed.
+/// Close every ticket of `key` whose pull requests all merged and whose session settled (`idleness::autoclose`), and
+/// every documentalist ticket whose session went idle, then run the close hooks (the main session is told nothing). A
+/// hook that fails is logged: the close stands, and the main session reads it on the ticket. Returns the slugs closed.
 pub async fn close_pass(swarm: &Swarm, key: &str, now: f64) -> Result<Vec<String>, Error> {
+    let mut closed = Vec::new();
+    let done = autoclose::candidates(&swarm.db(), key, now)?;
+    for (slug, session) in done {
+        let settled = swarm
+            .host
+            .status(&session)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|pane| pane.status.as_deref() == Some("idle"));
+        let closed_now = autoclose::autoclose(&swarm.db(), key, &slug, settled, now)?;
+        if let Some(c) = closed_now {
+            swarm.tickets.closed(swarm, key, &c).await;
+            closed.push(slug);
+        }
+    }
     let minutes = stored_int(
         &swarm.db(),
         key,
@@ -64,7 +81,6 @@ pub async fn close_pass(swarm: &Swarm, key: &str, now: f64) -> Result<Vec<String
     )?;
     let idle = f64::from(i32::try_from(minutes).unwrap_or(i32::MAX)) * 60.0;
     let slugs = closable_documentalist(&swarm.db(), key, now, idle)?;
-    let mut closed = Vec::with_capacity(slugs.len());
     for slug in slugs {
         let why = format!(
             "closed by {CLOSER}: no pull request, and its documentalist session idle for {minutes} min"

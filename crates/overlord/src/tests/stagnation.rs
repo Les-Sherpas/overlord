@@ -1,6 +1,7 @@
 //! The supervisor's stagnation check (`supervisor::stagnation`): a working session whose run hung, whose command is
-//! retried unchanged or that shows no progress is told to the main session once, escalated once, shown as an open
-//! `stagnant` alert, and cleared when it moves again. A busy compile never reads hung.
+//! retried unchanged or that shows no progress gets one broken-agent `stalled` card, shown as an open `stagnant` alert,
+//! and both clear when it moves again. A ticket whose stop is declared is never weighed. A busy compile never reads
+//! hung.
 #![allow(clippy::assert_is_empty)]
 
 use std::collections::BTreeMap;
@@ -10,12 +11,13 @@ use std::sync::Mutex;
 use crate::processes::files::{Admit, Output, Request, write_admit, write_output, write_request};
 use crate::processes::load::Load;
 use crate::processes::tree::{Leaf, ProcessTrees, TreeReading};
+use crate::store::blockers::{self, BlockerKind, BlockerRow};
 use crate::store::tickets::{NewTicket, add};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::supervisor::stagnation::{StagnationDeps, check};
 use crate::supervisor::tickets::{LiveState, Observed};
 use crate::swarm::alerts::open_alerts;
-use crate::tests::notice_support::{Told, body, head};
+use crate::tests::notice_support::Told;
 use overlord_core::exec::{FakeExec, Ran};
 use overlord_core::state::{iso_millis, parse_ts};
 use overlord_db::{Db, testdb};
@@ -201,7 +203,6 @@ impl Fixture {
             db: &self.db,
             key: KEY,
             now,
-            notify: &self.told,
             observed,
             processes,
             trees: &self.trees,
@@ -224,8 +225,13 @@ impl Fixture {
             .collect()
     }
 
-    fn told(&self) -> Vec<(String, String)> {
-        self.told.sent()
+    /// The open broken-agent `stalled` cards of ticket `a`.
+    fn cards(&self) -> Vec<BlockerRow> {
+        blockers::open_of(&self.db.lock().unwrap(), KEY, "a")
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.kind == BlockerKind::BrokenAgent && c.name == "stalled")
+            .collect()
     }
 }
 
@@ -249,15 +255,14 @@ async fn a_hung_run_raises_exactly_one_notice_with_its_evidence() {
         told.extend(fx.working(t0 + f64::from(minute) * MIN).await);
     }
     assert_eq!(told, ["stalled a"]);
-    let sent = fx.told();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0, "Lead");
     assert!(
-        head(&sent[0]).starts_with("[supervisor] stalled: "),
-        "{}",
-        head(&sent[0])
+        fx.told.sent().is_empty(),
+        "nobody is told: the card is the record"
     );
-    let text = body(&sent[0]);
+    let cards = fx.cards();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].raised_by, "overlord");
+    let text = cards[0].prose.clone();
     assert!(text.contains("AgentA"), "{text}");
     assert!(text.contains(COMMAND), "{text}");
     assert!(text.contains("pid 4242"), "{text}");
@@ -284,8 +289,7 @@ async fn backticks_in_a_runs_output_cannot_close_the_notice_fence() {
     for minute in 2..=13 {
         fx.working(t0 + f64::from(minute) * MIN).await;
     }
-    let sent = fx.told();
-    let text = body(&sent[0]);
+    let text = fx.cards()[0].prose.clone();
     let open = text
         .lines()
         .find(|l| l.ends_with("text") && l.starts_with("``"))
@@ -314,7 +318,7 @@ async fn a_busy_compile_never_reads_hung() {
             Vec::<String>::new()
         );
     }
-    assert!(fx.told().is_empty());
+    assert!(fx.cards().is_empty());
     assert!(fx.alerts().is_empty());
 }
 
@@ -329,7 +333,7 @@ async fn an_idle_tree_that_keeps_printing_is_not_hung() {
         fx.output(now - 5.0, &["still going"]);
         assert_eq!(fx.working(now).await, Vec::<String>::new());
     }
-    assert!(fx.told().is_empty());
+    assert!(fx.cards().is_empty());
 }
 
 #[tokio::test]
@@ -343,7 +347,7 @@ async fn a_run_whose_tree_cannot_be_read_is_never_hung_on_silence_alone() {
             Vec::<String>::new()
         );
     }
-    assert!(fx.told().is_empty());
+    assert!(fx.cards().is_empty());
 }
 
 #[tokio::test]
@@ -359,9 +363,8 @@ async fn the_same_command_rerun_after_a_timeout_is_a_retry_loop_told_once_with_i
     ]);
     assert_eq!(fx.working(t0 + 94.0 * MIN).await, ["stalled a"]);
     assert_eq!(fx.working(t0 + 95.0 * MIN).await, Vec::<String>::new());
-    let sent = fx.told();
-    assert_eq!(sent.len(), 1);
-    let text = body(&sent[0]);
+    assert_eq!(fx.cards().len(), 1);
+    let text = fx.cards()[0].prose.clone();
     assert!(text.contains("re-ran"), "{text}");
     assert!(text.contains("exit 124 (timeout_s 1800)"), "{text}");
     assert!(text.contains("exit 124 (timeout_s 3600)"), "{text}");
@@ -389,11 +392,11 @@ async fn a_rerun_after_an_ordinary_failure_or_of_another_command_is_no_loop() {
         ),
     ]);
     assert_eq!(fx.working(t0 + 13.0 * MIN).await, Vec::<String>::new());
-    assert!(fx.told().is_empty());
+    assert!(fx.cards().is_empty());
 }
 
 #[tokio::test]
-async fn an_episode_is_told_once_and_escalated_once_then_never_again() {
+async fn an_episode_opens_one_card_and_never_a_second_however_long_it_lasts() {
     let fx = Fixture::new();
     let t0 = t0();
     fx.write_session(&[
@@ -401,21 +404,17 @@ async fn an_episode_is_told_once_and_escalated_once_then_never_again() {
         result(t0 + 31.0 * MIN, "c1", "exit code: 124"),
         call(t0 + 32.0 * MIN, "c2", COMMAND, 3600.0),
     ]);
+    let mut told = Vec::new();
     for minute in 33..=33 + 300 {
-        fx.working(t0 + f64::from(minute) * MIN).await;
+        told.extend(fx.working(t0 + f64::from(minute) * MIN).await);
     }
-    let heads: Vec<String> = fx.told().iter().map(|n| head(n).to_owned()).collect();
-    assert_eq!(heads.len(), 2, "{heads:?}");
-    assert!(heads[0].starts_with("[supervisor] stalled: "), "{heads:?}");
-    assert!(
-        heads[1].starts_with("[supervisor] still stalled: "),
-        "{heads:?}"
-    );
-    assert!(fx.told().iter().all(|(to, _)| to == "Lead"));
+    assert_eq!(told, ["stalled a"]);
+    assert_eq!(fx.cards().len(), 1);
+    assert!(fx.told.sent().is_empty());
 }
 
 #[tokio::test]
-async fn a_failed_send_is_told_on_the_next_pass_and_recorded_only_once_sent() {
+async fn a_ticket_whose_stop_is_declared_is_never_weighed_and_is_once_it_is_not() {
     let fx = Fixture::new();
     let t0 = t0();
     fx.write_session(&[
@@ -423,11 +422,36 @@ async fn a_failed_send_is_told_on_the_next_pass_and_recorded_only_once_sent() {
         result(t0 + 31.0 * MIN, "c1", "exit code: 124"),
         call(t0 + 32.0 * MIN, "c2", COMMAND, 3600.0),
     ]);
-    fx.told.fail_next("main session is down");
-    assert_eq!(fx.working(t0 + 33.0 * MIN).await, Vec::<String>::new());
-    assert_eq!(fx.working(t0 + 34.0 * MIN).await, ["stalled a"]);
-    assert_eq!(fx.working(t0 + 35.0 * MIN).await, Vec::<String>::new());
-    assert_eq!(fx.told().len(), 1);
+    let (card, _) = blockers::raise(
+        &fx.db.lock().unwrap(),
+        KEY,
+        &blockers::NewBlocker {
+            slug: "a",
+            kind: BlockerKind::Parked,
+            name: "parked",
+            target: None,
+            prose: "waiting for the user",
+            detail: None,
+            owner: Some("user"),
+            raised_by: "AgentA",
+            next_ts: None,
+            every_s: None,
+        },
+        t0,
+    )
+    .unwrap();
+    assert_eq!(fx.working(t0 + 34.0 * MIN).await, Vec::<String>::new());
+    assert!(fx.cards().is_empty() && fx.alerts().is_empty());
+    blockers::clear(
+        &fx.db.lock().unwrap(),
+        KEY,
+        card,
+        "Lead",
+        "cleared",
+        t0 + 35.0 * MIN,
+    )
+    .unwrap();
+    assert_eq!(fx.working(t0 + 36.0 * MIN).await, ["stalled a"]);
 }
 
 #[tokio::test]
@@ -440,7 +464,7 @@ async fn recovery_clears_the_chip_quietly_and_a_new_episode_is_told_again() {
         fx.working(t0 + f64::from(minute) * MIN).await;
     }
     assert_eq!(fx.alerts().len(), 1);
-    assert_eq!(fx.told().len(), 1);
+    assert_eq!(fx.cards().len(), 1);
     // The run ends and the session carries on: nothing reads stalled, the chip goes, nobody is told.
     std::fs::write(fx.processes().join("s.r1.done"), "{\"code\":1}").unwrap();
     fx.write_session(&[
@@ -450,17 +474,19 @@ async fn recovery_clears_the_chip_quietly_and_a_new_episode_is_told_again() {
     ]);
     assert_eq!(fx.working(t0 + 15.0 * MIN).await, Vec::<String>::new());
     assert!(fx.alerts().is_empty());
-    assert_eq!(fx.told().len(), 1);
-    // Hung again later: a new episode, told again.
+    assert!(fx.cards().is_empty(), "the card clears with the stall");
+    // Hung again later: a new episode, a new card.
     std::fs::remove_file(fx.processes().join("s.r1.done")).unwrap();
     let later = t0 + 20.0 * MIN;
     fx.write_session(&[call(later, "c3", COMMAND, 1800.0)]);
     fx.run(later);
     fx.output(later, &["running 3 tests"]);
+    let mut again = Vec::new();
     for minute in 21..=35 {
-        fx.working(t0 + f64::from(minute) * MIN).await;
+        again.extend(fx.working(t0 + f64::from(minute) * MIN).await);
     }
-    assert_eq!(fx.told().len(), 2);
+    assert_eq!(again, ["stalled a"]);
+    assert_eq!(fx.cards().len(), 1);
     assert_eq!(fx.alerts().len(), 1);
 }
 
@@ -486,12 +512,11 @@ async fn working_fifteen_minutes_with_nothing_to_show_is_told_once_and_a_note_re
         .unwrap();
     assert_eq!(fx.working(t0 + 20.0 * MIN).await, Vec::<String>::new());
     assert_eq!(fx.working(t0 + 28.0 * MIN).await, ["stalled a"]);
-    let sent = fx.told();
-    assert_eq!(sent.len(), 1);
+    assert_eq!(fx.cards().len(), 1);
     assert!(
-        body(&sent[0]).contains("no commit, note, file change"),
+        fx.cards()[0].prose.contains("no commit, note, file change"),
         "{}",
-        body(&sent[0])
+        fx.cards()[0].prose
     );
     assert!(fx.alerts()[0].contains("nothing to show"));
 }
@@ -519,5 +544,5 @@ async fn an_idle_a_waiting_or_a_between_turns_session_is_never_stalled() {
         )
         .unwrap();
     assert_eq!(fx.working(t0 + 300.0 * MIN).await, Vec::<String>::new());
-    assert!(fx.told().is_empty());
+    assert!(fx.cards().is_empty());
 }

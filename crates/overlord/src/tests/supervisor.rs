@@ -17,6 +17,7 @@ use crate::jobs::JobDeps;
 use crate::processes::tree::NoTrees;
 use crate::profile::Profile;
 use crate::rpc::fake::{FakeHost, FakeRpc};
+use crate::store::blockers;
 use crate::store::sessions::{NewSession, add_worker, record_standing};
 use crate::store::tickets::{NewTicket, add};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -25,11 +26,9 @@ use crate::supervisor::incidents::{Incident, incidents};
 use crate::supervisor::pass::{
     INCIDENT_WINDOW, PassDeps, PassOutcome, StagnationSeams, pass_workspace, sessions_of,
 };
-use crate::supervisor::push::{PushDeps, push_text, send_due};
+use crate::supervisor::push::{PushDeps, send_due};
 use crate::supervisor::show::show;
-use crate::supervisor::tickets::{
-    DueKind, IDLE_NUDGE, LiveState, MAIN_WAIT_REMIND, NUDGE_WINDOW, Observed, Ticket, tickets,
-};
+use crate::supervisor::tickets::{LiveState, Observed, Ticket, tickets};
 use crate::swarm::waits::{declare_wait, parse_fact, waits_of};
 use overlord_core::exec::{FakeExec, Ran};
 use overlord_core::state::{iso, iso_millis, parse_ts};
@@ -251,6 +250,68 @@ async fn alerts_the_main_once_per_incident_with_the_error_verbatim() {
     assert_eq!(fx.alerts().len(), 1);
 }
 
+/// The open cards of ticket `a`, as `(kind, name)`.
+fn cards_of_a(fx: &Fixture) -> Vec<(String, String)> {
+    blockers::open_of(&fx.db.lock().unwrap(), KEY, "a")
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.kind.as_str().to_owned(), c.name))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_incident_opens_a_broken_infra_card_on_the_sessions_ticket_and_its_recovery_clears_it() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    write_session(
+        &fx.session,
+        &[turn(t0), error_entry(t0 + 30.0, "429 rate limit exceeded")],
+    );
+    fx.pass(t0 + 60.0).await;
+    assert_eq!(
+        cards_of_a(&fx),
+        [("broken-infra".to_owned(), "provider-incident".to_owned())]
+    );
+    // Seen again: still one card.
+    fx.pass(t0 + 120.0).await;
+    assert_eq!(cards_of_a(&fx).len(), 1);
+    write_session(
+        &fx.session,
+        &[
+            error_entry(t0 + 30.0, "429 rate limit exceeded"),
+            turn(t0 + 150.0),
+        ],
+    );
+    fx.pass(t0 + 180.0).await;
+    assert!(cards_of_a(&fx).is_empty());
+}
+
+#[tokio::test]
+async fn a_session_file_that_ends_on_a_provider_refusal_opens_a_broken_agent_card_until_it_goes_on()
+{
+    let fx = Fixture::new();
+    let t0 = t0();
+    write_session(
+        &fx.session,
+        &[turn(t0), error_entry(t0 + 30.0, "provider returned error")],
+    );
+    fx.pass(t0 + 60.0).await;
+    let cards = cards_of_a(&fx);
+    assert!(
+        cards.contains(&("broken-agent".to_owned(), "provider-refusal".to_owned())),
+        "{cards:?}"
+    );
+    write_session(
+        &fx.session,
+        &[
+            error_entry(t0 + 30.0, "provider returned error"),
+            turn(t0 + 90.0),
+        ],
+    );
+    fx.pass(t0 + 120.0).await;
+    assert!(cards_of_a(&fx).is_empty());
+}
+
 #[tokio::test]
 async fn records_a_recovery_once_and_never_tells_it() {
     let fx = Fixture::new();
@@ -408,38 +469,23 @@ async fn tells_no_session_when_a_session_moves_and_records_the_pass_as_job_state
 
 // ── the pushes, within the pass ─────────────────────────────────────────────────────────────────────────────────────
 
-#[tokio::test]
-async fn sends_a_due_nudge_from_its_template_within_one_pass_and_not_again_inside_the_window() {
-    let fx = Fixture::new().idle_host();
-    write_session(&fx.session, &[turn(t0())]);
-    let now = t0() + IDLE_NUDGE + 60.0;
-    let id = tickets(&fx.db.lock().unwrap(), KEY, now, &Observed::default())
-        .unwrap()
-        .tickets[0]
-        .id
-        .clone()
-        .unwrap();
-    let out = fx.pass(now).await;
-    assert_eq!(out.pushed, [format!("nudge {id} a")]);
-    assert_eq!(out.summary, format!("pushed: nudge {id} a"));
-    assert_eq!(
-        fx.told.sent(),
-        [(
-            "AgentA".to_owned(),
-            format!(
-                "[a] supervisor nudge: {id} a\nfrom overlord\n\n{id} a: idle 11m. Your next step, or a new ETA."
-            )
-        )]
+/// A READY the main session may call, with no progress: due `stuck` a window after `t0`.
+fn stuck_ready(fx: &Fixture) {
+    auto_merge(fx, "yes");
+    exec(
+        fx,
+        "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts) VALUES (?, 'a', 'o/r', 9, 'open', 'branch', 0)",
+        &[&KEY],
     );
-    assert!(fx.pass(now + 60.0).await.pushed.is_empty());
+    request(fx, "abc1234", t0(), "");
 }
 
 #[tokio::test]
 async fn leaves_a_push_that_failed_to_send_due_and_sends_it_on_the_next_pass() {
-    let fx = Fixture::new().idle_host();
-    write_session(&fx.session, &[turn(t0())]);
-    let now = t0() + IDLE_NUDGE + 60.0;
-    fx.told.refuse(Some("rpc AgentA is not running"));
+    let fx = Fixture::new();
+    stuck_ready(&fx);
+    let now = t0() + STUCK;
+    fx.told.refuse(Some("rpc Lead is not running"));
     assert!(fx.pass(now).await.pushed.is_empty());
     fx.told.refuse(None);
     assert_eq!(fx.pass(now + 60.0).await.pushed.len(), 1);
@@ -544,139 +590,11 @@ fn the_facts_are_ages_and_a_ready_stops_counting_once_merged() {
     );
     let merged = ticket_a(&fx, t0 + 900.0, Some(LiveState::Idle));
     assert_eq!((merged.ready, merged.merge), (None, None));
-    // A merge never silences the idle nudge: the ticket stays its session's to go on with or close.
-    assert_eq!(
-        kinds(&ticket_a(
-            &fx,
-            t0 + 900.0 + IDLE_NUDGE,
-            Some(LiveState::Idle)
-        )),
-        ["nudge-idle"]
-    );
-}
-
-#[test]
-fn once_every_pull_request_merged_the_idle_nudge_names_subject_close_and_an_open_one_keeps_the_plain_nudge()
- {
-    let fx = Fixture::new();
-    let t0 = t0();
-    set_turn(&fx, t0);
-    exec(
-        &fx,
-        "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts) VALUES (?, 'a', 'o/r', 9, 'open', 'branch', 0)",
-        &[&KEY],
-    );
-    exec(
-        &fx,
-        "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
-         VALUES (?1, 1, 'o/r', 'main', 9, 'a', 'AgentA', 'h', 'merged', ?2, ?2)",
-        &[&KEY, &t0],
-    );
-    exec(
-        &fx,
-        "INSERT INTO merge_event (workspace, slot_no, ts, kind, detail) VALUES (?, 1, ?, 'merged', 'abc')",
-        &[&KEY, &t0],
-    );
-    let done = ticket_a(&fx, t0 + IDLE_NUDGE, Some(LiveState::Idle));
-    assert_eq!(kinds(&done), ["nudge-idle"]);
-    let text = push_text(&done, DueKind::NudgeIdle);
+    // A merge sends nothing: autoclose and the end-of-turn gate own what follows.
     assert!(
-        text.contains("every pull request of it merged") && text.contains("`subject_close`"),
-        "{text}"
-    );
-    // A second pull request of the ticket, still open: its merge leaves work in flight.
-    exec(
-        &fx,
-        "INSERT INTO task_links (workspace, slug, repo, pr, state, branch, how, seen_ts)
-         VALUES (?, 'a', 'o/r', 10, 'open', 'feat/a', 'branch', ?)",
-        &[&KEY, &t0],
-    );
-    let open = ticket_a(&fx, t0 + IDLE_NUDGE, Some(LiveState::Idle));
-    assert_eq!(kinds(&open), ["nudge-idle"]);
-    assert!(
-        push_text(&open, DueKind::NudgeIdle).ends_with("Your next step, or a new ETA."),
-        "{}",
-        push_text(&open, DueKind::NudgeIdle)
-    );
-}
-
-#[test]
-fn nudges_an_idle_session_once_idle_long_enough_never_while_working_or_its_ready_waits() {
-    let fx = Fixture::new();
-    let t0 = t0();
-    set_turn(&fx, t0);
-    assert!(
-        ticket_a(&fx, t0 + IDLE_NUDGE - 1.0, Some(LiveState::Idle))
+        ticket_a(&fx, t0 + 90_000.0, Some(LiveState::Idle))
             .due
             .is_empty()
-    );
-    let due = ticket_a(&fx, t0 + IDLE_NUDGE, Some(LiveState::Idle)).due;
-    assert_eq!(
-        serde_json::to_value(&due).unwrap(),
-        json!([{ "kind": "nudge-idle", "mark": "AgentA" }])
-    );
-    assert!(
-        ticket_a(&fx, t0 + IDLE_NUDGE, Some(LiveState::Working))
-            .due
-            .is_empty()
-    );
-    assert!(ticket_a(&fx, t0 + IDLE_NUDGE, None).due.is_empty());
-    request(&fx, "abc1234", t0, "");
-    assert!(
-        ticket_a(&fx, t0 + IDLE_NUDGE, Some(LiveState::Idle))
-            .due
-            .is_empty()
-    );
-}
-
-#[test]
-fn a_documentalists_idle_ticket_is_never_nudged_toward_a_pull_request() {
-    let fx = Fixture::new();
-    let t0 = t0();
-    set_turn(&fx, t0);
-    exec(
-        &fx,
-        "UPDATE sessions SET profile='documentalist' WHERE workspace=? AND name='AgentA'",
-        &[&KEY],
-    );
-    assert!(
-        ticket_a(&fx, t0 + IDLE_NUDGE * 20.0, Some(LiveState::Idle))
-            .due
-            .is_empty(),
-        "it idles while the user reads and answers"
-    );
-}
-
-#[test]
-fn an_open_wait_silences_the_idle_nudge_and_a_release_restarts_its_clock() {
-    let fx = Fixture::new();
-    let t0 = t0();
-    set_turn(&fx, t0);
-    exec(
-        &fx,
-        "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES (?, 'a', 'AgentA', 'merged', 'https://github.com/o/r/pull/1', ?)",
-        &[&KEY, &t0],
-    );
-    let held = ticket_a(&fx, t0 + IDLE_NUDGE + 600.0, Some(LiveState::Idle));
-    assert!(held.waiting);
-    assert!(held.due.is_empty());
-    exec(
-        &fx,
-        "UPDATE waits SET released_ts=? WHERE workspace=?",
-        &[&(t0 + 4000.0), &KEY],
-    );
-    assert!(
-        ticket_a(&fx, t0 + 4000.0 + IDLE_NUDGE - 1.0, Some(LiveState::Idle))
-            .due
-            .is_empty()
-    );
-    assert_eq!(
-        kinds(&ticket_a(
-            &fx,
-            t0 + 4000.0 + IDLE_NUDGE,
-            Some(LiveState::Idle)
-        )),
-        ["nudge-idle"]
     );
 }
 
@@ -701,9 +619,9 @@ async fn a_wait_on_the_main_session_holds_off_idle_nudges_until_the_main_session
     let t0 = t0();
     write_session(&fx.session, &[turn(t0)]);
     wait_on_main(&fx, t0 + 1.0);
-    // Idle on that wait past the idle nudge: no nudge, and neither another session's message nor the main session's
+    // Idle on that wait: nothing is sent, and neither another session's message nor the main session's
     // progress note (`?progress`: the answer is still to come) ends it.
-    let late = t0 + MAIN_WAIT_REMIND - 60.0;
+    let late = t0 + 15.0 * 60.0 - 60.0;
     let mut progress = irc(t0 + 650.0, "Lead", "on it");
     progress["details"]["progress"] = json!(true);
     let mut entries = vec![
@@ -713,7 +631,7 @@ async fn a_wait_on_the_main_session_holds_off_idle_nudges_until_the_main_session
         turn(t0 + 651.0),
     ];
     write_session(&fx.session, &entries);
-    for now in [t0 + IDLE_NUDGE + 60.0, late] {
+    for now in [t0 + 11.0 * 60.0, late] {
         assert!(fx.pass(now).await.pushed.is_empty(), "at {now}");
     }
     assert!(ticket_a(&fx, late, Some(LiveState::Idle)).waiting);
@@ -729,11 +647,8 @@ async fn a_wait_on_the_main_session_holds_off_idle_nudges_until_the_main_session
     assert_eq!(waits[0].woken, iso(Some(answer)));
     assert_eq!(waits[0].evidence.as_deref(), Some("Lead answered"));
     assert!(!ticket_a(&fx, answer + 60.0, Some(LiveState::Idle)).waiting);
-    // Idle again long enough, the nudge comes back; nothing told the session its wait ended.
-    let id = ticket_a(&fx, answer, None).id.unwrap();
-    let out = fx.pass(answer + 30.0 + IDLE_NUDGE).await;
-    assert_eq!(out.pushed, [format!("nudge {id} a")]);
-    assert_eq!(fx.told.sent().len(), 1);
+    // Nothing told the session its wait ended, nor the main session of it.
+    assert!(fx.told.sent().is_empty());
 }
 
 #[tokio::test]
@@ -758,78 +673,6 @@ async fn the_users_notice_ends_a_wait_on_the_main_session_and_overlords_own_noti
     let waits = waits_of(&fx.db.lock().unwrap(), KEY, "a").unwrap();
     assert_eq!(waits[0].released, iso(Some(t0 + 180.0)));
     assert_eq!(waits[0].evidence.as_deref(), Some("the user answered"));
-}
-
-#[tokio::test]
-async fn a_wait_on_the_main_session_reminds_the_main_session_once_past_the_ceiling() {
-    let fx = Fixture::new().idle_host();
-    let t0 = t0();
-    write_session(&fx.session, &[turn(t0)]);
-    wait_on_main(&fx, t0);
-    assert!(
-        fx.pass(t0 + MAIN_WAIT_REMIND - 60.0)
-            .await
-            .pushed
-            .is_empty()
-    );
-    let id = ticket_a(&fx, t0, None).id.unwrap();
-    let out = fx.pass(t0 + MAIN_WAIT_REMIND).await;
-    assert_eq!(out.pushed, [format!("blocked {id} a")]);
-    let sent = fx.told.sent();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0, "Lead");
-    assert_eq!(head(&sent[0]), format!("[supervisor] blocked: {id} a"));
-    assert_eq!(
-        body(&sent[0]),
-        format!(
-            "{id} a: AgentA has waited 15m on your answer. Answer it (your message ends its wait), or clear its wait."
-        )
-    );
-    assert!(
-        fx.pass(t0 + MAIN_WAIT_REMIND + 3600.0)
-            .await
-            .pushed
-            .is_empty()
-    );
-    assert!(ticket_a(&fx, t0 + 2.0 * MAIN_WAIT_REMIND, Some(LiveState::Idle)).waiting);
-}
-
-#[test]
-fn holds_one_nudge_per_session_per_window_and_escalates_after_two_ignored_ones_until_the_session_moves()
- {
-    let fx = Fixture::new();
-    let idle = Some(LiveState::Idle);
-    let t0 = t0();
-    set_turn(&fx, t0);
-    let first = t0 + IDLE_NUDGE;
-    pushed(&fx, "nudge", "AgentA", first);
-    assert!(
-        ticket_a(&fx, first + NUDGE_WINDOW - 1.0, idle)
-            .due
-            .is_empty()
-    );
-    assert_eq!(
-        kinds(&ticket_a(&fx, first + NUDGE_WINDOW, idle)),
-        ["nudge-idle"]
-    );
-    pushed(&fx, "nudge", "AgentA", first + NUDGE_WINDOW);
-    let later = first + 2.0 * NUDGE_WINDOW;
-    let escalate = ticket_a(&fx, later, idle).due;
-    assert_eq!(escalate.len(), 1);
-    assert_eq!(escalate[0].kind.as_str(), "escalate");
-    assert_eq!(
-        escalate[0].mark,
-        format!("AgentA@{}", iso(Some(t0)).unwrap())
-    );
-    pushed(&fx, "escalate", &escalate[0].mark, later);
-    assert!(ticket_a(&fx, later + 60.0, idle).due.is_empty());
-    // A turn after the nudges: none of them is ignored any more, and the next nudge waits for a new idle stretch.
-    set_turn(&fx, later + 120.0);
-    assert_eq!(ticket_a(&fx, later + 180.0, idle).nudges.ignored, 0);
-    assert_eq!(
-        kinds(&ticket_a(&fx, later + 120.0 + IDLE_NUDGE, idle)),
-        ["nudge-idle"]
-    );
 }
 
 #[test]
@@ -1241,51 +1084,6 @@ async fn send(fx: &Fixture, now: f64) -> Vec<crate::supervisor::push::Push> {
 }
 
 #[tokio::test]
-async fn sends_nothing_before_it_is_due_sends_and_records_it_once_due_then_not_again_inside_the_window()
- {
-    let fx = Fixture::new();
-    let t0 = t0();
-    set_turn(&fx, t0);
-    assert!(send(&fx, t0 + 60.0).await.is_empty());
-    let out = send(&fx, t0 + IDLE_NUDGE).await;
-    let id = ticket_a(&fx, t0, None).id;
-    assert_eq!(
-        serde_json::to_value(&out).unwrap(),
-        json!([{
-            "at": iso(Some(t0 + IDLE_NUDGE)),
-            "id": id,
-            "kind": "nudge",
-            "mark": "AgentA",
-            "slug": "a",
-            "text": format!("{} a: idle 10m. Your next step, or a new ETA.", id.clone().unwrap()),
-            "to": "AgentA",
-        }])
-    );
-    let sent = fx.told.sent();
-    assert_eq!(sent[0].0, "AgentA");
-    assert_eq!(
-        sent[0].1.lines().take(2).collect::<Vec<_>>(),
-        [
-            format!("[a] supervisor nudge: {} a", id.unwrap()),
-            "from overlord".to_owned()
-        ]
-    );
-    let stored: (String, String) = fx
-        .db
-        .lock()
-        .unwrap()
-        .conn()
-        .query_row(
-            "SELECT kind, session FROM supervisor_pushes WHERE workspace=?",
-            [KEY],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(stored, ("nudge".to_owned(), "AgentA".to_owned()));
-    assert!(send(&fx, t0 + IDLE_NUDGE + 60.0).await.is_empty());
-}
-
-#[tokio::test]
 async fn tells_the_main_of_one_ticket_by_its_id_then_its_slug() {
     let fx = Fixture::new();
     let t0 = t0();
@@ -1308,21 +1106,6 @@ async fn tells_the_main_of_one_ticket_by_its_id_then_its_slug() {
     assert_eq!(sent[0].0, "Lead");
 }
 
-#[tokio::test]
-async fn nudges_a_session_idle_on_two_tickets_once_not_once_per_ticket() {
-    let fx = Fixture::new();
-    let t0 = t0();
-    ticket(&fx.db.lock().unwrap(), "b", "AgentA", t0);
-    set_turn(&fx, t0);
-    let slugs: Vec<String> = send(&fx, t0 + IDLE_NUDGE)
-        .await
-        .into_iter()
-        .map(|p| p.slug)
-        .collect();
-    assert_eq!(slugs, ["a"]);
-    assert!(send(&fx, t0 + IDLE_NUDGE + 60.0).await.is_empty());
-}
-
 /// The pushes' `[tag] subject` lines, in send order.
 fn push_heads(fx: &Fixture) -> Vec<String> {
     fx.told.sent().iter().map(|n| head(n).to_owned()).collect()
@@ -1330,38 +1113,76 @@ fn push_heads(fx: &Fixture) -> Vec<String> {
 
 #[tokio::test]
 async fn a_push_sent_but_not_recorded_goes_out_again() {
-    // An idle nudge, then a stuck tell: each send lands, then its record fails once, so it is still due next pass.
-    for (tell, prefix) in [
-        (false, "[a] supervisor nudge: "),
-        (true, "[supervisor] stuck: "),
-    ] {
+    // A stuck tell: the send lands, then its record fails once, so it is still due next pass.
+    let fx = Fixture::new();
+    stuck_ready(&fx);
+    let now = t0() + STUCK;
+    exec(
+        &fx,
+        "CREATE TEMP TRIGGER busy BEFORE INSERT ON supervisor_pushes BEGIN SELECT RAISE(ABORT, 'database is locked'); END",
+        &[],
+    );
+    assert!(send(&fx, now).await.is_empty());
+    let first = push_heads(&fx);
+    exec(&fx, "DROP TRIGGER busy", &[]);
+    send(&fx, now + 60.0).await;
+    let all = push_heads(&fx);
+    assert_eq!(all[first.len()..], first[..]);
+    assert!(
+        first.iter().any(|t| t.starts_with("[supervisor] stuck: ")),
+        "{first:?}"
+    );
+}
+
+/// A parked card on ticket `a`, raised by its session; its id.
+fn park(fx: &Fixture) -> i64 {
+    use crate::store::blockers::{BlockerKind, NewBlocker, raise};
+    raise(
+        &fx.db.lock().unwrap(),
+        KEY,
+        &NewBlocker {
+            slug: "a",
+            kind: BlockerKind::Parked,
+            name: "parked",
+            target: None,
+            prose: "waiting for the user",
+            detail: None,
+            owner: Some("user"),
+            raised_by: "AgentA",
+            next_ts: None,
+            every_s: None,
+        },
+        t0(),
+    )
+    .unwrap()
+    .0
+}
+
+#[test]
+fn a_ticket_whose_stop_a_card_or_a_task_link_records_is_never_stuck_or_ci_red() {
+    let late = t0() + 3600.0;
+    let idle = Some(LiveState::Idle);
+    let red: fn(&Fixture) = |fx| red_slot(fx, t0(), 0);
+    let stuck: fn(&Fixture) = stuck_ready;
+    for (setup, kind) in [(stuck, "stuck"), (red, "ci-red-nudge")] {
         let fx = Fixture::new();
-        let t0 = t0();
-        let now = if tell {
-            auto_merge(&fx, "yes");
-            exec(
-                &fx,
-                "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts) VALUES (?, 'a', 'o/r', 9, 'open', 'branch', 0)",
-                &[&KEY],
-            );
-            request(&fx, "abc1234", t0, "");
-            t0 + STUCK
-        } else {
-            set_turn(&fx, t0);
-            t0 + IDLE_NUDGE
-        };
+        set_turn(&fx, t0());
+        setup(&fx);
+        assert_eq!(kinds(&ticket_a(&fx, late, idle)), [kind]);
+        // A parked card records the stop: silent.
+        let card = park(&fx);
+        assert!(ticket_a(&fx, late, idle).due.is_empty(), "{kind}");
+        // Cleared, it is due again.
+        blockers::clear(&fx.db.lock().unwrap(), KEY, card, "Lead", "cleared", late).unwrap();
+        assert_eq!(kinds(&ticket_a(&fx, late, idle)), [kind]);
+        // An open task link does the same.
+        ticket(&fx.db.lock().unwrap(), "b", "AgentA", t0());
         exec(
             &fx,
-            "CREATE TEMP TRIGGER busy BEFORE INSERT ON supervisor_pushes BEGIN SELECT RAISE(ABORT, 'database is locked'); END",
-            &[],
+            "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts) VALUES (?, 'a', 'b', 'r', 'AgentA', ?)",
+            &[&KEY, &t0()],
         );
-        assert!(send(&fx, now).await.is_empty());
-        let first = push_heads(&fx);
-        exec(&fx, "DROP TRIGGER busy", &[]);
-        send(&fx, now + 60.0).await;
-        let all = push_heads(&fx);
-        assert_eq!(all[first.len()..], first[..], "{prefix}");
-        assert!(first.iter().any(|t| t.starts_with(prefix)), "{first:?}");
+        assert!(ticket_a(&fx, late, idle).due.is_empty(), "{kind}");
     }
 }
 

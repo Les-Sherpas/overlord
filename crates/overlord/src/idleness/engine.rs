@@ -1,1 +1,1748 @@
-//! The engine that settles the named cases: reads each case's proof, clears the card that ended and wakes its holder. Owned by slice W.
+//! The engine: one pass, `blockers`, that keeps the Blockers cards and task links true (spec "Named 2c cases", "What
+//! Overlord does per group"). Each round, per workspace:
+//!
+//! 1. a closed ticket's open cards end (`ticket-closed`) and its links resolve, and nobody is woken;
+//! 2. Overlord opens the D3 cards its own `waiting_on` derives (`wait-pr-checks-done`, `wait-pool-review-done`,
+//!    `wait-pr-merged`);
+//! 3. every open built-in `wait` card is decided from facts ([`decide`]); one that ended is cleared and its holder woken;
+//! 4. every due probe card runs its probe ([`super::probes`]);
+//! 5. every link whose target ticket closed resolves, and its waiter is woken.
+//!
+//! Slice W of docs/plans/2026-12-17-agent-idleness.md owns this file.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use overlord_core::Error;
+use overlord_core::exec::Exec;
+use overlord_core::github::{PrChecks, PrState};
+use overlord_core::state::iso;
+
+use crate::ci_main::github::RunRef;
+use crate::config::stored::{
+    PROBE_BROKEN_RUNS, PROBE_BROKEN_RUNS_SETTING, PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING,
+};
+use crate::daemon::boot::Pass;
+use crate::idleness::cases::{Case, parse_datetime, parse_window};
+use crate::idleness::probes::{ProbeRun, run_probe};
+use crate::idleness::readers::{self, ChecksVerdict, RunStatus};
+use crate::idleness::records::open_broken;
+use crate::merge::attach::repo_auth;
+use crate::node::link::Links;
+use crate::notice::{Notice, OVERLORD, UNTRUSTED_NOTE, tell, untrusted};
+use crate::rpc::backend::BoxFuture;
+use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker, ProbeRow};
+use crate::store::stored::stored_int;
+use crate::store::task_deps;
+use crate::store::task_link_checks::checks_of;
+use crate::store::task_links::{LinkState, links_of, primary_pr};
+use crate::store::tickets::{self, Ticket, record_of};
+use crate::swarm::Swarm;
+use crate::swarm::pr_facts::PR_TTL_SECONDS;
+use crate::swarm::waiting_on::{WaitingKind, waiting_on};
+use crate::swarm::waits::Ship;
+
+/// Where a merge slot stands, for `wait-pr-merged`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeFact {
+    /// Not merged yet: preparing, called, busy, or waiting for the call.
+    Pending,
+    /// Every pull request of the ticket merged.
+    Merged,
+    /// The slot's call ran out.
+    Expired,
+}
+
+/// What [`decide`] reads: the facts one card's case needs, already read. A field a case does not use stays `None`; a
+/// fact that could not be read stays `None` too, and the card holds.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CaseFacts {
+    /// The held ticket.
+    pub slug: String,
+    /// The card's `target`.
+    pub target: Option<String>,
+    /// The card's pull request link as the store holds it (`pr-checks-done`).
+    pub link: Option<LinkState>,
+    /// The checks of the pull request head (`pr-checks-done`) or of the merge commit (`trunk-checks-done`).
+    pub checks: Option<ChecksVerdict>,
+    /// The Actions run (`run-done`).
+    pub run: Option<RunStatus>,
+    /// The reviewer's current task, `Some(None)` for a reviewer with no task (`agent-review-done`).
+    pub reviewer_head: Option<Option<String>>,
+    /// A review request of the ticket is waiting or assigned (`pool-review-done`).
+    pub pool_open: Option<bool>,
+    pub merge: Option<MergeFact>,
+    /// The outside pull request's state and merge commit (`outside-pr-merged`).
+    pub pr: Option<(PrState, Option<String>)>,
+    pub node_online: Option<bool>,
+    /// The commit runs where it ships (`overlord-live`).
+    pub live: Option<bool>,
+}
+
+/// What a decision says about a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settled {
+    Holds,
+    /// The wait is over: the outcome word, and what to tell the holder beside it.
+    Ended(String, Option<String>),
+}
+
+fn ended(outcome: &str) -> Settled {
+    Settled::Ended(outcome.to_owned(), None)
+}
+
+fn ended_with(outcome: &str, detail: String) -> Settled {
+    Settled::Ended(outcome.to_owned(), Some(detail))
+}
+
+/// `https://github.com/o/r/pull/7` as `o/r#7`.
+fn pr_label(url: &str) -> String {
+    url.strip_prefix("https://github.com/")
+        .and_then(|rest| {
+            let (repo, n) = rest.split_once("/pull/")?;
+            Some(format!("{repo}#{n}"))
+        })
+        .unwrap_or_else(|| url.to_owned())
+}
+
+fn verdict(checks: Option<&ChecksVerdict>) -> Settled {
+    match checks {
+        Some(ChecksVerdict::Passed) => ended("passed"),
+        Some(ChecksVerdict::Failed(name)) => ended_with("failed", name.clone()),
+        Some(ChecksVerdict::Pending) | None => Settled::Holds,
+    }
+}
+
+/// Whether `case` ends: pure over the facts already read, so each case and outcome is a unit test.
+pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
+    match case {
+        Case::PrChecksDone => match facts.link {
+            Some(LinkState::Merged) => ended("merged"),
+            Some(LinkState::Closed) => ended("closed"),
+            _ => verdict(facts.checks.as_ref()),
+        },
+        Case::TrunkChecksDone => verdict(facts.checks.as_ref()),
+        Case::RunDone => match &facts.run {
+            Some(RunStatus::Passed) => ended("passed"),
+            Some(RunStatus::Failed(why)) => ended_with("failed", why.clone()),
+            Some(RunStatus::Running) | None => Settled::Holds,
+        },
+        Case::AgentReviewDone => match &facts.reviewer_head {
+            Some(head) if head.as_deref() != Some(facts.slug.as_str()) => ended("reviewed"),
+            _ => Settled::Holds,
+        },
+        Case::PoolReviewDone => match facts.pool_open {
+            Some(false) => ended("reviewed"),
+            _ => Settled::Holds,
+        },
+        Case::PrMerged => match facts.merge {
+            Some(MergeFact::Merged) => ended("merged"),
+            Some(MergeFact::Expired) => ended("expired"),
+            Some(MergeFact::Pending) | None => Settled::Holds,
+        },
+        Case::OutsidePrMerged => {
+            let label = facts.target.as_deref().map_or_else(String::new, pr_label);
+            match &facts.pr {
+                Some((PrState::Merged, sha)) => {
+                    let sha7 = sha.as_deref().map_or("", crate::sha::short);
+                    ended_with("merged", format!("{label} merged ({sha7})"))
+                }
+                Some((PrState::Closed, _)) => {
+                    ended_with("closed", format!("{label} closed without merge"))
+                }
+                Some((PrState::Open, _)) | None => Settled::Holds,
+            }
+        }
+        Case::OverlordLive => match facts.live {
+            Some(true) => ended("live"),
+            _ => Settled::Holds,
+        },
+        Case::NodeOnline => match facts.node_online {
+            Some(true) => ended("online"),
+            _ => Settled::Holds,
+        },
+        Case::DatetimeReached => match facts.target.as_deref().map(parse_datetime) {
+            Some(Ok(at)) if now >= at => ended("reached"),
+            _ => Settled::Holds,
+        },
+        Case::WindowOpened => match facts.target.as_deref().map(parse_window) {
+            Some(Ok(window)) => match window.next(now) {
+                Some((open, close)) if open <= now => ended_with(
+                    "opened",
+                    format!("open until {}", iso(Some(close)).unwrap_or_default()),
+                ),
+                Some(_) => Settled::Holds,
+                None => ended_with("closed", "the window has already closed".to_owned()),
+            },
+            _ => Settled::Holds,
+        },
+        // A probe card ends on its script's exit, not on a fact ([`run_probes`]).
+        Case::Probe(_) => Settled::Holds,
+    }
+}
+
+/// Whether reading `case` asks GitHub or an outside system: read at most once per [`PR_TTL_SECONDS`] per card.
+fn networked(case: &Case) -> bool {
+    matches!(
+        case,
+        Case::TrunkChecksDone | Case::RunDone | Case::OutsidePrMerged | Case::OverlordLive
+    )
+}
+
+/// What the engine reads from outside the store, and how a probe runs; a test fakes it.
+pub trait EngineOps: Send + Sync + std::fmt::Debug {
+    /// The checks on `sha` of `repo`.
+    fn commit_checks<'a>(
+        &'a self,
+        s: &'a Swarm,
+        key: &'a str,
+        repo: &'a str,
+        sha: &'a str,
+    ) -> BoxFuture<'a, ChecksVerdict>;
+    fn run_status<'a>(
+        &'a self,
+        s: &'a Swarm,
+        key: &'a str,
+        repo: &'a str,
+        run_id: u64,
+    ) -> BoxFuture<'a, RunStatus>;
+    /// The pull request at `url`: its state and merge commit.
+    fn pr_state<'a>(
+        &'a self,
+        s: &'a Swarm,
+        key: &'a str,
+        url: &'a str,
+    ) -> BoxFuture<'a, (PrState, Option<String>)>;
+    /// Whether the overlord commit `sha` runs where it ships; none when GitHub cannot say.
+    fn sha_live<'a>(&'a self, s: &'a Swarm, sha: &'a str) -> BoxFuture<'a, Option<bool>>;
+    fn node_online(&self, node: &str) -> bool;
+    fn probe<'a>(
+        &'a self,
+        s: &'a Swarm,
+        key: &'a str,
+        slug: &'a str,
+        probe: &'a ProbeRow,
+        timeout_s: u32,
+    ) -> BoxFuture<'a, ProbeRun>;
+}
+
+/// Production's: `gh` through `exec`, the nodes' uplinks.
+#[derive(Debug)]
+pub struct RealOps {
+    exec: Arc<dyn Exec>,
+    links: Arc<Links>,
+}
+
+impl RealOps {
+    pub fn new(exec: Arc<dyn Exec>, links: Arc<Links>) -> RealOps {
+        RealOps { exec, links }
+    }
+}
+
+impl EngineOps for RealOps {
+    fn commit_checks<'a>(
+        &'a self,
+        s: &'a Swarm,
+        key: &'a str,
+        repo: &'a str,
+        sha: &'a str,
+    ) -> BoxFuture<'a, ChecksVerdict> {
+        Box::pin(async move {
+            let auth = repo_auth(&s.db, &self.exec, &s.github, key, repo).await?;
+            readers::commit_checks(self.exec.as_ref(), auth.env(), repo, sha).await
+        })
+    }
+
+    fn run_status<'a>(
+        &'a self,
+        s: &'a Swarm,
+        key: &'a str,
+        repo: &'a str,
+        run_id: u64,
+    ) -> BoxFuture<'a, RunStatus> {
+        Box::pin(async move {
+            let auth = repo_auth(&s.db, &self.exec, &s.github, key, repo).await?;
+            readers::run_status(self.exec.as_ref(), auth.env(), repo, run_id).await
+        })
+    }
+
+    fn pr_state<'a>(
+        &'a self,
+        s: &'a Swarm,
+        key: &'a str,
+        url: &'a str,
+    ) -> BoxFuture<'a, (PrState, Option<String>)> {
+        Box::pin(async move {
+            let pr = s.github.url_pr(&self.exec, url).await?;
+            let (mut state, mut sha) = (pr.state, pr.merge_sha);
+            // A pull request merged in a train is closed on GitHub with a comment: it is merged all the same.
+            if state == PrState::Closed {
+                let trains = crate::merge::train::merged_in_train_commits(&s.db(), key)?;
+                if let Some(commit) = trains.get(&url.to_lowercase()) {
+                    state = PrState::Merged;
+                    sha = Some(commit.clone());
+                }
+            }
+            Ok((state, sha))
+        })
+    }
+
+    fn sha_live<'a>(&'a self, s: &'a Swarm, sha: &'a str) -> BoxFuture<'a, Option<bool>> {
+        Box::pin(async move {
+            let ship = Ship::of(&s.env, &s.github).await;
+            let (exec, sha) = (Arc::clone(&self.exec), sha.to_owned());
+            tokio::task::spawn_blocking(move || ship.sha_live(exec.as_ref(), &sha))
+                .await
+                .map_err(Error::internal)
+        })
+    }
+
+    fn node_online(&self, node: &str) -> bool {
+        self.links.live().iter().any(|n| n.name == node && n.online)
+    }
+
+    fn probe<'a>(
+        &'a self,
+        s: &'a Swarm,
+        key: &'a str,
+        slug: &'a str,
+        probe: &'a ProbeRow,
+        timeout_s: u32,
+    ) -> BoxFuture<'a, ProbeRun> {
+        Box::pin(
+            async move { Ok(run_probe(s, self.links.as_ref(), key, slug, probe, timeout_s).await) },
+        )
+    }
+}
+
+/// What the pass remembers between rounds: when each card's outside fact was last read.
+#[derive(Debug, Default)]
+pub struct Memory {
+    read: HashMap<i64, f64>,
+}
+
+/// The boot loop's `blockers` pass.
+#[derive(Debug)]
+pub struct BlockersPass {
+    ops: Arc<dyn EngineOps>,
+    memory: Memory,
+}
+
+impl BlockersPass {
+    pub fn new(exec: Arc<dyn Exec>, links: Arc<Links>) -> BlockersPass {
+        BlockersPass::with_ops(Arc::new(RealOps::new(exec, links)))
+    }
+
+    pub fn with_ops(ops: Arc<dyn EngineOps>) -> BlockersPass {
+        BlockersPass {
+            ops,
+            memory: Memory::default(),
+        }
+    }
+}
+
+impl Pass for BlockersPass {
+    fn run<'a>(&'a mut self, s: &'a Swarm) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            settle_all(s, self.ops.as_ref(), &mut self.memory, s.now()).await;
+            Ok(())
+        })
+    }
+}
+
+/// Settle every workspace's cards and links. A workspace that fails is logged and the next one runs.
+pub async fn settle_all(s: &Swarm, ops: &dyn EngineOps, memory: &mut Memory, now: f64) {
+    let keys = match crate::store::workspaces::workspace_keys(&s.db()) {
+        Ok(keys) => keys,
+        Err(e) => {
+            tracing::info!("blockers: {}", e.message());
+            return;
+        }
+    };
+    for key in keys {
+        if let Err(e) = settle_workspace(s, ops, memory, &key, now).await {
+            tracing::info!("blockers: {key}: {}", e.message());
+        }
+    }
+}
+
+async fn settle_workspace(
+    s: &Swarm,
+    ops: &dyn EngineOps,
+    memory: &mut Memory,
+    key: &str,
+    now: f64,
+) -> Result<(), Error> {
+    let all = tickets::list(&s.db(), key)?;
+    let by_slug: HashMap<&str, &Ticket> = all.iter().map(|t| (t.slug.as_str(), t)).collect();
+    let closed = |slug: &str| by_slug.get(slug).is_none_or(|t| t.closed.is_some());
+
+    close_records_of_closed(s, key, &closed, now)?;
+    raise_derived(s, key, &all, now)?;
+
+    let open = blockers::open_all(&s.db(), key)?;
+    let ids: HashSet<i64> = open.iter().map(|c| c.id).collect();
+    memory.read.retain(|id, _| ids.contains(id));
+    for card in open.iter().filter(|c| c.kind == BlockerKind::Wait) {
+        if matches!(Case::parse(&card.name), Ok(Case::Probe(_))) {
+            continue;
+        }
+        if let Err(e) = settle_card(s, ops, memory, key, card, now).await {
+            tracing::info!("blockers: {key} B{}: {}", card.id, e.message());
+        }
+    }
+    run_probes(s, ops, key, &open, now).await?;
+    resolve_links(s, key, &by_slug, now).await
+}
+
+/// A closed ticket's open cards end and its open links resolve, quietly: nobody is left to wake.
+fn close_records_of_closed(
+    s: &Swarm,
+    key: &str,
+    closed: &dyn Fn(&str) -> bool,
+    now: f64,
+) -> Result<(), Error> {
+    let db = s.db();
+    for card in blockers::open_all(&db, key)? {
+        if closed(&card.slug) {
+            blockers::clear(&db, key, card.id, "overlord", "ticket-closed", now)?;
+        }
+    }
+    for dep in task_deps::open_all(&db, key)? {
+        if closed(&dep.slug) {
+            task_deps::resolve(&db, key, &dep.slug, &dep.on_slug, "ticket-closed", now)?;
+        }
+    }
+    Ok(())
+}
+
+/// The case Overlord opens for a derived wait, and the sentence its card shows (D3).
+fn derived_case(kind: WaitingKind) -> Option<Case> {
+    match kind {
+        WaitingKind::CiRunning => Some(Case::PrChecksDone),
+        WaitingKind::ReviewWaiting | WaitingKind::InReview => Some(Case::PoolReviewDone),
+        WaitingKind::MergePreparing | WaitingKind::MergeCalled | WaitingKind::BaseBusy => {
+            Some(Case::PrMerged)
+        }
+        _ => None,
+    }
+}
+
+/// Open the card of every ticket whose `waiting_on` derives a wait that has none.
+fn raise_derived(s: &Swarm, key: &str, all: &[Ticket], now: f64) -> Result<(), Error> {
+    let db = s.db();
+    for (slug, wait) in waiting_on(&db, key, all, now)? {
+        let Some(case) = derived_case(wait.kind) else {
+            continue;
+        };
+        let prose = if wait.detail.is_empty() {
+            &wait.text
+        } else {
+            &wait.detail
+        };
+        blockers::raise(
+            &db,
+            key,
+            &NewBlocker {
+                slug: &slug,
+                kind: BlockerKind::Wait,
+                name: &case.name(),
+                target: None,
+                prose,
+                detail: None,
+                owner: None,
+                raised_by: "overlord",
+                next_ts: None,
+                every_s: None,
+            },
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+/// `(o/r, n)` of `https://github.com/o/r/pull/<n>`, the repository lowercased as `task_links` stores it.
+fn pr_ref(url: &str) -> Option<(String, i64)> {
+    let rest = url.trim_end_matches('/').split_once("github.com/")?.1;
+    let (repo, n) = rest.rsplit_once("/pull/")?;
+    Some((repo.to_lowercase(), n.parse().ok()?))
+}
+
+/// `o/r` of `https://github.com/o/r/actions/runs/<id>`.
+fn run_repo(url: &str) -> Option<&str> {
+    let rest = url.split_once("github.com/")?.1;
+    Some(rest.split_once("/actions/")?.0)
+}
+
+/// Read what `case` needs for `card`. The store's facts are read at once; the outside ones through `ops`.
+async fn read_facts(
+    s: &Swarm,
+    ops: &dyn EngineOps,
+    key: &str,
+    card: &BlockerRow,
+    case: &Case,
+) -> Result<CaseFacts, Error> {
+    let mut facts = CaseFacts {
+        slug: card.slug.clone(),
+        target: card.target.clone(),
+        ..CaseFacts::default()
+    };
+    let target = card.target.as_deref();
+    match case {
+        Case::PrChecksDone => {
+            let db = s.db();
+            let pr = match target.and_then(pr_ref) {
+                Some(pr) => Some(pr),
+                None => primary_pr(&db, key, &card.slug)?,
+            };
+            let link = match pr {
+                Some((repo, n)) => links_of(&db, key, &card.slug)?
+                    .into_iter()
+                    .find(|l| l.pr == Some(n) && l.repo.eq_ignore_ascii_case(&repo)),
+                None => None,
+            };
+            if let Some(link) = link {
+                let link_id = link.link_id;
+                facts.link = Some(link.state);
+                facts.checks = match crate::merge::ci::link_verdict(&db, key, link_id)? {
+                    Some(PrChecks::Pass) => Some(ChecksVerdict::Passed),
+                    Some(PrChecks::Pending) => Some(ChecksVerdict::Pending),
+                    Some(PrChecks::Fail) => {
+                        let name = checks_of(&db, key, link_id)?
+                            .and_then(|(_, checks)| {
+                                checks
+                                    .into_iter()
+                                    .find(|c| c.state == overlord_core::github::CheckState::Fail)
+                            })
+                            .map_or_else(String::new, |c| c.check.name);
+                        Some(ChecksVerdict::Failed(name))
+                    }
+                    Some(PrChecks::None) | None => None,
+                };
+            }
+        }
+        Case::TrunkChecksDone => {
+            let merged = {
+                let db = s.db();
+                let Some((repo, n)) = target.and_then(pr_ref) else {
+                    return Ok(facts);
+                };
+                links_of(&db, key, &card.slug)?
+                    .into_iter()
+                    .find(|l| l.pr == Some(n) && l.repo.eq_ignore_ascii_case(&repo))
+                    .and_then(|l| l.merge_sha.map(|sha| (l.repo, sha)))
+            };
+            if let Some((repo, sha)) = merged {
+                facts.checks = Some(ops.commit_checks(s, key, &repo, &sha).await?);
+            }
+        }
+        Case::RunDone => {
+            if let (Some(url), Some(run)) = (target, target.and_then(RunRef::parse))
+                && let Some(repo) = run_repo(url)
+            {
+                facts.run = Some(ops.run_status(s, key, repo, run.run_id).await?);
+            }
+        }
+        Case::AgentReviewDone => {
+            if let Some(reviewer) = target {
+                facts.reviewer_head = Some(readers::reviewer_head(&s.db(), key, reviewer)?);
+            }
+        }
+        Case::PoolReviewDone => {
+            facts.pool_open = Some(
+                crate::reviewer::requests::open_requests(&s.db(), key)?
+                    .iter()
+                    .any(|r| r.slug == card.slug),
+            );
+        }
+        Case::PrMerged => {
+            let db = s.db();
+            let links = links_of(&db, key, &card.slug)?;
+            let all_merged = links.iter().any(|l| l.state == LinkState::Merged)
+                && !links.iter().any(|l| l.state.is_left());
+            facts.merge = Some(if all_merged {
+                MergeFact::Merged
+            } else if crate::merge::slots::live_slots(&db, key)?
+                .into_iter()
+                .filter(|slot| slot.slug == card.slug)
+                .max_by_key(|slot| slot.slot_no)
+                .is_some_and(|slot| slot.state == crate::merge::slots::SlotState::Expired)
+            {
+                // Read off the slot itself: `waiting_on` would name this very card first, never the expiry.
+                MergeFact::Expired
+            } else {
+                MergeFact::Pending
+            });
+        }
+        Case::OutsidePrMerged => {
+            if let Some(url) = target {
+                facts.pr = Some(ops.pr_state(s, key, url).await?);
+            }
+        }
+        Case::NodeOnline => {
+            facts.node_online = target.map(|n| ops.node_online(n));
+        }
+        Case::OverlordLive => {
+            if let Some(sha) = target {
+                facts.live = ops.sha_live(s, sha).await?;
+            }
+        }
+        Case::DatetimeReached | Case::WindowOpened | Case::Probe(_) => {}
+    }
+    Ok(facts)
+}
+
+async fn settle_card(
+    s: &Swarm,
+    ops: &dyn EngineOps,
+    memory: &mut Memory,
+    key: &str,
+    card: &BlockerRow,
+    now: f64,
+) -> Result<(), Error> {
+    let case = Case::parse(&card.name)?;
+    // A moment or a window is read off the card: it looks again at `next_ts`.
+    if matches!(case, Case::DatetimeReached | Case::WindowOpened)
+        && card.next_ts.is_some_and(|at| at > now)
+    {
+        return Ok(());
+    }
+    if networked(&case) {
+        if memory
+            .read
+            .get(&card.id)
+            .is_some_and(|at| now - at < PR_TTL_SECONDS)
+        {
+            return Ok(());
+        }
+        memory.read.insert(card.id, now);
+    }
+    let facts = read_facts(s, ops, key, card, &case).await?;
+    if let Settled::Ended(outcome, detail) = decide(&case, &facts, now) {
+        let cleared = blockers::clear(&s.db(), key, card.id, "overlord", &outcome, now)?;
+        if cleared {
+            wake(s, key, card, &outcome, detail.as_deref(), now).await;
+        }
+    }
+    Ok(())
+}
+
+/// Tell the session that holds `slug` `subject` (a notice from Overlord, the detail fenced as data); whether it went.
+async fn tell_holder(
+    s: &Swarm,
+    key: &str,
+    slug: &str,
+    subject: &str,
+    detail: Option<&str>,
+) -> bool {
+    let record = match record_of(&s.db(), key, slug) {
+        Ok(record) => record,
+        Err(e) => {
+            tracing::info!("blockers: {key} {slug}: {}", e.message());
+            return false;
+        }
+    };
+    let Some(session) = record.session else {
+        return false;
+    };
+    let body = detail.map_or_else(String::new, |d| {
+        format!("{UNTRUSTED_NOTE}\n{}", untrusted("blocker", d))
+    });
+    let notice = Notice {
+        tag: slug,
+        subject,
+        from: OVERLORD,
+        body: &body,
+    };
+    match tell(s.notify.as_ref(), &session, &notice).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::info!("blockers: {key} {slug}: tell {session}: {}", e.message());
+            false
+        }
+    }
+}
+
+/// Tell the holder `card` ended (`[<slug>] B<id> <case slug> ended: <outcome>`, the detail below it), then record that.
+pub async fn wake(
+    s: &Swarm,
+    key: &str,
+    card: &BlockerRow,
+    outcome: &str,
+    detail: Option<&str>,
+    now: f64,
+) {
+    let case = Case::parse(&card.name).map_or_else(|_| card.name.clone(), |c| c.slug());
+    let subject = format!("B{} {case} ended: {outcome}", card.id);
+    if tell_holder(s, key, &card.slug, &subject, detail).await {
+        let marked = blockers::mark_woken(&s.db(), key, card.id, now);
+        if let Err(e) = marked {
+            tracing::info!("blockers: {key} B{}: {}", card.id, e.message());
+        }
+    }
+}
+
+/// Run the probe of every open probe card that is due, together; apply each answer.
+async fn run_probes(
+    s: &Swarm,
+    ops: &dyn EngineOps,
+    key: &str,
+    open: &[BlockerRow],
+    now: f64,
+) -> Result<(), Error> {
+    let (timeout_s, broken_at) = {
+        let db = s.db();
+        (
+            stored_int(&db, key, PROBE_TIMEOUT_SETTING, PROBE_TIMEOUT_SECONDS)?,
+            stored_int(&db, key, PROBE_BROKEN_RUNS_SETTING, PROBE_BROKEN_RUNS)?,
+        )
+    };
+    let timeout_s = u32::try_from(timeout_s.clamp(1, 600)).unwrap_or(60);
+    let mut due: Vec<(&BlockerRow, ProbeRow)> = Vec::new();
+    {
+        let db = s.db();
+        for card in open.iter().filter(|c| c.kind == BlockerKind::Wait) {
+            let Ok(Case::Probe(name)) = Case::parse(&card.name) else {
+                continue;
+            };
+            if card.next_ts.is_some_and(|at| at > now) {
+                continue;
+            }
+            if let Some(probe) = blockers::probe(&db, key, &name)? {
+                due.push((card, probe));
+            } else {
+                tracing::info!("blockers: {key} B{}: probe {name} is not stored", card.id);
+            }
+        }
+    }
+    let runs = futures_util::future::join_all(due.iter().map(|(card, probe)| async move {
+        match ops.probe(s, key, &card.slug, probe, timeout_s).await {
+            Ok(run) => run,
+            Err(e) => ProbeRun::Broken(e.message().to_owned()),
+        }
+    }))
+    .await;
+    for ((card, probe), run) in due.iter().zip(runs) {
+        let next = now + card.every_s.unwrap_or(300.0).max(60.0);
+        let checks = card.checks + 1;
+        match run {
+            ProbeRun::Held(out) => {
+                let cleared = blockers::clear(&s.db(), key, card.id, "overlord", "held", now)?;
+                if cleared {
+                    wake(s, key, card, "held", Some(&out), now).await;
+                }
+            }
+            ProbeRun::NotYet(out) => {
+                blockers::record_probe_run(
+                    &s.db(),
+                    key,
+                    card.id,
+                    next,
+                    checks,
+                    0,
+                    Some(&out),
+                    now,
+                )?;
+            }
+            ProbeRun::Broken(why) => {
+                let broken = card.broken_runs + 1;
+                blockers::record_probe_run(
+                    &s.db(),
+                    key,
+                    card.id,
+                    next,
+                    checks,
+                    broken,
+                    Some(&why),
+                    now,
+                )?;
+                if broken == broken_at {
+                    let subject = format!("B{} wait-{} is broken", card.id, probe.name);
+                    let detail = format!(
+                        "probe {} is broken: {why}; fix it with `subject_block --case probe` or clear it",
+                        probe.name
+                    );
+                    tell_holder(s, key, &card.slug, &subject, Some(&detail)).await;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve the open link of every target ticket that closed: done when every pull request it had merged (or it had
+/// none), else unmerged, which opens a broken-agent card on the waiter.
+async fn resolve_links(
+    s: &Swarm,
+    key: &str,
+    by_slug: &HashMap<&str, &Ticket>,
+    now: f64,
+) -> Result<(), Error> {
+    let deps = task_deps::open_all(&s.db(), key)?;
+    for dep in deps {
+        if by_slug
+            .get(dep.on_slug.as_str())
+            .is_none_or(|t| t.closed.is_none())
+        {
+            continue;
+        }
+        let merged = links_of(&s.db(), key, &dep.on_slug)?
+            .iter()
+            .all(|l| l.state == LinkState::Merged);
+        let on = &dep.on_slug;
+        let (by, subject, detail) = if merged {
+            (
+                format!("done:{on}"),
+                format!("Waits on {on} ended: done"),
+                format!("{on} is done: {}", dep.reason),
+            )
+        } else {
+            (
+                format!("unmerged:{on}"),
+                format!("Waits on {on} ended: closed without merging"),
+                format!(
+                    "{on} closed without merging; this task waited on it: {}",
+                    dep.reason
+                ),
+            )
+        };
+        let resolved = {
+            let db = s.db();
+            let resolved = task_deps::resolve(&db, key, &dep.slug, on, &by, now)?;
+            if resolved && !merged {
+                open_broken(
+                    &db,
+                    key,
+                    &dep.slug,
+                    BlockerKind::BrokenAgent,
+                    "dep-unmerged",
+                    &format!("{on} closed without merging; this task waited on it"),
+                    None,
+                    now,
+                )?;
+            }
+            resolved
+        };
+        if !resolved {
+            continue;
+        }
+        if tell_holder(s, key, &dep.slug, &subject, Some(&detail)).await {
+            task_deps::mark_woken(&s.db(), key, &dep.slug, on, now)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+pub(crate) mod fixture {
+    //! A swarm over a throwaway state: main session `Lead`, worker `Ann` with tickets `a` (in a real worktree
+    //! directory) and `b` (held by `Bob`), every notice recorded.
+
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex, MutexGuard};
+
+    use overlord_core::FakeClock;
+    use overlord_core::state::StateDir;
+    use overlord_db::{Db, testdb};
+    use overlord_testkit::World;
+    use rusqlite::params;
+
+    use crate::cron::index::SetEnabled;
+    use crate::notice::RecordingNotify;
+    use crate::rpc::backend::BoxFuture;
+    use crate::session_files::session::SessionModel;
+    use crate::session_host::{ForegroundProcess, Home, Launch, SessionHost, SessionPane};
+    use crate::store::workspaces::{WorkspaceFields, init_workspace};
+    use crate::swarm::Swarm;
+    use crate::swarm::hooks::NoHooks;
+    use crate::swarm::models::CatalogModels;
+    use crate::swarm::tickets::TicketHooks;
+
+    pub const KEY: &str = "/test/engine";
+    pub const T0: f64 = 1_800_000_000.0;
+
+    /// A session host nothing asks anything of.
+    #[derive(Debug, Default)]
+    struct NoHost;
+
+    fn unused<'a, T: Send + 'a>() -> BoxFuture<'a, T> {
+        Box::pin(async { panic!("the engine asks the session host nothing") })
+    }
+
+    impl SessionHost for NoHost {
+        fn open_home<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> BoxFuture<'a, Home> {
+            unused()
+        }
+        fn start<'a>(&'a self, _: &'a str, _: &'a Launch) -> BoxFuture<'a, ()> {
+            unused()
+        }
+        fn stop<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
+            unused()
+        }
+        fn stop_for_relaunch<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
+            unused()
+        }
+        fn prompt<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, ()> {
+            unused()
+        }
+        fn status<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<SessionPane>> {
+            unused()
+        }
+        fn session_path(&self, _: Option<&SessionPane>) -> Option<String> {
+            None
+        }
+        fn foreground<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Vec<ForegroundProcess>> {
+            unused()
+        }
+        fn is_main<'a>(&'a self, _: &'a SessionPane) -> BoxFuture<'a, bool> {
+            unused()
+        }
+        fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>> {
+            unused()
+        }
+        fn switch_model<'a>(&'a self, _: &'a str, _: &'a SessionModel) -> BoxFuture<'a, ()> {
+            unused()
+        }
+        fn fresh_session<'a>(&'a self, _: &'a str) -> BoxFuture<'a, String> {
+            unused()
+        }
+    }
+
+    pub struct Fixture {
+        _world: World,
+        pub told: Arc<RecordingNotify>,
+        pub clock: FakeClock,
+        pub swarm: Swarm,
+        pub worktree: String,
+    }
+
+    impl Fixture {
+        pub fn new() -> Fixture {
+            let world = World::new();
+            let state = StateDir::resolve(&world.env).unwrap();
+            std::fs::create_dir_all(state.path()).unwrap();
+            let worktree = state.path().join("wt-a");
+            std::fs::create_dir_all(&worktree).unwrap();
+            let worktree = worktree.to_string_lossy().into_owned();
+            let db = testdb();
+            init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
+            for name in ["Ann", "Bob"] {
+                db.conn()
+                    .execute(
+                        "INSERT INTO sessions (workspace, name, profile, created_ts) VALUES (?, ?, 'worker', ?)",
+                        params![KEY, name, T0],
+                    )
+                    .unwrap();
+            }
+            for (slug, session, wt) in [("a", "Ann", Some(worktree.as_str())), ("b", "Bob", None)] {
+                db.conn()
+                    .execute(
+                        "INSERT INTO subjects (workspace, slug, session, created_ts, worktree) VALUES (?, ?, ?, ?, ?)",
+                        params![KEY, slug, session, T0, wt],
+                    )
+                    .unwrap();
+            }
+            let told = Arc::new(RecordingNotify::default());
+            let clock = FakeClock::new(T0);
+            let swarm = Swarm {
+                db: Arc::new(Mutex::new(db)),
+                host: Arc::new(NoHost),
+                models: Arc::new(CatalogModels {
+                    env: world.env.clone(),
+                }),
+                clock: Arc::new(clock.clone()),
+                env: world.env.clone(),
+                notify: Arc::<RecordingNotify>::clone(&told),
+                random: Arc::new(|| 0.0),
+                tickets: TicketHooks::baseline(),
+                pause_cron: Arc::new(SetEnabled),
+                hooks: Arc::new(NoHooks),
+                github: Arc::new(crate::github_app::daemon::DaemonGithub::none()),
+            };
+            Fixture {
+                _world: world,
+                told,
+                clock,
+                swarm,
+                worktree,
+            }
+        }
+
+        pub fn db(&self) -> MutexGuard<'_, Db> {
+            self.swarm.db()
+        }
+
+        /// The notices sent so far: `(session, text)`.
+        pub fn sent(&self) -> Vec<(String, String)> {
+            self.told.sent.lock().unwrap().clone()
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::assert_is_empty,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    use super::fixture::{Fixture, KEY, T0};
+    use super::*;
+    use crate::store::blockers::BlockerRow;
+    use rusqlite::params;
+
+    fn facts(slug: &str, target: Option<&str>) -> CaseFacts {
+        CaseFacts {
+            slug: slug.to_owned(),
+            target: target.map(str::to_owned),
+            ..CaseFacts::default()
+        }
+    }
+
+    fn case(name: &str) -> Case {
+        Case::parse(name).unwrap()
+    }
+
+    fn end(outcome: &str, detail: Option<&str>) -> Settled {
+        Settled::Ended(outcome.to_owned(), detail.map(str::to_owned))
+    }
+
+    #[test]
+    fn pr_checks_end_passed_or_failed_naming_the_check_and_hold_while_pending() {
+        let c = case("pr-checks-done");
+        let with = |checks| CaseFacts {
+            checks,
+            link: Some(LinkState::Open),
+            ..facts("a", None)
+        };
+        assert_eq!(
+            decide(&c, &with(Some(ChecksVerdict::Pending)), T0),
+            Settled::Holds
+        );
+        assert_eq!(decide(&c, &with(None), T0), Settled::Holds);
+        assert_eq!(
+            decide(&c, &with(Some(ChecksVerdict::Passed)), T0),
+            end("passed", None)
+        );
+        assert_eq!(
+            decide(&c, &with(Some(ChecksVerdict::Failed("lint".into()))), T0),
+            end("failed", Some("lint"))
+        );
+        // A pull request that left GitHub's open state ends its wait on checks.
+        let merged = CaseFacts {
+            link: Some(LinkState::Merged),
+            checks: Some(ChecksVerdict::Pending),
+            ..facts("a", None)
+        };
+        assert_eq!(decide(&c, &merged, T0), end("merged", None));
+        let closed = CaseFacts {
+            link: Some(LinkState::Closed),
+            ..facts("a", None)
+        };
+        assert_eq!(decide(&c, &closed, T0), end("closed", None));
+    }
+
+    #[test]
+    fn trunk_checks_and_runs_take_their_fake_verdicts() {
+        let trunk = case("trunk-checks-done");
+        let with = |v| CaseFacts {
+            checks: Some(v),
+            ..facts("a", None)
+        };
+        assert_eq!(
+            decide(&trunk, &with(ChecksVerdict::Pending), T0),
+            Settled::Holds
+        );
+        assert_eq!(
+            decide(&trunk, &with(ChecksVerdict::Passed), T0),
+            end("passed", None)
+        );
+        assert_eq!(
+            decide(&trunk, &with(ChecksVerdict::Failed("rust".into())), T0),
+            end("failed", Some("rust"))
+        );
+        let run = case("run-done");
+        let with = |r| CaseFacts {
+            run: Some(r),
+            ..facts("a", None)
+        };
+        assert_eq!(decide(&run, &with(RunStatus::Running), T0), Settled::Holds);
+        assert_eq!(
+            decide(&run, &with(RunStatus::Passed), T0),
+            end("passed", None)
+        );
+        assert_eq!(
+            decide(
+                &run,
+                &with(RunStatus::Failed("deploy cancelled".into())),
+                T0
+            ),
+            end("failed", Some("deploy cancelled"))
+        );
+        assert_eq!(decide(&run, &facts("a", None), T0), Settled::Holds);
+    }
+
+    #[test]
+    fn a_review_ends_when_the_reviewers_head_moves_or_the_request_settles() {
+        let agent = case("agent-review-done");
+        let head = |h: Option<&str>| CaseFacts {
+            reviewer_head: Some(h.map(str::to_owned)),
+            ..facts("a", Some("Rev"))
+        };
+        assert_eq!(decide(&agent, &head(Some("a")), T0), Settled::Holds);
+        assert_eq!(decide(&agent, &head(Some("z")), T0), end("reviewed", None));
+        assert_eq!(decide(&agent, &head(None), T0), end("reviewed", None));
+        assert_eq!(decide(&agent, &facts("a", Some("Rev")), T0), Settled::Holds);
+        let pool = case("pool-review-done");
+        let open = |o| CaseFacts {
+            pool_open: Some(o),
+            ..facts("a", None)
+        };
+        assert_eq!(decide(&pool, &open(true), T0), Settled::Holds);
+        assert_eq!(decide(&pool, &open(false), T0), end("reviewed", None));
+    }
+
+    #[test]
+    fn a_merge_ends_merged_or_expired_and_an_outside_pull_request_merged_or_closed() {
+        let merge = case("pr-merged");
+        let with = |m| CaseFacts {
+            merge: Some(m),
+            ..facts("a", None)
+        };
+        assert_eq!(
+            decide(&merge, &with(MergeFact::Pending), T0),
+            Settled::Holds
+        );
+        assert_eq!(
+            decide(&merge, &with(MergeFact::Merged), T0),
+            end("merged", None)
+        );
+        assert_eq!(
+            decide(&merge, &with(MergeFact::Expired), T0),
+            end("expired", None)
+        );
+        let outside = case("outside-pr-merged");
+        let url = "https://github.com/o/r/pull/7";
+        let pr = |state, sha: Option<&str>| CaseFacts {
+            pr: Some((state, sha.map(str::to_owned))),
+            ..facts("a", Some(url))
+        };
+        assert_eq!(
+            decide(&outside, &pr(PrState::Open, None), T0),
+            Settled::Holds
+        );
+        assert_eq!(
+            decide(&outside, &pr(PrState::Merged, Some("67516a8f0000")), T0),
+            end("merged", Some("o/r#7 merged (67516a8)"))
+        );
+        assert_eq!(
+            decide(&outside, &pr(PrState::Closed, None), T0),
+            end("closed", Some("o/r#7 closed without merge"))
+        );
+    }
+
+    #[test]
+    fn a_node_coming_back_and_a_live_commit_end_their_waits() {
+        let node = case("node-online");
+        let up = |o| CaseFacts {
+            node_online: Some(o),
+            ..facts("a", Some("laptop"))
+        };
+        assert_eq!(decide(&node, &up(false), T0), Settled::Holds);
+        assert_eq!(decide(&node, &up(true), T0), end("online", None));
+        let live = case("overlord-live");
+        let is = |o| CaseFacts {
+            live: o,
+            ..facts("a", Some("abc1234"))
+        };
+        assert_eq!(decide(&live, &is(None), T0), Settled::Holds);
+        assert_eq!(decide(&live, &is(Some(false)), T0), Settled::Holds);
+        assert_eq!(decide(&live, &is(Some(true)), T0), end("live", None));
+    }
+
+    #[test]
+    fn a_datetime_ends_once_it_passes() {
+        let c = case("datetime-reached");
+        let at = parse_datetime("2026-12-22T09:00+01:00").unwrap();
+        let f = facts("a", Some("2026-12-22T09:00+01:00"));
+        assert_eq!(decide(&c, &f, at - 1.0), Settled::Holds);
+        assert_eq!(decide(&c, &f, at), end("reached", None));
+    }
+
+    #[test]
+    fn a_weekly_window_held_over_a_weekend_opens_on_monday_and_names_its_closing() {
+        let c = case("window-opened");
+        let f = facts("a", Some("Mon-Thu 09:00-17:00 Europe/Paris"));
+        let friday = parse_datetime("2026-12-18T10:00+01:00").unwrap();
+        let monday_early = parse_datetime("2026-12-21T08:59+01:00").unwrap();
+        let monday = parse_datetime("2026-12-21T09:00+01:00").unwrap();
+        assert_eq!(decide(&c, &f, friday), Settled::Holds);
+        assert_eq!(decide(&c, &f, monday_early), Settled::Holds);
+        let close = parse_datetime("2026-12-21T17:00+01:00").unwrap();
+        assert_eq!(
+            decide(&c, &f, monday),
+            end(
+                "opened",
+                Some(&format!("open until {}", iso(Some(close)).unwrap()))
+            )
+        );
+    }
+
+    #[test]
+    fn a_one_time_window_in_progress_is_open_and_one_that_closed_ends_closed() {
+        let c = case("window-opened");
+        let f = facts("a", Some("2026-12-20T02:00+01:00/2026-12-20T04:00+01:00"));
+        let before = parse_datetime("2026-12-20T01:00+01:00").unwrap();
+        let inside = parse_datetime("2026-12-20T03:00+01:00").unwrap();
+        let after = parse_datetime("2026-12-20T05:00+01:00").unwrap();
+        assert_eq!(decide(&c, &f, before), Settled::Holds);
+        assert!(matches!(decide(&c, &f, inside), Settled::Ended(o, _) if o == "opened"));
+        assert!(matches!(decide(&c, &f, after), Settled::Ended(o, _) if o == "closed"));
+    }
+
+    #[test]
+    fn a_probe_card_is_never_decided_from_facts() {
+        assert_eq!(
+            decide(&case("probe:x-done"), &facts("a", None), T0),
+            Settled::Holds
+        );
+    }
+
+    /// An engine whose outside reads and probe runs are scripted.
+    #[derive(Debug, Default)]
+    struct FakeOps {
+        probes: Mutex<VecDeque<ProbeRun>>,
+        trunk: Mutex<Option<ChecksVerdict>>,
+        trunk_reads: Mutex<usize>,
+        online: Mutex<bool>,
+    }
+
+    impl EngineOps for FakeOps {
+        fn commit_checks<'a>(
+            &'a self,
+            _: &'a Swarm,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, ChecksVerdict> {
+            Box::pin(async move {
+                *self.trunk_reads.lock().unwrap() += 1;
+                Ok(self.trunk.lock().unwrap().clone().unwrap())
+            })
+        }
+        fn run_status<'a>(
+            &'a self,
+            _: &'a Swarm,
+            _: &'a str,
+            _: &'a str,
+            _: u64,
+        ) -> BoxFuture<'a, RunStatus> {
+            Box::pin(async { panic!("no run read here") })
+        }
+        fn pr_state<'a>(
+            &'a self,
+            _: &'a Swarm,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, (PrState, Option<String>)> {
+            Box::pin(async { panic!("no pull request read here") })
+        }
+        fn sha_live<'a>(&'a self, _: &'a Swarm, _: &'a str) -> BoxFuture<'a, Option<bool>> {
+            Box::pin(async { panic!("no commit read here") })
+        }
+        fn node_online(&self, _: &str) -> bool {
+            *self.online.lock().unwrap()
+        }
+        fn probe<'a>(
+            &'a self,
+            _: &'a Swarm,
+            _: &'a str,
+            _: &'a str,
+            _: &'a ProbeRow,
+            _: u32,
+        ) -> BoxFuture<'a, ProbeRun> {
+            Box::pin(async move { Ok(self.probes.lock().unwrap().pop_front().unwrap()) })
+        }
+    }
+
+    fn card(fx: &Fixture, slug: &str, name: &str, target: Option<&str>) -> i64 {
+        blockers::raise(
+            &fx.db(),
+            KEY,
+            &NewBlocker {
+                slug,
+                kind: BlockerKind::Wait,
+                name,
+                target,
+                prose: "waiting",
+                detail: None,
+                owner: None,
+                raised_by: "Ann",
+                next_ts: None,
+                every_s: None,
+            },
+            T0,
+        )
+        .unwrap()
+        .0
+    }
+
+    fn row(fx: &Fixture, id: i64) -> BlockerRow {
+        blockers::get(&fx.db(), KEY, id).unwrap().unwrap()
+    }
+
+    async fn round(fx: &Fixture, ops: &FakeOps, memory: &mut Memory, at: f64) {
+        fx.clock
+            .advance(std::time::Duration::from_secs_f64(at - fx.swarm.now()));
+        settle_all(&fx.swarm, ops, memory, at).await;
+    }
+
+    fn pending_checks_on_a(fx: &Fixture) -> i64 {
+        use crate::store::task_link_checks::record;
+        use overlord_core::github::{CheckRead, CheckState, CiCheck};
+        let db = fx.db();
+        db.conn()
+            .execute(
+                "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts)
+                 VALUES (?1, 'a', 'o/r', 7, 'open', 'branch', 0)",
+                params![KEY],
+            )
+            .unwrap();
+        let id = db.conn().last_insert_rowid();
+        let read = CheckRead {
+            check: CiCheck {
+                name: "ci".to_owned(),
+                url: String::new(),
+            },
+            state: CheckState::Pending,
+            queued: false,
+            started: None,
+            finished: None,
+        };
+        record(
+            &db,
+            KEY,
+            id,
+            "1111111111111111111111111111111111111111",
+            &[read],
+            T0,
+        )
+        .unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn a_ticket_waiting_on_its_checks_gets_one_derived_card_that_ends_when_they_finish() {
+        let fx = Fixture::new();
+        let link = pending_checks_on_a(&fx);
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        round(&fx, &ops, &mut memory, T0 + 20.0).await;
+        let open = blockers::open_of(&fx.db(), KEY, "a").unwrap();
+        assert_eq!(open.len(), 1, "opened once, never twice: {open:?}");
+        assert_eq!(open[0].name, "pr-checks-done");
+        assert_eq!(open[0].raised_by, "overlord");
+        assert!(fx.sent().is_empty());
+        // The checks pass: the card ends and Ann is told once.
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE task_link_checks SET state='pass' WHERE workspace=?1 AND link_id=?2",
+                params![KEY, link],
+            )
+            .unwrap();
+        round(&fx, &ops, &mut memory, T0 + 30.0).await;
+        round(&fx, &ops, &mut memory, T0 + 40.0).await;
+        let done = row(&fx, open[0].id);
+        assert_eq!(done.outcome.as_deref(), Some("passed"), "{done:?}");
+        assert_eq!(done.cleared_by.as_deref(), Some("overlord"));
+        assert!(done.woken_ts.is_some());
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, "Ann");
+        assert!(
+            sent[0].1.starts_with(&format!(
+                "[a] B{} wait-pr-checks-done ended: passed",
+                done.id
+            )),
+            "{}",
+            sent[0].1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_checks_card_reads_the_link_of_its_own_repository_when_another_shares_the_number() {
+        let fx = Fixture::new();
+        // `o/web#7`, older and green, would end the card if the number alone chose the link.
+        fx.db()
+            .conn()
+            .execute(
+                "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts)
+                 VALUES (?1, 'a', 'o/web', 7, 'open', 'branch', 0)",
+                params![KEY],
+            )
+            .unwrap();
+        let web = fx.db().conn().last_insert_rowid();
+        crate::store::task_link_checks::record(
+            &fx.db(),
+            KEY,
+            web,
+            "2222222222222222222222222222222222222222",
+            &[overlord_core::github::CheckRead {
+                check: overlord_core::github::CiCheck {
+                    name: "ci".to_owned(),
+                    url: String::new(),
+                },
+                state: overlord_core::github::CheckState::Pass,
+                queued: false,
+                started: None,
+                finished: None,
+            }],
+            T0,
+        )
+        .unwrap();
+        pending_checks_on_a(&fx);
+        let id = card(
+            &fx,
+            "a",
+            "pr-checks-done",
+            Some("https://github.com/o/r/pull/7"),
+        );
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        assert_eq!(row(&fx, id).cleared_ts, None, "o/r#7 is still pending");
+    }
+
+    #[tokio::test]
+    async fn a_merge_card_ends_expired_when_its_slots_call_runs_out() {
+        use crate::merge::slots::{NewOrder, Size, order};
+        let fx = Fixture::new();
+        order(
+            &fx.db(),
+            KEY,
+            &NewOrder {
+                repo: "o/r",
+                base: "main",
+                default_base: "main",
+                slug: "a",
+                session: "Ann",
+                branch: "feat/a",
+                areas: &[],
+                size: Size::Small,
+                eta_minutes: Some(30),
+                depends: &[],
+                note: None,
+            },
+            T0,
+        )
+        .unwrap();
+        let id = card(&fx, "a", "pr-merged", None);
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        assert_eq!(
+            row(&fx, id).cleared_ts,
+            None,
+            "an ordered slot holds the card"
+        );
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE merge_slot SET state='expired' WHERE workspace=?1 AND slug='a'",
+                params![KEY],
+            )
+            .unwrap();
+        round(&fx, &ops, &mut memory, T0 + 20.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("expired"));
+        assert_eq!(fx.sent().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn wake_tells_the_holder_once_and_records_it() {
+        let fx = Fixture::new();
+        let id = card(&fx, "a", "node-online", Some("laptop"));
+        blockers::clear(&fx.db(), KEY, id, "overlord", "online", T0).unwrap();
+        let cleared = row(&fx, id);
+        wake(
+            &fx.swarm,
+            KEY,
+            &cleared,
+            "online",
+            Some("laptop is back"),
+            T0 + 1.0,
+        )
+        .await;
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "Ann");
+        assert!(
+            sent[0]
+                .1
+                .starts_with(&format!("[a] B{id} wait-node-online ended: online"))
+        );
+        assert!(sent[0].1.contains("laptop is back"));
+        assert_eq!(row(&fx, id).woken_ts, Some(T0 + 1.0));
+    }
+
+    #[tokio::test]
+    async fn an_outside_read_is_throttled_to_one_per_card_per_five_minutes() {
+        let fx = Fixture::new();
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE task_links SET merge_sha=NULL WHERE workspace=?1",
+                params![KEY],
+            )
+            .unwrap();
+        fx.db()
+            .conn()
+            .execute(
+                "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts, merge_sha)
+                 VALUES (?1, 'a', 'o/r', 7, 'merged', 'branch', 0, '2222222222222222222222222222222222222222')",
+                params![KEY],
+            )
+            .unwrap();
+        let id = card(
+            &fx,
+            "a",
+            "trunk-checks-done",
+            Some("https://github.com/o/r/pull/7"),
+        );
+        let ops = FakeOps::default();
+        *ops.trunk.lock().unwrap() = Some(ChecksVerdict::Pending);
+        let mut memory = Memory::default();
+        for at in [10.0, 20.0, 299.0] {
+            round(&fx, &ops, &mut memory, T0 + at).await;
+        }
+        assert_eq!(*ops.trunk_reads.lock().unwrap(), 1);
+        *ops.trunk.lock().unwrap() = Some(ChecksVerdict::Failed("rust".into()));
+        round(&fx, &ops, &mut memory, T0 + 311.0).await;
+        assert_eq!(*ops.trunk_reads.lock().unwrap(), 2);
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("failed"));
+        assert_eq!(fx.sent().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_datetime_card_is_not_looked_at_before_its_next_ts() {
+        let fx = Fixture::new();
+        let id = card(&fx, "a", "datetime-reached", Some("2026-12-17T00:00+00:00"));
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE blockers SET next_ts=?1 WHERE id=?2",
+                params![T0 + 100.0, id],
+            )
+            .unwrap();
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 50.0).await;
+        assert!(row(&fx, id).cleared_ts.is_none());
+        round(&fx, &ops, &mut memory, T0 + 150.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("reached"));
+    }
+
+    fn store_probe(fx: &Fixture, name: &str) {
+        let spec =
+            crate::idleness::cases::check_probe(name, "d", "#!/bin/bash\nexit 1", None, "5m", T0)
+                .unwrap();
+        blockers::put_probe(&fx.db(), KEY, &spec, "Ann", T0).unwrap();
+    }
+
+    fn probe_card(fx: &Fixture, name: &str) -> i64 {
+        let id = card(fx, "a", &format!("probe:{name}"), Some(name));
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE blockers SET next_ts=?1, every_s=300 WHERE id=?2",
+                params![T0, id],
+            )
+            .unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn a_probe_card_moves_from_not_yet_to_held_and_wakes_once() {
+        let fx = Fixture::new();
+        store_probe(&fx, "skill-published");
+        let id = probe_card(&fx, "skill-published");
+        let ops = FakeOps::default();
+        ops.probes.lock().unwrap().extend([
+            ProbeRun::NotYet("still 1.2".into()),
+            ProbeRun::NotYet("still 1.2".into()),
+            ProbeRun::Held("1.3 is out".into()),
+        ]);
+        let mut memory = Memory::default();
+        round(&fx, &ops, &mut memory, T0 + 1.0).await;
+        let r = row(&fx, id);
+        assert_eq!((r.checks, r.broken_runs), (1, 0));
+        assert_eq!(r.detail.as_deref(), Some("still 1.2"));
+        assert_eq!(r.next_ts, Some(T0 + 301.0));
+        // Not due again yet: no run, so the queue keeps its next answer.
+        round(&fx, &ops, &mut memory, T0 + 100.0).await;
+        assert_eq!(ops.probes.lock().unwrap().len(), 2);
+        round(&fx, &ops, &mut memory, T0 + 400.0).await;
+        assert_eq!(row(&fx, id).checks, 2);
+        assert!(fx.sent().is_empty());
+        round(&fx, &ops, &mut memory, T0 + 800.0).await;
+        round(&fx, &ops, &mut memory, T0 + 1200.0).await;
+        let r = row(&fx, id);
+        assert_eq!(r.outcome.as_deref(), Some("held"));
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].1.contains("wait-skill-published ended: held"));
+        assert!(sent[0].1.contains("1.3 is out"));
+    }
+
+    #[tokio::test]
+    async fn a_probe_broken_twice_in_a_row_tells_its_holder_to_fix_it_once() {
+        let fx = Fixture::new();
+        store_probe(&fx, "skill-published");
+        let id = probe_card(&fx, "skill-published");
+        let ops = FakeOps::default();
+        ops.probes.lock().unwrap().extend([
+            ProbeRun::Broken("exit 2: boom".into()),
+            ProbeRun::Broken("exit 2: boom".into()),
+            ProbeRun::Broken("exit 2: boom".into()),
+        ]);
+        let mut memory = Memory::default();
+        for at in [1.0, 400.0] {
+            round(&fx, &ops, &mut memory, T0 + at).await;
+        }
+        let r = row(&fx, id);
+        assert_eq!(r.broken_runs, 2);
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0]
+                .1
+                .contains("probe skill-published is broken: exit 2: boom")
+        );
+        assert!(sent[0].1.contains("subject_block --case probe"));
+        round(&fx, &ops, &mut memory, T0 + 800.0).await;
+        assert_eq!(fx.sent().len(), 1, "told once per streak");
+        assert!(row(&fx, id).cleared_ts.is_none());
+    }
+
+    fn close_ticket(fx: &Fixture, slug: &str) {
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE subjects SET closed_ts=?1 WHERE workspace=?2 AND slug=?3",
+                params![T0 + 5.0, KEY, slug],
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_link_resolves_done_when_its_target_closes_merged_or_with_no_pull_request() {
+        let fx = Fixture::new();
+        task_deps::declare(&fx.db(), KEY, "a", "b", "b ships the API", "Ann", T0).unwrap();
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        assert_eq!(task_deps::open_of(&fx.db(), KEY, "a").unwrap().len(), 1);
+        close_ticket(&fx, "b");
+        round(&fx, &ops, &mut memory, T0 + 20.0).await;
+        round(&fx, &ops, &mut memory, T0 + 30.0).await;
+        assert!(task_deps::open_of(&fx.db(), KEY, "a").unwrap().is_empty());
+        assert!(blockers::open_of(&fx.db(), KEY, "a").unwrap().is_empty());
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, "Ann");
+        assert!(sent[0].1.starts_with("[a] Waits on b ended: done"));
+        let by: Option<String> = fx
+            .db()
+            .conn()
+            .query_row(
+                "SELECT resolved_by FROM task_deps WHERE workspace=?1 AND slug='a'",
+                params![KEY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(by.as_deref(), Some("done:b"));
+    }
+
+    #[tokio::test]
+    async fn a_link_to_a_target_closed_without_merging_resolves_unmerged_and_opens_a_broken_agent_card()
+     {
+        let fx = Fixture::new();
+        fx.db()
+            .conn()
+            .execute(
+                "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts)
+                 VALUES (?1, 'b', 'o/r', 3, 'closed', 'branch', 0)",
+                params![KEY],
+            )
+            .unwrap();
+        task_deps::declare(&fx.db(), KEY, "a", "b", "b ships the API", "Ann", T0).unwrap();
+        close_ticket(&fx, "b");
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        let cards = blockers::open_of(&fx.db(), KEY, "a").unwrap();
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        assert_eq!(cards[0].kind, BlockerKind::BrokenAgent);
+        assert_eq!(cards[0].name, "dep-unmerged");
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].1.contains("b closed without merging"));
+        let by: Option<String> = fx
+            .db()
+            .conn()
+            .query_row(
+                "SELECT resolved_by FROM task_deps WHERE workspace=?1 AND slug='a'",
+                params![KEY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(by.as_deref(), Some("unmerged:b"));
+    }
+
+    #[tokio::test]
+    async fn a_closed_ticket_has_its_cards_cleared_and_nobody_is_woken() {
+        let fx = Fixture::new();
+        let id = card(&fx, "a", "node-online", Some("laptop"));
+        let broken = crate::idleness::records::open_broken(
+            &fx.db(),
+            KEY,
+            "a",
+            BlockerKind::BrokenAgent,
+            "undeclared-stop",
+            "Stopped.",
+            None,
+            T0,
+        )
+        .unwrap();
+        close_ticket(&fx, "a");
+        let ops = FakeOps::default();
+        *ops.online.lock().unwrap() = true;
+        round(&fx, &ops, &mut Memory::default(), T0 + 10.0).await;
+        for id in [id, broken] {
+            let r = row(&fx, id);
+            assert_eq!(r.outcome.as_deref(), Some("ticket-closed"));
+            assert_eq!(r.cleared_by.as_deref(), Some("overlord"));
+        }
+        assert!(fx.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_node_card_ends_when_its_node_is_online() {
+        let fx = Fixture::new();
+        let id = card(&fx, "a", "node-online", Some("laptop"));
+        let ops = FakeOps::default();
+        let mut memory = Memory::default();
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        assert!(row(&fx, id).cleared_ts.is_none());
+        *ops.online.lock().unwrap() = true;
+        round(&fx, &ops, &mut memory, T0 + 20.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("online"));
+        assert_eq!(fx.sent().len(), 1);
+    }
+}

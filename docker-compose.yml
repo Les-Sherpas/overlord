@@ -2,6 +2,7 @@
 # Linux host of overlord-ansible) runs docker/server/compose.yml instead: no caps, host network, session isolation
 # (docs/specs/2026-12-15-server-compose-stack.md). Deploy, and every upgrade after it, from this directory:
 #
+#   docker/server/fetch-vendor omp      (the Les Sherpas omp the image installs; gh must read Les-Sherpas/homebrew-tap)
 #   docker compose up -d --build
 #
 # Name no services. `tailscale` lives in the overlord container's network namespace, so it must be recreated whenever
