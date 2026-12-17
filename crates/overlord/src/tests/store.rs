@@ -552,6 +552,7 @@ fn a_mains_new_session_leaves_her_own_asks_gone() {
         "Lead",
         "toolu_1",
         "<form><input name=\"a\"></form>",
+        None,
         T0,
     )
     .unwrap();

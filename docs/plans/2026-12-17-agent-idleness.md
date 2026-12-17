@@ -451,12 +451,12 @@ test; a guard refusal leaves an amber card.
   `urgent` parameter whose description reads: "only when the user must act now; one sentence saying why".
 
 Steps:
-- [ ] Rewrite the `keep_ask` tests in `tests/store_asks.rs` (lines 50-102): a worker's ask is kept with its slug.
-- [ ] Add the tests:
+- [x] Rewrite the `keep_ask` tests in `tests/store_asks.rs` (lines 50-102): a worker's ask is kept with its slug.
+- [x] Add the tests:
   - `urgent` round-trips to `AskJson`;
   - a session with no ticket that is not main is refused.
-- [ ] Extension test: a non-main session gets the shadowed `ask`, and `urgent` reaches stdin.
-- [ ] `just check`, `just test`. Commit and open the PR.
+- [x] Extension test: a non-main session gets the shadowed `ask`, and `urgent` reaches stdin.
+- [x] `just check`, `just test`. Commit and open the PR.
 
 **Done when:** a worker's `ask` shows in Questions with its ticket, and is never cancelled unseen.
 
