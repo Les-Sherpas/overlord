@@ -16,6 +16,16 @@ pub fn ttl_minutes(db: &Db, key: &str) -> Result<i64, Error> {
     stored_int(db, key, TICKET_TTL_SETTING, TICKET_TTL_MINUTES)
 }
 
+/// When called `slot`'s deadline lands if a land step restarts it at `now`: the TTL its call or last extension named,
+/// else (a slot called before that was recorded) the workspace's.
+pub fn restarted_deadline(db: &Db, slot: &Slot, now: f64) -> Result<f64, Error> {
+    let ttl = match slot.call_ttl_minutes {
+        Some(ttl) => ttl,
+        None => ttl_minutes(db, &slot.workspace)?,
+    };
+    Ok(now + minutes_to_seconds(ttl)?)
+}
+
 /// A call's TTL of `minutes` in seconds, refused past `i32`: the orchestrator named it, and is told it is too long. The
 /// ladder's window converts every stored value instead (`merge::ladder`).
 pub(crate) fn minutes_to_seconds(minutes: i64) -> Result<f64, Error> {
@@ -584,8 +594,8 @@ fn extend_in(db: &Db, key: &str, slot_no: i64, ttl_minutes: i64, now: f64) -> Re
     }
     let expires = now + minutes_to_seconds(ttl_minutes)?;
     db.conn().execute(
-        "UPDATE merge_slot SET expires_ts=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
-        params![expires, now, key, slot_no],
+        "UPDATE merge_slot SET expires_ts=?1, updated_ts=?2, call_ttl_minutes=?5 WHERE workspace=?3 AND slot_no=?4",
+        params![expires, now, key, slot_no, ttl_minutes],
     )?;
     event(
         db,
@@ -597,6 +607,7 @@ fn extend_in(db: &Db, key: &str, slot_no: i64, ttl_minutes: i64, now: f64) -> Re
     )?;
     Ok(Slot {
         expires_ts: Some(expires),
+        call_ttl_minutes: Some(ttl_minutes),
         updated_ts: now,
         ..s
     })

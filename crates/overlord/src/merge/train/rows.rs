@@ -402,6 +402,7 @@ impl Train {
             reviewer: None,
             called_ts: None,
             expires_ts: None,
+            call_ttl_minutes: None,
             ordered_ts: self.created_ts,
             updated_ts: self.updated_ts,
             async_review: false,
