@@ -2,10 +2,17 @@
 //! where they are pushed. Every call runs `git` as a child process.
 //!
 //! A candidate is the squash of a pull request's head onto the commit before it in the queue, built with a 3-way merge
-//! that does no rename detection (`git merge -s resolve`), not with merge-ort (`git merge-tree`): GitHub's squash merge
-//! agreed with `-s resolve` on all 60 pull requests of the Phase 0 spike (trees and refusals) and with merge-ort on 51,
-//! the 9 others all renames (docs/ecluse/phase-0.md). `-s resolve` needs a worktree, hence a clone and not a bare
-//! mirror; its index and files are reset before and after each build.
+//! that does no rename detection (`git merge-resolve`, the program behind `git merge -s resolve`), not with merge-ort
+//! (`git merge-tree`): GitHub's squash merge agreed with `-s resolve` on all 60 pull requests of the Phase 0 spike
+//! (trees and refusals) and with merge-ort on 51, the 9 others all renames (docs/ecluse/phase-0.md). It needs a
+//! worktree, hence a clone and not a bare mirror; its index and files are reset before and after each build.
+//!
+//! The merge base is GitHub's, `git merge-base --all <base tip> <head>`, never the one the commit before it would give:
+//! that commit can be a candidate (écluse's own commits, parented on the tip they were built on), and a head rebased
+//! onto the squash GitHub made of that candidate shares no history with it past the old tip. `git merge` would then
+//! replay the landed pull request's own changes as the head's, and refuse a head that appends to a file's tail after
+//! them (overlord#251). Rooted on the base tip, a chain of candidates gives the same merge base as the tip, so this only
+//! changes the build when the window's root is the candidate of the last landing.
 //!
 //! Authentication: an installation token, handed to git as an `Authorization` header through `GIT_CONFIG_*`
 //! environment variables, so it is in no argument (`ps`) and in no file.
@@ -99,22 +106,33 @@ impl Mirror {
     }
 
     /// The commit squashing `head` onto `onto`, `onto` its one parent, `message` its message; or the conflict.
-    pub async fn squash(&self, onto: &str, head: &str, message: &str) -> Result<Squash, Error> {
+    /// `base_tip` is the base branch's tip, which GitHub will squash `head` onto: the merge base comes from it.
+    pub async fn squash(
+        &self,
+        onto: &str,
+        head: &str,
+        base_tip: &str,
+        message: &str,
+    ) -> Result<Squash, Error> {
         self.reset(onto).await?;
-        let merged = self
-            .run(
-                &[
-                    "merge",
-                    "--quiet",
-                    "--no-commit",
-                    "--no-ff",
-                    "-s",
-                    "resolve",
-                    head,
-                ],
-                None,
-            )
+        let bases = self
+            .run(&["merge-base", "--all", base_tip, head], None)
             .await?;
+        if !bases.ok && !bases.stderr.trim().is_empty() {
+            return Err(Error::refused(format!(
+                "git merge-base {base_tip} {head} in {}: {}",
+                self.dir.display(),
+                bases.stderr.trim()
+            )));
+        }
+        // No common history: GitHub refuses the merge too.
+        if bases.stdout.trim().is_empty() {
+            return Ok(Squash::Conflict(Vec::new()));
+        }
+        let mut args = vec!["merge-resolve"];
+        args.extend(bases.stdout.split_whitespace());
+        args.extend(["--", "HEAD", head]);
+        let merged = self.run(&args, None).await?;
         if !merged.ok {
             let conflicts = self
                 .run(&["diff", "--name-only", "--diff-filter=U"], None)
@@ -409,7 +427,7 @@ mod tests {
             "a squash has the commit before it as its one parent"
         );
         assert_eq!(m.tree(&c1).await.unwrap(), t1);
-        let Squash::Commit { sha: c2, .. } = m.squash(&c1, &h2, "two").await.unwrap() else {
+        let Squash::Commit { sha: c2, .. } = m.squash(&c1, &h2, &tip, "two").await.unwrap() else {
             panic!("pr 2 merges onto pr 1")
         };
         m.push(None, &c2, "mq/main/2").await.unwrap();
@@ -433,15 +451,15 @@ mod tests {
         let m = mirror(tmp.path(), &r).await;
         m.fetch(None, "main", &[1, 2]).await.unwrap();
         let tip = m.rev("origin/main").await.unwrap();
-        let Squash::Commit { sha: c1, .. } = m.squash(&tip, &h1, "one").await.unwrap() else {
+        let Squash::Commit { sha: c1, .. } = m.squash(&tip, &h1, &tip, "one").await.unwrap() else {
             panic!()
         };
         assert_eq!(
-            m.squash(&c1, &h2, "two").await.unwrap(),
+            m.squash(&c1, &h2, &tip, "two").await.unwrap(),
             Squash::Conflict(vec!["a.txt".to_owned()])
         );
         assert!(matches!(
-            m.squash(&tip, &h2, "two alone").await.unwrap(),
+            m.squash(&tip, &h2, &tip, "two alone").await.unwrap(),
             Squash::Commit { .. }
         ));
     }
@@ -465,7 +483,7 @@ mod tests {
         m.fetch(None, "main", &[1]).await.unwrap();
         let tip = m.rev("origin/main").await.unwrap();
         assert_eq!(
-            m.squash(&tip, &h, "x").await.unwrap(),
+            m.squash(&tip, &h, &tip, "x").await.unwrap(),
             Squash::Conflict(vec!["old.txt".to_owned()])
         );
     }

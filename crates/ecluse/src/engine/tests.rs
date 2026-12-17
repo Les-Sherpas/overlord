@@ -389,6 +389,9 @@ async fn depth_one_builds_lands_and_checks_each_entry_in_turn() {
     assert_eq!(r.queue_state().halted, None);
 }
 
+/// overlord#251: a pull request rebased onto écluse's last landing, appending to the tail of a file that landing also
+/// appended to. It merges onto the landed commit; it must merge onto the landed candidate too (same tree, but parent
+/// the commit before that landing), so the merge base has to come from the base tip, not the candidate's ancestry.
 #[tokio::test]
 async fn a_red_build_ejects_its_entry_and_rebuilds_the_ones_behind_it_without_it() {
     let mut r = Rig::new(2);
