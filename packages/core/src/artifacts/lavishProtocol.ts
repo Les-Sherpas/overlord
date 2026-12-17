@@ -11,6 +11,7 @@ import {
   type CLEAR_SELECTION,
   ELEMENT,
   KEY,
+  type READ_ONLY,
   READY,
   type SCHEME,
   type Scheme,
@@ -111,13 +112,14 @@ export function readFrameMessage(
   return read.success ? read.data : null;
 }
 
-/** What the viewer posts to the frame: its scheme and Cite element (to the bridge), and lavish's own controls. */
+/** What the viewer posts to the frame: its scheme, Cite element and read-only (to the bridge), and lavish's own controls. */
 export type ToFrame =
   | { readonly scheme: Scheme; readonly type: typeof SCHEME }
   | { readonly enabled: boolean; readonly type: typeof SET_ANNOTATION_MODE }
   | { readonly type: typeof RESTORE_SCROLL; readonly x: number; readonly y: number }
   | { readonly selector: string; readonly type: typeof REVEAL_ELEMENT }
   | { readonly on: boolean; readonly type: typeof CITE_ELEMENT }
+  | { readonly on: boolean; readonly type: typeof READ_ONLY }
   | { readonly type: typeof CLEAR_SELECTION };
 
 /** Posts `message` to the frame's window: an opaque origin, so the target is `*`. */

@@ -3,7 +3,9 @@
  * from its URL, then from the viewer's `overlord:scheme`; it reports a text selection once it settles (mouse up, or a
  * pause, which a long press or Shift+Arrows needs) and says when it collapses (`overlord:unselect`); while the viewer has
  * Cite element on (`overlord:citeElement`), it outlines the hovered element under a crosshair cursor and reports a click
- * on it instead of doing it. The viewer drops the page's selection with `overlord:clearSelection`. Every report carries
+ * on it instead of doing it. While the review is over (`overlord:readOnly`), a form, a field or an editable element
+ * takes no press, click, typing or submit, and the rest of the page still scrolls and selects. The viewer drops the
+ * page's selection with `overlord:clearSelection`. Every report carries
  * the `artifact_load_token` of its URL, as lavish's SDK does, so the viewer tells frames apart. It says `overlord:ready`
  * once it runs, which tells the viewer the proxy served the page, and hands Escape and the dock's fold shortcut to the
  * viewer, since a key pressed in the frame never reaches the app. No dependency: it runs in the artifact's own page.
@@ -15,6 +17,7 @@ import {
   type FrameRect,
   KEY,
   type Picked,
+  READ_ONLY,
   READY,
   SCHEME,
   SELECTION,
@@ -28,6 +31,10 @@ const MAX_TEXT = 2000;
 const OUTLINE = "2px solid var(--color-primary, currentColor)";
 /** The cursor of a page whose elements are being picked, over the page's own cursors. */
 const PICK_CURSOR = "*{cursor:crosshair !important}";
+/** What of a read-only page takes no input: its forms, their fields, and any field or editable element outside one. */
+const READ_ONLY_TARGETS = "form, input, textarea, select, [contenteditable]";
+/** A read-only page's forms show they take no input. */
+const READ_ONLY_CURSOR = `:is(${READ_ONLY_TARGETS}), :is(${READ_ONLY_TARGETS}) *{cursor:not-allowed !important}`;
 /** How long a selection holds still before it is reported: a drag, or a Shift+Arrow run, reports once it stops. */
 const SELECTION_SETTLE_MS = 250;
 
@@ -140,13 +147,13 @@ function hoverOutline() {
   return { clear, show };
 }
 
-/** While Cite element is on, the page's own cursors give way to a crosshair. */
-function pickCursor(doc: Document) {
+/** A style sheet `css` the page holds while on: Cite element's crosshair, a read-only page's cursor. */
+function pageStyle(doc: Document, css: string) {
   let style: HTMLStyleElement | null = null;
   return (on: boolean): void => {
     if (on && style === null) {
       style = doc.createElement("style");
-      style.textContent = PICK_CURSOR;
+      style.textContent = css;
       doc.head.append(style);
     } else if (!on && style !== null) {
       style.remove();
@@ -215,8 +222,10 @@ export function install(win: Window, parent: Window = win.parent): () => void {
   const stop = new AbortController();
   const { signal } = stop;
   const outline = hoverOutline();
-  const cursor = pickCursor(doc);
+  const cursor = pageStyle(doc, PICK_CURSOR);
+  const readOnlyCursor = pageStyle(doc, READ_ONLY_CURSOR);
   let citing = false;
+  let readOnly = false;
   const selection = selectionReports(
     doc,
     () => citing,
@@ -235,6 +244,13 @@ export function install(win: Window, parent: Window = win.parent): () => void {
       },
     ],
     [CLEAR_SELECTION, () => doc.getSelection()?.removeAllRanges()],
+    [
+      READ_ONLY,
+      (message) => {
+        readOnly = message["on"] === true;
+        readOnlyCursor(readOnly);
+      },
+    ],
   ]);
   parent.postMessage({ artifact_load_token: token, type: READY }, "*");
   setScheme(doc, query.get("overlord_scheme"));
@@ -276,6 +292,25 @@ export function install(win: Window, parent: Window = win.parent): () => void {
       { capture: true, signal },
     );
   }
+  // A read-only page's forms: a press would focus a field or open a select, a click tick a box or run a button, typing
+  // fill a field, a submit send an answer the viewer would drop anyway.
+  for (const type of ["pointerdown", "mousedown", "click", "dblclick", "beforeinput", "submit"]) {
+    doc.addEventListener(
+      type,
+      (event) => {
+        if (
+          readOnly &&
+          !citing &&
+          event.target instanceof Element &&
+          event.target.closest(READ_ONLY_TARGETS) !== null
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      },
+      { capture: true, signal },
+    );
+  }
   doc.addEventListener(
     "click",
     (event) => {
@@ -298,6 +333,7 @@ export function install(win: Window, parent: Window = win.parent): () => void {
     selection.stop();
     outline.clear();
     cursor(false);
+    readOnlyCursor(false);
     stop.abort();
   };
 }

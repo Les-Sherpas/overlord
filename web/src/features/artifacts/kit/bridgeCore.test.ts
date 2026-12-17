@@ -280,6 +280,34 @@ describe("install", () => {
     expect(document.head.textContent).not.toContain("cursor:crosshair");
   });
 
+  it("read-only, stops a press, click, typing and submit in a form or a field, not elsewhere; not read-only, lets them through", () => {
+    document.body.innerHTML =
+      '<form><input id="f"><button type="submit">Go</button></form><button id="tab" type="button">Tab</button>';
+    stop = install(window, parent as unknown as Window);
+    const types = ["pointerdown", "mousedown", "click", "dblclick", "beforeinput", "submit"];
+    const prevented = (el: Element) =>
+      types.map((type) => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        el.dispatchEvent(event);
+        return event.defaultPrevented;
+      });
+    const field = document.getElementById("f") as HTMLInputElement;
+    const submit = document.querySelector("form button") as HTMLButtonElement;
+    const tab = document.getElementById("tab") as HTMLButtonElement;
+    const none = types.map(() => false);
+    const all = types.map(() => true);
+    expect(prevented(field)).toEqual(none);
+    fromParent({ on: true, type: "overlord:readOnly" });
+    expect(prevented(field)).toEqual(all);
+    expect(prevented(submit)).toEqual(all);
+    expect(prevented(document.querySelector("form") as HTMLFormElement)).toEqual(all);
+    expect(prevented(tab)).toEqual(none);
+    expect(document.head.textContent).toContain("cursor:not-allowed");
+    fromParent({ on: false, type: "overlord:readOnly" });
+    expect(prevented(field)).toEqual(none);
+    expect(document.head.textContent).not.toContain("cursor:not-allowed");
+  });
+
   it("with Cite element on, outlines an SVG element too", () => {
     document.body.innerHTML = '<svg><circle id="c" r="4"></circle></svg>';
     stop = install(window, parent as unknown as Window);

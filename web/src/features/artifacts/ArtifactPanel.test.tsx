@@ -362,13 +362,16 @@ describe("ArtifactPanel", () => {
     }
   });
 
-  it("shows an ended review read-only: its banner, no End review, the page inert", async () => {
+  it("shows an ended review read-only: its banner, no End review, the page told so but never inert, so it scrolls", async () => {
     routes({ state: "ended" });
     await renderPanel();
     expect(await screen.findByText(/This review has ended/u)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "End review" })).toBeNull();
-    fireEvent.load(await frameEl());
-    expect((await frameEl()).hasAttribute("inert")).toBe(true);
+    const frame = await frameEl();
+    const post = vi.spyOn(frame.contentWindow as Window, "postMessage");
+    fireEvent.load(frame);
+    expect(frame.hasAttribute("inert")).toBe(false);
+    expect(post).toHaveBeenCalledWith({ on: true, type: "overlord:readOnly" }, "*");
   });
 
   it("says an archived artifact is the page as its task closed, in the workspace's word", async () => {
@@ -379,15 +382,21 @@ describe("ArtifactPanel", () => {
         "This artifact is archived: the page as it stood when its task closed. It can't take feedback.",
       ),
     ).toBeTruthy();
-    expect((await frameEl()).hasAttribute("inert")).toBe(true);
+    const frame = await frameEl();
+    const post = vi.spyOn(frame.contentWindow as Window, "postMessage");
+    fireEvent.load(frame);
+    expect(frame.hasAttribute("inert")).toBe(false);
+    expect(post).toHaveBeenCalledWith({ on: true, type: "overlord:readOnly" }, "*");
   });
 
-  it("leaves an open review's page live", async () => {
+  it("leaves an open review's page live and its forms taking input", async () => {
     routes();
     await renderPanel();
     const frame = await frameEl();
+    const post = vi.spyOn(frame.contentWindow as Window, "postMessage");
     fireEvent.load(frame);
     expect(frame.hasAttribute("inert")).toBe(false);
+    expect(post).toHaveBeenCalledWith({ on: false, type: "overlord:readOnly" }, "*");
   });
 
   it("draws the dock's Full screen in its row, for the dock to act on", async () => {

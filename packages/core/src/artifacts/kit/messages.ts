@@ -10,6 +10,11 @@ export type Scheme = "light" | "dark";
 export const SCHEME = "overlord:scheme";
 /** Viewer → bridge: `{on}`, Cite element switched on or off. */
 export const CITE_ELEMENT = "overlord:citeElement";
+/**
+ * Viewer → bridge: `{on}`, the review is over (ended or archived): the page stays readable (it scrolls, its text
+ * selects) but its forms take no input. The frame itself is never inert for it, since an inert frame does not scroll.
+ */
+export const READ_ONLY = "overlord:readOnly";
 /** Viewer → bridge: `{}`, a citation was made or dropped: the page's selection goes. */
 export const CLEAR_SELECTION = "overlord:clearSelection";
 /** Bridge → viewer: a text selection, as `Picked`. */

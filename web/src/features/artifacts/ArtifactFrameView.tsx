@@ -2,6 +2,7 @@ import {
   CITE_ELEMENT,
   isAppShortcut,
   KEY,
+  READ_ONLY,
   READY,
   SCHEME,
   type Scheme,
@@ -47,14 +48,15 @@ const keyOf = (message: FrameMessage): FrameKey | null =>
  * card off (again when the SDK announces itself). A cited part to `reveal` is shown once a page is on show. A new
  * `src` loads beside the page on show and takes over scrolled where the user had it; `onLoad` hears each page that
  * takes over, and `onFailed` a page that never says `overlord:ready`. `onMessage` hears the page's own messages that
- * pass `readFrameMessage`'s checks. `inert` makes the page read-only.
+ * pass `readFrameMessage`'s checks. `readOnly` tells the bridge the page takes no input in its forms; the frame is
+ * never inert for it, since an inert frame takes no wheel, key or touch and so never scrolls.
  */
 export function ArtifactFrameView({
   frame,
   src,
   title,
   scheme,
-  inert,
+  readOnly,
   citing,
   reveal,
   onMessage,
@@ -66,7 +68,8 @@ export function ArtifactFrameView({
   readonly src: string;
   readonly title: string;
   readonly scheme: Scheme;
-  readonly inert: boolean;
+  /** The review is over: the page scrolls and selects, its forms take no input. */
+  readonly readOnly: boolean;
   /** Cite element is on: the bridge outlines the hovered element and reports a click on it. */
   readonly citing: boolean;
   /** A cited part to show, once a page is on show; the request is taken off when shown. */
@@ -106,12 +109,13 @@ export function ArtifactFrameView({
     (page: string, win: Window | null, shownBefore: string | null) => {
       postToFrame(win, { scheme, type: SCHEME });
       postToFrame(win, { on: citing, type: CITE_ELEMENT });
+      postToFrame(win, { on: readOnly, type: READ_ONLY });
       postToFrame(win, { enabled: false, type: SET_ANNOTATION_MODE });
       if (page === src && shownBefore !== null && shownBefore !== page) {
         postToFrame(win, { ...scroll.current, type: RESTORE_SCROLL });
       }
     },
-    [citing, scheme, src],
+    [citing, readOnly, scheme, src],
   );
   useEffect(() => {
     for (const element of pages.current.values()) {
@@ -124,6 +128,11 @@ export function ArtifactFrameView({
     }
   }, [citing]);
   useEffect(() => {
+    for (const element of pages.current.values()) {
+      postToFrame(element.contentWindow, { on: readOnly, type: READ_ONLY });
+    }
+  }, [readOnly]);
+  useEffect(() => {
     if (shown !== null) {
       show(frame.current?.contentWindow ?? null, reveal);
     }
@@ -131,7 +140,6 @@ export function ArtifactFrameView({
   return (
     <SandboxFrame<FrameMessage>
       frame={frame}
-      inert={inert}
       isReady={isReady}
       keyOf={keyOf}
       loading={

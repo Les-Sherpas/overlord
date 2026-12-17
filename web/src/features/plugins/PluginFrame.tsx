@@ -377,7 +377,6 @@ function Screen({
     <div className="relative flex min-h-0 flex-1 flex-col">
       <SandboxFrame<Read>
         frame={frame}
-        inert={false}
         isReady={isReady}
         keyOf={keyOf}
         loading={null}

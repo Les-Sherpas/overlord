@@ -99,10 +99,10 @@ export function ArtifactAlone({
           <ArtifactFrameView
             citing={false}
             frame={frame}
-            inert={closed !== null}
             onFailed={setUnloaded}
             onLoad={IGNORED}
             onMessage={onMessage}
+            readOnly={closed !== null}
             reveal={null}
             scheme={scheme}
             src={view.frame.src}

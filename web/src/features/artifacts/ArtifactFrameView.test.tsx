@@ -25,7 +25,7 @@ function view(
   n: number,
   extra: {
     citing?: boolean;
-    inert?: boolean;
+    readOnly?: boolean;
     onFailed?: (failed: string) => void;
     onLoad?: () => void;
     onMessage?: (message: FrameMessage, from: string) => void;
@@ -36,10 +36,10 @@ function view(
     <ArtifactFrameView
       citing={extra.citing ?? false}
       frame={{ current: null }}
-      inert={extra.inert ?? false}
       onFailed={extra.onFailed ?? vi.fn()}
       onLoad={extra.onLoad ?? vi.fn()}
       onMessage={extra.onMessage ?? vi.fn()}
+      readOnly={extra.readOnly ?? false}
       reveal={extra.reveal ?? null}
       scheme="light"
       src={src(n)}
@@ -191,10 +191,10 @@ describe("ArtifactFrameView", () => {
       <ArtifactFrameView
         citing={false}
         frame={frame}
-        inert={false}
         onFailed={vi.fn()}
         onLoad={vi.fn()}
         onMessage={vi.fn()}
+        readOnly={false}
         reveal={reveal}
         scheme="light"
         src={src(1)}
@@ -216,9 +216,14 @@ describe("ArtifactFrameView", () => {
     expect(sent.mock.calls.filter(([m]) => m.type === "lavish:revealElement")).toHaveLength(1);
   });
 
-  it("makes every page inert when the review is over", () => {
-    render(view(1, { inert: true }));
-    fireEvent.load(frames()[0] as HTMLIFrameElement);
-    expect(frames()[0]?.hasAttribute("inert")).toBe(true);
+  it("keeps an over review's page live, so it scrolls, and tells it it is read-only at its load and when that changes", () => {
+    const { rerender } = render(view(1, { readOnly: true }));
+    const [first] = frames() as [HTMLIFrameElement];
+    const sent = vi.spyOn(first.contentWindow as Window, "postMessage");
+    fireEvent.load(first);
+    expect(first.hasAttribute("inert")).toBe(false);
+    expect(sent).toHaveBeenCalledWith({ on: true, type: "overlord:readOnly" }, "*");
+    rerender(view(1, { readOnly: false }));
+    expect(sent).toHaveBeenLastCalledWith({ on: false, type: "overlord:readOnly" }, "*");
   });
 });
