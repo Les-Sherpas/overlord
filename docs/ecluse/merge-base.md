@@ -17,6 +17,10 @@ Where the head appended lines to a file's tail after #250's own appended lines (
 `ec2001f` as the base. écluse ejected the pull request, its session rebased it, and écluse ejected it again
 (overlord#251, slot #736).
 
+The drift is not limited to the first build after a landing. While écluse lands one entry after another, the root stays
+the last landed candidate, each new candidate is parented on it, and the candidates' history never rejoins `main`'s
+until someone else pushes to the base. Every head rebased onto `main` after the first landing was exposed.
+
 ## The rule
 
 - The window's root and the chain of candidates are unchanged: entry *i* is built on entry *i−1*'s candidate, the first
