@@ -14,7 +14,7 @@ use crate::cli::tools::{Role, catalogue};
 use crate::plugins::kit_theme::{kit_theme, nearest_token};
 use crate::plugins::lint::{OPERATION_PERMISSIONS, Severity, lint_folder};
 use crate::plugins::screenshot::{Rig, Scheme, capture, chrome_args, find_chrome};
-use crate::tests::verb_support::Cli;
+use crate::tests::verb_support::{Cli, run_client};
 
 // ── Fixtures ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -1002,6 +1002,36 @@ fn the_verbs_are_tools_of_the_main_session_that_take_a_dir() {
             "{property}: {shot}"
         );
     }
+}
+
+/// A plugin repository's CI types the verbs with no overlordd and no `OVERLORD_*` variable: they run where they are typed.
+#[test]
+fn the_verbs_typed_with_no_overlordd_run_where_they_are_typed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = plugin(
+        tmp.path(),
+        &json!([]),
+        &[("index.html", CLEAN_HTML), ("main.js", CLEAN_JS)],
+    );
+    let dir = root.to_str().unwrap();
+    let home = tmp.path().join("home");
+    let env = Env::empty()
+        .with("HOME", home.to_str().unwrap())
+        .with("PATH", "");
+    for verb in ["check", "lint"] {
+        let said = run_client(&env, &["plugin", verb, dir]);
+        assert_eq!(said.code, 0, "{verb}: {}{}", said.stdout, said.stderr);
+        let report: Value = serde_json::from_str(&said.stdout).unwrap();
+        assert_eq!(report["ok"], true, "{verb}: {report}");
+    }
+    let said = run_client(&env, &["plugin", "screenshot", dir]);
+    let all = format!("{}{}", said.stdout, said.stderr);
+    assert_ne!(said.code, 0, "{all}");
+    assert!(
+        all.contains("no Chrome to take the screenshot with"),
+        "{all}"
+    );
+    assert!(!all.contains("overlordd"), "{all}");
 }
 
 #[test]

@@ -20,6 +20,9 @@ pub enum Access {
     /// Never through overlordd: it runs where it is typed (overlordd's own host for its administration, the session's
     /// machine for the guard).
     Local,
+    /// Typed, it runs where it is typed, as `Local`: it reads a folder of the typist's machine and needs no overlordd
+    /// (a plugin repository's CI has none). Through overlordd (a session's MCP tool), any session or the user, as `Any`.
+    LocalOrTool,
 }
 
 /// The access class of the leaf at `path` (`"subject note"`); `None` for a path the table does not know.
@@ -132,10 +135,6 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "ask list"
         // Any session shows a card; the verb refuses buttons on any but the main session's (`store::asks::raise_card`).
         | "ask card"
-        // A plugin's author checks, lints and renders a folder; each reads that folder and writes nothing of the user's.
-        | "plugin check"
-        | "plugin lint"
-        | "plugin screenshot"
         // The caller's own ask, refused unless it is a session placed on a node (checked in the verb).
         | "node ask-approval"
         // The user's password manager: the verbs admit the user, builders and the main session, and refuse every other
@@ -143,6 +142,9 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "credential grant"
         | "credential search"
         | "credential run" => Access::Any,
+
+        // A plugin's author checks, lints and renders a folder; each reads that folder and writes nothing of the user's.
+        "plugin check" | "plugin lint" | "plugin screenshot" => Access::LocalOrTool,
 
         "ask raise"
         | "create"
@@ -332,7 +334,7 @@ pub fn check_access(
         Principal::User | Principal::System => {
             return match access {
                 Access::Local => Err(local(path)),
-                Access::Any | Access::Main | Access::User => Ok(()),
+                Access::Any | Access::LocalOrTool | Access::Main | Access::User => Ok(()),
             };
         }
         Principal::Session { name, workspace } => (name, workspace),
@@ -346,7 +348,7 @@ pub fn check_access(
     }
     let session = (name, workspace.as_str());
     match access {
-        Access::Any => Ok(()),
+        Access::Any | Access::LocalOrTool => Ok(()),
         Access::Local => Err(local(path)),
         Access::User => Err(Error::refused(format!(
             "only the user runs `overlord {path}` (you are {})",
@@ -388,6 +390,9 @@ mod tests {
         }
         for path in ["daemon", "backup run", "secret get", "guard check"] {
             assert_eq!((path, access_of(path)), (path, Some(Access::Local)));
+        }
+        for path in ["plugin check", "plugin lint", "plugin screenshot"] {
+            assert_eq!((path, access_of(path)), (path, Some(Access::LocalOrTool)));
         }
         assert_eq!(access_of("dispatch"), Some(Access::Main));
         assert_eq!(access_of("schedule add"), Some(Access::Main));
