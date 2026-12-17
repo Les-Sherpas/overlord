@@ -53,20 +53,19 @@ fn closable_documentalist(db: &Db, key: &str, now: f64, idle: f64) -> Result<Vec
     Ok(slugs)
 }
 
-/// Close every ticket of `key` whose pull requests all merged and whose session settled (`idleness::autoclose`), and
+/// Close every ticket of `key` whose pull requests all merged and whose session settled or is gone (`idleness::autoclose`), and
 /// every documentalist ticket whose session went idle, then run the close hooks (the main session is told nothing). A
 /// hook that fails is logged: the close stands, and the main session reads it on the ticket. Returns the slugs closed.
 pub async fn close_pass(swarm: &Swarm, key: &str, now: f64) -> Result<Vec<String>, Error> {
     let mut closed = Vec::new();
     let done = autoclose::candidates(&swarm.db(), key, now)?;
     for (slug, session) in done {
+        // Settled: its agent is quiet, or gone (the host knows no such home). A host that cannot answer settles nothing.
         let settled = swarm
             .host
             .status(&session)
             .await
-            .ok()
-            .flatten()
-            .is_some_and(|pane| pane.status.as_deref() == Some("idle"));
+            .is_ok_and(|pane| pane.and_then(|p| p.status).as_deref() != Some("working"));
         let closed_now = autoclose::autoclose(&swarm.db(), key, &slug, settled, now)?;
         if let Some(c) = closed_now {
             swarm.tickets.closed(swarm, key, &c).await;

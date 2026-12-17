@@ -1434,10 +1434,10 @@ async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a
     let f = Fixture::new();
     let now = T0 + 10.0;
     let html = "<form><input type=\"radio\" name=\"go\" value=\"now\"></form>";
-    let id = raise_tool_ask(&f.open_db(), "Lead", "toolu_1", html, None, T0).unwrap();
+    let id = raise_tool_ask(&f.open_db(), KEY, "Lead", "toolu_1", html, None, T0).unwrap();
     // The tool retried with the same call: the same row.
     assert_eq!(
-        raise_tool_ask(&f.open_db(), "Lead", "toolu_1", html, None, T0).unwrap(),
+        raise_tool_ask(&f.open_db(), KEY, "Lead", "toolu_1", html, None, T0).unwrap(),
         id
     );
     gone_asks(&f.open_db(), T0, Some(("Lead", 0))).unwrap();
@@ -1495,7 +1495,7 @@ async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a
         StatusCode::CONFLICT
     );
 
-    let dismissed = raise_tool_ask(&f.open_db(), "Lead", "toolu_2", html, None, T0).unwrap();
+    let dismissed = raise_tool_ask(&f.open_db(), KEY, "Lead", "toolu_2", html, None, T0).unwrap();
     let res = send(
         &api,
         Method::POST,
@@ -1603,6 +1603,7 @@ async fn a_newer_ask_supersedes_the_open_one_which_refuses_an_answer() {
     let now = T0 + 1200.0;
     let first = raise_tool_ask(
         &f.open_db(),
+        KEY,
         "Lead",
         "toolu_a",
         "<form><p>Privileged access for agents: proposed design.</p><input name=\"go\"></form>",
@@ -1610,9 +1611,7 @@ async fn a_newer_ask_supersedes_the_open_one_which_refuses_an_answer() {
         T0,
     )
     .unwrap();
-    let second = raise_tool_ask(
-        &f.open_db(),
-        "Lead",
+    let second = raise_tool_ask(&f.open_db(), KEY, "Lead",
         "toolu_b",
         "<form><fieldset><legend>Privileged access, v2</legend><input name=\"go\"></fieldset></form>",
         None,
@@ -1714,6 +1713,7 @@ fn only_the_main_or_a_ticket_holder_raises_an_ask_and_its_form_has_a_size() {
     let db = f.open_db();
     let refused = raise_tool_ask(
         &db,
+        KEY,
         "Cid",
         "toolu_1",
         "<form><input name=\"a\"></form>",
@@ -1727,8 +1727,8 @@ fn only_the_main_or_a_ticket_holder_raises_an_ask_and_its_form_has_a_size() {
             .contains("only a ticket's session or the main session asks the user"),
     );
     let huge = format!("<form><input name=\"a\">{}</form>", "x".repeat(70_000));
-    assert!(raise_tool_ask(&db, "Lead", "toolu_1", &huge, None, T0).is_err());
-    assert!(raise_tool_ask(&db, "Lead", " ", "<form></form>", None, T0).is_err());
+    assert!(raise_tool_ask(&db, KEY, "Lead", "toolu_1", &huge, None, T0).is_err());
+    assert!(raise_tool_ask(&db, KEY, "Lead", " ", "<form></form>", None, T0).is_err());
 }
 
 /// What the user types to the main session reaches it as typed: the `brief` field an old web app still sends is ignored, as

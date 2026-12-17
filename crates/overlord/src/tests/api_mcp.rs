@@ -247,7 +247,7 @@ async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_d
     let v2 = "<form><fieldset><legend>Privileged access, v2</legend><input name=\"go\"></fieldset></form>";
     let deploy = "<form><p>Deploy &amp; tag?</p><input name=\"go\"></form>";
     // Each settled before the next is raised: a newer ask supersedes an open one.
-    let b = raise_tool_ask(&db, "Lead", "toolu_b", v2, None, T0 + 600.0).unwrap();
+    let b = raise_tool_ask(&db, KEY, "Lead", "toolu_b", v2, None, T0 + 600.0).unwrap();
     settle_ask(
         &db,
         b,
@@ -257,7 +257,7 @@ async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_d
         T0 + 1500.0,
     )
     .unwrap();
-    let c = raise_tool_ask(&db, "Lead", "toolu_c", deploy, None, T0 + 1200.0).unwrap();
+    let c = raise_tool_ask(&db, KEY, "Lead", "toolu_c", deploy, None, T0 + 1200.0).unwrap();
     settle_ask(
         &db,
         c,
@@ -267,7 +267,7 @@ async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_d
         T0 + 1800.0,
     )
     .unwrap();
-    raise_tool_ask(&db, "Lead", "toolu_a", open, None, T0).unwrap();
+    raise_tool_ask(&db, KEY, "Lead", "toolu_a", open, None, T0).unwrap();
     let main = a.session("Lead");
     let shown = |texts: Vec<String>| serde_json::from_str::<Value>(&texts[0]).unwrap();
     let (texts, is_error) = a.call(&main, "ask_show", json!({"id": "toolu_b"})).await;

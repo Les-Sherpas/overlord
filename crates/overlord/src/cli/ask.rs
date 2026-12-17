@@ -48,6 +48,7 @@ async fn ask_raise(mut ctx: Ctx) -> Result<Output, Error> {
     let session = require_session(&k.db, &k.key, &ASK_GATE, &k.caller)?;
     let id = raise_tool_ask(
         &k.db(),
+        &k.key,
         &session,
         &call,
         &html,
