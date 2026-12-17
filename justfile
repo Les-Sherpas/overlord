@@ -267,12 +267,13 @@ web-gate: && web-chat-room
 
 [group('web')]
 [working-directory('web')]
-[doc("DESIGN.md's rule one, measured: the static Storybook's home with everything pending, at 390×844, 360×740, 1024×768 and 1440×900 in Chromium (web/scripts/chat-room.ts); then the composer's type equals the chat's at every Reading size and face, phone and desk (web/scripts/composer-type.ts)")]
+[doc("DESIGN.md's rule one, measured: the static Storybook's home with everything pending, at 390×844, 360×740, 1024×768 and 1440×900 in Chromium (web/scripts/chat-room.ts); then the composer's type equals the chat's at every Reading size and face, phone and desk (web/scripts/composer-type.ts); then a long artifact, open or ended, scrolls in the dock by wheel, PageDown and swipe (web/scripts/artifact-scroll.ts)")]
 web-chat-room:
     bunx playwright install chromium
     bunx storybook build --quiet -o storybook-static
     bun scripts/chat-room.ts storybook-static
     bun scripts/composer-type.ts storybook-static
+    bun scripts/artifact-scroll.ts storybook-static
 
 [group('web')]
 [working-directory('web')]

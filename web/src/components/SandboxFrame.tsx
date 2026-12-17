@@ -35,7 +35,7 @@ function stopTimer(timer: RefObject<Timer>): void {
  * A message of a page passes the caller's `read` (who may speak, with which token) before anything hears it; the
  * message that says the page is ready stops the ready timer, and a loaded page that never says it is reported to
  * `onFailed` after `READY_MS`. A key the page hands over (Escape, the dock's fold) is played again on the frame's
- * element, so the dock hears it. `inert` makes the page read-only.
+ * element, so the dock hears it. Only the hidden page loading beside the one on show is inert.
  */
 export function SandboxFrame<M>({
   frame,
@@ -43,7 +43,6 @@ export function SandboxFrame<M>({
   src,
   title,
   sandbox,
-  inert,
   shown,
   onShown,
   loading,
@@ -64,7 +63,6 @@ export function SandboxFrame<M>({
   readonly title: string;
   /** The `sandbox` attribute's tokens. */
   readonly sandbox: string;
-  readonly inert: boolean;
   /** The `src` of the page on show; null until the first page has loaded. */
   readonly shown: string | null;
   readonly onShown: (page: string) => void;
@@ -146,7 +144,7 @@ export function SandboxFrame<M>({
             "absolute inset-0 size-full border-0 bg-card",
             page === shown ? null : "invisible",
           )}
-          inert={inert || page !== shown}
+          inert={page !== shown}
           key={page}
           onLoad={() => loaded(page)}
           ref={(element) => {

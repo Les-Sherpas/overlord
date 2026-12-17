@@ -1,7 +1,9 @@
 import type { Decorator, Meta, StoryObj } from "@storybook/react-vite";
+import { useEffect } from "react";
 import { expect, within } from "storybook/test";
+import { useDock } from "@/features/dock/DockProvider";
 import { NEVER_ANSWERED } from "../../../.storybook/app";
-import { withDock } from "../../../.storybook/dock";
+import { withDock, withDockFrame } from "../../../.storybook/dock";
 import { ArtifactPanel } from "./ArtifactPanel";
 
 const ID = "art-k3j9x2qd";
@@ -16,10 +18,21 @@ const PAGE = `data:text/html,${encodeURIComponent(
     '<script>parent.postMessage({ type: "overlord:ready", artifact_load_token: "story" }, "*")</script><!--',
 )}?artifact_load_token=story`;
 
+/** A page taller than any frame it is drawn in: forty sections, each one screen of text, to scroll through. */
+const LONG_PAGE = `data:text/html,${encodeURIComponent(
+  '<body style="font:14px system-ui;margin:1.5rem">' +
+    Array.from(
+      { length: 40 },
+      (_, i) =>
+        `<section style="min-height:20rem"><h2 id="s${i}">Section ${i + 1}</h2><p>Text of section ${i + 1}.</p></section>`,
+    ).join("") +
+    '<script>parent.postMessage({ type: "overlord:ready", artifact_load_token: "story" }, "*")</script><!--',
+)}?artifact_load_token=story`;
+
 type State = "open" | "ended" | "archived";
 
 /** What overlordd answers for the artifact: its list row and its frame. */
-function served(state: State) {
+function served(state: State, src = PAGE) {
   return {
     "GET /api/artifacts": [
       {
@@ -36,19 +49,27 @@ function served(state: State) {
     ],
     [`POST /api/artifacts/${ID}/frame`]: {
       revision: 1,
-      src: PAGE,
+      src,
       state,
       title: "Billing options",
     },
   };
 }
 
-/** A tab body's box: the dock's default column (384px) is the narrowest it is drawn in, a sheet on a tablet 30rem. */
-const column: Decorator = (Story) => (
-  <div className="h-[36rem] w-96 border">
-    <Story />
-  </div>
-);
+/**
+ * A tab body's box: the dock's default column (384px) is the narrowest it is drawn in, a sheet on a tablet 30rem. With
+ * `parameters.host: "page"` the story draws the whole window, the dock beside a page.
+ */
+const column: Decorator = (Story, { parameters }) =>
+  parameters.host === "page" ? (
+    <div className="flex h-screen w-full flex-col">
+      <Story />
+    </div>
+  ) : (
+    <div className="flex h-[36rem] w-96 flex-col border">
+      <Story />
+    </div>
+  );
 
 const meta = {
   args: { artifactId: ID, project: "/test/workspace" },
@@ -98,6 +119,33 @@ export const Archived: Story = {
       await within(canvasElement).findByText(/This artifact is archived/u),
     ).toBeInTheDocument();
   },
+};
+
+/** A page longer than the panel: it scrolls inside the frame. */
+export const Long: Story = { parameters: { api: served("open", LONG_PAGE) } };
+
+/** The long page once its review ended: read-only, and still scrolls. */
+export const LongEnded: Story = { parameters: { api: served("ended", LONG_PAGE) } };
+
+/** The artifact opened in the dock beside a page, as a published one opens: the dock draws the Artifacts tab itself. */
+function OpenedInDock({ artifactId }: { readonly artifactId: string }) {
+  const { openArtifact } = useDock();
+  useEffect(() => openArtifact(artifactId), [openArtifact, artifactId]);
+  return <p className="text-muted-foreground text-sm">The page</p>;
+}
+
+/** The long page in the dock's Artifacts tab, as the session page shows it: a column at the desk, a sheet on a phone. */
+export const LongInDock: Story = {
+  decorators: [withDockFrame],
+  parameters: { api: served("open", LONG_PAGE), host: "page" },
+  render: ({ artifactId }) => <OpenedInDock artifactId={artifactId} />,
+};
+
+/** The long page in the dock once its review ended. */
+export const LongEndedInDock: Story = {
+  decorators: [withDockFrame],
+  parameters: { api: served("ended", LONG_PAGE), host: "page" },
+  render: ({ artifactId }) => <OpenedInDock artifactId={artifactId} />,
 };
 
 export const Failed: Story = {

@@ -34,7 +34,7 @@ import { useFrameResize } from "./useFrameResize";
 /**
  * An artifact a session published (spec §4), as the body of the right dock's Artifacts tab: the dock's `DockRow` (the
  * title and state chip; End review while the review is open, Open in its own window and Full screen as actions), a banner once it ended, then the
- * page in its sandboxed frame, inert once the review is over. Loading and a failed frame or page each say so. The dock
+ * page in its sandboxed frame, read-only once the review is over (it still scrolls). Loading and a failed frame or page each say so. The dock
  * draws everything around it: the tab, its close and Escape; it asks for the focus, which lands on this panel.
  */
 export function ArtifactPanel({
@@ -244,10 +244,10 @@ export function ArtifactPanel({
           <ArtifactFrameView
             citing={citing.citing}
             frame={frame}
-            inert={closed !== null}
             onFailed={setUnloaded}
             onLoad={citing.reloaded}
             onMessage={onMessage}
+            readOnly={closed !== null}
             reveal={reveal}
             scheme={scheme}
             src={view.frame.src}
