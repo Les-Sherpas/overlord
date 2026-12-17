@@ -267,7 +267,7 @@ pub fn override_refusal(slot: &Slot, head: &str, ci: &Ci) -> Option<String> {
     (!ci.pending.is_empty()).then(|| {
         format!(
             "slot {} is not ready: CI is still running on {}: {}. `ci_override` covers only checks that already failed: \
-             `subject_block` (`case: pr-checks-done`), end your turn, and mark it ready once every check finished (over the red ones, if one must).",
+             `subject_block` (`case: pr-checks-done`, `target` the pull request's URL), end your turn, and mark it ready once every check finished (over the red ones, if one must).",
             slot.label(),
             short(head),
             described(&ci.pending)
@@ -289,7 +289,7 @@ pub fn ready_refusal(slot: &Slot, head: &str, ci: &Ci) -> Option<String> {
         "Read the failed check's log, fix it, push, `merge_update` the slot's `head`, and mark it ready once every check on \
          the new head is green."
     } else {
-        "`subject_block` (`case: pr-checks-done`), end your turn, and mark it ready once every check on it is green."
+        "`subject_block` (`case: pr-checks-done`, `target` the pull request's URL), end your turn, and mark it ready once every check on it is green."
     };
     Some(format!(
         "slot {} is not ready: CI is {what} on {}: {}. {then} A real exception (a CI outage, a check this pull request \
