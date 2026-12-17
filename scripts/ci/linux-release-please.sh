@@ -76,9 +76,8 @@ if [ "$status" -eq 0 ]; then
     sleep 3
   done
   release=$(api "https://api.github.com/repos/$CI_REPO/releases/tags/$tag") || {
-    echo "$tag: release-please succeeded but cut no release for it" >&2
-    output "tag="
-    exit 0
+    echo "FATAL: $tag: release-please succeeded but no release for it showed up within 60 s" >&2
+    exit 1
   }
   api -X PATCH "https://api.github.com/repos/$CI_REPO/releases/$(jq -r .id <<<"$release")" \
     -d '{"prerelease":true,"make_latest":"false"}' -o /dev/null
