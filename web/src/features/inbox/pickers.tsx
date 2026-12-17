@@ -40,6 +40,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { MARK_ICONS } from "./actionGroups";
 import { LevelBadge, TodoStateBadge } from "./badges";
+import { pickersText } from "./pickers.i18n";
 
 /** Where a picker sits: a table cell (the chevron on hover only) or the side panel's chips (the chevron always). */
 type Variant = "cell" | "chip";
@@ -68,11 +69,13 @@ const TONE_TEXT = {
  * Why a state the picker does not offer is the todo's: something else set it, and only that undoes it here (Undo, or
  * a pick of another state).
  */
-const SET_ELSEWHERE: Readonly<Record<string, string>> = {
-  ask: "An agent set it: it is waiting on your answer.",
-  delegating: "It was handed on: it follows the work done on it.",
-  error: "An agent set it when its work failed.",
-  postponed: "Postpone set it: it comes back when its time is up.",
+const SET_ELSEWHERE: Readonly<
+  Record<string, "elsewhereAsk" | "elsewhereDelegating" | "elsewhereError" | "elsewherePostponed">
+> = {
+  ask: "elsewhereAsk",
+  delegating: "elsewhereDelegating",
+  error: "elsewhereError",
+  postponed: "elsewherePostponed",
 };
 
 /** One state as a menu option draws it: its mark in its colour, then its word. */
@@ -189,7 +192,8 @@ function StateOptions({
   readonly vocab: Vocab;
   readonly current: string | null;
 }) {
-  const why = current === null ? undefined : SET_ELSEWHERE[current];
+  const key = current === null ? undefined : SET_ELSEWHERE[current];
+  const why = key === undefined ? undefined : pickersText(key);
   return (
     <>
       {current === null || why === undefined ? null : (
@@ -219,12 +223,15 @@ export function LevelPicker({
   return (
     <PickerMenu
       face={
-        <Face label={`Priority of ${todo.title}: ${levelName(todo.level)}`} variant={variant}>
+        <Face
+          label={pickersText("priorityOf", { level: levelName(todo.level), title: todo.title })}
+          variant={variant}
+        >
           <LevelBadge brief={variant === "cell"} level={todo.level} none="bars" />
         </Face>
       }
       onPick={pick}
-      title="Priority"
+      title={pickersText("priority")}
       value={todo.level}
     >
       <LevelOptions />
@@ -253,14 +260,17 @@ export function StatePicker({
     <PickerMenu
       face={
         <Face
-          label={`State of ${todo.title}: ${stateWord(vocab, "todo", todo.state)}`}
+          label={pickersText("stateOf", {
+            state: stateWord(vocab, "todo", todo.state),
+            title: todo.title,
+          })}
           variant={variant}
         >
           <TodoStateBadge state={todo.state} vocab={vocab} />
         </Face>
       }
       onPick={pick}
-      title="State"
+      title={pickersText("state")}
       value={todo.state}
     >
       <StateOptions current={todo.state} vocab={vocab} />
@@ -347,16 +357,24 @@ export function BulkPickers({
   const { vocab } = usePanel();
   const picks = bulkPicks(onLevel, onState);
   return (
-    <fieldset aria-label="Set" className="flex min-w-0 flex-wrap items-center gap-1.5">
+    <fieldset
+      aria-label={pickersText("set")}
+      className="flex min-w-0 flex-wrap items-center gap-1.5"
+    >
       <BulkMenu
         Icon={ChartNoAxesColumnIncreasingIcon}
-        label="Priority"
+        label={pickersText("priority")}
         menuSide={menuSide}
         onPick={picks.level}
       >
         <LevelOptions />
       </BulkMenu>
-      <BulkMenu Icon={CircleDotIcon} label="State" menuSide={menuSide} onPick={picks.state}>
+      <BulkMenu
+        Icon={CircleDotIcon}
+        label={pickersText("state")}
+        menuSide={menuSide}
+        onPick={picks.state}
+      >
         <StateOptions current={null} vocab={vocab} />
       </BulkMenu>
     </fieldset>
@@ -377,11 +395,11 @@ export function BulkSubmenus({
     <>
       <DropdownMenuSeparator />
       <DropdownMenuGroup>
-        <DropdownMenuLabel>Set for all</DropdownMenuLabel>
+        <DropdownMenuLabel>{pickersText("setForAll")}</DropdownMenuLabel>
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
             <ChartNoAxesColumnIncreasingIcon aria-hidden="true" />
-            Priority
+            {pickersText("priority")}
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="[&_.text-subtle-foreground]:text-muted-foreground">
             <DropdownMenuRadioGroup onValueChange={picks.level} value={null}>
@@ -392,7 +410,7 @@ export function BulkSubmenus({
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
             <CircleDotIcon aria-hidden="true" />
-            State
+            {pickersText("state")}
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="[&_.text-subtle-foreground]:text-muted-foreground">
             <DropdownMenuRadioGroup onValueChange={picks.state} value={null}>

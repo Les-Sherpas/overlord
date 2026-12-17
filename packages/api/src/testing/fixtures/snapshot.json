@@ -211,7 +211,19 @@
         "waiting": {
           "kind": "unknown",
           "text": "Waiting on: unknown",
-          "detail": "Nothing overlord holds explains it: no queue, wait, ask, pin, CI run or merge slot. Ask Ann where it stands."
+          "detail": "Nothing overlord holds explains it: no queue, wait, ask, pin, CI run or merge slot. Ask Ann where it stands.",
+          "said": {
+            "text": {
+              "template": "Waiting on: unknown",
+              "params": {},
+              "parts": {}
+            },
+            "detail": {
+              "template": "Nothing overlord holds explains it: no queue, wait, ask, pin, CI run or merge slot. Ask Ann where it stands.",
+              "params": {},
+              "parts": {}
+            }
+          }
         },
         "watcher": {
           "state": {
@@ -374,7 +386,19 @@
         "waiting": {
           "kind": "unassigned",
           "text": "Not given to a session yet",
-          "detail": "Nobody holds it yet: it waits to be handed to a session."
+          "detail": "Nobody holds it yet: it waits to be handed to a session.",
+          "said": {
+            "text": {
+              "template": "Not given to a session yet",
+              "params": {},
+              "parts": {}
+            },
+            "detail": {
+              "template": "Nobody holds it yet: it waits to be handed to a session.",
+              "params": {},
+              "parts": {}
+            }
+          }
         },
         "links": [],
         "all_merged": false
@@ -397,7 +421,19 @@
         "waiting": {
           "kind": "review_waiting",
           "text": "Waiting for a reviewer · #12",
-          "detail": "#12's review waits for a free pool reviewer."
+          "detail": "#12's review waits for a free pool reviewer.",
+          "said": {
+            "text": {
+              "template": "Waiting for a reviewer · #12",
+              "params": {},
+              "parts": {}
+            },
+            "detail": {
+              "template": "#12's review waits for a free pool reviewer.",
+              "params": {},
+              "parts": {}
+            }
+          }
         },
         "watcher": {
           "state": {
@@ -696,6 +732,7 @@
     }
   ],
   "usage_reset": "absolute",
+  "language": "en",
   "vocab": {
     "workspace": {
       "one": "workspace",

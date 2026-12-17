@@ -1390,6 +1390,29 @@ pub const STORED: &[StoredSpec] = &[
         ..plain(CHAT_NOTICES, Section::Panel, choice("off", ON_OFF))
     },
     StoredSpec {
+        label: |_| "Panel language".to_owned(),
+        note: |_| {
+            "The language of the panel's own text: menus, pages, buttons, settings, dates. One language holds in every workspace. Prompts and rules sent to sessions stay in English.".to_owned()
+        },
+        options: &[
+            StoredOption {
+                value: "en",
+                label: "English",
+                description: "The panel in English",
+            },
+            StoredOption {
+                value: "fr",
+                label: "Français",
+                description: "Le panel en français",
+            },
+        ],
+        ..plain(
+            super::panel::PANEL_LANGUAGE,
+            Section::Panel,
+            choice("en", super::panel::PanelLanguage::IDS),
+        )
+    },
+    StoredSpec {
         label: |_| "Show plugin tabs in the dock".to_owned(),
         note: |v| {
             format!(

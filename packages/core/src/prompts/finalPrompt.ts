@@ -18,6 +18,7 @@ import type {
   ToolOrigin,
 } from "@overlord/api/client/types.gen";
 import { useCallback, useMemo, useState } from "react";
+import { finalPromptText } from "./finalPrompt.i18n";
 
 /** Who wrote a piece, the Show filter's chips: omp's own text, the repo's context files, the skill catalog, MCP servers' text, the tools, Overlord's. */
 export type SourceGroup = "omp" | "repo" | "skills" | "mcp" | "tools" | "overlord";
@@ -43,30 +44,41 @@ export type PromptPiece = {
   readonly text: string;
 };
 
-const KIND: Record<SpanKind, { readonly group: SourceGroup; readonly words: string }> = {
-  "append-prompt": { group: "omp", words: "appended prompt" },
-  "at-import": { group: "omp", words: "@ import" },
-  "auto-learn": { group: "omp", words: "auto-learn" },
-  base: { group: "omp", words: "base prompt" },
-  "custom-prompt": { group: "omp", words: "custom prompt" },
-  "eval-prelude": { group: "omp", words: "eval prelude" },
-  extension: { group: "omp", words: "extension" },
-  "instruction-files": { group: "repo", words: "context file" },
-  "mcp-instructions": { group: "mcp", words: "server instructions" },
-  "mcp-tool-routes": { group: "mcp", words: "tool commands" },
-  "memory-instructions": { group: "omp", words: "memory instructions" },
-  "memory-recall": { group: "omp", words: "memory recall" },
-  "overlord-brief": { group: "overlord", words: "session prompt file" },
-  "overlord-mcp-instructions": { group: "overlord", words: "MCP instructions" },
-  "project-context": { group: "omp", words: "project context" },
-  rules: { group: "omp", words: "rule" },
-  sdk: { group: "omp", words: "SDK prompt" },
-  skills: { group: "skills", words: "skill" },
-  template: { group: "omp", words: "prompt template" },
-  "tool-commands": { group: "tools", words: "tool commands" },
-  "tool-inventory": { group: "tools", words: "tool inventory" },
-  unattributed: { group: "omp", words: "unattributed" },
-  unlabelled: { group: "omp", words: "not labelled" },
+type Key = Parameters<typeof finalPromptText>[0];
+
+const KIND: Record<SpanKind, { readonly group: SourceGroup; readonly words: Key }> = {
+  "append-prompt": { group: "omp", words: "kindAppendPrompt" },
+  "at-import": { group: "omp", words: "kindAtImport" },
+  "auto-learn": { group: "omp", words: "kindAutoLearn" },
+  base: { group: "omp", words: "kindBase" },
+  "custom-prompt": { group: "omp", words: "kindCustomPrompt" },
+  "eval-prelude": { group: "omp", words: "kindEvalPrelude" },
+  extension: { group: "omp", words: "kindExtension" },
+  "instruction-files": { group: "repo", words: "kindInstructionFiles" },
+  "mcp-instructions": { group: "mcp", words: "kindMcpInstructions" },
+  "mcp-tool-routes": { group: "mcp", words: "kindMcpToolRoutes" },
+  "memory-instructions": { group: "omp", words: "kindMemoryInstructions" },
+  "memory-recall": { group: "omp", words: "kindMemoryRecall" },
+  "overlord-brief": { group: "overlord", words: "kindOverlordBrief" },
+  "overlord-mcp-instructions": { group: "overlord", words: "kindOverlordMcpInstructions" },
+  "project-context": { group: "omp", words: "kindProjectContext" },
+  rules: { group: "omp", words: "kindRules" },
+  sdk: { group: "omp", words: "kindSdk" },
+  skills: { group: "skills", words: "kindSkills" },
+  template: { group: "omp", words: "kindTemplate" },
+  "tool-commands": { group: "tools", words: "kindToolCommands" },
+  "tool-inventory": { group: "tools", words: "kindToolInventory" },
+  unattributed: { group: "omp", words: "kindUnattributed" },
+  unlabelled: { group: "omp", words: "kindUnlabelled" },
+};
+
+const GROUP: Record<SourceGroup, Key> = {
+  mcp: "groupMcp",
+  omp: "groupOmp",
+  overlord: "groupOverlord",
+  repo: "groupRepo",
+  skills: "groupSkills",
+  tools: "groupTools",
 };
 
 /** Overlord's own kinds: their label repeats what the kind already names (the server, "overlord session prompt", "omp"). */
@@ -81,10 +93,14 @@ const NAMED_BY_KIND: Partial<Record<SpanKind, true>> = {
  * file path is cut to the file's name: the full path is the piece's detail.
  */
 function spanLabel(span: PromptSpan): string {
-  const { group, words } = KIND[span.kind];
+  const kind = KIND[span.kind];
+  const group = finalPromptText(GROUP[kind.group]);
+  const words = finalPromptText(kind.words);
   const label = span.label.trim();
   const name = label === span.path ? (label.split("/").at(-1) ?? label) : label;
-  return NAMED_BY_KIND[span.kind] || name === "" || name === span.kind || name === words
+  // omp labels in English: a label that only repeats the kind's English words names nothing more.
+  const repeats = name === words || name === finalPromptText.catalogue.en[kind.words];
+  return NAMED_BY_KIND[span.kind] || name === "" || name === span.kind || repeats
     ? `${group} · ${words}`
     : `${group} · ${words} · ${name}`;
 }
@@ -131,7 +147,7 @@ export function blockPieces(block: PromptBlock, index: number): PromptPiece[] {
         detail: null,
         group: "skills",
         key: `${index}:${skills.start}`,
-        label: `skills · catalog · ${skills.count} ${skills.count === 1 ? "skill" : "skills"}`,
+        label: finalPromptText("skillsCatalog", { n: skills.count }),
         text: block.text.slice(skills.start, skills.end),
       });
       skills = null;
@@ -159,12 +175,12 @@ export function blockPieces(block: PromptBlock, index: number): PromptPiece[] {
   return pieces;
 }
 
-const ORIGIN: Record<ToolOrigin, string> = {
-  builtin: "built-in",
-  extension: "extension",
-  mcp: "MCP",
-  sdk: "SDK",
-  unknown: "origin not labelled",
+const ORIGIN: Record<ToolOrigin, Key> = {
+  builtin: "originBuiltin",
+  extension: "originExtension",
+  mcp: "originMcp",
+  sdk: "originSdk",
+  unknown: "originUnknown",
 };
 
 /** One tool the model is offered, as a piece: its origin as the source, its name and description as the text. */
@@ -174,7 +190,7 @@ export function toolPiece(tool: PromptTool): PromptPiece {
     detail: tool.path ?? null,
     group: tool.mcpServer === "overlord" ? "overlord" : "tools",
     key: `tool:${tool.name}`,
-    label: `tool · ${ORIGIN[tool.origin]}${server}`,
+    label: `${finalPromptText("tool", { origin: finalPromptText(ORIGIN[tool.origin]) })}${server}`,
     text: `${tool.name}: ${tool.description}`,
   };
 }
@@ -183,13 +199,17 @@ export function toolPiece(tool: PromptTool): PromptPiece {
 export function problemText(problem: PromptProblem): string {
   switch (problem.kind) {
     case "sourcesUnreadable":
-      return `omp's own labels could not be read (${problem.detail}): only Overlord's texts are labelled.`;
+      return finalPromptText("sourcesUnreadable", { detail: problem.detail });
     case "briefNotVerbatim":
-      return `The session prompt file ${problem.path} is not in the prompt as written: it changed since the session read it, or it is gone.`;
+      return finalPromptText("briefNotVerbatim", { path: problem.path });
     case "briefAtImport":
-      return `${problem.path}:${problem.line} holds ${problem.token}, which omp replaces with that file's text.`;
+      return finalPromptText("briefAtImport", {
+        line: problem.line,
+        path: problem.path,
+        token: problem.token,
+      });
     case "mcpInstructionsNotFound":
-      return `Overlord's MCP instructions are not in the prompt: the ${problem.server} server did not connect.`;
+      return finalPromptText("mcpInstructionsNotFound", { server: problem.server });
   }
 }
 
@@ -216,23 +236,25 @@ export function sessionPromptView(prompt: SessionSystemPrompt): SessionPromptVie
   };
 }
 
-const BLOCK_WORDS = { body: "text", footer: "footer", header: "header" } as const;
+const BLOCK_WORDS = { body: "blockBody", footer: "blockFooter", header: "blockHeader" } as const;
 
 /** The detail of a piece Overlord writes, which no setting edits. */
-export const GENERATED = "generated by Overlord";
+export function generatedNote(): string {
+  return finalPromptText("generated");
+}
 
 /** One piece of a role's assembly, labelled by the part, block, rule or server text it comes from. */
 export function rolePiece(part: PartTextV1, index: number): PromptPiece {
   const key = `${index}`;
   const source = part.source;
-  const generated = part.generated === null ? null : GENERATED;
+  const generated = part.generated === null ? null : generatedNote();
   switch (source.kind) {
     case "overlordFixed":
       return {
-        detail: GENERATED,
+        detail: generatedNote(),
         group: "overlord",
         key,
-        label: "overlord · fixed",
+        label: finalPromptText("overlordFixed"),
         text: part.text,
       };
     case "overlordBlock":
@@ -240,23 +262,26 @@ export function rolePiece(part: PartTextV1, index: number): PromptPiece {
         detail: generated,
         group: "overlord",
         key,
-        label: `overlord · ${source.part} · ${BLOCK_WORDS[source.block]}`,
+        label: finalPromptText("overlordPart", {
+          part: source.part,
+          what: finalPromptText(BLOCK_WORDS[source.block]),
+        }),
         text: part.text,
       };
     case "overlordRule":
       return {
-        detail: generated ?? (source.origin === "workspace" ? "yours" : null),
+        detail: generated ?? (source.origin === "workspace" ? finalPromptText("yours") : null),
         group: "overlord",
         key,
-        label: `overlord · ${source.part} · ${source.id}`,
+        label: finalPromptText("overlordPart", { part: source.part, what: source.id }),
         text: part.text,
       };
     case "overlordMcpInstructions":
       return {
-        detail: GENERATED,
+        detail: generatedNote(),
         group: "overlord",
         key,
-        label: "overlord · MCP instructions",
+        label: finalPromptText("overlordMcpInstructions"),
         text: part.text,
       };
     case "overlordTool":
@@ -265,7 +290,7 @@ export function rolePiece(part: PartTextV1, index: number): PromptPiece {
         detail: null,
         group: "overlord",
         key,
-        label: `tool · MCP · ${source.server}`,
+        label: finalPromptText("toolMcp", { server: source.server }),
         text: `${source.name}: ${part.text}`,
       };
   }

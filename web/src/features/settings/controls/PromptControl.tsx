@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { plural } from "@/lib/plural";
+import { controlsText } from "./controls.i18n";
 
 /**
  * A default system prompt: its state in the row's column (the shipped default, or overridden) and an editor in a
@@ -60,21 +60,18 @@ export function PromptControl({
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="text-muted-foreground text-sm">
-        {row.changed ? "Overridden" : "Shipped default"}
-        <span className="text-xs">
-          {" "}
-          · {editor.lines} {plural(editor.lines, "line", "lines")}
-        </span>
+        {controlsText(row.changed ? "overridden" : "shippedDefault")}
+        <span className="text-xs"> · {controlsText("lines", { n: editor.lines })}</span>
       </span>
       <Button
         aria-describedby={rowIds}
-        aria-label={`${writable ? "Edit" : "Read"} ${row.label}`}
+        aria-label={controlsText(writable ? "editNamed" : "readNamed", { name: row.label })}
         disabled={disabled}
         onClick={() => setOpen(true)}
         size="sm"
         variant="outline"
       >
-        {writable ? "Edit" : "Read"}
+        {controlsText(writable ? "edit" : "read")}
       </Button>
       <Dialog onOpenChange={(next) => (next ? setOpen(true) : close())} open={open}>
         {/* On a phone the editor takes the whole screen: its text is long, and a centred box would leave it a strip. */}
@@ -92,29 +89,32 @@ export function PromptControl({
           <Tabs className="min-h-0 flex-1" onValueChange={(v) => setTab(String(v))} value={tab}>
             {/* A phone's tabs say one word each, so all three fit at 320px; the full words stay their names. */}
             <TabsList className="max-w-full justify-start overflow-x-auto">
-              <TabsTrigger aria-label={row.changed ? "Your override" : "Running"} value="running">
+              <TabsTrigger
+                aria-label={controlsText(row.changed ? "yourOverride" : "running")}
+                value="running"
+              >
                 {row.changed ? (
                   <>
-                    <span className="max-md:hidden">Your override</span>
-                    <span className="md:hidden">Override</span>
+                    <span className="max-md:hidden">{controlsText("yourOverride")}</span>
+                    <span className="md:hidden">{controlsText("override")}</span>
                   </>
                 ) : (
-                  "Running"
+                  controlsText("running")
                 )}
               </TabsTrigger>
-              <TabsTrigger aria-label="Shipped default" value="default">
-                <span className="max-md:hidden">Shipped default</span>
-                <span className="md:hidden">Default</span>
+              <TabsTrigger aria-label={controlsText("shippedDefault")} value="default">
+                <span className="max-md:hidden">{controlsText("shippedDefault")}</span>
+                <span className="md:hidden">{controlsText("default")}</span>
               </TabsTrigger>
               {prompt.kind === "template" ? (
-                <TabsTrigger value="placeholders">Placeholders</TabsTrigger>
+                <TabsTrigger value="placeholders">{controlsText("placeholders")}</TabsTrigger>
               ) : null}
             </TabsList>
             <TabsContent className="flex min-h-0 flex-col gap-1.5" value="running">
               <Textarea
                 aria-describedby={describedBy(missing.length > 0 && errorId)}
                 aria-invalid={missing.length > 0 || (dirty && empty)}
-                aria-label={`${row.label}, the text that runs`}
+                aria-label={controlsText("textThatRuns", { name: row.label })}
                 className="field-sizing-fixed h-[min(60dvh,40rem)] resize-none font-mono text-xs leading-relaxed"
                 disabled={disabled || !writable}
                 onChange={(e) => setTyped(e.target.value)}
@@ -123,14 +123,16 @@ export function PromptControl({
               />
               {missing.length > 0 ? (
                 <p className="text-muted-foreground text-xs" id={errorId}>
-                  Keep {missing.map((n) => `{{ ${n} }}`).join(", ")}: the prompt is not itself
-                  without {missing.length === 1 ? "it" : "them"}.
+                  {controlsText("keepPlaceholders", {
+                    n: missing.length,
+                    names: missing.map((n) => `{{ ${n} }}`).join(", "),
+                  })}
                 </p>
               ) : null}
             </TabsContent>
             <TabsContent className="flex min-h-0 flex-col gap-1.5" value="default">
               <Textarea
-                aria-label={`${row.label}, the shipped default`}
+                aria-label={controlsText("theShippedDefault", { name: row.label })}
                 className="field-sizing-fixed h-[min(60dvh,40rem)] resize-none bg-muted font-mono text-xs leading-relaxed"
                 readOnly
                 spellCheck={false}
@@ -144,7 +146,7 @@ export function PromptControl({
                     size="sm"
                     variant="outline"
                   >
-                    Start from the default
+                    {controlsText("startFromDefault")}
                   </Button>
                 </div>
               ) : null}
@@ -156,7 +158,7 @@ export function PromptControl({
             ) : null}
           </Tabs>
           {error === undefined ? null : (
-            <Callout className="max-w-none" title="Not saved" tone="fault">
+            <Callout className="max-w-none" title={controlsText("notSaved")} tone="fault">
               {error}
             </Callout>
           )}
@@ -166,25 +168,26 @@ export function PromptControl({
                 <Button
                   disabled={disabled}
                   onClick={editor.pressRevert}
+                  // i18n-ignore: button variants
                   variant={confirming ? "destructive" : "ghost"}
                 >
-                  {confirming ? "Drop the override" : "Revert to default"}
+                  {controlsText(confirming ? "dropOverride" : "revertToDefault")}
                 </Button>
               ) : null}
               {confirming ? (
-                <span className="text-muted-foreground text-xs">Your text is not kept.</span>
+                <span className="text-muted-foreground text-xs">{controlsText("textNotKept")}</span>
               ) : null}
             </div>
             <div className="flex flex-col-reverse gap-2 sm:flex-row">
               <Button onClick={close} variant="outline">
-                {writable ? "Cancel" : "Close"}
+                {controlsText(writable ? "cancel" : "close")}
               </Button>
               {writable ? (
                 <Button
                   disabled={disabled || !dirty || empty || missing.length > 0}
                   onClick={() => write(typed)}
                 >
-                  Save
+                  {controlsText("save")}
                 </Button>
               ) : null}
             </div>
@@ -205,7 +208,9 @@ function Placeholders({ prompt }: { readonly prompt: Prompt }) {
             <dt className="font-mono text-xs leading-5">
               {`{{ ${p.name} }}`}
               {prompt.required.includes(p.name) ? (
-                <span className="ml-2 font-sans text-2xs text-muted-foreground">required</span>
+                <span className="ml-2 font-sans text-2xs text-muted-foreground">
+                  {controlsText("required")}
+                </span>
               ) : null}
             </dt>
             <dd className="text-pretty text-muted-foreground">{p.what}</dd>
@@ -214,7 +219,7 @@ function Placeholders({ prompt }: { readonly prompt: Prompt }) {
       </dl>
       {prompt.words.length === 0 ? null : (
         <div className="flex flex-col gap-1.5">
-          <p className="text-muted-foreground text-xs">The words the Vocabulary section sets:</p>
+          <p className="text-muted-foreground text-xs">{controlsText("vocabularyWords")}</p>
           <p className="font-mono text-xs leading-relaxed [overflow-wrap:anywhere]">
             {prompt.words.map((w) => `{{ ${w} }}`).join("  ")}
           </p>

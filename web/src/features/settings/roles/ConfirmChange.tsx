@@ -20,6 +20,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { confirmChangeText } from "./ConfirmChange.i18n";
 
 function Fact({ term, children }: { readonly term: string; readonly children: React.ReactNode }) {
   return (
@@ -31,7 +32,7 @@ function Fact({ term, children }: { readonly term: string; readonly children: Re
 }
 
 function idList(ids: readonly string[]): string {
-  return ids.length === 0 ? "none" : ids.join(", ");
+  return ids.length === 0 ? confirmChangeText("none") : ids.join(", ");
 }
 
 /**
@@ -80,38 +81,41 @@ export function ConfirmChange({
       <DialogContent className="flex max-h-[min(92dvh,52rem)] flex-col sm:max-w-[min(48rem,calc(100%-2rem))]">
         <DialogHeader>
           <DialogTitle>{asked.title}</DialogTitle>
-          <DialogDescription>Sessions are counted as of now.</DialogDescription>
+          <DialogDescription>{confirmChangeText("sessionsAsOfNow")}</DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
           {failure === null ? null : (
-            <Callout className="max-w-none" title="Not saved" tone="fault">
-              {failure} Below is what saving does now.
+            <Callout className="max-w-none" title={confirmChangeText("notSaved")} tone="fault">
+              {confirmChangeText("saveNow", { failure })}
             </Callout>
           )}
           <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2">
-            <Fact term="Roles">
-              {roles.length === 0 ? "No role's prompt changes." : namedRoles(roles, titles)}
+            <Fact term={confirmChangeText("roles")}>
+              {roles.length === 0 ? confirmChangeText("noRoleChanges") : namedRoles(roles, titles)}
             </Fact>
-            <Fact term="Sessions">
+            <Fact term={confirmChangeText("sessions")}>
               {sessionsText(blast)}
               {blast.sessions.toldNow.length === 0 ? null : (
                 <span className="block text-muted-foreground text-xs">
-                  Told now: {blast.sessions.toldNow.join(", ")}
+                  {confirmChangeText("toldNow", { names: blast.sessions.toldNow.join(", ") })}
                 </span>
               )}
             </Fact>
-            <Fact term="Rules">
-              changed: {idList(rules.changed)} · added: {idList(rules.added)} · removed:{" "}
-              {idList(rules.removed)}
+            <Fact term={confirmChangeText("rulesTerm")}>
+              {confirmChangeText("rules", {
+                added: idList(rules.added),
+                changed: idList(rules.changed),
+                removed: idList(rules.removed),
+              })}
             </Fact>
-            <Fact term="Checks">
+            <Fact term={confirmChangeText("checks")}>
               {blast.problems.length === 0 ? (
-                "No problem in any role's prompt."
+                confirmChangeText("noProblem")
               ) : (
                 <ul className="flex flex-col gap-1">
                   {blast.problems.map((p) => (
                     <li key={`${p.role}:${p.kind}:${p.detail}`}>
-                      {refuses(p) ? "Refused: " : "Warning: "}
+                      {confirmChangeText(refuses(p) ? "refused" : "warning")}
                       {problemText(p, titles)}
                     </li>
                   ))}
@@ -120,9 +124,12 @@ export function ConfirmChange({
             </Fact>
           </dl>
           {first === undefined || first.textDiff === "" ? null : (
-            <section aria-label="Diff of the prompt" className="flex min-h-0 flex-col gap-1">
+            <section
+              aria-label={confirmChangeText("diffLabel")}
+              className="flex min-h-0 flex-col gap-1"
+            >
               <p className="text-muted-foreground text-xs">
-                Diff, as {titles[first.role] ?? first.role} reads it
+                {confirmChangeText("diffAs", { role: titles[first.role] ?? first.role })}
               </p>
               <pre className="max-h-72 overflow-auto rounded-md border bg-muted p-2 font-mono text-xs leading-relaxed">
                 {first.textDiff}
@@ -133,7 +140,7 @@ export function ConfirmChange({
             // A role's stack keeps no note: its revision records who saved it.
             <div className="flex flex-col gap-1">
               <label className="text-muted-foreground text-xs" htmlFor={noteId}>
-                Note, kept in the part's history (optional)
+                {confirmChangeText("note")}
               </label>
               <Input id={noteId} onChange={(e) => setNote(e.target.value)} value={note} />
             </div>
@@ -141,7 +148,7 @@ export function ConfirmChange({
         </div>
         <DialogFooter>
           <Button onClick={onCancel} variant="outline">
-            Cancel
+            {confirmChangeText("cancel")}
           </Button>
           <Button disabled={busy || refusing} onClick={() => onConfirm(note)}>
             {asked.button}

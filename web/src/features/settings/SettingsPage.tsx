@@ -7,7 +7,9 @@
  */
 
 import type { SettingRow, Settings } from "@overlord/api/client/types.gen";
+import { NO_VOCAB } from "@overlord/api/vocab";
 import { SETTLE_MS, useSettledAnnounce } from "@overlord/core/announce";
+import { serverText } from "@overlord/core/i18n/serverText";
 import { Announce } from "@overlord/core/settings/announce";
 import { MainModel } from "@overlord/core/settings/control";
 import { plainRow, type Shown } from "@overlord/core/settings/rows";
@@ -15,6 +17,7 @@ import type { SearchResult } from "@overlord/core/settings/search";
 import {
   bySection,
   CHANGED,
+  ownPane,
   type SettingsSection,
   sectionId,
 } from "@overlord/core/settings/sections";
@@ -40,6 +43,7 @@ import { FOCUSABLE } from "./Row";
 import type { Reveal } from "./roles/RolesPane";
 import { SectionPane } from "./SectionPane";
 import { SettingsNav, sectionIcon } from "./SettingsNav";
+import { settingsPageText } from "./SettingsPage.i18n";
 import { VaultPane } from "./VaultPane";
 
 function shownOf(rows: readonly SettingRow[]): Shown[] {
@@ -171,9 +175,9 @@ function Body({
     <div className="-mb-4 flex min-h-[calc(100%+1rem)] flex-col text-sm md:h-[calc(100%+1rem)] md:min-h-0">
       {/* On a phone a section's way back to the list rides in the sticky bar, in view down a long section. */}
       <PageHeader
-        title="Settings"
+        title={settingsPageText("title")}
         {...(phone && current !== null
-          ? { back: { label: "All settings", onBack: page.back } }
+          ? { back: { label: settingsPageText("allSettings"), onBack: page.back } }
           : {})}
       />
       <Announce.Provider value={announce}>
@@ -204,14 +208,14 @@ function Body({
               </div>
             ) : null}
             <section
-              aria-label="Settings pane"
+              aria-label={settingsPageText("pane")}
               className={cn("flex min-h-0 min-w-0 flex-1 flex-col", page.showPane ? "" : "hidden")}
             >
               <div className="relative min-h-0 flex-1 md:overflow-y-auto">
                 <header className="flex items-start gap-2 px-4 pt-4 pb-4 max-md:pt-3">
                   {phone && current === null ? (
                     <Button
-                      aria-label="All settings"
+                      aria-label={settingsPageText("allSettings")}
                       className="-ml-2"
                       onClick={page.back}
                       size="icon-header"
@@ -234,7 +238,11 @@ function Body({
                       </p>
                     )}
                     {pane.alert === undefined ? null : (
-                      <Callout className="mt-1" title="Needs attention" tone="fault">
+                      <Callout
+                        className="mt-1"
+                        title={settingsPageText("needsAttention")}
+                        tone="fault"
+                      >
                         {pane.alert}
                       </Callout>
                     )}
@@ -262,11 +270,16 @@ function Body({
               {phone ? null : (
                 <footer className="flex shrink-0 items-center gap-4 border-t bg-sidebar px-4 py-1.5 text-2xs text-muted-foreground">
                   <span className="flex items-center gap-1">
-                    <Kbd>⌘</Kbd>
-                    <Kbd>,</Kbd>
-                    opens the settings from any page
+                    {settingsPageText.rich("opensFromAnyPage", {
+                      keys: () => (
+                        <>
+                          <Kbd>⌘</Kbd>
+                          <Kbd>,</Kbd>
+                        </>
+                      ),
+                    })}
                   </span>
-                  <span>Changes save as you make them</span>
+                  <span>{settingsPageText("saveAsYouGo")}</span>
                 </footer>
               )}
             </section>
@@ -311,15 +324,19 @@ function Panes({
   // A failed re-read keeps the last settings read: the panes stay mounted under the error, half-typed fields and all.
   const failed =
     error === null ? null : (
-      <Callout className={cn(data !== undefined && "mb-4")} title="Settings not read" tone="fault">
+      <Callout
+        className={cn(data !== undefined && "mb-4")}
+        title={settingsPageText("notRead")}
+        tone="fault"
+      >
         <p>{error}</p>
         <Button className="mt-2" onClick={retry} size="sm" variant="outline">
-          Try again
+          {settingsPageText("tryAgain")}
         </Button>
       </Callout>
     );
   if (data === undefined) {
-    return failed ?? <p className="text-muted-foreground text-sm">Reading the settings…</p>;
+    return failed ?? <p className="text-muted-foreground text-sm">{settingsPageText("reading")}</p>;
   }
   const shown = (id: string) => !searching && current === id;
   return (
@@ -336,32 +353,33 @@ function Panes({
       ) : null}
       {shown(CHANGED) ? (
         changed.length === 0 ? (
-          <p className="text-muted-foreground text-sm">Nothing differs from its default.</p>
+          <p className="text-muted-foreground text-sm">{settingsPageText("nothingChanged")}</p>
         ) : (
           <Grouped onOpenAt={onOpenAt} project={project} rows={changed} />
         )
       ) : null}
       {sections.map((s) => (
+        // i18n-ignore: an element id
         <section aria-label={s.title} hidden={!shown(s.id)} id={`settings-pane-${s.id}`} key={s.id}>
           <SectionPane group={s.group} onSection={onSection} project={project} reveal={reveal} />
         </section>
       ))}
       {/* Mounted only while shown: it reads the vault every 15 s. */}
       {shown("vault") ? (
-        <section aria-label="Vault">
+        <section aria-label={ownPane("vault")?.title}>
           <VaultPane />
         </section>
       ) : null}
-      <section aria-label="Appearance" hidden={!shown("appearance")}>
+      <section aria-label={ownPane("appearance")?.title} hidden={!shown("appearance")}>
         <ThemeSection />
         <div className="mt-4 border-t pt-4">
           <CatsSection />
         </div>
       </section>
-      <section aria-label="Reading" hidden={!shown("reading")}>
+      <section aria-label={ownPane("reading")?.title} hidden={!shown("reading")}>
         <ReadingSection />
       </section>
-      <section aria-label="Install app" hidden={!shown("install")}>
+      <section aria-label={ownPane("install")?.title} hidden={!shown("install")}>
         <InstallApp />
       </section>
     </>
@@ -392,7 +410,7 @@ function Grouped({
                 type="button"
               >
                 <Icon aria-hidden="true" className="size-3.5" />
-                {title}
+                {serverText(title, NO_VOCAB)}
                 <ChevronRightIcon aria-hidden="true" className="size-3.5" />
               </button>
             </h3>
@@ -420,9 +438,11 @@ function Results({
   if (found.total === 0) {
     return (
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-muted-foreground text-sm">No setting matches “{typed.trim()}”.</p>
+        <p className="text-muted-foreground text-sm">
+          {settingsPageText("noMatch", { query: typed.trim() })}
+        </p>
         <Button onClick={clearQuery} size="sm" variant="outline">
-          Clear the search
+          {settingsPageText("clearSearch")}
         </Button>
       </div>
     );

@@ -13,6 +13,7 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group";
+import { controlsText } from "./controls.i18n";
 
 /**
  * A model id: picked from the catalog's models (`GET /api/models`), the row's explicit Off where it has one, or
@@ -81,7 +82,7 @@ export function ModelControl({
             />
             <InputGroupAddon align="inline-end">
               <Autocomplete.Trigger
-                aria-label="Show models"
+                aria-label={controlsText("showModels")}
                 disabled={disabled}
                 className="border-transparent bg-transparent data-popup-open:bg-transparent"
                 render={<InputGroupButton size="icon-xs" variant="ghost" />}
@@ -94,9 +95,7 @@ export function ModelControl({
             <Autocomplete.Positioner align="start" className="isolate z-overlay" sideOffset={6}>
               <Autocomplete.Popup className="max-h-[min(18rem,var(--available-height))] w-max min-w-(--anchor-width) max-w-[min(calc(100vw-2rem),var(--available-width))] overflow-y-auto overscroll-none rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10">
                 <Autocomplete.Empty className="px-2 py-1.5 text-muted-foreground text-sm empty:hidden">
-                  {field.loading
-                    ? "Reading the models…"
-                    : "No listed model matches; Save keeps it as typed."}
+                  {field.loading ? controlsText("readingModels") : controlsText("noModelMatches")}
                 </Autocomplete.Empty>
                 <Autocomplete.List>
                   {(group: ModelGroup) => (
@@ -114,7 +113,7 @@ export function ModelControl({
                             value={item}
                           >
                             {item === off ? (
-                              `${capitalise(item)}: never fall back`
+                              controlsText("neverFallBack", { off: capitalise(item) })
                             ) : (
                               <>
                                 <span>{modelName(item)}</span>{" "}
@@ -123,7 +122,7 @@ export function ModelControl({
                                 </span>
                                 {unforced.has(item) ? (
                                   <span className="basis-full text-muted-foreground text-xs">
-                                    validated after the call
+                                    {controlsText("validatedAfter")}
                                   </span>
                                 ) : null}
                               </>
@@ -141,7 +140,7 @@ export function ModelControl({
         {saveable ? (
           <>
             <Button disabled={disabled} size="sm" type="submit">
-              Save
+              {controlsText("save")}
             </Button>
             <Button
               disabled={disabled}
@@ -150,7 +149,7 @@ export function ModelControl({
               type="button"
               variant="ghost"
             >
-              Revert
+              {controlsText("revert")}
             </Button>
           </>
         ) : null}
@@ -162,7 +161,7 @@ export function ModelControl({
       )}
       {/* A refused write leaves the pick as typed: say what the buttons beside the callout do. */}
       {saveable && error !== undefined ? (
-        <span className="text-muted-foreground text-xs">Save tries again; Revert goes back.</span>
+        <span className="text-muted-foreground text-xs">{controlsText("retryOrRevert")}</span>
       ) : null}
     </form>
   );

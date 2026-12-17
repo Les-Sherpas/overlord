@@ -1,5 +1,6 @@
 import type { DashboardItem, ItemKind } from "../dashboard/items";
 import { matchItems } from "../dashboard/items";
+import { chatText } from "./chat.i18n";
 import type { Chip } from "./chips";
 
 /** One completion offered above the composer: what it shows, and the word it puts in place of the typed one. */
@@ -19,10 +20,10 @@ export type Suggestion = {
   readonly item?: DashboardItem;
 };
 
-const GROUPS: readonly { readonly kind: ItemKind; readonly heading: string }[] = [
-  { heading: "Questions", kind: "question" },
-  { heading: "Approvals", kind: "approval" },
-  { heading: "Cards", kind: "card" },
+const groups = (): readonly { readonly kind: ItemKind; readonly heading: string }[] => [
+  { heading: chatText("suggestionQuestions"), kind: "question" },
+  { heading: chatText("suggestionApprovals"), kind: "approval" },
+  { heading: chatText("suggestionCards"), kind: "card" },
 ];
 
 /** The `%` list's rows for the word typed so far: `matchItems`' ranking, grouped by kind (questions, approvals, cards). */
@@ -31,7 +32,7 @@ export function itemSuggestions(
   query: string,
 ): readonly Suggestion[] {
   const matched = matchItems(items, query);
-  return GROUPS.flatMap(({ heading, kind }) =>
+  return groups().flatMap(({ heading, kind }) =>
     matched
       .filter((item) => item.kind === kind)
       .map((item) => ({

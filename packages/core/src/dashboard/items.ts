@@ -16,6 +16,8 @@ export type DashboardItem = {
   readonly title: string;
   /** Its facts as the user sees them now, one per line (who asks and since when, the card's numbers). */
   readonly facts: readonly string[];
+  /** Its facts as the citation quotes them to the session, in English whatever the panel shows; `facts` when absent. */
+  readonly quoted?: readonly string[];
 };
 
 /** The key an item's citation is queued under in the composer: citing it again replaces it, never doubles it. */
@@ -26,7 +28,7 @@ export function itemQueueKey(item: Pick<DashboardItem, "ref">): string {
 /** `item` as a citation: its handle and kind in the marker, its title then its facts quoted. */
 export function itemCitation(item: DashboardItem): Citation {
   return {
-    excerpt: [item.title, ...item.facts].join("\n"),
+    excerpt: [item.title, ...(item.quoted ?? item.facts)].join("\n"),
     source: { kind: "item", ref: item.ref, what: item.kind },
   };
 }

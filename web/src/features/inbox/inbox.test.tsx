@@ -6,10 +6,10 @@ import many from "@overlord/api/testing/fixtures/todos-150.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { todosCounts, todosPage } from "@overlord/api/testing/todos";
 import { inboxQuery } from "@overlord/api/todos";
+import { locale } from "@overlord/core/i18n/language";
 import { bulkAct } from "@overlord/core/inbox/bulk";
 import type { Paging } from "@overlord/core/inbox/useInboxPage";
 import { INBOX_VIEW } from "@overlord/core/inbox/view";
-import { LOCALE } from "@overlord/core/time";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -566,7 +566,7 @@ describe("the Inbox", () => {
       return dd;
     };
     const written = (seconds: number) =>
-      new Date(seconds * 1000).toLocaleString(LOCALE, {
+      new Date(seconds * 1000).toLocaleString(locale(), {
         dateStyle: "medium",
         timeStyle: "short",
       });

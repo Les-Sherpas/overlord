@@ -16,6 +16,7 @@ import type {
 import { z } from "zod";
 import { type ActionCard, actionCardOf, CARD } from "./action-card";
 import { ASK, formProblem } from "./ask";
+import { chatText } from "./chat.i18n";
 import { type IrcSent, type IrcTo, ircSentOf } from "./irc";
 import { type Card, cardLine, cardOf, TICKET_CARD } from "./ticket-card";
 
@@ -404,7 +405,7 @@ export function groupRows(
  * by its pid and by its name count as one recipient.
  */
 export function groupLabel(group: ToolGroup, peer: (to: IrcTo) => string): string {
-  const parts = group.thoughts > 0 ? ["Thought"] : [];
+  const parts = group.thoughts > 0 ? [chatText("thought")] : [];
   if (group.messaged.length > 0) {
     const counts = new Map<string, number>();
     for (const m of group.messaged) {
@@ -412,12 +413,12 @@ export function groupLabel(group: ToolGroup, peer: (to: IrcTo) => string): strin
       counts.set(name, (counts.get(name) ?? 0) + m.count);
     }
     const to = [...counts].map(([name, count]) => (count > 1 ? `${name} ×${count}` : name));
-    parts.push(`Messaged ${to.join(", ")}`);
+    parts.push(chatText("messaged", { to: to.join(", ") }));
   }
   const others = group.tools.reduce((sum, t) => sum + t.count, 0);
   if (others > 0) {
     const tools = group.tools.map((t) => (t.count > 1 ? `${t.name} ×${t.count}` : t.name));
-    parts.push(`${others} tool ${others === 1 ? "call" : "calls"} (${tools.join(", ")})`);
+    parts.push(chatText("toolCalls", { n: others, tools: tools.join(", ") }));
   }
   return parts.join(" · ");
 }
@@ -439,14 +440,19 @@ export function span(ms: number): string {
  * What a group's line leads with: `Working for 12s` (`Working` without `now` or a start), `Worked for 2m 14s`, else
  * `Worked` (no times, or under a second).
  */
+export function workedBare(group: ToolGroup): boolean {
+  const took = group.from === null || group.to === null ? 0 : group.to - group.from;
+  return !group.live && took < 1000;
+}
+
 export function groupTitle(group: ToolGroup, now?: number): string {
   if (group.live) {
     return now === undefined || group.from === null
-      ? "Working"
-      : `Working for ${span(now - group.from)}`;
+      ? chatText("working")
+      : chatText("workingFor", { span: span(now - group.from) });
   }
   const took = group.from === null || group.to === null ? 0 : group.to - group.from;
-  return took < 1000 ? "Worked" : `Worked for ${span(took)}`;
+  return took < 1000 ? chatText("worked") : chatText("workedFor", { span: span(took) });
 }
 
 export function initial(entries: readonly TranscriptEntry[]): ChatState {

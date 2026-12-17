@@ -20,17 +20,10 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { webPlatform } from "@/platform";
+import { terminalText } from "./terminal.i18n";
 
 /** What the line under the screen says; `live` says nothing. */
 type Link = "connecting" | "live" | "retrying" | "ended" | "taken" | "lost";
-
-const WORDS: Record<Exclude<Link, "live">, string> = {
-  connecting: "Connecting…",
-  ended: "The shell ended. Close this tab, or open a new terminal.",
-  lost: "The shell cannot be reached: it ended while this tab was away.",
-  retrying: "Reconnecting…",
-  taken: "This terminal is open in another tab.",
-};
 
 /**
  * The page's own colours, as xterm takes them: each token resolved by the browser to `rgb(r, g, b)`, which xterm parses
@@ -180,10 +173,10 @@ function TerminalScreen({
           className="flex shrink-0 items-center gap-3 border-t border-border px-4 py-2 text-sm text-muted-foreground"
           role="status"
         >
-          <span className="min-w-0 flex-1">{WORDS[link]}</span>
+          <span className="min-w-0 flex-1">{terminalText(link)}</span>
           {link === "taken" ? (
             <Button onClick={onTakeBack} size="sm" variant="outline">
-              Use it here
+              {terminalText("useHere")}
             </Button>
           ) : null}
         </div>

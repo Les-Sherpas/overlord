@@ -16,6 +16,7 @@ import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MarketplaceRow } from "./MarketplaceRow";
+import { marketplacesText } from "./Marketplaces.i18n";
 import { MarketplaceTokenControls, TokenSelect } from "./MarketplaceToken";
 import { LIST_ITEM, PART_HEADING, ROW_LIST } from "./Row";
 
@@ -35,20 +36,22 @@ function OfferedRow({
   return (
     <li className={LIST_ITEM}>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5 max-md:basis-full">
-        <span className="font-medium">Overlord's plugins</span>
-        <span className="text-muted-foreground text-xs wrap-anywhere">{source} · not added</span>
+        <span className="font-medium">{marketplacesText("overlordPlugins")}</span>
+        <span className="text-muted-foreground text-xs wrap-anywhere">
+          {marketplacesText("notAdded", { source })}
+        </span>
       </div>
       <TokenSelect
         current={null}
         disabled={busy}
         id="marketplace-offered-token"
-        label={`Token for ${source}`}
+        label={marketplacesText("tokenFor", { source })}
         onChange={setToken}
         project={project}
         value={token}
       />
       <Button disabled={busy} onClick={() => onAdd(token)} size="sm">
-        Add
+        {marketplacesText("add")}
       </Button>
     </li>
   );
@@ -81,23 +84,23 @@ function AddMarketplace({
     >
       {/* On a phone the source takes its line; the token and Add share the next. */}
       <Input
-        aria-label="Marketplace to add"
+        aria-label={marketplacesText("addSource")}
         className="min-w-40 flex-1 max-md:basis-full"
         onChange={(e) => setSource(e.target.value)}
-        placeholder="owner/repo, a git URL or a local path"
+        placeholder={marketplacesText("addPlaceholder")}
         value={source}
       />
       <TokenSelect
         current={null}
         disabled={busy}
         id="marketplace-add-token"
-        label="Token for the marketplace to add"
+        label={marketplacesText("addToken")}
         onChange={setToken}
         project={project}
         value={token}
       />
       <Button disabled={busy || source.trim() === ""} size="sm" type="submit" variant="outline">
-        Add marketplace
+        {marketplacesText("addMarketplace")}
       </Button>
     </form>
   );
@@ -124,7 +127,7 @@ export function ManageMarketplaces({
         onClick={() => onSection(MARKETPLACES_SECTION)}
         variant="link"
       >
-        Manage marketplaces
+        {marketplacesText("manage")}
       </Button>
     </p>
   );
@@ -137,24 +140,23 @@ export function MarketplacesPane({ project }: { readonly project: string }) {
   return (
     <div className="flex flex-col gap-4">
       <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
-        A marketplace is a repository omp reads plugins from; a plugin can bring skills and MCP
-        servers. Marketplaces are shared with every omp you run.
+        {marketplacesText("intro")}
       </p>
       {page.failure === null ? null : (
-        <Callout title="Not done" tone="fault">
+        <Callout title={marketplacesText("notDone")} tone="fault">
           {page.failure}
         </Callout>
       )}
       {page.readError !== null ? (
-        <Callout title="Marketplaces not read" tone="fault">
+        <Callout title={marketplacesText("notRead")} tone="fault">
           {page.readError}
         </Callout>
       ) : marketplaces === undefined ? (
-        <p className="px-1 text-muted-foreground text-sm">Reading omp's marketplaces…</p>
+        <p className="px-1 text-muted-foreground text-sm">{marketplacesText("reading")}</p>
       ) : marketplaces.marketplaces.length === 0 && offered === null ? (
-        <p className="px-1 text-muted-foreground text-sm">No marketplace yet: add one below.</p>
+        <p className="px-1 text-muted-foreground text-sm">{marketplacesText("empty")}</p>
       ) : (
-        <ul aria-label="Marketplaces" className={ROW_LIST}>
+        <ul aria-label={marketplacesText("list")} className={ROW_LIST}>
           {marketplaces.marketplaces.map((m) => (
             <MarketplaceRow
               key={m.name}
@@ -189,7 +191,7 @@ export function MarketplacesPane({ project }: { readonly project: string }) {
       )}
       <section aria-labelledby="marketplaces-add" className="flex flex-col gap-2">
         <h3 className={PART_HEADING} id="marketplaces-add">
-          Add a marketplace
+          {marketplacesText("addHeading")}
         </h3>
         <AddMarketplace busy={busy} onAdd={page.add} project={project} />
       </section>

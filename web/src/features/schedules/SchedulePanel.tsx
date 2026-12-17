@@ -21,6 +21,7 @@ import { followInApp, type InAppLink } from "@/lib/links";
 import { useScheduleActions } from "./actions";
 import { Runs, StateTag } from "./columns";
 import { ScheduleForm } from "./ScheduleForm";
+import { schedulePanelText } from "./SchedulePanel.i18n";
 
 /** Lines of a prompt shown before "Show all". */
 const PROMPT_LINES = 8;
@@ -44,7 +45,7 @@ function Section({ title, children }: { readonly title: string; readonly childre
 function When({ expression, now }: { readonly expression: string; readonly now: number }) {
   const runs = checkSchedule(expression) === null ? nextRuns(expression, now, PREVIEW_RUNS) : [];
   return (
-    <Section title="When">
+    <Section title={schedulePanelText("when")}>
       <p>
         <Runs expression={expression} />
       </p>
@@ -85,11 +86,15 @@ function Prompt({ text }: { readonly text: string }) {
       </p>
       {long ? (
         <Button onClick={() => setAll(!all)} size="xs" variant="ghost">
-          {all ? "Show less" : "Show all"}
+          {all ? schedulePanelText("showLess") : schedulePanelText("showAll")}
         </Button>
       ) : null}
     </div>
   );
+}
+
+function runVariant(run: ScheduleRun) {
+  return run.status === "failed" ? "destructive" : "ok";
 }
 
 function History({
@@ -104,7 +109,7 @@ function History({
   readonly sessionLink: (name: string) => InAppLink;
 }) {
   if (runs.length === 0) {
-    return <p className="text-muted-foreground">No run yet. Run now to try it.</p>;
+    return <p className="text-muted-foreground">{schedulePanelText("noRun")}</p>;
   }
   const link = (to: InAppLink, text: string) => (
     <a
@@ -123,7 +128,7 @@ function History({
             <time className="text-muted-foreground text-xs tabular-nums" dateTime={run.at}>
               {formatRun(Date.parse(run.at), now)} · {ago(instant(run.at), now)}
             </time>
-            <Badge className={BRACKET_TAG} variant={run.status === "failed" ? "destructive" : "ok"}>
+            <Badge className={BRACKET_TAG} variant={runVariant(run)}>
               {run.status}
             </Badge>
             {run.ticket === null ? null : link(ticketLink(run.ticket), run.ticket)}
@@ -136,6 +141,13 @@ function History({
       ))}
     </ol>
   );
+}
+
+function stateOf(schedule: UserSchedule) {
+  if (schedule.proposed_by !== null) {
+    return "to-enable";
+  }
+  return schedule.enabled ? "on" : "paused";
 }
 
 /** A user schedule's second row and body. */
@@ -167,7 +179,7 @@ function UserView({
           <>
             {proposal ? (
               <Button onClick={actions.toggle.run} size="xs">
-                Enable
+                {schedulePanelText("enable")}
               </Button>
             ) : null}
             <Button
@@ -176,7 +188,7 @@ function UserView({
               size="xs"
               variant="outline"
             >
-              <PlayIcon aria-hidden="true" /> Run now
+              <PlayIcon aria-hidden="true" /> {schedulePanelText("runNow")}
             </Button>
             {proposal ? null : (
               <Button onClick={actions.toggle.run} size="xs" variant="outline">
@@ -184,13 +196,13 @@ function UserView({
               </Button>
             )}
             <Button onClick={onEdit} size="xs" variant="outline">
-              <PencilIcon aria-hidden="true" /> Edit
+              <PencilIcon aria-hidden="true" /> {schedulePanelText("edit")}
             </Button>
             <Button
-              aria-label="Delete"
+              aria-label={schedulePanelText("delete")}
               onClick={actions.remove}
               size="icon-xs"
-              title="Delete"
+              title={schedulePanelText("delete")}
               variant="destructive"
             >
               <Trash2Icon aria-hidden="true" />
@@ -199,7 +211,7 @@ function UserView({
         }
         facts={
           <>
-            <StateTag state={proposal ? "to-enable" : schedule.enabled ? "on" : "paused"} />
+            <StateTag state={stateOf(schedule)} />
           </>
         }
       />
@@ -212,11 +224,11 @@ function UserView({
         </p>
         {proposal ? (
           <p className="text-info text-xs">
-            Proposed by {schedule.proposed_by} — paused until you enable it.
+            {schedulePanelText("proposedBy", { who: schedule.proposed_by ?? "" })}
           </p>
         ) : null}
         <When expression={schedule.schedule} now={now} />
-        <Section title="Does">
+        <Section title={schedulePanelText("does")}>
           <p>
             <span className="font-mono">{schedule.profile}</span>
             {role === undefined ? null : (
@@ -226,13 +238,15 @@ function UserView({
           <p className="font-mono text-xs">
             {schedule.model ?? (
               <span className="text-muted-foreground">
-                default model{role === undefined ? "" : ` (${role.default_model})`}
+                {role === undefined
+                  ? schedulePanelText("defaultModel")
+                  : schedulePanelText("defaultModelOf", { model: role.default_model })}
               </span>
             )}
           </p>
           <Prompt text={schedule.prompt} />
         </Section>
-        <Section title="History">
+        <Section title={schedulePanelText("history")}>
           <History
             now={now}
             runs={schedule.runs}
@@ -264,24 +278,26 @@ function SystemView({
         facts={
           <>
             <StateTag state={row.state} />
-            <span className="min-w-0 truncate">System schedule</span>
+            <span className="min-w-0 truncate">{schedulePanelText("system")}</span>
           </>
         }
       />
       <div className="flex flex-col gap-5 overflow-y-auto p-4 text-sm">
         <h2 className="font-mono font-semibold text-base [overflow-wrap:anywhere]">{cron.name}</h2>
         <When expression={cron.schedule} now={now} />
-        <Section title="Does">
-          <p className="font-mono text-xs">queues {cron.action}</p>
+        <Section title={schedulePanelText("does")}>
+          <p className="font-mono text-xs">
+            {schedulePanelText("queues", { action: cron.action })}
+          </p>
           {args === "{}" ? null : (
             <pre className="whitespace-pre-wrap rounded-md bg-muted px-3 py-2 font-mono text-xs [overflow-wrap:anywhere]">
               {args}
             </pre>
           )}
         </Section>
-        <Section title="Last run">
+        <Section title={schedulePanelText("lastRun")}>
           {row.last === null ? (
-            <p className="text-muted-foreground">Never run.</p>
+            <p className="text-muted-foreground">{schedulePanelText("neverRun")}</p>
           ) : (
             <p className={row.last.failed ? "text-destructive" : undefined}>
               {row.last.status} {ago(row.last.at, now)}
@@ -293,7 +309,7 @@ function SystemView({
           href={hrefOf(settings)}
           onClick={(event) => followInApp(event, () => open(settings))}
         >
-          <CalendarClockIcon aria-hidden="true" /> Change it in Settings → Schedules
+          <CalendarClockIcon aria-hidden="true" /> {schedulePanelText("changeInSettings")}
         </a>
       </div>
     </>
@@ -334,7 +350,7 @@ export function SchedulePanel({
   const schedule = row?.kind === "user" ? row.schedule : null;
   return (
     <section
-      aria-label={row === null ? "New schedule" : row.label}
+      aria-label={row === null ? schedulePanelText("newSchedule") : row.label}
       className="flex min-h-0 flex-1 flex-col outline-none"
       onKeyDown={(event) => {
         const inside = event.target instanceof Node && event.currentTarget.contains(event.target);
@@ -349,7 +365,13 @@ export function SchedulePanel({
       {row === null || (row.kind === "user" && editing) ? (
         <>
           <DockRow
-            facts={<span>{schedule === null ? "New schedule" : `Edit ${schedule.name}`}</span>}
+            facts={
+              <span>
+                {schedule === null
+                  ? schedulePanelText("newSchedule")
+                  : schedulePanelText("editName", { name: schedule.name })}
+              </span>
+            }
           />
           <ScheduleForm
             onCancel={schedule === null ? onClose : onLeaveEdit}

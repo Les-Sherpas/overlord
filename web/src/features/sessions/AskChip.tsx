@@ -1,6 +1,7 @@
 import { usePanel } from "@overlord/core/panel/context";
 import type { SubjectRow } from "@overlord/core/sessions/rows";
 import { Badge } from "@/components/ui/badge";
+import { askChipText } from "./AskChip.i18n";
 
 /**
  * A task's pending ask, as a chip that opens it: the answer dialog the task menu's "Answer …'s ask" opens (the panel's
@@ -17,14 +18,18 @@ export function AskChip({ row }: { readonly row: SubjectRow }) {
   const count = row.asks.length;
   return (
     <Badge
-      aria-label={`Asks you: answer ${oldest.session}'s ${count === 1 ? "ask" : `oldest ask (${count})`}`}
+      aria-label={
+        count === 1
+          ? askChipText("label", { session: oldest.session })
+          : askChipText("labelOldest", { n: count, session: oldest.session })
+      }
       className="relative h-6 cursor-pointer overflow-visible hover:border-info pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5"
       data-slot="task-asks"
       onClick={() => answer(oldest)}
       render={<button type="button" />}
       variant="info"
     >
-      {count === 1 ? "Asks you" : `Asks you · ${count}`}
+      {count === 1 ? askChipText("asksYou") : askChipText("asksYouCount", { n: count })}
     </Badge>
   );
 }

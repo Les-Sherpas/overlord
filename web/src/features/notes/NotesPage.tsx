@@ -10,6 +10,7 @@ import { useDock } from "@/features/dock/DockProvider";
 import { TableEmpty } from "@/features/table/TableEmpty";
 import { DonePins } from "./Done";
 import { EMPTY } from "./MarkDone";
+import { notesUiText } from "./notes.i18n";
 import { Pinned } from "./Pinned";
 
 /**
@@ -39,15 +40,15 @@ export function NotesPage({
     const pinned = word(vocab, "pinned", { many: true, sentence: true });
     body = (
       <TableEmpty
-        description={`Show them again with "Show ${pinned}" in the Panel section of the settings.`}
+        description={notesUiText("offHint", { pinned })}
         icon={<NotebookPenIcon />}
-        title="Notes are off"
+        title={notesUiText("off")}
       />
     );
   } else if (notes.open === null) {
     body = (
       <p className={EMPTY} role="alert">
-        Can't read the notes right now.
+        {notesUiText("cantRead")}
       </p>
     );
   } else {
@@ -55,9 +56,9 @@ export function NotesPage({
       <div className="flex w-full max-w-3xl min-w-0 flex-col gap-2">
         {notes.open.length === 0 ? (
           <TableEmpty
-            description={`Notes and documents the ${word(vocab, "main-session")} pins for you appear here, the most urgent on top.`}
+            description={notesUiText("empty", { main: word(vocab, "main-session") })}
             icon={<NotebookPenIcon />}
-            title="Nothing to keep in mind"
+            title={notesUiText("nothing")}
           />
         ) : (
           <Pinned now={now} onFile={openFile} pins={notes.open} />
@@ -69,7 +70,7 @@ export function NotesPage({
   return (
     <WorkspacePage hrefOf={hrefOf} open={open} project={project} vocab={vocab}>
       <div className="flex min-h-full flex-col gap-4">
-        <PageHeader title="Notes" />
+        <PageHeader title={notesUiText("notes")} />
         {body}
       </div>
     </WorkspacePage>

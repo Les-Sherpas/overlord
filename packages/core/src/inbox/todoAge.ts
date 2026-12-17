@@ -1,12 +1,13 @@
 import type { Todo } from "@overlord/api/client/types.gen";
+import { locale } from "../i18n/language";
 import { sourceLabel } from "../sources";
-import { DAY_MS, LOCALE, msOf } from "../time";
+import { DAY_MS, msOf } from "../time";
+import { todoAgeText } from "./todoAge.i18n";
 
 /** Whom a commitment came from, as its badge's tooltip says it. */
-export const COMMITTED_TITLES: Readonly<Record<NonNullable<Todo["commitment"]>, string>> = {
-  asked: "You accepted what the sender asked you to take on",
-  made: "You said you would do this",
-};
+export function committedTitle(commitment: NonNullable<Todo["commitment"]>): string {
+  return todoAgeText(commitment === "made" ? "commitMade" : "commitAsked");
+}
 
 /** The local calendar day of `ms`, as a count of days: two instants on one day share it. */
 function dayOf(ms: number): number {
@@ -25,12 +26,18 @@ export function dueOf(
   const due = msOf(todo.due_ts);
   const days = dayOf(due) - dayOf(now);
   if (due < now) {
-    return { overdue: true, text: days === 0 ? "overdue" : `overdue ${-days}d` };
+    return {
+      overdue: true,
+      text: days === 0 ? todoAgeText("overdue") : todoAgeText("overdueDays", { n: -days }),
+    };
   }
   if (days === 0) {
-    return { overdue: false, text: "due today" };
+    return { overdue: false, text: todoAgeText("dueToday") };
   }
-  return { overdue: false, text: days === 1 ? "due tomorrow" : `due in ${days}d` };
+  return {
+    overdue: false,
+    text: days === 1 ? todoAgeText("dueTomorrow") : todoAgeText("dueIn", { n: days }),
+  };
 }
 
 /**
@@ -43,7 +50,7 @@ export function agedFrom(todo: Todo): number {
 
 /** An instant as the reader's locale writes a date and a time. */
 export function dateTime(seconds: number): string {
-  return new Date(msOf(seconds)).toLocaleString(LOCALE, {
+  return new Date(msOf(seconds)).toLocaleString(locale(), {
     dateStyle: "medium",
     timeStyle: "short",
   });
@@ -51,7 +58,7 @@ export function dateTime(seconds: number): string {
 
 /** The request's verb: `you said` for a commitment the user made themself, `asked` for anything someone wrote to them. */
 export function askedWord(todo: Todo): string {
-  return todo.commitment === "made" ? "you said" : "asked";
+  return todoAgeText(todo.commitment === "made" ? "youSaid" : "asked");
 }
 
 /**
@@ -60,10 +67,16 @@ export function askedWord(todo: Todo): string {
  */
 export function ageTitle(todo: Todo): string {
   if (todo.cited_ts === null) {
-    return `Added ${dateTime(todo.created_ts)}`;
+    return todoAgeText("added", { at: dateTime(todo.created_ts) });
   }
   const verb = askedWord(todo);
-  const asked = `${verb.charAt(0).toUpperCase()}${verb.slice(1)} ${dateTime(todo.cited_ts)} on ${sourceLabel(todo.channel)}`;
+  const asked = todoAgeText("askedOn", {
+    at: dateTime(todo.cited_ts),
+    channel: sourceLabel(todo.channel),
+    verb: `${verb.charAt(0).toUpperCase()}${verb.slice(1)}`,
+  });
   const last = Math.max(todo.cited_ts, ...todo.sources.map((s) => s.msg_ts ?? 0));
-  return last - todo.cited_ts < 60 ? asked : `${asked}, last asked ${dateTime(last)}`;
+  return last - todo.cited_ts < 60
+    ? asked
+    : todoAgeText("lastAsked", { asked, at: dateTime(last) });
 }

@@ -32,6 +32,7 @@ import { TerminalView } from "@/features/terminal/TerminalView";
 import { useDock } from "./DockProvider";
 import { DockSlot } from "./DockSlot";
 import { DockTabs, panelId, tabId } from "./DockTabs";
+import { dockText } from "./dock.i18n";
 import { ArtifactsTab } from "./tabs/ArtifactsTab";
 import { type BuiltinTab, isBuiltinTab } from "./tabs/builtin";
 import { FilesTab } from "./tabs/FilesTab";
@@ -82,12 +83,12 @@ function ResizeHandle({
   return (
     // biome-ignore lint/a11y/useSemanticElements: a draggable split has no element of its own; `separator` is its ARIA role.
     <div
-      aria-label="Resize the side panel"
+      aria-label={dockText("resize")}
       aria-orientation="vertical"
       aria-valuemax={percentOf(Math.max(MIN_WIDTH_PX, (frame ?? window.innerWidth) - PAGE_MIN_PX))}
       aria-valuemin={percentOf(MIN_WIDTH_PX)}
       aria-valuenow={percentOf(width)}
-      aria-valuetext={`${Math.round(width)} pixels`}
+      aria-valuetext={dockText("pixels", { n: Math.round(width) })}
       className="group absolute inset-y-0 -left-1 z-float flex w-2 cursor-col-resize touch-none items-center justify-center outline-none focus-visible:bg-ring"
       data-testid="dock-handle"
       onKeyDown={onKeyDown}
@@ -176,7 +177,7 @@ export function DockColumn() {
   const width = drag ?? dock.width;
   return (
     <aside
-      aria-label="Side panel"
+      aria-label={dockText("sidePanel")}
       className="relative flex h-full min-w-0 flex-1 flex-col border-l border-border bg-sidebar text-sidebar-foreground"
       data-dock=""
       data-testid="dock"
@@ -221,7 +222,7 @@ function DockSheet() {
         showCloseButton={false}
         side="right"
       >
-        <SheetTitle className="sr-only">Side panel</SheetTitle>
+        <SheetTitle className="sr-only">{dockText("sidePanel")}</SheetTitle>
         <DockContent edge="close" />
       </SheetContent>
     </Sheet>

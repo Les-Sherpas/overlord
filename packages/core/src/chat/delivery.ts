@@ -1,4 +1,5 @@
 import type { PromptBody } from "@overlord/api/client/types.gen";
+import { chatText } from "./chat.i18n";
 
 /**
  * Where the composer's next message goes while a turn runs: into the running turn at its next step (`steer`), after it
@@ -13,25 +14,30 @@ export const DELIVERIES = ["steer", "queue", "stop"] as const;
 /** Where Enter sends while a turn runs until the route control chooses otherwise: after the turn. */
 export const DEFAULT_DELIVERY: Delivery = "queue";
 
-export const DELIVERY_WORDS: Readonly<Record<Delivery, string>> = {
-  queue: "Queue",
-  steer: "Steer",
-  stop: "Stop & send",
-};
+export function deliveryWord(delivery: Delivery): string {
+  const key = { queue: "deliveryQueue", steer: "deliverySteer", stop: "deliveryStop" } as const;
+  return chatText(key[delivery]);
+}
 
 /** How the under-line says it: the words that follow "Enter ", the destination's own emphasised. */
-export const DELIVERY_SAID: Readonly<Record<Delivery, string>> = {
-  queue: "queues after this turn",
-  steer: "steers the running turn at its next step",
-  stop: "stops this turn, and starts the next with your message",
-};
+export function deliverySaid(delivery: Delivery): string {
+  const key = {
+    queue: "deliveryQueueSaid",
+    steer: "deliverySteerSaid",
+    stop: "deliveryStopSaid",
+  } as const;
+  return chatText(key[delivery]);
+}
 
 /** The same in the fewest words: a phone's under-line cuts the sentence down to this. */
-export const DELIVERY_SHORT: Readonly<Record<Delivery, string>> = {
-  queue: "queues",
-  steer: "steers",
-  stop: "stops and sends",
-};
+export function deliveryShort(delivery: Delivery): string {
+  const key = {
+    queue: "deliveryQueueShort",
+    steer: "deliverySteerShort",
+    stop: "deliveryStopShort",
+  } as const;
+  return chatText(key[delivery]);
+}
 
 /** The streaming behaviour a destination's prompt carries; a new turn (null) carries none. */
 export function streamingOf(delivery: Delivery | null): PromptBody["streamingBehavior"] {

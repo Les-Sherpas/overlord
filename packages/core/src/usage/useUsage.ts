@@ -3,6 +3,7 @@ import { USAGE_EVERY_MS, usageStatusQuery } from "@overlord/api/usage/query";
 import { useQuery } from "@tanstack/react-query";
 import { useNowEvery } from "../now";
 import { countdown } from "./mimic-status";
+import { usageCoreText } from "./usageCore.i18n";
 
 export type UsageAccount = NonNullable<
   NonNullable<NonNullable<UsageStatus["status"]>["usage"]>["accounts"]
@@ -14,9 +15,10 @@ export function windowText(name: string, window: UsageWindow, now: number): stri
   if (window === null) {
     return null;
   }
-  const left = `${name} ${100 - Math.min(100, Math.max(0, Math.round(window.usedPct)))}% left`;
+  const pct = 100 - Math.min(100, Math.max(0, Math.round(window.usedPct)));
+  const left = usageCoreText("windowLeft", { name, pct });
   return window.resetsAt !== null && window.resetsAt > now
-    ? `${left}, resets in ${countdown(window.resetsAt - now)}`
+    ? usageCoreText("windowResets", { countdown: countdown(window.resetsAt - now), left })
     : left;
 }
 

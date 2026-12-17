@@ -7,6 +7,7 @@ import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { word } from "../vocab";
 import { MIMIC_DEFAULT_URL, modelFor, passes, selectorOf } from "./model";
+import { setupText } from "./setup.i18n";
 import { nameProblem, type Outcome, randomName } from "./steps";
 
 /** Whole seconds since `running` turned true, 0 while it is false. */
@@ -32,18 +33,18 @@ function blockerOf(
   nameError: string | null,
 ): string | null {
   if (data === undefined) {
-    return failed ? "The checks could not run." : "Checking this Mac…";
+    return setupText(failed ? "checksFailed" : "checking");
   }
   if (failed) {
-    return "The last check could not run; it runs again by itself.";
+    return setupText("lastCheckFailed");
   }
   if (!passes(data, "session-host")) {
-    return `The service that runs ${word(NO_VOCAB, "session", { many: true })} is not answering.`;
+    return setupText("hostDown", { sessions: word(NO_VOCAB, "session", { many: true }) });
   }
   if (model === null) {
-    return "Choose an AI model to continue.";
+    return setupText("chooseModel");
   }
-  return nameError === null ? null : "Fix the name to continue.";
+  return nameError === null ? null : setupText("fixName");
 }
 
 /**
@@ -122,17 +123,17 @@ export function mimicSays(p: Preflight): {
 } | null {
   switch (p.mimic) {
     case "connected":
-      return { fix: null, text: "Connected", tone: "ok" };
+      return { fix: null, text: setupText("connected"), tone: "ok" };
     case "refused":
       return {
-        fix: "Type its key again below, then Connect.",
-        text: "Mimic refused its key",
+        fix: setupText("mimicRefusedFix"),
+        text: setupText("mimicRefused"),
         tone: "destructive",
       };
     case "unreachable":
       return {
-        fix: "Start Mimic, or fix its address below, then Connect.",
-        text: `Mimic unreachable at ${p.mimicUrl ?? MIMIC_DEFAULT_URL}`,
+        fix: setupText("mimicUnreachableFix"),
+        text: setupText("mimicUnreachable", { url: p.mimicUrl ?? MIMIC_DEFAULT_URL }),
         tone: "destructive",
       };
     case "unconfigured":
@@ -150,12 +151,12 @@ function missingOf(url: string, key: string): string | null {
   const noUrl = url.trim() === "";
   const noKey = key.trim() === "";
   if (noUrl && noKey) {
-    return "Type Mimic's address and key to connect.";
+    return setupText("typeAddressAndKey");
   }
   if (noUrl) {
-    return "Type Mimic's address to connect.";
+    return setupText("typeAddress");
   }
-  return noKey ? "Type Mimic's key to connect." : null;
+  return noKey ? setupText("typeKey") : null;
 }
 
 /** A server refusal as the sentence the page shows: capitalised, with its full stop. */

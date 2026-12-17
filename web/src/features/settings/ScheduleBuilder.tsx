@@ -4,6 +4,7 @@
  * builder cannot show says so and sends the reader to Advanced.
  */
 
+import { locale } from "@overlord/core/i18n/language";
 import {
   FIELD_RANGE,
   type Field,
@@ -12,6 +13,7 @@ import {
   PRESETS,
   type PresetId,
   parseTime,
+  presetLabel,
   single,
   timeText,
   withValues,
@@ -29,25 +31,33 @@ import {
 } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { isOneOf } from "@/lib/oneOf";
+import { scheduleBuilderText } from "./ScheduleBuilder.i18n";
 
-const WEEKDAYS: readonly (readonly [number, string])[] = [
-  [1, "Mon"],
-  [2, "Tue"],
-  [3, "Wed"],
-  [4, "Thu"],
-  [5, "Fri"],
-  [6, "Sat"],
-  [0, "Sun"],
-];
+type Chip = readonly [number, string];
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** The weekdays Monday first, each its cron number and its short name in the panel's language. */
+function weekdays(): readonly Chip[] {
+  const format = new Intl.DateTimeFormat(locale(), { timeZone: "UTC", weekday: "short" });
+  // 7 January 2024 is a Sunday: cron's day 0.
+  return [1, 2, 3, 4, 5, 6, 0].map((day) => [day, format.format(Date.UTC(2024, 0, 7 + day))]);
+}
 
-const LABELS: Readonly<Record<FieldName, { readonly name: string; readonly unit: string }>> = {
-  day: { name: "Day of the month", unit: "days" },
-  hour: { name: "Hour", unit: "hours" },
-  minute: { name: "Minute", unit: "minutes" },
-  month: { name: "Month", unit: "months" },
-  weekday: { name: "Day of the week", unit: "days" },
+/** The months, each its cron number and its short name in the panel's language. */
+function months(): readonly Chip[] {
+  const format = new Intl.DateTimeFormat(locale(), { month: "short", timeZone: "UTC" });
+  return Array.from({ length: 12 }, (_, i) => [i + 1, format.format(Date.UTC(2024, i, 1))]);
+}
+
+type FieldKeys = Readonly<
+  Record<"name" | "every" | "step" | "units", Parameters<typeof scheduleBuilderText>[0]>
+>;
+
+const LABELS: Readonly<Record<FieldName, FieldKeys>> = {
+  day: { every: "everyDay", name: "fieldDay", step: "stepDays", units: "unitsDays" },
+  hour: { every: "everyHour", name: "fieldHour", step: "stepHours", units: "unitsHours" },
+  minute: { every: "everyMinute", name: "fieldMinute", step: "stepMinutes", units: "unitsMinutes" },
+  month: { every: "everyMonth", name: "fieldMonth", step: "stepMonths", units: "unitsMonths" },
+  weekday: { every: "everyDay", name: "fieldWeekday", step: "stepDays", units: "unitsDays" },
 };
 
 /** A whole number in `min`..`max`: it keeps what is typed until the field rests, and writes only a valid number. */
@@ -107,7 +117,7 @@ function TimeField({
 }) {
   return (
     <Input
-      aria-label="Time of day"
+      aria-label={scheduleBuilderText("timeOfDay")}
       className="w-28 tabular-nums"
       onChange={(e) => {
         const time = parseTime(e.target.value);
@@ -130,7 +140,7 @@ function Chips({
   onChange,
 }: {
   readonly label: string;
-  readonly options: readonly (readonly [number, string])[];
+  readonly options: readonly Chip[];
   readonly values: readonly number[];
   readonly onChange: (values: number[]) => void;
 }) {
@@ -161,21 +171,21 @@ function range(min: number, max: number): [number, string][] {
   return Array.from({ length: max - min + 1 }, (_, i) => [min + i, String(min + i)]);
 }
 
-const CHIPS: Readonly<Record<FieldName, readonly (readonly [number, string])[]>> = {
-  day: range(FIELD_RANGE.day.min, FIELD_RANGE.day.max),
-  hour: range(FIELD_RANGE.hour.min, FIELD_RANGE.hour.max),
-  minute: range(FIELD_RANGE.minute.min, FIELD_RANGE.minute.max),
-  month: MONTHS.map((text, i) => [i + 1, text]),
-  weekday: WEEKDAYS,
-};
+/** The chips of a field, its names read in the panel's language when it is called. */
+function chips(name: FieldName): readonly Chip[] {
+  switch (name) {
+    case "month":
+      return months();
+    case "weekday":
+      return weekdays();
+    default:
+      return range(FIELD_RANGE[name].min, FIELD_RANGE[name].max);
+  }
+}
 
 type Mode = "every" | "step" | "at";
 
-const MODES: readonly { readonly id: Mode; readonly label: (unit: string) => string }[] = [
-  { id: "every", label: (unit) => `Every ${unit.replace(/s$/u, "")}` },
-  { id: "step", label: (unit) => `Every N ${unit}` },
-  { id: "at", label: () => "Only at…" },
-];
+const MODES: readonly Mode[] = ["every", "step", "at"];
 
 /** The field `mode` starts as, from the field it replaces. */
 function startOf(name: FieldName, mode: Mode, from: Field): Field {
@@ -201,8 +211,14 @@ function FieldRow({
   readonly field: Field;
   readonly onChange: (field: Field) => void;
 }) {
-  const { name: title, unit } = LABELS[name];
-  const items = MODES.map((m) => ({ label: m.label(unit), value: m.id }));
+  const keys = LABELS[name];
+  const title = scheduleBuilderText(keys.name);
+  const items = MODES.map((mode) => ({
+    label: scheduleBuilderText(
+      mode === "every" ? keys.every : mode === "step" ? keys.step : "onlyAt",
+    ),
+    value: mode,
+  }));
   return (
     <div className="flex flex-col gap-1.5" data-field={name}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -210,19 +226,17 @@ function FieldRow({
         <Select
           items={items}
           onValueChange={(mode) => {
-            if (
-              isOneOf(
-                MODES.map((m) => m.id),
-                mode,
-              ) &&
-              mode !== field.kind
-            ) {
+            if (isOneOf(MODES, mode) && mode !== field.kind) {
               onChange(startOf(name, mode, field));
             }
           }}
           value={field.kind}
         >
-          <SelectTrigger aria-label={`${title}: how often`} className="w-44" size="sm">
+          <SelectTrigger
+            aria-label={scheduleBuilderText("howOften", { field: title })}
+            className="w-44"
+            size="sm"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -235,7 +249,10 @@ function FieldRow({
         </Select>
         {field.kind === "step" ? (
           <NumberField
-            label={`${title}: every N ${unit}`}
+            label={scheduleBuilderText("stepField", {
+              field: title,
+              units: scheduleBuilderText(keys.units),
+            })}
             max={FIELD_RANGE[name].max}
             min={1}
             onCommit={(step) => onChange({ kind: "step", step })}
@@ -245,9 +262,9 @@ function FieldRow({
       </div>
       {field.kind === "at" ? (
         <Chips
-          label={`${title}: only at`}
+          label={scheduleBuilderText("onlyAtField", { field: title })}
           onChange={(values) => onChange(withValues(values, field))}
-          options={CHIPS[name]}
+          options={chips(name)}
           values={field.values}
         />
       ) : null}
@@ -287,7 +304,9 @@ function TimeRow({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-      <span className="w-32 shrink-0 text-muted-foreground text-xs">At</span>
+      <span className="w-32 shrink-0 text-muted-foreground text-xs">
+        {scheduleBuilderText("at")}
+      </span>
       <TimeField
         hour={single(fields.hour) ?? 0}
         minute={single(fields.minute) ?? 0}
@@ -315,30 +334,34 @@ function PresetControls({
   switch (preset) {
     case "minutes":
       return (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm">Every</span>
-          <NumberField
-            label="Minutes between runs"
-            max={FIELD_RANGE.minute.max}
-            min={1}
-            onCommit={(step) => editor.setField("minute", { kind: "step", step })}
-            value={fields.minute.kind === "step" ? fields.minute.step : 1}
-          />
-          <span className="text-sm">minutes</span>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          {scheduleBuilderText.rich("everyMinutes", {
+            field: (
+              <NumberField
+                label={scheduleBuilderText("minutesBetween")}
+                max={FIELD_RANGE.minute.max}
+                min={1}
+                onCommit={(step) => editor.setField("minute", { kind: "step", step })}
+                value={fields.minute.kind === "step" ? fields.minute.step : 1}
+              />
+            ),
+          })}
         </div>
       );
     case "hourly":
       return (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm">At minute</span>
-          <NumberField
-            label="Minute of the hour"
-            max={FIELD_RANGE.minute.max}
-            min={FIELD_RANGE.minute.min}
-            onCommit={(minute) => editor.setField("minute", { kind: "at", values: [minute] })}
-            value={single(fields.minute) ?? 0}
-          />
-          <span className="text-sm">of every hour</span>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          {scheduleBuilderText.rich("onMinute", {
+            field: (
+              <NumberField
+                label={scheduleBuilderText("minuteOfHour")}
+                max={FIELD_RANGE.minute.max}
+                min={FIELD_RANGE.minute.min}
+                onCommit={(minute) => editor.setField("minute", { kind: "at", values: [minute] })}
+                value={single(fields.minute) ?? 0}
+              />
+            ),
+          })}
         </div>
       );
     case "daily":
@@ -347,9 +370,9 @@ function PresetControls({
       return (
         <div className="flex flex-col gap-3">
           <Chips
-            label="Days of the week"
+            label={scheduleBuilderText("daysOfWeek")}
             onChange={(values) => editor.setField("weekday", withValues(values, fields.weekday))}
-            options={WEEKDAYS}
+            options={weekdays()}
             values={fields.weekday.kind === "at" ? fields.weekday.values : []}
           />
           <TimeRow editor={editor} fields={fields} />
@@ -358,16 +381,18 @@ function PresetControls({
     case "monthly":
       return (
         <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm">On day</span>
-            <NumberField
-              label="Day of the month"
-              max={FIELD_RANGE.day.max}
-              min={FIELD_RANGE.day.min}
-              onCommit={(day) => editor.setField("day", { kind: "at", values: [day] })}
-              value={single(fields.day) ?? 1}
-            />
-            <span className="text-sm">of every month</span>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            {scheduleBuilderText.rich("onDay", {
+              field: (
+                <NumberField
+                  label={scheduleBuilderText("dayOfMonth")}
+                  max={FIELD_RANGE.day.max}
+                  min={FIELD_RANGE.day.min}
+                  onCommit={(day) => editor.setField("day", { kind: "at", values: [day] })}
+                  value={single(fields.day) ?? 1}
+                />
+              ),
+            })}
           </div>
           <TimeRow editor={editor} fields={fields} />
         </div>
@@ -381,30 +406,19 @@ export function ScheduleBuilder({ editor }: { readonly editor: ScheduleEditorSta
   const { fields, preset } = editor;
   const id = useId();
   if (fields === null || preset === null) {
-    return (
-      <p className="text-muted-foreground text-sm">
-        This schedule uses syntax the guided editor does not cover (names, several expressions, a
-        macro). Edit it in Advanced.
-      </p>
-    );
+    return <p className="text-muted-foreground text-sm">{scheduleBuilderText("unsupported")}</p>;
   }
-  const items = PRESETS.map((p) => ({ label: p.label, value: p.id }));
+  const items = PRESETS.map((p) => ({ label: presetLabel(p), value: p }));
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <Label className="w-32 shrink-0 text-muted-foreground text-xs" htmlFor={id}>
-          Repeat
+          {scheduleBuilderText("repeat")}
         </Label>
         <Select
           items={items}
           onValueChange={(next) => {
-            if (
-              isOneOf(
-                PRESETS.map((p) => p.id),
-                next,
-              ) &&
-              next !== preset
-            ) {
+            if (isOneOf(PRESETS, next) && next !== preset) {
               editor.setPreset(next);
             }
           }}
@@ -424,7 +438,7 @@ export function ScheduleBuilder({ editor }: { readonly editor: ScheduleEditorSta
       </div>
       <PresetControls editor={editor} fields={fields} preset={preset} />
       {preset === "monthly" && (single(fields.day) ?? 1) > 28 ? (
-        <p className="text-muted-foreground text-xs">Months without that day are skipped.</p>
+        <p className="text-muted-foreground text-xs">{scheduleBuilderText("skipped")}</p>
       ) : null}
     </div>
   );

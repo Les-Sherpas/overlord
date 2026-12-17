@@ -1,6 +1,7 @@
 import type { Snapshot } from "@overlord/api/client/types.gen";
 import { StreamStateContext } from "@overlord/api/shell/useChangeStream";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { saying, waitingOf } from "@overlord/api/testing/said";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { MainState } from "@overlord/core/shell/mainState";
 import type { RailLink } from "@overlord/core/shell/useShell";
@@ -23,11 +24,11 @@ const RAW = { ...fixture, status: { ...fixture.status, main_bound: true } };
 const SNAPSHOT: Snapshot = snapshotOf({ ...RAW, asks: [] });
 
 type Subject = (typeof fixture.table.subjects)[number];
-const CI_RUNNING = {
-  detail: "CI on #742 is running.",
-  kind: "ci_running",
-  text: "Waiting on CI · #742",
-} as const;
+const CI_RUNNING = waitingOf(
+  "ci_running",
+  saying("CI running · {pr}", { pr: "#742" }),
+  saying("Checks still run on {pr}.", { pr: "#742" }),
+);
 
 /** The snapshot with `fix-login` changed (`over`). */
 function withTask(over: Partial<Subject>): Snapshot {

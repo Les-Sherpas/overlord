@@ -10,6 +10,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { ActionCardBody } from "./ActionCardBody";
+import { cardsText } from "./cards.i18n";
 import { CHAT_CARD, CHAT_TEXT } from "./text";
 
 /** The longest note the user may add to their choice (`MAX_NOTE` of `session_files/action_card.rs`). */
@@ -25,7 +26,7 @@ function Frame({
   readonly children?: React.ReactNode;
 }) {
   return (
-    <section aria-label={`Card: ${card.title}`} className={CHAT_CARD}>
+    <section aria-label={cardsText("cardLabel", { title: card.title })} className={CHAT_CARD}>
       <header className="flex items-start gap-2">
         <LayoutDashboardIcon
           aria-hidden="true"
@@ -69,24 +70,25 @@ function Open({
   const frozen = sent || sending !== null;
   let state: string | null = null;
   if (sent) {
-    state = "Sent";
+    state = cardsText("sent");
   } else if (sending !== null) {
-    state = "Sending…";
+    state = cardsText("sending");
   }
   const trimmed = note.trim();
   return (
     <Frame card={card} state={state}>
       <Textarea
-        aria-label="Note (optional)"
+        aria-label={cardsText("noteLabel")}
         disabled={frozen}
         maxLength={MAX_NOTE}
         onChange={(event) => setNote(event.currentTarget.value)}
-        placeholder="Add a note (optional)"
+        placeholder={cardsText("notePlaceholder")}
         value={note}
       />
       {trouble === null ? null : (
         <Alert
           className="[overflow-wrap:anywhere] *:w-full"
+          // i18n-ignore: variant names
           variant={trouble.sent === "unknown" ? "warn" : "destructive"}
         >
           <AlertTitle>{trouble.title}</AlertTitle>
@@ -120,10 +122,10 @@ function Open({
           type="button"
           variant="ghost"
         >
-          Dismiss
+          {cardsText("dismiss")}
         </Button>
         <span className="text-xs text-muted-foreground max-sm:hidden">
-          Your choice reaches {ask.session} as a message.
+          {cardsText("choiceReaches", { session: ask.session })}
         </span>
       </div>
     </Frame>
@@ -132,11 +134,11 @@ function Open({
 
 function Settled({ card, answer }: { readonly card: Card; readonly answer: Answer }) {
   return (
-    <Frame card={card} state={answer.kind === "answered" ? "Answered" : "Dismissed"}>
+    <Frame card={card} state={cardsText(answer.kind === "answered" ? "answered" : "dismissed")}>
       {answer.kind === "dismissed" ? (
         <p className="flex items-center gap-2 text-muted-foreground">
           <CircleSlashIcon aria-hidden="true" className="size-4" />
-          Dismissed without a choice.
+          {cardsText("dismissedNoChoice")}
         </p>
       ) : (
         <ul className={`flex flex-col gap-1 ${CHAT_TEXT}`}>
@@ -175,7 +177,7 @@ export const ActionCard = memo(function ActionCard({
   readonly act: (a: Act) => void;
 }) {
   if (card.actions.length === 0) {
-    return <Frame card={card} state={revised ? "Replaced" : null} />;
+    return <Frame card={card} state={revised ? cardsText("replaced") : null} />;
   }
   if (answer !== undefined) {
     return <Settled answer={answer} card={card} />;
@@ -183,11 +185,11 @@ export const ActionCard = memo(function ActionCard({
   if (pending !== undefined) {
     return <Open act={act} ask={pending} card={card} />;
   }
-  let note = "Opening…";
+  let note = cardsText("opening");
   if (revised) {
-    note = "Replaced by a newer version";
+    note = cardsText("replacedNewer");
   } else if (followed) {
-    note = "No longer open";
+    note = cardsText("noLongerOpen");
   }
   return <Frame card={card} state={note} />;
 });

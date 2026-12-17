@@ -7,6 +7,7 @@ import {
   promptInstall,
   subscribeInstallPrompt,
 } from "@/pwa";
+import { installAppText } from "./InstallApp.i18n";
 
 const TEXT = "max-w-[75ch] text-muted-foreground text-sm text-pretty";
 
@@ -19,22 +20,12 @@ export function InstallApp() {
   const offered = useSyncExternalStore(subscribeInstallPrompt, canPromptInstall);
   const [declined, setDeclined] = useState(false);
   if (isStandalone()) {
-    return <p className={TEXT}>Overlord is running as an installed app on this device.</p>;
+    return <p className={TEXT}>{installAppText("standalone")}</p>;
   }
-  let how: string;
-  if (offered) {
-    how = "Your browser can install it now.";
-  } else if (isIos()) {
-    how = "In Safari, tap Share, then Add to Home Screen.";
-  } else {
-    how =
-      "Use your browser's install action: its menu, the install icon in the address bar, or File > Add to Dock in Safari on a Mac.";
-  }
+  const how = installAppText(offered ? "offered" : isIos() ? "ios" : "menu");
   return (
     <div className="flex flex-col items-start gap-3">
-      <p className={TEXT}>
-        {`Installed, Overlord opens in its own window and loads even when your Mac can't be reached. ${how}`}
-      </p>
+      <p className={TEXT}>{installAppText("installed", { how })}</p>
       {offered ? (
         <Button
           onClick={() => {
@@ -43,12 +34,12 @@ export function InstallApp() {
           size="sm"
           variant="outline"
         >
-          Install Overlord
+          {installAppText("install")}
         </Button>
       ) : null}
       {declined ? (
         <p className={TEXT} role="status">
-          Not installed. Your browser's menu can still install it.
+          {installAppText("declined")}
         </p>
       ) : null}
     </div>

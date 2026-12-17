@@ -1,5 +1,6 @@
 import { messageOf } from "@overlord/api/errors";
 import { useRef, useState } from "react";
+import { chatText } from "./chat.i18n";
 import { type AddedFile, type AttachedFile, uploadRefusal } from "./files";
 
 /** Stores `file` on the host under `name`; resolves where it went, rejects with overlordd's refusal. */
@@ -44,7 +45,7 @@ export function useAttachedFiles(
       },
       (thrown: unknown) => {
         put(latest.current.filter((f) => f.id !== id));
-        report(`${file.name} did not attach: ${messageOf(thrown)}`);
+        report(chatText("notAttached", { name: file.name, reason: messageOf(thrown) }));
       },
     );
   };

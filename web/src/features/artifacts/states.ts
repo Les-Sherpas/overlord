@@ -2,6 +2,7 @@ import type { ArtifactState } from "@overlord/api/artifacts/api";
 import { isClientError, messageOf } from "@overlord/api/errors";
 import type { Vocab } from "@overlord/api/vocab";
 import { word } from "@overlord/core/vocab";
+import { artifactsText } from "./artifacts.i18n";
 
 /** The badge an artifact's state draws as, in the dock and in its own window. */
 export const STATE_BADGE = {
@@ -13,8 +14,19 @@ export const STATE_BADGE = {
 /** What a closed artifact's banner says: it still opens, read-only. */
 export function closedWords(state: Exclude<ArtifactState, "open">, vocab: Vocab): string {
   return state === "archived"
-    ? `This artifact is archived: the page as it stood when its ${word(vocab, "ticket")} closed. It can't take feedback.`
-    : "This review has ended. The page is still readable but takes no feedback.";
+    ? artifactsText("archived", { ticket: word(vocab, "ticket") })
+    : artifactsText("ended");
+}
+
+const STATE_WORD = {
+  archived: "stateArchived",
+  ended: "stateEnded",
+  open: "stateOpen",
+} as const satisfies Record<ArtifactState, string>;
+
+/** An artifact's state as its badge says it. */
+export function artifactStateWord(state: ArtifactState): string {
+  return artifactsText(STATE_WORD[state]);
 }
 
 /** What a viewer says when the artifact can't be shown, and whether asking again could help. */
@@ -27,8 +39,8 @@ export type Failure = {
 export function failureOf(error: unknown): Failure {
   const detail = messageOf(error);
   return isClientError(error)
-    ? { detail, retry: false, words: "This artifact's page is gone." }
-    : { detail, retry: true, words: "The artifact viewer isn't running." };
+    ? { detail, retry: false, words: artifactsText("gone") }
+    : { detail, retry: true, words: artifactsText("viewerDown") };
 }
 
 /** The page that shows artifact `id` of workspace `project` alone, without Overlord's shell. */

@@ -95,6 +95,7 @@ export function followSession(follow: {
   const stream = joinSessionStream(follow.session, follow.project, follow.after, {
     onError: (closed) => {
       if (closed) {
+        // i18n-ignore: the reset reason the plugin's code reads
         end("the session's stream closed");
       } else if (!ended) {
         follow.post({ live: false, type: "live" });

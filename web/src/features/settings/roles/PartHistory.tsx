@@ -32,6 +32,7 @@ import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useChangeFlow } from "./ChangeFlow";
+import { partHistoryText } from "./PartHistory.i18n";
 
 /** A diff of two texts, its kept lines folded away from the changes; "Same as now" when they do not differ. */
 function DiffView({
@@ -42,7 +43,7 @@ function DiffView({
   readonly label: string;
 }) {
   if (!differs(lines)) {
-    return <p className="text-muted-foreground text-xs">Same as now.</p>;
+    return <p className="text-muted-foreground text-xs">{partHistoryText("sameAsNow")}</p>;
   }
   return (
     <section
@@ -54,7 +55,7 @@ function DiffView({
           // A diff's rows have no identity but their place in it.
           // biome-ignore lint/suspicious/noArrayIndexKey: see above
           <div className="px-2 text-2xs text-muted-foreground tabular-nums" key={at}>
-            ⋯ {row.count} unchanged line{row.count === 1 ? "" : "s"}
+            {partHistoryText("unchanged", { n: row.count })}
           </div>
         ) : (
           <div
@@ -72,7 +73,9 @@ function DiffView({
             </span>
             <span className="min-w-0 flex-1">
               {row.kind === "same" ? null : (
-                <span className="sr-only">{row.kind === "added" ? "Now: " : "Then: "}</span>
+                <span className="sr-only">
+                  {partHistoryText(row.kind === "added" ? "nowPrefix" : "thenPrefix")}
+                </span>
               )}
               {row.text === "" ? "\u00a0" : row.text}
             </span>
@@ -123,10 +126,15 @@ function EntryList({
               type="button"
             >
               <span className="flex flex-wrap items-baseline gap-x-2 text-xs">
-                <span className="font-medium tabular-nums">Revision {revision.rev}</span>
-                {newest ? <Badge variant="outline">current</Badge> : null}
+                <span className="font-medium tabular-nums">
+                  {partHistoryText("revision", { rev: revision.rev })}
+                </span>
+                {newest ? <Badge variant="outline">{partHistoryText("current")}</Badge> : null}
                 <span className="text-muted-foreground">
-                  by {byText(revision.by)} · <SavedAt ts={revision.ts} />
+                  {partHistoryText.rich("byAt", {
+                    at: <SavedAt ts={revision.ts} />,
+                    by: byText(revision.by),
+                  })}
                 </span>
               </span>
               {revision.note === null || revision.note === "" ? null : (
@@ -150,11 +158,13 @@ function firstPicked(entries: readonly HistoryEntry[]): number | null {
 function useHistoryRead(project: string, id: string) {
   const read = useRevisions(project, id, true);
   const failed = read.isError ? (
-    <p className="text-muted-foreground text-sm">Not read: {messageOf(read.error)}</p>
+    <p className="text-muted-foreground text-sm">
+      {partHistoryText("notRead", { error: messageOf(read.error) })}
+    </p>
   ) : null;
   const reading =
     read.data === undefined && !read.isError ? (
-      <p className="text-muted-foreground text-sm">Reading the history…</p>
+      <p className="text-muted-foreground text-sm">{partHistoryText("readingHistory")}</p>
     ) : null;
   return { failed, reading, revisions: read.data?.revisions };
 }
@@ -174,17 +184,17 @@ export function PartHistoryBar({
     <div className="flex flex-col divide-y">
       <div className="flex items-center gap-2 px-4 py-1.5">
         <span className="text-muted-foreground text-xs tabular-nums">
-          Revision {part.part.revision}
+          {partHistoryText("revision", { rev: part.part.revision })}
         </span>
         <Button
           aria-expanded={open}
-          aria-label={`${part.part.title} history`}
+          aria-label={partHistoryText("historyLabel", { title: part.part.title })}
           className="ml-auto"
           onClick={() => setOpen(!open)}
           size="sm"
           variant="ghost"
         >
-          History
+          {partHistoryText("history")}
         </Button>
       </div>
       {open ? <PartHistory part={part} project={project} titles={titles} /> : null}
@@ -221,19 +231,22 @@ function PartHistory({
         size="sm"
         variant="outline"
       >
-        Reset to shipped
+        {partHistoryText("resetShipped")}
       </Button>
     ) : null;
   const entries = revisions === undefined ? [] : partHistory(revisions);
   const shown = picked ?? firstPicked(entries);
   const entry = entries.find((e) => e.revision.rev === shown);
   return (
-    <section aria-label={`History of ${summary.title}`} className="flex flex-col gap-3 px-4 py-3">
+    <section
+      aria-label={partHistoryText("historyOf", { title: summary.title })}
+      className="flex flex-col gap-3 px-4 py-3"
+    >
       <div className="flex flex-wrap items-center gap-2">
-        <h4 className="font-medium text-sm">History</h4>
+        <h4 className="font-medium text-sm">{partHistoryText("history")}</h4>
         {entries.length === 0 ? null : (
           <span className="text-muted-foreground text-xs tabular-nums">
-            {entries.length === 1 ? "1 save" : `${entries.length} saves`}
+            {partHistoryText("saves", { n: entries.length })}
           </span>
         )}
         <span className="ml-auto">{reset}</span>
@@ -241,12 +254,12 @@ function PartHistory({
       {failed}
       {reading}
       {revisions !== undefined && entries.length === 0 ? (
-        <p className="text-muted-foreground text-sm">No save yet: the part reads as shipped.</p>
+        <p className="text-muted-foreground text-sm">{partHistoryText("noSave")}</p>
       ) : null}
       {entries.length === 0 ? null : (
         <EntryList
           entries={entries}
-          label={`Saves of ${summary.title}`}
+          label={partHistoryText("savesOf", { title: summary.title })}
           onPick={setPicked}
           picked={shown}
         />
@@ -289,22 +302,23 @@ function PickedSave({
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <p className="text-muted-foreground text-xs">
-          {newest ? (
-            <>Revision {revision.rev} is the text as it reads now.</>
-          ) : (
-            <>
-              Revision {revision.rev} against now: <span aria-hidden="true">−</span> then,{" "}
-              <span aria-hidden="true">+</span> now
-            </>
-          )}
+          {newest
+            ? partHistoryText("isNow", { rev: revision.rev })
+            : partHistoryText.rich("againstNowLegend", {
+                minus: () => <span aria-hidden="true">−</span>,
+                plus: () => <span aria-hidden="true">+</span>,
+                rev: revision.rev,
+              })}
         </p>
         {newest || !differs(diff) ? null : (
           <Button className="ml-auto" disabled={restoring} onClick={onRestore} size="sm">
-            Restore revision {revision.rev}
+            {partHistoryText("restoreRevision", { rev: revision.rev })}
           </Button>
         )}
       </div>
-      {newest ? null : <DiffView label={`Revision ${revision.rev} against now`} lines={diff} />}
+      {newest ? null : (
+        <DiffView label={partHistoryText("againstNow", { rev: revision.rev })} lines={diff} />
+      )}
     </div>
   );
 }
@@ -332,11 +346,11 @@ export function RuleHistory({
   const entry = entries.find((e) => e.revision.rev === shown);
   return (
     <section
-      aria-label={`History of rule ${rule.id}`}
+      aria-label={partHistoryText("historyOfRule", { rule: rule.id })}
       className="flex flex-col gap-2 rounded-md border bg-muted/20 px-3 py-2"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <h5 className="font-medium text-xs">History of {rule.id}</h5>
+        <h5 className="font-medium text-xs">{partHistoryText("historyOf", { title: rule.id })}</h5>
         {rule.origin === "repo" && rule.edited ? (
           <Button
             className="ml-auto"
@@ -350,7 +364,7 @@ export function RuleHistory({
             size="sm"
             variant="outline"
           >
-            Reset to shipped
+            {partHistoryText("resetShipped")}
           </Button>
         ) : null}
       </div>
@@ -359,7 +373,7 @@ export function RuleHistory({
       {entries.length === 0 ? null : (
         <EntryList
           entries={entries}
-          label={`Saves of rule ${rule.id}`}
+          label={partHistoryText("savesOfRule", { rule: rule.id })}
           onPick={setPicked}
           picked={shown}
         />

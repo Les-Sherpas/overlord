@@ -1,7 +1,8 @@
 import type { TaskLink } from "@overlord/api/client/types.gen";
-import { type FailedCheckView, linkDetail, NO_LINKS } from "@overlord/core/sessions/links";
+import { type FailedCheckView, linkDetail, noLinksText } from "@overlord/core/sessions/links";
 import { CircleXIcon } from "lucide-react";
 import { CiProgress } from "./CiProgress";
+import { sessionsText } from "./sessions.i18n";
 
 const LINK =
   "rounded-sm text-primary underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none";
@@ -10,7 +11,7 @@ function ExternalLink({ href, children }: { readonly href: string; readonly chil
   return (
     <a className={LINK} href={href} rel="noreferrer" target="_blank">
       {children}
-      <span className="sr-only">(opens in a new tab)</span>
+      <span className="sr-only">{sessionsText("newTab")}</span>
     </a>
   );
 }
@@ -24,7 +25,7 @@ function FailedCheck({ check }: { readonly check: FailedCheckView }) {
           aria-hidden="true"
           className="size-3.5 shrink-0 self-center text-destructive"
         />
-        <span className="sr-only">Failed:</span>
+        <span className="sr-only">{sessionsText("failed")}</span>
         <span className="min-w-0 font-mono text-xs [overflow-wrap:anywhere]">
           {check.url === null ? (
             check.name
@@ -77,12 +78,14 @@ function LinkEntry({ link }: { readonly link: TaskLink }) {
       ) : (
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-muted-foreground text-xs tabular-nums">
           <CiProgress checks={link.checks} />
-          {link.checks.ignored > 0 ? <span>{link.checks.ignored} ignored</span> : null}
+          {link.checks.ignored > 0 ? (
+            <span>{sessionsText("ignored", { n: link.checks.ignored })}</span>
+          ) : null}
         </span>
       )}
       {detail.failed.length === 0 ? null : (
         <ul
-          aria-label={`Failed checks of ${detail.title}`}
+          aria-label={sessionsText("failedChecksOf", { title: detail.title })}
           className="mt-1 flex min-w-0 flex-col gap-2"
         >
           {detail.failed.map((check) => (
@@ -107,12 +110,12 @@ export function TicketLinks({
   readonly allMerged: boolean;
 }) {
   return (
-    <section aria-label="Pull requests" className="flex min-w-0 flex-col gap-1">
+    <section aria-label={sessionsText("pullRequests")} className="flex min-w-0 flex-col gap-1">
       <h3 className="font-semibold text-xs">
         <span aria-hidden="true" className="mr-1.5 text-primary">
           #
         </span>
-        Pull requests
+        {sessionsText("pullRequests")}
         {links.length === 0 ? null : (
           <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
             {links.length}
@@ -120,11 +123,11 @@ export function TicketLinks({
         )}
       </h3>
       {links.length === 0 ? (
-        <p className="text-muted-foreground text-xs">{NO_LINKS}</p>
+        <p className="text-muted-foreground text-xs">{noLinksText()}</p>
       ) : (
         <>
           {allMerged ? (
-            <p className="text-muted-foreground text-xs">Every pull request merged.</p>
+            <p className="text-muted-foreground text-xs">{sessionsText("everyMerged")}</p>
           ) : null}
           <ul className="flex min-w-0 flex-col gap-3">
             {links.map((link) => (

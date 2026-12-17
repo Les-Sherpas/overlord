@@ -1,4 +1,5 @@
 import { messageOf } from "@overlord/api/errors";
+import { locale } from "@overlord/core/i18n/language";
 import {
   groupsOf,
   type PromptPiece,
@@ -14,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Toggle } from "@/components/ui/toggle";
 import { copyText } from "@/lib/copy";
 import { postNotice } from "@/lib/notify";
+import { promptsText } from "./prompts.i18n";
 
 /** A piece longer than `FOLD_OVER` lines shows its first `FOLDED_LINES` and offers the rest: omp's base prompt alone runs to hundreds. */
 const FOLD_OVER = 20;
@@ -36,7 +38,7 @@ function PieceText({ text }: { readonly text: string }) {
       </pre>
       {folds ? (
         <Button className="mt-1" onClick={() => setOpen(!open)} size="xs" variant="ghost">
-          {open ? "Show less" : `Show all ${lines.length} lines`}
+          {open ? promptsText("showLess") : promptsText("showAll", { n: lines.length })}
         </Button>
       ) : null}
     </div>
@@ -49,7 +51,7 @@ function PieceText({ text }: { readonly text: string }) {
  */
 export function PromptPieceList({ pieces }: { readonly pieces: readonly PromptPiece[] }) {
   if (pieces.length === 0) {
-    return <p className={`${META} px-3 py-2`}>Nothing from the sources shown.</p>;
+    return <p className={`${META} px-3 py-2`}>{promptsText("nothingShown")}</p>;
   }
   return (
     <ol className="@container min-w-0">
@@ -107,14 +109,14 @@ export function ToolsLayer({
   );
 }
 
-const GROUP_WORDS: Record<SourceGroup, string> = {
-  mcp: "MCP",
-  omp: "omp",
-  overlord: "Overlord",
-  repo: "repo",
-  skills: "skills",
-  tools: "tools",
-};
+const GROUP_WORDS = {
+  mcp: "groupMcp",
+  omp: "groupOmp",
+  overlord: "groupOverlord",
+  repo: "groupRepo",
+  skills: "groupSkills",
+  tools: "groupTools",
+} as const satisfies Record<SourceGroup, string>;
 
 /** The Show filter: one toggle per source group present, with its piece count; hiding one hides its pieces. */
 export function SourceFilter({
@@ -130,18 +132,22 @@ export function SourceFilter({
   }
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fieldset would draw a border and a legend the row has no room for.
-    <div aria-label="Show sources" className="flex flex-wrap items-center gap-1" role="group">
-      <span className={`${META} mr-1`}>Show</span>
+    <div
+      aria-label={promptsText("showSources")}
+      className="flex flex-wrap items-center gap-1"
+      role="group"
+    >
+      <span className={`${META} mr-1`}>{promptsText("show")}</span>
       {groups.map((group) => (
         <Toggle
-          aria-label={`${GROUP_WORDS[group]} pieces`}
+          aria-label={promptsText("groupPieces", { group: promptsText(GROUP_WORDS[group]) })}
           key={group}
           onPressedChange={() => filter.toggle(group)}
           pressed={filter.shown.has(group)}
           size="row"
           variant="outline"
         >
-          {GROUP_WORDS[group]}
+          {promptsText(GROUP_WORDS[group])}
           <span className="text-muted-foreground tabular-nums">
             {pieces.filter((piece) => piece.group === group).length}
           </span>
@@ -162,7 +168,14 @@ export function SizeLine({ text }: { readonly text: string }) {
   const { lines, bytes } = promptSize(text);
   return (
     <span className={`${META} tabular-nums`}>
-      {lines} lines · {(bytes / 1024).toFixed(1)} KB
+      {promptsText("size", {
+        kb: (bytes / 1024).toLocaleString(locale(), {
+          maximumFractionDigits: 1,
+          minimumFractionDigits: 1,
+          useGrouping: false,
+        }),
+        lines,
+      })}
     </span>
   );
 }
@@ -171,19 +184,24 @@ export function SizeLine({ text }: { readonly text: string }) {
 export function CopyButton({ text, what }: { readonly text: string; readonly what: string }) {
   const copy = () =>
     void copyText(text).then(
-      () => postNotice({ area: "Prompts", kind: "success", title: `${what} copied` }),
+      () =>
+        postNotice({
+          area: promptsText("area"),
+          kind: "success",
+          title: promptsText("copied", { what }),
+        }),
       (error: unknown) =>
         postNotice({
-          area: "Prompts",
+          area: promptsText("area"),
           body: messageOf(error),
           kind: "error",
-          title: `Couldn't copy ${what}`,
+          title: promptsText("copyFailed", { what }),
         }),
     );
   return (
     <Button className="text-muted-foreground" onClick={copy} size="sm" variant="outline">
       <CopyIcon aria-hidden="true" />
-      Copy
+      {promptsText("copy")}
     </Button>
   );
 }

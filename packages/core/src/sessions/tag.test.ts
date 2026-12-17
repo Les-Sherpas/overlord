@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NO_REASON, stateTone, waitReason } from "./tag";
+import { noReasonText, stateTone, waitReason } from "./tag";
 
 describe("stateTone", () => {
   it.each([
@@ -26,8 +26,8 @@ describe("waitReason", () => {
   });
 
   it("never leaves a blocked state bare: one stored without a reason says so", () => {
-    expect(waitReason("blocked", "  ")).toBe(NO_REASON);
-    expect(waitReason("blocked", undefined)).toBe(NO_REASON);
+    expect(waitReason("blocked", "  ")).toBe(noReasonText());
+    expect(waitReason("blocked", undefined)).toBe(noReasonText());
   });
 
   it("is empty for a waiting state with no reason, and for any other tag", () => {

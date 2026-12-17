@@ -5,6 +5,7 @@ import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import type { MemoryFilter } from "./routeSearch";
 import { type RangeId, rangeSince, SOURCE_ORDER } from "./rows";
+import { memoryPageText } from "./useMemoryPage.i18n";
 
 /** What the Memory page shows and does: the filter's state, the page read for it and the delete flow, no markup. */
 export type MemoryPageModel = {
@@ -117,7 +118,7 @@ export function useMemoryPage(
       try {
         await del(asking);
         setAsking(null);
-        setNotice("Row deleted");
+        setNotice(memoryPageText("deleted"));
       } catch (thrown) {
         setDeleteFailure(messageOf(thrown));
       } finally {

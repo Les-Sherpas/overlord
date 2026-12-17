@@ -12,6 +12,7 @@ import {
   ComboboxList,
 } from "@/components/ui/combobox";
 import type { ControlAttrs } from "./Field";
+import { setupPageText } from "./setup.i18n";
 
 /**
  * The listed models to search and pick from, grouped by provider, each read by its name with its id under it; a
@@ -62,11 +63,11 @@ export function ModelPicker({
         autoCapitalize="none"
         autoCorrect="off"
         className="w-full pointer-coarse:[&_[data-slot=input-group-addon]_button]:w-11"
-        placeholder={pending ? "Reading the models…" : "Search the models"}
+        placeholder={setupPageText(pending ? "readingModels" : "searchModels")}
         spellCheck={false}
       />
       <ComboboxContent>
-        <ComboboxEmpty>{pending ? "Reading the models…" : "No model matches."}</ComboboxEmpty>
+        <ComboboxEmpty>{setupPageText(pending ? "readingModels" : "noModelMatches")}</ComboboxEmpty>
         <ComboboxList>
           {(group: ModelGroup) => (
             <ComboboxGroup items={[...group.items]} key={group.label}>

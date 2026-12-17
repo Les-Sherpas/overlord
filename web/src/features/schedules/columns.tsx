@@ -12,17 +12,27 @@ import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import { followInApp, type InAppLink } from "@/lib/links";
 import { ScheduleMenu } from "./actions";
+import { scheduleColumnsText } from "./columns.i18n";
 
 const KINDS: readonly ScheduleKind[] = ["user", "system"];
 
 /** A group row's name for whose rows it holds. */
 export function kindLabel(kind: string): string {
-  return kind === "user" ? "Yours" : "System";
+  return kind === "user" ? scheduleColumnsText("yours") : scheduleColumnsText("system");
 }
 
 /** A state as the row's tag says it. */
 export function stateWord(state: string): string {
-  return state === "to-enable" ? "to enable" : state;
+  switch (state) {
+    case "to-enable":
+      return scheduleColumnsText("stateToEnable");
+    case "on":
+      return scheduleColumnsText("stateOn");
+    case "paused":
+      return scheduleColumnsText("statePaused");
+    default:
+      return state;
+  }
 }
 
 const STATE_TONES: Readonly<Record<ScheduleState, "ok" | "ghost" | "info">> = {
@@ -54,7 +64,9 @@ export function Runs({ expression }: { readonly expression: string }) {
 function Does({ row }: { readonly row: ScheduleTableRow }) {
   if (row.kind === "system") {
     return (
-      <span className="font-mono text-muted-foreground text-xs">queues {row.cron.action}</span>
+      <span className="font-mono text-muted-foreground text-xs">
+        {scheduleColumnsText("queues", { action: row.cron.action })}
+      </span>
     );
   }
   const { profile, model } = row.schedule;
@@ -131,7 +143,12 @@ export function scheduleColumns({
     {
       accessorFn: (r) => r.kind,
       id: "kind",
-      meta: { groupLabel: kindLabel, groupOnly: true, label: "Kind", valueLabel: kindLabel },
+      meta: {
+        groupLabel: kindLabel,
+        groupOnly: true,
+        label: scheduleColumnsText("kind"),
+        valueLabel: kindLabel,
+      },
       sortFn: (a, b, id) => kindRank(a.getValue(id)) - kindRank(b.getValue(id)),
     },
     {
@@ -144,7 +161,7 @@ export function scheduleColumns({
         ),
       enableHiding: false,
       id: "name",
-      meta: { label: "Name", primary: true, search: true },
+      meta: { label: scheduleColumnsText("name"), primary: true, search: true },
       minSize: COL.TITLE_FLOOR,
       sortFn: "text",
     },
@@ -152,16 +169,19 @@ export function scheduleColumns({
       accessorFn: (r) => r.words ?? r.expression,
       cell: ({ row }) => <Runs expression={row.original.expression} />,
       id: "runs",
-      meta: { aside: true, label: "Runs", search: true },
+      meta: { aside: true, label: scheduleColumnsText("runs"), search: true },
       minSize: COL.TEXT_FLOOR,
       size: COL.STATUS,
       sortFn: "text",
     },
     {
-      accessorFn: (r) => (r.kind === "user" ? r.schedule.profile : `queues ${r.cron.action}`),
+      accessorFn: (r) =>
+        r.kind === "user"
+          ? r.schedule.profile
+          : scheduleColumnsText("queues", { action: r.cron.action }),
       cell: ({ row }) => <Does row={row.original} />,
       id: "does",
-      meta: { from: "lg", label: "Does" },
+      meta: { from: "lg", label: scheduleColumnsText("does") },
       minSize: COL.NAME,
       size: COL.STATUS,
       sortFn: "text",
@@ -171,7 +191,12 @@ export function scheduleColumns({
       cell: ({ row }) => <StateTag state={row.original.state} />,
       filterFn: oneOf,
       id: "state",
-      meta: { aside: true, filter: true, label: "State", valueLabel: stateWord },
+      meta: {
+        aside: true,
+        filter: true,
+        label: scheduleColumnsText("state"),
+        valueLabel: stateWord,
+      },
       // Wide enough for `[to enable]` and for its header's label, sort arrow and filter button.
       minSize: COL.BADGE,
       size: COL.BADGE,
@@ -184,7 +209,10 @@ export function scheduleColumns({
         return typeof at === "number" ? (
           <span
             className="whitespace-nowrap text-muted-foreground text-xs tabular-nums"
-            title={`${formatRun(at, now)}, ${SCHEDULE_ZONE}`}
+            title={scheduleColumnsText("nextTitle", {
+              run: formatRun(at, now),
+              zone: SCHEDULE_ZONE,
+            })}
           >
             {ago(at, now)}
           </span>
@@ -193,7 +221,11 @@ export function scheduleColumns({
         );
       },
       id: "next",
-      meta: { aside: true, foldLabel: "next", label: "Next" },
+      meta: {
+        aside: true,
+        foldLabel: scheduleColumnsText("nextFold"),
+        label: scheduleColumnsText("next"),
+      },
       minSize: COL.COMPACT,
       size: COL.TIME,
       sortFn: "basic",
@@ -207,9 +239,9 @@ export function scheduleColumns({
       meta: {
         aside: true,
         filter: true,
-        foldLabel: "last run",
-        label: "Last run",
-        valueLabel: (v) => (v === "" ? "never run" : v),
+        foldLabel: scheduleColumnsText("lastRunFold"),
+        label: scheduleColumnsText("lastRun"),
+        valueLabel: (v) => (v === "" ? scheduleColumnsText("neverRun") : v),
       },
       minSize: COL.TIME,
       size: COL.STATUS,
@@ -227,7 +259,11 @@ export function scheduleColumns({
       enableResizing: false,
       enableSorting: false,
       id: "actions",
-      meta: { className: "py-1 pr-2 pl-1 text-right max-sm:w-14", label: "Actions", quiet: true },
+      meta: {
+        className: "py-1 pr-2 pl-1 text-right max-sm:w-14",
+        label: scheduleColumnsText("actions"),
+        quiet: true,
+      },
       size: COL.MENU,
     },
   ];

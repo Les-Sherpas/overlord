@@ -1,3 +1,4 @@
+import { locale } from "../i18n/language";
 /**
  * A ticket's history as the panel reads it: its entries newest first, folded by kind and grouped by day, plus the
  * headless hook over the history read. A routine run (a dispatch, a wait released, a merge ticket granted) folds into
@@ -8,7 +9,8 @@ import type { HistoryEntry } from "@overlord/api/history/api";
 import { historyEntries, ticketHistoryQuery } from "@overlord/api/history/api";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { instant, LOCALE, spanShort } from "../time";
+import { instant, spanShort } from "../time";
+import { historyText } from "./history.i18n";
 
 /** A summary revision's data: what added, what dropped, and the progress before and after. */
 export type SummaryPatch = {
@@ -78,25 +80,36 @@ export function markerTone(e: HistoryEntry): MarkerTone {
   }
 }
 
-/** The word each kind reads as in an entry's meta line. */
-const KIND_LABEL: Readonly<Record<string, string>> = {
-  blocked: "Blocked",
-  closed: "Closed",
-  created: "Created",
-  dispatched: "Started",
-  merge_ticket: "Merge ticket",
-  note: "Note",
-  pr_merged: "Merged",
-  pr_opened: "Pull request",
-  reassigned: "Reassigned",
-  review: "Review",
-  summary: "Summary revised",
-  unblocked: "Unblocked",
-};
-
 /** A kind's word ("Summary revised"), the kind itself for one this build does not know. */
 export function kindLabel(kind: string): string {
-  return KIND_LABEL[kind] ?? kind;
+  switch (kind) {
+    case "blocked":
+      return historyText("kindBlocked");
+    case "closed":
+      return historyText("kindClosed");
+    case "created":
+      return historyText("kindCreated");
+    case "dispatched":
+      return historyText("kindDispatched");
+    case "merge_ticket":
+      return historyText("kindMergeTicket");
+    case "note":
+      return historyText("kindNote");
+    case "pr_merged":
+      return historyText("kindPrMerged");
+    case "pr_opened":
+      return historyText("kindPrOpened");
+    case "reassigned":
+      return historyText("kindReassigned");
+    case "review":
+      return historyText("kindReview");
+    case "summary":
+      return historyText("kindSummary");
+    case "unblocked":
+      return historyText("kindUnblocked");
+    default:
+      return kind;
+  }
 }
 
 /** A summary revision's progress move (`94% → 99%`), empty for an entry that is not one. */
@@ -141,16 +154,18 @@ export function dayLabel(day: string, now: number): string {
     return day;
   }
   const date = new Date(ms);
-  const words = date.toLocaleDateString(LOCALE, {
+  const words = date.toLocaleDateString(locale(), {
     day: "numeric",
     month: "short",
     weekday: "short",
     ...(date.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }),
   });
   if (day === dayOf(new Date(now).toISOString())) {
-    return `Today, ${words}`;
+    return historyText("today", { words });
   }
-  return day === dayOf(new Date(now - 86_400_000).toISOString()) ? `Yesterday, ${words}` : words;
+  return day === dayOf(new Date(now - 86_400_000).toISOString())
+    ? historyText("yesterday", { words })
+    : words;
 }
 
 /** A time of day as the reader's zone writes it, `16:30`. */
@@ -158,7 +173,7 @@ export function clockOf(at: string): string {
   const ms = instant(at);
   return ms === null
     ? ""
-    : new Date(ms).toLocaleTimeString(LOCALE, {
+    : new Date(ms).toLocaleTimeString(locale(), {
         hour: "2-digit",
         hourCycle: "h23",
         minute: "2-digit",

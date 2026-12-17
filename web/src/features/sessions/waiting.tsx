@@ -1,11 +1,12 @@
 import type { WaitingOn } from "@overlord/api/client/types.gen";
-import { waitingLine } from "@overlord/core/sessions/waiting";
+import { waitingLine, waitingSentence, waitingWords } from "@overlord/core/sessions/waiting";
 import { cn } from "cn";
 import { ChevronDownIcon, TriangleAlertIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { Markdown, NoImage } from "@/components/Markdown";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { followInApp, type InAppLink } from "@/lib/links";
+import { sessionsText } from "./sessions.i18n";
 import { useClamped } from "./useClamped";
 
 /**
@@ -36,7 +37,7 @@ export function WaitingLine({
         className={lead ? "min-w-0 truncate" : "line-clamp-2 min-w-0 [overflow-wrap:anywhere]"}
         title={lead ? waitingLine(waiting) : undefined}
       >
-        {withNote ? waitingLine(waiting) : waiting.text}
+        {withNote ? waitingLine(waiting) : waitingWords(waiting)}
       </span>
     </>
   );
@@ -58,7 +59,7 @@ export function WaitingLine({
           )
         }
       />
-      <TooltipContent>{waiting.detail}</TooltipContent>
+      <TooltipContent>{waitingSentence(waiting)}</TooltipContent>
     </Tooltip>
   );
 }
@@ -83,6 +84,7 @@ export function PinQuestion({
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
+  const noteId = `${id}-note`;
   const text = useRef<HTMLDivElement>(null);
   const clamped = useClamped(text, noteBody ?? "", open);
   return (
@@ -102,7 +104,7 @@ export function PinQuestion({
             !open && "line-clamp-4",
           )}
           data-slot="ticket-waiting-note"
-          id={`${id}-note`}
+          id={noteId}
           ref={text}
         >
           <Markdown breaks image={NoImage} text={noteBody} />
@@ -110,13 +112,13 @@ export function PinQuestion({
       )}
       {noteBody === undefined || !(clamped || open) ? null : (
         <button
-          aria-controls={`${id}-note`}
+          aria-controls={noteId}
           aria-expanded={open}
           className="inline-flex w-fit items-center gap-0.5 rounded-sm px-0.5 font-medium text-primary text-xs focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
           onClick={() => setOpen((was) => !was)}
           type="button"
         >
-          {open ? "Less" : "The whole note"}
+          {open ? sessionsText("lessNote") : sessionsText("wholeNote")}
           <ChevronDownIcon
             aria-hidden="true"
             className={cn("size-3 transition-transform", open && "rotate-180")}

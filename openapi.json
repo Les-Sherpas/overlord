@@ -23803,6 +23803,14 @@
           }
         }
       },
+      "PanelLanguage": {
+        "type": "string",
+        "description": "The language the web panel's own text is in. Prompts and rules sent to sessions stay in English whatever it is.",
+        "enum": [
+          "en",
+          "fr"
+        ]
+      },
       "PanelRead": {
         "type": "object",
         "description": "What the panel draws from (`panelRead`): the table (closed tickets included), status, the crons, the workspace's\nwords and its sessions' pending asks. The parts that fail read null, as their own failed verbs used to.",
@@ -23818,6 +23826,7 @@
           "status",
           "table",
           "usage_reset",
+          "language",
           "vocab"
         ],
         "properties": {
@@ -23883,6 +23892,10 @@
           },
           "usage_reset": {
             "$ref": "#/components/schemas/UsageReset"
+          },
+          "language": {
+            "$ref": "#/components/schemas/PanelLanguage",
+            "description": "The panel's language (`panel.language`); `vocab` holds its default words, the workspace's own over them."
           },
           "vocab": {
             "type": "object",
@@ -28141,6 +28154,54 @@
           },
           "phase": {
             "$ref": "#/components/schemas/RunPhase"
+          }
+        }
+      },
+      "Said": {
+        "type": "object",
+        "description": "A sentence: its English template, its parameters and its parts.",
+        "required": [
+          "template",
+          "params",
+          "parts"
+        ],
+        "properties": {
+          "template": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "parts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/SaidPart"
+              }
+            }
+          }
+        }
+      },
+      "SaidPart": {
+        "type": "object",
+        "description": "A part of a sentence: a template and its plain parameters.",
+        "required": [
+          "template",
+          "params"
+        ],
+        "properties": {
+          "template": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         }
       },
@@ -34090,7 +34151,8 @@
         "required": [
           "kind",
           "text",
-          "detail"
+          "detail",
+          "said"
         ],
         "properties": {
           "kind": {
@@ -34101,6 +34163,10 @@
           },
           "detail": {
             "type": "string"
+          },
+          "said": {
+            "$ref": "#/components/schemas/WaitingSaid",
+            "description": "`text` and `detail` as sentences, for a panel in another language than English."
           },
           "ticket": {
             "type": "string",
@@ -34113,6 +34179,22 @@
           "note_body": {
             "type": "string",
             "description": "The pin's optional Markdown body: drawn as a block under the title, never inlined in a sentence; absent when the\nnote is a title alone."
+          }
+        }
+      },
+      "WaitingSaid": {
+        "type": "object",
+        "description": "The two sentences of a waiting fact, as [`Said`].",
+        "required": [
+          "text",
+          "detail"
+        ],
+        "properties": {
+          "text": {
+            "$ref": "#/components/schemas/Said"
+          },
+          "detail": {
+            "$ref": "#/components/schemas/Said"
           }
         }
       },

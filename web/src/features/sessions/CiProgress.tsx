@@ -4,6 +4,7 @@ import { ciProgress } from "@overlord/core/sessions/ciProgress";
 import { cn } from "cn";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useReducedMotion } from "@/lib/motion";
+import { sessionsText } from "./sessions.i18n";
 
 /**
  * A segment's fill by its check's state, told apart by more than colour: the count and the list say the same. Passed and
@@ -100,7 +101,9 @@ export function CiProgress({
               })}
             </span>
             <span className="shrink-0 text-foreground">{view.count}</span>
-            {view.verdict === "passed" ? <span className="shrink-0 text-ok">passed</span> : null}
+            {view.verdict === "passed" ? (
+              <span className="shrink-0 text-ok">{sessionsText("passed")}</span>
+            ) : null}
             {view.verdict === "failed" ? (
               <span className={cn("text-destructive", compact ? "min-w-0 truncate" : "shrink-0")}>
                 {failedWords}
@@ -114,7 +117,7 @@ export function CiProgress({
               </span>
             )}
             {view.verdict === "running" && view.elapsed === null ? (
-              <span className="shrink-0 text-muted-foreground">queued</span>
+              <span className="shrink-0 text-muted-foreground">{sessionsText("queued")}</span>
             ) : null}
             {compact || view.left === null ? null : (
               <span className="min-w-0 truncate text-muted-foreground">{view.left}</span>

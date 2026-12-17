@@ -8,6 +8,7 @@
  */
 
 import type { StringStore } from "../stringStore";
+import { notifyText } from "./notify.i18n";
 
 export type NoticeKind = "success" | "info" | "warning" | "error" | "loading" | "decision";
 
@@ -57,14 +58,9 @@ export const RECEIPT_MS = 1200;
 export const HISTORY_LIMIT = 100;
 
 /** The kind as a screen reader hears it before the title, and as the centre spells it for one. */
-export const KIND_WORD: Readonly<Record<NoticeKind, string>> = {
-  decision: "Needs you",
-  error: "Failed",
-  info: "Info",
-  loading: "Working",
-  success: "Done",
-  warning: "Warning",
-};
+export function kindWord(kind: NoticeKind): string {
+  return notifyText(kind);
+}
 
 /**
  * Where `notice` goes: a failure the owner caused and a decision pop up; something that can be undone shows its Undo
@@ -172,29 +168,35 @@ const EMPTY: NotifyState = {
 /** The words announced for `entry` arriving (or arriving again) in its placement; null when its role says it. */
 function announcementText(entry: NoticeEntry): { text: string; assertive: boolean } | null {
   const { notice } = entry;
-  const times = entry.count > 1 ? `, ${entry.count} times` : "";
+  const times = entry.count > 1 ? notifyText("times", { n: entry.count }) : "";
   switch (entry.placement) {
     case "pop":
       // An error's pop-up is `role=alert`, said as it appears; a decision's `alertdialog` is not, nor is a repeat.
       return notice.kind === "decision" || entry.count > 1
         ? {
             assertive: true,
-            text: `${KIND_WORD[notice.kind]}: ${notice.title}${times}. ${notice.body ?? ""}`.trim(),
+            text: `${notifyText("kindTitle", { kind: kindWord(notice.kind), title: notice.title })}${times}. ${notice.body ?? ""}`.trim(),
           }
         : null;
     case "undo":
       return {
         assertive: false,
         text: Number.isFinite(notice.undo?.ms)
-          ? `${notice.title}. Undo available for ${Math.round((notice.undo?.ms ?? 0) / 1000)} seconds`
-          : `${notice.title}. Undo available`,
+          ? notifyText("undoFor", {
+              n: Math.round((notice.undo?.ms ?? 0) / 1000),
+              title: notice.title,
+            })
+          : notifyText("undo", { title: notice.title }),
       };
     case "receipt":
       return { assertive: false, text: `${notice.title}${times}` };
     case "progress":
-      return { assertive: false, text: `${KIND_WORD.loading}: ${notice.title}` };
+      return {
+        assertive: false,
+        text: notifyText("kindTitle", { kind: kindWord("loading"), title: notice.title }),
+      };
     case "centre":
-      return { assertive: false, text: `New in notifications: ${notice.title}` };
+      return { assertive: false, text: notifyText("centre", { title: notice.title }) };
   }
 }
 

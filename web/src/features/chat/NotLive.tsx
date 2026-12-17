@@ -1,6 +1,7 @@
+import { transcriptText } from "./transcript.i18n";
+
 /** What the owner can rely on while the chat's event stream is down. */
-export const NOT_LIVE_WHY =
-  "This chat is not receiving updates, so it may be behind what the session said or did. It keeps trying to reconnect on its own.";
+export const notLiveWhy = (): string => transcriptText("notLiveWhy");
 
 /**
  * The desk header's notice that the chat's live stream is down, in words, with the reason as its tooltip. A phone's header
@@ -9,8 +10,8 @@ export const NOT_LIVE_WHY =
  */
 export function NotLive() {
   return (
-    <span className="text-warn" title={NOT_LIVE_WHY}>
-      Live updates paused
+    <span className="text-warn" title={notLiveWhy()}>
+      {transcriptText("livePaused")}
     </span>
   );
 }

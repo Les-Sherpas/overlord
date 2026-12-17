@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { kitText } from "./kit.i18n";
 
 interface Props {
   label?: string;
@@ -34,11 +35,11 @@ export class ErrorBoundary extends Component<Props, State> {
       <div role="alert" className="flex flex-wrap items-center gap-2 p-4 text-destructive text-sm">
         <span>
           {label === undefined
-            ? `Something went wrong: ${error.message}`
-            : `Something went wrong in the ${label}: ${error.message}`}
+            ? kitText("somethingWrong", { message: error.message })
+            : kitText("somethingWrongIn", { label, message: error.message })}
         </span>
         <Button size="sm" variant="outline" onClick={this.reset}>
-          Retry
+          {kitText("retry")}
         </Button>
       </div>
     );

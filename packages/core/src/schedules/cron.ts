@@ -6,13 +6,21 @@
  */
 import { Cron } from "croner";
 import cronstrue from "cronstrue";
+import "cronstrue/locales/fr";
+import { currentLanguage, locale } from "../i18n/language";
 import { DAY_MS } from "../time";
+import { cronText } from "./cron.i18n";
 import { FIELD_NAMES, type Fields, parseFields, presetOf, single, timeText } from "./cronFields";
 
 /** The clock every schedule runs on (`overlord_core::state::TZ`). */
 export const SCHEDULE_ZONE = "Europe/Paris";
 
-const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+/** Weekday `d` (0 Sunday) in the current language: 1 January 2023 was a Sunday. */
+function dayName(d: number): string {
+  return new Intl.DateTimeFormat(locale(), { timeZone: "UTC", weekday: "long" }).format(
+    Date.UTC(2023, 0, 1 + d),
+  );
+}
 
 /** The expressions of a schedule, trimmed, empty ones dropped. */
 function expressionsOf(schedule: string): string[] {
@@ -49,12 +57,12 @@ function refusal(error: unknown): string {
 export function checkSchedule(schedule: string): string | null {
   const parts = expressionsOf(schedule);
   if (parts.length === 0) {
-    return "Enter a schedule: five fields, minute hour day month weekday.";
+    return cronText("empty");
   }
   for (const part of parts) {
     const found = part.split(/\s+/u).length;
     if (found !== FIELD_NAMES.length) {
-      return `“${part}” has ${found} ${found === 1 ? "field" : "fields"}: a schedule has five (minute hour day month weekday).`;
+      return cronText("fieldCount", { n: found, part });
     }
     try {
       compiled(part);
@@ -79,6 +87,9 @@ export function nextRuns(schedule: string, from: number, count: number): number[
 }
 
 function ordinal(n: number): string {
+  if (currentLanguage() === "fr") {
+    return n === 1 ? `${n}er` : String(n);
+  }
   const tens = n % 100;
   if (tens >= 11 && tens <= 13) {
     return `${n}th`;
@@ -88,36 +99,43 @@ function ordinal(n: number): string {
 
 function listed(items: readonly string[]): string {
   const last = items.at(-1) ?? "";
-  return items.length < 2 ? last : `${items.slice(0, -1).join(", ")} and ${last}`;
+  return items.length < 2 ? last : cronText("and", { items: items.slice(0, -1).join(", "), last });
 }
 
-function weekdays(days: readonly number[]): string {
+function weeklyWords(days: readonly number[], time: string): string {
   if (days.length === 7) {
-    return "day";
+    return cronText("everyDayAt", { time });
   }
   if (days.join() === "1,2,3,4,5") {
-    return "weekday";
+    return cronText("everyWeekdayAt", { time });
   }
-  return listed(days.map((d) => DAY_NAMES[d] ?? ""));
+  return cronText("everyDaysAt", { days: listed(days.map(dayName)), time });
+}
+
+function minuteText(minute: number): string {
+  return String(minute).padStart(2, "0");
 }
 
 /** The sentence for fields a preset says completely. */
 function presetWords(f: Fields): string | null {
   const minute = single(f.minute) ?? 0;
   const hour = single(f.hour) ?? 0;
+  const time = timeText(hour, minute);
   switch (presetOf(f)) {
     case "minutes":
-      return f.minute.kind === "step" ? `Every ${f.minute.step} minutes` : "Every minute";
+      return f.minute.kind === "step"
+        ? cronText("everyMinutes", { n: f.minute.step })
+        : cronText("everyMinute");
     case "hourly":
-      return minute === 0 ? "Every hour" : `Every hour at :${String(minute).padStart(2, "0")}`;
+      return minute === 0
+        ? cronText("everyHour")
+        : cronText("everyHourAt", { minute: minuteText(minute) });
     case "daily":
-      return `Every day at ${timeText(hour, minute)}`;
+      return cronText("everyDayAt", { time });
     case "weekly":
-      return f.weekday.kind === "at"
-        ? `Every ${weekdays(f.weekday.values)} at ${timeText(hour, minute)}`
-        : null;
+      return f.weekday.kind === "at" ? weeklyWords(f.weekday.values, time) : null;
     case "monthly":
-      return `On the ${ordinal(single(f.day) ?? 1)} of every month at ${timeText(hour, minute)}`;
+      return cronText("monthlyAt", { nth: ordinal(single(f.day) ?? 1), time });
     case "custom":
       return everyHours(f);
   }
@@ -130,8 +148,9 @@ function everyHours(f: Fields): string | null {
   if (minute === null || f.hour.kind !== "step" || !rest) {
     return null;
   }
-  const at = minute === 0 ? "" : ` at :${String(minute).padStart(2, "0")}`;
-  return `Every ${f.hour.step} hours${at}`;
+  return minute === 0
+    ? cronText("everyHours", { n: f.hour.step })
+    : cronText("everyHoursAt", { minute: minuteText(minute), n: f.hour.step });
 }
 
 function describeExpression(expression: string): string | null {
@@ -141,7 +160,11 @@ function describeExpression(expression: string): string | null {
     return own;
   }
   try {
-    return cronstrue.toString(expression, { use24HourTimeFormat: true, verbose: false });
+    return cronstrue.toString(expression, {
+      locale: currentLanguage(),
+      use24HourTimeFormat: true,
+      verbose: false,
+    });
   } catch {
     return null;
   }
@@ -157,10 +180,10 @@ export function describeSchedule(schedule: string): string | null {
 }
 
 function zoned(ms: number): Record<string, string> {
-  const parts = new Intl.DateTimeFormat("en-GB", {
+  const parts = new Intl.DateTimeFormat(locale(), {
     day: "numeric",
     hour: "2-digit",
-    hour12: false,
+    hourCycle: "h23",
     minute: "2-digit",
     month: "short",
     timeZone: SCHEDULE_ZONE,
@@ -184,10 +207,10 @@ export function formatRun(ms: number, now: number): string {
   const { weekday, day, month, hour, minute } = zoned(ms);
   const time = `${hour}:${minute}`;
   if (dayKey(ms) === dayKey(now)) {
-    return `today ${time}`;
+    return cronText("today", { time });
   }
   if (dayKey(ms) === dayKey(now + DAY_MS)) {
-    return `tomorrow ${time}`;
+    return cronText("tomorrow", { time });
   }
-  return `${weekday} ${day} ${month}, ${time}`;
+  return cronText("runOn", { day: day ?? "", month: month ?? "", time, weekday: weekday ?? "" });
 }

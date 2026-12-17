@@ -7,6 +7,7 @@ import {
   excerpt,
   filterWords,
   RANGES,
+  rangeLabel,
   rowSourceLabel,
   SOURCE_ORDER,
   scoreDetail,
@@ -42,6 +43,7 @@ import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { TableEmpty } from "@/features/table/TableEmpty";
 import { followInApp } from "@/lib/links";
 import { isOneOf } from "@/lib/oneOf";
+import { memoryText } from "./memory.i18n";
 
 /** A text control drawn at its text, hit at 44px on touch by an invisible `after` (the row above and below are never reached). */
 const TAP = `relative w-fit text-xs text-muted-foreground underline-offset-4 hover:underline ${TAP_BAND_MIN_W}`;
@@ -99,13 +101,13 @@ function MemoryRowView({
         <span className="ml-auto">
           {row.deletable ? (
             <Button
-              aria-label={`Delete memory row ${row.id}`}
+              aria-label={memoryText("deleteRowLabel", { id: row.id })}
               onClick={() => onDelete(row)}
               size="xs"
               variant="ghost"
             >
               <Trash2Icon />
-              Delete
+              {memoryText("delete")}
             </Button>
           ) : null}
         </span>
@@ -122,7 +124,7 @@ function MemoryRowView({
               onClick={() => setOpen(!open)}
               type="button"
             >
-              {open ? "Show less" : "Show all"}
+              {memoryText(open ? "showLess" : "showAll")}
             </button>
           ) : null}
           {kept === null ? null : (
@@ -132,7 +134,7 @@ function MemoryRowView({
               onClick={() => toggleWhy("kept")}
               type="button"
             >
-              Why it stays
+              {memoryText("whyStays")}
             </button>
           )}
         </div>
@@ -146,7 +148,7 @@ function MemoryRowView({
             onClick={() => toggleWhy("scores")}
             type="button"
           >
-            Why
+            {memoryText("why")}
           </button>
         </div>
       )}
@@ -164,7 +166,7 @@ function ReasonDetails({ reason }: { readonly reason: string }) {
   return (
     <span className="mt-2 flex flex-col items-center gap-1">
       <button aria-expanded={open} className={TAP} onClick={() => setOpen(!open)} type="button">
-        Details
+        {memoryText("details")}
       </button>
       {open ? <span className="text-xs text-subtle-foreground">{reason}</span> : null}
     </span>
@@ -192,7 +194,7 @@ function RetryButton({
       variant="outline"
     >
       {retrying ? <Spinner aria-hidden="true" /> : null}
-      Retry
+      {memoryText("retry")}
     </Button>
   );
 }
@@ -208,7 +210,7 @@ function FailureText({
   return (
     <>
       <span role="alert">{retrying ? "" : failure}</span>
-      {retrying ? <span role="status">Trying again…</span> : null}
+      {retrying ? <span role="status">{memoryText("tryingAgain")}</span> : null}
     </>
   );
 }
@@ -247,7 +249,7 @@ function FilterChips({
       ref={ref}
     >
       <ToggleGroup
-        aria-label="Source"
+        aria-label={memoryText("source")}
         className="shrink-0"
         multiple
         onValueChange={(next) => model.setSources(SOURCE_ORDER.filter((s) => next.includes(s)))}
@@ -268,7 +270,7 @@ function FilterChips({
       </ToggleGroup>
       <span aria-hidden="true" className="h-5 w-px shrink-0 bg-border sm:hidden" />
       <ToggleGroup
-        aria-label="Time range"
+        aria-label={memoryText("timeRange")}
         className="shrink-0"
         onValueChange={(next) =>
           model.setRange(
@@ -292,9 +294,9 @@ function FilterChips({
             key={range.id}
             value={range.id}
           >
-            <span className="max-sm:sr-only">{range.label}</span>
+            <span className="max-sm:sr-only">{rangeLabel(range.id)}</span>
             <span aria-hidden="true" className="sm:hidden">
-              {range.short}
+              {rangeLabel(range.id, true)}
             </span>
           </ToggleGroupItem>
         ))}
@@ -323,7 +325,7 @@ function MemoryUnavailable({
           href={hrefOf(settings)}
           onClick={(event) => followInApp(event, () => open(settings))}
         >
-          Change in Settings
+          {memoryText("changeInSettings")}
         </a>
       }
       description={
@@ -333,7 +335,7 @@ function MemoryUnavailable({
         </>
       }
       icon={<BrainIcon />}
-      title={page.backend === "off" ? "Memory is off" : "Memory lives in Hindsight"}
+      title={memoryText(page.backend === "off" ? "off" : "remote")}
     />
   );
 }
@@ -359,21 +361,21 @@ function MemorySearchForm({
       <div className="relative min-w-0 flex-1">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
-          aria-label="Search memory"
+          aria-label={memoryText("searchMemory")}
           className={cn(
             "pl-8 [&::-webkit-search-cancel-button]:appearance-none",
             showClear && "pr-9",
           )}
           enterKeyHint="search"
           onChange={(event) => model.setDraft(event.target.value)}
-          placeholder="Search memory"
+          placeholder={memoryText("searchMemory")}
           ref={searchBox}
           type="search"
           value={model.draft}
         />
         {showClear ? (
           <Button
-            aria-label="Clear search"
+            aria-label={memoryText("clearSearch")}
             className="absolute top-1/2 right-0.5 -translate-y-1/2"
             onClick={() => {
               model.clear();
@@ -388,7 +390,7 @@ function MemorySearchForm({
         ) : null}
       </div>
       <Button className="shrink-0" type="submit">
-        Search
+        {memoryText("search")}
       </Button>
     </form>
   );
@@ -431,7 +433,7 @@ export function MemoryPage({
   return (
     <WorkspacePage hrefOf={hrefOf} open={open} project={project} vocab={vocab}>
       <div className="flex min-h-full flex-col gap-4">
-        <PageHeader title="Memory" />
+        <PageHeader title={memoryText("memory")} />
         {unavailable ? (
           <MemoryUnavailable hrefOf={hrefOf} open={open} page={page} settings={settings} />
         ) : (
@@ -441,14 +443,14 @@ export function MemoryPage({
             {page === undefined ? (
               model.failure === null ? (
                 <p className="text-sm text-muted-foreground" role="status">
-                  Loading memory…
+                  {memoryText("loading")}
                 </p>
               ) : (
                 <TableEmpty
                   action={<RetryButton onRetry={model.retry} retrying={model.retrying} />}
                   description={<FailureText failure={model.failure} retrying={model.retrying} />}
                   icon={<TriangleAlertIcon />}
-                  title="Couldn't read memory"
+                  title={memoryText("couldntRead")}
                 />
               )
             ) : (
@@ -475,10 +477,8 @@ export function MemoryPage({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete this memory row?</AlertDialogTitle>
-            <AlertDialogDescription>
-              It leaves memory for good: no recall or search returns it again.
-            </AlertDialogDescription>
+            <AlertDialogTitle>{memoryText("deleteConfirm")}</AlertDialogTitle>
+            <AlertDialogDescription>{memoryText("deleteHint")}</AlertDialogDescription>
           </AlertDialogHeader>
           {model.asking === null ? null : (
             <p className="line-clamp-4 rounded-md bg-muted px-3 py-2 text-sm break-words">
@@ -490,7 +490,7 @@ export function MemoryPage({
               close and the hook refuses a second delete. */}
           <AlertDialogFooter>
             <AlertDialogCancel aria-disabled={model.deleting} className={BUSY_FOCUSABLE}>
-              Keep it
+              {memoryText("keepIt")}
             </AlertDialogCancel>
             <Button
               aria-busy={model.deleting}
@@ -501,7 +501,7 @@ export function MemoryPage({
               variant="destructive"
             >
               {model.deleting ? <Spinner aria-hidden="true" /> : null}
-              Delete row
+              {memoryText("deleteRow")}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -548,17 +548,17 @@ function MemoryList({
           {model.loading ? (
             <>
               <Spinner aria-hidden="true" className="size-3" />
-              Searching…
+              {memoryText("searching")}
             </>
           ) : none ? (
-            "No rows found"
+            memoryText("noRowsFound")
           ) : (
             countLine(page, rows.length, filters)
           )}
         </p>
         {model.filtered && !none ? (
           <button className={TAP} onClick={clearFilters} type="button">
-            Clear filters
+            {memoryText("clearFilters")}
           </button>
         ) : null}
       </div>
@@ -575,27 +575,25 @@ function MemoryList({
           action={
             model.filtered ? (
               <Button onClick={clearFilters} variant="outline">
-                Clear filters
+                {memoryText("clearFilters")}
               </Button>
             ) : undefined
           }
           description={
             filters === null
-              ? page.query === ""
-                ? "Memory holds no row yet."
-                : "Nothing in memory matches this search."
-              : page.query === ""
-                ? `No row matches ${filters}.`
-                : `Nothing in memory matches this search under ${filters}.`
+              ? memoryText(page.query === "" ? "empty" : "noMatch")
+              : memoryText(page.query === "" ? "noMatchFiltered" : "noMatchSearchFiltered", {
+                  filters,
+                })
           }
           icon={<BrainIcon />}
-          title="No rows"
+          title={memoryText("noRows")}
         />
       ) : (
         <>
           <ul
             aria-busy={model.loading}
-            aria-label="Memory rows"
+            aria-label={memoryText("rows")}
             className="rounded-lg border bg-card"
           >
             {rows.map((row) => (
@@ -620,7 +618,7 @@ function MemoryList({
               variant="outline"
             >
               {model.loadingMore ? <Spinner aria-hidden="true" /> : null}
-              Show {Math.min(MEMORY_PAGE, page.total - rows.length)} more
+              {memoryText("showMore", { n: Math.min(MEMORY_PAGE, page.total - rows.length) })}
             </Button>
           ) : null}
         </>

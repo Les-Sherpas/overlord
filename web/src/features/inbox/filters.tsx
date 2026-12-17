@@ -30,6 +30,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { FilterValueRow } from "@/features/table/filters";
+import { inboxFiltersText } from "./filters.i18n";
 
 /** The two filters that stay on the bar: what needs the owner, and how pressing it is. The rest wait in More filters. */
 const PRIMARY: Readonly<Record<string, true>> = { band: true, level: true };
@@ -83,7 +84,9 @@ function FilterValues({
       {chosen.length > 0 ? (
         <>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={() => onChoose([])}>Show all</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => onChoose([])}>
+            {inboxFiltersText("showAll")}
+          </DropdownMenuItem>
         </>
       ) : null}
     </>
@@ -121,6 +124,7 @@ function FilterMenu({
                 "border-accent-border bg-accent text-accent-foreground hover:bg-accent/80",
             )}
             size="header"
+            // i18n-ignore: button variants
             variant={narrowing ? "outline" : "ghost"}
           >
             <span
@@ -182,9 +186,10 @@ function MoreFilters({
               on && "border-accent-border bg-accent text-accent-foreground hover:bg-accent/80",
             )}
             size="header"
+            // i18n-ignore: button variants
             variant={on ? "outline" : "ghost"}
           >
-            More filters
+            {inboxFiltersText("moreFilters")}
             {on ? <span className="font-medium tabular-nums">{active}</span> : null}
             <ChevronDownIcon aria-hidden="true" className="size-3.5 opacity-70" />
           </Button>
@@ -249,13 +254,14 @@ function NeedsReplyChip({
       size="header"
       title={
         on
-          ? `Showing the messages waiting on your reply: click for every ${word(vocab, "todo")} again`
-          : "Show only the Slack, Gmail, WhatsApp and iMessage messages waiting on your reply"
+          ? inboxFiltersText("needsReplyOn", { todo: word(vocab, "todo") })
+          : inboxFiltersText("needsReplyOff")
       }
+      // i18n-ignore: button variants
       variant={on ? "outline" : "ghost"}
     >
       <ReplyIcon aria-hidden="true" />
-      Needs reply
+      {inboxFiltersText("needsReply")}
     </Button>
   );
 }
@@ -289,7 +295,7 @@ export function InboxFilters({
     // it reads as more to scroll to, never two rows: the first todo stays within the first screen.
     // biome-ignore lint/a11y/useSemanticElements: a group of filter buttons, not a form to submit.
     <div
-      aria-label="Filters"
+      aria-label={inboxFiltersText("filters")}
       className="flex shrink-0 flex-wrap items-center gap-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%_-_2rem),transparent)] max-sm:[scrollbar-width:none]"
       role="group"
     >
@@ -316,7 +322,7 @@ export function InboxFilters({
           size="header"
           variant="ghost"
         >
-          <RotateCcwIcon /> Reset to default
+          <RotateCcwIcon /> {inboxFiltersText("reset")}
         </Button>
       ) : null}
     </div>

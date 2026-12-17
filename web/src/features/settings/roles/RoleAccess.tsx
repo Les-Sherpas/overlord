@@ -17,6 +17,7 @@ import { cn } from "cn";
 import { type ReactNode, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ROW_LIST, Row } from "../Row";
+import { roleAccessText } from "./RoleAccess.i18n";
 
 /** Past this many names, a list shows its first ones and a button for the rest. */
 const SHOWN_AT_FIRST = 24;
@@ -44,7 +45,7 @@ function Names({
         {label} <span className="tabular-nums">· {names.length}</span>
       </span>
       {names.length === 0 ? (
-        <span className="text-muted-foreground text-sm leading-6">None</span>
+        <span className="text-muted-foreground text-sm leading-6">{roleAccessText("none")}</span>
       ) : (
         <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
           <ul aria-labelledby={id} className="flex flex-wrap gap-1.5">
@@ -68,7 +69,7 @@ function Names({
               size="sm"
               variant="ghost"
             >
-              {all ? "Show fewer" : `Show all ${names.length}`}
+              {all ? roleAccessText("showFewer") : roleAccessText("showAll", { n: names.length })}
             </Button>
           ) : null}
           {after}
@@ -95,27 +96,30 @@ function AllowanceLines({
     <li className="flex flex-col gap-2 bg-background/40 px-4 py-3">
       {allowance === null ? (
         <span className="text-muted-foreground text-sm">
-          {failed ? `The installed ${words.many} could not be read.` : `Reading the ${words.many}…`}
+          {roleAccessText(failed ? "installedUnread" : "readingThe", { many: words.many })}
         </span>
       ) : (
         <>
-          <Names label="Allowed" names={allowance.allowed} />
-          <Names label="Not allowed" names={allowance.notAllowed} quiet={true} />
+          <Names label={roleAccessText("allowed")} names={allowance.allowed} />
+          <Names label={roleAccessText("notAllowed")} names={allowance.notAllowed} quiet={true} />
           {allowance.off.length === 0 ? null : (
             <Names
               after={
                 <span className="text-muted-foreground text-xs">
-                  Off for every role, under{" "}
-                  <Button
-                    className="h-auto p-0 text-xs pointer-coarse:min-h-11"
-                    onClick={() => onSection("integrations")}
-                    variant="link"
-                  >
-                    {words.title}
-                  </Button>
+                  {roleAccessText.rich("offEverywhere", {
+                    link: (
+                      <Button
+                        className="h-auto p-0 text-xs pointer-coarse:min-h-11"
+                        onClick={() => onSection("integrations")}
+                        variant="link"
+                      >
+                        {words.title}
+                      </Button>
+                    ),
+                  })}
                 </span>
               }
-              label="Turned off"
+              label={roleAccessText("turnedOff")}
               names={allowance.off}
               quiet={true}
             />
@@ -124,10 +128,10 @@ function AllowanceLines({
             <Names
               after={
                 <span className="text-muted-foreground text-xs">
-                  Named in the setting, matching nothing installed
+                  {roleAccessText("notInstalledNote")}
                 </span>
               }
-              label="Not installed"
+              label={roleAccessText("notInstalled")}
               names={allowance.unknown}
               quiet={true}
             />
@@ -158,31 +162,28 @@ export function RoleAccess({
   return (
     <div className="flex flex-col gap-4">
       <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
-        What a {role.word}'s sessions start with, name by name. A change applies at a session's next
-        start, a restart of Overlord included; a running session keeps what it started with until
-        then.
+        {roleAccessText("intro", { role: role.word })}
       </p>
       {access.error === null ? null : (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <span className="text-muted-foreground">
-            The installed servers and skills could not be read: {access.error}
+            {roleAccessText("serversSkillsUnread", { error: access.error })}
           </span>
           <Button disabled={access.retrying} onClick={access.retry} size="sm" variant="outline">
-            {access.retrying ? "Reading…" : "Try again"}
+            {roleAccessText(access.retrying ? "reading" : "tryAgain")}
           </Button>
         </div>
       )}
       {access.awaitingRestart.length === 0 ? null : (
         <p className="max-w-[65ch] text-muted-foreground text-sm [overflow-wrap:break-word]">
-          Still on the access they started with: {access.awaitingRestart.join(", ")}. They get this
-          one at their next start.
+          {roleAccessText("stillOn", { names: access.awaitingRestart.join(", ") })}
         </p>
       )}
       {rows.map(({ row, label }) => {
         if (browserRowOf(row) !== null) {
           return (
-            <ul aria-label="Server browser" className={ROW_LIST} key={row.id}>
-              <Row label={label ?? "Server browser"} project={project} row={row} />
+            <ul aria-label={roleAccessText("serverBrowser")} className={ROW_LIST} key={row.id}>
+              <Row label={label ?? roleAccessText("serverBrowser")} project={project} row={row} />
             </ul>
           );
         }
@@ -200,31 +201,29 @@ export function RoleAccess({
           </ul>
         );
       })}
-      <ul aria-label="Overlord's verbs" className={ROW_LIST}>
+      <ul aria-label={roleAccessText("verbs")} className={ROW_LIST}>
         <li className="flex flex-col gap-0.5 px-4 py-3">
-          <span className="font-semibold">Overlord's verbs</span>
+          <span className="font-semibold">{roleAccessText("verbs")}</span>
           <span className="max-w-[40rem] font-sans text-pretty text-(length:--text-sm) text-muted-foreground leading-snug">
-            The tools of Overlord's own MCP server, which every session loads. The role sets them:
-            no setting changes them.
+            {roleAccessText("verbsBody")}
           </span>
         </li>
         <li className="@container flex flex-col gap-2 bg-background/40 px-4 py-3">
           {access.verbs === null ? (
             <span className="text-muted-foreground text-sm [overflow-wrap:break-word]">
               {access.verbsError !== null
-                ? `The verbs could not be read: ${access.verbsError}`
-                : failed
-                  ? "The verbs could not be read."
-                  : "Reading the verbs…"}
+                ? roleAccessText("verbsUnreadWhy", { error: access.verbsError })
+                : roleAccessText(failed ? "verbsUnread" : "readingVerbs")}
             </span>
           ) : (
             <>
               <div className="flex flex-col gap-1 sm:flex-row sm:gap-3">
                 <span className={LIST_LABEL}>
-                  Allowed <span className="tabular-nums">· {access.verbs.allowed.length}</span>
+                  {roleAccessText("allowed")}{" "}
+                  <span className="tabular-nums">· {access.verbs.allowed.length}</span>
                 </span>
                 <ul
-                  aria-label="Allowed verbs"
+                  aria-label={roleAccessText("allowedVerbs")}
                   className="grid min-w-0 flex-1 gap-x-4 gap-y-1 text-sm @3xl:grid-cols-2"
                 >
                   {access.verbs.allowed.map((v) => (
@@ -237,15 +236,18 @@ export function RoleAccess({
                   ))}
                 </ul>
               </div>
-              <Names label="Not allowed" names={access.verbs.notAllowed} quiet={true} />
+              <Names
+                label={roleAccessText("notAllowed")}
+                names={access.verbs.notAllowed}
+                quiet={true}
+              />
             </>
           )}
         </li>
         <li className="flex flex-col gap-0.5 px-4 py-3">
-          <span className="font-semibold">omp's own tools</span>
+          <span className="font-semibold">{roleAccessText("ompTools")}</span>
           <span className="max-w-[40rem] font-sans text-pretty text-(length:--text-sm) text-muted-foreground leading-snug">
-            All of them: reading, editing and running files and commands. No setting filters them by
-            role; Overlord's guard still checks each shell command a session runs.
+            {roleAccessText("ompToolsBody")}
           </span>
         </li>
       </ul>

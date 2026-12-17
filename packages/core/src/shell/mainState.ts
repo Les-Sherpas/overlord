@@ -1,6 +1,7 @@
 import type { Vocab } from "@overlord/api/vocab";
 import { capitalise } from "../text";
 import { stateWord } from "../vocab";
+import { shellStateText } from "./shell.i18n";
 
 /**
  * The main session as its block knows it: its name (to tell its own chat, never drawn), the one state worth a glance,
@@ -25,14 +26,14 @@ export function mainState(
   asks: number,
 ): MainState {
   if (sessions === undefined) {
-    return { asks, name: null, state: "Reading…", tone: "idle" };
+    return { asks, name: null, state: shellStateText("reading"), tone: "idle" };
   }
   const main = sessions.find((s) => s.main);
   if (main === undefined) {
-    return { asks, name: null, state: "None yet", tone: "idle" };
+    return { asks, name: null, state: shellStateText("noneYet"), tone: "idle" };
   }
   if (!main.running) {
-    return { asks, name: main.session, state: "Not running", tone: "down" };
+    return { asks, name: main.session, state: shellStateText("notRunning"), tone: "down" };
   }
   return main.working === true
     ? {
@@ -59,7 +60,5 @@ export function homeName(mainWord: string, main: MainState): string {
   if (main.asks === 0) {
     return [mainWord, ...who, main.state].join(", ");
   }
-  return [mainWord, `${main.asks} ${main.asks === 1 ? "ask" : "asks"}`, ...who, main.state].join(
-    ", ",
-  );
+  return [mainWord, shellStateText("asks", { n: main.asks }), ...who, main.state].join(", ");
 }

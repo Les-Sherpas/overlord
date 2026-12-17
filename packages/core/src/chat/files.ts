@@ -6,6 +6,7 @@
  * was added, saying why and what to do.
  */
 import { sizeWords } from "../files/size";
+import { chatText } from "./chat.i18n";
 
 /** overlordd's cap on one upload (`UPLOAD_BODY_MAX`), in bytes. */
 export const UPLOAD_MAX = 100 * 1024 * 1024;
@@ -30,7 +31,11 @@ export function uploadRefusal(file: {
   if (file.size <= UPLOAD_MAX) {
     return null;
   }
-  return `${file.name} is ${sizeWords(file.size)}: a prompt attaches files up to ${sizeWords(UPLOAD_MAX)}. Cut or compress it, or give the agent its path on the host.`;
+  return chatText("uploadTooBig", {
+    max: sizeWords(UPLOAD_MAX),
+    name: file.name,
+    size: sizeWords(file.size),
+  });
 }
 
 /** The first file still uploading; a prompt waits for it. */
@@ -46,7 +51,10 @@ export function withAttachedFiles(message: string, files: readonly AttachedFile[
   const lines = files.flatMap((file) =>
     file.path === null
       ? []
-      : [`Attached file: ${file.path} (${file.type || "unknown type"}, ${sizeWords(file.size)})`],
+      : [
+          // i18n-ignore: line read by the agent
+          `Attached file: ${file.path} (${file.type || "unknown type"}, ${sizeWords(file.size)})`,
+        ],
   );
   if (lines.length === 0) {
     return message;

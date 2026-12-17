@@ -4,6 +4,7 @@ import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { cn } from "cn";
 import { ServerIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { sessionsText } from "./sessions.i18n";
 
 /**
  * A node session's badge (decision D15), beside its title on a row and in its chat's head: the node's name, then
@@ -28,7 +29,7 @@ export function NodeBadge({
     >
       <ServerIcon aria-hidden="true" />
       <span className="truncate">
-        <span className="sr-only">Runs on node </span>
+        <span className="sr-only">{sessionsText("runsOnNode")}</span>
         {view.badge}
       </span>
       {view.stateWord === null ? null : (

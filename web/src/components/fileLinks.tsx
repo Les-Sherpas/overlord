@@ -1,6 +1,7 @@
 import { type ResolvedFile, useResolvedFiles } from "@overlord/api/files/resolve";
 import { FileTextIcon } from "lucide-react";
 import { createContext, type ReactNode, use } from "react";
+import { kitText } from "./kit.i18n";
 
 /** What a message's links need: the paths resolved for it, by what the session wrote, and how to open one. */
 type FileLinks = {
@@ -63,7 +64,7 @@ export function FileLink({
     <button
       className="inline cursor-pointer text-left text-prose-link underline decoration-prose-link/40 decoration-[0.06em] underline-offset-[0.2em] [overflow-wrap:anywhere] hover:decoration-prose-link focus-visible:outline-2 focus-visible:outline-ring"
       onClick={() => open(file)}
-      title={`Open ${file.resolved} in the side panel`}
+      title={kitText("openInSidePanel", { path: file.resolved })}
       type="button"
     >
       {code ? (

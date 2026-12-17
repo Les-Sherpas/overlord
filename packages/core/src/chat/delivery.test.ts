@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   DELIVERIES,
-  DELIVERY_SAID,
-  DELIVERY_SHORT,
-  DELIVERY_WORDS,
   type Delivery,
   deliveryOf,
+  deliverySaid,
+  deliveryShort,
+  deliveryWord,
   invertedOf,
   streamingOf,
 } from "./delivery";
@@ -42,9 +42,9 @@ describe("the destination of a message", () => {
 
   it("names every destination in words, in the under-line and in its short form", () => {
     for (const delivery of DELIVERIES satisfies readonly Delivery[]) {
-      expect(DELIVERY_WORDS[delivery]).not.toBe("");
-      expect(DELIVERY_SAID[delivery]).not.toBe("");
-      expect(DELIVERY_SHORT[delivery]).not.toBe("");
+      expect(deliveryWord(delivery)).not.toBe("");
+      expect(deliverySaid(delivery)).not.toBe("");
+      expect(deliveryShort(delivery)).not.toBe("");
     }
   });
 });

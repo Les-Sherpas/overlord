@@ -5,6 +5,7 @@ import { type ConfirmWords, problemText } from "@overlord/core/prompts/roles";
 import { useState } from "react";
 import { Callout } from "@/components/panel/Callout";
 import { ConfirmChange } from "./ConfirmChange";
+import { confirmChangeText } from "./ConfirmChange.i18n";
 
 /** Starts a change under the words its confirm asks with, said from its preview (who it reaches). */
 export type StartChange = (change: PromptChange, asked: (pending: Pending) => ConfirmWords) => void;
@@ -33,7 +34,7 @@ export function useChangeFlow({
   ];
   const problem =
     said.length === 0 ? null : (
-      <Callout className="max-w-none" title="Not changed" tone="fault">
+      <Callout className="max-w-none" title={confirmChangeText("notChanged")} tone="fault">
         {said.length === 1 ? (
           said[0]
         ) : (

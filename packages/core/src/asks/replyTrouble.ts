@@ -1,4 +1,5 @@
 import type { AskAnswerFailure } from "@overlord/api/asks/answer";
+import { replyTroubleText } from "./replyTrouble.i18n";
 
 /**
  * Why a reply to an ask did not go through, in the owner's words. overlordd settles the ask before it hands the reply
@@ -21,13 +22,13 @@ const SETTLED = /^ask \d+ is (\w+)$/u;
 function settledAs(session: string, state: string): string {
   switch (state) {
     case "answered":
-      return `${session}'s ask was already answered, so this reply was not sent.`;
+      return replyTroubleText("alreadyAnswered", { session });
     case "cancelled":
-      return `${session}'s ask was already declined, so this reply was not sent.`;
+      return replyTroubleText("alreadyDeclined", { session });
     case "gone":
-      return `${session} is no longer waiting on this ask, so this reply was not sent.`;
+      return replyTroubleText("gone", { session });
     default:
-      return `${session}'s ask could not take a reply just now, so this one was not sent.`;
+      return replyTroubleText("cannotTake", { session });
   }
 }
 
@@ -36,7 +37,7 @@ export function replyTrouble(
   { error: body, status }: AskAnswerFailure,
   session: string,
 ): ReplyTrouble {
-  const kept = "Not sent; your answers are still here.";
+  const kept = replyTroubleText("kept");
   const error =
     typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
       ? body.error
@@ -48,40 +49,42 @@ export function replyTrouble(
   if (status === 404) {
     return {
       sent: "no",
-      text: `${session}'s ask no longer exists, so this reply was not sent.`,
+      text: replyTroubleText("missing", { session }),
       title: kept,
     };
   }
   if (status === 409 || status === 503) {
     return {
       sent: "undelivered",
-      text: `The server took the reply but could not pass it on to ${session}${error === null ? "" : ` (${error})`}, so ${session}'s ask closed without an answer.`,
-      title: "Not delivered.",
+      text:
+        error === null
+          ? replyTroubleText("undelivered", { session })
+          : replyTroubleText("undeliveredWhy", { error, session }),
+      title: replyTroubleText("notDelivered"),
     };
   }
   if (status === 401 || status === 403) {
     return {
       sent: "no",
-      text: "Your sign-in has expired or was refused. Sign in again, then reopen the ask: your answers wait in it.",
+      text: replyTroubleText("signIn"),
       title: kept,
     };
   }
   if (status !== null && status < 500) {
     return {
       sent: "no",
-      text: `The server refused the reply${error === null ? "." : `: ${error}`}`,
+      text:
+        error === null ? replyTroubleText("refused") : replyTroubleText("refusedWhy", { error }),
       title: kept,
     };
   }
   const why =
     status !== null
-      ? "The server failed while handling the reply"
-      : body instanceof TypeError
-        ? "The server could not be reached"
-        : "The server's response could not be read";
+      ? replyTroubleText("failed")
+      : replyTroubleText(body instanceof TypeError ? "unreachable" : "unreadable");
   return {
     sent: "unknown",
-    text: `${why}, so it is unclear whether ${session} got the reply. If the ask is still waiting, send again.`,
-    title: "No word back; your answers are still here.",
+    text: replyTroubleText("unclear", { session, why }),
+    title: replyTroubleText("noWord"),
   };
 }

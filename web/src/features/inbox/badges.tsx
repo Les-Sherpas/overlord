@@ -1,8 +1,10 @@
 import type { Todo } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
+import { levelName } from "@overlord/core/inbox/marks";
 import { stateWord } from "@overlord/core/vocab";
 import { TriangleAlertIcon } from "lucide-react";
 import { Badge, BRACKET_TAG } from "@/components/ui/badge";
+import { badgesText } from "./badges.i18n";
 
 /** How many of a priority mark's three bars a level fills; critical draws its own mark. */
 const BARS: Readonly<Record<Exclude<Todo["level"], "CRITICAL" | "NONE">, number>> = {
@@ -56,12 +58,12 @@ export function LevelBadge({
 }) {
   if (level === "NONE") {
     return none === undefined ? (
-      <span className="sr-only">no priority</span>
+      <span className="sr-only">{badgesText("noPriority")}</span>
     ) : (
       <span className="inline-flex items-center gap-1.5 text-xs text-subtle-foreground">
         <Bars filled={0} />
         <span className={none === "bars" ? "sr-only" : undefined}>
-          {none === "bars" ? "no priority" : "none"}
+          {none === "bars" ? badgesText("noPriority") : levelName("NONE")}
         </span>
       </span>
     );
@@ -72,14 +74,14 @@ export function LevelBadge({
     return (
       <Badge className={brief ? "max-md:px-1" : undefined} variant="destructive">
         <TriangleAlertIcon aria-hidden="true" />
-        <span className={wordClass}>critical</span>
+        <span className={wordClass}>{levelName("CRITICAL")}</span>
       </Badge>
     );
   }
   return (
     <span className={`inline-flex items-center gap-1.5 text-xs ${LEVEL_TONES[level]}`}>
       <Bars filled={BARS[level]} />
-      <span className={wordClass}>{level.toLowerCase()}</span>
+      <span className={wordClass}>{levelName(level)}</span>
     </span>
   );
 }
@@ -100,6 +102,7 @@ export function TodoStateBadge({
   }
   // A state is a bracketed tag, like a terminal's status column: `[in progress]`. The brackets are drawn, never read.
   return (
+    // i18n-ignore: badge variants
     <Badge className={BRACKET_TAG} variant={tone === "outline" ? "ghost" : tone}>
       {stateWord(vocab, "todo", state)}
     </Badge>

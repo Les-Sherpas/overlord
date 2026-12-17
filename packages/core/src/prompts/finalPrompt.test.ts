@@ -2,7 +2,7 @@ import type { PromptBlock } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
 import {
   blockPieces,
-  GENERATED,
+  generatedNote,
   groupsOf,
   problemText,
   promptRoleOf,
@@ -181,12 +181,12 @@ describe("a role's preview", () => {
       text: "Read.\n\nCalm.\n\nShort.\n\nNever ask.\n\nYou are Session.",
     });
     expect(view.pieces.map((p) => [p.label, p.detail])).toEqual([
-      ["overlord · MCP instructions", GENERATED],
-      ["overlord · fixed", GENERATED],
+      ["overlord · MCP instructions", generatedNote()],
+      ["overlord · fixed", generatedNote()],
       ["overlord · lead-personality · text", null],
       ["overlord · worker · style", "yours"],
       ["overlord · worker · ask", null],
-      ["overlord · worker · peers", GENERATED],
+      ["overlord · worker · peers", generatedNote()],
     ]);
     expect(view.tools.map((p) => [p.label, p.detail, p.text])).toEqual([
       ["tool · MCP · overlord", null, "subject_note: Add a note."],

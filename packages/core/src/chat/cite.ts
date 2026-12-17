@@ -25,6 +25,7 @@
  * `parseCited` reads back only blocks at the very top, so a message that merely mentions the format stays text.
  */
 import { createContext, useContext } from "react";
+import { chatText } from "./chat.i18n";
 
 /** Where an excerpt was said. `key` is the cited entry's `entryKey`, the same live and persisted; null unknown. */
 export type CiteSource = {
@@ -125,7 +126,7 @@ export function artifactSource(
  */
 export function partOf(source: ArtifactSource): string {
   const last = source.selector.split(" > ").at(-1) ?? "";
-  return last === "html" ? "whole page" : last.replace(/:nth-of-type\(\d+\)$/u, "");
+  return last === "html" ? chatText("wholePage") : last.replace(/:nth-of-type\(\d+\)$/u, "");
 }
 
 /** A citation waiting in the composer: `id` tells two of the same excerpt apart, so each row keeps its own state. */
@@ -159,15 +160,19 @@ export function withCited(
 /** The author of what was sent to the session, as the marker names it: the session reads it as its user. */
 export const USER = "user";
 
+// i18n-ignore: wire marker read by the agent
 const ASK = "What follows is about this excerpt; recall its context before answering.";
+// i18n-ignore: wire marker read by the agent
 const COMMENTED = "The ↳ lines under it are the user's comment on it.";
 const MARKER =
   /^\[cite · from (.+?) · (\S+)(?: · (\S+))?\] What follows is about this excerpt; recall its context before answering\.( The ↳ lines under it are the user's comment on it\.)?$/u;
 const NOTE_ASK =
+  // i18n-ignore: wire marker read by the agent
   "What follows is a note the user keeps in mind (its command, links and end condition are listed under the text); act on it as written.";
 const NOTE_MARKER =
   /^\[cite · note (\S+) · (\S+)\] What follows is a note the user keeps in mind \(its command, links and end condition are listed under the text\); act on it as written\.( The ↳ lines under it are the user's comment on it\.)?$/u;
 const ITEM_ASK =
+  // i18n-ignore: wire marker read by the agent
   "What follows is an item of the user's dashboard as they saw it (its facts are quoted); act on it as written.";
 const ITEM_MARKER =
   /^\[cite · %(\S+) · (\S+)\] What follows is an item of the user's dashboard as they saw it \(its facts are quoted\); act on it as written\.( The ↳ lines under it are the user's comment on it\.)?$/u;
@@ -177,16 +182,19 @@ const ARTIFACT_MARKER =
 function markerOf(source: CitationSource, commented: boolean): string {
   const tail = commented ? ` ${COMMENTED}` : "";
   if (isNoteSource(source)) {
+    // i18n-ignore: wire marker read by the agent
     return `[cite · note ${source.id} · ${source.level}] ${NOTE_ASK}${tail}`;
   }
   if (isItemSource(source)) {
     return `[cite · %${source.ref} · ${source.what}] ${ITEM_ASK}${tail}`;
   }
   if (isArtifactSource(source)) {
+    // i18n-ignore: wire marker read by the agent
     return `[cite · artifact ${source.id} · ${source.selector}] What follows is about this part of the artifact "${source.title}" (${source.file}); open it before answering.${tail}`;
   }
   const at = source.at === null ? "?" : new Date(source.at).toISOString();
   const key = source.key === null ? "" : ` · ${source.key}`;
+  // i18n-ignore: wire marker read by the agent
   return `[cite · from ${source.author} · ${at}${key}] ${ASK}${tail}`;
 }
 

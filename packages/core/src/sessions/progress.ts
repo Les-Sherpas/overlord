@@ -1,3 +1,5 @@
+import { progressWords } from "./progress.i18n";
+
 /** The margin of error at confidence 0, in points: a model sure of nothing reads ±50, the whole bar's half. */
 const MAX_MARGIN = 50;
 
@@ -11,7 +13,11 @@ export function marginOf(confidence: number): number {
 /** What the bar says in words, both numbers in it: "80%, ±9 points, confidence 83%". */
 export function progressText(progress: number, confidence: number): string {
   const percent = Math.round(clamp01(progress) * 100);
-  return `${percent}%, ±${marginOf(confidence)} points, confidence ${Math.round(clamp01(confidence) * 100)}%`;
+  return progressWords("bar", {
+    confidence: Math.round(clamp01(confidence) * 100),
+    margin: marginOf(confidence),
+    percent,
+  });
 }
 
 /**
@@ -27,5 +33,7 @@ export function remainderText(remaining: string | undefined, minutes: number | u
     return left;
   }
   const about = Math.max(0, Math.round(minutes));
-  return left === "" ? `about ${about} min left` : `about ${about} min left: ${left}`;
+  return left === ""
+    ? progressWords("left", { n: about })
+    : progressWords("leftWith", { left, n: about });
 }

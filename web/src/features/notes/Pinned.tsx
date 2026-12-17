@@ -9,10 +9,12 @@ import { FileTextIcon, LayoutPanelTopIcon, type LucideIcon, PinIcon } from "luci
 import type { ReactNode } from "react";
 import { AnimatedItem, AnimatedList, useListMotion } from "@/components/ui/animated-list";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { artifactStateWord } from "@/features/artifacts/states";
 import { useDock } from "@/features/dock/DockProvider";
 import { isOneOf } from "@/lib/oneOf";
 import { LIST, MarkDone, NOTE_FOCUS } from "./MarkDone";
 import { NoteRow } from "./Note";
+import { notesUiText } from "./notes.i18n";
 
 const SHOWN_KINDS: readonly ShownKind[] = ["all", "note", "doc"];
 
@@ -20,11 +22,15 @@ const SHOWN_KINDS: readonly ShownKind[] = ["all", "note", "doc"];
 const KINDS: Readonly<
   Record<
     PinView["kind"],
-    { readonly icon: LucideIcon; readonly one: string; readonly many: string }
+    {
+      readonly icon: LucideIcon;
+      readonly one: "doc" | "note";
+      readonly many: "docs" | "notes";
+    }
   >
 > = {
-  doc: { icon: FileTextIcon, many: "Documents", one: "Document" },
-  note: { icon: PinIcon, many: "Notes", one: "Note" },
+  doc: { icon: FileTextIcon, many: "docs", one: "doc" },
+  note: { icon: PinIcon, many: "notes", one: "note" },
 };
 
 /** A row's meta line: 11px muted text, its parts parted by a dot. */
@@ -47,7 +53,7 @@ function KindIcon({ kind }: { readonly kind: PinView["kind"] }) {
   return (
     <>
       <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-subtle-foreground" />
-      <span className="sr-only">{one}: </span>
+      <span className="sr-only">{notesUiText("kindSr", { kind: notesUiText(one) })}</span>
     </>
   );
 }
@@ -62,7 +68,7 @@ function Meta({
 }) {
   return (
     <p className={META}>
-      <span aria-hidden="true">{KINDS[kind].one}</span>
+      <span aria-hidden="true">{notesUiText(KINDS[kind].one)}</span>
       {children === undefined ? null : (
         <>
           <span aria-hidden="true">·</span>
@@ -98,7 +104,9 @@ function DocRow({
           </span>
         )}
         <Meta kind="doc">
-          <span className="tabular-nums">pinned {agoPast(pin.created, now)}</span>
+          <span className="tabular-nums">
+            {notesUiText("pinnedLower", { ago: agoPast(pin.created, now) })}
+          </span>
         </Meta>
       </span>
     </>
@@ -151,19 +159,25 @@ function ArtifactRow({
             aria-hidden="true"
             className="mt-0.5 size-4 shrink-0 text-subtle-foreground"
           />
-          <span className="sr-only">Artifact: </span>
+          <span className="sr-only">{notesUiText("artifactSr")}</span>
           <span className="flex min-w-0 flex-1 flex-col gap-1">
             <span className={TITLE}>{pin.title}</span>
             <span className={META}>
-              <span aria-hidden="true">Artifact</span>
+              <span aria-hidden="true">{notesUiText("artifact")}</span>
               {artifacts === undefined ? null : (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span>{artifact === undefined ? "no longer available" : artifact.state}</span>
+                  <span>
+                    {artifact === undefined
+                      ? notesUiText("noLonger")
+                      : artifactStateWord(artifact.state)}
+                  </span>
                 </>
               )}
               <span aria-hidden="true">·</span>
-              <span className="tabular-nums">pinned {agoPast(pin.created, now)}</span>
+              <span className="tabular-nums">
+                {notesUiText("pinnedLower", { ago: agoPast(pin.created, now) })}
+              </span>
             </span>
           </span>
         </button>
@@ -194,7 +208,7 @@ export function Pinned({
     <>
       {both ? (
         <ToggleGroup
-          aria-label="Show"
+          aria-label={notesUiText("show")}
           className="max-w-full flex-wrap py-1"
           onValueChange={(next) => pick(isOneOf(SHOWN_KINDS, next[0]) ? next[0] : "all")}
           size="sm"
@@ -203,14 +217,14 @@ export function Pinned({
           variant="outline"
         >
           <ToggleGroupItem className={KIND_TOGGLE} value="all">
-            All <span className="tabular-nums">{pins.length}</span>
+            {notesUiText("all")} <span className="tabular-nums">{pins.length}</span>
           </ToggleGroupItem>
           {(["note", "doc"] as const).map((kind) => {
             const { icon: Icon, many } = KINDS[kind];
             return (
               <ToggleGroupItem className={KIND_TOGGLE} key={kind} value={kind}>
                 <Icon aria-hidden="true" data-icon="inline-start" />
-                {many} <span className="tabular-nums">{count[kind]}</span>
+                {notesUiText(many)} <span className="tabular-nums">{count[kind]}</span>
               </ToggleGroupItem>
             );
           })}

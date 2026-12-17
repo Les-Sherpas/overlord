@@ -1,5 +1,6 @@
 import { serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { unsaid } from "@overlord/api/testing/said";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { clockOf, dayLabel, dayOf } from "@overlord/core/sessions/history";
 import { marginOf, progressText } from "@overlord/core/sessions/progress";
@@ -334,6 +335,7 @@ describe("the ticket panel's stalled chip", () => {
       waiting: {
         detail: "A pin tied to it waits on you.",
         kind: "question",
+        said: unsaid("Waiting on you", "A pin tied to it waits on you."),
         note: "Mac VM pool: nearly done",
         note_body: "The pool is **nearly done**\n- ✅ PR #9 merged\n- run `just check`",
         text: "Waiting on you",
@@ -370,6 +372,7 @@ describe("the ticket panel's stalled chip", () => {
       waiting: {
         detail: "A pin tied to it waits on you.",
         kind: "question",
+        said: unsaid("Waiting on you", "A pin tied to it waits on you."),
         note: "Pick the queue library",
         text: "Waiting on you",
       },

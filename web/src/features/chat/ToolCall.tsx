@@ -8,6 +8,7 @@ import { ImageStrip, numbered } from "@/components/ImageThumb";
 import { Spinner } from "@/components/ui/spinner";
 import { EventLine } from "./EventLine";
 import { IrcLine } from "./IrcLine";
+import { transcriptText } from "./transcript.i18n";
 
 type Props = {
   /** The call's tool line (`bash: bun test`), or its tool's name when only the result is in view. */
@@ -61,7 +62,7 @@ export const ToolCall = memo(function ToolCall({
             <pre className={BLOCK}>{JSON.stringify(run.args, null, 2)}</pre>
           )}
           {result === null && images.length === 0 ? (
-            <p>{running ? "Running…" : "No result recorded."}</p>
+            <p>{transcriptText(running ? "running" : "noResult")}</p>
           ) : null}
           {/* A result of pictures alone draws them, not an empty text block above. */}
           {result === null || (result === "" && images.length > 0) ? null : short ? (
@@ -72,7 +73,7 @@ export const ToolCall = memo(function ToolCall({
             <pre className={cn(BLOCK, error && "text-destructive")}>{result}</pre>
           )}
           {images.length === 0 ? null : (
-            <ImageStrip images={numbered(images)} label="Images the tool returned" />
+            <ImageStrip images={numbered(images)} label={transcriptText("toolImages")} />
           )}
         </div>
       }
@@ -85,9 +86,9 @@ export const ToolCall = memo(function ToolCall({
       status={
         running || backgrounded || error ? (
           <>
-            {running ? <span>running</span> : null}
-            {backgrounded ? <span>backgrounded</span> : null}
-            {error ? <span>failed</span> : null}
+            {running ? <span>{transcriptText("statusRunning")}</span> : null}
+            {backgrounded ? <span>{transcriptText("statusBackgrounded")}</span> : null}
+            {error ? <span>{transcriptText("statusFailed")}</span> : null}
           </>
         ) : undefined
       }

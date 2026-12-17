@@ -21,6 +21,7 @@ import { useArtifactOpener } from "@/features/artifacts/opener";
 import { scrollBehavior } from "@/lib/motion";
 import { ChipText } from "./Chip";
 import { flashRow } from "./flash";
+import { transcriptText } from "./transcript.i18n";
 import { userScrolls } from "./useStickToBottom";
 
 /** Characters an excerpt shows before "More": in a sent message, and in the composer, where it is clamped tighter. */
@@ -67,7 +68,7 @@ function ArtifactCaption({
     <button
       className={cn(CAPTION_BUTTON, "inline-flex min-w-0 items-center gap-0.5")}
       onClick={() => openArtifact(from.id, from.selector)}
-      title="Open the artifact at this part"
+      title={transcriptText("openArtifact")}
       type="button"
     >
       <span className="truncate">{source}</span>
@@ -95,7 +96,7 @@ function Caption({
       <button
         className={CAPTION_BUTTON}
         onClick={() => showCited(from.key)}
-        title="Show the cited message"
+        title={transcriptText("showCited")}
         type="button"
       >
         {source}
@@ -130,20 +131,27 @@ export function Cited({
   const from = citation.source;
   let source: string;
   if (isArtifactSource(from)) {
-    source = `Artifact ${from.title} · ${partOf(from)}`;
+    source = transcriptText("artifactSource", { part: partOf(from), title: from.title });
   } else if (isNoteSource(from)) {
-    source = `Note ${from.id}`;
+    source = transcriptText("noteSource", { id: from.id });
   } else if (isItemSource(from)) {
-    source = `${from.what === "approval" ? "Approval" : from.what === "card" ? "Card" : "Question"} %${from.ref}`;
+    source = transcriptText(
+      from.what === "approval"
+        ? "itemApproval"
+        : from.what === "card"
+          ? "itemCard"
+          : "itemQuestion",
+      { ref: from.ref },
+    );
   } else {
-    source = `${from.author === USER ? "You" : from.author}${from.at === null ? "" : ` · ${clockTime(from.at)}`}`;
+    source = `${from.author === USER ? transcriptText("you") : from.author}${from.at === null ? "" : ` · ${clockTime(from.at)}`}`;
   }
   let remark: ReactNode = null;
   if (editing && edit !== undefined) {
     remark = (
       <CommentField
         initial={comment}
-        label={`Comment on the citation of ${source}`}
+        label={transcriptText("commentOn", { source })}
         onCancel={() => setEditing(false)}
         onSave={(next) => {
           edit(next);
@@ -159,11 +167,11 @@ export function Cited({
           comment === "" ? "text-muted-foreground" : "text-foreground",
         )}
         onClick={() => setEditing(true)}
-        title={comment === "" ? undefined : "Edit the comment"}
+        title={comment === "" ? undefined : transcriptText("editComment")}
         type="button"
       >
         {comment === "" ? (
-          "Add a comment"
+          transcriptText("addComment")
         ) : (
           <span
             className={cn("whitespace-pre-wrap [overflow-wrap:anywhere]", !open && "line-clamp-2")}
@@ -193,7 +201,7 @@ export function Cited({
         <Caption citation={citation} jump={jump === true} source={source} />
         {remove === undefined ? null : (
           <Button
-            aria-label={`Remove the citation of ${source}`}
+            aria-label={transcriptText("removeCitation", { source })}
             className="ml-auto pointer-coarse:size-8"
             onClick={remove}
             size="icon-xs"
@@ -225,7 +233,7 @@ export function Cited({
           onClick={() => setOpen(!open)}
           type="button"
         >
-          {open ? "Less" : "More"}
+          {transcriptText(open ? "less" : "more")}
         </button>
       ) : null}
     </figure>

@@ -1,5 +1,6 @@
 import type { SessionStatus } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
+import { chatText } from "./chat.i18n";
 
 /** `sessionStatusQuery`'s answer: null is "not running". */
 type Status = SessionStatus | null;
@@ -11,13 +12,13 @@ export function notReady(
   error: unknown,
 ): string | null {
   if (error !== null) {
-    return `Can't read ${session}'s status: ${messageOf(error)}. Retrying every few seconds.`;
+    return chatText("notReadyCantRead", { reason: messageOf(error), session });
   }
   if (status === undefined) {
-    return `Reading ${session}'s status…`;
+    return chatText("notReadyReading", { session });
   }
   if (status === null || !status.running) {
-    return "Draft only: it isn't running.";
+    return chatText("notReadyDraft");
   }
-  return status.ready ? null : `${session} is starting; it takes messages once it is ready.`;
+  return status.ready ? null : chatText("notReadyStarting", { session });
 }

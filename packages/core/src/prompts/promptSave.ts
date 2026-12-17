@@ -10,6 +10,7 @@ import {
 } from "@overlord/api/prompts/roles";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { promptSaveText } from "./promptSave.i18n";
 import { needsConfirm, refuses } from "./roles";
 
 /**
@@ -38,11 +39,9 @@ export function staleChange(
   if (change.on === "stack") {
     return change.revision === now
       ? null
-      : `This role's stack changed since it was read (revision ${change.revision}, now ${now}). It is read again: make the change once more.`;
+      : promptSaveText("stackStale", { now, revision: change.revision });
   }
-  return base === null || base === now
-    ? null
-    : `This part changed since it was read (revision ${base}, now ${now}). It is read again: save once more.`;
+  return base === null || base === now ? null : promptSaveText("partStale", { base, now });
 }
 
 /**

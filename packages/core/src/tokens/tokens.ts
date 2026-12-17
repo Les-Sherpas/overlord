@@ -62,6 +62,7 @@ export const tokens: Tokens = {
   dark: [...darkColors, darkElevations],
   light: [
     {
+      // i18n-ignore: comment in the generated tokens.css
       comment: `The rail's rhythm (DESIGN.md, Navigation): an item 32px tall in both modes, 44px on a touch screen, 4px apart
 — across a group boundary as inside one, and from the head to the first item — and a group's label a 24px separator band,
 closed away folded. The icon rail is one item wide plus two insets. Utilities: \`gap-rail\`, \`py-rail\`, \`px-rail-inset\`,
@@ -75,6 +76,7 @@ closed away folded. The icon rail is one item wide plus two insets. Utilities: \
     },
     { values: { radius: baseRadius } },
     {
+      // i18n-ignore: comment in the generated tokens.css
       comment: `What every font size is multiplied by (\`tokens/typography.ts\`, \`TYPE_SCALE\`). \`--type-scale\`, read by the
 text scale and the interface's literal sizes, includes Settings → Reading's interface text size (\`--ui-text-scale\`,
 \`index.css\`); \`--chat-type-scale\`, read by the chat's sizes, floors and Reading steps, does not, so the chat
@@ -85,12 +87,14 @@ follows its own text size alone. Spacing, icons and control heights read neither
       },
     },
     {
+      // i18n-ignore: comment in the generated tokens.css
       comment: `One outer height, border included, for every control in a header bar (page header, panel and dialog headers,
 the toolbars in them): 32px, a finger's 44px on a touch screen. Utilities: \`h-header-control\`,
 \`size-header-control\`.`,
       values: { "header-control-h": headerControlHeight.fine },
     },
     {
+      // i18n-ignore: comment in the generated tokens.css
       comment: `The house motion. \`--motion-duration\` is a routine change (a fold, a panel coming in), \`--motion-fast\` an exit,
 \`--motion-slow\` layout travel (the rail folding); \`--ease-out\` is the easing of what arrives, \`--ease-move\` of what
 travels or resizes. \`tokens/motion.ts\` holds the same values for Motion's components.`,
@@ -101,6 +105,7 @@ travels or resizes. \`tokens/motion.ts\` holds the same values for Motion's comp
       },
     },
     {
+      // i18n-ignore: comment in the generated tokens.css
       comment: `The layer scale (DESIGN.md, Layers): in-pane floats and sticky heads, popovers anchored in a pane and clipped to it,
 the shell's own floats, then portaled overlays. A component's inner layers stay local (\`z-[1]\`, \`z-[2]\`) inside its
 own stacking context. Utilities: \`z-float\`, \`z-pane-popover\`, \`z-chrome\`, \`z-overlay\`.`,

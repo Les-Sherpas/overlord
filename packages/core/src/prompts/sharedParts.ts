@@ -11,6 +11,7 @@ import type {
   RoleV1,
   StackIncludeBodyV1,
 } from "@overlord/api/client/types.gen";
+import { sharedPartsText } from "./sharedParts.i18n";
 
 /** The common prompt, every role's first part: never forked, never left out of a stack (overlordd's `COMMON`). */
 export const COMMON_PART = "common";
@@ -117,15 +118,16 @@ export function forkedText(
   if (from === null) {
     return "";
   }
-  const at = `forked from ${titleOf(from.part)} at revision ${from.revision}`;
-  return from.sourceMoved ? `${at} · it changed since` : at;
+  const at = sharedPartsText("forkedFrom", { part: titleOf(from.part), revision: from.revision });
+  return from.sourceMoved ? sharedPartsText("changedSince", { forked: at }) : at;
 }
 
 /** Who wrote a shared part and its revision, beside its `shared` badge on its page: `shipped · revision 4`. */
 export function partFacts(part: Pick<PartSummaryV1, "owner" | "revision" | "edited">): string {
-  const by =
-    part.owner === "repo" ? (part.edited ? "shipped, edited here" : "shipped") : "made here";
-  return `${by} · revision ${part.revision}`;
+  const by = sharedPartsText(
+    part.owner === "repo" ? (part.edited ? "shippedEdited" : "shipped") : "madeHere",
+  );
+  return sharedPartsText("facts", { by, revision: part.revision });
 }
 
 /**
@@ -135,7 +137,7 @@ export function partFacts(part: Pick<PartSummaryV1, "owner" | "revision" | "edit
 export function partIdProblem(id: string, taken: readonly string[]): string | null {
   const t = id.trim();
   if (t === "") {
-    return "Give the part an id: lowercase words joined by dashes, like `review-basics`.";
+    return sharedPartsText("idMissing");
   }
-  return taken.includes(t) ? `A part \`${t}\` exists already.` : null;
+  return taken.includes(t) ? sharedPartsText("idTaken", { id: t }) : null;
 }

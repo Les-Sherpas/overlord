@@ -12,13 +12,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { scheduleActionsText } from "./actions.i18n";
 
 /** The user's verbs on one of their schedules, each through the panel's actions (its notice, its refusal) or prompt. */
 export type ScheduleActions = {
   /** Fires it now; null while it is not on (overlordd runs only an enabled schedule). */
   readonly runNow: (() => void) | null;
   /** Pause, Resume, or Enable for an agent's proposal: what flips it, and its word. */
-  readonly toggle: { readonly word: "Pause" | "Resume" | "Enable"; readonly run: () => void };
+  readonly toggle: { readonly word: string; readonly run: () => void };
   /** Asks first, then deletes it. */
   readonly remove: () => void;
 };
@@ -34,22 +35,21 @@ export function useScheduleActions(schedule: UserSchedule): ScheduleActions {
     remove: () =>
       prompt({
         act: () => ({
-          failed: `delete ${title}`,
-          label: `Deleted ${title}`,
+          failed: scheduleActionsText("deleteFailed", { title }),
+          label: scheduleActionsText("deleted", { title }),
           run: () => writes.remove(name),
         }),
-        confirm: "Delete",
-        description:
-          "It stops running and its run history goes. Work it already started stays. This cannot be undone.",
+        confirm: scheduleActionsText("delete"),
+        description: scheduleActionsText("deleteDescription"),
         fields: [],
-        title: `Delete the schedule ${title}?`,
+        title: scheduleActionsText("deleteTitle", { title }),
       }),
     runNow: on
       ? () =>
           act({
-            failed: `run ${title}`,
-            label: `Queued a run of ${title}`,
-            pending: `Queuing a run of ${title}…`,
+            failed: scheduleActionsText("runFailed", { title }),
+            label: scheduleActionsText("queued", { title }),
+            pending: scheduleActionsText("queuing", { title }),
             run: () => writes.runNow(name),
           })
       : null,
@@ -57,20 +57,20 @@ export function useScheduleActions(schedule: UserSchedule): ScheduleActions {
       ? {
           run: () =>
             act({
-              failed: `pause ${title}`,
-              label: `Paused ${title}`,
+              failed: scheduleActionsText("pauseFailed", { title }),
+              label: scheduleActionsText("paused", { title }),
               run: () => writes.pause(name),
             }),
-          word: "Pause",
+          word: scheduleActionsText("pause"),
         }
       : {
           run: () =>
             act({
-              failed: `${proposal ? "enable" : "resume"} ${title}`,
-              label: `${proposal ? "Enabled" : "Resumed"} ${title}`,
+              failed: scheduleActionsText(proposal ? "enableFailed" : "resumeFailed", { title }),
+              label: scheduleActionsText(proposal ? "enabled" : "resumed", { title }),
               run: () => writes.resume(name),
             }),
-          word: proposal ? "Enable" : "Resume",
+          word: scheduleActionsText(proposal ? "enable" : "resume"),
         },
   };
 }
@@ -89,7 +89,7 @@ export function ScheduleMenu({
       <DropdownMenuTrigger
         render={
           <Button
-            aria-label={`Actions for ${schedule.title}`}
+            aria-label={scheduleActionsText("actionsFor", { title: schedule.title })}
             className="pointer-coarse:size-11"
             size="icon"
             variant="ghost"
@@ -102,14 +102,14 @@ export function ScheduleMenu({
         <DropdownMenuGroup>
           <DropdownMenuLabel className="max-w-64 truncate">{schedule.title}</DropdownMenuLabel>
           <DropdownMenuItem disabled={actions.runNow === null} onClick={() => actions.runNow?.()}>
-            Run now
+            {scheduleActionsText("runNow")}
           </DropdownMenuItem>
           <DropdownMenuItem onClick={actions.toggle.run}>{actions.toggle.word}</DropdownMenuItem>
-          <DropdownMenuItem onClick={onEdit}>Edit…</DropdownMenuItem>
+          <DropdownMenuItem onClick={onEdit}>{scheduleActionsText("edit")}</DropdownMenuItem>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={actions.remove} variant="destructive">
-          Delete…
+          {scheduleActionsText("deleteMenu")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

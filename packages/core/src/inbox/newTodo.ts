@@ -3,12 +3,13 @@ import type { Vocab } from "@overlord/api/vocab";
 import type { Act } from "../panel/actions";
 import type { Prompt } from "../panel/context";
 import { word } from "../vocab";
+import { newTodoText } from "./newTodo.i18n";
 
 /** Marking seen the todos `ids`: the unseen ones on screen. */
 export function markSeenAct(ids: readonly string[], project: string): Act {
   return {
-    failed: `mark ${ids.length} seen`,
-    label: `${ids.length} marked seen`,
+    failed: newTodoText("markSeenFailed", { n: ids.length }),
+    label: newTodoText("markedSeen", { n: ids.length }),
     run: () => writeTodosSeen(project, ids),
   };
 }
@@ -18,15 +19,15 @@ export function newTodoPrompt(vocab: Vocab, project: string): Prompt {
   const noun = word(vocab, "todo");
   return {
     act: (v) => ({
-      failed: `send the ${noun}`,
-      label: `${noun} sent`,
+      failed: newTodoText("sendFailed", { todo: noun }),
+      label: newTodoText("sent", { todo: noun }),
       run: () => writeNewTodo(project, { text: v.text ?? "", title: v.title ?? "" }),
     }),
-    confirm: "Send",
+    confirm: newTodoText("send"),
     fields: [
-      { label: "Title", name: "title" },
-      { label: "Text", multiline: true, name: "text" },
+      { label: newTodoText("title"), name: "title" },
+      { label: newTodoText("text"), multiline: true, name: "text" },
     ],
-    title: `New ${noun}`,
+    title: newTodoText("newTitle", { todo: noun }),
   };
 }

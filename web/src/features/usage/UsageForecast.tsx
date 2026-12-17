@@ -6,6 +6,7 @@ import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } fr
 import { useWidth } from "@/lib/useWidth";
 import { Cursor, geometry, HEIGHT, Plot } from "./ForecastPlot";
 import { gaugeTone } from "./UsageLine";
+import { usageText } from "./usage.i18n";
 
 const DEFAULT_WIDTH = 456;
 const MIN_WIDTH = 240;
@@ -150,7 +151,7 @@ function Week({
       </div>
       {/* A slider by hand: one cursor in time, moved by a pointer, a finger or the keys, and read back whole. */}
       <div
-        aria-label={`Week forecast: ${forecastSummary(forecast)}`}
+        aria-label={usageText("weekForecast", { summary: forecastSummary(forecast) })}
         aria-orientation="horizontal"
         aria-valuemax={forecast.end}
         aria-valuemin={forecast.start}
@@ -191,7 +192,7 @@ function Week({
         <p className="m-0 flex gap-3 text-(length:--text-2xs) text-muted-foreground">
           <span className="flex items-center gap-1.5">
             <span aria-hidden="true" className="w-4 border-t-2 border-current" style={tone} />
-            at the 6h pace
+            {usageText("atShortPace")}
           </span>
           <span className="flex items-center gap-1.5">
             <span
@@ -199,7 +200,7 @@ function Week({
               className="w-4 border-t border-dashed border-current"
               style={tone}
             />
-            at the average pace
+            {usageText("atAveragePace")}
           </span>
         </p>
       )}
@@ -227,7 +228,7 @@ export function UsageForecast({
   if (forecast === null) {
     return (
       <p className="text-xs text-muted-foreground" data-testid="usage-forecast-empty">
-        No forecast yet: Mimic reports no usage.
+        {usageText("noForecast")}
       </p>
     );
   }

@@ -1,6 +1,7 @@
 import type { Held, ProcessEntry } from "@overlord/api/client/types.gen";
 import { spanShort } from "../time";
 import { leftSaid, MIB_PER_GIB, MILLICORES_PER_CORE, needSaid } from "./pool";
+import { queueText } from "./queue.i18n";
 
 type QueueEntry = Pick<ProcessEntry, "running" | "service" | "untrackedBy">;
 
@@ -25,14 +26,14 @@ export function queueCounts(entries: readonly QueueEntry[]): {
 /** The counts as one line: `2 running · 3 queued`, then services and uncounted runs when there are some; `no process running` when empty. */
 export function queueSummary(entries: readonly QueueEntry[]): string {
   if (entries.length === 0) {
-    return "no process running";
+    return queueText("noneRunning");
   }
   const { running, queued, services, untracked } = queueCounts(entries);
   return [
-    `${running} running`,
-    `${queued} queued`,
-    ...(services > 0 ? [`${services} ${services === 1 ? "service" : "services"}`] : []),
-    ...(untracked > 0 ? [`${untracked} uncounted`] : []),
+    queueText("running", { n: running }),
+    queueText("queued", { n: queued }),
+    ...(services > 0 ? [queueText("services", { n: services })] : []),
+    ...(untracked > 0 ? [queueText("uncounted", { n: untracked })] : []),
   ].join(" · ");
 }
 
@@ -73,18 +74,20 @@ export function queueState(
   };
 }
 
-/** The held entry as the card names it: `next in line` at the head, else its place (`#2 in line`). */
-function inLine(position: number | null): string {
-  return position === null || position <= 1 ? "next in line" : `#${position} in line`;
-}
-
 /** What the held entry is short of, in the meters' units: `4 cores, 2.2 left`, `8 GiB of memory, 3.9 GiB left`. */
 function shortOf(held: Extract<Held, { kind: "room" }>): string {
   if (held.axis === "cpu") {
     const needs = needSaid(held.needs, MILLICORES_PER_CORE);
-    return `${needs} ${needs === "1" ? "core" : "cores"}, ${leftSaid(held.left, MILLICORES_PER_CORE)} left`;
+    return queueText("cpuShort", {
+      cores: Number(needs),
+      left: leftSaid(held.left, MILLICORES_PER_CORE),
+      needs,
+    });
   }
-  return `${needSaid(held.needs, MIB_PER_GIB)} GiB of memory, ${leftSaid(held.left, MIB_PER_GIB)} GiB left`;
+  return queueText("memoryShort", {
+    left: leftSaid(held.left, MIB_PER_GIB),
+    needs: needSaid(held.needs, MIB_PER_GIB),
+  });
 }
 
 /**
@@ -94,14 +97,21 @@ function shortOf(held: Extract<Held, { kind: "room" }>): string {
 export function queueWords(state: QueueState): { held: string | null; head: string | null } {
   const { held } = state;
   let said: string | null = null;
+  const place = held === null ? null : held.position;
+  const next = place === null || place <= 1;
   if (held?.kind === "room") {
-    said = `Held: ${inLine(held.position)} needs ${shortOf(held)}`;
+    said = queueText(next ? "heldRoomNext" : "heldRoomPlace", {
+      position: place ?? 1,
+      short: shortOf(held),
+    });
   } else if (held?.kind === "unread") {
-    said = `Held: can't read the records of who asked for ${inLine(held.position)}`;
+    said = queueText(next ? "heldUnreadNext" : "heldUnreadPlace", { position: place ?? 1 });
   }
   return {
     head:
-      state.headWaited === null ? null : `Next in line has waited ${spanShort(state.headWaited)}`,
+      state.headWaited === null
+        ? null
+        : queueText("headWaited", { span: spanShort(state.headWaited) }),
     held: said,
   };
 }

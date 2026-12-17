@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { clockTime } from "../time";
 import { loud, upgradeWord, versionText } from "../upgrade/upgrade";
 import { type Silence, useNotAnswering } from "./notAnswering";
+import { shellStateText } from "./shell.i18n";
 
 export type FooterTone = "ok" | "down" | "loud" | "failed" | "busy";
 
@@ -17,10 +18,13 @@ export function footerStatus(
   upgrade: UpgradeStatus | undefined,
 ): { readonly line: string; readonly tone: FooterTone } {
   if (silence !== null) {
-    return { line: `Not answering since ${clockTime(silence.since)}`, tone: "down" };
+    return {
+      line: shellStateText("notAnsweringSince", { time: clockTime(silence.since) }),
+      tone: "down",
+    };
   }
   if (upgrade === undefined || upgrade.state === "unknown") {
-    return { line: "Connected", tone: "ok" };
+    return { line: shellStateText("connected"), tone: "ok" };
   }
   if (upgrade.state === "failed") {
     return { line: upgradeWord(upgrade), tone: "failed" };

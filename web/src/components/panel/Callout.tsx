@@ -40,7 +40,9 @@ export function Callout({
       data-callout={tone}
       id={id}
       // A standing note is read with the row; only a fault interrupts.
+      // i18n-ignore: an ARIA role
       role={tone === "fault" ? "alert" : "note"}
+      // i18n-ignore: a variant name
       variant={tone === "fault" ? "destructive" : "default"}
     >
       <AlertTitle className="flex items-center gap-1.5">

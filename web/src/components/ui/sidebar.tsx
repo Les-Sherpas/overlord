@@ -24,6 +24,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { useStoredSizes } from "@/lib/storage";
+import { kitText } from "../kit.i18n";
 
 const SIDEBAR_COOKIE_NAME = "sidebar_state";
 const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7;
@@ -32,6 +33,7 @@ const SIDEBAR_WIDTH_MOBILE = "18rem";
  * The icon rail is one item wide plus its two insets: the width follows the item's height, so a finger's 40px item makes
  * a 56px rail, never a square squeezed inside a fixed 48px.
  */
+// i18n-ignore: CSS value
 const SIDEBAR_WIDTH_ICON = "calc(var(--rail-item-h) + var(--rail-inset) * 2)";
 const SIDEBAR_KEYBOARD_SHORTCUT = "b";
 
@@ -103,6 +105,7 @@ function SidebarProvider({
       }
 
       // This sets the cookie to keep the sidebar state.
+      // i18n-ignore: cookie attributes
       document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`;
     },
     [setOpenProp, open],
@@ -229,8 +232,8 @@ function Sidebar({
           side={side}
         >
           <SheetHeader className="sr-only">
-            <SheetTitle>Sidebar</SheetTitle>
-            <SheetDescription>Displays the mobile sidebar.</SheetDescription>
+            <SheetTitle>{kitText("sidebar")}</SheetTitle>
+            <SheetDescription>{kitText("sidebarDescription")}</SheetDescription>
           </SheetHeader>
           <div className="flex h-full w-full flex-col">{children}</div>
         </SheetContent>
@@ -301,7 +304,7 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
       {...props}
     >
       <PanelLeftIcon />
-      <span className="sr-only">Toggle sidebar</span>
+      <span className="sr-only">{kitText("toggleSidebar")}</span>
     </Button>
   );
 }
@@ -325,10 +328,10 @@ function SidebarRail({ className }: { className?: string }) {
       <button
         data-sidebar="rail"
         data-slot="sidebar-rail"
-        aria-label="Toggle sidebar"
+        aria-label={kitText("toggleSidebar")}
         tabIndex={-1}
         onClick={toggleSidebar}
-        title="Toggle sidebar"
+        title={kitText("toggleSidebar")}
         type="button"
         className={cn(
           RAIL_EDGE,
@@ -386,15 +389,15 @@ function SidebarRailHandle({
     <div
       data-sidebar="rail"
       data-slot="sidebar-rail"
-      aria-label="Resize the sidebar"
+      aria-label={kitText("resizeSidebar")}
       aria-orientation="vertical"
       aria-valuemax={RAIL_WIDTH_MAX_PX}
       aria-valuemin={RAIL_WIDTH_MIN_PX}
       aria-valuenow={rail.width}
-      aria-valuetext={`${rail.width} pixels`}
+      aria-valuetext={kitText("pixels", { n: rail.width })}
       role="separator"
       tabIndex={0}
-      title="Drag to resize, click to fold"
+      title={kitText("dragToResize")}
       onClick={() => {
         if (swallowClick.current) {
           swallowClick.current = false;

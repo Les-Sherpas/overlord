@@ -5,25 +5,31 @@
  */
 
 import type { RefRange } from "./chips";
+import { slashText } from "./slash.i18n";
 
 /**
  * The commands the page handles, as its slash menu lists them, first: `/new`, `/model [query]`, `/tree`,
  * `/compact [instructions]`.
  */
 export const BUILTINS = [
-  { description: "Start a new conversation", name: "new" },
-  { description: "Change the model", name: "model" },
-  { description: "Go back to an earlier message", name: "tree" },
-  {
-    description: "Summarise the conversation so far to free up room",
-    input: { hint: "[what to keep]" },
-    name: "compact",
-  },
-] as const satisfies readonly {
+  { name: "new" },
+  { name: "model" },
+  { name: "tree" },
+  { input: true, name: "compact" },
+] as const satisfies readonly { readonly input?: true; readonly name: string }[];
+
+/** The page's commands with their words in the current language, called when a menu or chip draws them. */
+export function builtinCommands(): readonly {
   readonly description: string;
   readonly input?: { readonly hint: string };
-  readonly name: string;
-}[];
+  readonly name: Builtin;
+}[] {
+  return BUILTINS.map((b) => ({
+    description: slashText(b.name),
+    ...("input" in b ? { input: { hint: slashText("compactHint") } } : {}),
+    name: b.name,
+  }));
+}
 export type Builtin = (typeof BUILTINS)[number]["name"];
 
 type Slash = { readonly command: Builtin; readonly args: string } | { readonly prompt: string };

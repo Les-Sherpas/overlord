@@ -1501,3 +1501,74 @@ async fn fixing_or_reverting_a_refused_role_part_override_answers_its_row_though
         "the row goes once its override is fixed"
     );
 }
+
+/// Every text a settings row or section carries in the page, as a French panel reads it (written with the default
+/// terms), sorted and unique: what `packages/core/src/i18n/serverTexts.fr.ts` translates.
+fn server_texts(page: &Value) -> Vec<String> {
+    let mut texts = std::collections::BTreeSet::new();
+    let mut add = |value: &Value| {
+        if let Some(text) = value.as_str().filter(|t| !t.trim().is_empty()) {
+            texts.insert(text.to_owned());
+        }
+    };
+    for section in page["sections"].as_array().unwrap() {
+        add(&section["id"]);
+        add(&section["title"]);
+        add(&section["lead"]);
+    }
+    for row in page["rows"].as_array().unwrap() {
+        // A vocabulary row's label is its term's id, which the page shows as it is.
+        if !row["id"].as_str().unwrap().starts_with("vocab.") {
+            add(&row["label"]);
+        }
+        add(&row["note"]);
+        add(&row["part"]);
+        add(&row["warning"]);
+        add(&row["control"]["label"]);
+        for option in row["control"]["options"].as_array().into_iter().flatten() {
+            add(&option["label"]);
+            add(&option["description"]);
+        }
+    }
+    texts.into_iter().collect()
+}
+
+/// `packages/core/src/i18n/serverTexts.json` holds every text of the settings page: `OVERLORD_SERVER_TEXTS_BLESS=1`
+/// (`just server-texts`) rewrites it; without it a drifted copy fails, and the web's test fails on a text it lacks
+/// a French entry for.
+#[tokio::test]
+async fn committed_server_texts_are_the_settings_page_s_own() {
+    let a = api(Setup::default());
+    crate::store::stored::store_value(&a.f.open_db(), KEY, "panel.language", "fr", T0).unwrap();
+    let mut text = serde_json::to_string_pretty(&server_texts(&a.list().await)).unwrap();
+    text.push('\n');
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/core/src/i18n/serverTexts.json");
+    if std::env::var("OVERLORD_SERVER_TEXTS_BLESS").as_deref() == Ok("1") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &text).unwrap();
+    }
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        committed == text,
+        "{} is not the settings page's texts: run `just server-texts`",
+        path.display()
+    );
+}
+
+#[tokio::test]
+async fn a_french_panel_reads_french_vocabulary_defaults_and_keeps_the_workspace_s_own_words() {
+    let a = api(Setup::default());
+    let db = a.f.open_db();
+    crate::store::stored::store_value(&db, KEY, "panel.language", "fr", T0).unwrap();
+    crate::store::stored::store_value(&db, KEY, "vocab.scout", "vigie", T0).unwrap();
+    let page = a.list().await;
+    assert_eq!(row_of(&page, "panel.language")["value"], "fr");
+    assert_eq!(row_of(&page, "vocab.ticket")["value"], "tâche");
+    assert_eq!(row_of(&page, "vocab.ticket")["default"], "tâche");
+    assert_eq!(row_of(&page, "vocab.scout")["value"], "vigie");
+    // The prompts keep the English words: only the panel speaks French.
+    let v = crate::vocab::vocabulary(&db, KEY).unwrap();
+    assert_eq!(v.term(crate::vocab::TermId::Ticket).one, "task");
+    assert_eq!(v.term(crate::vocab::TermId::Scout).one, "vigie");
+}

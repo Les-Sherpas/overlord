@@ -46,11 +46,12 @@ import { setSingleKeys, useSingleKeys } from "@/lib/keys";
 import { postFailure } from "@/lib/notify";
 import { clearOnSignOut } from "@/lib/visitState";
 import { RestartDialog } from "./RestartDialog";
+import { shellText } from "./shell.i18n";
 
 const THEMES = [
-  { icon: SunIcon, label: "Light", value: "light" },
-  { icon: MoonIcon, label: "Dark", value: "dark" },
-  { icon: MonitorIcon, label: "System", value: "system" },
+  { icon: SunIcon, say: "themeLight", value: "light" },
+  { icon: MoonIcon, say: "themeDark", value: "dark" },
+  { icon: MonitorIcon, say: "themeSystem", value: "system" },
 ] as const;
 
 const LINE: Record<FooterTone, string> = {
@@ -89,7 +90,7 @@ export function Footer({
       clearOnSignOut();
       await navigate({ to: "/login" });
     } catch (thrown) {
-      postFailure("Couldn't sign out", messageOf(thrown), { area: "Account" });
+      postFailure(shellText("signOutFailed"), messageOf(thrown), { area: shellText("account") });
     }
   };
   // The spaces between the spans make the text read as words ("overlord a1b2c3d Up to date"), which the label must
@@ -97,10 +98,11 @@ export function Footer({
   const trigger =
     variant === "strip" ? (
       <DropdownMenuTrigger
-        aria-label={`${name}: ${status.line}. Actions`}
+        aria-label={shellText("actions", { name, status: status.line })}
         className={cn(STRIP_CELL, "shrink-0 data-popup-open:bg-accent")}
       >
         <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", dot)} />
+        {/* i18n-ignore: the product's name */}
         <span className="font-medium text-foreground">overlord</span>{" "}
         {version === null ? null : <span className="font-mono text-2xs">{version}</span>}{" "}
         {filled ? (
@@ -112,7 +114,7 @@ export function Footer({
       <DropdownMenuTrigger
         render={
           <SidebarMenuButton
-            aria-label={`${name}: ${status.line}. Actions`}
+            aria-label={shellText("actions", { name, status: status.line })}
             className="data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground"
             size="lg"
           />
@@ -135,6 +137,7 @@ export function Footer({
         </span>
         <span className="grid min-w-0 flex-1 text-left leading-tight">
           <span className="flex min-w-0 items-baseline gap-1.5">
+            {/* i18n-ignore: the product's name */}
             <span className="truncate font-semibold">overlord</span>{" "}
             {version === null ? null : (
               <span className="font-mono text-2xs text-muted-foreground">{version}</span>
@@ -149,6 +152,7 @@ export function Footer({
     <DropdownMenu>
       {trigger}
       <DropdownMenuContent
+        // i18n-ignore: an alignment, not words
         align={variant === "strip" ? "start" : "end"}
         className="min-w-56"
         side="top"
@@ -156,34 +160,37 @@ export function Footer({
         {upgrade === undefined ? null : (
           <DropdownMenuItem onClick={() => setUpgrading(true)}>
             <CircleArrowUpIcon />
-            Upgrade…
+            {shellText("upgradeMenu")}
             {loud(upgrade) ? (
               <DropdownMenuShortcut className={LINE[status.tone]}>
-                {upgrade.state === "failed" ? "failed" : versionText(upgrade.target)}
+                {upgrade.state === "failed"
+                  ? shellText("upgradeFailed")
+                  : versionText(upgrade.target)}
               </DropdownMenuShortcut>
             ) : null}
           </DropdownMenuItem>
         )}
         <DropdownMenuItem onClick={onSettings}>
           <SettingsIcon />
-          Settings…
+          {shellText("settingsMenu")}
           <DropdownMenuShortcut>⌘,</DropdownMenuShortcut>
         </DropdownMenuItem>
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
             <SunIcon className="dark:hidden" />
             <MoonIcon className="hidden dark:block" />
-            Theme
+            {shellText("themeMenu")}
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent>
             <DropdownMenuRadioGroup
               onValueChange={(value) => setTheme(String(value))}
+              // i18n-ignore: a theme value
               value={theme ?? "system"}
             >
               {THEMES.map((option) => (
                 <DropdownMenuRadioItem key={option.value} value={option.value}>
                   <option.icon />
-                  {option.label}
+                  {shellText(option.say)}
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
@@ -192,16 +199,16 @@ export function Footer({
         {/* WCAG 2.1.4: a one-character shortcut (/, A) can be turned off. */}
         <DropdownMenuCheckboxItem checked={singleKeys} onCheckedChange={(on) => setSingleKeys(on)}>
           <KeyboardIcon />
-          One-key shortcuts
+          {shellText("oneKeyShortcuts")}
         </DropdownMenuCheckboxItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={signOut}>
           <LogOutIcon />
-          Sign out
+          {shellText("signOut")}
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => setRestarting(true)}>
           <RotateCwIcon />
-          Restart overlord
+          {shellText("restart")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

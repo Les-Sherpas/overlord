@@ -24,6 +24,18 @@ const SOURCES: Record<string, string> = import.meta.glob(
 // `agent` stays out: the chat and asks speak to any agent (the main session, a scout, a reviewer), not the `agent` term.
 const TERMS =
   /\b(workspaces?|leads?|tickets?|tasks?|subjects?|todos?|scouts?|supervisor|supervisors|janitors?|special roles?|main sessions?|idle|builders?|debuggers?|coordinators?)\b/iu;
+/** The same terms in the French catalogues (`vocab.rs`'s French defaults): a French text says them with a placeholder too. */
+const TERMS_FR =
+  /\b(espaces? de travail|tâches?|actions? (?:à faire|en attente)|éclaireurs?|superviseurs?|sessions? principales?|orchestrateurs?|relecteurs?|documentalistes?)\b/iu;
+/** A catalogue placeholder's name (`{tickets}`, the `n` of `{n:one|many}`), cut out: it names a parameter, not a word shown. */
+const PLACEHOLDER_NAME = /\{[A-Za-z_]\w*\}|(?<=\{)[A-Za-z_]\w*:/gu;
+
+/** Whether `text`, its commands and placeholder names cut out, spells a term in English or French. */
+function spellsTerm(text: string): boolean {
+  const words = text.replace(CLI, "").replace(PLACEHOLDER_NAME, "");
+  return TERMS.test(words) || TERMS_FR.test(words);
+}
+
 /** A CLI command names a verb, which stays stable whatever the words (`overlord merge request`): it is cut out first. */
 const CLI = /\boverlord( [a-z][a-z-]*){1,2}/gu;
 /** The app's own name, as `index.html`'s title spells it: the login page shows it before any vocabulary is readable. */
@@ -110,7 +122,7 @@ function findTerms(file: string, code: string): string[] {
   return chunks(ast, [])
     .filter(
       ({ text, shown }) =>
-        (shown || isDisplay(text)) && text.trim() !== PRODUCT && TERMS.test(text.replace(CLI, "")),
+        (shown || isDisplay(text)) && text.trim() !== PRODUCT && spellsTerm(text),
     )
     .map(({ text, line }) => `${file}:${line} ${JSON.stringify(text)}`);
 }

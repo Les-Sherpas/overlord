@@ -9,6 +9,7 @@
  * `font-src`, so `default-src 'none'` applies; images only inline). It comes first, ahead of every style and script.
  */
 export const CARD_CSP =
+  // i18n-ignore: code of the card frame
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:";
 
 /** The message the frame posts each time its content changes height. */
@@ -67,6 +68,7 @@ function declarations(theme: CardTheme): string {
  * The element rules, every one under `:where()` so it weighs nothing: any rule of the card's own sheet wins. Colours
  * read the tokens (`var(--card-foreground)`), which a card may use as well.
  */
+// i18n-ignore: code of the card frame
 const RULES = `
 :where(html){font-family:var(--card-font,ui-monospace,monospace);font-size:var(--card-text,14px);line-height:var(--card-leading,1.6);color:var(--card-foreground);background:transparent;-webkit-text-size-adjust:100%;overflow-wrap:break-word}
 :where(body){margin:0}
@@ -107,6 +109,7 @@ export function cardBaseSheet(theme: CardTheme): string {
  * content, never the frame, so the frame can shrink as well as grow), and takes a new base sheet from its parent only,
  * as text, so a theme change restyles the card without reloading it.
  */
+// i18n-ignore: code of the card frame
 const FRAME_SCRIPT = `(()=>{const r=document.documentElement;new ResizeObserver(()=>parent.postMessage({kind:"${CARD_HEIGHT}",height:Math.ceil(r.getBoundingClientRect().height)},"*")).observe(r);addEventListener("message",e=>{const d=e.data;if(e.source===parent&&d&&d.kind==="${CARD_THEME}"&&typeof d.sheet==="string"){const s=document.getElementById("${SHEET_ID}");if(s)s.textContent=d.sheet}})})()`;
 
 /**
@@ -114,6 +117,7 @@ const FRAME_SCRIPT = `(()=>{const r=document.documentElement;new ResizeObserver(
  * after them, so a `<style>` of the card's comes later and wins any tie.
  */
 export function cardSrcDoc(html: string, sheet: string): string {
+  // i18n-ignore: code of the card frame
   return `<meta http-equiv="Content-Security-Policy" content="${CARD_CSP}"><style id="${SHEET_ID}">${sheet}</style><script>${FRAME_SCRIPT}</script>${html}`;
 }
 

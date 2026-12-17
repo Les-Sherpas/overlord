@@ -1,0 +1,36 @@
+import { messages } from "../i18n/messages";
+
+export const followupAnswerText = messages({
+  en: {
+    answerNo: "Answer No",
+    answerYes: "Answer Yes",
+    cannotSend: "overlord can't send on {channel}",
+    copied: "Copied: paste it in {channel} ({why})",
+    draftFailed: "Couldn't draft the answer: {error}",
+    empty: "The answer is empty: write what to send.",
+    findFailed: "Couldn't ask overlord to find the event: {error}",
+    makingChange: "{scout} is making the change on your {calendar}",
+    notCopied: "Not sent and not copied: {why}",
+    orderFailed: "Couldn't order the change: {error}",
+    refuse: "Refuse",
+    sendFailed: "Couldn't send: {error}",
+    sentTo: "Sent to {to}",
+    tellDone: "Tell them it's done",
+  },
+  fr: {
+    answerNo: "Répondre Non",
+    answerYes: "Répondre Oui",
+    cannotSend: "overlord ne peut pas envoyer sur {channel}",
+    copied: "Copié\u00a0: collez-le dans {channel} ({why})",
+    draftFailed: "Impossible de rédiger la réponse\u00a0: {error}",
+    empty: "La réponse est vide\u00a0: écrivez ce qu'il faut envoyer.",
+    findFailed: "Impossible de demander à overlord de trouver l'événement\u00a0: {error}",
+    makingChange: "{scout} effectue la modification dans votre {calendar}",
+    notCopied: "Ni envoyé ni copié\u00a0: {why}",
+    orderFailed: "Impossible de commander la modification\u00a0: {error}",
+    refuse: "Refuser",
+    sendFailed: "Impossible d'envoyer\u00a0: {error}",
+    sentTo: "Envoyé à {to}",
+    tellDone: "Leur dire que c'est fait",
+  },
+});

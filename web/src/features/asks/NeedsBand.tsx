@@ -4,6 +4,7 @@ import { type ReactNode, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useIsMobile } from "@/components/ui/use-mobile";
+import { needsBandText } from "./NeedsBand.i18n";
 
 /** A row of the band: a badge, who, what and its action on one line that wraps. */
 export const BAND_ROW = "flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 py-1";
@@ -42,6 +43,7 @@ export function NeedsBand({
   const folds = rows.length > 1;
   const [first, ...rest] = rows;
   return (
+    // i18n-ignore: an element id
     <section aria-labelledby={`${id}-title`} className={cn("text-sm", className)}>
       <Collapsible
         className="flex flex-col rounded-lg border border-warn-border bg-warn-soft text-warn"
@@ -50,6 +52,7 @@ export function NeedsBand({
       >
         <header className="flex min-h-8 items-center gap-2 py-0.5 pr-1.5 pl-3">
           <TriangleAlertIcon aria-hidden="true" className="size-4 shrink-0" />
+          {/* i18n-ignore: an element id */}
           <h2 className="font-semibold" id={`${id}-title`}>
             {label}
           </h2>
@@ -64,7 +67,7 @@ export function NeedsBand({
                 {line}
               </span>
               <CollapsibleTrigger
-                aria-label={`${open ? "Hide" : "Show"} ${noun}`}
+                aria-label={needsBandText(open ? "hide" : "show", { rows: noun })}
                 className="ml-auto md:hidden"
                 render={<Button size="icon-sm" variant="ghost" />}
               >

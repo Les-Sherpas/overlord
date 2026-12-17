@@ -11,6 +11,7 @@
  * checkbox group of two options or more (`parseAsk`'s `other`).
  */
 import { type HtmlElement, type HtmlNode, isElement, isText, parseHtml } from "./htmlParser";
+import { parseFormText } from "./parseForm.i18n";
 
 /** One option of a choice: a radio or checkbox of a group, or an `<option>`. A disabled one is never sent. */
 export type Choice = {
@@ -766,12 +767,12 @@ function sendsArray(c: ChoiceControl): boolean {
 export function bounds(control: FieldControl): string | null {
   const { min, max } = control;
   if (min !== null && max !== null) {
-    return `From ${min} to ${max}`;
+    return parseFormText("fromTo", { max, min });
   }
   if (min !== null) {
-    return `${min} or more`;
+    return parseFormText("orMore", { min });
   }
-  return max === null ? null : `${max} or less`;
+  return max === null ? null : parseFormText("orLess", { max });
 }
 
 /**
@@ -785,24 +786,24 @@ export function invalid(control: FormControl): string | null {
       return null;
     case "choice": {
       if (control.other?.checked === true && control.other.text.trim() === "") {
-        return "Say what, or pick one of the options.";
+        return parseFormText("other");
       }
       const placeholder = control.source === "select" && !control.multi;
       const answered = chosen(control).filter((value) => !placeholder || value !== "");
       if (!control.required || answered.length > 0) {
         return null;
       }
-      return sendsArray(control) ? "Choose at least one." : "Choose one.";
+      return parseFormText(sendsArray(control) ? "chooseSome" : "chooseOne");
     }
     default: {
       const value = control.value;
       if (value.trim() === "") {
-        return control.required ? "Required." : null;
+        return control.required ? parseFormText("required") : null;
       }
       if (control.kind === "number") {
         const n = Number(value);
         if (!Number.isFinite(n)) {
-          return "Enter a number.";
+          return parseFormText("enterNumber");
         }
         if (
           (control.min !== null && n < control.min) ||
@@ -812,16 +813,16 @@ export function invalid(control: FormControl): string | null {
         }
       }
       if (control.minlength !== null && value.length < control.minlength) {
-        return `At least ${control.minlength} characters.`;
+        return parseFormText("atLeast", { n: control.minlength });
       }
       if (control.maxlength !== null && value.length > control.maxlength) {
-        return `At most ${control.maxlength} characters.`;
+        return parseFormText("atMost", { n: control.maxlength });
       }
       if (control.kind === "email" && !/^[^\s@]+@[^\s@]+$/u.test(value)) {
-        return "Enter an email address, like name@example.com.";
+        return parseFormText("enterEmail");
       }
       if (control.kind === "url" && !URL.canParse(value)) {
-        return "Enter a full address, like https://example.com.";
+        return parseFormText("enterUrl");
       }
       if (control.pattern !== null) {
         let pattern: RegExp | null = null;
@@ -831,7 +832,7 @@ export function invalid(control: FormControl): string | null {
           // a pattern the agent cannot compile, the agent ignores
         }
         if (pattern !== null && !pattern.test(value)) {
-          return "Doesn't match the format the question asks for.";
+          return parseFormText("noPattern");
         }
       }
       return null;
@@ -890,6 +891,7 @@ export function answerLines(parts: readonly AskPart[]): string {
       case "hidden":
         continue;
       case "card":
+        // i18n-ignore: the session reads its answers in English
         answer = part.value === null ? "" : part.value ? "Yes" : "No";
         break;
       case "choice":

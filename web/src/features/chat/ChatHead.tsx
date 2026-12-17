@@ -8,6 +8,7 @@ import { useDockOrNull } from "@/features/dock/DockProvider";
 import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
 import { NotLive } from "./NotLive";
 import { TaskLabel } from "./TaskLink";
+import { transcriptText } from "./transcript.i18n";
 
 /**
  * The chat head's title: the session's name. On a phone the home's head names the main session as its tab does, by the
@@ -72,7 +73,9 @@ export function ChatNotices({
 }) {
   return (
     <span className="ml-auto flex shrink-0 items-center gap-x-3">
-      {queued > 0 ? <span className="tabular-nums">{queued} queued</span> : null}
+      {queued > 0 ? (
+        <span className="tabular-nums">{transcriptText("queuedCount", { n: queued })}</span>
+      ) : null}
       {notLive ? <NotLive /> : null}
     </span>
   );
@@ -93,11 +96,11 @@ export function TerminalButton({
   const openTerminal = useOpenTerminal(project);
   return (
     <Button
-      aria-label="Open a terminal"
+      aria-label={transcriptText("openTerminal")}
       className="text-muted-foreground"
       onClick={() => void openTerminal(session === dock?.main ? {} : { session })}
       size="icon-header"
-      title="Terminal"
+      title={transcriptText("terminal")}
       variant="outline"
     >
       <SquareTerminalIcon aria-hidden="true" />

@@ -8,6 +8,7 @@ import { AnimatePresence, m } from "motion/react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
+import { tableText } from "./table.i18n";
 
 /** What the floating selection bar says and offers while rows are checked. */
 export type SelectionBarState = {
@@ -51,7 +52,7 @@ export function SelectionBar({
         >
           <m.div
             animate={{ opacity: 1, y: 0 }}
-            aria-label="Selection"
+            aria-label={tableText("selection")}
             className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl border bg-popover px-3 py-2 shadow-lg"
             exit={{
               opacity: 0,
@@ -64,30 +65,25 @@ export function SelectionBar({
             transition={{ duration: MOTION_DURATION_S, ease: MOTION_EASE }}
           >
             <span className="px-1 text-sm font-medium tabular-nums">
-              {state.everything ? (
-                <>
-                  All <Count value={state.all} />
-                </>
-              ) : (
-                <Count value={state.chosen} />
-              )}{" "}
-              selected
+              {state.everything
+                ? tableText.rich("all", { count: <Count value={state.all} /> })
+                : tableText.rich("selected", { count: <Count value={state.chosen} /> })}
             </span>
             {state.selectAll === null ? null : (
               <Button onClick={state.pickAll} size="sm" variant="link">
-                Select all {state.selectAll}
+                {tableText("selectAllCount", { n: state.selectAll })}
               </Button>
             )}
             {state.more ? (
               <Button onClick={state.toggleEverything} size="sm" variant="link">
                 {state.everything
-                  ? `Only this page's ${state.chosen}`
-                  : `Select all ${state.all} ${state.noun(state.all)}`}
+                  ? tableText("onlyThisPage", { n: state.chosen })
+                  : tableText("selectAllNoun", { n: state.all, noun: state.noun(state.all) })}
               </Button>
             ) : null}
             {actions}
             <Button onClick={state.clear} size="sm" variant="ghost">
-              Clear
+              {tableText("clear")}
             </Button>
           </m.div>
         </div>

@@ -3,6 +3,7 @@ import { openTerminal, type TerminalPlace } from "@overlord/api/terminal/termina
 import { useCallback } from "react";
 import { useDockTerminalsOrNull } from "@/features/dock/DockProvider";
 import { postFailure } from "@/lib/notify";
+import { terminalText } from "./terminal.i18n";
 
 /** A first window for the shell; the tab fits it to its size as soon as it attaches. */
 const FIRST_SIZE = { cols: 100, rows: 30 } as const;
@@ -23,7 +24,9 @@ export function useOpenTerminal(project: string): (place: TerminalPlace) => Prom
         const opened = await openTerminal(project, place, FIRST_SIZE);
         terminals.open(opened.id, opened.title);
       } catch (error) {
-        postFailure("Couldn't open a terminal", messageOf(error), { area: "Actions" });
+        postFailure(terminalText("openFailed"), messageOf(error), {
+          area: terminalText("actionsArea"),
+        });
       }
     },
     [project, terminals],

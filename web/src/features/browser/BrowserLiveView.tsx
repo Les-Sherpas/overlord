@@ -39,6 +39,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useDockBrowsersOrNull } from "@/features/dock/DockProvider";
 import { webPlatform } from "@/platform";
+import { browserText } from "./browser.i18n";
 
 /** Where the stream stands: opening, streaming, the socket dropped, or the tab ended (with the server's reason). */
 type Link =
@@ -101,25 +102,25 @@ function LiveHeader({
   readonly onToggle: () => void;
 }) {
   const owner = tab?.owner ?? null;
+  const variant = held ? "default" : "outline";
   return (
     <div className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-2">
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-sm font-medium">
-          {tab === null || tab.title === "" ? "Browser tab" : tab.title}
+          {tab === null || tab.title === "" ? browserText("tab") : tab.title}
         </span>
         <span className="truncate font-mono text-xs text-muted-foreground">{tab?.url ?? ""}</span>
         <span className="text-xs text-muted-foreground">
-          {tab === null ? "Connecting…" : owner === null ? "Opened by you" : `Driven by ${owner}`}
+          {tab === null
+            ? browserText("connecting")
+            : owner === null
+              ? browserText("openedByYou")
+              : browserText("drivenBy", { session: owner })}
         </span>
       </div>
-      {held ? <Badge variant="warn">Held by you</Badge> : null}
-      <Button
-        disabled={tab === null || ended}
-        onClick={onToggle}
-        size="sm"
-        variant={held ? "default" : "outline"}
-      >
-        {held ? "Hand back" : "Take over"}
+      {held ? <Badge variant="warn">{browserText("heldByYou")}</Badge> : null}
+      <Button disabled={tab === null || ended} onClick={onToggle} size="sm" variant={variant}>
+        {browserText(held ? "handBack" : "takeOver")}
       </Button>
     </div>
   );
@@ -320,9 +321,7 @@ function BrowserScreen({
       />
       <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-muted">
         <div
-          aria-label={
-            held ? "Browser page, held by you: keys and mouse go to the page" : "Browser page"
-          }
+          aria-label={browserText(held ? "pageHeld" : "page")}
           className="relative flex flex-1 shrink-0 flex-col outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           onContextMenu={(event) => held && event.preventDefault()}
           onKeyDown={(event) => onKey(true, event)}
@@ -342,7 +341,7 @@ function BrowserScreen({
             </div>
           ) : (
             <img
-              alt={tab?.title ?? "Browser tab"}
+              alt={tab?.title ?? browserText("tab")}
               className="block w-full select-none"
               draggable={false}
               ref={picture}
@@ -357,10 +356,12 @@ function BrowserScreen({
           role="status"
         >
           <span className="min-w-0 flex-1">
-            {link.kind === "gone" ? `This tab is gone: ${link.reason}` : "The stream was closed."}
+            {link.kind === "gone"
+              ? browserText("tabGone", { reason: link.reason })
+              : browserText("streamClosed")}
           </span>
           <Button onClick={onReconnect} size="sm" variant="outline">
-            Reconnect
+            {browserText("reconnect")}
           </Button>
         </div>
       )}

@@ -2,6 +2,7 @@ import { messageOf } from "@overlord/api/errors";
 import { type ErrorComponentProps, useRouter } from "@tanstack/react-router";
 import { ErrorLine } from "@/components/ErrorLine";
 import { Button } from "@/components/ui/button";
+import { kitText } from "./kit.i18n";
 
 /** A page that could not be drawn: the message (overlordd's own words for a refused read) and a retry. */
 function Failed({
@@ -15,10 +16,10 @@ function Failed({
 }) {
   return (
     <div className="flex flex-col items-start gap-3 py-6">
-      <h1 className="font-medium text-lg">This page failed to load</h1>
+      <h1 className="font-medium text-lg">{kitText("pageFailed")}</h1>
       <ErrorLine muted>{messageOf(error)}</ErrorLine>
       <Button disabled={retrying} onClick={onRetry} size="sm" variant="outline">
-        Try again
+        {kitText("tryAgain")}
       </Button>
     </div>
   );
@@ -43,7 +44,7 @@ export function RouteError({ error, reset }: ErrorComponentProps) {
 
 /** A page that is still loading: the shell stays drawn, so the wait has somewhere to show. */
 export function RoutePending() {
-  return <p className="py-6 text-muted-foreground text-sm">Loading…</p>;
+  return <p className="py-6 text-muted-foreground text-sm">{kitText("loadingPage")}</p>;
 }
 
 /**

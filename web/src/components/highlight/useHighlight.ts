@@ -22,6 +22,7 @@ function theWorker(): Worker {
     // A worker that failed to start or crashed answers every open request as failed: the text stays plain.
     worker.onerror = () => {
       for (const [id, listener] of listeners) {
+        // i18n-ignore: a failure cause nobody reads; the text stays plain
         listener({ failed: "worker error", id });
       }
     };

@@ -19,6 +19,7 @@ import {
   STALL_STEP_MS,
   stalled,
 } from "./followups";
+import { followupAnswerText } from "./useFollowupAnswer.i18n";
 
 /**
  * A calendar change, from the event to Confirm: a create shows the new event; an update or a delete first has overlord
@@ -44,7 +45,7 @@ export function useCalendarChange(f: Followup, onOrdered: (message: string) => v
     writeFollowupLookup(project, f.id)
       .then(
         () => refresh(),
-        (e: unknown) => setError(`Couldn't ask overlord to find the event: ${messageOf(e)}`),
+        (e: unknown) => setError(followupAnswerText("findFailed", { error: messageOf(e) })),
       )
       .finally(() => setBusy(false));
   };
@@ -64,12 +65,15 @@ export function useCalendarChange(f: Followup, onOrdered: (message: string) => v
     writeFollowupApply(project, f.id, { notify: attendees.length > 0 && notify }).then(
       ({ data }) => {
         onOrdered(
-          `${word(vocab, data.scout ?? "overlord", { sentence: true })} is making the change on your ${calendarName(f)}`,
+          followupAnswerText("makingChange", {
+            calendar: calendarName(f),
+            scout: word(vocab, data.scout ?? "overlord", { sentence: true }),
+          }),
         );
         void refresh();
       },
       (e: unknown) => {
-        setError(`Couldn't order the change: ${messageOf(e)}`);
+        setError(followupAnswerText("orderFailed", { error: messageOf(e) }));
         setBusy(false);
       },
     );

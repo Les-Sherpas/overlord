@@ -5,15 +5,16 @@
  */
 
 import type { TodoListed } from "@overlord/api/client/types.gen";
-import { actionWords, HAND_OFF_LABEL, handOffTip } from "@overlord/core/inbox/actionTips";
+import { locale } from "@overlord/core/i18n/language";
+import { actionWords, handOffLabel, handOffTip } from "@overlord/core/inbox/actionTips";
 import { isCommitNote, type RowHooks } from "@overlord/core/inbox/marks";
 import type { TodoRow } from "@overlord/core/inbox/rows";
-import { COMMITTED_TITLES } from "@overlord/core/inbox/todoAge";
+import { committedTitle } from "@overlord/core/inbox/todoAge";
 import { useTodoActions } from "@overlord/core/inbox/useTodoActions";
 import { useTodoPanelActions } from "@overlord/core/inbox/useTodoPanelActions";
 import { usePanel } from "@overlord/core/panel/context";
 import { sourceLabel } from "@overlord/core/sources";
-import { LOCALE, msOf } from "@overlord/core/time";
+import { msOf } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
 import {
   ChevronDownIcon,
@@ -45,9 +46,11 @@ import { CommittedBadge, TodoAge } from "./columns";
 import { FollowupList } from "./followups";
 import { LevelPicker, StatePicker } from "./pickers";
 import { TodoActions } from "./TodoActions";
+import { todoPanelText } from "./TodoPanel.i18n";
 
 /** An instant as the reader's locale writes a date and a time. */
-const DATE_TIME = new Intl.DateTimeFormat(LOCALE, { dateStyle: "medium", timeStyle: "short" });
+const dateTime = (ms: number) =>
+  new Date(ms).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" });
 
 export function TodoPanel({
   row,
@@ -106,7 +109,7 @@ export function TodoPanel({
           {todo.commitment === null ? null : <CommittedBadge commitment={todo.commitment} />}
         </div>
         {todo.commitment === null ? null : (
-          <p className="text-xs text-muted-foreground">{COMMITTED_TITLES[todo.commitment]}.</p>
+          <p className="text-xs text-muted-foreground">{committedTitle(todo.commitment)}.</p>
         )}
       </div>
       <div className="flex flex-col gap-5 p-4 text-sm">
@@ -118,7 +121,9 @@ export function TodoPanel({
         </div>
         <dl className="grid grid-cols-[7rem_minmax(0,1fr)] content-start gap-x-3 gap-y-2">
           <SourceFacts sources={todo.sources} />
-          {todo.recorded_by === null ? null : <Fact label="Recorded by">{todo.recorded_by}</Fact>}
+          {todo.recorded_by === null ? null : (
+            <Fact label={todoPanelText("recordedBy")}>{todo.recorded_by}</Fact>
+          )}
           {task === null || taskStatus === null ? null : (
             <Fact label={word(vocab, "ticket", { sentence: true })}>
               <Carried
@@ -131,10 +136,10 @@ export function TodoPanel({
             </Fact>
           )}
           {todo.state === "postponed" ? (
-            <Fact label="Postponed until">
+            <Fact label={todoPanelText("postponedUntil")}>
               {todo.postponed_until === null
-                ? "forever"
-                : DATE_TIME.format(msOf(todo.postponed_until))}
+                ? todoPanelText("forever")
+                : dateTime(msOf(todo.postponed_until))}
             </Fact>
           ) : null}
         </dl>
@@ -151,7 +156,7 @@ function SourceFacts({ sources }: { readonly sources: TodoListed["sources"] }) {
     return null;
   }
   return (
-    <Fact label={sources.length === 1 ? "Message" : "Messages"}>
+    <Fact label={todoPanelText("messages", { n: sources.length })}>
       <ul className="flex flex-col gap-1.5">
         {sources.map((s) => (
           <li className="flex flex-wrap items-center gap-x-2" key={`${s.channel}/${s.msg_id}`}>
@@ -161,9 +166,7 @@ function SourceFacts({ sources }: { readonly sources: TodoListed["sources"] }) {
                 .join(" · ")}
             </span>
             {s.msg_ts === null ? null : (
-              <span className="text-xs text-muted-foreground">
-                {DATE_TIME.format(msOf(s.msg_ts))}
-              </span>
+              <span className="text-xs text-muted-foreground">{dateTime(msOf(s.msg_ts))}</span>
             )}
             {s.permalink === null ? null : (
               <a
@@ -172,9 +175,11 @@ function SourceFacts({ sources }: { readonly sources: TodoListed["sources"] }) {
                 rel="noreferrer"
                 target="_blank"
               >
-                Open
+                {todoPanelText("open")}
                 <ExternalLink aria-hidden="true" className="size-3" />
-                <span className="sr-only"> in {sourceLabel(s.channel)} (new tab)</span>
+                <span className="sr-only">
+                  {todoPanelText("openIn", { channel: sourceLabel(s.channel) })}
+                </span>
               </a>
             )}
           </li>
@@ -233,7 +238,7 @@ function Actions({ todo, onLeave, onStay }: RowHooks & { readonly todo: TodoList
 
 /** What Investigate does, said where a finger can read it. */
 function investigateTip(noun: string): string {
-  return `Start looking into this ${noun} yourself: it shows as in progress.`;
+  return todoPanelText("investigateTip", { todo: noun });
 }
 
 function PanelActions({ todo, onLeave, onStay }: RowHooks & { readonly todo: TodoListed }) {
@@ -246,7 +251,7 @@ function PanelActions({ todo, onLeave, onStay }: RowHooks & { readonly todo: Tod
           <Tip side="top" text={investigateTip(word(vocab, "todo"))}>
             <Button onClick={investigate} size="sm" variant="outline">
               <SearchIcon aria-hidden="true" data-icon="inline-start" />
-              Investigate
+              {todoPanelText("investigate")}
             </Button>
           </Tip>
         }
@@ -256,14 +261,14 @@ function PanelActions({ todo, onLeave, onStay }: RowHooks & { readonly todo: Tod
               <DropdownMenuTrigger
                 render={
                   <Button size="sm" variant="outline">
-                    More
+                    {todoPanelText("more")}
                     <ChevronDownIcon data-icon="inline-end" />
                   </Button>
                 }
               />
               <DropdownMenuContent align="start">
                 <DropdownMenuGroup>
-                  <DropdownMenuLabel>Mark as</DropdownMenuLabel>
+                  <DropdownMenuLabel>{todoPanelText("markAs")}</DropdownMenuLabel>
                   {others.map((s) => (
                     <DropdownMenuItem key={s} onClick={() => markAs(s)}>
                       {word(vocab, `menu.todo.${s}`, { sentence: true })}
@@ -282,7 +287,7 @@ function PanelActions({ todo, onLeave, onStay }: RowHooks & { readonly todo: Tod
       {nothingToUndo ? null : (
         <Button onClick={undo} size="sm" variant="ghost">
           <Undo2Icon aria-hidden="true" data-icon="inline-start" />
-          Undo
+          {todoPanelText("undo")}
         </Button>
       )}
     </div>
@@ -303,7 +308,7 @@ function PhoneActions({ todo, onLeave, onStay }: RowHooks & { readonly todo: Tod
   return (
     <div className="flex flex-col gap-3">
       <section
-        aria-label={`${word(vocab, "todo", { sentence: true })} actions`}
+        aria-label={todoPanelText("actions", { todo: word(vocab, "todo", { sentence: true }) })}
         className="flex flex-col gap-2"
       >
         <div className="flex gap-2">
@@ -319,11 +324,11 @@ function PhoneActions({ todo, onLeave, onStay }: RowHooks & { readonly todo: Tod
             variant="outline"
           >
             <SendIcon aria-hidden="true" data-icon="inline-start" />
-            {HAND_OFF_LABEL}
+            {handOffLabel()}
           </Button>
           <Button onClick={investigate} size="sm" variant="outline">
             <SearchIcon aria-hidden="true" data-icon="inline-start" />
-            Investigate
+            {todoPanelText("investigate")}
           </Button>
           <PhoneMore
             handlers={handlers}
@@ -335,17 +340,18 @@ function PhoneActions({ todo, onLeave, onStay }: RowHooks & { readonly todo: Tod
           />
         </div>
         <p className="text-xs text-pretty text-muted-foreground">
-          <span className="font-medium text-foreground">{HAND_OFF_LABEL}</span>{" "}
+          <span className="font-medium text-foreground">{handOffLabel()}</span>{" "}
           {handOff.why ?? handOffTip(actionWords(vocab, 1))}
         </p>
         <p className="text-xs text-pretty text-muted-foreground">
-          <span className="font-medium text-foreground">Investigate</span> {investigateTip(noun)}
+          <span className="font-medium text-foreground">{todoPanelText("investigate")}</span>{" "}
+          {investigateTip(noun)}
         </p>
       </section>
       {nothingToUndo ? null : (
         <Button className="self-start px-0" onClick={undo} size="sm" variant="link">
           <Undo2Icon aria-hidden="true" data-icon="inline-start" />
-          Undo
+          {todoPanelText("undo")}
         </Button>
       )}
     </div>

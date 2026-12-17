@@ -36,6 +36,7 @@ import { openLoginTab } from "@/lib/loginTab";
 import { AddAccountDialog } from "./AddAccountDialog";
 import { UsageForecast } from "./UsageForecast";
 import { gaugeTone, UsageLine } from "./UsageLine";
+import { usageText } from "./usage.i18n";
 import { type RowMove, useAccountMoves } from "./useAccountMoves";
 
 /**
@@ -68,7 +69,7 @@ function AccountName({
   };
   return editing ? (
     <Input
-      aria-label={`Name of ${row.label}`}
+      aria-label={usageText("nameOf", { label: row.label })}
       autoComplete="off"
       autoFocus
       className="h-6 flex-1 px-1.5 text-xs"
@@ -90,7 +91,7 @@ function AccountName({
     />
   ) : (
     <button
-      aria-label={`Rename ${row.label}`}
+      aria-label={usageText("renameLabel", { label: row.label })}
       className={cn(
         "min-w-0 flex-1 cursor-text truncate rounded-sm text-left font-medium underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
         tone,
@@ -99,7 +100,7 @@ function AccountName({
         ended.current = false;
         setEditing(true);
       }}
-      title="Rename"
+      title={usageText("rename")}
       type="button"
     >
       {row.label}
@@ -154,7 +155,7 @@ function AccountRow({
       <span className="flex items-center gap-2">
         {move === null ? null : (
           <Button
-            aria-label={`Move ${row.label}`}
+            aria-label={usageText("move", { label: row.label })}
             className="cursor-grab touch-none active:cursor-grabbing"
             data-move-handle={row.id ?? undefined}
             onKeyDown={move.onKeyDown}
@@ -163,32 +164,32 @@ function AccountRow({
             onPointerMove={move.onPointerMove}
             onPointerUp={move.onPointerUp}
             size="icon-xs"
-            title="Drag to reorder, or use the arrow keys"
+            title={usageText("dragToReorder")}
             variant="ghost"
           >
             <GripVerticalIcon aria-hidden="true" />
           </Button>
         )}
         <AccountName onRename={onRename} row={row} />
-        {usage?.stale ? <span className="shrink-0 text-warn">stale</span> : null}
+        {usage?.stale ? <span className="shrink-0 text-warn">{usageText("stale")}</span> : null}
         {usage === null || usage.lastError === null ? null : (
-          <span className="shrink-0 text-destructive">refresh failing</span>
+          <span className="shrink-0 text-destructive">{usageText("refreshFailing")}</span>
         )}
         {row.id === null ? null : (
           <>
             <Switch
-              aria-label={`Use ${row.label}`}
+              aria-label={usageText("use", { label: row.label })}
               checked={row.enabled}
               disabled={busy}
               onCheckedChange={onEnabled}
               size="sm"
             />
             <Button
-              aria-label={`Remove ${row.label}`}
+              aria-label={usageText("removeLabel", { label: row.label })}
               disabled={busy}
               onClick={onRemove}
               size="icon-xs"
-              title="Remove from Mimic"
+              title={usageText("removeFromMimic")}
               variant="ghost"
             >
               <Trash2Icon aria-hidden="true" />
@@ -204,7 +205,7 @@ function AccountRow({
           )}
         </span>
       ) : (
-        <span className="text-muted-foreground">Off: Mimic sends it no request.</span>
+        <span className="text-muted-foreground">{usageText("off")}</span>
       )}
     </li>
   );
@@ -226,7 +227,7 @@ function StatusLine({
       {stale ? (
         <p className="flex items-center gap-1 text-xs text-warn">
           <CloudOffIcon aria-hidden="true" className="size-3.5" />
-          Not updating: overlordd isn't answering, so these are the last figures read.
+          {usageText("notUpdatingWhy")}
         </p>
       ) : null}
     </div>
@@ -245,12 +246,12 @@ function AccountsHeading({
     <>
       <div className="flex items-center justify-between gap-2 border-t pt-2">
         <h3 className="text-xs font-medium text-muted-foreground" id="usage-accounts">
-          Accounts
+          {usageText("accounts")}
         </h3>
         {managed ? (
           <Button onClick={accounts.openSignIn} size="xs" variant="ghost">
             <PlusIcon aria-hidden="true" />
-            Add account
+            {usageText("addAccount")}
           </Button>
         ) : null}
       </div>
@@ -288,12 +289,12 @@ function Details({
   const managed = answer.status?.accounts !== undefined;
   return (
     <>
-      <PopoverTitle className="text-sm font-medium">Subscription usage</PopoverTitle>
+      <PopoverTitle className="text-sm font-medium">{usageText("subscriptionUsage")}</PopoverTitle>
       <StatusLine answer={answer} now={now} stale={stale} />
       <UsageForecast forecast={forecast} hot={rowHot} onHot={setChartHot} />
       <AccountsHeading accounts={accounts} managed={managed} />
       {rows.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No account reported yet.</p>
+        <p className="text-xs text-muted-foreground">{usageText("noAccount")}</p>
       ) : (
         // Scrolls past a few rows; its controls are tab stops, so focusing one brings its row into view.
         <ul
@@ -330,8 +331,8 @@ function Details({
         {moved}
       </span>
       <p className="text-xs text-muted-foreground">
-        Figures from Mimic, as its status line shows them, read every 15 s.
-        {ids.length < 2 ? null : " Mimic's round-robin takes the accounts in this order."}
+        {usageText("figuresFrom")}
+        {ids.length < 2 ? null : usageText("roundRobin")}
       </p>
     </>
   );
@@ -371,15 +372,15 @@ export function Usage({
           {variant === "sheet" ? <GaugeIcon aria-hidden="true" /> : null}
           {/* Named by what it shows, after a main session a screen reader hears: speech input can say what it sees. The
               spaces between the spans make the name read as words; flex lays out none of them. */}
-          <span className="sr-only">Subscription</span>{" "}
-          <span className="shrink-0 font-medium text-foreground">Usage</span>{" "}
+          <span className="sr-only">{usageText("subscription")}</span>{" "}
+          <span className="shrink-0 font-medium text-foreground">{usageText("usage")}</span>{" "}
           <span className="min-w-0 flex-1 overflow-hidden">
             <UsageLine now={now} status={answer.status} />
           </span>
           {stale ? (
             <span className="flex shrink-0 items-center gap-1 text-warn">
               <CloudOffIcon aria-hidden="true" className="size-3.5" />
-              Not updating
+              {usageText("notUpdating")}
             </span>
           ) : null}
           <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0" />
@@ -387,6 +388,7 @@ export function Usage({
         {/* Inset from the window's edge: flush with it, the popup's collision padding flips it to the other side. No
             taller than the room above the cell: the account list gives way first, then the whole popup scrolls. */}
         <PopoverContent
+          // i18n-ignore: an alignment token
           align={variant === "strip" ? "end" : "start"}
           alignOffset={12}
           className="max-h-(--available-height) w-[min(40rem,calc(100vw-1.5rem))] overflow-y-auto"
@@ -405,14 +407,13 @@ export function Usage({
       <AlertDialog onOpenChange={(next) => !next && setRemoving(null)} open={removing !== null}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove {removing?.label} from Mimic?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Mimic deletes the account and its credential. Adding it back takes a new sign-in. To
-              stop using it for a while, switch it off instead.
-            </AlertDialogDescription>
+            <AlertDialogTitle>
+              {usageText("removeQuestion", { label: removing?.label ?? "" })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>{usageText("removeWhat")}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{usageText("cancel")}</AlertDialogCancel>
             <Button
               onClick={() => {
                 if (removing?.id) {
@@ -422,7 +423,7 @@ export function Usage({
               }}
               variant="destructive"
             >
-              Remove
+              {usageText("remove")}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -9,6 +9,7 @@ import { modelsQuery } from "@overlord/api/models";
 import { useRoleModelWrite } from "@overlord/api/prompts/roles";
 import { useQuery } from "@tanstack/react-query";
 import { groupModels, levelOf, type ModelGroup, modelName } from "../models";
+import { roleModelText } from "./roleModel.i18n";
 
 /** omp's effort levels, as its `--thinking` names them, in its order. */
 export const EFFORTS: readonly EffortV1[] = [
@@ -62,14 +63,16 @@ export function roleModelView({
 }): RoleModelView {
   const own = role.model;
   // What the main session's are is said by `startsOn` under the pickers, so the choice stays short enough to read whole.
-  const same = role.role === "lead" ? "Not set" : `Same as the ${main}`;
+  const same = role.role === "lead" ? roleModelText("notSet") : roleModelText("sameAs", { main });
   const unlisted = own.model !== null && !listed.includes(own.model);
   const groups = groupModels(listed);
   const starts = splitSelector(own.startsOn ?? "");
   const on =
     starts.model === ""
-      ? "the agent's default model"
-      : `${modelName(starts.model)}${starts.effort === "" ? "" : ` at ${starts.effort} effort`}`;
+      ? roleModelText("agentDefault")
+      : starts.effort === ""
+        ? modelName(starts.model)
+        : roleModelText("atEffort", { effort: starts.effort, model: modelName(starts.model) });
   return {
     effort: own.effort ?? SAME,
     groups:
@@ -77,7 +80,7 @@ export function roleModelView({
     model: own.model ?? SAME,
     sameEffort: same,
     sameModel: same,
-    startsOn: `A new ${role.word} starts on ${on}; a live one keeps the model it runs.`,
+    startsOn: roleModelText("startsOn", { on, role: role.word }),
   };
 }
 

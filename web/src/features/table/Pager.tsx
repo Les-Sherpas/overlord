@@ -16,6 +16,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { usePageKeys } from "@/lib/keys";
+import { tableText } from "./table.i18n";
 
 /** Keys that hold their own left and right: a tab strip's arrows move between its tabs. */
 const OWN_ARROWS = '[role="tablist"], [role="slider"], [role="radiogroup"]';
@@ -88,7 +89,7 @@ export function Pager({
   return (
     <nav
       aria-busy={loading}
-      aria-label="Pages"
+      aria-label={tableText("pages")}
       className={cn(
         "@container/pager sticky -bottom-4 z-float -mx-4 -mb-4 flex items-center gap-2 border-t border-border-faint bg-background px-4 py-2 text-sm max-md:static",
         className,
@@ -98,39 +99,45 @@ export function Pager({
         aria-live="polite"
         className="mr-auto whitespace-nowrap text-muted-foreground tabular-nums"
       >
-        <span className="font-medium text-foreground">
-          {from}–{to}
-        </span>{" "}
-        of {total} {noun(total)}
+        {tableText.rich("countOf", {
+          noun: noun(total),
+          shown: (
+            <span className="font-medium text-foreground">
+              {from}–{to}
+            </span>
+          ),
+          total,
+        })}
       </p>
       <Select
         onValueChange={(v: string | null) => v !== null && onSize(Number(v))}
         value={String(size)}
       >
         <SelectTrigger
-          aria-label="Rows per page"
+          aria-label={tableText("rowsPerPage")}
           className="@max-md/pager:hidden pointer-coarse:data-[size=sm]:h-11"
           size="sm"
         >
-          <SelectValue>{(v: string | null) => `${v ?? size} per page`}</SelectValue>
+          <SelectValue>{(v: string | null) => tableText("perPage", { n: v ?? size })}</SelectValue>
         </SelectTrigger>
         <SelectContent>
           {sizes.map((n) => (
             <SelectItem key={n} value={String(n)}>
-              {n} per page
+              {tableText("perPage", { n })}
             </SelectItem>
           ))}
         </SelectContent>
       </Select>
       <div className="flex items-center gap-0.5">
-        {step("First page", 1, <ChevronsLeftIcon />, true)}
-        {step("Previous page", page - 1, <ChevronLeftIcon />)}
+        {step(tableText("firstPage"), 1, <ChevronsLeftIcon />, true)}
+        {step(tableText("previousPage"), page - 1, <ChevronLeftIcon />)}
         <ol className="flex items-center gap-0.5 @max-xl/pager:hidden">
           {pageList(page, pages).map((p) =>
             typeof p !== "number" ? (
               <li
                 aria-hidden="true"
                 className="w-6 text-center text-muted-foreground"
+                // i18n-ignore: a React key
                 key={`gap${p.after}`}
               >
                 …
@@ -138,8 +145,9 @@ export function Pager({
             ) : (
               <li key={p}>
                 <Button
+                  // i18n-ignore: an ARIA token
                   aria-current={p === page ? "page" : undefined}
-                  aria-label={`Page ${p}`}
+                  aria-label={tableText("page", { n: p })}
                   className="min-w-8 px-2 tabular-nums pointer-coarse:h-11 aria-[current=page]:bg-accent aria-[current=page]:font-semibold aria-[current=page]:text-foreground"
                   onClick={() => onPage(p)}
                   size="sm"
@@ -152,11 +160,11 @@ export function Pager({
           )}
         </ol>
         <span className="px-2 whitespace-nowrap text-muted-foreground tabular-nums @xl/pager:hidden">
-          <span className="sr-only">Page </span>
+          <span className="sr-only">{tableText("pageShort")}</span>
           {page} / {pages}
         </span>
-        {step("Next page", page + 1, <ChevronRightIcon />)}
-        {step("Last page", pages, <ChevronsRightIcon />, true)}
+        {step(tableText("nextPage"), page + 1, <ChevronRightIcon />)}
+        {step(tableText("lastPage"), pages, <ChevronsRightIcon />, true)}
       </div>
     </nav>
   );

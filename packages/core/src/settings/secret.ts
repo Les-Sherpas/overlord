@@ -4,24 +4,26 @@ import { useSettingsKeyState } from "@overlord/api/settings/query";
 import { useSecretWrites } from "@overlord/api/settings/secrets";
 import { useState } from "react";
 import { landing, scopeName } from "./rows";
+import { settingsFieldsText } from "./settingsRows.i18n";
 
 export type SecretScope = "perso" | "work";
 
 /** What a secret's name may be: what a `${VAR}` and an env var accept. */
 const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/u;
 
-/** Said in a value's dialog while the key cannot open secrets: the value is kept, but nothing reads it yet. */
-const KEY_BLOCKED =
-  "The key is missing or wrong, so nothing can read this value until the key is fixed.";
-
-export const SECRET_SCOPES: readonly { readonly value: SecretScope; readonly label: string }[] = [
-  { label: scopeName("perso"), value: "perso" },
-  { label: scopeName("work"), value: "work" },
-];
+/** The scopes a secret can be stored in, named as the page names them. */
+export function secretScopes(): readonly { readonly value: SecretScope; readonly label: string }[] {
+  return [
+    { label: scopeName("perso"), value: "perso" },
+    { label: scopeName("work"), value: "work" },
+  ];
+}
 
 /** `said`, with the key's trouble after it while the key cannot open secrets. */
 function keyBlockedNote(said: string, keyState: string | undefined): string {
-  return keyState === undefined || keyState === "ok" ? said : `${said} ${KEY_BLOCKED}`;
+  return keyState === undefined || keyState === "ok"
+    ? said
+    : `${said} ${settingsFieldsText("keyBlocked")}`;
 }
 
 /** A sealed secret's actions: set (or rotate) its value, and delete it once it is stored. `target` is null on a row with no secret. */
@@ -76,7 +78,7 @@ export function useAddSecret(row: SettingRow, project: string) {
   const [scope, setScope] = useState<SecretScope>("perso");
   const [name, setName] = useState("");
   const nameOk = SECRET_NAME.test(name);
-  const sealedTo = "The value is sealed to the key and stored; nothing shows it again.";
+  const sealedTo = settingsFieldsText("sealedTo");
   return {
     changeOpen: (next: boolean) => {
       if (!next) {
@@ -84,8 +86,9 @@ export function useAddSecret(row: SettingRow, project: string) {
       }
       setOpen(next);
     },
-    description: row.key?.state === "ok" ? sealedTo : `${sealedTo} ${KEY_BLOCKED}`,
-    label: row.control.k === "action" ? row.control.label : "Add a secret…",
+    description:
+      row.key?.state === "ok" ? sealedTo : `${sealedTo} ${settingsFieldsText("keyBlocked")}`,
+    label: row.control.k === "action" ? row.control.label : settingsFieldsText("addSecret"),
     name,
     nameBad: name !== "" && !nameOk,
     nameOk,

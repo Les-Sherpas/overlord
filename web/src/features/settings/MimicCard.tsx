@@ -2,6 +2,7 @@ import { useMimicCard } from "@overlord/core/settings/mimic";
 import { Callout } from "@/components/panel/Callout";
 import { Badge } from "@/components/ui/badge";
 import { ConnectClaudeAccount } from "../usage/ConnectClaudeAccount";
+import { mimicCardText } from "./MimicCard.i18n";
 
 /**
  * The Models page's Mimic card: where Mimic is, whether it answers with its key, the models it lists and when it was
@@ -12,21 +13,23 @@ export function MimicCard({ project }: { readonly project: string }) {
   const card = useMimicCard(project);
   if (card.kind === "failed") {
     return (
-      <Callout title="Mimic not read" tone="fault">
+      <Callout title={mimicCardText("notRead")} tone="fault">
         {card.message}
       </Callout>
     );
   }
   if (card.kind === "loading") {
-    return <p className="text-muted-foreground text-sm">Asking Mimic…</p>;
+    return <p className="text-muted-foreground text-sm">{mimicCardText("asking")}</p>;
   }
   const { checked, flags: extra, look, state } = card;
   return (
     <section
+      // i18n-ignore: a product name
       aria-label="Mimic"
       className="flex flex-col gap-3 rounded-xl border bg-card px-4 py-3 text-sm"
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {/* i18n-ignore: a product name */}
         <h3 className="font-medium">Mimic</h3>
         {/* Running is said in neutral words: a tone in Settings is only a callout's (DESIGN.md). */}
         {look.tone === "ok" ? <span className="text-muted-foreground">{look.badge}</span> : null}
@@ -58,7 +61,7 @@ export function MimicCard({ project }: { readonly project: string }) {
         </ul>
       )}
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="mr-1.5 text-muted-foreground">Models</span>
+        <span className="mr-1.5 text-muted-foreground">{mimicCardText("models")}</span>
         {state.models.map((m) => (
           <Badge font="mono" key={m} variant="outline">
             {m}

@@ -1,16 +1,16 @@
 import type { TableTicket, Todo } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
-import type { RowHooks } from "@overlord/core/inbox/marks";
+import { levelName, type RowHooks } from "@overlord/core/inbox/marks";
 import type { TodoRow } from "@overlord/core/inbox/rows";
 import {
   agedFrom,
   ageTitle,
   askedWord,
-  COMMITTED_TITLES,
+  committedTitle,
   dateTime,
   dueOf,
 } from "@overlord/core/inbox/todoAge";
-import { MESSAGE_STATE_LABELS, type MessageState } from "@overlord/core/messages/rows";
+import { type MessageState, messageStateLabel } from "@overlord/core/messages/rows";
 import { sourceLabel } from "@overlord/core/sources";
 import { agoOrDay, msOf, spanShort } from "@overlord/core/time";
 import { stateWord, word } from "@overlord/core/vocab";
@@ -23,6 +23,7 @@ import { StatusBadge } from "@/features/sessions/StatusBadge";
 import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import { followInApp, type InAppLink } from "@/lib/links";
+import { columnsText } from "./columns.i18n";
 import { LevelPicker, StatePicker } from "./pickers";
 import { TodoActions } from "./TodoActions";
 
@@ -41,11 +42,13 @@ export function CommittedBadge({
   return (
     <Badge
       className={narrow ? "@max-sm/title:px-1.5" : undefined}
-      title={`Committed: ${COMMITTED_TITLES[commitment]}`}
+      title={columnsText("committedTitle", { why: committedTitle(commitment) })}
       variant="accent"
     >
       <HandshakeIcon aria-hidden="true" data-icon="inline-start" />
-      <span className={narrow ? "@max-sm/title:sr-only" : undefined}>Committed</span>
+      <span className={narrow ? "@max-sm/title:sr-only" : undefined}>
+        {columnsText("committed")}
+      </span>
     </Badge>
   );
 }
@@ -74,14 +77,18 @@ export function TodoAge({
   const since = phone && !verb ? spanShort(Math.max(0, now - from)) : agoOrDay(from, now);
   const age = (
     <span className="text-xs text-muted-foreground tabular-nums" title={title}>
-      {verb ? (todo.cited_ts === null ? `added ${since}` : `${askedWord(todo)} ${since}`) : since}
+      {verb
+        ? todo.cited_ts === null
+          ? columnsText("added", { since })
+          : columnsText("asked", { since, verb: askedWord(todo) })
+        : since}
     </span>
   );
   const due = dueOf(todo, now);
   if (due === null || todo.due_ts === null) {
     return age;
   }
-  const dueTitle = `Due ${dateTime(todo.due_ts)}. ${title}`;
+  const dueTitle = columnsText("due", { at: dateTime(todo.due_ts), title });
   const deadline = due.overdue ? (
     <Badge className="tabular-nums" title={dueTitle} variant="destructive">
       {due.text}
@@ -141,7 +148,7 @@ function TitleCell({ todo }: { readonly todo: TodoRow["todo"] }) {
           <span
             aria-hidden="true"
             className="absolute top-[0.5lh] -left-2.5 size-1.5 -translate-y-1/2 rounded-[1px] bg-primary max-md:-left-2"
-            title="Not seen yet"
+            title={columnsText("notSeen")}
           />
         ) : null}
         <span
@@ -157,6 +164,7 @@ function TitleCell({ todo }: { readonly todo: TodoRow["todo"] }) {
         )}
       </span>
       <span
+        // i18n-ignore: an ARIA value
         aria-hidden={excerpt === "" ? "true" : undefined}
         className="min-w-0 truncate text-xs text-muted-foreground"
       >
@@ -229,9 +237,9 @@ export function todoColumns(
       accessorFn: (r) => r.reply ?? "",
       id: "reply",
       meta: {
-        groupLabel: (v) => (v === "" ? "Other" : MESSAGE_STATE_LABELS[v as MessageState]),
+        groupLabel: (v) => (v === "" ? columnsText("other") : messageStateLabel(v as MessageState)),
         groupOnly: true,
-        label: "Reply",
+        label: columnsText("reply"),
       },
     },
     {
@@ -251,7 +259,7 @@ export function todoColumns(
             {sourceLabel(v)}
           </span>
         ),
-        label: "Source",
+        label: columnsText("source"),
         valueLabel: sourceLabel,
       },
       maxSize: COL.ID_CEILING_LONG,
@@ -263,7 +271,12 @@ export function todoColumns(
       cell: ({ row }) => <TitleCell todo={row.original.todo} />,
       enableHiding: false,
       id: "title",
-      meta: { className: "max-md:px-1.5 max-md:py-1", label: "Title", primary: true, search: true },
+      meta: {
+        className: "max-md:px-1.5 max-md:py-1",
+        label: columnsText("title"),
+        primary: true,
+        search: true,
+      },
       sortFn: "text",
     },
     {
@@ -274,8 +287,8 @@ export function todoColumns(
       size: COL.BADGE,
       meta: {
         aside: true,
-        label: "Priority",
-        valueLabel: (v) => (v === "NONE" ? "none" : v.toLowerCase()),
+        label: columnsText("priority"),
+        valueLabel: (v) => levelName(v as Todo["level"]),
       },
     },
     {
@@ -290,7 +303,7 @@ export function todoColumns(
       meta: {
         aside: true,
         from: "md",
-        label: "State",
+        label: columnsText("state"),
         valueLabel: (v) => stateWord(vocab, "todo", v),
       },
     },
@@ -303,7 +316,8 @@ export function todoColumns(
       ...(peek ? {} : { minSize: COL.TEXT_FLOOR, size: COL.TASK }),
       meta: {
         ...(peek ? { groupOnly: true } : { from: "lg" }),
-        groupLabel: (v) => (v === "" ? "Not carried" : `Carried by ${v}`),
+        groupLabel: (v) =>
+          v === "" ? columnsText("notCarried") : columnsText("carriedBy", { id: v }),
         label: word(vocab, "ticket", { sentence: true }),
       },
       // No `sortFn`: the server orders the page, and it has no key for the ticket a todo is carried by.
@@ -312,7 +326,7 @@ export function todoColumns(
       accessorFn: (r) => Math.max(0, now - msOf(agedFrom(r.todo))),
       cell: ({ row }) => <TodoAge now={now} todo={row.original.todo} />,
       id: "age",
-      meta: { aside: true, className: "text-right", label: "Age" },
+      meta: { aside: true, className: "text-right", label: columnsText("age") },
       // "added Dec 16, 2026" on one line.
       size: COL.TIME,
       sortFn: "basic",
@@ -333,7 +347,7 @@ export function todoColumns(
       size: COL.MENU,
       meta: {
         className: "py-1 pr-2 pl-1 text-right max-sm:w-14",
-        label: "Actions",
+        label: columnsText("actions"),
         quiet: true,
       },
     },

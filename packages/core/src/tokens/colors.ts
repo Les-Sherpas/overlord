@@ -33,6 +33,7 @@ export const lightColors: readonly TokenGroup[] = [
   },
   {
     comment:
+      // i18n-ignore: comment in the generated tokens.css
       "A text field's own edge: 3:1 against the card it sits on (WCAG 1.4.11), where --input is decoration.",
     values: { field: "rgb(120 130 144)" },
   },
@@ -57,6 +58,7 @@ export const lightColors: readonly TokenGroup[] = [
     },
   },
   {
+    // i18n-ignore: comment in the generated tokens.css
     comment: `The chat navigator's kinds (features/chat/navigator): the palette's own hues, so they follow \`.dark\` through the
 tokens they name. Each mark reaches 4.5:1 on \`--reading\`, \`--background\` and \`--card\` in both themes; an update
 is a quiet tick, its words in the foreground.`,
@@ -66,6 +68,7 @@ is a quiet tick, its words in the foreground.`,
       "nav-decision": "var(--purple)",
       "nav-problem": "var(--destructive)",
       "nav-done": "var(--ok)",
+      // i18n-ignore: CSS value
       "nav-update": "color-mix(in srgb, var(--muted-foreground) 45%, transparent)",
     },
   },
@@ -81,6 +84,7 @@ is a quiet tick, its words in the foreground.`,
   },
   { values: { selection: "rgb(10 110 125 / 0.2)" } },
   {
+    // i18n-ignore: comment in the generated tokens.css
     comment: `Syntax colours: Shiki's CSS-variables theme on the app's palette, so they follow \`.dark\` through the tokens they
 name. Each reaches AA on \`bg-card\`, \`bg-muted\` and the \`:line\` tint in both themes.`,
     values: {
@@ -97,6 +101,7 @@ name. Each reaches AA on \`bg-card\`, \`bg-muted\` and the \`:line\` tint in bot
     },
   },
   {
+    // i18n-ignore: comment in the generated tokens.css
     comment: `The chat reads on a near-white paper with the palette's blue cast; links on it reach APCA Lc 87 (primary: 67),
 code sits on a faint inset. Outside the chat, prose links and code keep the app's primary and muted.`,
     values: {

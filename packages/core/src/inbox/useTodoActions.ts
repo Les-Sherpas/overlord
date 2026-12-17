@@ -3,6 +3,7 @@ import { usePanel } from "../panel/context";
 import { stateWord, word } from "../vocab";
 import type { Handlers } from "./actionTips";
 import { closeTodo, postponeTodo, type RowHooks, sendTodo, sentToMain } from "./marks";
+import { todoActionsText } from "./useTodoActions.i18n";
 
 /**
  * What one todo's actions do, wherever it is drawn: a closing action or a postpone moves the todo off the list at
@@ -16,16 +17,17 @@ export function useTodoActions(todo: TodoListed, { onLeave, onStay }: RowHooks):
     count: 1,
     handOff: {
       run: () => act(sendTodo(todo, project, vocab)),
-      why: sentToMain(todo)
-        ? `Already with the ${main}: it was sent and is being looked into.`
-        : null,
+      why: sentToMain(todo) ? todoActionsText("alreadySent", { main }) : null,
     },
     mark: (s) => act(closeTodo(todo, s, row)),
-    markWhy: (s) => (todo.state === s ? `Already marked ${stateWord(vocab, "todo", s)}.` : null),
+    markWhy: (s) =>
+      todo.state === s
+        ? todoActionsText("alreadyMarked", { state: stateWord(vocab, "todo", s) })
+        : null,
     postpone: (w) => act(postponeTodo(todo, w, row)),
     postponeWhy: (w) =>
       w.window === "forever" && todo.state === "postponed" && todo.postponed_until === null
-        ? "Already postponed forever."
+        ? todoActionsText("alreadyForever")
         : null,
   };
 }

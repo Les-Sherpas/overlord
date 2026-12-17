@@ -4,6 +4,7 @@
  * from the typed revisions (`header`, `footer`, `body`, `rules`), never from the TOML `source`.
  */
 import type { PartV1, RevisionV1, RuleV1 } from "@overlord/api/client/types.gen";
+import { historyText } from "./history.i18n";
 
 /** One line of a diff: kept, or only in the later text (`added`), or only in the earlier one (`removed`). */
 export type DiffLine = { readonly kind: "same" | "added" | "removed"; readonly text: string };
@@ -131,9 +132,9 @@ function placeText(place: RuleV1["place"]): string[] {
     case "shipped":
       return [];
     case "first":
-      return ["(read first)"];
+      return [historyText("readFirst")];
     case "after":
-      return [`(read right after rule ${place.rule})`];
+      return [historyText("readAfter", { rule: place.rule })];
   }
 }
 
@@ -147,9 +148,10 @@ export function ruleText(rule: RuleV1 | undefined): string {
   }
   return [
     rule.template.trim(),
+    // i18n-ignore: the prompt's own markup
     ...rule.examples.map((e) => `<example kind="${e.kind}">${e.text.trim()}</example>`),
-    ...(rule.active ? [] : ["(switched off)"]),
-    ...(rule.when === "userUnnamed" ? ["(only while the user has no name)"] : []),
+    ...(rule.active ? [] : [historyText("switchedOffMark")]),
+    ...(rule.when === "userUnnamed" ? [historyText("onlyUnnamed")] : []),
     ...placeText(rule.place),
   ].join("\n");
 }
@@ -165,6 +167,7 @@ export function partText(doc: PartDoc): string {
     blocks.push(header);
   }
   for (const rule of doc.rules) {
+    // i18n-ignore: the prompt's own markup
     blocks.push(`<rule id="${rule.id}">\n${ruleText(rule)}\n</rule>`);
   }
   const footer = doc.footer?.trim() ?? "";
@@ -191,33 +194,33 @@ function switchedOnly(before: RuleV1, after: RuleV1): boolean {
 export function changeOf(before: PartDoc | null, after: PartDoc): string {
   const said: string[] = [];
   if (before === null) {
-    return "first save";
+    return historyText("firstSave");
   }
   for (const [block, name] of [
-    ["header", "Header"],
-    ["body", "Text"],
-    ["footer", "Footer"],
+    ["header", "blockHeader"],
+    ["body", "blockBody"],
+    ["footer", "blockFooter"],
   ] as const) {
     if ((before[block] ?? "") !== (after[block] ?? "")) {
-      said.push(`${name} edited`);
+      said.push(historyText("nameEdited", { name: historyText(name) }));
     }
   }
   for (const rule of after.rules) {
     const was = ruleOf(before, rule.id);
     if (was === undefined) {
-      said.push(`${rule.id} added`);
+      said.push(historyText("idAdded", { id: rule.id }));
     } else if (switchedOnly(was, rule)) {
-      said.push(`${rule.id} switched ${rule.active ? "on" : "off"}`);
+      said.push(historyText(rule.active ? "idSwitchedOn" : "idSwitchedOff", { id: rule.id }));
     } else if (ruleText(was) !== ruleText(rule)) {
-      said.push(`${rule.id} edited`);
+      said.push(historyText("idEdited", { id: rule.id }));
     }
   }
   for (const rule of before.rules) {
     if (ruleOf(after, rule.id) === undefined) {
-      said.push(`${rule.id} deleted`);
+      said.push(historyText("idDeleted", { id: rule.id }));
     }
   }
-  return said.length === 0 ? "no change to the text" : said.join(" · ");
+  return said.length === 0 ? historyText("noChange") : said.join(" · ");
 }
 
 /** One save as a history lists it: the revision, what it changed from the save before it, whether it is the text now. */
@@ -250,18 +253,16 @@ export function ruleHistory(revisions: readonly RevisionV1[], id: string): Histo
     let change: string | null = null;
     if (at === 0) {
       if (now !== undefined && (now.origin === "workspace" || now.edited)) {
-        change = now.origin === "workspace" ? "added" : "edited";
+        change = historyText(now.origin === "workspace" ? "added" : "edited");
       }
     } else if (before === undefined && now !== undefined) {
-      change = "added";
+      change = historyText("added");
     } else if (before !== undefined && now === undefined) {
-      change = "deleted";
+      change = historyText("deleted");
     } else if (before !== undefined && now !== undefined && ruleText(before) !== ruleText(now)) {
       change = switchedOnly(before, now)
-        ? `switched ${now.active ? "on" : "off"}`
-        : now.origin === "workspace" || now.edited
-          ? "edited"
-          : "back to shipped";
+        ? historyText(now.active ? "switchedOn" : "switchedOff")
+        : historyText(now.origin === "workspace" || now.edited ? "edited" : "backToShipped");
     }
     if (change !== null) {
       out.push({ change, newest: false, revision });
@@ -280,46 +281,42 @@ export function rulesWithHistory(revisions: readonly RevisionV1[]): ReadonlySet<
 export function byText(by: string): string {
   switch (by) {
     case "user":
-      return "you";
+      return historyText("byUser");
     case "migration":
-      return "the migration";
+      return historyText("byMigration");
     default:
       return by;
   }
 }
 
-function roleCount(n: number): string {
-  return n === 1 ? "1 role" : `${n} roles`;
-}
-
 /** The confirm of part `part`, read by `roles` roles, going back to revision `rev`. */
 export function restoreWords(part: string, rev: number, roles: number) {
   return {
-    button: `Restore for ${roleCount(roles)}`,
-    title: `Restore “${part}” to revision ${rev}?`,
+    button: historyText("restoreFor", { n: roles }),
+    title: historyText("restorePart", { part, rev }),
   };
 }
 
 /** The confirm of rule `rule` of part `part`, read by `roles` roles, going back to revision `rev`. */
 export function restoreRuleWords(rule: string, part: string, rev: number, roles: number) {
   return {
-    button: `Restore for ${roleCount(roles)}`,
-    title: `Restore rule ${rule} of “${part}” to revision ${rev}?`,
+    button: historyText("restoreFor", { n: roles }),
+    title: historyText("restoreRule", { part, rev, rule }),
   };
 }
 
 /** The confirm of shipped part `part`, read by `roles` roles, reading as shipped again: every edit of it dropped. */
 export function resetWords(part: string, roles: number) {
   return {
-    button: `Reset for ${roleCount(roles)}`,
-    title: `Reset “${part}” to its shipped text?`,
+    button: historyText("resetFor", { n: roles }),
+    title: historyText("resetPart", { part }),
   };
 }
 
 /** The confirm of shipped rule `rule` of part `part` reading as shipped again. */
 export function resetRuleWords(rule: string, part: string, roles: number) {
   return {
-    button: `Reset for ${roleCount(roles)}`,
-    title: `Reset rule ${rule} of “${part}” to its shipped text?`,
+    button: historyText("resetFor", { n: roles }),
+    title: historyText("resetRule", { part, rule }),
   };
 }

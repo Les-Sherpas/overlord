@@ -5,11 +5,14 @@ import { reasonParts } from "../notify/words";
 import { usePanel } from "../panel/context";
 import { answerAskOrThrow } from "./answerAsk";
 import { type QuickChoice, quickChoices } from "./needs";
+import { quickAnswerText } from "./quickAnswer.i18n";
 
 /** What a refused answer says beside the ask: the choice, then the reason when it reads as words. */
 export function refusedLine(choice: string, error: unknown): string {
   const { body } = reasonParts(messageOf(error));
-  return body === undefined ? `Couldn't send “${choice}”.` : `Couldn't send “${choice}”: ${body}`;
+  return body === undefined
+    ? quickAnswerText("refused", { choice })
+    : quickAnswerText("refusedBecause", { choice, reason: body });
 }
 
 /**
@@ -32,8 +35,8 @@ export function useQuickAnswer(
     setFailure(null);
     act({
       inline: true,
-      label: `Answered ${ask.session}: ${choice.label}`,
-      pending: `Sending “${choice.label}” to ${ask.session}…`,
+      label: quickAnswerText("answered", { choice: choice.label, session: ask.session }),
+      pending: quickAnswerText("sending", { choice: choice.label, session: ask.session }),
       run: async () => {
         try {
           await answerAskOrThrow(ask, {

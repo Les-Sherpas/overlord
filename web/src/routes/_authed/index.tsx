@@ -10,6 +10,7 @@ import { PageHeader } from "@/components/page/PageHeader";
 import { QueryWait } from "@/components/RouteError";
 import { SessionChat } from "@/features/chat/SessionChat";
 import { NeedsYou } from "@/features/home/NeedsYou";
+import { routesText } from "../-routes.i18n";
 
 /** What a Tickets link carried while it was `/`: a saved view, or Show done. */
 const tasksSearch = viewSearch.extend({ done: z.literal(1).optional().catch(undefined) });
@@ -61,11 +62,14 @@ function NoMain({ project }: { readonly project: string }) {
   const words = useQuery(vocabQuery(project)).data ?? NO_VOCAB;
   return (
     <section className="flex flex-col gap-4">
-      <PageHeader title={`No ${word(words, "main-session")} yet`} />
+      <PageHeader title={routesText("noMainTitle", { mainSession: word(words, "main-session") })} />
       <p className="text-sm text-muted-foreground">
-        No {word(words, "session")} holds that role in this {word(words, "workspace")} yet.{" "}
+        {routesText("noMainBody", {
+          session: word(words, "session"),
+          workspace: word(words, "workspace"),
+        })}{" "}
         <Link className="underline underline-offset-2" search={{ project }} to="/tasks">
-          Open {word(words, "ticket", { many: true, sentence: true })}
+          {routesText("noMainOpen", { tickets: word(words, "ticket", { many: true }) })}
         </Link>
       </p>
       <NeedsYou project={project} />

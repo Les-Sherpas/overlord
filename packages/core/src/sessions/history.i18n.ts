@@ -1,0 +1,36 @@
+import { messages } from "../i18n/messages";
+
+export const historyText = messages({
+  en: {
+    kindBlocked: "Blocked",
+    kindClosed: "Closed",
+    kindCreated: "Created",
+    kindDispatched: "Started",
+    kindMergeTicket: "Merge ticket",
+    kindNote: "Note",
+    kindPrMerged: "Merged",
+    kindPrOpened: "Pull request",
+    kindReassigned: "Reassigned",
+    kindReview: "Review",
+    kindSummary: "Summary revised",
+    kindUnblocked: "Unblocked",
+    today: "Today, {words}",
+    yesterday: "Yesterday, {words}",
+  },
+  fr: {
+    kindBlocked: "Bloquée",
+    kindClosed: "Fermée",
+    kindCreated: "Créée",
+    kindDispatched: "Démarrée",
+    kindMergeTicket: "Jeton de fusion",
+    kindNote: "Note",
+    kindPrMerged: "Fusionnée",
+    kindPrOpened: "Pull request",
+    kindReassigned: "Réaffectée",
+    kindReview: "Relecture",
+    kindSummary: "Résumé révisé",
+    kindUnblocked: "Débloquée",
+    today: "Aujourd'hui, {words}",
+    yesterday: "Hier, {words}",
+  },
+});

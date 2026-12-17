@@ -1,24 +1,25 @@
 import type { UpgradeStatus } from "@overlord/api/client/types.gen";
 import { clockTime, msOf } from "../time";
+import { upgradeText } from "./upgrade.i18n";
 
 /** A release version as the app names it: `0.4.0`, or `none` for an install with no version. */
 export function versionText(version: string | null): string {
-  return version ?? "none";
+  return version ?? upgradeText("none");
 }
 
 /** The upgrade's state in a few words: the rail footer's status line. */
 export function upgradeWord(s: UpgradeStatus): string {
   switch (s.state) {
     case "available":
-      return `Update available · ${versionText(s.target)}`;
+      return upgradeText("available", { version: versionText(s.target) });
     case "failed":
-      return "Upgrade failed";
+      return upgradeText("failed");
     case "running":
-      return "Upgrading…";
+      return upgradeText("running");
     case "current":
-      return "Up to date";
+      return upgradeText("current");
     case "unknown":
-      return "Version unknown";
+      return upgradeText("unknown");
     default:
       return s.state satisfies never;
   }
@@ -34,20 +35,29 @@ export function summary(s: UpgradeStatus): string {
   const target = versionText(s.target);
   switch (s.state) {
     case "available":
-      return `Release ${target} is out; ${versionText(s.installed)} is installed.`;
+      return upgradeText("summaryAvailable", { installed: versionText(s.installed), target });
     case "failed":
-      return `The upgrade to ${target} failed (${(s.outcome ?? "").replace(/^failed: /u, "")}). Upgrade now tries it again.`;
+      return upgradeText("summaryFailed", {
+        outcome: (s.outcome ?? "").replace(/^failed: /u, ""),
+        target,
+      });
     case "running":
-      return `Upgrading to ${target} since ${s.requested_ts === null ? "now" : clockTime(msOf(s.requested_ts))}: the app restarts when it is done.`;
+      return upgradeText("summaryRunning", {
+        since: s.requested_ts === null ? upgradeText("now") : clockTime(msOf(s.requested_ts)),
+        target,
+      });
     case "current":
       // Past the newest release: a dev build, or an update channel that is behind; it is never downgraded.
       return s.latest !== null && s.latest !== s.installed
-        ? `${versionText(s.installed)} is installed, past the newest release, ${s.latest}.`
-        : `${versionText(s.installed)} is the latest release.`;
+        ? upgradeText("summaryPast", { installed: versionText(s.installed), latest: s.latest })
+        : upgradeText("summaryLatest", { installed: versionText(s.installed) });
     case "unknown":
-      return s.installed === null
-        ? `This install names no release version${s.installed_why === null ? "" : ` (${s.installed_why})`}.`
-        : `${s.installed} is installed; no release check has answered yet.`;
+      if (s.installed !== null) {
+        return upgradeText("summaryUnchecked", { installed: s.installed });
+      }
+      return s.installed_why === null
+        ? upgradeText("summaryNoVersion")
+        : upgradeText("summaryNoVersionWhy", { why: s.installed_why });
     default:
       return s.state satisfies never;
   }
@@ -56,10 +66,12 @@ export function summary(s: UpgradeStatus): string {
 /** When GitHub was last asked, and why that check failed. */
 export function checkedLine(s: UpgradeStatus): string {
   if (s.checked_ts === null) {
-    return "GitHub has not been asked yet.";
+    return upgradeText("neverChecked");
   }
-  const at = `Releases checked at ${clockTime(msOf(s.checked_ts))}`;
-  return s.check_error === null ? `${at}.` : `${at}, which failed: ${s.check_error}.`;
+  const time = clockTime(msOf(s.checked_ts));
+  return s.check_error === null
+    ? upgradeText("checkedAt", { time })
+    : upgradeText("checkedFailed", { error: s.check_error, time });
 }
 
 /**

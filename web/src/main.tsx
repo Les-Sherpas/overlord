@@ -8,6 +8,7 @@ import { ThemeProvider } from "next-themes";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { stopIosFocusZoom } from "@/lib/iosFocusZoom";
+import { LanguageTree, startLanguage } from "@/lib/language";
 import { restoreAfterReload } from "@/lib/visitState";
 import { startVisualViewport } from "@/lib/visualViewport";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -56,6 +57,7 @@ if (!root) throw new Error("#root missing from index.html");
 
 captureInstallPrompt();
 restoreAfterReload();
+startLanguage();
 startReading();
 startColourTheme();
 startVisualViewport();
@@ -77,8 +79,10 @@ createRoot(root).render(
           <TooltipProvider delay={300}>
             <ErrorBoundary>
               <QueryClientProvider client={queryClient}>
-                <RouterProvider router={router} />
-                <NotifyLayer />
+                <LanguageTree>
+                  <RouterProvider router={router} />
+                  <NotifyLayer />
+                </LanguageTree>
               </QueryClientProvider>
             </ErrorBoundary>
           </TooltipProvider>

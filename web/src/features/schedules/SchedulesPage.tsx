@@ -23,6 +23,7 @@ import { useDataTable } from "@/features/table/useDataTable";
 import type { InAppLink } from "@/lib/links";
 import { scheduleColumns } from "./columns";
 import { SchedulePanel } from "./SchedulePanel";
+import { schedulesPageText } from "./SchedulesPage.i18n";
 
 /** The Schedules page's view with nothing in its URL: the user's schedules, then the system's, by name. */
 export const SCHEDULES_VIEW: View = {
@@ -61,10 +62,10 @@ function AddSchedule({ onAdd }: { readonly onAdd: () => void }) {
       className={cn(COMPACT_ICON, "@max-3xl/toolbar:text-primary @max-3xl/toolbar:hover:bg-accent")}
       onClick={onAdd}
       size="header"
-      title="Add schedule"
+      title={schedulesPageText("add")}
     >
       <PlusIcon className="@3xl/toolbar:hidden" />
-      <span className="@max-3xl/toolbar:sr-only">Add schedule</span>
+      <span className="@max-3xl/toolbar:sr-only">{schedulesPageText("add")}</span>
     </Button>
   );
 }
@@ -73,7 +74,7 @@ function AddSchedule({ onAdd }: { readonly onAdd: () => void }) {
 function AddScheduleItem({ onAdd }: { readonly onAdd: () => void }) {
   return (
     <DropdownMenuItem onClick={onAdd}>
-      <PlusIcon className="text-primary" /> Add schedule…
+      <PlusIcon className="text-primary" /> {schedulesPageText("addMenu")}
     </DropdownMenuItem>
   );
 }
@@ -82,12 +83,10 @@ function AddScheduleItem({ onAdd }: { readonly onAdd: () => void }) {
 function NoneOfYours({ onAdd }: { readonly onAdd: () => void }) {
   return (
     <div className="flex flex-col items-start gap-2 rounded-xl border border-border bg-card px-4 py-3 text-sm">
-      <p>Nothing of yours runs on a timer yet.</p>
-      <p className="font-mono text-muted-foreground text-xs">
-        every weekday at 9:00 · documentalist · "Summarise yesterday's merged PRs"
-      </p>
+      <p>{schedulesPageText("noneOfYours")}</p>
+      <p className="font-mono text-muted-foreground text-xs">{schedulesPageText("example")}</p>
       <Button onClick={onAdd} variant="outline">
-        <PlusIcon /> Add schedule
+        <PlusIcon /> {schedulesPageText("add")}
       </Button>
     </div>
   );
@@ -153,24 +152,23 @@ export function SchedulesPage({
     empty: {
       action: (
         <Button onClick={add} variant="outline">
-          <PlusIcon /> Add schedule
+          <PlusIcon /> {schedulesPageText("add")}
         </Button>
       ),
-      description:
-        "Nothing runs on a timer yet. Add a schedule to have a role start work at set times.",
+      description: schedulesPageText("emptyDescription"),
       icon: <CalendarClockIcon />,
-      title: "No schedules",
+      title: schedulesPageText("emptyTitle"),
     },
-    groups: [{ id: "kind", label: "Kind" }],
-    label: "Schedules",
+    groups: [{ id: "kind", label: schedulesPageText("kind") }],
+    label: schedulesPageText("title"),
     name: "schedules",
-    noun: (n) => (n === 1 ? "schedule" : "schedules"),
+    noun: (n) => schedulesPageText("noun", { n }),
     onView,
     rowId: (r) => r.id,
     rowOptions: {
       attention: scheduleAttention,
       current: openRow === null ? null : openRow.id,
-      hint: () => "Show its panel",
+      hint: () => schedulesPageText("showPanel"),
       link: (r) => ({ follow: () => show(r.id), href: panel.hrefOf(r.id) }),
       name: (r) => r.label,
     },
@@ -179,7 +177,7 @@ export function SchedulesPage({
       // On a phone the Filter button folds into View, so the title fits beside the toolbar.
       filterInView: true,
       phoneTool: <AddScheduleItem onAdd={add} />,
-      searchLabel: "/ search schedules",
+      searchLabel: schedulesPageText("search"),
       tools: () => <AddSchedule onAdd={add} />,
     },
     view,
@@ -193,7 +191,7 @@ export function SchedulesPage({
           kind="schedule"
           select={show}
           selected={selected}
-          title={adding ? "New schedule" : (openRow?.label ?? "")}
+          title={adding ? schedulesPageText("newSchedule") : (openRow?.label ?? "")}
         >
           {selected === null ? null : (
             <SchedulePanel
@@ -218,12 +216,16 @@ export function SchedulesPage({
             />
           )}
         </ItemSlot>
-        <PageHeader headingRef={heading} title="Schedules" toolbar={list.toolbar} />
+        <PageHeader
+          headingRef={heading}
+          title={schedulesPageText("title")}
+          toolbar={list.toolbar}
+        />
         {mine.error === null ? null : (
-          <Callout title="Your schedules could not be read" tone="fault">
+          <Callout title={schedulesPageText("readFailed")} tone="fault">
             {mine.error}{" "}
             <Button onClick={mine.retry} size="xs" variant="outline">
-              Retry
+              {schedulesPageText("retry")}
             </Button>
           </Callout>
         )}

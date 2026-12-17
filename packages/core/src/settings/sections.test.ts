@@ -5,7 +5,7 @@ import {
   changedRows,
   currentSectionId,
   legacyTarget,
-  OWN_PANES,
+  ownPane,
   PERSONAL_IDS,
   pageSearch,
   paneHeading,
@@ -306,7 +306,7 @@ describe("the Reading pane", () => {
   it("is one of the personal panes, opened by its id", () => {
     expect(PERSONAL_IDS).toContain("reading");
     expect(paneIds([], false).has("reading")).toBe(true);
-    expect(OWN_PANES.reading?.title).toBe("Reading");
+    expect(ownPane("reading")?.title).toBe("Reading");
   });
 
   it("heads the page with its title and its line", () => {

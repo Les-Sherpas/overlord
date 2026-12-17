@@ -1,4 +1,4 @@
-import { DELIVERY_WORDS, type Delivery } from "@overlord/core/chat/delivery";
+import { type Delivery, deliveryWord } from "@overlord/core/chat/delivery";
 import { cn } from "cn";
 import {
   ArrowUpIcon,
@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HintKey } from "./ComposerHint";
+import { cardsText } from "./cards.i18n";
 
 /** Each destination's glyph, wherever the composer draws it: the action, the sigil, the line under the bar. */
 export const DELIVERY_ICONS = {
@@ -48,11 +49,11 @@ export function ActionButton({
   /** What the press does for the checked destination: send, or stop (Stop & send with an empty box). */
   readonly onPress: () => void;
 }) {
-  const word = route === null ? "Send" : DELIVERY_WORDS[route];
+  const word = route === null ? cardsText("send") : deliveryWord(route);
   const Icon = route === null ? ArrowUpIcon : DELIVERY_ICONS[route];
   return (
     <Button
-      aria-label={armed ? "Stop now?" : word}
+      aria-label={armed ? cardsText("stopNow") : word}
       className={cn(
         // A finger's 44px square at least: a narrow row leaves it its icon alone.
         "shrink-0 text-[length:calc(12.5px*var(--type-scale))] font-semibold pointer-coarse:min-w-11 disabled:border-transparent disabled:bg-muted disabled:text-subtle-foreground disabled:opacity-100",
@@ -70,7 +71,8 @@ export function ActionButton({
         }
       }}
       size="compact"
-      title={holding ?? `${word} (Enter)`}
+      title={holding ?? cardsText("withEnter", { word })}
+      // i18n-ignore: variant names
       variant={route === "queue" || route === "stop" ? "outline" : "default"}
     >
       <Icon aria-hidden="true" />

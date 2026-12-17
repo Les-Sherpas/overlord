@@ -16,12 +16,11 @@ import { skillsQuery } from "@overlord/api/settings/skills";
 import { useQuery } from "@tanstack/react-query";
 import { useContext, useState } from "react";
 import { Announce } from "./announce";
+import { marketplacesCoreText } from "./marketplaces.i18n";
 import { outcomeText } from "./plugins";
 
 /** The section id of Settings → Integrations, where the marketplaces are, as the page's URL names it. */
 export const MARKETPLACES_SECTION = "integrations";
-
-const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /**
  * What marketplace `m` provides, in words: its plugins and how many omp installed, the skills omp loads from it (when
@@ -35,31 +34,40 @@ export function marketplaceProvides(
   const installed = m.plugins.flatMap((p) => (p.installed ? [p.installed] : []));
   const said = [
     m.plugins.length === 0
-      ? "No plugin"
-      : `${counted(m.plugins.length, "plugin", "plugins")}, ${installed.length === 0 ? "none" : installed.length} installed`,
+      ? marketplacesCoreText("noPlugin")
+      : marketplacesCoreText(installed.length === 0 ? "pluginsNoneInstalled" : "pluginsInstalled", {
+          installed: installed.length,
+          n: m.plugins.length,
+        }),
   ];
   const fromHere = (skills ?? []).filter((s) => s.source === m.name).length;
   if (fromHere > 0) {
-    said.push(counted(fromHere, "skill", "skills"));
+    said.push(marketplacesCoreText("skills", { n: fromHere }));
   }
   const on = new Set(installed.filter((p) => p.enabled).flatMap((p) => p.mcp_servers));
   const off = new Set(
     installed.flatMap((p) => (p.enabled ? [] : p.mcp_servers)).filter((s) => !on.has(s)),
   );
   const servers = (names: ReadonlySet<string>, state: string) =>
-    `${counted(names.size, "MCP server", "MCP servers")}${state} (${[...names].sort().join(", ")})`;
+    marketplacesCoreText("mcpServers", {
+      n: names.size,
+      names: [...names].sort().join(", "),
+      state,
+    });
   if (on.size > 0) {
     said.push(servers(on, ""));
   }
   if (off.size > 0) {
-    said.push(servers(off, " off"));
+    said.push(servers(off, marketplacesCoreText("mcpServersOff")));
   }
   return said.join(" · ");
 }
 
 /** The line Skills and Plugins show above their list, before the link to Settings → Integrations, where the marketplaces are. */
 export function fromMarketplaces(count: number): string {
-  return `From ${count === 0 ? "no marketplace" : counted(count, "marketplace", "marketplaces")}`;
+  return count === 0
+    ? marketplacesCoreText("fromNone")
+    : marketplacesCoreText("fromCount", { n: count });
 }
 
 /** How many of `marketplaces` the skills omp loads come from. */

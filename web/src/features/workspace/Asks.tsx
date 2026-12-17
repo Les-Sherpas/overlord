@@ -7,9 +7,11 @@ import { Section } from "@/components/panel/Section";
 import { SessionLink } from "@/components/panel/SessionLink";
 import { Button } from "@/components/ui/button";
 import { usePageKeys, useSingleKeys } from "@/lib/keys";
+import { workspaceText } from "./workspace.i18n";
 
 /** The key that opens the oldest ask from anywhere on the page. */
 const ANSWER_KEY = "a";
+const ANSWER_HINT_ID = "panel-answer-key";
 
 /**
  * The `ask` forms waiting on the user, oldest first, each answered in the ask dialog: their own queue, so the section sits on
@@ -44,12 +46,13 @@ export function Asks({
     return null;
   }
   return (
-    <Section anchor="panel-asks" count={asks.length} title="Asks" tone="accent">
+    <Section anchor="panel-asks" count={asks.length} title={workspaceText("asks")} tone="accent">
       <ul className="flex flex-col divide-y divide-accent-border text-sm">
         {asks.map((ask, i) => {
           const summary = askSummary(ask.html);
           const oldest = i === 0;
           const task = taskOf?.(ask.session) ?? null;
+          const variant = oldest ? "default" : "outline";
           return (
             <li className="flex items-center gap-3 py-2" key={ask.id}>
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -72,24 +75,28 @@ export function Asks({
                 <span className="line-clamp-2 break-words text-muted-foreground">{summary}</span>
               </div>
               <Button
-                aria-describedby={oldest && shortcut ? "panel-answer-key" : undefined}
+                aria-describedby={oldest && shortcut ? ANSWER_HINT_ID : undefined}
                 aria-keyshortcuts={oldest && shortcut ? ANSWER_KEY.toUpperCase() : undefined}
-                aria-label={`Answer ${ask.session}${task === null ? "" : ` (${task})`}`}
+                aria-label={
+                  task === null
+                    ? workspaceText("answerSession", { session: ask.session })
+                    : workspaceText("answerSessionTask", { session: ask.session, task })
+                }
                 className="pointer-coarse:h-11"
                 onClick={() => answer(ask)}
                 size="sm"
-                title={oldest && shortcut ? "Answer the oldest ask (A)" : undefined}
-                variant={oldest ? "default" : "outline"}
+                title={oldest && shortcut ? workspaceText("answerOldest") : undefined}
+                variant={variant}
               >
-                Answer
+                {workspaceText("answer")}
               </Button>
             </li>
           );
         })}
       </ul>
       {shortcut ? (
-        <p className="sr-only" id="panel-answer-key">
-          Oldest ask. Press A anywhere on the page to open it.
+        <p className="sr-only" id={ANSWER_HINT_ID}>
+          {workspaceText("oldestHint")}
         </p>
       ) : null}
     </Section>

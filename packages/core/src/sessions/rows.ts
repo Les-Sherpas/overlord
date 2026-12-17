@@ -9,6 +9,7 @@ import type {
 import { agoPast } from "../time";
 import { type Activity, activityOf } from "./activity";
 import { attentionRank } from "./attention";
+import { sessionRowsText } from "./rows.i18n";
 import {
   isCurrent,
   isOpen,
@@ -75,18 +76,18 @@ export function subjectRow(
 }
 
 /** What stopped a held state, by what its ticket waits on; any other wait reads "it paused". */
-const HELD_BY: Partial<Record<WaitingOn["kind"], string>> = {
-  queued: "it was queued",
-  session_gone: "its session left",
-  unassigned: "its session let it go",
-  wait: "it parked",
+const HELD_BY: Partial<Record<WaitingOn["kind"], Parameters<typeof sessionRowsText>[0]>> = {
+  queued: "queued",
+  session_gone: "sessionGone",
+  unassigned: "unassigned",
+  wait: "parked",
 };
 
 /** A held state's mark: when it was last read true, and what stopped it ("as of 2 hours ago, before it parked"). */
 export function heldMark(s: TableTicket, now: number): string {
   const at = s.watcher?.last_ok ?? s.watcher?.state?.updated_at;
-  const by = (s.waiting === undefined ? undefined : HELD_BY[s.waiting.kind]) ?? "it paused";
-  return `as of ${agoPast(at, now)}, before ${by}`;
+  const by = (s.waiting === undefined ? undefined : HELD_BY[s.waiting.kind]) ?? "paused";
+  return sessionRowsText("heldMark", { ago: agoPast(at, now), by: sessionRowsText(by) });
 }
 
 /** A row's state as its chip draws it: what a live change compares, and what it keeps of the chip it replaced. */

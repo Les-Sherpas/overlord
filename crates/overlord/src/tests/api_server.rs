@@ -276,6 +276,7 @@ async fn snapshot_is_the_panel_read_plus_dismissals() {
         "dismissed",
         "host_alerts",
         "interval",
+        "language",
         "main_now",
         "researchers",
         "sections",

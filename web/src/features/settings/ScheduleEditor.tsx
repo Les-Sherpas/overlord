@@ -30,6 +30,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { isOneOf } from "@/lib/oneOf";
 import { ScheduleBuilder } from "./ScheduleBuilder";
+import { scheduleEditorText } from "./ScheduleEditor.i18n";
 
 const EDITOR_TABS: readonly EditorTab[] = ["builder", "advanced"];
 
@@ -46,6 +47,8 @@ function EditorBody({
   const editor = useScheduleEditor({ now, onSaved: onClose, project, row });
   const errorId = useId();
   const canSave = editor.error === null && editor.changed && !editor.saving;
+  const textId = `${errorId}-text`;
+  const hintId = `${errorId}-hint`;
   return (
     <form
       className="flex flex-col gap-4"
@@ -59,10 +62,15 @@ function EditorBody({
     >
       <DialogHeader>
         <DialogTitle>
-          Edit schedule <span className="font-mono text-(length:--text-sm)">{row.label}</span>
+          {scheduleEditorText.rich("title", {
+            name: () => <span className="font-mono text-(length:--text-sm)">{row.label}</span>,
+          })}
         </DialogTitle>
         <DialogDescription>
-          {description(row)} Times are {SCHEDULE_ZONE}.
+          {scheduleEditorText("description", {
+            description: description(row),
+            zone: SCHEDULE_ZONE,
+          })}
         </DialogDescription>
       </DialogHeader>
       <Tabs
@@ -70,45 +78,45 @@ function EditorBody({
         value={editor.tab}
       >
         <TabsList>
-          <TabsTrigger value="builder">Guided</TabsTrigger>
-          <TabsTrigger value="advanced">Advanced</TabsTrigger>
+          <TabsTrigger value="builder">{scheduleEditorText("guided")}</TabsTrigger>
+          <TabsTrigger value="advanced">{scheduleEditorText("advanced")}</TabsTrigger>
         </TabsList>
         <TabsContent className="pt-2" value="builder">
           <ScheduleBuilder editor={editor} />
         </TabsContent>
         <TabsContent className="flex flex-col gap-1.5 pt-2" value="advanced">
-          <label className="text-muted-foreground text-xs" htmlFor={`${errorId}-text`}>
-            Cron expression
+          <label className="text-muted-foreground text-xs" htmlFor={textId}>
+            {scheduleEditorText("cronExpression")}
           </label>
           <Input
-            aria-describedby={`${errorId}-hint`}
+            aria-describedby={hintId}
             aria-invalid={editor.error !== null}
             autoCapitalize="none"
             autoComplete="off"
             autoCorrect="off"
             className="font-mono"
-            id={`${errorId}-text`}
+            id={textId}
             onChange={(e) => editor.setText(e.target.value)}
             spellCheck={false}
             value={editor.text}
           />
-          <p className="text-muted-foreground text-xs" id={`${errorId}-hint`}>
-            Five fields: minute hour day month weekday. Join several schedules with “;”.
+          <p className="text-muted-foreground text-xs" id={hintId}>
+            {scheduleEditorText("hint")}
           </p>
         </TabsContent>
       </Tabs>
       <Summary editor={editor} />
       {editor.saveError === undefined ? null : (
-        <Callout title="Not saved" tone="fault">
+        <Callout title={scheduleEditorText("notSaved")} tone="fault">
           {editor.saveError}
         </Callout>
       )}
       <DialogFooter>
         <Button onClick={onClose} type="button" variant="outline">
-          Cancel
+          {scheduleEditorText("cancel")}
         </Button>
         <Button disabled={!canSave} type="submit">
-          {editor.saving ? "Saving…" : "Save"}
+          {scheduleEditorText(editor.saving ? "saving" : "save")}
         </Button>
       </DialogFooter>
     </form>
@@ -120,7 +128,7 @@ function Summary({ editor }: { readonly editor: ScheduleEditorState }) {
   const now = useNowEvery(AGE_STEP_MS);
   return (
     <section
-      aria-label="What it means"
+      aria-label={scheduleEditorText("meaning")}
       className="flex flex-col gap-2 rounded-lg border bg-muted/40 p-3"
     >
       <p
@@ -132,9 +140,11 @@ function Summary({ editor }: { readonly editor: ScheduleEditorState }) {
       </p>
       {editor.error === null ? (
         <>
-          <h3 className="font-medium text-muted-foreground text-xs">Next runs</h3>
+          <h3 className="font-medium text-muted-foreground text-xs">
+            {scheduleEditorText("nextRuns")}
+          </h3>
           {editor.never ? (
-            <p className="text-muted-foreground text-sm">Never: no date matches this schedule.</p>
+            <p className="text-muted-foreground text-sm">{scheduleEditorText("never")}</p>
           ) : (
             <ol className="gap-x-6 text-sm tabular-nums sm:columns-2">
               {editor.runs.map((run) => (

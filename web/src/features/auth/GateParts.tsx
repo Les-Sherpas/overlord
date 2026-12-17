@@ -9,6 +9,7 @@ import type { ReactNode } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { authText } from "./auth.i18n";
 
 /** A full-width action whose label wraps rather than clips under large text on a narrow phone. */
 export const ACTION =
@@ -31,7 +32,7 @@ export function Trouble({ id, trouble }: { readonly id?: string; readonly troubl
       {trouble.detail === null ? null : (
         <details className="w-full text-xs">
           <summary className="cursor-pointer py-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center">
-            Details
+            {authText("details")}
           </summary>
           <p className="font-mono break-words text-muted-foreground">{trouble.detail}</p>
         </details>
@@ -44,7 +45,7 @@ export function Trouble({ id, trouble }: { readonly id?: string; readonly troubl
 export function Busy({ waiting }: { readonly waiting: boolean }) {
   return (
     <p aria-live="polite" className="sr-only">
-      {waiting ? "Signing in." : ""}
+      {waiting ? authText("signingInStatus") : ""}
     </p>
   );
 }

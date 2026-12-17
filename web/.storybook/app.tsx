@@ -5,7 +5,9 @@
  */
 
 import { client } from "@overlord/api/client/client.gen";
-import { NO_VOCAB } from "@overlord/api/vocab";
+import { NO_VOCAB, type Vocab } from "@overlord/api/vocab";
+import { currentLanguage } from "@overlord/core/i18n/language";
+import { VOCAB_FR } from "@overlord/core/i18n/vocabFr";
 import { Ctx } from "@overlord/core/panel/context";
 import type { Decorator } from "@storybook/react-vite";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -43,6 +45,32 @@ function isAnswer(value: unknown): value is Answer {
   );
 }
 
+/** The vocabulary's French defaults, as overlordd answers them to a French panel. */
+export function frenchVocab(): Vocab {
+  return Object.fromEntries(
+    Object.entries(VOCAB_FR).map(([id, text]) => {
+      const [one = id, many = `${one}s`] = text.split("|");
+      return [id, { many, one }];
+    }),
+  );
+}
+
+/**
+ * A fixture as overlordd answers it in the toolbar's language: a French panel's snapshot carries `language: "fr"` and
+ * the French default words, the fixture's own English defaults standing in for none of them.
+ */
+function inLanguage(route: string, body: unknown): unknown {
+  if (
+    route !== "GET /api/snapshot" ||
+    currentLanguage() !== "fr" ||
+    typeof body !== "object" ||
+    body === null
+  ) {
+    return body;
+  }
+  return { ...body, language: "fr", vocab: frenchVocab() };
+}
+
 /** Answers from `api`; any other request gets a 404 naming it, so a missing fixture shows and never goes out. */
 function fakeFetch(api: Api): typeof fetch {
   return async (input, init) => {
@@ -55,7 +83,9 @@ function fakeFetch(api: Api): typeof fetch {
     if (hit === NEVER_ANSWERED) {
       return new Promise<Response>(() => undefined);
     }
-    return isAnswer(hit) ? Response.json(hit.body, { status: hit.status }) : Response.json(hit);
+    return isAnswer(hit)
+      ? Response.json(inLanguage(route, hit.body), { status: hit.status })
+      : Response.json(inLanguage(route, hit));
   };
 }
 

@@ -9,6 +9,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { composerText } from "./composer.i18n";
 
 /** The yes a `/new` waits on when the session holds a ticket: its agent starts over without that ticket's context. */
 export function NewConversationDialog({
@@ -23,14 +24,14 @@ export function NewConversationDialog({
     <AlertDialog onOpenChange={setConfirming} open={confirming}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Start a new conversation with {session}?</AlertDialogTitle>
+          <AlertDialogTitle>{composerText("newTitle", { session })}</AlertDialogTitle>
           <AlertDialogDescription>
-            {session} loses its context for {ticket}: it starts over from its brief.
+            {composerText("newBody", { session, ticket: ticket ?? "" })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <Button onClick={confirm}>Start new</Button>
+          <AlertDialogCancel>{composerText("cancel")}</AlertDialogCancel>
+          <Button onClick={confirm}>{composerText("startNewButton")}</Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

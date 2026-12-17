@@ -16,6 +16,7 @@ import { useIsMobile } from "@/components/ui/use-mobile";
 import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { QuestionsList } from "./QuestionsList";
+import { questionsText } from "./questions.i18n";
 
 /** The list's popup at the desk: elevation 2, its own scroll under a height cap. */
 const DESK_POPUP =
@@ -71,15 +72,20 @@ function QuestionsMenu({
         <Popover.Trigger
           render={
             <Button
-              aria-label={warn ? `${count} ${waiting.label} waiting on you` : "Questions"}
+              aria-label={
+                warn
+                  ? questionsText("waiting", { count, items: waiting.label })
+                  : questionsText("questions")
+              }
               className={cn(
                 "shrink-0",
                 warn
                   ? "border-warn-border bg-warn-soft text-warn hover:border-warn-border hover:bg-warn-border/50 hover:text-warn aria-expanded:bg-warn-border/50 aria-expanded:text-warn"
                   : "text-muted-foreground",
               )}
+              // i18n-ignore: button sizes
               size={warn ? "header" : "icon-header"}
-              title="Questions"
+              title={questionsText("questions")}
               variant="outline"
             />
           }
@@ -94,12 +100,12 @@ function QuestionsMenu({
             {...(phone ? SHEET_POSITION : { align: "end", side: "bottom", sideOffset: 4 })}
           >
             <Popover.Popup
-              aria-label="Questions"
+              aria-label={questionsText("questions")}
               className={cn(DESK_POPUP, phone && SHEET_POPUP, phone && "overflow-y-auto")}
             >
               {phone ? (
                 <Popover.Title className="px-3 pt-2 pb-1 text-sm font-semibold">
-                  Questions
+                  {questionsText("questions")}
                 </Popover.Title>
               ) : null}
               <QuestionsList

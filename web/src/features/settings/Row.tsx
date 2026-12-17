@@ -54,6 +54,7 @@ import { AddSecretControl, SecretControl } from "./controls/SecretControl";
 import { SwitchControl } from "./controls/SwitchControl";
 import { TextControl } from "./controls/TextControl";
 import { VocabControl } from "./controls/VocabControl";
+import { rowText } from "./Row.i18n";
 import { SourceIconButton } from "./SourceIconButton";
 import { Ticks } from "./Ticks";
 
@@ -159,6 +160,8 @@ export const Row = memo(function Row({
   const detail = envNote(row);
   const asks = row.direct === true && editable(row) && !quietAsk;
   const restarts = row.applies === "restart";
+  const descId = `${id}-desc`;
+  const restId = `${id}-rest`;
   return (
     <li className="@container flex flex-col gap-1.5 px-4 py-3.5" data-setting={row.id} ref={item}>
       {/* Wide enough, a grid: the text in the flexible column, every row's control in one fixed column beside it. */}
@@ -188,17 +191,19 @@ export const Row = memo(function Row({
             </div>
             {row.changed || asks || restarts ? (
               <div className="flex flex-wrap items-center gap-x-3 text-2xs text-muted-foreground">
-                {row.changed ? <span className="font-medium text-primary">Changed</span> : null}
+                {row.changed ? (
+                  <span className="font-medium text-primary">{rowText("changed")}</span>
+                ) : null}
                 {asks ? (
                   <span className="inline-flex items-center gap-1">
                     <LockIcon aria-hidden="true" className="size-3" />
-                    Asks to confirm
+                    {rowText("asksToConfirm")}
                   </span>
                 ) : null}
                 {restarts ? (
                   <span className="inline-flex items-center gap-1">
                     <RefreshCwIcon aria-hidden="true" className="size-3" />
-                    On restart
+                    {rowText("onRestart")}
                   </span>
                 ) : null}
               </div>
@@ -206,17 +211,17 @@ export const Row = memo(function Row({
             {text === "" ? null : (
               <p
                 className="max-w-[40rem] font-sans text-pretty text-(length:--text-sm) text-muted-foreground leading-snug [overflow-wrap:break-word]"
-                id={`${id}-desc`}
+                id={descId}
               >
                 <Ticks text={head} />
               </p>
             )}
             {rest === "" ? null : (
               <details className="group/details text-muted-foreground text-xs">
-                <summary className={SUMMARY}>More</summary>
+                <summary className={SUMMARY}>{rowText("more")}</summary>
                 <p
                   className="max-w-[40rem] pb-1 font-sans text-pretty text-(length:--text-sm) leading-snug [overflow-wrap:break-word]"
-                  id={`${id}-rest`}
+                  id={restId}
                 >
                   <Ticks text={rest} />
                 </p>
@@ -238,7 +243,7 @@ export const Row = memo(function Row({
             {row.sealed ? <Sealed project={project} sealed={row.sealed} /> : null}
             {detail === "" ? null : (
               <details className="group/details text-muted-foreground text-xs">
-                <summary className={SUMMARY}>Details</summary>
+                <summary className={SUMMARY}>{rowText("details")}</summary>
                 <p className="pb-1">{detail}</p>
               </details>
             )}
@@ -263,11 +268,11 @@ export const Row = memo(function Row({
           <div className="flex min-w-8 shrink-0 justify-end">
             {state.resettable ? (
               <Button
-                aria-label={`Reset ${row.label}`}
+                aria-label={rowText("reset", { name: row.label })}
                 disabled={state.writing}
                 onClick={state.requestReset}
                 size="icon"
-                title={`Reset to ${defaultLabel(row)}`}
+                title={rowText("resetTo", { value: defaultLabel(row) })}
                 variant="ghost"
               >
                 <RotateCcw />
@@ -275,11 +280,11 @@ export const Row = memo(function Row({
             ) : null}
             {state.removable ? (
               <Button
-                aria-label={`Remove ${row.label}`}
+                aria-label={rowText("removeName", { name: row.label })}
                 disabled={state.writing || state.removePending}
                 onClick={() => state.setRemoving(true)}
                 size="icon"
-                title="Remove from the list"
+                title={rowText("removeFromList")}
                 variant="ghost"
               >
                 <Trash2 />
@@ -289,12 +294,14 @@ export const Row = memo(function Row({
         </div>
       </div>
       {warning !== "" && warningIsCallout(row) ? (
-        <Callout id={ids.warn} title="Important" tone="note">
+        <Callout id={ids.warn} title={rowText("important")} tone="note">
           <Ticks text={warning} />
         </Callout>
       ) : null}
       {state.saved ? (
-        <p className="text-muted-foreground text-sm">Saved · {state.restart}</p>
+        <p className="text-muted-foreground text-sm">
+          {rowText("saved", { restart: state.restart })}
+        </p>
       ) : null}
       {state.error === null ? null : (
         <Callout
@@ -304,9 +311,9 @@ export const Row = memo(function Row({
               state.dismissError();
               focusControl();
             },
-            label: "Dismiss the error",
+            label: rowText("dismissError"),
           }}
-          title="Not saved"
+          title={rowText("notSaved")}
           tone="fault"
         >
           {state.error}
@@ -352,6 +359,7 @@ function ConfirmDialog({
   readonly row: SettingRow;
   readonly warning: string;
 }) {
+  const tone = warning === "" ? "default" : "destructive";
   return (
     <AlertDialog onOpenChange={(open) => (open ? null : onCancel())} open={asking !== null}>
       {/* Back on the row's control once answered: a choice asked from its list has no opener left to go back to. */}
@@ -374,8 +382,8 @@ function ConfirmDialog({
           )}
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <Button onClick={onConfirm} variant={warning === "" ? "default" : "destructive"}>
+          <AlertDialogCancel>{rowText("cancel")}</AlertDialogCancel>
+          <Button onClick={onConfirm} variant={tone}>
             {asking?.verb ?? ""}
           </Button>
         </AlertDialogFooter>
@@ -397,22 +405,20 @@ function RemoveDialog({
   readonly onRemove: () => void;
 }) {
   const running = row.toggle?.enabled === true;
+  const tone = running ? "destructive" : "default";
   return (
     <AlertDialog onOpenChange={onOpenChange} open={open}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Remove {row.label}?</AlertDialogTitle>
+          <AlertDialogTitle>{rowText("removeTitle", { name: row.label })}</AlertDialogTitle>
           <AlertDialogDescription>
-            {running
-              ? "It is on: Remove turns it off first, as its switch would, then takes it off the list."
-              : "It comes off the list."}{" "}
-            Add puts it back.
+            {rowText(running ? "removeRunning" : "removeComesOff")}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <Button onClick={onRemove} variant={running ? "destructive" : "default"}>
-            {running ? "Turn off and remove" : "Remove"}
+          <AlertDialogCancel>{rowText("cancel")}</AlertDialogCancel>
+          <Button onClick={onRemove} variant={tone}>
+            {rowText(running ? "turnOffAndRemove" : "remove")}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -467,13 +473,13 @@ function Sealed({
   const who = readers(sealed);
   const when = history(sealed);
   const hasActiveReader = sealed.usedBy.some((u) => u.active);
-  let state = <Badge variant="secondary">not set</Badge>;
+  let state = <Badge variant="secondary">{rowText("notSet")}</Badge>;
   if (sealed.stored && !keyOk && hasActiveReader) {
-    state = <Badge variant="secondary">set · can't be read</Badge>;
+    state = <Badge variant="secondary">{rowText("setUnreadable")}</Badge>;
   } else if (sealed.stored) {
-    state = <Badge variant="secondary">set · {mask(sealed.hint)}</Badge>;
+    state = <Badge variant="secondary">{rowText("set", { mask: mask(sealed.hint) })}</Badge>;
   } else if (needed(sealed)) {
-    state = <Badge variant="secondary">not set · needed</Badge>;
+    state = <Badge variant="secondary">{rowText("notSetNeeded")}</Badge>;
   }
   return (
     <div className="flex flex-col items-start gap-0.5 text-sm">

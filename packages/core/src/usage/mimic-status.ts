@@ -5,6 +5,8 @@
  * word. Changed only where this tree's lint asks (no non-null assertion, braces, formatting); change Mimic first, then copy
  * the change here.
  */
+import { locale } from "../i18n/language";
+import { usageCoreText } from "./usageCore.i18n";
 
 const HOUR_MS = 3_600_000;
 /** Under this risk the model's outlook says nothing. */
@@ -100,16 +102,16 @@ export type Status = {
 export function countdown(ms: number): string {
   const minutes = Math.floor(ms / 60_000);
   if (minutes < 1) {
-    return "<1m";
+    return usageCoreText("countdownUnderMinute");
   }
   if (minutes < 60) {
-    return `${minutes}m`;
+    return usageCoreText("countdownMinutes", { minutes });
   }
   const hours = Math.floor(minutes / 60);
   if (hours < 24) {
-    return `${hours}h ${minutes % 60}m`;
+    return usageCoreText("countdownHours", { hours, minutes: minutes % 60 });
   }
-  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+  return usageCoreText("countdownDays", { days: Math.floor(hours / 24), hours: hours % 24 });
 }
 
 /** The fallback provider serving requests now, or null. Locked: the last one that served, while a provider is up.
@@ -141,24 +143,36 @@ function head(status: Status): Part {
   const serving = fallbackInUse(status, locked);
   if (serving) {
     const reasons = locked ? why : tags([serving.reasonLabel]);
-    return { text: `fallback: ${serving.provider}${reasons}`, color: "warning" };
+    return {
+      text: usageCoreText("fallback", { provider: serving.provider, reasons }),
+      color: "warning",
+    };
   }
   if (locked) {
     return status.fallbackReady
-      ? { text: `all seats blocked${why}, fallback available`, color: "warning" }
-      : { text: `incompatible${why}`, color: "error" };
+      ? { text: usageCoreText("allSeatsBlocked", { why }), color: "warning" }
+      : { text: usageCoreText("incompatible", { why }), color: "error" };
   }
+  // i18n-ignore: Mimic's own name
   return { text: "mimic", color: "success" };
 }
 
 /** The pace, against the sustainable one when the short pace is over it. */
 function pacePart(short: number, sustainable: number | null): Part {
+  const tenths = new Intl.NumberFormat(locale(), {
+    maximumFractionDigits: 1,
+    minimumFractionDigits: 1,
+    useGrouping: false,
+  });
   return sustainable !== null && sustainable > 0 && short > sustainable
     ? {
-        text: `${short.toFixed(1)}× pace, keep under ${sustainable.toFixed(1)}×`,
+        text: usageCoreText("paceOver", {
+          pace: tenths.format(short),
+          sustainable: tenths.format(sustainable),
+        }),
         color: "warning",
       }
-    : { text: `${short.toFixed(1)}× pace`, color: "muted" };
+    : { text: usageCoreText("pace", { pace: tenths.format(short) }), color: "muted" };
 }
 
 type Usage = NonNullable<Status["usage"]>;
@@ -169,58 +183,69 @@ function lockoutPart(usage: Usage, now: number): Part {
   const ready = prediction?.state === "ready" ? prediction : null;
   const risk = ready?.pLockout ?? 0;
   const lockoutText = (at: number, length: string): string =>
-    `lockout in ${countdown(at - now)}${length === "" ? "" : ` for ${length}`}`;
+    length === ""
+      ? usageCoreText("lockoutIn", { countdown: countdown(at - now) })
+      : usageCoreText("lockoutInFor", { countdown: countdown(at - now), length });
   if (ready) {
     if (risk >= RISK_FLOOR && ready.atP50 !== null) {
       const length = ready.forHoursP50 === null ? "" : countdown(ready.forHoursP50 * HOUR_MS);
       return {
-        text: `${lockoutText(ready.atP50, length)} (${Math.round(risk * 100)}%)`,
+        text: usageCoreText("lockoutRisk", {
+          lockout: lockoutText(ready.atP50, length),
+          risk: Math.round(risk * 100),
+        }),
         color: "warning",
       };
     }
-    return { text: "no lockout", color: "muted" };
+    return { text: usageCoreText("noLockout"), color: "muted" };
   }
   if (lockout) {
     const length = lockout.back === null ? "" : countdown(lockout.back - lockout.at);
     return { text: lockoutText(lockout.at, length), color: "warning" };
   }
-  return { text: "no lockout", color: "muted" };
+  return { text: usageCoreText("noLockout"), color: "muted" };
 }
 
 /** The line, as coloured parts; `null` is a daemon that did not answer. */
 export function parts(status: Status | null, now: number): Part[] {
   if (!status) {
-    return [{ text: "mimic off", color: "dim" }];
+    return [{ text: usageCoreText("mimicOff"), color: "dim" }];
   }
   if (status.restoring) {
-    return [{ text: "mimic starting…", color: "muted" }];
+    return [{ text: usageCoreText("mimicStarting"), color: "muted" }];
   }
   if (!status.proxyRunning) {
-    return [{ text: "mimic stopped", color: "dim" }];
+    return [{ text: usageCoreText("mimicStopped"), color: "dim" }];
   }
   const usage = status.usage;
   if (!usage) {
-    return [head(status), { text: "no usage yet", color: "muted" }];
+    return [head(status), { text: usageCoreText("noUsage"), color: "muted" }];
   }
 
   const line: Part[] = [head(status)];
   const { pool, projection, pace } = usage;
   const used = Math.round(pool.usedPct);
-  line.push({ text: `${pool.approx ? "≈" : ""}${100 - used}% left`, color: gauge(used) });
+  line.push({
+    text: usageCoreText(pool.approx ? "leftApprox" : "left", { pct: 100 - used }),
+    color: gauge(used),
+  });
   if (pool.staleSince !== null) {
-    line.push({ text: "usage data stale", color: "warning" });
+    line.push({ text: usageCoreText("stale"), color: "warning" });
     return line;
   }
   // Fresh reports but no rate claimed: too few readings yet.
   if (pace.short === null) {
-    line.push({ text: "learning usage patterns", color: "wave" });
+    line.push({ text: usageCoreText("learning"), color: "wave" });
     return line;
   }
   // From the first rate on, early and firm figures read the same: the switch to a full history is silent.
   if (projection.usedPctAtReset !== null && projection.at !== null) {
     const ms = projection.at - now;
     line.push({
-      text: `${100 - Math.round(projection.usedPctAtReset)}% in ${countdown(ms)}`,
+      text: usageCoreText("leftIn", {
+        countdown: countdown(ms),
+        pct: 100 - Math.round(projection.usedPctAtReset),
+      }),
       color: resetTint(ms),
     });
   }

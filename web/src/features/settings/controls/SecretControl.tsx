@@ -5,7 +5,7 @@
 
 import type { SettingRow } from "@overlord/api/client/types.gen";
 import { loses } from "@overlord/core/settings/rows";
-import { SECRET_SCOPES, useAddSecret, useSecretControl } from "@overlord/core/settings/secret";
+import { secretScopes, useAddSecret, useSecretControl } from "@overlord/core/settings/secret";
 import { type ReactNode, useId, useState } from "react";
 import { Callout } from "@/components/panel/Callout";
 import {
@@ -35,6 +35,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { controlsText } from "./controls.i18n";
 
 type Sealed = NonNullable<SettingRow["sealed"]>;
 
@@ -62,18 +63,20 @@ function DeleteDialog({
     <AlertDialog onOpenChange={onOpenChange} open={open}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Delete {named}</AlertDialogTitle>
-          <AlertDialogDescription>{loses(sealed)} Its history stays.</AlertDialogDescription>
+          <AlertDialogTitle>{controlsText("deleteNamed", { name: named })}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {controlsText("historyStays", { loses: loses(sealed) })}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         {error === null ? null : (
-          <Callout className="max-w-none" title="Not deleted" tone="fault">
+          <Callout className="max-w-none" title={controlsText("notDeleted")} tone="fault">
             {error}
           </Callout>
         )}
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogCancel>{controlsText("cancel")}</AlertDialogCancel>
           <Button disabled={pending} onClick={onDelete} variant="destructive">
-            Delete
+            {controlsText("delete")}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -91,11 +94,11 @@ export function SecretControl({ row, project }: SecretProps) {
   return (
     <div className="flex flex-wrap gap-3">
       <Button onClick={secret.openSet} size="sm" variant="outline">
-        {sealed.stored ? "Rotate value…" : "Set value…"}
+        {controlsText(sealed.stored ? "rotateValue" : "setValue")}
       </Button>
       {sealed.stored ? (
         <Button onClick={secret.openDelete} size="sm" variant="ghost">
-          Delete…
+          {controlsText("deleteEllipsis")}
         </Button>
       ) : null}
       <ValueDialog
@@ -105,7 +108,7 @@ export function SecretControl({ row, project }: SecretProps) {
         open={secret.open === "set"}
         pending={secret.savePending}
         save={secret.saveValue}
-        title={`${sealed.stored ? "Rotate" : "Set"} ${named}`}
+        title={controlsText(sealed.stored ? "rotateNamed" : "setNamed", { name: named })}
       />
       <DeleteDialog
         error={secret.deleteError}
@@ -125,6 +128,10 @@ export function AddSecretControl({ row, project }: SecretProps) {
   const add = useAddSecret(row, project);
   const { name, nameBad, scope } = add;
   const id = useId();
+  const scopeId = `${id}-scope`;
+  const nameId = `${id}-name`;
+  const ruleId = `${id}-rule`;
+  const scopes = secretScopes();
   return (
     <>
       <Button disabled={!row.key} onClick={add.openDialog} size="sm" variant="outline">
@@ -138,15 +145,15 @@ export function AddSecretControl({ row, project }: SecretProps) {
         open={add.open}
         pending={add.savePending}
         save={add.saveValue}
-        title="Add a secret"
+        title={controlsText("addSecret")}
       >
         <div className="flex flex-wrap gap-2">
           <div className="flex flex-col gap-1.5">
-            <span className="font-medium text-sm" id={`${id}-scope`}>
-              Scope
+            <span className="font-medium text-sm" id={scopeId}>
+              {controlsText("scope")}
             </span>
             <Select
-              items={SECRET_SCOPES}
+              items={scopes}
               onValueChange={(value) => {
                 if (value !== null) {
                   add.setScope(value);
@@ -154,11 +161,11 @@ export function AddSecretControl({ row, project }: SecretProps) {
               }}
               value={scope}
             >
-              <SelectTrigger aria-labelledby={`${id}-scope`}>
+              <SelectTrigger aria-labelledby={scopeId}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {SECRET_SCOPES.map((s) => (
+                {scopes.map((s) => (
                   <SelectItem key={s.value} value={s.value}>
                     {s.label}
                   </SelectItem>
@@ -167,25 +174,26 @@ export function AddSecretControl({ row, project }: SecretProps) {
             </Select>
           </div>
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <label className="font-medium text-sm" htmlFor={`${id}-name`}>
-              Name
+            <label className="font-medium text-sm" htmlFor={nameId}>
+              {controlsText("name")}
             </label>
             <Input
               autoCapitalize="characters"
               autoComplete="off"
               autoCorrect="off"
-              aria-describedby={`${id}-rule`}
+              aria-describedby={ruleId}
               aria-invalid={nameBad}
               className="font-mono"
-              id={`${id}-name`}
+              id={nameId}
               onChange={(e) => add.setName(e.target.value)}
+              // i18n-ignore: an environment variable name, the same in every language
               placeholder="NTFY_TOKEN"
               spellCheck={false}
               value={name}
             />
           </div>
-          <p className="w-full text-muted-foreground text-xs" id={`${id}-rule`}>
-            Capitals, digits and _, starting with a capital.
+          <p className="w-full text-muted-foreground text-xs" id={ruleId}>
+            {controlsText("nameRule")}
           </p>
         </div>
       </ValueDialog>
@@ -246,26 +254,28 @@ function ValueDialog({
           {children}
           <div className="flex flex-col gap-1.5">
             <label className="font-medium text-sm" htmlFor={id}>
-              Value
+              {controlsText("value")}
             </label>
             <Input
               autoComplete="off"
               id={id}
               onChange={(e) => setValue(e.target.value)}
-              placeholder="Paste the value"
+              placeholder={controlsText("pasteValue")}
               type="password"
               value={value}
             />
           </div>
           {error === null ? null : (
-            <Callout className="max-w-none" title="Not saved" tone="fault">
-              {error} · Paste the value again to retry.
+            <Callout className="max-w-none" title={controlsText("notSaved")} tone="fault">
+              {controlsText("pasteAgain", { error })}
             </Callout>
           )}
           <DialogFooter>
-            <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
+            <DialogClose render={<Button type="button" variant="outline" />}>
+              {controlsText("cancel")}
+            </DialogClose>
             <Button disabled={disabled || pending || value === ""} type="submit">
-              Save
+              {controlsText("save")}
             </Button>
           </DialogFooter>
         </form>

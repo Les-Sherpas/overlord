@@ -1,4 +1,6 @@
 import type { Axis, ProcessesView } from "@overlord/api/client/types.gen";
+import { locale } from "../i18n/language";
+import { poolText } from "./pool.i18n";
 
 /** overlordd counts the pool's CPU in millicores and its memory in MiB; the meters say cores and GiB. */
 export const MILLICORES_PER_CORE = 1000;
@@ -6,7 +8,9 @@ export const MIB_PER_GIB = 1024;
 
 /** `tenths / 10` with one decimal at most: `9.5`, `12`. */
 function said(tenths: number): string {
-  return Number.isInteger(tenths / 10) ? String(tenths / 10) : (tenths / 10).toFixed(1);
+  return new Intl.NumberFormat(locale(), { maximumFractionDigits: 1, useGrouping: false }).format(
+    tenths / 10,
+  );
 }
 
 /** `n / unit` in whole tenths. */
@@ -42,11 +46,16 @@ function tenthsSumming(values: readonly number[], unit: number): number[] {
 }
 
 /** Where the pool's numbers come from, under the counts: measured, or estimated from each command's load and why. */
-export const SOURCE: Record<ProcessesView["source"], string> = {
-  declared: "Estimated from each command's load",
-  measured: "Measured on this Mac",
-  unsampled: "Can't read the Mac's load: figures are estimates",
-};
+export function sourceText(source: ProcessesView["source"]): string {
+  switch (source) {
+    case "declared":
+      return poolText("sourceDeclared");
+    case "measured":
+      return poolText("sourceMeasured");
+    case "unsampled":
+      return poolText("sourceUnsampled");
+  }
+}
 
 /** One line of a meter's breakdown: what it counts, and its figure in the meter's units. */
 export type PoolRow = { readonly label: string; readonly value: string };
@@ -87,21 +96,18 @@ export function poolMeter(axis: Axis, unit: number): PoolMeter {
   const usableTenths = tenthsOf(usable, unit);
   return {
     budget: [
-      { label: "On this Mac", value: said(total) },
-      { label: "Kept free for macOS", value: `−${said(total - usableTenths)}` },
+      { label: poolText("onThisMac"), value: said(total) },
+      { label: poolText("keptFree"), value: `−${said(total - usableTenths)}` },
     ],
     inUse: said(sessions + builds + other),
     left: leftSaid(axis.left, unit),
     max: Math.max(usable, inUse, 1),
-    note:
-      axis.measured === null
-        ? null
-        : "A build that just started counts in full until the Mac's reading catches up.",
+    note: axis.measured === null ? null : poolText("note"),
     over: inUse > usable,
     parts: [
-      { label: "Agents working", value: said(sessions) },
-      { label: "Builds from the queue", value: said(builds) },
-      { label: "Other apps and the system", value: said(other) },
+      { label: poolText("agentsWorking"), value: said(sessions) },
+      { label: poolText("buildsFromQueue"), value: said(builds) },
+      { label: poolText("otherApps"), value: said(other) },
     ],
     share: usable <= 0 ? 1 : Math.min(1, inUse / usable),
     usable: said(usableTenths),

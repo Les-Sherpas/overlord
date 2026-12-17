@@ -33,6 +33,7 @@ export function MainHome({
   const asks = main.asks === 0 ? "" : ` · ${asksWord(main.asks)}`;
   return (
     <SidebarMenuButton
+      // i18n-ignore: an ARIA token
       aria-current={active ? "page" : undefined}
       aria-label={homeName(mainWord, main)}
       isActive={active}

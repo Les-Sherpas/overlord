@@ -4,13 +4,14 @@ import type { BlockDraft } from "@overlord/core/prompts/roles";
 import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { blockFieldText } from "./BlockField.i18n";
 import { DraftMoved, FIELD, type Readers, SharedPanel, useField } from "./partFields";
 
-const BLOCK_LABEL: Readonly<Record<BlockNameV1, string>> = {
-  body: "Text",
-  footer: "Footer",
-  header: "Header",
-};
+const BLOCK_LABEL = {
+  body: "text",
+  footer: "footer",
+  header: "header",
+} as const satisfies Record<BlockNameV1, string>;
 
 /**
  * A header, a footer or a prose part's body: its text folded to a few lines, Edit, and its editor in place; text only
@@ -35,7 +36,7 @@ export function BlockField({
   const field = useField({ onSaved: () => setTyped(null), part, project, readers });
   const moved = typed !== null && typed.base.template !== block.template;
   const over = { revision: part.revision, template: block.template };
-  const label = BLOCK_LABEL[name];
+  const label = blockFieldText(BLOCK_LABEL[name]);
   const shipped = block.repoTemplate;
   if (readOnly && block.template.trim() === "") {
     return null;
@@ -44,28 +45,32 @@ export function BlockField({
     <div className="flex flex-col gap-2 px-4 py-3">
       <div className="flex items-baseline gap-2">
         <span className="font-medium text-sm">{label}</span>
-        {block.edited ? <span className="text-2xs text-muted-foreground">edited</span> : null}
+        {block.edited ? (
+          <span className="text-2xs text-muted-foreground">{blockFieldText("edited")}</span>
+        ) : null}
         {typed === null && !readOnly ? (
           <Button
-            aria-label={`Edit the ${label.toLowerCase()} of ${part.title}`}
+            aria-label={blockFieldText("editLabel", {
+              block: label.toLowerCase(),
+              part: part.title,
+            })}
             className="ml-auto"
             onClick={() => setTyped({ base: over, text: block.template })}
             size="sm"
             variant="outline"
           >
-            Edit
+            {blockFieldText("edit")}
           </Button>
         ) : null}
       </div>
       {block.baseMoved ? (
-        <Callout className="max-w-none" title="The shipped text changed" tone="note">
-          This {label.toLowerCase()} was edited here before the shipped text changed under it.
-          Compare them, then save again or use the shipped text.
+        <Callout className="max-w-none" title={blockFieldText("shippedChanged")} tone="note">
+          {blockFieldText("shippedChangedBody", { block: label.toLowerCase() })}
         </Callout>
       ) : null}
       {typed === null ? (
         block.template.trim() === "" ? (
-          <p className="text-muted-foreground text-xs">Empty</p>
+          <p className="text-muted-foreground text-xs">{blockFieldText("empty")}</p>
         ) : (
           <p className="line-clamp-3 whitespace-pre-wrap font-mono text-muted-foreground text-xs leading-relaxed">
             {block.template.trim()}
@@ -75,7 +80,10 @@ export function BlockField({
         <>
           <Textarea
             aria-describedby={field.errorId}
-            aria-label={`${part.title}: ${label.toLowerCase()}`}
+            aria-label={blockFieldText("fieldLabel", {
+              block: label.toLowerCase(),
+              part: part.title,
+            })}
             className={FIELD}
             onChange={(e) => setTyped({ ...typed, text: e.target.value })}
             spellCheck={false}
@@ -97,11 +105,11 @@ export function BlockField({
                 onClick={() => field.save({ block: name, op: "resetBlock" })}
                 variant="ghost"
               >
-                Use the shipped text
+                {blockFieldText("useShipped")}
               </Button>
             ) : null}
             <Button className="ml-auto" onClick={() => setTyped(null)} variant="outline">
-              Cancel
+              {blockFieldText("cancel")}
             </Button>
             <Button
               disabled={field.flow.busy || moved || typed.text === block.template}
@@ -113,7 +121,7 @@ export function BlockField({
                 )
               }
             >
-              Save
+              {blockFieldText("save")}
             </Button>
           </div>
         </>

@@ -20,13 +20,14 @@ import { SessionLink } from "@/components/panel/SessionLink";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { NeedsBand } from "@/features/asks/NeedsBand";
+import { workspaceText } from "./workspace.i18n";
 
 /** What goes before the `i`th of `count` names: nothing, ", " or " and " before the last. */
 function joiner(i: number, count: number): string {
   if (i === 0) {
     return "";
   }
-  return i === count - 1 ? " and " : ", ";
+  return workspaceText(i === count - 1 ? "and" : "comma");
 }
 
 /**
@@ -59,21 +60,21 @@ export function AskMain({ main, remedy }: { readonly main: string; readonly reme
   const role = word(vocab, "main-session");
   return (
     <Button
-      aria-label={`Ask the ${role} to ${remedy.verb}…`}
+      aria-label={workspaceText("askLabel", { role, verb: remedy.verb })}
       // `shrink min-w-0` over the button's own `shrink-0`: a long remedy ("Restart Ann, Bob, … and Hal") wraps inside
       // the row instead of pushing Dismiss off a phone's edge.
       className="h-auto min-h-7 min-w-0 shrink py-1 text-left whitespace-normal pointer-coarse:h-auto pointer-coarse:min-h-11"
       onClick={() =>
         prompt({
           act: () => ({
-            failed: `ask the ${role} to ${remedy.verb}`,
-            label: `asked the ${role} to ${remedy.verb}`,
+            failed: workspaceText("askFailed", { role, verb: remedy.verb }),
+            label: workspaceText("asked", { role, verb: remedy.verb }),
             run: () => promptSession(project, main, remedy.message),
           }),
-          confirm: "Ask",
-          description: `${main} gets it after its current turn and decides what to do; nothing changes until it acts.`,
+          confirm: workspaceText("ask"),
+          description: workspaceText("askWhat", { main }),
           fields: [],
-          title: `Ask the ${role} to ${remedy.verb}?`,
+          title: workspaceText("askTitle", { role, verb: remedy.verb }),
         })
       }
       size="sm"
@@ -107,11 +108,11 @@ function AlertRow({ alert, main }: { readonly alert: Alert; readonly main: strin
           <p className="text-pretty break-words">
             {alert.sessions.length === 0 ? null : <>{sessionNames(alert.sessions, alert.tasks)} </>}
             {alert.what}
-            {why === null || phone ? null : `: ${why}`}
+            {why === null || phone ? null : workspaceText("whySuffix", { why })}
           </p>
           {detail === null || phone ? null : (
             <details className="text-xs">
-              <summary className={SUMMARY}>Details</summary>
+              <summary className={SUMMARY}>{workspaceText("details")}</summary>
               <div className="pt-1">{detail}</div>
             </details>
           )}
@@ -129,7 +130,7 @@ function AlertRow({ alert, main }: { readonly alert: Alert; readonly main: strin
               size="sm"
               variant="ghost"
             >
-              Details
+              {workspaceText("details")}
               <ChevronDownIcon
                 className={cn("transition-transform", more && "rotate-180")}
                 data-icon="inline-end"
@@ -137,17 +138,17 @@ function AlertRow({ alert, main }: { readonly alert: Alert; readonly main: strin
             </Button>
           ) : null}
           <Button
-            aria-label={`Dismiss until it recurs: ${label}`}
+            aria-label={workspaceText("dismissLabel", { label })}
             className="ml-auto pointer-coarse:size-11"
             onClick={() =>
               act({
-                failed: `dismiss the alert ${label}`,
-                label: `dismissed: ${label} (shown again if it recurs)`,
+                failed: workspaceText("dismissFailed", { label }),
+                label: workspaceText("dismissed", { label }),
                 run: () => dismissAlerts(project, alert.keys),
               })
             }
             size="icon-sm"
-            title="Dismiss until it recurs"
+            title={workspaceText("dismiss")}
             variant="ghost"
           >
             <XIcon />
@@ -191,7 +192,10 @@ export function Alerts({
     }
     if (fresh.length > 0) {
       announce(
-        `New ${fresh.length === 1 ? "alert" : "alerts"}: ${fresh.map((a) => a.short).join(", ")}`,
+        workspaceText("newAlerts", {
+          alerts: fresh.map((a) => a.short).join(", "),
+          n: fresh.length,
+        }),
       );
     }
   });
@@ -209,9 +213,9 @@ export function Alerts({
       {alerts.length === 0 ? null : (
         <NeedsBand
           folded={true}
-          label="Alerts"
+          label={workspaceText("alerts")}
           line={alerts.map((a) => a.short).join(" · ")}
-          noun="every alert"
+          noun={workspaceText("everyAlert")}
           rows={alerts.map((a) => <AlertRow alert={a} key={a.keys.join(" ")} main={main} />)}
         />
       )}

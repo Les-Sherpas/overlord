@@ -11,7 +11,8 @@ import { Button } from "@/components/ui/button";
 import { useScheme } from "@/components/useScheme";
 import { DockRow } from "@/features/dock/DockRow";
 import { ArtifactFrameView } from "./ArtifactFrameView";
-import { closedWords, type Failure, failureOf, STATE_BADGE } from "./states";
+import { artifactsText } from "./artifacts.i18n";
+import { artifactStateWord, closedWords, type Failure, failureOf, STATE_BADGE } from "./states";
 
 const IGNORED = () => {};
 
@@ -50,7 +51,7 @@ export function ArtifactAlone({
   if (view.error !== null) {
     failure = failureOf(view.error);
   } else if (src !== undefined && unloaded === src) {
-    failure = { detail: null, retry: true, words: "The page didn't load." };
+    failure = { detail: null, retry: true, words: artifactsText("notLoaded") };
   }
   const closed = state === "ended" || state === "archived" ? state : null;
   return (
@@ -62,9 +63,11 @@ export function ArtifactAlone({
               className="min-w-0 truncate font-semibold text-foreground"
               title={title ?? undefined}
             >
-              {title ?? (view.error === null ? "Opening…" : "Artifact")}
+              {title ?? artifactsText(view.error === null ? "opening" : "artifact")}
             </h1>
-            {state === null ? null : <Badge variant={STATE_BADGE[state]}>{state}</Badge>}
+            {state === null ? null : (
+              <Badge variant={STATE_BADGE[state]}>{artifactStateWord(state)}</Badge>
+            )}
           </>
         }
       />
@@ -84,14 +87,14 @@ export function ArtifactAlone({
           {failure.retry ? (
             <Button onClick={view.retry} size="sm" variant="outline">
               <RotateCwIcon aria-hidden="true" />
-              Try again
+              {artifactsText("tryAgain")}
             </Button>
           ) : null}
         </div>
       )}
       {failure === null && view.frame === undefined ? (
         <p className="p-4 text-muted-foreground text-sm" role="status">
-          Opening the artifact…
+          {artifactsText("openingArtifact")}
         </p>
       ) : null}
       {failure !== null || view.frame === undefined || scheme === undefined ? null : (
@@ -106,7 +109,7 @@ export function ArtifactAlone({
             reveal={null}
             scheme={scheme}
             src={view.frame.src}
-            title={`Artifact: ${title ?? view.frame.title}`}
+            title={artifactsText("artifactTitle", { title: title ?? view.frame.title })}
           />
         </div>
       )}

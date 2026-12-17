@@ -8,6 +8,7 @@ import type { Vocab } from "@overlord/api/vocab";
 import { clockTime, msOf } from "../time";
 import { versionText } from "../upgrade/upgrade";
 import { word } from "../vocab";
+import { chatText } from "./chat.i18n";
 import type { ChipTask } from "./tasks";
 
 /**
@@ -97,18 +98,29 @@ function upgradeLine(status: UpgradeStatus | null, badge: UpgradeBadge, tickets:
   }
   switch (badge) {
     case "upgrading": {
-      const since =
-        status.requested_ts === null ? "" : ` since ${clockTime(msOf(status.requested_ts))}`;
-      return `to ${versionText(status.target)}${since}: the app restarts when it is done`;
+      const target = versionText(status.target);
+      return status.requested_ts === null
+        ? chatText("upgradeRunning", { target })
+        : chatText("upgradeRunningSince", {
+            target,
+            time: clockTime(msOf(status.requested_ts)),
+          });
     }
     case "upgraded":
-      return `Installed ${versionText(status.installed)} · up to date`;
+      return chatText("upgradeCurrent", { version: versionText(status.installed) });
     case "failed":
-      return `to ${versionText(status.target)}: ${(status.outcome ?? "").replace(/^failed: /u, "")}`;
+      return chatText("upgradeFailed", {
+        outcome: (status.outcome ?? "").replace(/^failed: /u, ""),
+        target: versionText(status.target),
+      });
     default:
       return status.target === null
-        ? `Installed ${versionText(status.installed)} · ${tickets}`
-        : `Installed ${versionText(status.installed)} → release ${versionText(status.target)} · ${tickets}`;
+        ? chatText("upgradeIdle", { installed: versionText(status.installed), tickets })
+        : chatText("upgradeIdleTarget", {
+            installed: versionText(status.installed),
+            target: versionText(status.target),
+            tickets,
+          });
   }
 }
 

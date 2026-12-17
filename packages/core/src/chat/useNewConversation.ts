@@ -1,6 +1,7 @@
 import { messageOf } from "@overlord/api/errors";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
+import { chatText } from "./chat.i18n";
 
 export type NewConversation = {
   /** `/new` was asked on a session holding a ticket and waits on the user's yes: its agent loses that ticket's context. */
@@ -16,7 +17,7 @@ export type NewConversation = {
 };
 
 /** The refusal `/new` gives while a turn runs: the page never aborts a turn for it. */
-export const NEW_WHILE_BUSY = "A turn is running: stop it first, then start a new conversation.";
+export const newWhileBusy = (): string => chatText("newWhileBusy");
 
 /**
  * A `/new` asked, confirmed when the session holds a ticket, then run through `startNew`; a refusal or failure goes to
@@ -49,7 +50,7 @@ export function useNewConversation({
     confirming,
     request: () => {
       if (busy) {
-        report(NEW_WHILE_BUSY);
+        report(newWhileBusy());
       } else if (ticket === null) {
         run.mutate();
       } else {

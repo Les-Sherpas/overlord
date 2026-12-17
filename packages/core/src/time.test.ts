@@ -1,10 +1,10 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { setLanguage } from "./i18n/language";
 import {
   agoPast,
   DAY_MS,
   fullDateTime,
   HOUR_MS,
-  LOCALE,
   MINUTE_MS,
   SECOND_MS,
   spanShort,
@@ -25,8 +25,21 @@ test("loads in a browser without Intl.DurationFormat, so the page can say to cha
 
 test("writes an instant in full exactly as toLocaleString does", () => {
   for (const ms of [0, 1_800_000_000_000, 1_765_791_903_000]) {
-    expect(fullDateTime(ms)).toBe(new Date(ms).toLocaleString(LOCALE));
+    expect(fullDateTime(ms)).toBe(new Date(ms).toLocaleString("en"));
   }
+});
+
+test("writes dates and relative times in the panel's language, French in fr-FR formats", () => {
+  setLanguage("fr");
+  try {
+    const ms = Date.UTC(2026, 11, 15, 9, 5, 3);
+    expect(fullDateTime(ms)).toBe(new Date(ms).toLocaleString("fr-FR"));
+    expect(agoPast(0, 12 * MINUTE_MS).replaceAll(/\s/gu, " ")).toBe("il y a 12 min");
+    expect(spanShort(3 * HOUR_MS)).toBe("3h");
+  } finally {
+    setLanguage("en");
+  }
+  expect(agoPast(0, 12 * MINUTE_MS)).toBe("12m ago");
 });
 
 test("writes a span in its largest unit, in English", () => {

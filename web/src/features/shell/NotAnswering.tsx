@@ -3,6 +3,7 @@ import { clockTime } from "@overlord/core/time";
 import { CloudOffIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { shellText } from "./shell.i18n";
 
 /** The shell's banner while overlordd is not answering. No Retry: the stream keeps reopening, and it goes at the first open. */
 export function NotAnswering() {
@@ -20,20 +21,17 @@ export function NotAnswering() {
       <CloudOffIcon aria-hidden="true" className="size-4 shrink-0" />
       <p className="min-w-0 flex-1 truncate">
         <span className="font-semibold">
-          Overlord isn't answering (since {clockTime(silence.since)}).
+          {shellText("notAnswering", { time: clockTime(silence.since) })}
         </span>{" "}
         {/* One line (DESIGN.md rule one): on a phone the why is read aloud only, at the desk it is cut to the line. */}
-        <span className="max-md:sr-only">
-          The page shows the last data it got. The connection to it failed: overlordd may be
-          stopped, or this device offline.
-        </span>
+        <span className="max-md:sr-only">{shellText("notAnsweringWhy")}</span>
       </p>
       <Button
-        aria-label="Dismiss the connection warning"
+        aria-label={shellText("dismissConnection")}
         className="shrink-0"
         onClick={() => setDismissed(silence.since)}
         size="icon-sm"
-        title="Dismiss"
+        title={shellText("dismiss")}
         variant="ghost"
       >
         <XIcon aria-hidden="true" />

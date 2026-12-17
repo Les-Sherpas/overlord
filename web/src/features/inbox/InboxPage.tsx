@@ -33,6 +33,7 @@ import { BulkTodoActions } from "./BulkTodoActions";
 import { todoColumns } from "./columns";
 import { InboxFilters } from "./filters";
 import { InboxGlance } from "./Glance";
+import { inboxPageText } from "./InboxPage.i18n";
 import { TodoPanel } from "./TodoPanel";
 
 /** How loudly a todo's row calls for the owner: a failed one is down, one that asks a question waits on them. */
@@ -55,10 +56,10 @@ function NewTodo() {
       className={cn(COMPACT_ICON, "@max-3xl/toolbar:text-primary @max-3xl/toolbar:hover:bg-accent")}
       onClick={() => prompt(newTodoPrompt(vocab, project))}
       size="header"
-      title={`New ${noun}…`}
+      title={inboxPageText("newTodo", { todo: noun })}
     >
       <PlusIcon className="@3xl/toolbar:hidden" />
-      <span className="@max-3xl/toolbar:sr-only">New {noun}…</span>
+      <span className="@max-3xl/toolbar:sr-only">{inboxPageText("newTodo", { todo: noun })}</span>
     </Button>
   );
 }
@@ -73,7 +74,7 @@ function NewTodoItem() {
   const noun = word(vocab, "todo");
   return (
     <DropdownMenuItem onClick={() => prompt(newTodoPrompt(vocab, project))}>
-      <PlusIcon className="text-primary" /> New {noun}…
+      <PlusIcon className="text-primary" /> {inboxPageText("newTodo", { todo: noun })}
     </DropdownMenuItem>
   );
 }
@@ -192,18 +193,18 @@ export function InboxPage({
     },
     empty: {
       action: <NewTodo />,
-      description: (
-        <>
-          Add one with New {noun}…, tell the {word(vocab, "main-session")} in chat and it adds it
-          with <Code>overlord todo add</Code>, or let the {word(vocab, "scout", { many: true })}{" "}
-          watch your sources: what they find lands here.
-        </>
-      ),
+      description: inboxPageText.rich("emptyDescription", {
+        // i18n-ignore: a CLI command
+        code: () => <Code>overlord todo add</Code>,
+        main: word(vocab, "main-session"),
+        scouts: word(vocab, "scout", { many: true }),
+        todo: noun,
+      }),
       icon: <InboxIcon />,
-      title: `No ${many} yet`,
+      title: inboxPageText("emptyTitle", { todos: many }),
     },
-    groups: [{ id: "reply", label: "Reply" }],
-    label: "Messages",
+    groups: [{ id: "reply", label: inboxPageText("reply") }],
+    label: inboxPageText("messages"),
     motion,
     name: "inbox",
     noun: (n) => word(vocab, "todo", { count: n }),
@@ -214,15 +215,14 @@ export function InboxPage({
       defaults: INBOX_VIEW.filters,
       none: replyView
         ? {
-            description:
-              "Messages found in Slack, Gmail, WhatsApp and iMessage that wait on your reply show here.",
+            description: inboxPageText("noMessageDescription"),
             icon: <MailCheckIcon />,
-            title: "No message to answer",
+            title: inboxPageText("noMessage"),
           }
         : {
-            description: `Every ${noun} that needs you, that you have in hand or left for later is handled. Reset or change the filters to see the closed ones.`,
+            description: inboxPageText("nothingDescription", { todo: noun }),
             icon: <CheckCheckIcon />,
-            title: "Nothing to act on",
+            title: inboxPageText("nothing"),
           },
       total,
     },
@@ -232,13 +232,13 @@ export function InboxPage({
       link: (r) => ({ follow: () => show(r.todo.id), href: hrefOfTodo(r.todo.id) }),
       // The todos that wait on the owner or have failed are the table's loud rows, as a stuck task is on Tasks.
       attention: (r) => todoAttention(r.todo.state),
-      hint: (r) => (r.todo.unseen ? "Not seen yet" : null),
+      hint: (r) => (r.todo.unseen ? inboxPageText("notSeen") : null),
       name: (r) => r.todo.title,
     },
     rows: view.group === "reply" ? inReplyOrder(drawn) : drawn,
     selectable: true,
     toolbarOptions: {
-      searchLabel: `/ search ${many}`,
+      searchLabel: inboxPageText("search", { todos: many }),
       secondaryTools: (onScreen) => {
         const ids = onScreen.filter((r) => r.todo.unseen).map((r) => r.todo.id);
         return ids.length === 0
@@ -247,7 +247,7 @@ export function InboxPage({
               {
                 icon: <CheckCheckIcon />,
                 id: "seen",
-                label: `Mark ${ids.length} seen`,
+                label: inboxPageText("markSeen", { n: ids.length }),
                 onSelect: () => act(markSeenAct(ids, project)),
               },
             ];
@@ -285,7 +285,11 @@ export function InboxPage({
             />
           )}
         </ItemSlot>
-        <PageHeader headingRef={heading} title="Messages" toolbar={toolbar || undefined} />
+        <PageHeader
+          headingRef={heading}
+          title={inboxPageText("messages")}
+          toolbar={toolbar || undefined}
+        />
         {glance === undefined || held === 0 || !table ? null : (
           <InboxGlance glance={glance} vocab={vocab} />
         )}
@@ -327,9 +331,7 @@ export function InboxPage({
           </div>
         ) : null}
         {error === null ? null : (
-          <ErrorLine>
-            Couldn't read the {many}: {error}
-          </ErrorLine>
+          <ErrorLine>{inboxPageText("readFailed", { error, todos: many })}</ErrorLine>
         )}
         {list.selectionHeight === 0 ? null : (
           <div aria-hidden="true" className="shrink-0" style={{ height: list.selectionHeight }} />

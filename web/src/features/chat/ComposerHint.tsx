@@ -1,5 +1,6 @@
 import { cn } from "cn";
 import type { ReactNode } from "react";
+import { composerText } from "./composer.i18n";
 import { SHIFT } from "./keys";
 
 /**
@@ -34,18 +35,22 @@ export function HintKey({
 export function Keys({ tickets }: { readonly tickets: string }) {
   return (
     <span className="flex items-center gap-1">
-      <HintKey>{SHIFT}Enter</HintKey> new line
+      <HintKey>
+        {SHIFT}
+        {composerText("enterKey")}
+      </HintKey>{" "}
+      {composerText("newLine")}
       <span aria-hidden="true">·</span>
-      <HintKey>/</HintKey> commands
+      <HintKey>/</HintKey> {composerText("commands")}
       <span className="contents @max-[640px]:hidden">
         <span aria-hidden="true">·</span>
-        <HintKey>@</HintKey> files
+        <HintKey>@</HintKey> {composerText("files")}
       </span>
       <span className="contents @max-[800px]:hidden">
         <span aria-hidden="true">·</span>
         <HintKey>$</HintKey> {tickets}
         <span aria-hidden="true">·</span>
-        <HintKey>%</HintKey> dashboard
+        <HintKey>%</HintKey> {composerText("dashboard")}
       </span>
     </span>
   );

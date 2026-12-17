@@ -50,6 +50,7 @@ pub mod retire_on_close;
 pub mod rule_store;
 pub mod rules;
 pub mod rules_pass;
+pub mod said;
 pub mod self_close;
 pub mod sessions_life;
 pub mod set_model;

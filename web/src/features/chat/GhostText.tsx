@@ -1,5 +1,6 @@
 import { cn } from "cn";
 import { HintKey } from "./ComposerHint";
+import { composerText } from "./composer.i18n";
 import { COMPOSER_TEXT } from "./text";
 
 /**
@@ -25,10 +26,10 @@ export function GhostText({
     >
       <div aria-hidden="true" className="flex min-w-0 items-center gap-2">
         <span className="min-w-0 truncate text-subtle-foreground">{text}</span>
-        <HintKey className="shrink-0 pointer-coarse:hidden">Tab</HintKey>
+        <HintKey className="shrink-0 pointer-coarse:hidden">{composerText("tabKey")}</HintKey>
       </div>
       <button
-        aria-label={`Use suggested message: ${text}`}
+        aria-label={composerText("useSuggested", { text })}
         className="ml-auto hidden h-11 shrink-0 items-center px-1 pointer-coarse:pointer-events-auto pointer-coarse:inline-flex"
         onClick={onAccept}
         tabIndex={-1}
@@ -38,7 +39,7 @@ export function GhostText({
           aria-hidden="true"
           className="rounded-md border border-border bg-background px-2 py-0.5 text-foreground text-xs"
         >
-          Use
+          {composerText("use")}
         </span>
       </button>
     </div>

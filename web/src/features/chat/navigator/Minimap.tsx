@@ -13,6 +13,7 @@ import {
 import { userScrolls } from "../useStickToBottom";
 import { KIND_STYLE } from "./kinds";
 import { drawLook, type Palette } from "./looks";
+import { navigatorText } from "./navigator.i18n";
 
 /**
  * The minimap's width, in pixels: the narrowest it draws at (an 8 px marker lane and a short body), and the widest it
@@ -408,7 +409,7 @@ export function Minimap({
         <canvas ref={canvas} style={{ height: column, width }} />
       </div>
       <div
-        aria-label="Conversation minimap"
+        aria-label={navigatorText("minimap")}
         aria-orientation="vertical"
         aria-valuemax={100}
         aria-valuemin={0}

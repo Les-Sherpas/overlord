@@ -4,6 +4,7 @@ import { todosOn as todosShown } from "@overlord/api/todos";
 import type { Vocab } from "@overlord/api/vocab";
 import { artifactOfPin } from "@overlord/core/artifacts/pins";
 import { word } from "@overlord/core/vocab";
+import { notesText } from "./notes.i18n";
 
 /** The levels, most urgent first: the order a pin sorts in. */
 const LEVELS: readonly Todo["level"][] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"];
@@ -71,11 +72,11 @@ export function mainAsks(asks: readonly AskJson[], main: string): AskJson[] {
 export function untilLabel(until: NonNullable<PinView["until"]>, vocab: Vocab): string {
   switch (until.kind) {
     case "pr":
-      return `#${until.ref.split("#").at(-1) ?? until.ref} lands`;
+      return notesText("prLands", { number: until.ref.split("#").at(-1) ?? until.ref });
     case "ticket":
-      return `${word(vocab, "ticket")} ${until.ref} closes`;
+      return notesText("closes", { ref: until.ref, term: word(vocab, "ticket") });
     case "todo":
-      return `${word(vocab, "todo")} ${until.ref} closes`;
+      return notesText("closes", { ref: until.ref, term: word(vocab, "todo") });
   }
 }
 
@@ -84,22 +85,22 @@ export function endedLabel(pin: EndedPin, vocab: Vocab): string {
   const ref = pin.until?.ref ?? "";
   switch (pin.ended) {
     case "expired":
-      return "Expired";
+      return notesText("expired");
     case "ticket":
     case "todo": {
       const name = word(vocab, pin.ended);
-      return `${name.charAt(0).toUpperCase()}${name.slice(1)} ${ref} closed`;
+      return notesText("closed", { ref, term: `${name.charAt(0).toUpperCase()}${name.slice(1)}` });
     }
     case "pr":
-      return `#${ref.split("#").at(-1) ?? ref} merged or closed`;
+      return notesText("prClosed", { number: ref.split("#").at(-1) ?? ref });
     case "file":
-      return "File gone";
+      return notesText("fileGone");
     case "artifact":
-      return "Answered or ended";
+      return notesText("answered");
     case "replaced":
-      return "Pinned again";
+      return notesText("replaced");
     case "done":
-      return "Marked done";
+      return notesText("done");
   }
 }
 

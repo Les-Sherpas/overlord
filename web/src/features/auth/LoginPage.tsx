@@ -6,7 +6,7 @@ import { sameOrigin } from "@overlord/core/redirect";
 import { word } from "@overlord/core/vocab";
 import { useMutation } from "@tanstack/react-query";
 import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
-import { useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Gate } from "@/components/page/Gate";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,8 +20,11 @@ import {
   Trouble,
   WaitingButton,
 } from "@/features/auth/GateParts";
+import { authText } from "./auth.i18n";
 
 const route = getRouteApi("/login");
+
+const code = (inner: ReactNode) => <code>{inner}</code>;
 
 /** overlordd's refusal when its allowlist names no one: no Google account can sign in, whoever tries. */
 const DISABLED = "disabled";
@@ -54,11 +57,7 @@ export function LoginPage() {
   const signedIn = me.data !== undefined;
   if (me.isPending) {
     return (
-      <Gate
-        description="Checking whether this browser is signed in…"
-        key="checking"
-        title="Sign in"
-      >
+      <Gate description={authText("checking")} key="checking" title={authText("signIn")}>
         <Spinner aria-hidden="true" className="text-muted-foreground" />
       </Gate>
     );
@@ -66,16 +65,12 @@ export function LoginPage() {
   if (signedIn && !fresh) {
     return (
       // Each card has its own key: a swap remounts it, so focus held in the old one moves to the new heading.
-      <Gate
-        description="This browser already has a session."
-        key="signed-in"
-        title="You're signed in"
-      >
+      <Gate description={authText("alreadySignedIn")} key="signed-in" title={authText("signedIn")}>
         <Link className={ACTION_LINK} replace to={target}>
-          {target === "/" ? "Open the app" : "Continue"}
+          {authText(target === "/" ? "openApp" : "continue")}
         </Link>
         <Link className={SECONDARY_LINK} search={{ fresh: true, redirect: target }} to="/login">
-          Sign in again
+          {authText("signInAgain")}
         </Link>
       </Gate>
     );
@@ -93,15 +88,11 @@ export function LoginPage() {
   return (
     <Gate
       key="sign-in"
-      description={
-        fresh
-          ? "This step needs a sign-in from the last five minutes. Sign in with your Google account."
-          : "Sign in with the Google account this Overlord lets in."
-      }
-      title={fresh ? "Sign in again" : "Sign in"}
+      description={authText(fresh ? "freshNeeded" : "signInHint")}
+      title={authText(fresh ? "signInAgain" : "signIn")}
     >
       <a className={ACTION_LINK} href={start}>
-        Sign in with Google
+        {authText("signInWithGoogle")}
       </a>
       {shown === null ? null : <Trouble trouble={shown} />}
       <Paste leave={leave} />
@@ -117,17 +108,20 @@ function NoOneAllowed({ start }: { readonly start: string }) {
   const workspace = word(NO_VOCAB, "overlord");
   return (
     <Gate
-      description={`This ${workspace} lets no Google account in yet: the list of who may sign in is empty.`}
+      description={authText("noOneAllowed", { workspace })}
       footer={
         <p>
-          Add your Google address to <code>OVERLORD_AUTH_ALLOW</code> in <code>overlordd.json</code>{" "}
-          (several are separated by commas), then sign in again.
+          {authText.rich("noOneAllowedFix", {
+            // i18n-ignore: an env var name
+            allow: () => <code>OVERLORD_AUTH_ALLOW</code>,
+            code,
+          })}
         </p>
       }
-      title="No one can sign in yet"
+      title={authText("noOneAllowedTitle")}
     >
       <a className={ACTION_LINK} href={start}>
-        Sign in with Google
+        {authText("signInWithGoogle")}
       </a>
     </Gate>
   );
@@ -141,19 +135,25 @@ function NoClient({ start }: { readonly start: string }) {
   const workspace = word(NO_VOCAB, "overlord");
   return (
     <Gate
-      description={`Google sign-in is off: this ${workspace} has no Google OAuth client of its own yet. Everything else keeps running.`}
+      description={authText("noClient", { workspace })}
       footer={
         <p>
-          Create an OAuth client of type <strong>Desktop app</strong> in Google Cloud Console, add
-          its id and secret to <code>overlordd.json</code> as <code>OVERLORD_GOOGLE_CLIENT_ID</code>{" "}
-          and <code>OVERLORD_GOOGLE_CLIENT_SECRET</code>, then sign in again. Settings → Security
-          can then seal the secret as <code>GOOGLE_CLIENT_SECRET</code>.
+          {authText.rich("noClientFix", {
+            code,
+            // i18n-ignore: env var names
+            id: () => <code>OVERLORD_GOOGLE_CLIENT_ID</code>,
+            // i18n-ignore: env var names
+            sealed: () => <code>GOOGLE_CLIENT_SECRET</code>,
+            // i18n-ignore: env var names
+            secret: () => <code>OVERLORD_GOOGLE_CLIENT_SECRET</code>,
+            strong: (inner) => <strong>{inner}</strong>,
+          })}
         </p>
       }
-      title="Google sign-in is off"
+      title={authText("noClientTitle")}
     >
       <a className={ACTION_LINK} href={start}>
-        Sign in with Google
+        {authText("signInWithGoogle")}
       </a>
     </Gate>
   );
@@ -169,7 +169,7 @@ function Paste({ leave }: { readonly leave: () => void }) {
   if (!open) {
     return (
       <Button className={ACTION} onClick={() => setOpen(true)} size="lg" variant="outline">
-        Signing in from a phone or another computer?
+        {authText("phone")}
       </Button>
     );
   }
@@ -201,11 +201,10 @@ function PasteForm({ leave }: { readonly leave: () => void }) {
     >
       <div className="flex flex-col gap-1.5">
         <Label className="text-sm text-foreground" htmlFor={fieldId}>
-          Address of the page that didn't load
+          {authText("pasteLabel")}
         </Label>
         <p className="text-xs text-pretty text-muted-foreground" id={hintId}>
-          After Google, this browser opens a <code>127.0.0.1</code> page that can't load here. Copy
-          its address from the address bar and paste it below.
+          {authText.rich("pasteHint", { code })}
         </p>
         <Input
           aria-describedby={paste.isError ? `${hintId} ${troubleId}` : hintId}
@@ -216,6 +215,7 @@ function PasteForm({ leave }: { readonly leave: () => void }) {
           id={fieldId}
           inputMode="url"
           onChange={(event) => setUrl(event.target.value)}
+          // i18n-ignore: a sample address, the same in every language
           placeholder="http://127.0.0.1:…/api/auth/google/callback?code=…"
           ref={field}
           required
@@ -224,7 +224,7 @@ function PasteForm({ leave }: { readonly leave: () => void }) {
         />
       </div>
       <WaitingButton waiting={paste.isPending}>
-        {paste.isPending ? "Signing in…" : "Finish signing in"}
+        {authText(paste.isPending ? "signingIn" : "finishSigningIn")}
       </WaitingButton>
       <Busy waiting={paste.isPending} />
       {paste.isError ? <Trouble id={troubleId} trouble={explainAuth(paste.error)} /> : null}

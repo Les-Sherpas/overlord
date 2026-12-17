@@ -14,6 +14,7 @@ import { PencilIcon } from "lucide-react";
 import { useContext, useRef } from "react";
 import { SourceGlyph } from "@/components/SourceMark";
 import { ACCEPTED, base64Of, checkPick, rasterize } from "./rasterize";
+import { sourceIconButtonText } from "./SourceIconButton.i18n";
 
 export function SourceIconButton({
   channel,
@@ -34,17 +35,18 @@ export function SourceIconButton({
     encode: async (file) => base64Of(await rasterize(file)),
     onChanged: () => {
       onError(null);
-      announce(`${label} icon changed.`);
+      announce(sourceIconButtonText("changed", { source: label }));
     },
     onFailed: (e) => onError(messageOf(e)),
     onReset: () => {
       onError(null);
-      announce(`${label} icon reset to its logo.`);
+      announce(sourceIconButtonText("wasReset", { source: label }));
     },
     project,
     source: channel,
   });
   const busy = upload.isPending || reset.isPending;
+  const change = sourceIconButtonText("change", { source: label });
   const picked = (file: File | undefined) => {
     if (file === undefined) {
       return;
@@ -60,11 +62,11 @@ export function SourceIconButton({
     <div className="flex shrink-0 flex-col items-center gap-0.5">
       <button
         aria-busy={busy}
-        aria-label={`Change ${label} icon`}
+        aria-label={change}
         className="group/icon relative inline-flex items-center justify-center rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-progress pointer-coarse:size-11"
         disabled={busy}
         onClick={() => input.current?.click()}
-        title={`Change ${label} icon`}
+        title={change}
         type="button"
       >
         <SourceGlyph channel={channel} decorative={true} icon={icon} size="md" />
@@ -90,13 +92,13 @@ export function SourceIconButton({
       />
       {icon === null ? null : (
         <button
-          aria-label={`Reset ${label} icon to its logo`}
+          aria-label={sourceIconButtonText("resetLabel", { source: label })}
           className="rounded-sm px-1 text-2xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           disabled={busy}
           onClick={() => reset.mutate()}
           type="button"
         >
-          Reset
+          {sourceIconButtonText("reset")}
         </button>
       )}
     </div>

@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useChangeFlow } from "./ChangeFlow";
+import { partFormsText } from "./PartForms.i18n";
 
 const CHOICE =
   "flex items-start gap-2 rounded-md px-1 py-1 text-sm hover:bg-muted pointer-coarse:min-h-11";
@@ -55,11 +56,13 @@ function NamingFields({
   const titleField = useId();
   const idProblem = partIdProblem(naming.id, taken);
   const touched = naming.id !== "";
+  const problemId = `${idField}-problem`;
+  const placeName = `${idField}-place`;
   return (
     <>
       <div className="flex flex-col gap-1 text-xs">
         <label className="text-muted-foreground" htmlFor={titleField}>
-          Title, as the roles' stacks name it
+          {partFormsText("titleHint")}
         </label>
         <Input
           id={titleField}
@@ -69,10 +72,10 @@ function NamingFields({
       </div>
       <div className="flex flex-col gap-1 text-xs">
         <label className="text-muted-foreground" htmlFor={idField}>
-          Id: lowercase words joined by dashes
+          {partFormsText("idHint")}
         </label>
         <Input
-          aria-describedby={touched && idProblem !== null ? `${idField}-problem` : undefined}
+          aria-describedby={touched && idProblem !== null ? problemId : undefined}
           aria-invalid={touched && idProblem !== null}
           className="max-w-xs font-mono"
           id={idField}
@@ -80,13 +83,13 @@ function NamingFields({
           value={naming.id}
         />
         {touched && idProblem !== null ? (
-          <span className="text-muted-foreground" id={`${idField}-problem`}>
+          <span className="text-muted-foreground" id={problemId}>
             {idProblem}
           </span>
         ) : null}
       </div>
       <fieldset className="flex flex-col gap-0.5">
-        <legend className="mb-1 text-muted-foreground text-xs">Read by</legend>
+        <legend className="mb-1 text-muted-foreground text-xs">{partFormsText("readBy")}</legend>
         {roles.map((r) => (
           <label className={CHOICE} key={r.role}>
             <input
@@ -107,26 +110,26 @@ function NamingFields({
         ))}
       </fieldset>
       <fieldset className="flex flex-col gap-0.5">
-        <legend className="mb-1 text-muted-foreground text-xs">Where each role reads it</legend>
+        <legend className="mb-1 text-muted-foreground text-xs">{partFormsText("where")}</legend>
         <label className={CHOICE}>
           <input
             checked={naming.place === "beforeOwn"}
             className={MARK}
-            name={`${idField}-place`}
+            name={placeName}
             onChange={() => setNaming({ ...naming, place: "beforeOwn" })}
             type="radio"
           />
-          Right before the role's own parts
+          {partFormsText("beforeOwn")}
         </label>
         <label className={CHOICE}>
           <input
             checked={naming.place === "last"}
             className={MARK}
-            name={`${idField}-place`}
+            name={placeName}
             onChange={() => setNaming({ ...naming, place: "last" })}
             type="radio"
           />
-          Last, after the role's own parts
+          {partFormsText("last")}
         </label>
       </fieldset>
     </>
@@ -227,25 +230,26 @@ export function PromoteControl({
   return (
     <>
       <Button onClick={() => setOpen(true)} size="sm" variant="outline">
-        Make shared…
+        {partFormsText("makeShared")}
       </Button>
       <Dialog onOpenChange={(o) => (o ? null : reset())} open={open && flow.pending === null}>
         <DialogContent className="flex max-h-[min(92dvh,48rem)] flex-col sm:max-w-[min(40rem,calc(100%-2rem))]">
           <DialogHeader>
-            <DialogTitle>Make part of “{part.title}” shared</DialogTitle>
-            <DialogDescription>
-              The rules picked move into a new shared part that every role picked reads. A shipped
-              rule is copied and switched off here; one of yours moves.
-            </DialogDescription>
+            <DialogTitle>{partFormsText("makeSharedTitle", { part: part.title })}</DialogTitle>
+            <DialogDescription>{partFormsText("makeSharedBody")}</DialogDescription>
           </DialogHeader>
           <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
             {text === undefined ? (
               <p className="text-muted-foreground text-sm">
-                {read.isError ? `Not read: ${messageOf(read.error)}` : "Reading the part…"}
+                {read.isError
+                  ? partFormsText("notRead", { error: messageOf(read.error) })
+                  : partFormsText("reading")}
               </p>
             ) : (
               <fieldset className="flex flex-col gap-0.5">
-                <legend className="mb-1 text-muted-foreground text-xs">What moves</legend>
+                <legend className="mb-1 text-muted-foreground text-xs">
+                  {partFormsText("whatMoves")}
+                </legend>
                 {rules.map((r) => (
                   <label className={CHOICE} key={r.id}>
                     <input
@@ -269,14 +273,14 @@ export function PromoteControl({
                       onChange={(e) => setBlock(e.target.checked ? b : null)}
                       type="checkbox"
                     />
-                    Its {b}
+                    {partFormsText(b === "header" ? "itsHeader" : "itsFooter")}
                   </label>
                 ))}
               </fieldset>
             )}
             <NamingFields naming={naming} roles={roles} setNaming={setNaming} taken={taken} />
             {stacks.isError ? (
-              <Callout className="max-w-none" title="Not previewed" tone="fault">
+              <Callout className="max-w-none" title={partFormsText("notPreviewed")} tone="fault">
                 {messageOf(stacks.error)}
               </Callout>
             ) : null}
@@ -284,10 +288,10 @@ export function PromoteControl({
           </div>
           <DialogFooter>
             <Button onClick={reset} variant="outline">
-              Cancel
+              {partFormsText("cancel")}
             </Button>
             <Button disabled={!ready || flow.busy || stacks.isPending} onClick={preview}>
-              Preview
+              {partFormsText("preview")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -333,20 +337,20 @@ export function NewSharedPart({
   return (
     <>
       <Button className="justify-start" onClick={() => setOpen(true)} size="sm" variant="ghost">
-        New shared part
+        {partFormsText("newSharedPart")}
       </Button>
       <Dialog onOpenChange={(o) => (o ? null : close())} open={open}>
         <DialogContent className="flex max-h-[min(92dvh,48rem)] flex-col sm:max-w-[min(40rem,calc(100%-2rem))]">
           <DialogHeader>
-            <DialogTitle>New shared part</DialogTitle>
-            <DialogDescription>
-              An empty part: the roles picked read it once it has text.
-            </DialogDescription>
+            <DialogTitle>{partFormsText("newSharedPart")}</DialogTitle>
+            <DialogDescription>{partFormsText("emptyPart")}</DialogDescription>
           </DialogHeader>
           <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
             <NamingFields naming={naming} roles={roles} setNaming={setNaming} taken={taken} />
             <fieldset className="flex flex-col gap-0.5">
-              <legend className="mb-1 text-muted-foreground text-xs">It holds</legend>
+              <legend className="mb-1 text-muted-foreground text-xs">
+                {partFormsText("holds")}
+              </legend>
               <label className={CHOICE}>
                 <input
                   checked={!prose}
@@ -355,7 +359,7 @@ export function NewSharedPart({
                   onChange={() => setProse(false)}
                   type="radio"
                 />
-                Rules, each with an id other rules can cite
+                {partFormsText("rulesKind")}
               </label>
               <label className={CHOICE}>
                 <input
@@ -365,18 +369,18 @@ export function NewSharedPart({
                   onChange={() => setProse(true)}
                   type="radio"
                 />
-                Prose, one text
+                {partFormsText("prose")}
               </label>
             </fieldset>
             {create.isError || stacks.isError ? (
-              <Callout className="max-w-none" title="Not created" tone="fault">
+              <Callout className="max-w-none" title={partFormsText("notCreated")} tone="fault">
                 {messageOf(create.error ?? stacks.error)}
               </Callout>
             ) : null}
           </div>
           <DialogFooter>
             <Button onClick={close} variant="outline">
-              Cancel
+              {partFormsText("cancel")}
             </Button>
             <Button
               disabled={!namingReady(naming, taken) || create.isPending || stacks.isPending}
@@ -403,7 +407,7 @@ export function NewSharedPart({
                 );
               }}
             >
-              Create
+              {partFormsText("create")}
             </Button>
           </DialogFooter>
         </DialogContent>

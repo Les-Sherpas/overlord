@@ -15,6 +15,7 @@ import { useHighlight } from "@/components/highlight/useHighlight";
 import { ViewableImage } from "@/components/ImageViewer";
 import { Markdown, type MarkdownImage } from "@/components/Markdown";
 import { buttonVariants } from "@/components/ui/button";
+import { filesText } from "./files.i18n";
 import { useObjectUrl } from "./useObjectUrl";
 
 /**
@@ -29,13 +30,13 @@ const FileImage: MarkdownImage = ({ src, path, name }) => {
       <span
         className="my-1 inline-flex max-w-full items-start gap-2 rounded-md border border-dashed border-border-strong px-3 py-2 text-sm text-muted-foreground"
         role="img"
-        aria-label={`${name}: could not load ${path}`}
+        aria-label={filesText("imageFailedLabel", { name, path })}
       >
         <ImageOffIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
         <span className="min-w-0 [overflow-wrap:anywhere]">
           <span className="block font-medium text-foreground">{name}</span>
           <span className="block font-mono text-xs">{path}</span>
-          <span className="block text-xs">Could not load this image.</span>
+          <span className="block text-xs">{filesText("imageFailed")}</span>
         </span>
       </span>
     );
@@ -100,6 +101,7 @@ const Block = memo(function Block({
   return (
     <div
       style={{
+        // i18n-ignore: CSS
         containIntrinsicSize: `auto 0px auto ${lines.length * 1.25}rem`,
         contentVisibility: "auto",
       }}
@@ -165,18 +167,27 @@ function pretty(text: string): string {
   }
 }
 
+const KIND_WORD = {
+  binary: "kindBinary",
+  code: "kindCode",
+  image: "kindImage",
+  json: "kindJson",
+  markdown: "kindMarkdown",
+  // i18n-ignore: a catalogue key
+  text: "kindText",
+} as const satisfies Record<OpenFile["kind"], string>;
+
 /** The panel's one-line summary of a file: its kind, size, line count and modification time, and a cut view said so. */
 export function fileFacts(file: OpenFile): string {
-  const kind =
-    file.kind === "json" ? "JSON" : `${file.kind.slice(0, 1).toUpperCase()}${file.kind.slice(1)}`;
+  const kind = filesText(KIND_WORD[file.kind]);
   const lines = file.text === null ? null : linesOf(file.text).length;
   const at = file.mtime === null ? null : fullDateTime(file.mtime);
   return [
     kind,
     sizeWords(file.size),
-    lines === null ? null : `${lines} lines`,
-    at === null ? null : `modified ${at}`,
-    file.truncated ? "first 2 MB shown, download for the rest" : null,
+    lines === null ? null : filesText("lines", { n: lines }),
+    at === null ? null : filesText("modified", { at }),
+    file.truncated ? filesText("truncated") : null,
   ]
     .filter((part): part is string => part !== null)
     .join(" · ");
@@ -245,16 +256,14 @@ export function FileBody({
   }
   return (
     <div className="flex flex-col items-start gap-3 text-sm">
-      <p className="text-muted-foreground">
-        This file can't be shown here. Download it to open it.
-      </p>
+      <p className="text-muted-foreground">{filesText("cantShow")}</p>
       <a
         className={buttonVariants({ size: "sm", variant: "outline" })}
         download={name}
         href={fileUrl(path, true)}
       >
         <DownloadIcon aria-hidden="true" />
-        Download {name}
+        {filesText("downloadName", { name })}
       </a>
     </div>
   );

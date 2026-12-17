@@ -3,6 +3,7 @@ import { usePanelActionMutation } from "@overlord/api/panel/actions";
 import { reasonParts, titleAndBody } from "@overlord/core/notify/words";
 import { type Act, doneOf, pendingText } from "@overlord/core/panel/actions";
 import { notifications, postNotice } from "@/lib/notify";
+import { kitText } from "../kit.i18n";
 
 /**
  * Every panel action goes through here: its outcome in one notice that turns from work in flight into its done
@@ -22,15 +23,19 @@ export function usePanelActions(project: string): (a: Act) => void {
       const failure = {
         ...reasonParts(messageOf(error)),
         kind: "error" as const,
-        title: a.failed === undefined ? "That didn't go through" : `Couldn't ${a.failed}`,
+        title:
+          a.failed === undefined
+            ? kitText("didNotGoThrough")
+            : kitText("couldNot", { action: a.failed }),
       };
       if (id === undefined) {
-        postNotice({ ...failure, area: "Actions" });
+        postNotice({ ...failure, area: kitText("actionsArea") });
       } else {
         notifications.update(id, failure);
       }
     },
-    onMutate: (a) => postNotice({ area: "Actions", kind: "loading", title: pendingText(a) }),
+    onMutate: (a) =>
+      postNotice({ area: kitText("actionsArea"), kind: "loading", title: pendingText(a) }),
     onSuccess: (a, id) => {
       const done = doneOf(a);
       const undo = done.undo;
@@ -40,7 +45,7 @@ export function usePanelActions(project: string): (a: Act) => void {
         ...(undo === undefined ? {} : { undo: { ms: undo.duration, run: () => mutate(undo.act) } }),
       };
       if (id === undefined) {
-        postNotice({ ...outcome, area: "Actions" });
+        postNotice({ ...outcome, area: kitText("actionsArea") });
       } else {
         notifications.update(id, outcome);
       }

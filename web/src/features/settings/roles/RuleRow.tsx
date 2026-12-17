@@ -19,6 +19,7 @@ import { Switch } from "@/components/ui/switch";
 import { RuleHistory } from "./PartHistory";
 import { DraftMoved, type Readers, SharedPanel, useField } from "./partFields";
 import { RuleFields } from "./RuleFields";
+import { ruleRowText } from "./RuleRow.i18n";
 
 /**
  * A rule Overlord writes (the peers text): its id, where it comes from and its text, never edited. An edit saved over
@@ -37,7 +38,7 @@ export function GeneratedRuleRow({
 }) {
   const field = useField({ onSaved: () => undefined, part, project, readers });
   const legacy = rule.origin === "repo" && rule.edited;
-  const meta = [originText(rule), legacy ? "edited before Overlord wrote it" : ""].filter(
+  const meta = [originText(rule), legacy ? ruleRowText("editedBeforeGenerated") : ""].filter(
     (s) => s !== "",
   );
   return (
@@ -53,7 +54,7 @@ export function GeneratedRuleRow({
             size="sm"
             variant="ghost"
           >
-            Use the shipped rule
+            {ruleRowText("useShipped")}
           </Button>
         ) : null}
       </span>
@@ -97,15 +98,15 @@ export function RuleRow({
   const meta = [
     originText(rule),
     examplesText(rule.examples),
-    rule.active ? "" : "off",
-    offHere ? "off for this role" : "",
-    rule.when === "userUnnamed" ? "only while the user has no name" : "",
+    rule.active ? "" : ruleRowText("off"),
+    offHere ? ruleRowText("offForRole") : "",
+    rule.when === "userUnnamed" ? ruleRowText("onlyUnnamed") : "",
   ].filter((s) => s !== "");
   return (
     <li className="flex flex-col gap-2 px-4 py-3" data-rule={rule.id}>
       <div className="flex items-start gap-3">
         <Switch
-          aria-label={`Rule ${rule.id} on`}
+          aria-label={ruleRowText("ruleOn", { rule: rule.id })}
           checked={rule.active}
           className="mt-0.5"
           disabled={toggle.flow.busy || field.flow.busy}
@@ -128,17 +129,17 @@ export function RuleRow({
           {changed ? (
             <Button
               aria-expanded={history}
-              aria-label={`Rule ${rule.id} history`}
+              aria-label={ruleRowText("ruleHistory", { rule: rule.id })}
               onClick={() => setHistory(!history)}
               size="sm"
               variant="ghost"
             >
-              History
+              {ruleRowText("history")}
             </Button>
           ) : null}
           {draft === null ? (
             <Button
-              aria-label={`Edit rule ${rule.id}`}
+              aria-label={ruleRowText("editRule", { rule: rule.id })}
               onClick={() =>
                 setDraft({
                   base: ruleBase(rule, part.revision),
@@ -150,7 +151,7 @@ export function RuleRow({
               size="sm"
               variant="outline"
             >
-              Edit
+              {ruleRowText("edit")}
             </Button>
           ) : null}
         </div>
@@ -159,9 +160,8 @@ export function RuleRow({
         <RuleHistory part={part} project={project} rule={rule} titles={readers.titles} />
       ) : null}
       {rule.baseMoved ? (
-        <Callout className="max-w-none" title="The shipped text changed" tone="note">
-          This rule was edited here before its shipped text changed. Compare them, then save again
-          or use the shipped text.
+        <Callout className="max-w-none" title={ruleRowText("shippedChanged")} tone="note">
+          {ruleRowText("shippedChangedBody")}
         </Callout>
       ) : null}
       {toggle.problem}
@@ -221,7 +221,7 @@ function RuleEditor({
       <RuleFields
         describedBy={field.errorId}
         draft={{ ...draft, place: draftPlace(draft, rule) }}
-        label={`Rule ${rule.id}`}
+        label={ruleRowText("rule", { rule: rule.id })}
         rule={rule}
         rules={rules}
         setDraft={(d) => setDraft({ ...d, base: draft.base })}
@@ -235,7 +235,9 @@ function RuleEditor({
       ) : null}
       {rule.repoTemplate !== null && rule.repoTemplate !== draft.text ? (
         <details className="text-xs">
-          <summary className="cursor-pointer text-muted-foreground">The shipped text</summary>
+          <summary className="cursor-pointer text-muted-foreground">
+            {ruleRowText("shippedText")}
+          </summary>
           <pre className="mt-1 whitespace-pre-wrap rounded-md border bg-muted p-2 font-mono leading-relaxed">
             {rule.repoTemplate}
           </pre>
@@ -250,7 +252,7 @@ function RuleEditor({
             onClick={() => field.save({ op: "deleteRule", rule: rule.id })}
             variant="ghost"
           >
-            Delete the rule
+            {ruleRowText("deleteRule")}
           </Button>
         ) : null}
         {rule.origin === "repo" && rule.edited ? (
@@ -259,11 +261,11 @@ function RuleEditor({
             onClick={() => field.save({ op: "deleteRule", rule: rule.id })}
             variant="ghost"
           >
-            Use the shipped rule
+            {ruleRowText("useShipped")}
           </Button>
         ) : null}
         <Button className="ml-auto" onClick={() => setDraft(null)} variant="outline">
-          Cancel
+          {ruleRowText("cancel")}
         </Button>
         <Button
           disabled={field.flow.busy || edit === null || draft.text.trim() === ""}
@@ -276,7 +278,7 @@ function RuleEditor({
             })
           }
         >
-          Save
+          {ruleRowText("save")}
         </Button>
       </div>
     </>

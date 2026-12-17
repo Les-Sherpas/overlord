@@ -37,6 +37,7 @@ import {
 import { BESIDE_SEARCH, COMPACT_ICON, type SecondaryTool } from "./compact";
 import { type Facets, FilterItems } from "./filters";
 import type { ListColumn } from "./listTypes";
+import { tableText } from "./table.i18n";
 
 /** The toolbar's view of the filters: every filterable column, the ones that hold, and how to set one. */
 export type ToolbarFilters<T extends RowData> = {
@@ -84,7 +85,7 @@ function FilterMenuItems<T extends RowData>({
               })
             }
           >
-            <XIcon /> Clear filters
+            <XIcon /> {tableText("clearFilters")}
           </DropdownMenuItem>
         </>
       )}
@@ -108,7 +109,7 @@ export function FilterMenu<T extends RowData>({
       <DropdownMenuTrigger
         render={
           <Button
-            aria-label={active === 0 ? undefined : `Filter, ${active} applied`}
+            aria-label={active === 0 ? undefined : tableText("filterApplied", { n: active })}
             className={cn(
               "relative",
               COMPACT_ICON,
@@ -121,7 +122,7 @@ export function FilterMenu<T extends RowData>({
           >
             <PlusIcon className="@max-3xl/toolbar:hidden" />
             <ListFilterIcon className="@3xl/toolbar:hidden" />
-            <span className="@max-3xl/toolbar:sr-only">Filter</span>
+            <span className="@max-3xl/toolbar:sr-only">{tableText("filter")}</span>
             {active === 0 ? null : (
               <span
                 aria-hidden="true"
@@ -155,20 +156,21 @@ function SortMenuGroup<T extends RowData>({
 }) {
   return (
     <DropdownMenuGroup>
-      <DropdownMenuLabel>Sort</DropdownMenuLabel>
+      <DropdownMenuLabel>{tableText("sort")}</DropdownMenuLabel>
       <DropdownMenuRadioGroup
         onValueChange={(next: string) => onView({ ...view, sort: sortOfChoice(next, defaultSort) })}
         value={value}
       >
         <DropdownMenuRadioItem closeOnClick value={DEFAULT_SORT}>
-          Default
+          {tableText("default")}
         </DropdownMenuRadioItem>
         {sortable.flatMap((c) =>
           (["asc", "desc"] as const).map((dir, i) => (
             <DropdownMenuRadioItem closeOnClick key={`${c.id}:${dir}`} value={`${c.id}:${dir}`}>
               {c.columnDef.meta?.label}{" "}
               <span className="text-muted-foreground">
-                {(c.columnDef.meta?.sortWords ?? ["ascending", "descending"])[i]}
+                {c.columnDef.meta?.sortWords?.[i] ??
+                  tableText(dir === "asc" ? "ascending" : "descending")}
               </span>
             </DropdownMenuRadioItem>
           )),
@@ -190,7 +192,7 @@ function GroupByMenuGroup({
 }) {
   return (
     <DropdownMenuGroup>
-      <DropdownMenuLabel>Group by</DropdownMenuLabel>
+      <DropdownMenuLabel>{tableText("groupBy")}</DropdownMenuLabel>
       <DropdownMenuRadioGroup
         onValueChange={(value: string) => onView({ ...view, group: value === "" ? null : value })}
         value={view.group ?? ""}
@@ -200,7 +202,7 @@ function GroupByMenuGroup({
             {g.label}
           </DropdownMenuRadioItem>
         ))}
-        <DropdownMenuRadioItem value="">None</DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="">{tableText("none")}</DropdownMenuRadioItem>
       </DropdownMenuRadioGroup>
     </DropdownMenuGroup>
   );
@@ -216,7 +218,7 @@ function ColumnsMenuGroup<T extends RowData>({
 }) {
   return (
     <DropdownMenuGroup>
-      <DropdownMenuLabel>Columns</DropdownMenuLabel>
+      <DropdownMenuLabel>{tableText("columns")}</DropdownMenuLabel>
       {columns.map((c) => {
         const blankColumn = empty.includes(c.id);
         return (
@@ -228,7 +230,9 @@ function ColumnsMenuGroup<T extends RowData>({
             onCheckedChange={(on) => c.toggleVisibility(on)}
           >
             <span className="min-w-0 flex-1 truncate">{c.columnDef.meta?.label}</span>
-            {blankColumn ? <span className="pl-3 text-xs text-muted-foreground">empty</span> : null}
+            {blankColumn ? (
+              <span className="pl-3 text-xs text-muted-foreground">{tableText("empty")}</span>
+            ) : null}
           </DropdownMenuCheckboxItem>
         );
       })}
@@ -266,13 +270,13 @@ function PhoneMenuGroup<T extends RowData>({
       ))}
       {selectAll === undefined ? null : (
         <DropdownMenuItem onClick={selectAll.run}>
-          <ListChecksIcon /> Select all {selectAll.count}
+          <ListChecksIcon /> {tableText("selectAllCount", { n: selectAll.count })}
         </DropdownMenuItem>
       )}
       {filters === null ? null : (
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
-            <ListFilterIcon /> Filter
+            <ListFilterIcon /> {tableText("filter")}
             {filters.active.length === 0 ? null : (
               <span className="text-muted-foreground"> · {filters.active.length}</span>
             )}
@@ -358,7 +362,7 @@ export function ViewMenu<T extends RowData>({
             variant="outline"
           >
             <SlidersHorizontalIcon />
-            <span className="@max-3xl/toolbar:sr-only">View</span>
+            <span className="@max-3xl/toolbar:sr-only">{tableText("view")}</span>
             <ChevronDownIcon className="@max-3xl/toolbar:hidden" data-icon="inline-end" />
             {holds ? (
               <span
@@ -400,7 +404,7 @@ export function ViewMenu<T extends RowData>({
           <>
             {columns.length === 0 ? null : <DropdownMenuSeparator />}
             <DropdownMenuItem disabled={!widths.held} onClick={widths.reset}>
-              <RotateCcwIcon /> Reset column widths
+              <RotateCcwIcon /> {tableText("resetColumnWidths")}
             </DropdownMenuItem>
           </>
         )}

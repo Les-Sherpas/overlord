@@ -22,6 +22,7 @@ import {
 import { consumeReveal, type Reveal } from "@overlord/core/artifacts/reveal";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { type FrameKey, SandboxFrame } from "@/components/SandboxFrame";
+import { artifactsText } from "./artifacts.i18n";
 
 /** The frame's sandbox (spec D5): scripts, forms, popups and downloads; never `allow-same-origin`. */
 const SANDBOX =
@@ -147,7 +148,7 @@ export function ArtifactFrameView({
           className="absolute inset-0 grid place-items-center text-muted-foreground text-sm"
           role="status"
         >
-          Opening the artifact…
+          {artifactsText("openingArtifact")}
         </p>
       }
       onFailed={onFailed}

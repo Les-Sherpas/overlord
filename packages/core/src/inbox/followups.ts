@@ -1,8 +1,10 @@
 import type { EventFields, Followup, TodoListed } from "@overlord/api/client/types.gen";
 import { writeFollowupAccept, writeFollowupDismiss } from "@overlord/api/inbox/followupWrites";
+import { locale } from "../i18n/language";
 import type { Act } from "../panel/actions";
 import { sourceLabel } from "../sources";
-import { clockTime, LOCALE, msOf } from "../time";
+import { clockTime, msOf } from "../time";
+import { followupsText } from "./followups.i18n";
 
 /** Yes or No: the answer the user picked; `done`, telling a commitment's person it is done. */
 export type Answer = "yes" | "no" | "done";
@@ -61,13 +63,12 @@ export function stalled(f: Followup, now: number): boolean {
   );
 }
 
-export const CALENDAR_VERB = {
-  create: "Create event",
-  delete: "Delete event",
-  update: "Update event",
-} as const;
-const CALENDAR_DONE = { create: "created", delete: "deleted", update: "updated" } as const;
-const CALENDARS = { perso: "personal calendar", work: "work calendar" } as const;
+/** A calendar change's action, as its button says it: "Create event". */
+export function calendarVerb(op: NonNullable<Followup["calendar"]>["op"]): string {
+  return followupsText(
+    op === "create" ? "createEvent" : op === "delete" ? "deleteEvent" : "updateEvent",
+  );
+}
 
 /** A change that names no field: a delete's. */
 export const NO_EVENT: EventFields = {
@@ -82,18 +83,21 @@ export const NO_EVENT: EventFields = {
 
 /** The calendar a change goes to, as the user says it. */
 export function calendarName(f: Followup): string {
-  return CALENDARS[f.calendar?.calendar ?? "work"];
+  return followupsText(f.calendar?.calendar === "perso" ? "personalCalendar" : "workCalendar");
 }
 
 /** Who the answer goes to and where: "Bob Chen on Slack"; for a commitment the user made, whom they made it to. */
 export function destination(f: Followup, recipient?: string): string {
   const to = f.commitment?.origin === "made" ? f.commitment.to : null;
-  return `${recipient ?? to ?? f.target.sender ?? "the sender"} on ${sourceLabel(f.target.channel)}`;
+  return followupsText("on", {
+    channel: sourceLabel(f.target.channel),
+    who: recipient ?? to ?? f.target.sender ?? followupsText("theSender"),
+  });
 }
 
 /** A message's day as the reader's locale writes it: "28 Nov". */
 export function dayOf(seconds: number): string {
-  return new Date(msOf(seconds)).toLocaleDateString(LOCALE, { day: "numeric", month: "short" });
+  return new Date(msOf(seconds)).toLocaleDateString(locale(), { day: "numeric", month: "short" });
 }
 
 /**
@@ -108,7 +112,7 @@ export function dueDay(due: string | null): string | null {
   const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(due);
   if (date !== null) {
     const day = new Date(Number(date[1]), Number(date[2]) - 1, Number(date[3]));
-    return day.toLocaleDateString(LOCALE, { day: "numeric", month: "short" });
+    return day.toLocaleDateString(locale(), { day: "numeric", month: "short" });
   }
   const ms = Date.parse(due);
   return Number.isNaN(ms) ? null : `${dayOf(ms / 1000)}, ${clockTime(ms)}`;
@@ -127,8 +131,8 @@ export function when(e: {
     return e.start;
   }
   const day = (d: Date) =>
-    d.toLocaleDateString(LOCALE, { day: "numeric", month: "short", weekday: "short" });
-  const time = (d: Date) => d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+    d.toLocaleDateString(locale(), { day: "numeric", month: "short", weekday: "short" });
+  const time = (d: Date) => d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
   const end = e.end === undefined || e.end === null || e.end === "" ? null : new Date(e.end);
   if (end === null || Number.isNaN(end.getTime())) {
     return `${day(start)}, ${time(start)}`;
@@ -173,11 +177,11 @@ export type Line = {
 /** An event's lines, in the order a calendar shows them; the empty ones left out. */
 export function eventLines(e: EventFields): Line[] {
   return [
-    { after: e.title, label: "Title" },
-    { after: when(e), label: "When" },
-    { after: e.location, label: "Where" },
-    { after: e.attendees.join(", "), label: "Guests" },
-    { after: e.description, label: "Notes" },
+    { after: e.title, label: followupsText("title") },
+    { after: when(e), label: followupsText("when") },
+    { after: e.location, label: followupsText("where") },
+    { after: e.attendees.join(", "), label: followupsText("guests") },
+    { after: e.description, label: followupsText("notes") },
   ].filter((l) => l.after !== null && l.after !== "");
 }
 
@@ -185,30 +189,38 @@ export function eventLines(e: EventFields): Line[] {
 export function changeLines(change: EventFields, current: EventFields | null): Line[] {
   const lines: Line[] = [];
   if (change.title !== null) {
-    lines.push({ after: change.title, before: current?.title ?? null, label: "Title" });
+    lines.push({
+      after: change.title,
+      before: current?.title ?? null,
+      label: followupsText("title"),
+    });
   }
   if (change.start !== null || change.end !== null) {
     lines.push({
       after: when({ end: change.end ?? current?.end, start: change.start ?? current?.start }),
       before: current === null ? null : when(current),
-      label: "When",
+      label: followupsText("when"),
     });
   }
   if (change.location !== null) {
-    lines.push({ after: change.location, before: current?.location ?? null, label: "Where" });
+    lines.push({
+      after: change.location,
+      before: current?.location ?? null,
+      label: followupsText("where"),
+    });
   }
   if (change.attendees.length > 0) {
     lines.push({
       after: change.attendees.join(", "),
       before: current?.attendees.join(", ") || null,
-      label: "Guests",
+      label: followupsText("guests"),
     });
   }
   if (change.description !== null) {
     lines.push({
       after: change.description,
       before: current?.description ?? null,
-      label: "Notes",
+      label: followupsText("notes"),
     });
   }
   return lines;
@@ -221,42 +233,53 @@ export function outcome(f: Followup): { readonly text: string; readonly link: st
     const link = typeof result.link === "string" ? result.link : null;
     return {
       link,
-      text: `Event ${CALENDAR_DONE[f.calendar?.op ?? "create"]} on your ${calendarName(f)}`,
+      text: followupsText(
+        f.calendar?.op === "delete"
+          ? "eventDeleted"
+          : f.calendar?.op === "update"
+            ? "eventUpdated"
+            : "eventCreated",
+        { calendar: calendarName(f) },
+      ),
     };
   }
   if (f.kind === "commitment" && typeof result.own === "string") {
-    return { link: null, text: "Taken on in your own reply" };
+    return { link: null, text: followupsText("ownReply") };
   }
+  const channel = sourceLabel(f.target.channel);
   if (f.kind === "done") {
     return {
       link: null,
       text:
         result.copied === true
-          ? `Done message copied for ${sourceLabel(f.target.channel)}, where overlord can't send`
-          : `Told ${destination(f)} it's done`,
+          ? followupsText("doneCopied", { channel })
+          : followupsText("toldDone", { to: destination(f) }),
     };
   }
-  const answered =
+  const answered = followupsText(
     f.kind === "commitment"
       ? f.answer === "no"
-        ? "Refused"
-        : "Accepted"
-      : `Answered ${f.answer === "no" ? "No" : "Yes"}`;
+        ? "refused"
+        : "accepted"
+      : f.answer === "no"
+        ? "answeredNo"
+        : "answeredYes",
+  );
   return {
     link: null,
     text:
       result.copied === true
-        ? `${answered}: copied for ${sourceLabel(f.target.channel)}, where overlord can't send`
-        : `${answered}, sent to ${destination(f)}`,
+        ? followupsText("copied", { answered, channel })
+        : followupsText("sent", { answered, to: destination(f) }),
   };
 }
 
 /** Accepting a commitment: a short acknowledgement sent at once, the todo in progress, committed. */
 export function acceptFollowup(f: Followup, project: string): Act {
   return {
-    failed: "accept",
-    label: `Accepted: acknowledgement sent to ${destination(f)}`,
-    pending: "Sending your acknowledgement…",
+    failed: followupsText("accept"),
+    label: followupsText("acceptedSent", { to: destination(f) }),
+    pending: followupsText("sendingAck"),
     run: () => writeFollowupAccept(project, f.id),
   };
 }
@@ -264,8 +287,8 @@ export function acceptFollowup(f: Followup, project: string): Act {
 /** Setting one follow-up aside: nothing is sent or changed. */
 export function dismissFollowup(f: Followup, project: string): Act {
   return {
-    failed: "set the follow-up aside",
-    label: "Follow-up set aside",
+    failed: followupsText("dismissFailed"),
+    label: followupsText("dismissed"),
     run: () => writeFollowupDismiss(project, f.id),
   };
 }

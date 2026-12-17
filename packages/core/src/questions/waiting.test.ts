@@ -4,6 +4,8 @@ import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { NO_VOCAB } from "@overlord/api/vocab";
 import { describe, expect, it } from "vitest";
+import { itemCitation } from "../dashboard/items";
+import { setLanguage } from "../i18n/language";
 import { questionItems } from "./useQuestionItems";
 import { askProse, questionAsks, questionsWaiting } from "./waiting";
 
@@ -93,5 +95,23 @@ describe("questionItems", () => {
     const [item] = questionItems(waiting, "Lead", panel.vocab ?? NO_VOCAB, NOW);
     expect(item).toMatchObject({ kind: "question", ref: "Q12", title: "Ship?" });
     expect(item?.facts).toEqual(["Lead asks", "waiting 2h"]);
+  });
+
+  it("shows its facts in the panel's language and quotes them to the session in English", () => {
+    const panel = snapshotOf({
+      ...fixture,
+      asks: [ask(12, "Lead", "2027-01-15T08:00:00Z", "<form><p>Ship?</p></form>")],
+    });
+    const waiting = questionsWaiting({ main: "Lead", nodes: [], panel, project: "/p", users: [] });
+    setLanguage("fr");
+    try {
+      const [item] = questionItems(waiting, "Lead", panel.vocab ?? NO_VOCAB, NOW);
+      expect(item?.facts[0]).toBe("Lead demande");
+      expect(item === undefined ? "" : itemCitation(item).excerpt).toBe(
+        "Ship?\nLead asks\nwaiting 2h",
+      );
+    } finally {
+      setLanguage("en");
+    }
   });
 });

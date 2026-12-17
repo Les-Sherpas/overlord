@@ -11,6 +11,7 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group";
+import { kitText } from "../kit.i18n";
 import { TOUCH_ROW } from "./phone-sheet";
 
 const Combobox = ComboboxPrimitive.Root;
@@ -23,7 +24,7 @@ function ComboboxTrigger({ className, children, ...props }: ComboboxPrimitive.Tr
   return (
     <ComboboxPrimitive.Trigger
       data-slot="combobox-trigger"
-      aria-label="Show options"
+      aria-label={kitText("showOptions")}
       className={cn("[&_svg:not([class*='size-'])]:size-4", className)}
       {...props}
     >
@@ -235,7 +236,7 @@ function ComboboxChip({
         <ComboboxPrimitive.ChipRemove
           render={<Button variant="ghost" size="icon-xs" />}
           className="-ml-1 opacity-50 hover:opacity-100"
-          aria-label={removeLabel ?? "Remove"}
+          aria-label={removeLabel ?? kitText("remove")}
           data-slot="combobox-chip-remove"
         >
           <XIcon className="pointer-events-none" />

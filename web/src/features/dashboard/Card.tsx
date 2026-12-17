@@ -4,6 +4,7 @@ import { GripVerticalIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { ROW_FOCUS } from "@/components/panel/Section";
 import { CiteItem } from "./CiteItem";
+import { dashboardText } from "./dashboard.i18n";
 import { useChrome } from "./gridChrome";
 
 /** A card's `%` handle: what typing `%` in the composer finds it by. */
@@ -54,7 +55,13 @@ export function Card({
       >
         {chrome === null ? null : (
           <button
-            aria-label={`Move or resize ${card.item.title}: column ${chrome.cell.col + 1}, row ${chrome.cell.row + 1}, ${chrome.cell.w} by ${chrome.cell.h} cells. Arrow keys move, Shift and arrow keys resize.`}
+            aria-label={dashboardText("grip", {
+              col: chrome.cell.col + 1,
+              h: chrome.cell.h,
+              row: chrome.cell.row + 1,
+              title: card.item.title,
+              w: chrome.cell.w,
+            })}
             className={cn(
               ROW_FOCUS,
               "-ml-1 inline-flex shrink-0 cursor-grab items-center text-subtle-foreground hover:text-foreground pointer-coarse:min-h-11",

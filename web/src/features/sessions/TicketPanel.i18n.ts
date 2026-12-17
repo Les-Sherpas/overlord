@@ -1,0 +1,38 @@
+import { messages } from "@overlord/core/i18n/messages";
+
+export const ticketPanelText = messages({
+  en: {
+    artifacts: "Artifacts",
+    held: "Last state, {mark}: nothing updates it while nobody works the {ticket}.",
+    lastError: "Last error",
+    noState: "No state yet.",
+    notStarted: "Not started yet",
+    now: "now",
+    openChat: "Open chat",
+    openChatWith: "Open chat with {session}",
+    reason: "Reason",
+    reasonOf: "Reason: {reason}",
+    stalled: "Stalled",
+    stalledReason: "Stalled: {reason}",
+    updated: "Updated {ago}",
+    updatedTooltip: "{day}, {clock}",
+    watcherStale: "Watcher behind or failing",
+  },
+  fr: {
+    artifacts: "Artefacts",
+    held: "Dernier état, {mark}\u00a0: rien ne le met à jour tant que personne ne travaille dessus ({ticket}).",
+    lastError: "Dernière erreur",
+    noState: "Pas encore d'état.",
+    notStarted: "Pas encore démarrée",
+    now: "maintenant",
+    openChat: "Ouvrir le chat",
+    openChatWith: "Ouvrir le chat avec {session}",
+    reason: "Raison",
+    reasonOf: "Raison\u00a0: {reason}",
+    stalled: "Bloquée",
+    stalledReason: "Bloquée\u00a0: {reason}",
+    updated: "Mis à jour {ago}",
+    updatedTooltip: "{day}, {clock}",
+    watcherStale: "Veilleur en retard ou en échec",
+  },
+});

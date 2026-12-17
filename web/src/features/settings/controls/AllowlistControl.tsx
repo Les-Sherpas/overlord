@@ -14,6 +14,7 @@ import {
   ComboboxList,
   useComboboxAnchor,
 } from "@/components/ui/combobox";
+import { controlsText } from "./controls.i18n";
 
 /**
  * An allowlist: its chats as chips, each with its ✕; typing searches the source's other chats, read by overlordd
@@ -58,23 +59,33 @@ export function AllowlistControl({
       >
         <ComboboxChips className="w-full" ref={anchor}>
           {selected.map((c) => (
-            <ComboboxChip key={c.id} removeLabel={`Remove ${c.label}`} title={c.id}>
+            <ComboboxChip
+              key={c.id}
+              removeLabel={controlsText("removeNamed", { name: c.label })}
+              title={c.id}
+            >
               <span className="max-w-48 truncate">{c.label}</span>
             </ComboboxChip>
           ))}
           <ComboboxChipsInput
             aria-describedby={describedBy(hint !== null && hintId, rowIds)}
             aria-label={row.label}
-            placeholder={selected.length === 0 ? `Add ${words.what}…` : "Add…"}
+            placeholder={
+              selected.length === 0
+                ? controlsText("addSome", { many: words.what })
+                : controlsText("addEllipsis")
+            }
           />
         </ComboboxChips>
         <ComboboxContent anchor={anchor}>
           <ComboboxEmpty>
-            {pending ? `Reading the ${words.what}…` : `No other ${words.what}.`}
+            {pending
+              ? controlsText("readingThe", { many: words.what })
+              : controlsText("noOther", { many: words.what })}
           </ComboboxEmpty>
           <ComboboxList aria-label={row.label}>
             {(c: Chat) => (
-              <ComboboxItem key={`${c.typed === true ? "typed:" : ""}${c.id}`} value={c}>
+              <ComboboxItem key={c.typed === true ? `+${c.id}` : c.id} value={c}>
                 <ChatOption chat={c} query={query} />
               </ComboboxItem>
             )}
@@ -93,7 +104,7 @@ export function AllowlistControl({
 /** An option: the typed entry as `Add "…"`, a listed chat by its name with its id under it when they differ. */
 function ChatOption({ chat, query }: { readonly chat: Chat; readonly query: string }) {
   if (chat.typed === true) {
-    return <span>Add “{query.trim()}”</span>;
+    return <span>{controlsText("addTyped", { name: query.trim() })}</span>;
   }
   return (
     <span className="flex min-w-0 flex-col">

@@ -1,17 +1,20 @@
 import { messageOf } from "@overlord/api/errors";
 import { type AllowlistSource, useAllowlist } from "@overlord/api/settings/allowlist";
 import { useState } from "react";
+import { allowlistText } from "./allowlist.i18n";
 
 /** A chat (Slack: a channel): the id the scout reads it by, its name, and `typed` for one entered by hand. */
 export type Chat = { readonly id: string; readonly label: string; readonly typed?: true };
 
 /** What each source's chats are called, and what typing one by hand takes. */
-const WORDS: Readonly<Record<AllowlistSource, { readonly what: string; readonly typed: string }>> =
-  {
-    imessage: { typed: "a chat id", what: "chats" },
-    slack: { typed: "a channel's name or id", what: "channels" },
-    whatsapp: { typed: "a chat id", what: "chats" },
-  };
+function allowlistWords(source: AllowlistSource): {
+  readonly what: string;
+  readonly typed: string;
+} {
+  return source === "slack"
+    ? { typed: allowlistText("channelNameOrId"), what: allowlistText("channels") }
+    : { typed: allowlistText("chatId"), what: allowlistText("chats") };
+}
 
 /**
  * The entry a typed query adds when no chat is named so: Slack takes one word (a leading `#` dropped); a chat takes
@@ -69,12 +72,12 @@ export function useAllowlistChats({
   const typed = typedChat(source, query);
   const named = typed !== null && [...selected, ...available].some((c) => c.id === typed.id);
   const items: readonly Chat[] = typed === null || named ? available : [...available, typed];
-  const words = WORDS[source];
+  const words = allowlistWords(source);
   let hint: string | null = null;
   if (chats.isError) {
     hint = messageOf(chats.error);
   } else if (chats.data?.error) {
-    hint = `Can't list the ${words.what} (${chats.data.error}): type ${words.typed} to add one.`;
+    hint = allowlistText("cantList", { error: chats.data.error, ...words });
   }
   const change = (next: readonly Chat[]) => {
     // The chips are the list as last read: until a landed write's re-read is in, a diff against them would repeat it.

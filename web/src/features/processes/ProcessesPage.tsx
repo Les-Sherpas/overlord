@@ -6,8 +6,14 @@ import type {
 } from "@overlord/api/client/types.gen";
 import { NO_VOCAB } from "@overlord/api/vocab";
 import { type PanelLink, sessionLink, ticketLink } from "@overlord/core/panel/context";
-import { MIB_PER_GIB, MILLICORES_PER_CORE, poolMeter, SOURCE } from "@overlord/core/processes/pool";
+import {
+  MIB_PER_GIB,
+  MILLICORES_PER_CORE,
+  poolMeter,
+  sourceText,
+} from "@overlord/core/processes/pool";
 import { queueCounts, queueState, queueWords } from "@overlord/core/processes/queue";
+import { queueText } from "@overlord/core/processes/queue.i18n";
 import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
@@ -20,8 +26,8 @@ import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { TableEmpty } from "@/features/table/TableEmpty";
 import { useDataTable } from "@/features/table/useDataTable";
 import { followInApp, type InAppLink } from "@/lib/links";
-import { plural } from "@/lib/plural";
 import { processColumns } from "./columns";
+import { processesPageText } from "./ProcessesPage.i18n";
 
 /** The Processes page's view with nothing in its URL: running first, then the queue in its order. */
 export const PROCESSES_VIEW: View = {
@@ -86,25 +92,34 @@ function Meter({
             {label}
           </span>
           <span className="text-muted-foreground tabular-nums underline decoration-subtle-foreground decoration-dotted underline-offset-2">
-            <span className="font-medium text-foreground">{meter.inUse}</span> of {meter.usable}{" "}
-            {word}
-            <span className="max-sm:sr-only"> in use</span>
+            {processesPageText.rich("inUseOf", {
+              b: (inner) => <span className="font-medium text-foreground">{inner}</span>,
+              inUse: meter.inUse,
+              rest: (inner) => <span className="max-sm:sr-only">{inner}</span>,
+              usable: meter.usable,
+              word,
+            })}
           </span>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-72 text-xs">
           <PopoverTitle className="text-xs">
-            {label}: {meter.inUse} of {meter.usable} {word} in use
+            {processesPageText("inUseTitle", {
+              inUse: meter.inUse,
+              label,
+              usable: meter.usable,
+              word,
+            })}
           </PopoverTitle>
           <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 tabular-nums">
             {meter.parts.map((row) => (
               <BreakdownRow key={row.label} {...row} />
             ))}
-            <BreakdownRow label="In use" strong={true} value={meter.inUse} />
+            <BreakdownRow label={processesPageText("inUse")} strong={true} value={meter.inUse} />
             {meter.budget.map((row) => (
               <BreakdownRow key={row.label} {...row} />
             ))}
-            <BreakdownRow label="Usable by agents" strong={true} value={meter.usable} />
-            <BreakdownRow label="Left for builds" value={meter.left} />
+            <BreakdownRow label={processesPageText("usable")} strong={true} value={meter.usable} />
+            <BreakdownRow label={processesPageText("leftForBuilds")} value={meter.left} />
           </dl>
           {meter.note === null ? null : <p className="text-muted-foreground">{meter.note}</p>}
         </PopoverContent>
@@ -113,7 +128,11 @@ function Meter({
           the bar is drawn beside it, hidden from the reader. */}
       <meter
         aria-label={label}
-        aria-valuetext={`${meter.inUse} of ${meter.usable} ${word} in use`}
+        aria-valuetext={processesPageText("inUseOfPlain", {
+          inUse: meter.inUse,
+          usable: meter.usable,
+          word,
+        })}
         className="sr-only"
         max={meter.max}
         min={0}
@@ -127,8 +146,11 @@ function Meter({
       </div>
       {/* A phone's meter is too narrow for the whole phrase on one line: what the budget is for stays for a screen reader. */}
       <span className="text-2xs text-muted-foreground tabular-nums">
-        {meter.left}
-        <span className="max-sm:sr-only"> {word}</span> left for builds
+        {processesPageText.rich("leftForBuildsOf", {
+          left: meter.left,
+          unit: (inner) => <span className="max-sm:sr-only">{inner}</span>,
+          word,
+        })}
       </span>
     </div>
   );
@@ -193,30 +215,29 @@ export function ProcessesPage({
       sort: PROCESSES_VIEW.sort,
     },
     empty: {
-      description:
-        "Builds, tests and linters agents start show here while they run, and wait here when the Mac has no room for them.",
+      description: processesPageText("emptyDescription"),
       icon: <CpuIcon />,
-      title: "Nothing running",
+      title: processesPageText("emptyTitle"),
     },
     groups: [
-      { id: "state", label: "State" },
-      { id: "who", label: "Asked by" },
+      { id: "state", label: processesPageText("state") },
+      { id: "who", label: processesPageText("askedBy") },
     ],
-    label: "Processes",
+    label: processesPageText("title"),
     name: "processes",
-    noun: (n) => plural(n, "process", "processes"),
+    noun: (n) => processesPageText("noun", { n }),
     onView,
     rowId: (r) => r.id,
     rowOptions: {
       // The session that asked, when it is this workspace's: its chat is the one place a process leads to.
-      hint: (r) => (chatOf(r) === null ? null : "Open its chat"),
+      hint: (r) => (chatOf(r) === null ? null : processesPageText("openChat")),
       link: chatOf,
     },
     rows: data.entries,
     toolbarOptions: {
       // On a phone the Filter button folds into View, so the title fits beside the toolbar.
       filterInView: true,
-      searchLabel: "/ search processes",
+      searchLabel: processesPageText("search"),
     },
     view,
   });
@@ -226,7 +247,7 @@ export function ProcessesPage({
     return (
       <WorkspacePage hrefOf={hrefOf} open={open} project={project} vocab={NO_VOCAB}>
         <div className="flex min-h-full flex-col gap-4">
-          <PageHeader title="Processes" toolbar={any ? list.toolbar : undefined} />
+          <PageHeader title={processesPageText("title")} toolbar={any ? list.toolbar : undefined} />
           {/* Services keep running while the queue is off: the card says so, and so does the list below it. */}
           <TableEmpty
             action={
@@ -235,12 +256,12 @@ export function ProcessesPage({
                 href={hrefOf(settings)}
                 onClick={(event) => followInApp(event, () => open(settings))}
               >
-                Turn on in Settings
+                {processesPageText("turnOn")}
               </a>
             }
-            description="Agents run their builds, tests and linters at once, with no wait for room. Services keep running either way."
+            description={processesPageText("offDescription")}
             icon={<CpuIcon />}
-            title="The processing queue is off"
+            title={processesPageText("offTitle")}
           />
           {data.entries.length > 0 ? list.body : null}
         </div>
@@ -250,18 +271,21 @@ export function ProcessesPage({
   return (
     <WorkspacePage hrefOf={hrefOf} open={open} project={project} vocab={NO_VOCAB}>
       <div className="flex min-h-full flex-col gap-4 tabular-nums">
-        <PageHeader title="Processes" toolbar={any ? list.toolbar : undefined} />
+        <PageHeader title={processesPageText("title")} toolbar={any ? list.toolbar : undefined} />
         {/* The pool: the page's own facts, under the header's one line rather than in it. */}
         <section
-          aria-label="Processing pool"
+          aria-label={processesPageText("pool")}
           className="flex flex-wrap items-end gap-x-6 gap-y-3 rounded-lg border bg-card px-4 py-3 sm:gap-x-8"
         >
           <div className="flex basis-full flex-col gap-0.5 text-sm sm:basis-auto sm:min-w-44">
             <p className="flex flex-col gap-0.5" role="status">
               <span className="font-medium">
-                {running} running · {queued} queued
-                {services > 0 ? ` · ${services} ${plural(services, "service", "services")}` : ""}
-                {untracked > 0 ? ` · ${untracked} uncounted` : ""}
+                {[
+                  queueText("running", { n: running }),
+                  queueText("queued", { n: queued }),
+                  ...(services > 0 ? [queueText("services", { n: services })] : []),
+                  ...(untracked > 0 ? [queueText("uncounted", { n: untracked })] : []),
+                ].join(" · ")}
               </span>
               {words.held === null ? null : (
                 <span className="text-xs font-medium text-warn">{words.held}</span>
@@ -271,7 +295,10 @@ export function ProcessesPage({
               <span className="text-xs text-muted-foreground">{words.head}</span>
             )}
             <span className="text-xs text-muted-foreground">
-              {data.sessions} {word(NO_VOCAB, "session", { count: data.sessions })} working
+              {processesPageText("sessionsWorking", {
+                n: data.sessions,
+                sessions: word(NO_VOCAB, "session", { count: data.sessions }),
+              })}
             </span>
             {/* Where the numbers come from matters on a phone only when they could not be measured. */}
             <span
@@ -280,11 +307,21 @@ export function ProcessesPage({
                 data.source === "unsampled" ? "text-warn" : "text-muted-foreground max-sm:hidden",
               )}
             >
-              {SOURCE[data.source]}
+              {sourceText(data.source)}
             </span>
           </div>
-          <Meter axis={data.cpu} label="CPU" unit={MILLICORES_PER_CORE} word="cores" />
-          <Meter axis={data.ram} label="Memory" unit={MIB_PER_GIB} word="GiB" />
+          <Meter
+            axis={data.cpu}
+            label={processesPageText("cpu")}
+            unit={MILLICORES_PER_CORE}
+            word={processesPageText("cores")}
+          />
+          <Meter
+            axis={data.ram}
+            label={processesPageText("memory")}
+            unit={MIB_PER_GIB}
+            word={processesPageText("gib")}
+          />
         </section>
         {list.body}
       </div>

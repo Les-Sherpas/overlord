@@ -4,6 +4,7 @@ import { Undo2Icon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { notifications } from "@/lib/notify";
 import { NoticeMark } from "./NoticeMark";
+import { notifyUiText } from "./notify.i18n";
 import { useCountdown } from "./useCountdown";
 import { useSwipe } from "./useSwipe";
 
@@ -60,11 +61,11 @@ export function UndoBar({ entry }: { readonly entry: NoticeEntry }) {
           variant="outline"
         >
           <Undo2Icon aria-hidden="true" />
-          {undo.label ?? "Undo"}
+          {undo.label ?? notifyUiText("undo")}
         </Button>
       )}
       <Button
-        aria-label={`Dismiss ${notice.title}`}
+        aria-label={notifyUiText("dismiss", { title: notice.title })}
         className="border-transparent bg-transparent text-background hover:bg-background/15 hover:text-background"
         onClick={() => notifications.dismiss(entry.id)}
         size="icon"

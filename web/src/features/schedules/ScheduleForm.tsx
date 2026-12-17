@@ -24,6 +24,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { scheduleFormText } from "./ScheduleForm.i18n";
 
 /** The select's value for "the role's default model". */
 const DEFAULT_MODEL = "default";
@@ -63,7 +64,9 @@ function RoleField({
   const name = useId();
   return (
     <fieldset className="flex flex-col gap-1.5">
-      <legend className="mb-1.5 font-mono text-foreground text-xs">Role</legend>
+      <legend className="mb-1.5 font-mono text-foreground text-xs">
+        {scheduleFormText("role")}
+      </legend>
       {roles.map((role) => (
         <label
           className={cn(
@@ -108,7 +111,7 @@ function ModelField({
   const groups = groupModels(
     value === null || listed.includes(value) ? listed : [value, ...listed],
   );
-  const first = `Default model (${fallback})`;
+  const first = scheduleFormText("defaultModel", { model: fallback });
   const items = [
     { label: first, value: DEFAULT_MODEL },
     ...groups.flatMap((g) => g.items.map((m) => ({ label: modelName(m), value: m }))),
@@ -153,21 +156,21 @@ function PreviewCard({ form, id }: { readonly form: ScheduleFormState; readonly 
   if (preview === null) {
     return (
       <p className="text-muted-foreground text-xs" id={id}>
-        Say it in words or as a crontab, then Explain: you see when it runs before you save.
+        {scheduleFormText("hint")}
       </p>
     );
   }
   const { explain } = preview;
   return (
     <section
-      aria-label="What it means"
+      aria-label={scheduleFormText("meaning")}
       className={cn(
         "flex flex-col gap-2 rounded-lg border bg-muted/40 p-3 transition-opacity",
         stale && "opacity-60",
       )}
       id={id}
     >
-      {stale ? <p className="font-medium text-xs">Changed — explain again.</p> : null}
+      {stale ? <p className="font-medium text-xs">{scheduleFormText("changed")}</p> : null}
       <p
         aria-live="polite"
         className="font-medium text-sm [overflow-wrap:break-word]"
@@ -176,7 +179,9 @@ function PreviewCard({ form, id }: { readonly form: ScheduleFormState; readonly 
         {capitalise(explain.words)}
       </p>
       <p className="font-mono text-muted-foreground text-xs">{explain.schedule}</p>
-      <h3 className="font-medium text-muted-foreground text-xs">Next runs · {SCHEDULE_ZONE}</h3>
+      <h3 className="font-medium text-muted-foreground text-xs">
+        {scheduleFormText("nextRuns", { zone: SCHEDULE_ZONE })}
+      </h3>
       <ol className="gap-x-6 text-sm tabular-nums">
         {explain.next.map((iso) => (
           <li key={iso}>{capitalise(formatRun(Date.parse(iso), now))}</li>
@@ -233,7 +238,7 @@ export function ScheduleForm({
       }}
     >
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 text-sm">
-        <Field htmlFor={ids.title} label="Title">
+        <Field htmlFor={ids.title} label={scheduleFormText("title")}>
           <Input
             autoComplete="off"
             id={ids.title}
@@ -248,15 +253,15 @@ export function ScheduleForm({
           roles={roles}
           value={draft.profile}
         />
-        <Field htmlFor={ids.model} label="Model">
+        <Field htmlFor={ids.model} label={scheduleFormText("model")}>
           <ModelField
-            fallback={role?.default_model ?? "role default"}
+            fallback={role?.default_model ?? scheduleFormText("roleDefault")}
             id={ids.model}
             onChange={(model) => form.set({ model })}
             value={draft.model}
           />
         </Field>
-        <Field htmlFor={ids.when} label="When">
+        <Field htmlFor={ids.when} label={scheduleFormText("when")}>
           <div className="flex items-start gap-2">
             <Input
               aria-describedby={form.explainError === null ? hint : `${hint} ${ids.error}`}
@@ -270,7 +275,7 @@ export function ScheduleForm({
                   form.explain();
                 }
               }}
-              placeholder="every weekday at 9am · tous les lundis à 8h · 0 9 * * 1-5"
+              placeholder={scheduleFormText("whenPlaceholder")}
               value={draft.when}
             />
             <Button
@@ -279,8 +284,8 @@ export function ScheduleForm({
               type="button"
               variant="outline"
             >
-              {form.explaining ? <Spinner aria-label="Reading" /> : null}
-              {form.explaining ? "Reading…" : "Explain"}
+              {form.explaining ? <Spinner aria-label={scheduleFormText("reading")} /> : null}
+              {form.explaining ? scheduleFormText("readingNow") : scheduleFormText("explain")}
             </Button>
           </div>
           {form.explainError === null ? null : (
@@ -292,8 +297,8 @@ export function ScheduleForm({
         </Field>
         <Field
           htmlFor={ids.prompt}
-          label="Prompt"
-          help="What the role is asked to do each time it runs."
+          label={scheduleFormText("prompt")}
+          help={scheduleFormText("promptHelp")}
         >
           <Textarea
             className="min-h-24 font-mono text-xs"
@@ -310,12 +315,12 @@ export function ScheduleForm({
             id={ids.enabled}
             onCheckedChange={(enabled) => form.set({ enabled })}
           />
-          <label htmlFor={ids.enabled}>Start enabled</label>
+          <label htmlFor={ids.enabled}>{scheduleFormText("startEnabled")}</label>
         </div>
       </div>
       <div className="flex shrink-0 flex-col gap-2 border-t border-border-faint bg-sidebar px-4 py-3">
         {form.saveError === null ? null : (
-          <Callout title="Not saved" tone="fault">
+          <Callout title={scheduleFormText("notSaved")} tone="fault">
             {form.saveError}
           </Callout>
         )}
@@ -324,10 +329,10 @@ export function ScheduleForm({
         )}
         <div className="flex justify-end gap-2">
           <Button onClick={onCancel} type="button" variant="outline">
-            Cancel
+            {scheduleFormText("cancel")}
           </Button>
           <Button disabled={form.blocker !== null || form.saving} type="submit">
-            {form.saving ? "Saving…" : "Save"}
+            {form.saving ? scheduleFormText("saving") : scheduleFormText("save")}
           </Button>
         </div>
       </div>

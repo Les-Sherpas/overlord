@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { type DockApi, useDockOrNull } from "@/features/dock/DockProvider";
 import { useNotifications } from "@/lib/notify";
+import { notifyUiText } from "./notify.i18n";
 
 /** The shortcut that opens and closes the centre. */
 const CENTRE_SHORTCUT = "Alt+N";
@@ -26,8 +27,8 @@ function useBell(project: string) {
   const { count, needsYou } = bellOf(state.entries, asks);
   const label =
     count === 0
-      ? "Notifications"
-      : `Notifications, ${count} unread${needsYou ? ", something needs you" : ""}`;
+      ? notifyUiText("notifications")
+      : notifyUiText(needsYou ? "notificationsCountNeedsYou" : "notificationsCount", { n: count });
   return { arrivals: state.arrivals, count, label, needsYou };
 }
 
@@ -66,6 +67,7 @@ export function NotifyBell({ variant }: { readonly variant: "rail" | "header" })
 
 function Bell({ dock, variant }: { readonly dock: DockApi; readonly variant: "rail" | "header" }) {
   const bell = useBell(dock.project);
+  const ring = variant === "rail" ? "ring-sidebar" : "ring-card";
   const open = dock.visible && dock.active === "notifications";
   const icon = (
     // Remounted by each quiet arrival, so the tilt plays once more; never on the first draw.
@@ -74,11 +76,7 @@ function Bell({ dock, variant }: { readonly dock: DockApi; readonly variant: "ra
       key={bell.arrivals}
     >
       <BellIcon aria-hidden="true" className="size-4" />
-      <Badge
-        count={bell.count}
-        needsYou={bell.needsYou}
-        ring={variant === "rail" ? "ring-sidebar" : "ring-card"}
-      />
+      <Badge count={bell.count} needsYou={bell.needsYou} ring={ring} />
     </span>
   );
   return variant === "rail" ? (
@@ -91,7 +89,7 @@ function Bell({ dock, variant }: { readonly dock: DockApi; readonly variant: "ra
       tooltip={`${bell.label} (${CENTRE_SHORTCUT})`}
     >
       {icon}
-      <span>Notifications</span>
+      <span>{notifyUiText("notifications")}</span>
     </SidebarMenuButton>
   ) : (
     <Button

@@ -1,0 +1,48 @@
+import { messages } from "@overlord/core/i18n/messages";
+
+export const marketplacesText = messages({
+  en: {
+    add: "Add",
+    addHeading: "Add a marketplace",
+    addMarketplace: "Add marketplace",
+    addPlaceholder: "owner/repo, a git URL or a local path",
+    addSource: "Marketplace to add",
+    addToken: "Token for the marketplace to add",
+    empty: "No marketplace yet: add one below.",
+    intro:
+      "A marketplace is a repository omp reads plugins from; a plugin can bring skills and MCP servers. Marketplaces are shared with every omp you run.",
+    list: "Marketplaces",
+    manage: "Manage marketplaces",
+    notAdded: "{source} · not added",
+    notDone: "Not done",
+    notRead: "Marketplaces not read",
+    overlordPlugins: "Overlord's plugins",
+    reading: "Reading omp's marketplaces…",
+    refresh: "Refresh",
+    token: "Token",
+    tokenFor: "Token for {source}",
+    tokenOf: "Token of {name}",
+  },
+  fr: {
+    add: "Ajouter",
+    addHeading: "Ajouter une marketplace",
+    addMarketplace: "Ajouter la marketplace",
+    addPlaceholder: "owner/repo, une URL git ou un chemin local",
+    addSource: "Marketplace à ajouter",
+    addToken: "Jeton de la marketplace à ajouter",
+    empty: "Aucune marketplace pour l'instant\u202f: ajoutez-en une ci-dessous.",
+    intro:
+      "Une marketplace est un dépôt dans lequel omp lit des plugins\u202f; un plugin peut apporter des compétences et des serveurs MCP. Les marketplaces sont partagées avec chaque omp que vous lancez.",
+    list: "Marketplaces",
+    manage: "Gérer les marketplaces",
+    notAdded: "{source} · non ajoutée",
+    notDone: "Échec",
+    notRead: "Marketplaces non lues",
+    overlordPlugins: "Plugins d'Overlord",
+    reading: "Lecture des marketplaces d'omp…",
+    refresh: "Actualiser",
+    token: "Jeton",
+    tokenFor: "Jeton pour {source}",
+    tokenOf: "Jeton de {name}",
+  },
+});

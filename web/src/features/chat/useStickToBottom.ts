@@ -15,6 +15,7 @@ const USER_SCROLL_MS = 250;
 const userScrolledAt = new WeakMap<HTMLElement, number>();
 
 /** The keys that scroll a focused log up. */
+// i18n-ignore: keyboard key name
 const UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 
 /**
@@ -47,6 +48,7 @@ function watchUserScroll(el: HTMLElement): { byUser: () => boolean; stop: () => 
     // Keys typed into a field (an ask's answer) move its caret, not the log.
     const field =
       event.target instanceof HTMLElement &&
+      // i18n-ignore: CSS selector
       (event.target.isContentEditable || event.target.matches("input, textarea, select"));
     const up = UP_KEYS.has(event.key) || (event.key === " " && event.shiftKey);
     if (up && !field) {

@@ -8,13 +8,14 @@ import { useDock, useFocusRequest } from "@/features/dock/DockProvider";
 import { DockRow } from "@/features/dock/DockRow";
 import { useCopy } from "@/lib/copy";
 import { FileBody, fileFacts } from "./FileBody";
+import { filesText } from "./files.i18n";
 
 /** The row's facts after the name: the file's facts once read, "reading…" until then, nothing when the read failed. */
 function factsLine(file: OpenFile | undefined, failed: boolean): string {
   if (file !== undefined) {
     return fileFacts(file);
   }
-  return failed ? "" : "reading…";
+  return failed ? "" : filesText("reading");
 }
 
 /**
@@ -30,10 +31,10 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
   const parts = path.split("/");
   const name = parts.pop() ?? path;
   const history = dock.state.files;
-  const { copied, copy } = useCopy("Couldn't copy the path");
+  const { copied, copy } = useCopy(filesText("copyFailed"));
   return (
     <section
-      aria-label={`File ${name}`}
+      aria-label={filesText("file", { name })}
       className="flex min-h-0 flex-1 flex-col bg-card text-card-foreground outline-none"
       ref={root}
       tabIndex={-1}
@@ -42,10 +43,10 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
         actions={
           <>
             <Button
-              aria-label="Copy path"
+              aria-label={filesText("copyPath")}
               onClick={() => copy(path)}
               size="icon-sm"
-              title="Copy path"
+              title={filesText("copyPath")}
               variant="outline"
             >
               {copied ? <CheckIcon /> : <CopyIcon />}
@@ -53,12 +54,12 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
             <DockFullScreen />
             {read.isError ? null : (
               <a
-                aria-label="Download"
+                aria-label={filesText("download")}
                 // `cn` merges the base `border-transparent` away so the outline variant keeps its border.
                 className={cn(buttonVariants({ size: "icon-sm", variant: "outline" }))}
                 download={name}
                 href={fileUrl(path, true)}
-                title="Download"
+                title={filesText("download")}
               >
                 <DownloadIcon aria-hidden="true" />
               </a>
@@ -68,21 +69,21 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
         facts={
           <>
             <Button
-              aria-label="Back to the previous file"
+              aria-label={filesText("backLabel")}
               disabled={history === null || history.cursor === 0}
               onClick={dock.fileBack}
               size="icon-sm"
-              title="Back"
+              title={filesText("back")}
               variant="ghost"
             >
               <ArrowLeftIcon />
             </Button>
             <Button
-              aria-label="Forward to the next file"
+              aria-label={filesText("forwardLabel")}
               disabled={history === null || history.cursor >= history.entries.length - 1}
               onClick={dock.fileForward}
               size="icon-sm"
-              title="Forward"
+              title={filesText("forward")}
               variant="ghost"
             >
               <ArrowRightIcon />
@@ -103,14 +104,14 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
         }
       />
       <section
-        aria-label={`Content of ${name}`}
+        aria-label={filesText("content", { name })}
         className="min-h-0 flex-1 overflow-auto px-5 py-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         // biome-ignore lint/a11y/noNoninteractiveTabindex: a long file scrolls by keyboard only from a focusable region (axe scrollable-region-focusable).
         tabIndex={0}
       >
         {read.isError ? (
           <p className="text-sm text-destructive">
-            This file can't be opened: {read.error.message}
+            {filesText("cantOpen", { message: read.error.message })}
           </p>
         ) : null}
         {read.data === undefined ? null : <FileBody file={read.data} line={line} path={path} />}

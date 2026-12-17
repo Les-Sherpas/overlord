@@ -3,6 +3,7 @@
  * Settings' Install app pane. The worker itself is `sw/worker.js`. A page drawn by an older build than the one overlordd
  * serves reloads onto it (`@overlord/core/update/reload` decides when).
  */
+
 import { upgradeQuery } from "@overlord/api/upgrade/query";
 import {
   type PageState,
@@ -15,6 +16,7 @@ import { createListeners } from "@/lib/listeners";
 import { postNotice } from "@/lib/notify";
 import { tabStore } from "@/lib/storage";
 import { carryAcrossReload, hasUnkeptDraft } from "@/lib/visitState";
+import { pwaText } from "./pwa.i18n";
 import { BUILD_META, CACHE_PREFIX, SW_ACTIVATED } from "./sw/render";
 
 /** The browser's install prompt (Chromium's `beforeinstallprompt`), not in the standard TypeScript lib. */
@@ -155,13 +157,13 @@ async function answerNewBuild(
     }
     if (decision === "stay") {
       postNotice({
-        action: { label: "Reload", run: () => window.location.reload() },
-        area: "App",
-        body: "A new version of Overlord is ready.",
+        action: { label: pwaText("reload"), run: () => window.location.reload() },
+        area: pwaText("area"),
+        body: pwaText("body"),
         cause: "system",
         key: "overlord-update",
         kind: "info",
-        title: "Update available",
+        title: pwaText("title"),
       });
       return;
     }

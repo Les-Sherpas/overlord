@@ -1,21 +1,24 @@
 import type { Vocab } from "@overlord/api/vocab";
 import { decodeSegment } from "./links";
+import { titleText } from "./title.i18n";
 import { word } from "./vocab";
 
+type TitleKey = Parameters<typeof titleText>[0];
+
 /** Each page's name, in the tab and in a screen reader's announcement of the page it landed on. */
-const TITLES: readonly (readonly [RegExp, string | ((v: Vocab) => string)])[] = [
+const TITLES: readonly (readonly [RegExp, TitleKey | ((v: Vocab) => string)])[] = [
   [/^\/tasks/u, (v) => word(v, "ticket", { many: true, sentence: true })],
-  [/^\/(messages|inbox)/u, "Messages"],
-  [/^\/notes/u, "Notes"],
-  [/^\/processes/u, "Processes"],
-  [/^\/browser/u, "Browser"],
+  [/^\/(messages|inbox)/u, "messages"],
+  [/^\/notes/u, "notes"],
+  [/^\/processes/u, "processes"],
+  [/^\/browser/u, "browser"],
   [/^\/roles/u, (v) => word(v, "special-roles", { many: true, sentence: true })],
-  [/^\/schedules/u, "Schedules"],
-  [/^\/settings/u, "Settings"],
-  [/^\/login/u, "Sign in"],
-  [/^\/setup/u, "Set up"],
-  [/^\/artifact\//u, "Artifact"],
-  [/^\/$/u, "Chat"],
+  [/^\/schedules/u, "schedules"],
+  [/^\/settings/u, "settings"],
+  [/^\/login/u, "signIn"],
+  [/^\/setup/u, "setUp"],
+  [/^\/artifact\//u, "artifact"],
+  [/^\/$/u, "chat"],
 ];
 
 /** A session's chat, named by the session: two open chats tell apart in the tab strip. */
@@ -27,10 +30,10 @@ const PRODUCT = "overlord";
 function pageOf(pathname: string, vocab: Vocab): string {
   const session = SESSION_CHAT.exec(pathname)?.[1];
   if (session !== undefined) {
-    return `${decodeSegment(session)} · Chat`;
+    return titleText("sessionChat", { session: decodeSegment(session) });
   }
-  const page = TITLES.find(([pattern]) => pattern.test(pathname))?.[1] ?? "Panel";
-  return typeof page === "string" ? page : page(vocab);
+  const page = TITLES.find(([pattern]) => pattern.test(pathname))?.[1] ?? "panel";
+  return typeof page === "string" ? titleText(page) : page(vocab);
 }
 
 /**

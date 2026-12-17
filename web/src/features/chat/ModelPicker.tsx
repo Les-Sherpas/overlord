@@ -11,6 +11,7 @@ import { ErrorLine } from "@/components/ErrorLine";
 import { Button } from "@/components/ui/button";
 import { ALT, ALT_NAME } from "./keys";
 import { ChipChevron, type ChipTone, ChipValue, MetaChip } from "./MetaChip";
+import { modelPickerText } from "./ModelPicker.i18n";
 import { PopoverHeading, PopoverKey, PopoverSurface } from "./PopoverSurface";
 
 /** What the chip says: its two values, its fill, its accessible name's first sentences and its tooltip's first line. */
@@ -38,30 +39,38 @@ function chipWords(
   const level = thinking.current === null ? null : levelWord(thinking.current);
   const tone: ChipTone = mode === "chosen" ? "plain" : mode;
   if (served === null) {
-    const auto =
-      mode === "chosen" ? "" : " Mimic picks the model and effort; no request served yet.";
+    const auto = mode === "chosen" ? "" : modelPickerText("autoNote");
     return {
-      label: `Model: ${live ?? "unknown"}. Thinking: ${level ?? "unknown"}.${auto}`,
+      label: modelPickerText("chosenLabel", {
+        auto,
+        level: level ?? modelPickerText("unknown"),
+        model: live ?? modelPickerText("unknown"),
+      }),
       level,
       leveled: true,
       provider: null,
-      title: mode === "chosen" ? null : "Mimic auto routing: no request served yet",
+      title: mode === "chosen" ? null : modelPickerText("autoTitleNone"),
       tone,
       value: live,
     };
   }
   const effort = served.effort === null ? null : levelWord(served.effort);
-  const at = effort === null ? "" : ` at ${effort}`;
-  const via = served.provider === null ? "" : ` by fallback provider ${served.provider}`;
+  const at = effort === null ? "" : modelPickerText("at", { effort });
+  const via = served.provider === null ? "" : modelPickerText("via", { provider: served.provider });
   return {
-    label: `Model: ${live ?? "unknown"}, Mimic auto routing. Last request served${via} on ${served.model}${at}.`,
+    label: modelPickerText("servedLabel", {
+      at,
+      model: live ?? modelPickerText("unknown"),
+      served: served.model,
+      via,
+    }),
     level: effort,
     leveled: effort !== null,
     provider: served.provider,
     title:
       served.provider === null
-        ? `Mimic auto routing: last request served on ${served.model}${at}`
-        : `Mimic fell back to ${served.provider}: last request served on ${served.model}${at}`,
+        ? modelPickerText("servedTitle", { at, served: served.model })
+        : modelPickerText("fallbackTitle", { at, provider: served.provider, served: served.model }),
     tone,
     value: served.model,
   };
@@ -84,11 +93,11 @@ function ModelThinkingChip({
   readonly thinking: ThinkingLevel;
 }) {
   const { label, level, leveled, provider, title, tone, value } = chipWords(live, thinking, served);
-  const change = `Change model and thinking level (${ALT}P)`;
+  const change = modelPickerText("change", { key: ALT });
   return (
     <MetaChip
       {...props}
-      label={`${label} Change model and thinking (${ALT_NAME}+P)`}
+      label={modelPickerText("changeLabel", { key: ALT_NAME, label })}
       title={title === null ? change : `${title}\n${change}`}
       tone={tone}
     >
@@ -169,7 +178,9 @@ function Row({
         </span>
       )}
       {row.current === true ? (
-        <span className="ml-auto text-(length:--text-2xs) text-muted-foreground">current</span>
+        <span className="ml-auto text-(length:--text-2xs) text-muted-foreground">
+          {modelPickerText("current")}
+        </span>
       ) : null}
       {facts === "" ? null : (
         <span className="min-w-0 truncate text-(length:--text-2xs) text-muted-foreground">
@@ -324,7 +335,7 @@ export function ModelPicker({
             render={
               <PopoverSurface
                 className="flex max-h-(--available-height) w-80 max-w-(--available-width) flex-col overflow-y-auto outline-hidden"
-                label="Model and thinking"
+                label={modelPickerText("modelAndThinking")}
               />
             }
           >
@@ -336,7 +347,7 @@ export function ModelPicker({
                 </>
               }
             >
-              Model and thinking
+              {modelPickerText("modelAndThinking")}
             </PopoverHeading>
             <div className="mx-1 mb-1.25 flex h-7 shrink-0 items-center gap-1.75 rounded-md px-2 text-xs text-subtle-foreground ring-1 ring-border ring-inset pointer-coarse:h-11">
               <SearchIcon aria-hidden="true" className="size-3.25 shrink-0" />
@@ -346,25 +357,25 @@ export function ModelPicker({
                 aria-controls={list}
                 aria-expanded={rows.length > 0}
                 aria-haspopup="listbox"
-                aria-label="Search models"
+                aria-label={modelPickerText("searchModels")}
                 className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-subtle-foreground"
                 onChange={(event) => models.changeQuery(event.target.value)}
                 onKeyDown={onKeyDown}
-                placeholder="Search models"
+                placeholder={modelPickerText("searchModels")}
                 ref={search}
                 role="combobox"
                 value={query}
               />
             </div>
             <div
-              aria-label="Models"
+              aria-label={modelPickerText("models")}
               className="max-h-72 min-h-16 overflow-y-auto overscroll-contain"
               id={list}
               role="listbox"
             >
-              {recent > 0 ? group("Recent", rows.slice(0, recent), 0, true) : null}
+              {recent > 0 ? group(modelPickerText("recent"), rows.slice(0, recent), 0, true) : null}
               {rows.length > recent
-                ? group("All models", rows.slice(recent), recent, recent > 0)
+                ? group(modelPickerText("allModels"), rows.slice(recent), recent, recent > 0)
                 : null}
             </div>
             {models.listError === null ? null : (
@@ -379,14 +390,16 @@ export function ModelPicker({
             )}
             {!models.loaded || rows.length > 0 ? null : (
               <p className="shrink-0 px-2 py-1 text-xs text-muted-foreground">
-                {query.trim() === "" ? "No models are available." : `No model matches “${query}”.`}
+                {query.trim() === ""
+                  ? modelPickerText("noModels")
+                  : modelPickerText("noModelMatch", { query })}
               </p>
             )}
             <div aria-hidden="true" className="mx-1.5 my-1 h-px shrink-0 bg-border-faint" />
             <div className="flex shrink-0 flex-col gap-1.25 px-2 py-1.25 text-[length:calc(12.5px*var(--type-scale))]">
-              <span>Thinking</span>
+              <span>{modelPickerText("thinking")}</span>
               <div
-                aria-label="Thinking level"
+                aria-label={modelPickerText("thinkingLevel")}
                 className="flex w-full flex-wrap gap-px rounded-md bg-muted p-0.5"
                 role="radiogroup"
               >

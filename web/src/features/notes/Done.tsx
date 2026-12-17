@@ -9,6 +9,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { LIST, NOTE_FOCUS } from "./MarkDone";
+import { notesUiText } from "./notes.i18n";
 
 /** One pin that ended: its title, why it ended, when, and Undo while reopening it makes sense. */
 function DoneRow({ pin, now }: { readonly pin: EndedPin; readonly now: number }) {
@@ -28,20 +29,20 @@ function DoneRow({ pin, now }: { readonly pin: EndedPin; readonly now: number })
           </p>
           {pin.done === null ? null : (
             <p className="text-2xs text-muted-foreground tabular-nums">
-              ended {agoPast(pin.done, now)}
+              {notesUiText("ended", { ago: agoPast(pin.done, now) })}
             </p>
           )}
         </div>
         {undoable(pin, now) ? (
           <Button
-            aria-label={`Undo: reopen ${excerpt(plainLine(pin.title))}`}
+            aria-label={notesUiText("undoReopen", { title: excerpt(plainLine(pin.title)) })}
             className="shrink-0 text-muted-foreground"
             onClick={() => act(reopenPin(pin, project))}
             size="xs"
             variant="ghost"
           >
             <Undo2Icon aria-hidden="true" />
-            Undo
+            {notesUiText("undo")}
           </Button>
         ) : null}
       </div>
@@ -74,7 +75,7 @@ export function DonePins({
           aria-hidden="true"
           className={`size-4 transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`}
         />
-        Done <span className="tabular-nums">{pins.length}</span>
+        {notesUiText("done")} <span className="tabular-nums">{pins.length}</span>
       </CollapsibleTrigger>
       <CollapsibleContent>
         <ul className={LIST}>

@@ -4,7 +4,11 @@ import {
   postApiSettingsByIdRemove,
   putApiSettingsById,
 } from "../client/sdk.gen";
+import { snapshotQuery } from "../snapshot";
 import { invalidateSettings } from "./query";
+
+/** The panel's language: the snapshot carries it, so its write reads the snapshot again and the panel switches at once. */
+const PANEL_LANGUAGE = "panel.language";
 
 /** A write before it runs: a value, or the default given back. */
 export type SettingChange =
@@ -36,7 +40,12 @@ export function useWriteSetting(
     onMutate: callbacks.onMutate,
     onSuccess: async () => {
       callbacks.onWritten();
-      await invalidateSettings(queryClient, project);
+      await Promise.all([
+        invalidateSettings(queryClient, project),
+        id === PANEL_LANGUAGE
+          ? queryClient.invalidateQueries({ queryKey: snapshotQuery(project).queryKey })
+          : null,
+      ]);
       callbacks.onRefreshed();
     },
   });

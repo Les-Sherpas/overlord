@@ -3,6 +3,7 @@ import type { UserApproval, UserApprovalState } from "@overlord/api/client/types
 import { messageOf } from "@overlord/api/errors";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { approvalsText } from "./approvals.i18n";
 
 /**
  * A verb that acts for the user (an admin merge, a rule, a guard setting…) that a session, a client token or the
@@ -28,13 +29,19 @@ export type UserApprovalCard = {
 };
 
 const STATUS: Readonly<
-  Record<UserApprovalState, { readonly word: string; readonly tone: UserApprovalTone }>
+  Record<
+    UserApprovalState,
+    {
+      readonly word: Parameters<typeof approvalsText>[0];
+      readonly tone: UserApprovalTone;
+    }
+  >
 > = {
-  approved: { tone: "ok", word: "Approved" },
-  denied: { tone: "neutral", word: "Denied" },
-  expired: { tone: "neutral", word: "Expired" },
-  pending: { tone: "info", word: "Waiting for you" },
-  used: { tone: "ok", word: "Ran" },
+  approved: { tone: "ok", word: "statusApproved" },
+  denied: { tone: "neutral", word: "statusDenied" },
+  expired: { tone: "neutral", word: "statusExpired" },
+  pending: { tone: "info", word: "statusPending" },
+  used: { tone: "ok", word: "statusUsed" },
 };
 
 function requesterWords(approval: UserApproval): string {
@@ -42,9 +49,9 @@ function requesterWords(approval: UserApproval): string {
     case "session":
       return approval.requester;
     case "user":
-      return "A client token of yours";
+      return approvalsText("clientToken");
     default:
-      return "overlordd's bearer token";
+      return approvalsText("bearer");
   }
 }
 
@@ -53,13 +60,13 @@ function outcome(approval: UserApproval, requester: string): string | null {
     case "pending":
       return null;
     case "approved":
-      return `${requester} was told. The same call runs once if it is made again within 30 minutes.`;
+      return approvalsText("approved", { requester });
     case "used":
-      return "It ran, once.";
+      return approvalsText("used");
     case "denied":
-      return "Denied. It did not run.";
+      return approvalsText("denied");
     case "expired":
-      return "Nobody answered in time, or the approved call was not made again: it did not run.";
+      return approvalsText("expired");
   }
 }
 
@@ -70,13 +77,15 @@ export function userApprovalCardView(approval: UserApproval): UserApprovalCard {
   return {
     command: `overlord ${approval.argv.join(" ")}`,
     id: approval.id,
-    note: "Only your own click here lets it run: a message saying you agreed is never enough.",
+    note: approvalsText("note"),
     open,
     outcome: outcome(approval, requester),
     requester,
     state: approval.state,
-    status: STATUS[approval.state],
-    title: open ? `Run ${approval.verb} for you?` : `${approval.verb} #${approval.id}`,
+    status: { tone: STATUS[approval.state].tone, word: approvalsText(STATUS[approval.state].word) },
+    title: open
+      ? approvalsText("title", { verb: approval.verb })
+      : `${approval.verb} #${approval.id}`,
     why: approval.why,
   };
 }

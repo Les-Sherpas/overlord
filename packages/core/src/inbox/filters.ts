@@ -1,8 +1,11 @@
 import type { TodoCounts } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
 import { sourceLabel } from "../sources";
+import { capitalise } from "../text";
 import { stateWord } from "../vocab";
-import { BAND_LABELS, BANDS } from "./bands";
+import { BANDS, type Band, bandLabel } from "./bands";
+import { filtersText } from "./filters.i18n";
+import { levelName } from "./marks";
 
 /** The levels, most pressing first. */
 export const LEVELS = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"] as const;
@@ -24,19 +27,31 @@ const STATES = [
 /** The Age filter's steps, from the message's time: disjoint, youngest first. */
 const AGES = ["today", "week", "month", "older"] as const;
 
-const AGE_LABELS: Readonly<Record<string, string>> = {
-  month: "7–30 days",
-  older: "Older than 30 days",
-  today: "Today",
-  week: "1–7 days",
+const AGE_KEYS: Readonly<Record<string, "ageMonth" | "ageOlder" | "ageToday" | "ageWeek">> = {
+  month: "ageMonth",
+  older: "ageOlder",
+  today: "ageToday",
+  week: "ageWeek",
 };
 
 /** The Committed filter's values: asked of the user (they accepted it), made by them (they said they would), or neither. */
-const COMMITMENT_LABELS: Readonly<Record<string, string>> = {
-  asked: "Asked of me",
-  made: "Made by me",
-  no: "Not committed",
+const COMMITMENT_KEYS: Readonly<
+  Record<string, "commitmentAsked" | "commitmentMade" | "commitmentNo">
+> = {
+  asked: "commitmentAsked",
+  made: "commitmentMade",
+  no: "commitmentNo",
 };
+
+/** `value`'s name from `keys`, or the value itself when it has none. */
+function named<K extends string>(
+  keys: Readonly<Record<string, K>>,
+  say: (key: K) => string,
+  value: string,
+): string {
+  const key = keys[value];
+  return key === undefined ? value : say(key);
+}
 
 /** The scouts in Settings → Integrations' order; a source no scout has (typed by you) after them. */
 const SOURCE_ORDER = ["slack", "gmail-work", "gmail-perso", "whatsapp", "imessage"];
@@ -63,32 +78,40 @@ export function inboxDims(vocab: Vocab, counts: TodoCounts | undefined): readonl
   return [
     {
       id: "band",
-      label: "Attention",
-      name: (v) => BAND_LABELS[v as keyof typeof BAND_LABELS] ?? v,
+      label: filtersText("attention"),
+      name: (v) => (BANDS.includes(v as Band) ? bandLabel(v as Band) : v),
       values: BANDS,
     },
     {
       id: "level",
-      label: "Priority",
-      name: (v) => (v === "NONE" ? "None" : v.charAt(0) + v.slice(1).toLowerCase()),
+      label: filtersText("priority"),
+      name: (v) =>
+        (LEVELS as readonly string[]).includes(v)
+          ? capitalise(levelName(v as (typeof LEVELS)[number]))
+          : v,
       values: LEVELS,
     },
     {
       id: "state",
-      label: "State",
+      label: filtersText("state"),
       name: (v) => stateWord(vocab, "todo", v),
       values: ordered(STATES, counts?.state),
     },
-    { id: "age", label: "Age", name: (v) => AGE_LABELS[v] ?? v, values: AGES },
+    {
+      id: "age",
+      label: filtersText("age"),
+      name: (v) => named(AGE_KEYS, filtersText, v),
+      values: AGES,
+    },
     {
       id: "commitment",
-      label: "Committed",
-      name: (v) => COMMITMENT_LABELS[v] ?? v,
+      label: filtersText("committed"),
+      name: (v) => named(COMMITMENT_KEYS, filtersText, v),
       values: ["asked", "made", "no"],
     },
     {
       id: "source",
-      label: "Source",
+      label: filtersText("source"),
       name: sourceLabel,
       // Every source the server counts (each scout Settings lists, at 0 too), in Settings' order.
       values: ordered(
@@ -102,7 +125,7 @@ export function inboxDims(vocab: Vocab, counts: TodoCounts | undefined): readonl
 /** What a filter's button says it holds: "All", one or two value names, or the first two and how many more. */
 export function dimSummary(dim: FilterDim, chosen: readonly string[]): string {
   if (chosen.length === 0) {
-    return "All";
+    return filtersText("all");
   }
   const names = dim.values.filter((v) => chosen.includes(v)).map(dim.name);
   const rest = chosen.filter((v) => !dim.values.includes(v)).map(dim.name);

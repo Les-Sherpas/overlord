@@ -17,20 +17,26 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useContext, useState } from "react";
 import { Announce } from "./announce";
+import { pluginsCoreText } from "./plugins.i18n";
 
 /** The source filter's value for every plugin; no marketplace name holds a `*`. */
 export const ALL_PLUGIN_SOURCES = "*";
 
 /** Where a plugin no marketplace lists comes from, as the list names it. */
-export const DEV_FOLDER = "dev folder";
-export const NPM_OR_LINK = "npm or a link";
+export function devFolder(): string {
+  return pluginsCoreText("devFolder");
+}
+
+export function npmOrLink(): string {
+  return pluginsCoreText("npmOrLink");
+}
 
 /** One plugin of the list. */
 export type PluginEntry = {
   /** omp's id: `name@marketplace`, or an npm package's name. */
   readonly id: string;
   readonly name: string;
-  /** Its marketplace's name, [`DEV_FOLDER`] or [`NPM_OR_LINK`]. */
+  /** Its marketplace's name, [`devFolder`] or [`npmOrLink`]. */
   readonly from: string;
   readonly description: string | null;
   /** The version installed, else the catalog's (null when it declares none). */
@@ -49,9 +55,9 @@ function fromOf(plugin: PluginView): string {
     case "marketplace":
       return plugin.source.marketplace;
     case "dev":
-      return DEV_FOLDER;
+      return devFolder();
     default:
-      return NPM_OR_LINK;
+      return npmOrLink();
   }
 }
 
@@ -140,44 +146,50 @@ export function standingOf(entry: PluginEntry): string | null {
     return null;
   }
   if (plugin.state.kind === "invalid") {
-    return "invalid manifest";
+    return pluginsCoreText("invalidManifest");
   }
   if (plugin.state.kind === "unsupported") {
     const { major, minor } = plugin.state.contract;
-    return `needs a newer Overlord (contract ${major}.${minor})`;
+    return pluginsCoreText("needsNewer", { version: `${major}.${minor}` });
   }
-  return plugin.grant === "needs_review" ? "needs review" : null;
+  return plugin.grant === "needs_review" ? pluginsCoreText("needsReview") : null;
 }
 
 /** What the page says once omp answered an action: the announcer's line, and the line shown under the add form. */
 export function outcomeText(outcome: PluginActionOutcome): string {
   switch (outcome.kind) {
     case "marketplace_added":
-      return `Added the marketplace ${outcome.source}.`;
+      return pluginsCoreText("marketplaceAdded", { source: outcome.source });
     case "marketplace_known":
-      return `omp already has this marketplace, as ${outcome.name}.`;
+      return pluginsCoreText("marketplaceKnown", { name: outcome.name });
     case "marketplace_refreshed": {
       const changes = [
-        outcome.added.length > 0 ? `new: ${outcome.added.join(", ")}` : null,
-        outcome.updated.length > 0 ? `new version: ${outcome.updated.join(", ")}` : null,
-        outcome.removed.length > 0 ? `gone: ${outcome.removed.join(", ")}` : null,
+        outcome.added.length > 0
+          ? pluginsCoreText("newList", { names: outcome.added.join(", ") })
+          : null,
+        outcome.updated.length > 0
+          ? pluginsCoreText("newVersionList", { names: outcome.updated.join(", ") })
+          : null,
+        outcome.removed.length > 0
+          ? pluginsCoreText("goneList", { names: outcome.removed.join(", ") })
+          : null,
       ].filter((c) => c !== null);
       return changes.length === 0
-        ? `Refreshed ${outcome.name}: nothing changed.`
-        : `Refreshed ${outcome.name}; ${changes.join("; ")}.`;
+        ? pluginsCoreText("refreshedNothing", { name: outcome.name })
+        : pluginsCoreText("refreshedChanges", { changes: changes.join("; "), name: outcome.name });
     }
     case "installed":
-      return `Installed ${outcome.id} ${outcome.version}.`;
+      return pluginsCoreText("installed", { id: outcome.id, version: outcome.version });
     case "enabled":
-      return `Turned on ${outcome.id}.`;
+      return pluginsCoreText("enabled", { id: outcome.id });
     case "disabled":
-      return `Turned off ${outcome.id}. Running sessions keep it until they restart.`;
+      return pluginsCoreText("disabled", { id: outcome.id });
     case "upgraded":
       return outcome.from === outcome.to
-        ? `${outcome.id} is already at ${outcome.to}.`
-        : `Upgraded ${outcome.id} from ${outcome.from} to ${outcome.to}.`;
+        ? pluginsCoreText("upgradedAlready", { id: outcome.id, to: outcome.to })
+        : pluginsCoreText("upgraded", { from: outcome.from, id: outcome.id, to: outcome.to });
     case "removed":
-      return `Removed ${outcome.id}.`;
+      return pluginsCoreText("removed", { id: outcome.id });
   }
 }
 

@@ -6,6 +6,7 @@ import { keyboardOf, useTextField } from "@overlord/core/settings/textField";
 import { useId } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { controlsText } from "./controls.i18n";
 
 /**
  * A free value: text, a whole number with its minimum, or a secret setting typed into a masked field and never shown.
@@ -37,7 +38,7 @@ export function TextControl({
   if (!editable(row)) {
     return (
       <span className="text-muted-foreground text-sm">
-        {displayValue(row)} <span className="text-xs">· can't be changed here</span>
+        {displayValue(row)} <span className="text-xs">{controlsText("cantChangeHere")}</span>
       </span>
     );
   }
@@ -71,7 +72,7 @@ export function TextControl({
         {dirty ? (
           <>
             <Button disabled={disabled || bad} size="sm" type="submit">
-              Save
+              {controlsText("save")}
             </Button>
             <Button
               disabled={disabled}
@@ -80,7 +81,7 @@ export function TextControl({
               type="button"
               variant="ghost"
             >
-              Revert
+              {controlsText("revert")}
             </Button>
           </>
         ) : null}

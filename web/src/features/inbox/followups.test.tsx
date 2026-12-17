@@ -3,10 +3,10 @@ import { zFollowupAnswerBody, zTodos } from "@overlord/api/client/zod.gen";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { COMMITMENT, CREATE, DECISION, followup, UPDATE } from "@overlord/api/testing/followups";
+import { locale } from "@overlord/core/i18n/language";
 import { when } from "@overlord/core/inbox/followups";
 import type { Act } from "@overlord/core/panel/actions";
 import { Ctx, type PanelContext } from "@overlord/core/panel/context";
-import { LOCALE } from "@overlord/core/time";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -206,7 +206,7 @@ describe("a commitment", () => {
   it("says its deadline as the day it resolved to, never the message's word", () => {
     const ask = { ask: "Buy the mattress", deadline: "aujourd'hui", due: "2026-11-26", to: null };
     list(followup({ ...COMMITMENT, commitment: { ...ask, language: "fr", origin: "made" } }));
-    const day = new Date(2026, 10, 26).toLocaleDateString(LOCALE, {
+    const day = new Date(2026, 10, 26).toLocaleDateString(locale(), {
       day: "numeric",
       month: "short",
     });
@@ -222,7 +222,7 @@ describe("a commitment", () => {
         <FollowupList todo={{ ...BASE, followups: [f], title: "buy the mattress" }} />
       </Panel>,
     );
-    const day = new Date(2026, 10, 26).toLocaleDateString(LOCALE, {
+    const day = new Date(2026, 10, 26).toLocaleDateString(locale(), {
       day: "numeric",
       month: "short",
     });

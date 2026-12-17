@@ -14,14 +14,27 @@ import { word } from "@overlord/core/vocab";
 import { StatusBadge } from "@/features/sessions/StatusBadge";
 import { type Col, oneOf } from "@/features/table/features";
 import { followInApp, type InAppLink } from "@/lib/links";
+import { rolesText } from "./roles.i18n";
 
 const DASH = <span className="text-subtle-foreground">—</span>;
 
 /** The Last run filter's words for the values that are not a phase as it reads ("done"): no run is a session's. */
-const RUN_WORD: Readonly<Record<string, string>> = {
-  "": "never active",
-  never: "never run",
-};
+function runWord(value: string): string {
+  switch (value) {
+    case "":
+      return rolesText("neverActive");
+    case "never":
+      return rolesText("neverRun");
+    case "done":
+      return rolesText("phaseDone");
+    case "error":
+      return rolesText("phaseError");
+    case "running":
+      return rolesText("phaseRunning");
+    default:
+      return value;
+  }
+}
 
 /** A failing watcher's state reads in error's colour, a stale one in warning's, the rest muted. */
 const WATCHER_TONE: Record<WatcherLine["state"], string> = {
@@ -58,7 +71,9 @@ function WatcherLineView({
         </span>
         <span className={WATCHER_TONE[line.state]}>{` · ${watcherStateText(line.state)}`}</span>
         <span className="text-subtle-foreground">
-          {line.lastOk === null ? " · never succeeded" : ` · last ok ${ago(line.lastOk, now)}`}
+          {line.lastOk === null
+            ? rolesText("neverSucceeded")
+            : rolesText("lastOk", { ago: ago(line.lastOk, now) })}
         </span>
       </a>
       {line.error === null ? null : (
@@ -94,12 +109,18 @@ function ModelCell({ row, vocab }: { readonly row: RoleRow; readonly vocab: Voca
   }
   const workspace = word(vocab, "workspace");
   if (facts.model === null) {
-    return <span className="text-subtle-foreground">{`${workspace} default`}</span>;
+    return (
+      <span className="text-subtle-foreground">{rolesText("workspaceDefault", { workspace })}</span>
+    );
   }
   return (
     <span
       className="block max-w-64 truncate text-muted-foreground"
-      title={facts.inherited ? `${facts.model} (the ${workspace}'s)` : facts.model}
+      title={
+        facts.inherited
+          ? rolesText("watcherInherited", { model: facts.model, workspace })
+          : facts.model
+      }
     >
       {facts.model}
       {facts.inherited ? <span className="text-subtle-foreground">{` · ${workspace}`}</span> : null}
@@ -137,7 +158,7 @@ function DoingCell({
     <span className="block">
       <span className="text-muted-foreground">{facts.doing}</span>
       {facts.trains.map((train) => (
-        <span className="mt-1 block text-xs" key={`train:${train.id}`}>
+        <span className="mt-1 block text-xs" key={train.id}>
           <span className={train.stale ? "text-warn" : "text-muted-foreground"}>
             {trainLine(train)}
           </span>
@@ -163,7 +184,9 @@ function RunCell({ now, row }: { readonly now: number; readonly row: RoleRow }) 
     return active === null ? (
       DASH
     ) : (
-      <span className="whitespace-nowrap text-muted-foreground">active {ago(active, now)}</span>
+      <span className="whitespace-nowrap text-muted-foreground">
+        {rolesText("active", { ago: ago(active, now) })}
+      </span>
     );
   }
   return (
@@ -173,7 +196,9 @@ function RunCell({ now, row }: { readonly now: number; readonly row: RoleRow }) 
           run.phase === "error" ? "text-destructive" : "text-muted-foreground"
         }`}
       >
-        {run.phase === "never" ? "never run" : `${run.phase} ${ago(run.at, now)}`}
+        {run.phase === "never"
+          ? rolesText("neverRun")
+          : `${runWord(run.phase)} ${ago(run.at, now)}`}
       </span>
       {detail === "" ? null : (
         <span className="mt-1 block max-w-96 text-xs break-words text-destructive">{detail}</span>
@@ -203,10 +228,10 @@ export function roleColumns({
       id: "kind",
       meta: {
         groupOnly: true,
-        label: "Kind",
+        label: rolesText("kind"),
         valueLabel: (v) => {
           const kind = ROLE_KINDS.find((k) => k === v) ?? "job";
-          return kind === "job" ? "Job" : word(vocab, kind, { sentence: true });
+          return kind === "job" ? rolesText("job") : word(vocab, kind, { sentence: true });
         },
       },
       sortFn: (a, b, id) =>
@@ -217,7 +242,7 @@ export function roleColumns({
       cell: ({ row }) => <NameCell row={row.original} vocab={vocab} />,
       enableHiding: false,
       id: "name",
-      meta: { label: "Name", primary: true, search: true },
+      meta: { label: rolesText("name"), primary: true, search: true },
       minSize: 160,
       size: 240,
       sortFn: "text",
@@ -232,7 +257,12 @@ export function roleColumns({
       // A phone loses the columns but not what a row is: its source reads on the second line under the name, said as
       // what the scout watches. Its alphabet is no order to read the page in, so View's Sort leaves it, the model and
       // what a row is doing to their headers: the page sorts by name, last run or next.
-      meta: { aside: true, foldLabel: "watches", headerSortOnly: true, label: "Source" },
+      meta: {
+        aside: true,
+        foldLabel: rolesText("foldWatches"),
+        headerSortOnly: true,
+        label: rolesText("source"),
+      },
       sortFn: "text",
     },
     {
@@ -241,16 +271,19 @@ export function roleColumns({
         if (r.watchers !== null) {
           return r.watchers.model;
         }
-        return r.session === null ? "" : (r.session.model ?? `${word(vocab, "workspace")} default`);
+        return r.session === null
+          ? ""
+          : (r.session.model ??
+              rolesText("workspaceDefault", { workspace: word(vocab, "workspace") }));
       },
       cell: ({ row }) => <ModelCell row={row.original} vocab={vocab} />,
       id: "model",
       meta: {
         aside: true,
-        foldLabel: "model",
+        foldLabel: rolesText("foldModel"),
         from: "md",
         headerSortOnly: true,
-        label: "Model",
+        label: rolesText("model"),
       },
       sortFn: "text",
     },
@@ -261,7 +294,7 @@ export function roleColumns({
         <DoingCell now={now} row={row.original} ticketLink={ticketLink} vocab={vocab} />
       ),
       id: "doing",
-      meta: { aside: true, headerSortOnly: true, label: "Doing" },
+      meta: { aside: true, headerSortOnly: true, label: rolesText("doing") },
       sortFn: "text",
     },
     {
@@ -280,9 +313,11 @@ export function roleColumns({
         // A run that ended says so on a phone's second line; one under way or never run, and a session's last
         // activity, say what they are on their own.
         foldLabel: (r: RoleRow) =>
-          r.run === null || r.run.phase === "never" || r.run.phase === "running" ? "" : "last run",
-        label: "Last run",
-        valueLabel: (v) => RUN_WORD[v] ?? v,
+          r.run === null || r.run.phase === "never" || r.run.phase === "running"
+            ? ""
+            : rolesText("foldLastRun"),
+        label: rolesText("lastRun"),
+        valueLabel: runWord,
       },
       sortFn: "text",
     },
@@ -297,7 +332,7 @@ export function roleColumns({
         );
       },
       id: "next",
-      meta: { aside: true, foldLabel: "next", from: "sm", label: "Next" },
+      meta: { aside: true, foldLabel: rolesText("foldNext"), from: "sm", label: rolesText("next") },
       sortFn: "basic",
       sortUndefined: "last",
     },

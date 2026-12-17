@@ -67,6 +67,7 @@ export function RailLinkCounts({
     <>
       {value === 0 && alarm === 0 ? null : (
         <span
+          // i18n-ignore: an ARIA token
           aria-hidden={words === null ? undefined : "true"}
           className={
             folded ? "sr-only" : "ml-auto flex shrink-0 items-center gap-1.5 text-xs tabular-nums"

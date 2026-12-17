@@ -2,6 +2,7 @@ import { span } from "@overlord/core/chat/fold";
 import { useNow } from "@overlord/core/now";
 import { cn } from "cn";
 import { MessageSquareIcon } from "lucide-react";
+import { transcriptText } from "./transcript.i18n";
 import type { TurnFacts } from "./turn";
 
 /**
@@ -24,7 +25,9 @@ export function TargetLine({
     return turn.busy ? (
       <p className="flex min-w-0 items-center gap-1.5 px-0.5 pb-1.5 font-mono text-xs text-muted-foreground">
         <span aria-hidden="true" className="size-1.5 shrink-0 rounded-[1px] bg-ok-core" />
-        <span className="min-w-0 truncate">{turn.activity ?? "thinking"}</span>
+        <span className="min-w-0 truncate">
+          {turn.activity ?? transcriptText("targetThinking")}
+        </span>
         <span className="shrink-0 text-subtle-foreground tabular-nums">
           <Elapsed since={turn.startedAt} />
         </span>
@@ -35,7 +38,7 @@ export function TargetLine({
     <p className="flex min-w-0 items-center gap-2 px-0.5 pb-1.5 font-mono text-xs text-muted-foreground">
       <span className="inline-flex min-w-0 items-center gap-1.5">
         <MessageSquareIcon aria-hidden="true" className="size-3.25 shrink-0" />
-        <span className="whitespace-nowrap">To</span>
+        <span className="whitespace-nowrap">{transcriptText("to")}</span>
         <span className="truncate font-semibold text-foreground">{session}</span>
       </span>
       <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -47,14 +50,18 @@ export function TargetLine({
           )}
         />
         <span className="truncate">
-          {turn.busy ? "working" : turn.stopped ? "stopped" : "between turns"}
+          {transcriptText(
+            turn.busy ? "targetWorking" : turn.stopped ? "targetStopped" : "targetBetween",
+          )}
         </span>
         {turn.busy ? (
           <>
             <span aria-hidden="true" className="text-subtle-foreground">
               ·
             </span>
-            <span className="truncate @max-[540px]:hidden">{turn.activity ?? "thinking"}</span>
+            <span className="truncate @max-[540px]:hidden">
+              {turn.activity ?? transcriptText("targetThinking")}
+            </span>
             <span className="shrink-0 text-subtle-foreground tabular-nums @max-[540px]:hidden">
               <Elapsed since={turn.startedAt} />
             </span>

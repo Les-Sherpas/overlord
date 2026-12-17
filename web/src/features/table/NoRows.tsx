@@ -3,6 +3,19 @@ import type { View } from "@overlord/core/table/view";
 import { FilterXIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TableEmpty, type TableEmptyContent } from "./TableEmpty";
+import { tableText } from "./table.i18n";
+
+const HIDDEN_BY = {
+  both: "hiddenByBoth",
+  filters: "hiddenByFilters",
+  search: "hiddenBySearch",
+} as const;
+
+const NOTHING = {
+  both: "nothingBoth",
+  filters: "nothingFilters",
+  search: "nothingSearch",
+} as const;
 
 /**
  * The table's place with no row drawn: the page's own empty state when no row exists, else how many rows the search
@@ -34,7 +47,13 @@ export function NoRows({
     | undefined;
 }) {
   const defaults = remote?.defaults;
-  const { by, own, searched } = hiddenBy(view, filterable, remote !== undefined, defaults);
+  const { by, filtered, own, searched } = hiddenBy(
+    view,
+    filterable,
+    remote !== undefined,
+    defaults,
+  );
+  const which = searched && filtered ? "both" : searched ? "search" : "filters";
   if (total === 0 && (by === "" || remote?.empty === true)) {
     return <TableEmpty {...(remote?.empty !== true && remote?.none ? remote.none : empty)} />;
   }
@@ -48,17 +67,21 @@ export function NoRows({
             size="sm"
             variant="outline"
           >
-            <XIcon /> {defaults === undefined ? "Clear filters" : "Reset filters"}
+            <XIcon /> {tableText(defaults === undefined ? "clearFilters" : "resetFilters")}
           </Button>
         )
       }
       description={
         remote === undefined
-          ? `${total} ${noun(total)} ${total === 1 ? "is" : "are"} hidden${by === "" ? "" : ` by the ${by}`}.`
-          : `Nothing matches the ${by}.`
+          ? tableText(by === "" ? "hidden" : HIDDEN_BY[which], { count: total, noun: noun(total) })
+          : tableText(NOTHING[which])
       }
       icon={<FilterXIcon />}
-      title={searched ? `No ${noun(0)} match “${view.q}”` : `No ${noun(0)} match`}
+      title={
+        searched
+          ? tableText("noMatchQuery", { nouns: noun(0), q: view.q })
+          : tableText("noMatch", { nouns: noun(0) })
+      }
     />
   );
 }

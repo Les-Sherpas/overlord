@@ -16,11 +16,9 @@ import { ConnectClaudeAccount } from "../usage/ConnectClaudeAccount";
 import { TechnicalDetail } from "./Detail";
 import { Field } from "./Field";
 import { ModelPicker } from "./ModelPicker";
+import { setupPageText } from "./setup.i18n";
 
 type Check = Preflight["checks"][number];
-
-const SESSIONS = word(NO_VOCAB, "session", { many: true });
-const SESSIONS_UP = word(NO_VOCAB, "session", { many: true, sentence: true });
 
 /**
  * Mimic's address and key: overlordd checks the key with Mimic, keeps both, and writes the models omp reads. A group,
@@ -33,7 +31,7 @@ function MimicForm({ data }: { readonly data: Preflight }) {
   const missingId = useId();
   return (
     <fieldset
-      aria-label="Mimic connection"
+      aria-label={setupPageText("mimicConnection")}
       className="flex min-w-0 flex-col gap-3"
       onKeyDown={(e) => {
         if (
@@ -63,10 +61,10 @@ function MimicForm({ data }: { readonly data: Preflight }) {
         error={null}
         hint={
           <span className="text-xs">
-            Mimic on this Mac answers at {MIMIC_DEFAULT_URL}; a shared Mimic at its https address.
+            {setupPageText("addressHint", { url: MIMIC_DEFAULT_URL })}
           </span>
         }
-        label="Mimic address"
+        label={setupPageText("mimicAddress")}
       >
         {(attrs) => (
           <Input
@@ -83,12 +81,8 @@ function MimicForm({ data }: { readonly data: Preflight }) {
       </Field>
       <Field
         error={form.refusal}
-        hint={
-          <span className="text-xs">
-            Checked with Mimic, then kept on this Mac, readable by you only.
-          </span>
-        }
-        label="Mimic key"
+        hint={<span className="text-xs">{setupPageText("keyHint")}</span>}
+        label={setupPageText("mimicKey")}
       >
         {(attrs) => (
           <div className="flex items-center gap-2">
@@ -110,7 +104,7 @@ function MimicForm({ data }: { readonly data: Preflight }) {
               onClick={form.submit}
               type="button"
             >
-              {form.pending ? "Checking…" : "Connect"}
+              {setupPageText(form.pending ? "checking" : "connect")}
             </Button>
           </div>
         )}
@@ -125,7 +119,7 @@ function MimicForm({ data }: { readonly data: Preflight }) {
           className={buttonVariants({ className: "self-start", variant: "outline" })}
           href={data.contact}
         >
-          Ask your administrator
+          {setupPageText("askAdmin")}
         </a>
       )}
     </fieldset>
@@ -146,8 +140,8 @@ function ModelField({
     <div className="flex flex-col gap-1.5">
       <Field
         error={null}
-        hint="What the sessions run on. You can change it later in Settings."
-        label="Model"
+        hint={setupPageText("modelHint", { sessions: word(NO_VOCAB, "session", { many: true }) })}
+        label={setupPageText("model")}
       >
         {(attrs) => (
           <ModelPicker
@@ -162,7 +156,7 @@ function ModelField({
       {models.isError ? (
         <div className="flex flex-wrap items-center gap-2" role="alert">
           <span className="text-pretty text-destructive">
-            The models could not be read: {messageOf(models.error)}
+            {setupPageText("modelsUnread", { error: messageOf(models.error) })}
           </span>
           <Button
             disabled={models.isFetching}
@@ -171,7 +165,7 @@ function ModelField({
             type="button"
             variant="outline"
           >
-            {models.isFetching ? "Reading…" : "Read the models again"}
+            {setupPageText(models.isFetching ? "reading" : "readModelsAgain")}
           </Button>
         </div>
       ) : null}
@@ -192,16 +186,17 @@ function HostDown({
   return (
     <Card className="gap-3 px-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold">{SESSIONS_UP}</h3>
-        <Badge variant="destructive">Not answering</Badge>
+        <h3 className="font-semibold">
+          {word(NO_VOCAB, "session", { many: true, sentence: true })}
+        </h3>
+        <Badge variant="destructive">{setupPageText("notAnswering")}</Badge>
       </div>
       <p className="max-w-prose text-pretty font-sans text-muted-foreground">
-        The service that runs {SESSIONS} on this Mac is not answering. It restarts on its own within
-        a minute, and an upgrade restarts it too.
+        {setupPageText("hostDown", { sessions: word(NO_VOCAB, "session", { many: true }) })}
       </p>
       <div className="flex flex-wrap items-center gap-3">
         <Button disabled={rechecking} focusableWhenDisabled onClick={recheck}>
-          {rechecking ? "Checking…" : "Check again"}
+          {setupPageText(rechecking ? "checking" : "checkAgain")}
         </Button>
         <TechnicalDetail text={check.detail} />
       </div>
@@ -249,15 +244,15 @@ export function ModelPart({
   if (data === undefined) {
     return query.isError ? (
       <div className="flex flex-col items-start gap-3">
-        <ReadFailed error={query.error} said="The checks could not run." />
+        <ReadFailed error={query.error} said={setupPageText("checksFailed")} />
         <Button disabled={rechecking} focusableWhenDisabled onClick={recheck}>
-          {rechecking ? "Checking…" : "Check again"}
+          {setupPageText(rechecking ? "checking" : "checkAgain")}
         </Button>
       </div>
     ) : (
       <p className="flex items-center gap-2 text-muted-foreground" role="status">
         <Loader2 aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
-        Checking this Mac…
+        {setupPageText("checkingMac")}
       </p>
     );
   }
@@ -266,10 +261,7 @@ export function ModelPart({
   return (
     <div className="flex flex-1 flex-col gap-4">
       {query.isError ? (
-        <ReadFailed
-          error={query.error}
-          said="The last check could not run; what shows is from the one before."
-        />
+        <ReadFailed error={query.error} said={setupPageText("lastCheckFailed")} />
       ) : null}
       {host !== undefined && !host.ok ? (
         <HostDown check={host} recheck={recheck} rechecking={rechecking} />
@@ -277,7 +269,9 @@ export function ModelPart({
       {data.mimic === "connected" && modelsOk ? (
         <p className="flex items-center gap-2" role="status">
           <CircleCheck aria-hidden className="size-5 text-ok-core" />
-          Connected through Mimic{data.mimicUrl === undefined ? "" : ` at ${data.mimicUrl}`}
+          {data.mimicUrl === undefined
+            ? setupPageText("connectedThrough")
+            : setupPageText("connectedAt", { url: data.mimicUrl })}
         </p>
       ) : data.mimic === "no-account" ? (
         <ConnectClaudeAccount project={project} />

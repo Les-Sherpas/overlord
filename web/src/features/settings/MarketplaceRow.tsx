@@ -3,6 +3,7 @@
 import type { MarketplaceView } from "@overlord/api/plugins/query";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
+import { marketplacesText } from "./Marketplaces.i18n";
 
 /** `provides` is the marketplace's plugins, skills and MCP servers in words; `children` draws its controls under it. */
 export function MarketplaceRow({
@@ -21,7 +22,9 @@ export function MarketplaceRow({
           <span className="truncate font-medium max-md:whitespace-normal max-md:wrap-anywhere">
             {marketplace.name}
           </span>
-          {marketplace.overlord ? <Badge variant="secondary">Overlord's plugins</Badge> : null}
+          {marketplace.overlord ? (
+            <Badge variant="secondary">{marketplacesText("overlordPlugins")}</Badge>
+          ) : null}
         </span>
         <span className="text-muted-foreground text-xs wrap-anywhere">{marketplace.source}</span>
         <span className="text-xs">{provides}</span>

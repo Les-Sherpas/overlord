@@ -1,0 +1,86 @@
+import { messages } from "@overlord/core/i18n/messages";
+
+export const vaultPaneText = messages({
+  en: {
+    askedBy: "Asked by <session/> · opened {ago}",
+    cancel: "Cancel",
+    closing: "Closing",
+    couldNotMove:
+      "Could not move to {version}: {detail}. It takes no {session} and tries again on its next connection.",
+    dismiss: "Dismiss",
+    grantNotRevoked: "Grant not revoked",
+    hoursLeft: "{hours}h {minutes}m left",
+    installing: "Installing {version}…",
+    intro:
+      "An agent asks for a vault with <code>credential_grant</code>, for 1 to 6 hours, and you approve it with Touch ID on the Mac node. The node signs in and keeps the session; agents get the values they use, never the password.",
+    minutesLeft: "{minutes}m left",
+    movesToCentral: "Moves to the central's release on its next connection",
+    noDetail: "no detail",
+    noGrant:
+      "No grant is open. One opens when you approve an agent's ask on a Mac node, and closes at its deadline or when you revoke it here.",
+    noNode: "No node is enrolled yet.",
+    nodes: "Nodes",
+    nodeVaults: "{name}'s vaults",
+    noVault: "No vault",
+    notRead: "Vault not read",
+    offline: "Offline",
+    offersVault:
+      "A node offers a vault once <code>op</code> (1Password) or <code>bw</code> (Bitwarden) is installed and signed in there, on a Mac with Touch ID. It shows here within 5 minutes.",
+    on: "on {node}",
+    online: "Online",
+    openGrants: "Open grants",
+    reading: "Reading the vault…",
+    release: "Overlord {version}",
+    releaseUnknown: "Release unknown",
+    restarting: "Restarting into {version} once its {sessions}' turns end…",
+    revoke: "Revoke",
+    revokeDescription:
+      "{node} drops its {provider} session now, and no agent can use this grant any more. An agent that needs it again asks again, and you approve again with Touch ID.",
+    revokeLabel: "Revoke the {provider} grant on {node}",
+    revokeTitle: "Revoke the {provider} grant on {node}?",
+    revoking: "Revoking…",
+    underMinute: "Under a minute left",
+    until: "until <time/>",
+  },
+  fr: {
+    askedBy: "Demandé par <session/> · ouvert {ago}",
+    cancel: "Annuler",
+    closing: "Fermeture",
+    couldNotMove:
+      "Passage à {version} impossible\u00a0: {detail}. Le nœud ne prend aucune {session} et réessaie à sa prochaine connexion.",
+    dismiss: "Fermer",
+    grantNotRevoked: "Accès non révoqué",
+    hoursLeft: "Encore {hours}\u00a0h {minutes}\u00a0min",
+    installing: "Installation de {version}…",
+    intro:
+      "Un agent demande l'accès à un coffre avec <code>credential_grant</code>, pour 1 à 6 heures, et vous l'approuvez avec Touch ID sur le nœud Mac. Le nœud se connecte et garde la session\u202f; les agents reçoivent les valeurs qu'ils utilisent, jamais le mot de passe.",
+    minutesLeft: "Encore {minutes}\u00a0min",
+    movesToCentral: "Passera à la version du central à sa prochaine connexion",
+    noDetail: "sans détail",
+    noGrant:
+      "Aucun accès n'est ouvert. Un accès s'ouvre quand vous approuvez la demande d'un agent sur un nœud Mac, et se ferme à son échéance ou quand vous le révoquez ici.",
+    noNode: "Aucun nœud n'est encore inscrit.",
+    nodes: "Nœuds",
+    nodeVaults: "Coffres de {name}",
+    noVault: "Aucun coffre",
+    notRead: "Coffre non lu",
+    offline: "Hors ligne",
+    offersVault:
+      "Un nœud propose un coffre dès que <code>op</code> (1Password) ou <code>bw</code> (Bitwarden) y est installé et connecté, sur un Mac avec Touch ID. Il apparaît ici dans les 5 minutes.",
+    on: "sur {node}",
+    online: "En ligne",
+    openGrants: "Accès ouverts",
+    reading: "Lecture du coffre…",
+    release: "Overlord {version}",
+    releaseUnknown: "Version inconnue",
+    restarting: "Redémarrage sur {version} une fois les tours de ses {sessions} terminés…",
+    revoke: "Révoquer",
+    revokeDescription:
+      "{node} ferme sa session {provider} maintenant, et plus aucun agent ne peut utiliser cet accès. Un agent qui en a de nouveau besoin le redemande, et vous l'approuvez de nouveau avec Touch ID.",
+    revokeLabel: "Révoquer l'accès {provider} sur {node}",
+    revokeTitle: "Révoquer l'accès {provider} sur {node}\u202f?",
+    revoking: "Révocation…",
+    underMinute: "Moins d'une minute",
+    until: "jusqu'à <time/>",
+  },
+});

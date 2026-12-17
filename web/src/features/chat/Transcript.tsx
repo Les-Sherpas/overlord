@@ -32,6 +32,7 @@ import { Message } from "./Message";
 import { NAV_KEY_ATTR } from "./navigator/measureLog";
 import { Navigator } from "./navigator/Navigator";
 import { TicketCard } from "./TicketCard";
+import { transcriptText } from "./transcript.i18n";
 import { Unsent } from "./Unsent";
 import { useLogScrollbar } from "./useLogScrollbar";
 import { userScrolls, useStickToBottom } from "./useStickToBottom";
@@ -154,24 +155,22 @@ type TranscriptProps = {
 function Earlier({ history, load }: { readonly history: History; readonly load: () => void }) {
   return (
     <div className="flex flex-col items-center gap-2 text-center text-muted-foreground text-sm">
-      {history.dropped === null ? null : (
-        <p>
-          The session file changed, so the conversation was read again from its latest messages.
-        </p>
-      )}
+      {history.dropped === null ? null : <p>{transcriptText("earlierChanged")}</p>}
       {history.more ? (
         <Button
           disabled={history.loading}
           onClick={load}
           size="sm"
-          title={`${history.above} lines of the session above`}
+          title={transcriptText("linesAbove", { n: history.above })}
           variant="outline"
         >
           <ArrowUpIcon aria-hidden="true" data-icon="inline-start" />
-          {history.loading ? "Loading earlier messages…" : "Load earlier messages"}
+          {transcriptText(history.loading ? "loadingEarlier" : "loadEarlier")}
         </Button>
       ) : null}
-      {history.error === null ? null : <p>Earlier messages didn't load: {history.error}</p>}
+      {history.error === null ? null : (
+        <p>{transcriptText("earlierFailed", { error: history.error })}</p>
+      )}
     </div>
   );
 }
@@ -399,7 +398,7 @@ export function Transcript({
         <div
           // A log: additions are announced once the turn settles, never per streamed token.
           aria-busy={state.busy}
-          aria-label="Conversation"
+          aria-label={transcriptText("conversation")}
           // The reading column (docs/research/chat-readability.md), shared with the composer below (`chat-column`): the
           // rows fill the pane by default (Fluid); a capped width centres them at the measure, so a side panel opening
           // narrows the margins before the lines.
@@ -431,7 +430,7 @@ export function Transcript({
             {blank && loading ? (
               <div
                 aria-busy="true"
-                aria-label="Loading the conversation"
+                aria-label={transcriptText("loadingConversation")}
                 className="flex flex-col gap-6"
                 role="status"
               >
@@ -443,7 +442,7 @@ export function Transcript({
               <TableEmpty
                 description={empty}
                 icon={<MessagesSquareIcon aria-hidden />}
-                title="No messages yet"
+                title={transcriptText("noMessages")}
               />
             ) : (
               turns.map((turn, i) =>
@@ -527,11 +526,11 @@ export function Transcript({
                     }
                   }}
                   size="sm"
-                  title="Back to the start of this reply"
+                  title={transcriptText("backToStartTitle")}
                   variant="outline"
                 >
                   <ArrowUpToLineIcon aria-hidden="true" data-icon="inline-start" />
-                  Start of reply
+                  {transcriptText("startOfReply")}
                 </Button>
               </m.div>
             )}
@@ -541,11 +540,11 @@ export function Transcript({
                   className="rounded-md shadow-md pointer-coarse:h-11"
                   onClick={() => scrollToEnd(scrollBehavior())}
                   size="sm"
-                  title="Jump to the latest message and follow it"
+                  title={transcriptText("jumpLatestTitle")}
                   variant="outline"
                 >
                   <ArrowDownIcon aria-hidden="true" data-icon="inline-start" />
-                  Latest
+                  {transcriptText("latest")}
                 </Button>
               </m.div>
             ) : null}

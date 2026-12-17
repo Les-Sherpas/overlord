@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { shellText } from "./shell.i18n";
 
 export function RestartDialog({
   open,
@@ -40,25 +41,23 @@ export function RestartDialog({
       <AlertDialogContent initialFocus={cancel}>
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {phase.kind === "lost" ? "overlord did not come back" : "Restart overlord?"}
+            {shellText(phase.kind === "lost" ? "restartLost" : "restartTitle")}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {phase.kind === "lost"
-              ? "No new overlordd answered within 90 seconds. It may still be starting; check logs/daemon.log under the state directory."
-              : "overlordd stops and starts again. This panel disconnects for a few seconds and reconnects by itself. Every session stops and resumes on its stored launch spec and session file: a turn that was running continues where it stopped, and a tool call it was making is cut, so the session is told to check what it did. Commands started with run_process keep running; jobs a worker held run again."}
+            {shellText(phase.kind === "lost" ? "restartLostBody" : "restartBody")}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {problem === null ? null : <ErrorLine>{problem}</ErrorLine>}
         <AlertDialogFooter>
           {phase.kind === "lost" ? (
             <>
-              <AlertDialogCancel ref={cancel}>Close</AlertDialogCancel>
-              <Button onClick={dialog.keepWaiting}>Keep waiting</Button>
+              <AlertDialogCancel ref={cancel}>{shellText("close")}</AlertDialogCancel>
+              <Button onClick={dialog.keepWaiting}>{shellText("keepWaiting")}</Button>
             </>
           ) : (
             <>
               <AlertDialogCancel disabled={waiting} ref={cancel}>
-                Cancel
+                {shellText("cancel")}
               </AlertDialogCancel>
               <AlertDialogAction
                 disabled={!dialog.confirmable}
@@ -68,10 +67,10 @@ export function RestartDialog({
                 {waiting ? (
                   <>
                     <Spinner aria-hidden="true" data-icon="inline-start" role="presentation" />
-                    Restarting…
+                    {shellText("restarting")}
                   </>
                 ) : (
-                  "Restart overlord"
+                  shellText("restart")
                 )}
               </AlertDialogAction>
             </>

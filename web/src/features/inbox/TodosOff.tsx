@@ -5,6 +5,7 @@ import { InboxIcon } from "lucide-react";
 import { PageHeader } from "@/components/page/PageHeader";
 import { buttonVariants } from "@/components/ui/button";
 import { TableEmpty } from "@/features/table/TableEmpty";
+import { todosOffText } from "./TodosOff.i18n";
 
 /**
  * The Messages page while the todos are off, with the one switch that brings them back: Vigie's, their only store,
@@ -19,10 +20,10 @@ export function TodosOff({
   readonly vocab: Vocab;
   readonly vigie: boolean;
 }) {
-  const many = word(vocab, "todo", { many: true });
+  const todos = word(vocab, "todo", { many: true });
   return (
     <>
-      <PageHeader title="Messages" />
+      <PageHeader title={todosOffText("pageTitle")} />
       <TableEmpty
         action={
           <Link
@@ -30,16 +31,12 @@ export function TodosOff({
             search={{ project, section: vigie ? "panel" : "integrations" }}
             to="/settings"
           >
-            Turn on in Settings
+            {todosOffText("turnOn")}
           </Link>
         }
-        description={
-          vigie
-            ? `The ${many} are hidden in the Panel settings.`
-            : `Vigie holds the ${many}, and it is switched off.`
-        }
+        description={todosOffText(vigie ? "hiddenInPanel" : "vigieOff", { todos })}
         icon={<InboxIcon />}
-        title={`The ${many} are off`}
+        title={todosOffText("off", { todos })}
       />
     </>
   );

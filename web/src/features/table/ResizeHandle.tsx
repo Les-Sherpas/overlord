@@ -1,5 +1,6 @@
 import { cn } from "cn";
 import { useRef, useState } from "react";
+import { tableText } from "./table.i18n";
 
 export type ResizeProps = {
   /**
@@ -90,7 +91,7 @@ export function ResizeHandle({
   return (
     // biome-ignore lint/a11y/useSemanticElements: an `hr` takes no focus nor keys; a focusable separator is the ARIA window splitter.
     <div
-      aria-label={`Resize ${label}`}
+      aria-label={tableText("resize", { label })}
       aria-orientation="vertical"
       aria-valuemax={max}
       aria-valuemin={min}
@@ -139,7 +140,7 @@ export function ResizeHandle({
       onPointerUp={stop}
       role="separator"
       tabIndex={0}
-      title="Drag to resize; double-click for its default width"
+      title={tableText("dragColumn")}
     />
   );
 }

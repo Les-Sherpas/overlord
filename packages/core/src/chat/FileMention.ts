@@ -1,6 +1,7 @@
 import { sessionFilesQuery } from "@overlord/api/chat/query";
 import { messageOf } from "@overlord/api/errors";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { chatText } from "./chat.i18n";
 import type { Suggestion } from "./suggestion";
 
 /** What the `@` popup says when it has no rows: nothing matches, or the files could not be read. */
@@ -13,7 +14,7 @@ export function fileSuggestion(path: string): Suggestion {
     insert: `@${path} `,
     key: path,
     label: `@${path}`,
-    ...(path.endsWith("/") ? { detail: "Folder" } : {}),
+    ...(path.endsWith("/") ? { detail: chatText("fileFolder") } : {}),
   };
 }
 
@@ -23,14 +24,14 @@ export function fileNotice(
   read: { readonly error: unknown; readonly rows: number; readonly settled: boolean },
 ): FileNotice | null {
   if (read.error !== null) {
-    return { kind: "error", text: `Can't list files: ${messageOf(read.error)}` };
+    return { kind: "error", text: chatText("fileListError", { reason: messageOf(read.error) }) };
   }
   if (!read.settled || read.rows > 0) {
     return null;
   }
   return {
     kind: "empty",
-    text: query === "" ? "This folder has no files." : `No file or folder matches @${query}`,
+    text: query === "" ? chatText("fileNoFiles") : chatText("fileNoMatch", { query }),
   };
 }
 

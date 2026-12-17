@@ -29,6 +29,7 @@ import {
 import { isSendChord, SEND_SHORTCUT } from "@/lib/keys";
 import { useReducedMotion } from "@/lib/motion";
 import { AskPartView } from "./AskControl";
+import { askDialogText } from "./AskDialog.i18n";
 
 /** Busy controls keep focus (so it never falls to the page) and look disabled. */
 const BUSY = "data-disabled:opacity-50 data-disabled:cursor-not-allowed";
@@ -64,13 +65,13 @@ function Progress({
     // Each problem is drawn under its control, and Send moves focus to the first; the alert says how many.
     return (
       <p className={`${place} text-destructive`} role="alert">
-        {problems === 1 ? "One answer needs fixing." : `${problems} answers need fixing.`}
+        {askDialogText("needFixing", { n: problems })}
       </p>
     );
   }
   return questions < 2 ? null : (
     <p className={`${place} text-muted-foreground tabular-nums`}>
-      {done} of {questions} answered
+      {askDialogText("answered", { done, questions })}
     </p>
   );
 }
@@ -110,7 +111,7 @@ function AskFooter({
     return (
       <DialogFooter className={footer}>
         <Button onClick={onClose} ref={close} type="button" variant="outline">
-          Close
+          {askDialogText("close")}
         </Button>
       </DialogFooter>
     );
@@ -119,7 +120,7 @@ function AskFooter({
     return (
       <DialogFooter className={footer}>
         <p className="w-full text-sm text-pretty [overflow-wrap:anywhere] sm:mr-auto sm:w-auto">
-          Decline? {session} gets no answer and stops waiting.
+          {askDialogText("declineAsk", { session })}
         </p>
         <Button
           className={BUSY}
@@ -133,7 +134,7 @@ function AskFooter({
           type="button"
           variant="outline"
         >
-          Keep the ask
+          {askDialogText("keep")}
         </Button>
         <Button
           className={BUSY}
@@ -143,7 +144,7 @@ function AskFooter({
           type="button"
           variant="destructive"
         >
-          {sending === "decline" ? "Declining…" : "Decline"}
+          {askDialogText(sending === "decline" ? "declining" : "decline")}
         </Button>
       </DialogFooter>
     );
@@ -162,7 +163,7 @@ function AskFooter({
         type="button"
         variant="destructive"
       >
-        Decline to answer…
+        {askDialogText("declineToAnswer")}
       </Button>
       {progress}
       <Button
@@ -173,10 +174,10 @@ function AskFooter({
         type="submit"
       >
         {sending === "answer" ? (
-          "Sending…"
+          askDialogText("sending")
         ) : (
           <>
-            Send
+            {askDialogText("send")}
             <span aria-hidden="true" className="hidden pointer-fine:inline">
               <kbd className="font-sans font-normal">{SEND_SHORTCUT.shown}</kbd>
             </span>
@@ -195,6 +196,7 @@ function fadeOf({ above, below }: Pane): string | undefined {
   if (!above && !below) {
     return undefined;
   }
+  // i18n-ignore: a CSS mask
   return `linear-gradient(to bottom, transparent 0, black ${above ? "1.5rem" : "0"}, black calc(100% - ${below ? "1.5rem" : "0px"}), transparent 100%)`;
 }
 
@@ -280,36 +282,38 @@ function AskHeading({
   const others =
     open && more > 0 && onNext !== undefined ? (
       <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-        <span className="tabular-nums">
-          {more === 1 ? "1 more ask waits." : `${more} more asks wait.`}
-        </span>
+        <span className="tabular-nums">{askDialogText("more", { n: more })}</span>
         <Button onClick={onNext} size="xs" type="button" variant="link">
-          Open the next one
+          {askDialogText("openNext")}
         </Button>
       </p>
     ) : null;
   const when = since === "" ? "" : `${since} `;
-  let asked: ReactNode = since === "" ? null : `Asked ${since}. `;
+  let asked: ReactNode = since === "" ? null : askDialogText("asked", { since });
   if (title !== null) {
-    asked = (
-      <>
-        Asked {when}by {word(vocab, "session")}{" "}
+    asked = askDialogText.rich("askedBy", {
+      link: () => (
         <SessionLink session={ask.session} className="pointer-coarse:py-3">
           {ask.session}
         </SessionLink>
-        {task === null ? null : ` (${task})`}.{" "}
-      </>
-    );
+      ),
+      session: word(vocab, "session"),
+      task: task === null ? "" : ` (${task})`,
+      when,
+    });
   }
   return (
     <DialogHeader className="pointer-coarse:pr-12" ref={ref}>
       <DialogTitle className="min-w-0 text-pretty [overflow-wrap:anywhere]">
         {title ?? (
           <>
-            Answer{" "}
-            <SessionLink session={ask.session} className="underline underline-offset-3">
-              {ask.session}
-            </SessionLink>
+            {askDialogText.rich("answer", {
+              link: () => (
+                <SessionLink session={ask.session} className="underline underline-offset-3">
+                  {ask.session}
+                </SessionLink>
+              ),
+            })}
             {task === null ? null : (
               <span className="font-normal text-muted-foreground"> ({task})</span>
             )}
@@ -318,7 +322,7 @@ function AskHeading({
       </DialogTitle>
       <DialogDescription className="text-pretty [overflow-wrap:anywhere]">
         {asked}
-        {open ? "Closing keeps the ask waiting." : null}
+        {open ? askDialogText("closingKeeps") : null}
       </DialogDescription>
       {others}
     </DialogHeader>
@@ -612,6 +616,7 @@ function AskForm({
       {open && trouble !== null ? (
         <Alert
           className="[overflow-wrap:anywhere] *:w-full"
+          // i18n-ignore: alert variants
           variant={trouble.sent === "unknown" ? "warn" : "destructive"}
         >
           <AlertTitle>{trouble.title}</AlertTitle>

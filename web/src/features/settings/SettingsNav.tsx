@@ -5,11 +5,13 @@
  * the whole first screen.
  */
 
+import { NO_VOCAB } from "@overlord/api/vocab";
+import { serverText } from "@overlord/core/i18n/serverText";
 import { MainModel } from "@overlord/core/settings/control";
 import {
   CHANGED,
   OWN_AFTER,
-  OWN_PANES,
+  ownPane,
   PERSONAL_IDS,
   type SettingsSection,
 } from "@overlord/core/settings/sections";
@@ -42,6 +44,7 @@ import {
 import { type KeyboardEvent, type Ref, useContext } from "react";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
+import { settingsNavText } from "./SettingsNav.i18n";
 
 /** Each section's icon, by the section's id in the URL. */
 const ICONS: Readonly<Record<string, LucideIcon>> = {
@@ -94,9 +97,10 @@ function Entry({
   readonly count?: number | undefined;
   readonly alert?: string | undefined;
 }) {
+  const ariaCurrent = current ? "page" : undefined;
   return (
     <button
-      aria-current={current ? "page" : undefined}
+      aria-current={ariaCurrent}
       data-section={id}
       className={cn(
         "flex h-8 w-full items-center gap-2.5 rounded-sm px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-11",
@@ -116,9 +120,10 @@ function Entry({
       )}
       {count === undefined || count === 0 ? null : (
         <span className="text-2xs text-primary tabular-nums">
-          <span className="sr-only">, </span>
-          {count}
-          <span className="sr-only"> changed</span>
+          {settingsNavText.rich("changedCount", {
+            count,
+            sr: (inner) => <span className="sr-only">{inner}</span>,
+          })}
         </span>
       )}
       {phone ? (
@@ -174,7 +179,7 @@ export function SettingsNav({
       key={id}
       onPick={() => onPick(id)}
       phone={phone}
-      title={OWN_PANES[id]?.title ?? id}
+      title={ownPane(id)?.title ?? id}
     />
   );
   const sectionEntry = (s: SettingsSection) => (
@@ -187,21 +192,21 @@ export function SettingsNav({
       key={s.id}
       onPick={() => onPick(s.id)}
       phone={phone}
-      title={s.name}
+      title={serverText(s.name, NO_VOCAB)}
     />
   );
   return (
-    <nav aria-label="Settings sections" className="flex flex-col">
+    <nav aria-label={settingsNavText("sections")} className="flex flex-col">
       <InputGroup className="mb-1 bg-background">
         <InputGroupAddon>
           <SearchIcon aria-hidden="true" />
         </InputGroupAddon>
         <InputGroupInput
           aria-keyshortcuts="/"
-          aria-label="Search settings"
+          aria-label={settingsNavText("search")}
           onChange={(e) => onQuery(e.target.value)}
           onKeyDown={onSearchKey}
-          placeholder="Search settings"
+          placeholder={settingsNavText("search")}
           ref={searchRef}
           type="search"
           value={query}
@@ -219,7 +224,7 @@ export function SettingsNav({
             icon={SquarePenIcon}
             onPick={() => onPick(CHANGED)}
             phone={phone}
-            title="Changed"
+            title={settingsNavText("changed")}
           />
         </div>
       )}
@@ -233,12 +238,12 @@ export function SettingsNav({
             ])}
           </div>
           <div className="flex flex-col gap-0.5">
-            <GroupLabel>Personal</GroupLabel>
+            <GroupLabel>{settingsNavText("personal")}</GroupLabel>
             {personal.map(entry)}
           </div>
           {host.length === 0 ? null : (
             <div className="flex flex-col gap-0.5">
-              <GroupLabel>Host</GroupLabel>
+              <GroupLabel>{settingsNavText("host")}</GroupLabel>
               {host.map(sectionEntry)}
             </div>
           )}

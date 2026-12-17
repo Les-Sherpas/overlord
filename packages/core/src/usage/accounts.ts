@@ -10,6 +10,7 @@ import {
 } from "@overlord/api/usage/accounts";
 import { useRef, useState } from "react";
 import { type LoginTarget, webPage } from "../settings/mcpServers";
+import { usageCoreText } from "./usageCore.i18n";
 import type { UsageAccount } from "./useUsage";
 
 /**
@@ -26,8 +27,6 @@ export interface MimicAccountRow {
   readonly usageIndex: number | null;
 }
 
-const UNNAMED = "unnamed account";
-
 /**
  * The list: Mimic's accounts in its order, off ones included, each with its usage (`usage.accounts[].key` is
  * `acct-<id>`), then any usage no account names. A Mimic that sends no account list gives its usage rows alone.
@@ -38,7 +37,7 @@ export function accountRows(status: UsageStatus["status"]): readonly MimicAccoun
     enabled: true,
     id: null,
     key: `usage-${i}`,
-    label: u.label ?? UNNAMED,
+    label: u.label ?? usageCoreText("unnamedAccount"),
     usage: u,
     usageIndex: i,
   });
@@ -57,7 +56,8 @@ export function accountRows(status: UsageStatus["status"]): readonly MimicAccoun
       enabled: account.enabled,
       id: account.id,
       key: `account-${account.id}`,
-      label: found?.label ?? (account.label === "" ? UNNAMED : account.label),
+      label:
+        found?.label ?? (account.label === "" ? usageCoreText("unnamedAccount") : account.label),
       usage: found ?? null,
       usageIndex: found === null || found === undefined ? null : i,
     };
@@ -125,11 +125,11 @@ export type SignInStep =
 export function signInCodeError(code: string): string | null {
   const trimmed = code.trim();
   if (trimmed === "") {
-    return "Paste the code the sign-in page shows.";
+    return usageCoreText("codeEmpty");
   }
   const [head, state] = trimmed.split("#", 2);
   if (head === "" || state === undefined || state === "") {
-    return "Paste the whole code, with the part after #.";
+    return usageCoreText("codeHalf");
   }
   return null;
 }
@@ -162,7 +162,7 @@ export function useMimicSignIn(project: string, openTarget: () => LoginTarget): 
     onStarted: ({ url }, target) => {
       if (!webPage(url)) {
         target.cancel();
-        setSignInFailure(`Mimic's sign-in page is no web address: ${url}`);
+        setSignInFailure(usageCoreText("notWebAddress", { url }));
         return;
       }
       target.show(url);

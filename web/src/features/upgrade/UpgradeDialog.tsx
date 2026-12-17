@@ -19,6 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
+import { upgradeDialogText } from "./UpgradeDialog.i18n";
 
 export function UpgradeDialog({
   status,
@@ -36,7 +37,7 @@ export function UpgradeDialog({
     <Dialog onOpenChange={dialog.changeOpen} open={open}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Upgrade</DialogTitle>
+          <DialogTitle>{upgradeDialogText("title")}</DialogTitle>
           <DialogDescription>{summary(status)}</DialogDescription>
         </DialogHeader>
         {status.notes_url === null || status.latest === null ? null : (
@@ -46,7 +47,7 @@ export function UpgradeDialog({
             rel="noreferrer"
             target="_blank"
           >
-            Release notes for {status.latest}
+            {upgradeDialogText("notes", { version: status.latest })}
           </a>
         )}
         <div className="flex items-center gap-2 text-sm">
@@ -59,19 +60,22 @@ export function UpgradeDialog({
             {dialog.checking ? (
               <>
                 <Spinner aria-hidden="true" data-icon="inline-start" role="presentation" />
-                Checking…
+                {upgradeDialogText("checking")}
               </>
             ) : (
-              "Check now"
+              upgradeDialogText("checkNow")
             )}
           </Button>
         </div>
         <p className="text-muted-foreground text-xs">
-          {checkedLine(status)} GitHub is asked every 15 minutes. {status.host_says}
+          {upgradeDialogText("checkedLine", {
+            checked: checkedLine(status),
+            host: status.host_says,
+          })}
         </p>
         {status.log_tail === null ? null : (
           <pre
-            aria-label="Upgrade log"
+            aria-label={upgradeDialogText("log")}
             role="log"
             className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 font-mono text-muted-foreground text-xs"
           >
@@ -82,7 +86,7 @@ export function UpgradeDialog({
         {target === null || !canUpgrade(status) ? null : (
           <DialogFooter>
             <Button disabled={busy} onClick={() => dialog.upgradeNow(target)}>
-              Upgrade now
+              {upgradeDialogText("upgradeNow")}
             </Button>
           </DialogFooter>
         )}

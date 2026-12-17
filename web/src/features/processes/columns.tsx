@@ -2,12 +2,12 @@ import type { ModelOverrideView, ProcessEntry } from "@overlord/api/client/types
 import {
   fallbackWhy,
   isState,
-  LOAD_WORD,
   LOADS,
   loadIsEstimate,
   loadWhy,
-  STATE_LABELS,
+  loadWord,
   STATES,
+  stateLabel,
   stateOf,
 } from "@overlord/core/processes/rows";
 import { spanShort } from "@overlord/core/time";
@@ -16,6 +16,7 @@ import { Badge, BRACKET_TAG } from "@/components/ui/badge";
 import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";
+import { processColumnsText } from "./columns.i18n";
 import { RowActions } from "./RowActions";
 
 const LOAD_VARIANT = {
@@ -33,21 +34,21 @@ function PlaceCell({ entry, said }: { readonly entry: ProcessEntry; readonly sai
   if (entry.service) {
     return said ? null : (
       <Badge className={BRACKET_TAG} variant="info">
-        Service
+        {processColumnsText("service")}
       </Badge>
     );
   }
   if (entry.untrackedBy !== null) {
     return said ? null : (
       <Badge className={BRACKET_TAG} variant="outline">
-        Uncounted
+        {processColumnsText("uncounted")}
       </Badge>
     );
   }
   if (entry.running) {
     return said ? null : (
       <Badge className={BRACKET_TAG} variant="ok">
-        Running
+        {processColumnsText("running")}
       </Badge>
     );
   }
@@ -64,7 +65,7 @@ function WhoCell({
   readonly fallback: ModelOverrideView | undefined;
   readonly project: string;
 }) {
-  let who = <span className="text-muted-foreground">Unknown</span>;
+  let who = <span className="text-muted-foreground">{processColumnsText("unknown")}</span>;
   if (entry.session !== null && entry.workspace === project) {
     who = <span className="max-w-full truncate font-medium">{entry.session}</span>;
   } else if (entry.session !== null) {
@@ -84,14 +85,19 @@ function WhoCell({
           className="max-w-full text-2xs [overflow-wrap:anywhere] text-warn sm:line-clamp-1"
           title={fallbackWhy(fallback)}
         >
-          on fallback <span className="font-mono">{fallback.model}</span>: {fallback.reason}
+          {processColumnsText.rich("onFallback", {
+            model: () => <span className="font-mono">{fallback.model}</span>,
+            reason: fallback.reason,
+          })}
         </span>
       )}
       <span className="line-clamp-2 max-w-full font-mono text-xs break-all text-muted-foreground sm:hidden">
         {entry.command}
       </span>
       {loadIsEstimate(entry) ? (
-        <span className="text-2xs text-muted-foreground md:hidden">estimate</span>
+        <span className="text-2xs text-muted-foreground md:hidden">
+          {processColumnsText("estimate")}
+        </span>
       ) : null}
     </span>
   );
@@ -101,23 +107,19 @@ function WhoCell({
 function LoadCell({ entry }: { readonly entry: ProcessEntry }) {
   if (entry.service) {
     return (
-      <Badge
-        className={BRACKET_TAG}
-        title="A long-lived process, exempt from the pool"
-        variant="secondary"
-      >
-        Service
+      <Badge className={BRACKET_TAG} title={processColumnsText("serviceTitle")} variant="secondary">
+        {processColumnsText("service")}
       </Badge>
     );
   }
   return (
     <span className="inline-flex items-baseline gap-1.5">
       <Badge className={BRACKET_TAG} title={loadWhy(entry)} variant={LOAD_VARIANT[entry.load]}>
-        {LOAD_WORD[entry.load]}
+        {loadWord(entry.load)}
       </Badge>
       {loadIsEstimate(entry) ? (
         <span className="text-2xs text-muted-foreground" title={loadWhy(entry)}>
-          estimate
+          {processColumnsText("estimate")}
         </span>
       ) : null}
     </span>
@@ -151,8 +153,8 @@ export function processColumns(
       id: "state",
       meta: {
         groupOnly: true,
-        label: "State",
-        valueLabel: (v) => (isState(v) ? STATE_LABELS[v] : v),
+        label: processColumnsText("state"),
+        valueLabel: (v) => (isState(v) ? stateLabel(v) : v),
       },
       sortFn: (a, b) => STATES.indexOf(stateOf(a.original)) - STATES.indexOf(stateOf(b.original)),
     },
@@ -165,9 +167,9 @@ export function processColumns(
       meta: {
         aside: true,
         foldLabel: (r: ProcessEntry) =>
-          r.running || r.service || r.untrackedBy !== null ? "" : "queue",
-        label: "Queue order",
-        sortWords: ["next first", "last first"],
+          r.running || r.service || r.untrackedBy !== null ? "" : processColumnsText("queue"),
+        label: processColumnsText("queueOrder"),
+        sortWords: [processColumnsText("nextFirst"), processColumnsText("lastFirst")],
       },
       size: COL.WORD,
       sortFn: "basic",
@@ -187,10 +189,10 @@ export function processColumns(
       id: "who",
       meta: {
         filter: true,
-        label: "Asked by",
+        label: processColumnsText("askedBy"),
         primary: true,
         search: true,
-        sortWords: ["A to Z", "Z to A"],
+        sortWords: [processColumnsText("aToZ"), processColumnsText("zToA")],
       },
       size: COL.NAME,
       sortFn: "text",
@@ -200,13 +202,21 @@ export function processColumns(
       cell: ({ row }) => (
         <span
           className="block truncate font-mono text-xs"
-          title={`${row.original.command}\nin ${row.original.cwd}`}
+          title={processColumnsText("commandIn", {
+            command: row.original.command,
+            cwd: row.original.cwd,
+          })}
         >
           {row.original.command}
         </span>
       ),
       id: "command",
-      meta: { from: "sm", headerSortOnly: true, label: "Command", search: true },
+      meta: {
+        from: "sm",
+        headerSortOnly: true,
+        label: processColumnsText("command"),
+        search: true,
+      },
       sortFn: "text",
     },
     {
@@ -217,13 +227,20 @@ export function processColumns(
           <span className="text-subtle-foreground">—</span>
         ) : (
           <span className="flex min-w-0 items-baseline gap-2">
-            {r.ticket.id === null ? null : <CopyText label="id" text={r.ticket.id} />}
+            {r.ticket.id === null ? null : (
+              <CopyText label={processColumnsText("id")} text={r.ticket.id} />
+            )}
             <span className="truncate">{r.ticket.title}</span>
           </span>
         );
       },
       id: "ticket",
-      meta: { from: "lg", headerSortOnly: true, label: "Ticket", search: true },
+      meta: {
+        from: "lg",
+        headerSortOnly: true,
+        label: processColumnsText("ticket"),
+        search: true,
+      },
       size: COL.TICKET,
       sortFn: "text",
     },
@@ -236,9 +253,9 @@ export function processColumns(
       meta: {
         filter: true,
         from: "md",
-        label: "Load",
-        sortWords: ["lightest first", "heaviest first"],
-        valueLabel: (v) => LOAD_WORD[LOADS.find((l) => l === v) ?? "medium"],
+        label: processColumnsText("load"),
+        sortWords: [processColumnsText("lightestFirst"), processColumnsText("heaviestFirst")],
+        valueLabel: (v) => loadWord(LOADS.find((l) => l === v) ?? "medium"),
       },
       sortFn: (a, b, id) =>
         LOADS.findIndex((l) => l === a.getValue(id)) - LOADS.findIndex((l) => l === b.getValue(id)),
@@ -259,9 +276,11 @@ export function processColumns(
         className: "text-right",
         // Since admitted while it runs, since queued while it waits: a phone's second line says which.
         foldLabel: (r: ProcessEntry) =>
-          !r.running && !r.service && r.untrackedBy === null ? "waiting" : "up",
-        label: "Time",
-        sortWords: ["shortest first", "longest first"],
+          !r.running && !r.service && r.untrackedBy === null
+            ? processColumnsText("waiting")
+            : processColumnsText("up"),
+        label: processColumnsText("time"),
+        sortWords: [processColumnsText("shortestFirst"), processColumnsText("longestFirst")],
       },
       size: COL.NARROW,
       sortFn: "basic",
@@ -282,7 +301,11 @@ export function processColumns(
       enableResizing: false,
       enableSorting: false,
       id: "actions",
-      meta: { className: "px-1 text-right max-sm:w-14", label: "Actions", quiet: true },
+      meta: {
+        className: "px-1 text-right max-sm:w-14",
+        label: processColumnsText("actions"),
+        quiet: true,
+      },
       size: COL.NAME,
     },
   ];

@@ -25,6 +25,7 @@ import { Tokens } from "@/components/highlight/Tokens";
 import { useHighlight } from "@/components/highlight/useHighlight";
 import { useAppLinkClick } from "@/lib/appLink";
 import { useCopy } from "@/lib/copy";
+import { kitText } from "./kit.i18n";
 import { Button } from "./ui/button";
 
 /** What draws a picture on the host: `src` is its image route, `path` where it is on the host, `name` what to call it. */
@@ -99,7 +100,7 @@ function DocFigure({
   return (
     <span className="inline-flex max-w-full flex-col items-start gap-1 align-top">
       <Image
-        name={typeof children === "string" ? children : "Image"}
+        name={typeof children === "string" ? children : kitText("image")}
         path={path}
         src={fileUrl(path)}
       />
@@ -208,7 +209,7 @@ function CodeBlock({
   ...props
 }: ComponentProps<"pre"> & { node?: unknown; wrap?: boolean }) {
   const pre = useRef<HTMLPreElement>(null);
-  const { copied, copy } = useCopy("The code couldn't be copied");
+  const { copied, copy } = useCopy(kitText("codeCopyFailed"));
   return (
     <div className="group/code relative my-(--chat-para) max-w-(--measure) pointer-coarse:flex">
       {/* Focusable: a block wider than its room scrolls under the arrow keys too (WCAG 2.1.1). */}
@@ -220,11 +221,11 @@ function CodeBlock({
         {...props}
       />
       <Button
-        aria-label={copied ? "Copied" : "Copy code"}
+        aria-label={kitText(copied ? "copied" : "copyCode")}
         className="absolute top-1.5 right-1.5 bg-card text-muted-foreground opacity-0 shadow-xs group-focus-within/code:opacity-100 group-hover/code:opacity-100 pointer-coarse:static pointer-coarse:h-auto pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:items-start pointer-coarse:rounded-l-none pointer-coarse:border-border-faint pointer-coarse:bg-prose-code pointer-coarse:pt-3 pointer-coarse:opacity-100 pointer-coarse:shadow-none"
         onClick={() => copy((pre.current?.textContent ?? "").replace(/\n$/u, ""))}
         size="icon-sm"
-        title={copied ? "Copied" : "Copy code"}
+        title={kitText(copied ? "copied" : "copyCode")}
         variant="outline"
       >
         {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
@@ -362,7 +363,7 @@ function imageComponent(Image: MarkdownImage): NonNullable<Components["img"]> {
         </a>
       );
     }
-    return <Image name={alt || "Image"} path={path} src={fileUrl(path)} />;
+    return <Image name={alt || kitText("image")} path={path} src={fileUrl(path)} />;
   };
 }
 

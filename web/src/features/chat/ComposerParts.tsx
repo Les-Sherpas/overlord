@@ -41,6 +41,7 @@ export function ChipTip({
       style={{
         left: at.left,
         top: at.top - 6,
+        // i18n-ignore: CSS value
         maxWidth: `max(4rem, calc(100% - ${Math.max(0, at.left)}px))`,
       }}
     >

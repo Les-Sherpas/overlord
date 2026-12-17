@@ -14,6 +14,7 @@ import {
   useSetPluginSetting,
 } from "@overlord/api/plugins/query";
 import { draftOf, parseDraft, type SettingValue } from "@overlord/core/plugins/settings";
+import { MainModel } from "@overlord/core/settings/control";
 import {
   ALL_PLUGIN_SOURCES,
   type PluginEntry,
@@ -22,10 +23,11 @@ import {
   standingOf,
   usePluginsPage,
 } from "@overlord/core/settings/plugins";
+import { word } from "@overlord/core/vocab";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { EllipsisIcon, Trash2Icon } from "lucide-react";
-import { useId, useState } from "react";
+import { useContext, useId, useState } from "react";
 import { ErrorLine } from "@/components/ErrorLine";
 import { Callout } from "@/components/panel/Callout";
 import {
@@ -56,6 +58,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { ConsentDialog } from "@/features/plugins/ConsentDialog";
 import { ManageMarketplaces } from "./MarketplacesPane";
+import { pluginsPaneText } from "./PluginsPane.i18n";
 import { PART_HEADING, ROW_LIST } from "./Row";
 
 function PluginsFilter({
@@ -72,16 +75,16 @@ function PluginsFilter({
   readonly onQuery: (query: string) => void;
 }) {
   const options = [
-    { label: "All sources", value: ALL_PLUGIN_SOURCES },
+    { label: pluginsPaneText("allSources"), value: ALL_PLUGIN_SOURCES },
     ...sources.map((s) => ({ label: s, value: s })),
   ];
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Input
-        aria-label="Filter plugins"
+        aria-label={pluginsPaneText("filter")}
         className="min-w-40 flex-1"
         onChange={(e) => onQuery(e.target.value)}
-        placeholder="Filter by name or description"
+        placeholder={pluginsPaneText("filterPlaceholder")}
         type="search"
         value={query}
       />
@@ -90,7 +93,7 @@ function PluginsFilter({
         onValueChange={(value) => onSource(value ?? ALL_PLUGIN_SOURCES)}
         value={source}
       >
-        <SelectTrigger aria-label="Source" className="w-44 max-w-full">
+        <SelectTrigger aria-label={pluginsPaneText("source")} className="w-44 max-w-full">
           <SelectValue className="min-w-0">
             {(value: string | null) => (
               <span className="truncate">
@@ -171,7 +174,7 @@ function PluginRow({
         )}
         {standing === null && !(screens && !plugin.shown) ? null : (
           <span className="text-muted-foreground text-xs">
-            {[standing, screens && !plugin.shown ? "hidden here" : null]
+            {[standing, screens && !plugin.shown ? pluginsPaneText("hiddenHere") : null]
               .filter((s) => s !== null)
               .join(" · ")}
           </span>
@@ -189,10 +192,13 @@ function PluginRow({
       <Badge className="max-w-32 shrink-0 truncate" variant="secondary">
         {entry.from}
       </Badge>
-      <fieldset aria-label={`${entry.name} controls`} className="ms-auto flex items-center gap-2">
+      <fieldset
+        aria-label={pluginsPaneText("controls", { name: entry.name })}
+        className="ms-auto flex items-center gap-2"
+      >
         {needsReview ? (
           <Button disabled={busy} onClick={onReview} size="sm">
-            Review
+            {pluginsPaneText("review")}
           </Button>
         ) : null}
         {menu ? (
@@ -200,7 +206,7 @@ function PluginRow({
             <DropdownMenuTrigger
               render={
                 <Button
-                  aria-label={`More actions for ${entry.name}`}
+                  aria-label={pluginsPaneText("moreActions", { name: entry.name })}
                   disabled={busy}
                   size="icon-sm"
                   variant="ghost"
@@ -211,20 +217,26 @@ function PluginRow({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-auto min-w-40">
               {reviewable && !needsReview ? (
-                <DropdownMenuItem onClick={onReview}>Review permissions</DropdownMenuItem>
+                <DropdownMenuItem onClick={onReview}>
+                  {pluginsPaneText("reviewPermissions")}
+                </DropdownMenuItem>
               ) : null}
               {screens ? (
                 <DropdownMenuItem onClick={() => onShown(!plugin.shown)}>
-                  {plugin.shown ? "Hide here" : "Show here"}
+                  {pluginsPaneText(plugin.shown ? "hideHere" : "showHere")}
                 </DropdownMenuItem>
               ) : null}
-              {upgradable ? <DropdownMenuItem onClick={onUpgrade}>Upgrade</DropdownMenuItem> : null}
+              {upgradable ? (
+                <DropdownMenuItem onClick={onUpgrade}>
+                  {pluginsPaneText("upgrade")}
+                </DropdownMenuItem>
+              ) : null}
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}
         {entry.installed && entry.managed ? (
           <Button
-            aria-label={`Remove ${entry.name}`}
+            aria-label={pluginsPaneText("removeName", { name: entry.name })}
             className="text-destructive hover:text-destructive"
             disabled={busy}
             onClick={onRemove}
@@ -235,7 +247,7 @@ function PluginRow({
           </Button>
         ) : null}
         <Switch
-          aria-label={`${entry.name} on`}
+          aria-label={pluginsPaneText("on", { name: entry.name })}
           checked={entry.on}
           disabled={busy || !entry.managed}
           onCheckedChange={onOn}
@@ -261,6 +273,7 @@ export function PluginsPane({
   const [query, setQuery] = useState("");
   const [removing, setRemoving] = useState<PluginEntry | null>(null);
   const { busy, entries, marketplaces } = page;
+  const { vocab } = useContext(MainModel);
   const shown = entries === undefined ? [] : shownPlugins(entries, source, query);
   const reviewed: PluginView | undefined = page.installed.find(
     (plugin) =>
@@ -270,35 +283,33 @@ export function PluginsPane({
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
         <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
-          Plugins are shared with every omp you run.
+          {pluginsPaneText("intro")}
         </p>
         <ManageMarketplaces count={marketplaces?.marketplaces.length} onSection={onSection} />
       </div>
       {page.failure === null ? null : (
-        <Callout title="Not done" tone="fault">
+        <Callout title={pluginsPaneText("notDone")} tone="fault">
           {page.failure}
         </Callout>
       )}
       {page.marketplacesError === null ? null : (
-        <Callout title="Marketplaces not read" tone="fault">
+        <Callout title={pluginsPaneText("marketplacesNotRead")} tone="fault">
           {page.marketplacesError}
         </Callout>
       )}
       <section aria-labelledby="plugins-list" className="flex flex-col gap-2">
         <h3 className={PART_HEADING} id="plugins-list">
-          Plugins
+          {pluginsPaneText("list")}
         </h3>
         {page.pluginsError === null ? null : (
-          <Callout title="Plugins not read" tone="fault">
+          <Callout title={pluginsPaneText("notRead")} tone="fault">
             {page.pluginsError}
           </Callout>
         )}
         {entries === undefined ? (
-          <p className="px-1 text-muted-foreground text-sm">Reading the plugins…</p>
+          <p className="px-1 text-muted-foreground text-sm">{pluginsPaneText("reading")}</p>
         ) : entries.length === 0 ? (
-          <p className="px-1 text-muted-foreground text-sm">
-            No plugin yet: add a marketplace in Marketplaces.
-          </p>
+          <p className="px-1 text-muted-foreground text-sm">{pluginsPaneText("empty")}</p>
         ) : (
           <>
             <PluginsFilter
@@ -309,9 +320,9 @@ export function PluginsPane({
               sources={pluginSources(entries)}
             />
             {shown.length === 0 ? (
-              <p className="px-1 text-muted-foreground text-sm">No plugin matches the filter.</p>
+              <p className="px-1 text-muted-foreground text-sm">{pluginsPaneText("noMatch")}</p>
             ) : (
-              <ul aria-label="Plugins" className={ROW_LIST}>
+              <ul aria-label={pluginsPaneText("list")} className={ROW_LIST}>
                 {shown.map((entry) => (
                   <PluginRow
                     busy={busy}
@@ -336,6 +347,7 @@ export function PluginsPane({
           }}
           open
           plugin={reviewed}
+          vocab={vocab}
         />
       )}
       <AlertDialog
@@ -346,14 +358,17 @@ export function PluginsPane({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove {removing?.name}?</AlertDialogTitle>
+            <AlertDialogTitle>
+              {pluginsPaneText("removeTitle", { name: removing?.name ?? "" })}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              omp uninstalls the plugin for every omp you run, and Overlord forgets its consent,
-              settings and hidden places. Its skills and MCP servers stop loading in sessions.
+              {pluginsPaneText("removeDescription", {
+                sessions: word(vocab, "session", { many: true }),
+              })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Keep it</AlertDialogCancel>
+            <AlertDialogCancel>{pluginsPaneText("keep")}</AlertDialogCancel>
             <Button
               onClick={() => {
                 const target = removing;
@@ -364,7 +379,7 @@ export function PluginsPane({
               }}
               variant="destructive"
             >
-              Remove
+              {pluginsPaneText("remove")}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -411,12 +426,13 @@ function TextField({
           aria-label={decl.title}
           className="w-56 max-w-full"
           disabled={busy}
+          // i18n-ignore: an inputMode value
           inputMode={decl.type === "number" ? "decimal" : undefined}
           onChange={(e) => setTyped(e.target.value)}
           value={draft}
         />
         <Button disabled={busy || !dirty || !parsed.ok} size="sm" type="submit" variant="outline">
-          Save
+          {pluginsPaneText("save")}
         </Button>
       </div>
       {parsed.ok ? null : (
@@ -456,7 +472,7 @@ function SettingRow({
           value={typeof value === "string" ? value : null}
         >
           <SelectTrigger aria-label={decl.title} className="w-44 max-w-full" disabled={busy}>
-            <SelectValue placeholder="Not chosen" />
+            <SelectValue placeholder={pluginsPaneText("notChosen")} />
           </SelectTrigger>
           <SelectContent>
             {decl.options.map((option) => (
@@ -484,12 +500,17 @@ function PluginSettings({
   const write = useSetPluginSetting(project, plugin.id);
   const values: Readonly<Record<string, unknown>> = read.data?.values ?? {};
   return (
-    <section aria-label={`${plugin.name} settings`} className="flex flex-col gap-2">
+    <section
+      aria-label={pluginsPaneText("settingsOf", { name: plugin.name })}
+      className="flex flex-col gap-2"
+    >
       <h4 className="px-1 font-medium text-sm">{plugin.name}</h4>
       {read.isError ? (
-        <p className="text-muted-foreground text-sm">Settings not read: {messageOf(read.error)}</p>
+        <p className="text-muted-foreground text-sm">
+          {pluginsPaneText("settingsNotRead", { reason: messageOf(read.error) })}
+        </p>
       ) : (
-        <ul aria-label={`${plugin.name} settings`} className={ROW_LIST}>
+        <ul aria-label={pluginsPaneText("settingsOf", { name: plugin.name })} className={ROW_LIST}>
           {plugin.settings.map((decl) => (
             <SettingRow
               busy={write.isPending || read.data === undefined}
@@ -501,7 +522,11 @@ function PluginSettings({
           ))}
         </ul>
       )}
-      {write.isError ? <ErrorLine muted>Not saved: {messageOf(write.error)}</ErrorLine> : null}
+      {write.isError ? (
+        <ErrorLine muted>
+          {pluginsPaneText("notSaved", { reason: messageOf(write.error) })}
+        </ErrorLine>
+      ) : null}
     </section>
   );
 }
@@ -518,7 +543,7 @@ export function PluginSettingsPane({ project }: { readonly project: string }) {
   return (
     <section aria-labelledby="plugins-settings" className="flex flex-col gap-4">
       <h3 className={PART_HEADING} id="plugins-settings">
-        Plugin settings
+        {pluginsPaneText("settingsHeading")}
       </h3>
       {declaring.map((plugin) => (
         <PluginSettings key={plugin.id} plugin={plugin} project={project} />

@@ -7,13 +7,14 @@ import { type Layout, repair, sameLayout, stackOrder } from "@overlord/core/dash
 import type { Day, MergeMix, TaskMix } from "@overlord/core/dashboard/metrics";
 import { openCount } from "@overlord/core/dashboard/metrics";
 import { useDashboardCards } from "@overlord/core/dashboard/useCardItems";
+import { locale } from "@overlord/core/i18n/language";
 import type { ScreenEntry } from "@overlord/core/plugins/registry";
 import { word } from "@overlord/core/vocab";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { PanelRightOpenIcon } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { ROW_FOCUS } from "@/components/panel/Section";
 import { Button } from "@/components/ui/button";
 import { useDock } from "@/features/dock/DockProvider";
@@ -21,8 +22,22 @@ import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SCREEN_ICONS } from "@/features/plugins/screenIcons";
 import { Card } from "./Card";
 import { ChantiersCard } from "./ChantiersCard";
+import { dashboardText } from "./dashboard.i18n";
 import { ChromeContext, GAP_REM, ROW_UNIT_REM, useGridGestures } from "./gridChrome";
 import { WeeklyCard } from "./WeeklyCard";
+
+// i18n-ignore: CSS
+const ONE_COLUMN = "minmax(0, 1fr)";
+// i18n-ignore: CSS
+const TWO_COLUMNS = "repeat(2, minmax(0, 1fr))";
+
+function bigNumber(inner: ReactNode) {
+  return <span className="font-semibold text-foreground text-sm tabular-nums">{inner}</span>;
+}
+
+function smallNumber(inner: ReactNode) {
+  return <span className="text-foreground tabular-nums">{inner}</span>;
+}
 
 /** One part of a bar or legend: its count, its words and the `-core` tone its square takes. */
 type Part = { readonly count: number; readonly label: string; readonly tone: string };
@@ -70,11 +85,15 @@ function TasksCard({
   readonly vocab: Vocab;
 }) {
   const parts: Part[] = [
-    { count: mix.down, label: "down", tone: "bg-destructive-core" },
-    { count: mix.stuck, label: "stuck", tone: "bg-warn-core" },
-    { count: mix.asking, label: "asking you", tone: "bg-info-core" },
-    { count: mix.working, label: "working", tone: "bg-ok-core" },
-    { count: mix.waiting, label: "waiting", tone: "bg-subtle-foreground" },
+    { count: mix.down, label: dashboardText("down", { n: mix.down }), tone: "bg-destructive-core" },
+    { count: mix.stuck, label: dashboardText("stuck", { n: mix.stuck }), tone: "bg-warn-core" },
+    { count: mix.asking, label: dashboardText("asking", { n: mix.asking }), tone: "bg-info-core" },
+    { count: mix.working, label: dashboardText("working", { n: mix.working }), tone: "bg-ok-core" },
+    {
+      count: mix.waiting,
+      label: dashboardText("waiting", { n: mix.waiting }),
+      tone: "bg-subtle-foreground",
+    },
   ];
   const open = openCount(mix);
   return (
@@ -94,7 +113,7 @@ function TasksCard({
       }
     >
       <p className="text-muted-foreground text-xs">
-        <span className="font-semibold text-foreground text-sm tabular-nums">{open}</span> open
+        {dashboardText.rich("open", { count: open, n: bigNumber })}
       </p>
       <SplitBar parts={parts} />
       <Legend parts={parts} />
@@ -103,7 +122,7 @@ function TasksCard({
           {mix.trouble.map((t) => (
             <li className="flex min-w-0 items-center gap-2" key={t.slug}>
               <span className={cn("shrink-0", t.down ? "text-destructive" : "text-warn")}>
-                [{t.down ? "down" : "stuck"}]
+                [{dashboardText(t.down ? "troubleDown" : "troubleStuck")}]
               </span>
               <Link
                 className={cn(
@@ -123,24 +142,26 @@ function TasksCard({
   );
 }
 
-const DAY_INITIAL = new Intl.DateTimeFormat("en", { weekday: "narrow" });
-const DAY_NAME = new Intl.DateTimeFormat("en", { weekday: "long" });
-
 function WeekCard({ card, days }: { readonly card: DashboardCard; readonly days: readonly Day[] }) {
   const most = Math.max(4, ...days.map((d) => d.closed));
   const closed = days.reduce((n, d) => n + d.closed, 0);
   const opened = days.reduce((n, d) => n + d.opened, 0);
+  const dayInitial = new Intl.DateTimeFormat(locale(), { weekday: "narrow" });
+  const dayName = new Intl.DateTimeFormat(locale(), { weekday: "long" });
   return (
-    <Card card={card} title="This week">
+    <Card card={card} title={dashboardText("thisWeek")}>
       <p className="text-muted-foreground text-xs">
-        <span className="font-semibold text-foreground text-sm tabular-nums">{closed}</span> done ·{" "}
-        <span className="text-foreground tabular-nums">{opened}</span> opened
+        {dashboardText.rich("week", { closed, m: smallNumber, n: bigNumber, opened })}
       </p>
       <ol className="grid h-20 grid-cols-7 items-end gap-1.5">
         {days.map((d, i) => (
           <li className="flex h-full flex-col items-center justify-end gap-1" key={d.start}>
             <span className="sr-only">
-              {DAY_NAME.format(d.start)}: {d.closed} done, {d.opened} opened
+              {dashboardText("dayFacts", {
+                closed: d.closed,
+                day: dayName.format(d.start),
+                opened: d.opened,
+              })}
             </span>
             <span aria-hidden="true" className="text-2xs text-foreground tabular-nums">
               {d.closed === 0 ? "" : d.closed}
@@ -161,7 +182,7 @@ function WeekCard({ card, days }: { readonly card: DashboardCard; readonly days:
                 i === days.length - 1 ? "font-semibold text-foreground" : "text-muted-foreground",
               )}
             >
-              {DAY_INITIAL.format(d.start)}
+              {dayInitial.format(d.start)}
             </span>
           </li>
         ))}
@@ -170,40 +191,46 @@ function WeekCard({ card, days }: { readonly card: DashboardCard; readonly days:
   );
 }
 
-function MergeCard({ card, mix }: { readonly card: DashboardCard; readonly mix: MergeMix }) {
+function MergeCard({
+  card,
+  mix,
+  vocab,
+}: {
+  readonly card: DashboardCard;
+  readonly mix: MergeMix;
+  readonly vocab: Vocab;
+}) {
   const parts: Part[] = [
-    { count: mix.merging, label: "merging", tone: "bg-primary" },
-    { count: mix.ready, label: "ready", tone: "bg-ok-core" },
-    { count: mix.preparing, label: "preparing", tone: "bg-subtle-foreground" },
+    { count: mix.merging, label: dashboardText("merging", { n: mix.merging }), tone: "bg-primary" },
+    { count: mix.ready, label: dashboardText("ready", { n: mix.ready }), tone: "bg-ok-core" },
+    {
+      count: mix.preparing,
+      label: dashboardText("preparing", { n: mix.preparing }),
+      tone: "bg-subtle-foreground",
+    },
   ];
   const queued = mix.merging + mix.ready + mix.preparing;
   const reviews = mix.reviews ?? 0;
-  const reviewWords = reviews === 1 ? "review waits" : "reviews wait";
+  const reviewer = word(vocab, "reviewer");
   return (
-    <Card card={card} title="Merge queue">
+    <Card card={card} title={dashboardText("mergeQueue")}>
       {queued + mix.merged === 0 ? (
         <p className="text-muted-foreground text-xs">
-          <span className="font-semibold text-foreground text-sm tabular-nums">{reviews}</span>{" "}
-          {reviewWords} for a reviewer
+          {dashboardText.rich("reviews", { count: reviews, n: bigNumber, reviewer })}
         </p>
       ) : (
         <>
           <p className="text-muted-foreground text-xs">
-            <span className="font-semibold text-foreground text-sm tabular-nums">{queued}</span> in
-            the queue
-            {mix.merged === 0 ? null : (
-              <>
-                {" · "}
-                <span className="text-foreground tabular-nums">{mix.merged}</span> merged
-              </>
-            )}
+            {dashboardText.rich("queued", { count: queued, n: bigNumber })}
+            {mix.merged === 0
+              ? null
+              : dashboardText.rich("merged", { count: mix.merged, n: smallNumber })}
           </p>
           <SplitBar parts={parts} />
           <Legend parts={parts} />
           {reviews === 0 ? null : (
             <p className="text-muted-foreground text-xs">
-              <span className="text-foreground tabular-nums">{reviews}</span> {reviewWords} for a
-              reviewer
+              {dashboardText.rich("reviews", { count: reviews, n: smallNumber, reviewer })}
             </p>
           )}
         </>
@@ -227,11 +254,11 @@ function PluginCard({
       flush
       actions={
         <Button
-          aria-label={`Open ${screen.title} as a tab`}
+          aria-label={dashboardText("openNamedAsTab", { title: screen.title })}
           className="border-transparent bg-transparent text-muted-foreground"
           onClick={() => dock.screens.open(screen.key)}
           size="icon-xs"
-          title="Open as a tab"
+          title={dashboardText("openAsTab")}
           variant="ghost"
         >
           <PanelRightOpenIcon aria-hidden="true" />
@@ -272,7 +299,7 @@ function CardOf({
     case "weekly":
       return <WeeklyCard card={card} />;
     case "merge":
-      return <MergeCard card={card} mix={card.mix} />;
+      return <MergeCard card={card} mix={card.mix} vocab={vocab} />;
     case "chantiers":
       return <ChantiersCard card={card} project={project} />;
     case "plugin":
@@ -292,18 +319,17 @@ function Invite({
 }) {
   return alone ? (
     <div className="flex flex-col gap-2 px-1 pt-2 text-sm">
-      <p className="font-semibold text-foreground">Your dashboard</p>
+      <p className="font-semibold text-foreground">{dashboardText("yourDashboard")}</p>
       <p className="text-muted-foreground">
-        Numbers about your {tasks} and merges show here as they happen. To watch anything else, ask
-        the {mainWord} to build a card: it writes a small plugin and the card lands here.
+        {dashboardText("inviteAlone", { main: mainWord, tasks })}
       </p>
       <p className="border-border border-l-2 pl-3 text-muted-foreground text-xs">
-        Try: “Build me a dashboard card that shows this week's deploys.”
+        {dashboardText("inviteTry")}
       </p>
     </div>
   ) : (
     <p className="px-1 text-muted-foreground text-xs">
-      Want another card? Ask the {mainWord} to build one.
+      {dashboardText("inviteMore", { main: mainWord })}
     </p>
   );
 }
@@ -360,7 +386,7 @@ export function Dashboard() {
           style={{
             gap: `${GAP_REM}rem`,
             gridAutoRows: `${ROW_UNIT_REM}rem`,
-            gridTemplateColumns: narrow ? "minmax(0, 1fr)" : "repeat(2, minmax(0, 1fr))",
+            gridTemplateColumns: narrow ? ONE_COLUMN : TWO_COLUMNS,
           }}
         >
           {stackOrder(shown).map((ref) => {
@@ -375,7 +401,8 @@ export function Dashboard() {
                 key={ref}
                 style={
                   narrow
-                    ? { gridColumn: "1", gridRow: `auto / span ${cell.h}` }
+                    ? // i18n-ignore: CSS
+                      { gridColumn: "1", gridRow: `auto / span ${cell.h}` }
                     : {
                         gridColumn: `${cell.col + 1} / span ${cell.w}`,
                         gridRow: `${cell.row + 1} / span ${cell.h}`,

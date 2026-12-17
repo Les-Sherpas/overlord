@@ -1,5 +1,8 @@
 import type { SlotRow } from "@overlord/api/client/types.gen";
+import type { Vocab } from "@overlord/api/vocab";
 import { ago, instant } from "../time";
+import { word } from "../vocab";
+import { boardText } from "./board.i18n";
 
 /** The slots merging into one branch as the board shows them: `o/r#main` and its slots in calling order. */
 export type SlotQueue = {
@@ -8,14 +11,15 @@ export type SlotQueue = {
 };
 
 /** What `merge.auto-merge` means for the queue, in a line: who decides that a ready slot is called. */
-export function autoMergeLine(mode: "yes" | "no" | "ask"): string {
+export function autoMergeLine(mode: "yes" | "no" | "ask", vocab: Vocab): string {
+  const orchestrator = word(vocab, "orchestrator");
   switch (mode) {
     case "yes":
-      return "Auto-merge is yes: the orchestrator calls a ready slot.";
+      return boardText("autoYes", { orchestrator });
     case "no":
-      return "Auto-merge is no: every ready slot waits for you.";
+      return boardText("autoNo");
     case "ask":
-      return "Auto-merge is ask: the orchestrator asks you before it calls each slot.";
+      return boardText("autoAsk", { orchestrator });
     default:
       return mode satisfies never;
   }
@@ -40,16 +44,19 @@ export type SlotEntry = {
   readonly offDefault: string;
 };
 
-const ORDINAL_SUFFIXES = new Map([
-  [1, "st"],
-  [2, "nd"],
-  [3, "rd"],
-]);
+const ORDINALS: Readonly<Record<number, "ordinalFirst" | "ordinalSecond" | "ordinalThird">> = {
+  1: "ordinalFirst",
+  2: "ordinalSecond",
+  3: "ordinalThird",
+};
 
-/** `1st`, `2nd`, `11th`, `22nd`. */
+/** `1st`, `2nd`, `11th`, `21st`; `1er`, `2e`, `21e` in French. */
 export function ordinal(n: number): string {
   const teen = n % 100 >= 11 && n % 100 <= 13;
-  return `${n}${teen ? "th" : (ORDINAL_SUFFIXES.get(n % 10) ?? "th")}`;
+  if (n === 1) {
+    return boardText("ordinalOne", { n });
+  }
+  return boardText(teen ? "ordinalNth" : (ORDINALS[n % 10] ?? "ordinalNth"), { n });
 }
 
 /** The slots grouped by repository and base, by name, each group's slots by position in its calling order, those out of it last. */
@@ -74,13 +81,13 @@ export function slotQueues(slots: readonly SlotRow[]): SlotQueue[] {
 function clockOf(slot: SlotRow, now: number): string {
   if (slot.state === "called") {
     const deadline = ago(slot.expires, now);
-    return deadline === "" ? "" : `due ${deadline}`;
+    return deadline === "" ? "" : boardText("due", { when: deadline });
   }
   if (slot.state === "expired") {
     const lapsed = ago(slot.expires, now);
-    return lapsed === "" ? "" : `expired ${lapsed}`;
+    return lapsed === "" ? "" : boardText("expired", { when: lapsed });
   }
-  return slot.eta_minutes === null ? "" : `ETA ${slot.eta_minutes}m`;
+  return slot.eta_minutes === null ? "" : boardText("eta", { minutes: slot.eta_minutes });
 }
 
 /** A board row's words for `slot` at `now`. */
@@ -89,22 +96,29 @@ export function slotEntry(slot: SlotRow, now: number): SlotEntry {
   return {
     clock: clockOf(slot, now),
     number: `#${slot.slot}`,
-    offDefault: slot.off_default ? `${slot.base}, not ${slot.default_base}` : "",
+    offDefault: slot.off_default
+      ? boardText("notDefault", { base: slot.base, defaultBase: slot.default_base })
+      : "",
     owner: slot.session === "" ? slot.slug : `${slot.session} · ${slot.slug}`,
-    place: slot.position === null ? "—" : called ? "now" : ordinal(slot.position),
+    place: slot.position === null ? "—" : called ? boardText("now") : ordinal(slot.position),
     state: slot.state,
-    target: slot.pr === null ? "no PR yet" : `${slot.repo}#${slot.pr}`,
+    target: slot.pr === null ? boardText("noPr") : `${slot.repo}#${slot.pr}`,
     waiting: slot.waiting,
   };
 }
 
 /** A carried slot's line under its train: `#452 · PR #11 in merge train #20 (live)`, or landed with its commit. */
 export function carriageLine(t: SlotRow): string {
-  const pr = t.pr === null ? "no PR yet" : `PR #${t.pr}`;
+  const pr = t.pr === null ? boardText("noPr") : boardText("prNumber", { pr: t.pr });
   if (t.landed !== null) {
-    const via = t.landed.train === null ? "its train" : `#${t.landed.train}`;
-    return `#${t.slot} · ${pr} landed in ${via} as ${t.landed.sha.slice(0, 7)}`;
+    const via = t.landed.train === null ? boardText("itsTrain") : `#${t.landed.train}`;
+    return boardText("carriedLanded", { pr, sha: t.landed.sha.slice(0, 7), slot: t.slot, via });
   }
   const train = t.carried_by === null ? "" : ` #${t.carried_by}`;
-  return `#${t.slot} · ${pr} in merge train${train} (${t.train_state ?? "assembling"})`;
+  return boardText("carriedTrain", {
+    pr,
+    slot: t.slot,
+    state: t.train_state ?? boardText("assembling"),
+    train,
+  });
 }

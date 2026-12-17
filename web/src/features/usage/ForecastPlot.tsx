@@ -1,4 +1,4 @@
-import { LOCALE } from "@overlord/core/time";
+import { locale } from "@overlord/core/i18n/language";
 import { TYPE_SCALE } from "@overlord/core/tokens/typography";
 import type { Forecast } from "@overlord/core/usage/forecast";
 import {
@@ -10,6 +10,7 @@ import { countdown } from "@overlord/core/usage/mimic-status";
 import { cn } from "cn";
 import { memo, useEffect, useId, useRef } from "react";
 import { clamp } from "@/lib/clamp";
+import { usageText } from "./usage.i18n";
 
 /** Room left of the plot for the 100 / 50 / 0 labels, right of it, above it for the refill chips, and below it for the days. */
 const GUTTER = 26;
@@ -43,7 +44,6 @@ function chipAnchor(x: number, chart: Geometry): "start" | "middle" | "end" {
   }
   return x > chart.right - 14 ? "end" : "middle";
 }
-const weekday = new Intl.DateTimeFormat(LOCALE, { weekday: "short" });
 
 type Geometry = {
   readonly left: number;
@@ -121,7 +121,7 @@ function Axes({ forecast, chart }: { readonly forecast: Forecast; readonly chart
           </text>
         ))}
         <text x={chart.left} y={chart.floor + 15}>
-          now
+          {usageText("now")}
         </text>
         {days.map((day) => (
           <g key={day.at}>
@@ -135,7 +135,7 @@ function Axes({ forecast, chart }: { readonly forecast: Forecast; readonly chart
             />
             {day.named ? (
               <text x={day.x + 3} y={chart.floor + 15}>
-                {weekday.format(day.at)}
+                {new Date(day.at).toLocaleDateString(locale(), { weekday: "short" })}
               </text>
             ) : null}
           </g>
@@ -177,6 +177,7 @@ function Lockouts({
     const span = chart.x(lockout.to) - x;
     return (
       <g className="text-destructive" data-testid="usage-forecast-lockout" key={lockout.from}>
+        {/* i18n-ignore: an SVG paint reference */}
         <rect fill={`url(#${hatch})`} height={PLOT_H} width={span} x={x} y={TOP} />
         <line stroke="currentColor" strokeOpacity={0.6} x1={x} x2={x} y1={TOP} y2={chart.floor} />
         {span >= LOCK_LABEL_PX ? (
@@ -187,7 +188,7 @@ function Lockouts({
             x={x + span / 2}
             y={TOP + 13}
           >
-            {`locked ${countdown(lockout.to - lockout.from)}`}
+            {usageText("locked", { countdown: countdown(lockout.to - lockout.from) })}
           </text>
         ) : null}
       </g>
@@ -269,7 +270,7 @@ function Chips({
           x={x}
           y={TOP - 8}
         >
-          {gain > 0 ? `+${gain}%` : "full"}
+          {gain > 0 ? `+${gain}%` : usageText("full")}
         </text>
       </g>
     );
@@ -298,16 +299,19 @@ export const Plot = memo(function Plot({
   const plot = useSlideIn();
   const curve = line(chart, forecast.points);
   const first = forecast.points[0];
+  const fadeId = `${id}-fade`;
+  const hatchId = `${id}-hatch`;
+  const fadeFill = `url(#${fadeId})`;
   return (
     <>
       <defs>
-        <linearGradient id={`${id}-fade`} x1="0" x2="0" y1="0" y2="1">
+        <linearGradient id={fadeId} x1="0" x2="0" y1="0" y2="1">
           <stop offset="0" stopColor="currentColor" stopOpacity={0.3} />
           <stop offset="1" stopColor="currentColor" stopOpacity={0.02} />
         </linearGradient>
         <pattern
           height="6"
-          id={`${id}-hatch`}
+          id={hatchId}
           patternTransform="rotate(45)"
           patternUnits="userSpaceOnUse"
           width="6"
@@ -325,11 +329,11 @@ export const Plot = memo(function Plot({
       </defs>
       <Axes forecast={forecast} chart={chart} />
       <g ref={plot}>
-        <Lockouts forecast={forecast} chart={chart} hatch={`${id}-hatch`} />
+        <Lockouts forecast={forecast} chart={chart} hatch={hatchId} />
         <Range forecast={forecast} chart={chart} />
         <path
           d={`${curve} L${num(chart.right)} ${num(chart.floor)} L${num(chart.left)} ${num(chart.floor)} Z`}
-          fill={`url(#${id}-fade)`}
+          fill={fadeFill}
         />
         <Chips activeAt={activeAt} forecast={forecast} chart={chart} hot={hot} />
         <path d={curve} fill="none" stroke="currentColor" strokeLinejoin="round" strokeWidth={2} />

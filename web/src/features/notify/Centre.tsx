@@ -1,6 +1,6 @@
 import { useNeeds } from "@overlord/core/home/useNeeds";
 import { type CentreFilter, type CentreGroup, centreOf } from "@overlord/core/notify/centre";
-import { KIND_WORD, type NoticeEntry } from "@overlord/core/notify/notify";
+import { kindWord, type NoticeEntry } from "@overlord/core/notify/notify";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import type { PanelLink } from "@overlord/core/panel/context";
 import { agoPast } from "@overlord/core/time";
@@ -13,12 +13,21 @@ import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { notifications, useNotifications } from "@/lib/notify";
 import { Details } from "./Details";
 import { NoticeMark } from "./NoticeMark";
+import { notifyUiText } from "./notify.i18n";
 
-const FILTERS: readonly { readonly value: CentreFilter; readonly label: string }[] = [
-  { label: "All", value: "all" },
-  { label: "Unread", value: "unread" },
-  { label: "Needs you", value: "needs" },
+const FILTERS: readonly {
+  readonly value: CentreFilter;
+  readonly key: "all" | "unread" | "needsYou";
+}[] = [
+  { key: "all", value: "all" },
+  { key: "unread", value: "unread" },
+  { key: "needsYou", value: "needs" },
 ];
+
+// i18n-ignore: the app's name heads its own notifications
+const APP = "Overlord";
+const PRIMARY = "default";
+const SECONDARY = "outline";
 
 const SECTION =
   "flex items-center gap-1.5 px-3 pt-3 pb-1 text-2xs font-semibold tracking-wide text-muted-foreground uppercase";
@@ -48,8 +57,9 @@ function Row({ entry, now }: { readonly entry: NoticeEntry; readonly now: number
       <NoticeMark className="mt-0.5 size-4" kind={notice.kind} />
       <span className={cn("truncate", entry.read ? "font-medium" : "font-semibold")}>
         <span className="sr-only">
-          {KIND_WORD[notice.kind]}
-          {entry.read ? "" : ", unread"}:{" "}
+          {notifyUiText(entry.read ? "srKind" : "srKindUnread", {
+            kind: kindWord(notice.kind),
+          })}{" "}
         </span>
         {notice.title}
         {entry.count > 1 ? ` ×${entry.count}` : ""}
@@ -78,6 +88,7 @@ function Row({ entry, now }: { readonly entry: NoticeEntry; readonly now: number
             button === undefined ? null : (
               <Button
                 key={button.label}
+                variant={i === 1 ? PRIMARY : SECONDARY}
                 onClick={() => {
                   button.run();
                   if (notice.kind === "decision") {
@@ -87,7 +98,6 @@ function Row({ entry, now }: { readonly entry: NoticeEntry; readonly now: number
                   }
                 }}
                 size="xs"
-                variant={i === 1 ? "default" : "outline"}
               >
                 {button.label}
               </Button>
@@ -103,11 +113,11 @@ function Row({ entry, now }: { readonly entry: NoticeEntry; readonly now: number
 function Group({ group, now }: { readonly group: CentreGroup; readonly now: number }) {
   return (
     <section
-      aria-label={[group.session ?? "Overlord", group.ticket].filter(Boolean).join(" · ")}
+      aria-label={[group.session ?? APP, group.ticket].filter(Boolean).join(" · ")}
       className={GROUP}
     >
       <header className="flex min-h-8 items-center gap-2 border-b border-border-faint bg-sidebar px-2.5 py-1 text-xs text-muted-foreground">
-        <span className="font-semibold text-foreground">{group.session ?? "Overlord"}</span>
+        <span className="font-semibold text-foreground">{group.session ?? APP}</span>
         <span className="min-w-0 flex-1 truncate font-mono text-2xs">{group.ticket ?? ""}</span>
         <span className="tabular-nums">{group.entries.length}</span>
       </header>
@@ -134,7 +144,7 @@ function NeedsYouSection({
     <>
       <h3 className={cn(SECTION, "text-purple")}>
         <NoticeMark className="size-3.5" kind="decision" />
-        Needs you
+        {notifyUiText("needsYou")}
       </h3>
       <div className={GROUP}>
         {asks}
@@ -186,10 +196,10 @@ export function Centre({ project }: { readonly project: string }) {
     <div className="flex min-h-0 flex-1 flex-col">
       <div
         className="flex shrink-0 items-center gap-0.5 border-b border-border-faint px-2.5 py-2"
-        aria-label="Show"
+        aria-label={notifyUiText("show")}
         role="toolbar"
       >
-        {FILTERS.map(({ label, value }) => (
+        {FILTERS.map(({ key, value }) => (
           <button
             aria-pressed={filter === value}
             className="h-6.5 rounded-full px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-accent-foreground pointer-coarse:h-11"
@@ -197,12 +207,12 @@ export function Centre({ project }: { readonly project: string }) {
             onClick={() => setFilter(value)}
             type="button"
           >
-            {label}
+            {notifyUiText(key)}
           </button>
         ))}
         <span className="flex-1" />
         <Button onClick={() => notifications.markAllRead()} size="xs" variant="ghost">
-          Mark all read
+          {notifyUiText("markAllRead")}
         </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto pb-3">
@@ -219,8 +229,10 @@ export function Centre({ project }: { readonly project: string }) {
         ))}
         {empty ? (
           <p className="px-5 py-8 text-center text-sm text-muted-foreground">
-            <b className="mb-1 block font-semibold text-foreground">All caught up</b>
-            Failures and questions for you also pop up; everything else waits here.
+            <b className="mb-1 block font-semibold text-foreground">
+              {notifyUiText("allCaughtUp")}
+            </b>
+            {notifyUiText("emptyHint")}
           </p>
         ) : null}
       </div>

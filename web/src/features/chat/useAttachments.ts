@@ -5,6 +5,7 @@ import { type Previews, useAttachedImages } from "@overlord/core/chat/useAttache
 import type { ClipboardEvent, DragEvent } from "react";
 import { splitFiles } from "./AttachmentChips";
 import { browserCanvas } from "./browserCanvas";
+import { composerText } from "./composer.i18n";
 
 /** Local previews of added images. */
 const objectUrls: Previews = {
@@ -54,7 +55,7 @@ export function useAttachments(
       if (notReady === null) {
         attach([...event.dataTransfer.files]);
       } else {
-        report(`Not attached: ${notReady}`);
+        report(composerText("notAttached", { reason: notReady }));
       }
     },
     /** A paste that carries files attaches them instead of pasting their names as text. */

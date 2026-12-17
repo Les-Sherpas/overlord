@@ -6,6 +6,8 @@
   "description": "overlord's client-side domain logic for every client: reducers, selectors, formatting, design tokens, headless hooks. No DOM, no router, no CSS framework.",
   "exports": {
     "./testing/fixtures/*.json": "./src/testing/fixtures/*.json",
+    "./i18n/serverTexts.json": "./src/i18n/serverTexts.json",
+    "./i18n/saidShapes.json": "./src/i18n/saidShapes.json",
     "./*": "./src/*.ts"
   },
   "dependencies": {

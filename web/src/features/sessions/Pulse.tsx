@@ -2,6 +2,7 @@ import type { Vocab } from "@overlord/api/vocab";
 import type { Pulse as PulseTally } from "@overlord/core/sessions/attention";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
+import { pulseText } from "./Pulse.i18n";
 
 /** One class of the tally: a square in its tone, the count and its word. A class with nothing in it draws nothing. */
 export function Segment({
@@ -34,19 +35,22 @@ export function Pulse({ pulse, vocab }: { readonly pulse: PulseTally; readonly v
   const calm = pulse.down === 0 && pulse.stuck === 0 && pulse.asking === 0;
   return (
     <section
-      aria-label={`${word(vocab, "ticket", { sentence: true })} pulse`}
+      aria-label={pulseText("label", { ticket: word(vocab, "ticket", { sentence: true }) })}
       className="flex min-h-8 flex-wrap items-center gap-x-5 gap-y-1 rounded-md border bg-card px-3 py-1.5 text-xs text-muted-foreground"
     >
       <span className="text-foreground tabular-nums">
-        {pulse.open} open {word(vocab, "ticket", { count: pulse.open })}
+        {pulseText("open", {
+          n: pulse.open,
+          tickets: word(vocab, "ticket", { count: pulse.open }),
+        })}
       </span>
       <ul className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <Segment count={pulse.down} label="down" tone="bg-destructive-core" />
-        <Segment count={pulse.stuck} label="stuck" tone="bg-warn-core" />
-        <Segment count={pulse.asking} label="asking you" tone="bg-info-core" />
-        <Segment count={pulse.working} label="working" tone="bg-ok-core" />
+        <Segment count={pulse.down} label={pulseText("down")} tone="bg-destructive-core" />
+        <Segment count={pulse.stuck} label={pulseText("stuck")} tone="bg-warn-core" />
+        <Segment count={pulse.asking} label={pulseText("asking")} tone="bg-info-core" />
+        <Segment count={pulse.working} label={pulseText("working")} tone="bg-ok-core" />
       </ul>
-      {calm && pulse.open > 0 ? <span>nothing is stuck</span> : null}
+      {calm && pulse.open > 0 ? <span>{pulseText("calm")}</span> : null}
     </section>
   );
 }

@@ -11,6 +11,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { ProgressIndicator, ProgressTrack } from "@/components/ui/progress";
+import { sessionsText } from "./sessions.i18n";
 
 /**
  * A fraction of the work done with the watcher's confidence baked in as its margin of error: solid up to the low end of
@@ -41,7 +42,10 @@ export function ProgressBar({
   const text = progressText(progress, confidence);
   return (
     <ProgressPrimitive.Root
-      aria-label={`Progress ${percent}%, confidence ${Math.round(clamp01(confidence) * 100)}%`}
+      aria-label={sessionsText("progressLabel", {
+        confidence: Math.round(clamp01(confidence) * 100),
+        percent,
+      })}
       className={cn(
         "inline-flex min-w-0 items-center gap-1.5",
         tone === "held" && "text-muted-foreground",
@@ -101,7 +105,7 @@ export function ConfidenceInfo({
         openOnHover={true}
         render={
           <Button
-            aria-label="Why this confidence"
+            aria-label={sessionsText("whyConfidence")}
             className="border-transparent bg-transparent text-subtle-foreground pointer-coarse:size-11"
             size="icon-xs"
             variant="ghost"
@@ -112,10 +116,7 @@ export function ConfidenceInfo({
       </PopoverTrigger>
       <PopoverContent align="start" className="w-64 gap-1 text-xs">
         <PopoverTitle className="text-xs">{progressText(progress, confidence)}</PopoverTitle>
-        <span className="text-muted-foreground">
-          The lighter part of the bar is the plausible range: the lower the confidence, the wider it
-          is.
-        </span>
+        <span className="text-muted-foreground">{sessionsText("rangeHelp")}</span>
         {reason.trim() === "" ? null : (
           <PopoverDescription className="text-xs [overflow-wrap:anywhere]">
             {reason}

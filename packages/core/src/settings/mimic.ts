@@ -4,51 +4,57 @@ import { mimicQuery } from "@overlord/api/settings/mimic";
 import { useQuery } from "@tanstack/react-query";
 import { AGE_STEP_MS, useNowEvery } from "../now";
 import { ago } from "../time";
+import { mimicText } from "./mimic.i18n";
 
 type Status = MimicState["status"];
 
-/** How each state reads: its badge, its sentence, and what to do about it when there is something to do. */
-const STATES: Record<
-  Status,
-  {
-    readonly badge: string;
-    readonly tone: "ok" | "destructive";
-    readonly says: string;
-    readonly fix: string | null;
-  }
-> = {
-  running: {
-    badge: "Running",
-    tone: "ok",
-    says: "Mimic answers with its key. Every model call of overlord and of its sessions goes through it.",
-    fix: null,
-  },
-  unreachable: {
-    badge: "Not answering",
-    tone: "destructive",
-    says: "Mimic does not answer at its address, or refuses its key: sessions' turns and overlord's own model calls fail until it does.",
-    fix: "Start Mimic, or fix its address or key above; sessions go on by themselves once it answers.",
-  },
-  "no-account": {
-    badge: "No Claude account",
-    tone: "destructive",
-    says: "Mimic answers with its key, but has no Claude account connected: no model call can be made until one is.",
-    fix: "Connect a Claude account below.",
-  },
-  "not-configured": {
-    badge: "Not set up",
-    tone: "destructive",
-    says: "No model call can be made until overlord knows where Mimic is.",
-    fix: "Set Mimic's address and key above.",
-  },
+type Look = {
+  readonly badge: string;
+  readonly tone: "ok" | "destructive";
+  readonly says: string;
+  readonly fix: string | null;
 };
+
+/** How each state reads: its badge, its sentence, and what to do about it when there is something to do. */
+function lookOf(status: Status): Look {
+  switch (status) {
+    case "running":
+      return {
+        badge: mimicText("runningBadge"),
+        fix: null,
+        says: mimicText("runningSays"),
+        tone: "ok",
+      };
+    case "unreachable":
+      return {
+        badge: mimicText("notAnsweringBadge"),
+        fix: mimicText("notAnsweringFix"),
+        says: mimicText("notAnsweringSays"),
+        tone: "destructive",
+      };
+    case "no-account":
+      return {
+        badge: mimicText("noAccountBadge"),
+        fix: mimicText("noAccountFix"),
+        says: mimicText("noAccountSays"),
+        tone: "destructive",
+      };
+    case "not-configured":
+      return {
+        badge: mimicText("notConfiguredBadge"),
+        fix: mimicText("notConfiguredFix"),
+        says: mimicText("notConfiguredSays"),
+        tone: "destructive",
+      };
+  }
+}
 
 /** Mimic's own flags worth saying, when it reported them. */
 function flags(state: MimicState): string[] {
   return [
-    state.restoring === true ? "Restoring its accounts" : null,
-    state.poolLocked === true ? "Account pool locked" : null,
-    state.fallbackReady === false ? "No fallback account ready" : null,
+    state.restoring === true ? mimicText("restoring") : null,
+    state.poolLocked === true ? mimicText("accountPoolLocked") : null,
+    state.fallbackReady === false ? mimicText("noFallbackReady") : null,
   ].filter((f): f is string => f !== null);
 }
 
@@ -59,7 +65,7 @@ export type MimicCardView =
   | {
       readonly kind: "ready";
       readonly state: MimicState;
-      readonly look: (typeof STATES)[Status];
+      readonly look: Look;
       readonly flags: readonly string[];
       readonly checked: string;
     };
@@ -72,17 +78,17 @@ export function useMimicCard(project: string): MimicCardView {
   const read = useQuery(mimicQuery(project));
   const now = useNowEvery(AGE_STEP_MS);
   if (read.error !== null) {
-    return { kind: "failed", message: `Mimic's state could not be read: ${messageOf(read.error)}` };
+    return { kind: "failed", message: mimicText("readFailed", { error: messageOf(read.error) }) };
   }
   const state = read.data;
   if (state === undefined) {
     return { kind: "loading" };
   }
   return {
-    checked: `Checked ${ago(state.checkedAt, now) || "just now"}`,
+    checked: mimicText("checked", { when: ago(state.checkedAt, now) || mimicText("justNow") }),
     flags: flags(state),
     kind: "ready",
-    look: STATES[state.status],
+    look: lookOf(state.status),
     state,
   };
 }

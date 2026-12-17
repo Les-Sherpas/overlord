@@ -2,8 +2,9 @@ import type { TranscriptEntry } from "@overlord/api/events";
 import { answerWords } from "@overlord/core/chat/answers";
 import { type CiteSource, parseCited, USER, useComposer } from "@overlord/core/chat/cite";
 import { pathCandidates } from "@overlord/core/files/paths";
+import { locale } from "@overlord/core/i18n/language";
 import { useNowEvery } from "@overlord/core/now";
-import { clockTime, LOCALE } from "@overlord/core/time";
+import { clockTime } from "@overlord/core/time";
 import { useSearch } from "@tanstack/react-router";
 import { cn } from "cn";
 import { InfoIcon, TextQuoteIcon } from "lucide-react";
@@ -19,6 +20,7 @@ import { EventLine } from "./EventLine";
 import { FLASH } from "./flash";
 import { IrcLine } from "./IrcLine";
 import { CHAT_TEXT } from "./text";
+import { transcriptText } from "./transcript.i18n";
 
 /**
  * A session's words as markdown, each path in them that overlordd says may be opened drawn as its link; `streaming`
@@ -56,8 +58,8 @@ function said(
   const when = new Date(at);
   const today = when.toDateString() === new Date(now).toDateString();
   return {
-    day: today ? null : when.toLocaleDateString(LOCALE, { day: "numeric", month: "short" }),
-    full: when.toLocaleString(LOCALE),
+    day: today ? null : when.toLocaleDateString(locale(), { day: "numeric", month: "short" }),
+    full: when.toLocaleString(locale()),
     time: clockTime(at),
   };
 }
@@ -98,7 +100,7 @@ export function Said({
   if (show === "none" || at === null) {
     return (
       <p className="sr-only">
-        {at === null ? who : `${who} · ${new Date(at).toLocaleString(LOCALE)}`}
+        {at === null ? who : `${who} · ${new Date(at).toLocaleString(locale())}`}
       </p>
     );
   }
@@ -139,14 +141,14 @@ function CiteWhole({
   const { cite } = useComposer();
   return (
     <Button
-      aria-label="Cite this message"
+      aria-label={transcriptText("citeThis")}
       className={cn(
         "opacity-0 group-focus-within/msg:opacity-100 group-hover/msg:opacity-100 pointer-coarse:hidden",
         className,
       )}
       onClick={() => cite({ excerpt, source })}
       size="icon-xs"
-      title="Cite this message in your reply"
+      title={transcriptText("citeInReply")}
       variant="outline"
     >
       <TextQuoteIcon />
@@ -187,7 +189,7 @@ export const Message = memo(function Message({
   }
   if (entry.role === "irc") {
     // Another agent's message to the session (overlordd's notices included): one muted line, never the user's bubble.
-    const from = entry.from ?? "another agent";
+    const from = entry.from ?? transcriptText("anotherAgent");
     return (
       <article className={cn("group/said group/msg min-w-0", FLASH)}>
         <IrcLine
@@ -215,7 +217,7 @@ export const Message = memo(function Message({
           <ImageStrip
             className="justify-start"
             images={numbered(entry.images)}
-            label="Images sent"
+            label={transcriptText("imagesSent")}
           />
         )}
         {body === "" && citations.length === 0 && entry.skill === undefined ? null : (
@@ -249,18 +251,19 @@ export const Message = memo(function Message({
         )}
         {entry.text === "" && entry.images === undefined && entry.skill === undefined ? (
           <p className="text-(length:--chat-meta) text-muted-foreground">
-            Image no longer available
+            {transcriptText("imageGone")}
           </p>
         ) : null}
         {/* In the gap under the bubble, out of the flow: a row that only shows on hover leaves no dead space. */}
         <div className="absolute top-full right-0 mt-0.5 flex items-center gap-1">
           {body === "" ? null : <CiteWhole excerpt={body} source={source} />}
-          <Said at={entry.at ?? null} show="time" who={`To ${session}`} />
+          <Said at={entry.at ?? null} show="time" who={transcriptText("toSession", { session })} />
         </div>
       </article>
     );
   }
   const source = { at: entry.at ?? null, author: session, key: entry.key ?? null };
+  const shown = opens ? "time" : "none";
   return (
     <article
       className={cn(
@@ -280,7 +283,7 @@ export const Message = memo(function Message({
         excerpt={entry.text}
         source={source}
       />
-      <Said at={entry.at ?? null} show={opens ? "time" : "none"} who={session} />
+      <Said at={entry.at ?? null} show={shown} who={session} />
     </article>
   );
 });

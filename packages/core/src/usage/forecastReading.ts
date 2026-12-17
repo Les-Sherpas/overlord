@@ -1,6 +1,8 @@
-import { HOUR_MS, LOCALE } from "../time";
+import { locale as currentLocale } from "../i18n/language";
+import { HOUR_MS } from "../time";
 import { type Forecast, type ForecastPoint, type ForecastRefill, forecastMoment } from "./forecast";
 import { countdown } from "./mimic-status";
+import { usageCoreText } from "./usageCore.i18n";
 
 /** Clamps an instant into the horizon. The scrub's readings, cursor stops and words live in this module. */
 const clampTo = (forecast: Forecast, at: number): number =>
@@ -183,29 +185,35 @@ export type ForecastReadout = {
 export function forecastReadout(
   forecast: Forecast,
   reading: ForecastReading,
-  locale: string = LOCALE,
+  locale: string = currentLocale(),
   timeZone?: string,
 ): ForecastReadout {
-  const when = reading.at <= forecast.start ? "Now" : forecastMoment(reading.at, locale, timeZone);
-  const left = `${Math.round(reading.leftPct)}% left`;
+  const when =
+    reading.at <= forecast.start
+      ? usageCoreText("now")
+      : forecastMoment(reading.at, locale, timeZone);
+  const left = usageCoreText("left", { pct: Math.round(reading.leftPct) });
   let refill: string | null = null;
   if (reading.refills.length > 0) {
     const labels = reading.refills.map((r) => r.account);
+    const n = labels.length;
     const names =
-      labels.length <= 2
+      n <= 2
         ? new Intl.ListFormat(locale, { type: "conjunction" }).format(labels)
-        : `${labels.length} accounts`;
+        : usageCoreText("accountsCount", { n });
     const gain = Math.round(reading.refills.reduce((sum, r) => sum + r.gainPct, 0));
-    refill = `${names} ${labels.length === 1 ? "refills" : "refill"} ${gain > 0 ? `+${gain}%` : "(pool already full)"}`;
+    refill = usageCoreText(gain > 0 ? "refill" : "refillFull", { gain, n, names });
   }
   let lock: string | null = null;
   if (reading.locked) {
     lock =
       reading.until === null
-        ? "locked for the rest of the week"
-        : `locked until ${forecastMoment(reading.until, locale, timeZone)}`;
+        ? usageCoreText("lockedRestOfWeek")
+        : usageCoreText("lockedUntil", {
+            moment: forecastMoment(reading.until, locale, timeZone),
+          });
   } else if (reading.until !== null) {
-    lock = `lockout in ${countdown(reading.until - reading.at)}`;
+    lock = usageCoreText("lockoutIn", { countdown: countdown(reading.until - reading.at) });
   }
   return {
     when,

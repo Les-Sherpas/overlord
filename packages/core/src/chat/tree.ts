@@ -95,6 +95,7 @@ function newestUnder(
  * draws no line is skipped, its children taking its place; one whose parent is not in the list is a root.
  */
 export function treeRows(nodes: readonly unknown[], leafId: string | null): TreeRow[] {
+  // i18n-ignore: log label
   const parsed = parseEach(nodes, zNode, "session tree nodes");
   const parents = new Map(parsed.map((n) => [n.id, n.parentId]));
   const children = new Map<string | null, Node[]>();

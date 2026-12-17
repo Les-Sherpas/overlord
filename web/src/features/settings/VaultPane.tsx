@@ -14,10 +14,12 @@ import {
   vaultQuery,
 } from "@overlord/api/vault";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
+import { MainModel } from "@overlord/core/settings/control";
 import { agoPast, clockTime, MINUTE_MS, msOf } from "@overlord/core/time";
+import { word } from "@overlord/core/vocab";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 import { Callout } from "@/components/panel/Callout";
 import {
   AlertDialog,
@@ -31,12 +33,16 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LIST_ITEM, PART_HEADING, ROW_LIST } from "./Row";
+import { vaultPaneText } from "./VaultPane.i18n";
 
 /** Each password manager's name as its maker writes it; a capability this page does not know reads as sent. */
 const PROVIDER_NAMES: Readonly<Record<string, string>> = {
   "1password": "1Password",
+  // i18n-ignore: a brand
   bitwarden: "Bitwarden",
 };
+
+const code = (inner: ReactNode) => <code className="font-mono">{inner}</code>;
 
 function providerName(provider: string): string {
   return PROVIDER_NAMES[provider] ?? provider;
@@ -48,14 +54,16 @@ const HOUR_MINUTES = 60;
 export function timeLeft(untilMs: number, now: number): string {
   const minutes = Math.floor((untilMs - now) / MINUTE_MS);
   if (untilMs <= now) {
-    return "Closing";
+    return vaultPaneText("closing");
   }
   if (minutes < 1) {
-    return "Under a minute left";
+    return vaultPaneText("underMinute");
   }
   const hours = Math.floor(minutes / HOUR_MINUTES);
   const rest = minutes % HOUR_MINUTES;
-  return hours === 0 ? `${rest}m left` : `${hours}h ${rest}m left`;
+  return hours === 0
+    ? vaultPaneText("minutesLeft", { minutes: rest })
+    : vaultPaneText("hoursLeft", { hours, minutes: rest });
 }
 
 function GrantRow({
@@ -70,35 +78,42 @@ function GrantRow({
   readonly onRevoke: () => void;
 }) {
   const until = msOf(grant.until_ts);
+  const provider = providerName(grant.provider);
   return (
     <li className={LIST_ITEM}>
       <div className="flex min-w-0 flex-[1_1_16rem] flex-col gap-0.5">
         <span className="flex flex-wrap items-baseline gap-x-2">
-          <span className="font-medium">{providerName(grant.provider)}</span>
-          <span className="text-muted-foreground text-xs">on {grant.node_name}</span>
+          <span className="font-medium">{provider}</span>
+          <span className="text-muted-foreground text-xs">
+            {vaultPaneText("on", { node: grant.node_name })}
+          </span>
         </span>
         {/* The agent's own words: they may hold a path or a URL with no break in it. */}
         <span className="max-w-[65ch] text-pretty wrap-anywhere">{grant.reason}</span>
         <span className="text-muted-foreground text-xs">
-          Asked by <span className="font-mono">{grant.session}</span>
-          {" · "}opened {agoPast(msOf(grant.opened_ts), now)}
+          {vaultPaneText.rich("askedBy", {
+            ago: agoPast(msOf(grant.opened_ts), now),
+            session: () => <span className="font-mono">{grant.session}</span>,
+          })}
         </span>
       </div>
       <div className="ms-auto flex items-center gap-3">
         <span className="flex flex-col items-end text-xs tabular-nums">
           <span className="font-medium">{timeLeft(until, now)}</span>
           <span className="text-muted-foreground">
-            until <time dateTime={new Date(until).toISOString()}>{clockTime(until)}</time>
+            {vaultPaneText.rich("until", {
+              time: () => <time dateTime={new Date(until).toISOString()}>{clockTime(until)}</time>,
+            })}
           </span>
         </span>
         <Button
-          aria-label={`Revoke the ${providerName(grant.provider)} grant on ${grant.node_name}`}
+          aria-label={vaultPaneText("revokeLabel", { node: grant.node_name, provider })}
           disabled={revoking}
           onClick={onRevoke}
           size="sm"
           variant="outline"
         >
-          {revoking ? "Revoking…" : "Revoke"}
+          {vaultPaneText(revoking ? "revoking" : "revoke")}
         </Button>
       </div>
     </li>
@@ -116,7 +131,7 @@ function OnlineMark({ online }: { readonly online: boolean }) {
           online ? "bg-ok-core" : "border border-subtle-foreground",
         )}
       />
-      {online ? "Online" : "Offline"}
+      {vaultPaneText(online ? "online" : "offline")}
     </span>
   );
 }
@@ -126,6 +141,7 @@ function OnlineMark({ online }: { readonly online: boolean }) {
  * no session while it runs another.
  */
 function ReleaseLine({ node }: { readonly node: VaultNodeView }) {
+  const { vocab } = useContext(MainModel);
   const { upgrade, version } = node;
   if (version === null && upgrade === null) {
     return null;
@@ -134,23 +150,29 @@ function ReleaseLine({ node }: { readonly node: VaultNodeView }) {
     upgrade === null
       ? node.on_central_release
         ? null
-        : "Moves to the central's release on its next connection"
+        : vaultPaneText("movesToCentral")
       : upgrade.state === "installing"
-        ? `Installing ${upgrade.version}…`
+        ? vaultPaneText("installing", { version: upgrade.version })
         : upgrade.state === "restarting"
-          ? `Restarting into ${upgrade.version} once its sessions' turns end…`
+          ? vaultPaneText("restarting", {
+              sessions: word(vocab, "session", { many: true }),
+              version: upgrade.version,
+            })
           : null;
   return (
     <span className="flex basis-full flex-col gap-0.5 text-muted-foreground text-xs">
       <span>
-        {version === null ? "Release unknown" : `Overlord ${version}`}
+        {version === null ? vaultPaneText("releaseUnknown") : vaultPaneText("release", { version })}
         {move === null ? null : ` · ${move}`}
       </span>
       {upgrade?.state === "failed" ? (
         // The node's own words: a URL or a path may have no break in it.
         <span className="max-w-[65ch] text-pretty text-warn wrap-anywhere">
-          Could not move to {upgrade.version}: {upgrade.detail ?? "no detail"}. It takes no session
-          and tries again on its next connection.
+          {vaultPaneText("couldNotMove", {
+            detail: upgrade.detail ?? vaultPaneText("noDetail"),
+            session: word(vocab, "session"),
+            version: upgrade.version,
+          })}
         </span>
       ) : null}
     </span>
@@ -167,9 +189,12 @@ function NodeRow({ node }: { readonly node: VaultNodeView }) {
         <ReleaseLine node={node} />
       </span>
       {vaults.length === 0 ? (
-        <span className="ms-auto text-muted-foreground text-xs">No vault</span>
+        <span className="ms-auto text-muted-foreground text-xs">{vaultPaneText("noVault")}</span>
       ) : (
-        <ul aria-label={`${node.name}'s vaults`} className="ms-auto flex flex-wrap gap-1.5">
+        <ul
+          aria-label={vaultPaneText("nodeVaults", { name: node.name })}
+          className="ms-auto flex flex-wrap gap-1.5"
+        >
           {vaults.map((v) => (
             <li key={v}>
               <Badge variant="outline">{providerName(v)}</Badge>
@@ -188,23 +213,19 @@ function NodesSection({ nodes }: { readonly nodes: readonly VaultNodeView[] }) {
   return (
     <section aria-labelledby="vault-nodes" className="flex flex-col gap-2">
       <h3 className={PART_HEADING} id="vault-nodes">
-        Nodes
+        {vaultPaneText("nodes")}
       </h3>
       {nodes.length === 0 ? (
-        <p className={NOTE}>No node is enrolled yet.</p>
+        <p className={NOTE}>{vaultPaneText("noNode")}</p>
       ) : (
-        <ul aria-label="Nodes" className={ROW_LIST}>
+        <ul aria-label={vaultPaneText("nodes")} className={ROW_LIST}>
           {nodes.map((node) => (
             <NodeRow key={node.node} node={node} />
           ))}
         </ul>
       )}
       {nodes.some((n) => vaultCapabilities(n).length > 0) ? null : (
-        <p className={NOTE}>
-          A node offers a vault once <code className="font-mono">op</code> (1Password) or{" "}
-          <code className="font-mono">bw</code> (Bitwarden) is installed and signed in there, on a
-          Mac with Touch ID. It shows here within 5 minutes.
-        </p>
+        <p className={NOTE}>{vaultPaneText.rich("offersVault", { code })}</p>
       )}
     </section>
   );
@@ -228,15 +249,14 @@ function RevokeDialog({
       <AlertDialogContent size="sm">
         <AlertDialogHeader>
           <AlertDialogTitle>
-            Revoke the {provider} grant on {grant?.node_name}?
+            {vaultPaneText("revokeTitle", { node: grant?.node_name ?? "", provider })}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {grant?.node_name} drops its {provider} session now, and no agent can use this grant any
-            more. An agent that needs it again asks again, and you approve again with Touch ID.
+            {vaultPaneText("revokeDescription", { node: grant?.node_name ?? "", provider })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogCancel>{vaultPaneText("cancel")}</AlertDialogCancel>
           <Button
             onClick={() => {
               if (grant !== null) {
@@ -246,7 +266,7 @@ function RevokeDialog({
             }}
             variant="destructive"
           >
-            Revoke
+            {vaultPaneText("revoke")}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -264,19 +284,17 @@ export function VaultPane() {
   return (
     <div className="flex flex-col gap-4">
       <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
-        An agent asks for a vault with <code className="font-mono">credential_grant</code>, for 1 to
-        6 hours, and you approve it with Touch ID on the Mac node. The node signs in and keeps the
-        session; agents get the values they use, never the password.
+        {vaultPaneText.rich("intro", { code })}
       </p>
       {vault.error === null ? null : (
-        <Callout title="Vault not read" tone="fault">
+        <Callout title={vaultPaneText("notRead")} tone="fault">
           {messageOf(vault.error)}
         </Callout>
       )}
       {revoke.error === null ? null : (
         <Callout
-          onDismiss={{ dismiss: () => revoke.reset(), label: "Dismiss" }}
-          title="Grant not revoked"
+          onDismiss={{ dismiss: () => revoke.reset(), label: vaultPaneText("dismiss") }}
+          title={vaultPaneText("grantNotRevoked")}
           tone="fault"
         >
           {messageOf(revoke.error)}
@@ -284,21 +302,18 @@ export function VaultPane() {
       )}
       {data === undefined ? (
         vault.error === null ? (
-          <p className="text-muted-foreground text-sm">Reading the vault…</p>
+          <p className="text-muted-foreground text-sm">{vaultPaneText("reading")}</p>
         ) : null
       ) : (
         <>
           <section aria-labelledby="vault-grants" className="flex flex-col gap-2">
             <h3 className={PART_HEADING} id="vault-grants">
-              Open grants
+              {vaultPaneText("openGrants")}
             </h3>
             {data.grants.length === 0 ? (
-              <p className={NOTE}>
-                No grant is open. One opens when you approve an agent's ask on a Mac node, and
-                closes at its deadline or when you revoke it here.
-              </p>
+              <p className={NOTE}>{vaultPaneText("noGrant")}</p>
             ) : (
-              <ul aria-label="Open grants" className={ROW_LIST}>
+              <ul aria-label={vaultPaneText("openGrants")} className={ROW_LIST}>
                 {data.grants.map((grant) => (
                   <GrantRow
                     grant={grant}

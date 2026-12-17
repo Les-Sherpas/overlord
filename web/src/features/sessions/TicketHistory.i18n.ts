@@ -1,0 +1,43 @@
+import { messages } from "@overlord/core/i18n/messages";
+
+export const ticketHistoryText = messages({
+  en: {
+    added: "added: ",
+    blocked: "blocked {span}",
+    counts: "{entries}{plus} entries, {milestones}{plus} milestones",
+    emptyHistory: "Milestones and summary revisions appear here as the session works.",
+    history: "History",
+    jumpToStart: "Jump to start",
+    more: "More",
+    newEntries: "{n:# new entry|# new entries}",
+    readFailed: "Could not read the history.",
+    readOlderFailed: "Could not read the older entries.",
+    reading: "Reading the history…",
+    readingOlder: "Reading the older entries…",
+    removed: "removed: ",
+    retry: "Retry",
+    routine: "{n:# routine events|# routine events} ({kinds}), {span}",
+    start: "Start of the story, {day}, {clock}",
+    whatChanged: "What changed",
+  },
+  fr: {
+    added: "ajouté\u00a0: ",
+    blocked: "bloquée {span}",
+    counts: "{entries}{plus} entrées, {milestones}{plus} jalons",
+    emptyHistory:
+      "Les jalons et les révisions du résumé apparaissent ici au fil du travail de la session.",
+    history: "Historique",
+    jumpToStart: "Aller au début",
+    more: "Plus",
+    newEntries: "{n:# nouvelle entrée|# nouvelles entrées}",
+    readFailed: "Impossible de lire l'historique.",
+    readOlderFailed: "Impossible de lire les entrées plus anciennes.",
+    reading: "Lecture de l'historique…",
+    readingOlder: "Lecture des entrées plus anciennes…",
+    removed: "supprimé\u00a0: ",
+    retry: "Réessayer",
+    routine: "{n:# événement de routine|# événements de routine} ({kinds}), {span}",
+    start: "Début de l'histoire, {day}, {clock}",
+    whatChanged: "Ce qui a changé",
+  },
+});

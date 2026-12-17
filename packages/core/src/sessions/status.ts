@@ -8,6 +8,8 @@ import type { Vocab } from "@overlord/api/vocab";
 import { sessionNodes } from "../node/sessionNode";
 import { capitalise } from "../text";
 import { stateWord, word } from "../vocab";
+import { statusText } from "./status.i18n";
+import { waitingSentence, waitingWords } from "./waiting";
 
 /** A ticket's status as the list pages draw it, in the order they rank what needs the eye first. */
 export const STATUSES = ["stopped", "stalled", "working", "between", "open", "done"] as const;
@@ -134,11 +136,7 @@ function needsYou(status: BadgeStatus): boolean {
  * ended"), so the Alerts banner can run it on; every page that names a stopped session says it through this.
  */
 export function stopReason(how: "ended" | "not-running", count = 1): string {
-  const its = count === 1 ? "its session" : "their sessions";
-  if (how === "ended") {
-    return `${its} ended`;
-  }
-  return `${its} ${count === 1 ? "is" : "are"} not running`;
+  return statusText(how === "ended" ? "ended" : "notRunning", { n: count });
 }
 
 /**
@@ -250,16 +248,18 @@ export function whyLines(state: Pick<SessionState, "reason" | "status" | "task">
     return [state.reason];
   }
   const waiting = state.status === "between" ? state.task?.waiting : undefined;
-  return waiting === undefined ? [] : [waiting.text, waiting.detail].filter((s) => s !== "");
+  return waiting === undefined
+    ? []
+    : [waitingWords(waiting), waitingSentence(waiting)].filter((s) => s !== "");
 }
 
 /** A status in words, the workspace's own where the vocabulary has one. */
 export function statusWord(key: BadgeStatus, vocab: Vocab): string {
   switch (key) {
     case "stopped":
-      return "Stopped";
+      return statusText("stopped");
     case "stalled":
-      return "Stalled";
+      return statusText("stalled");
     case "between":
       return capitalise(stateWord(vocab, "live", "between"));
     case "working":

@@ -23,6 +23,7 @@ import {
   type ThemeColours,
   type ThemeScheme,
 } from "./themeTokens";
+import { themeYamlText } from "./themeYaml.i18n";
 
 export const MAX_THEME_YAML_CHARS = 16_384;
 export const MAX_THEME_NAME_CHARS = 48;
@@ -53,7 +54,10 @@ export function themeIdOf(name: string): string {
 
 /** `line 12, tokens.dark.primary: message`, the text an owner reads. */
 export function describeIssue(issue: ThemeIssue): string {
-  const where = [issue.line === null ? null : `line ${issue.line}`, issue.path || null]
+  const where = [
+    issue.line === null ? null : themeYamlText("line", { line: issue.line }),
+    issue.path || null,
+  ]
     .filter((part) => part !== null)
     .join(", ");
   return where === "" ? issue.message : `${where}: ${issue.message}`;
@@ -90,9 +94,9 @@ function entriesOf(reader: Reader, map: MapNode, path: string): Entry[] {
     const key = pair.key;
     const line = reader.lineOf(isScalar(key) ? key.range?.[0] : undefined);
     if (!isScalar(key) || typeof key.value !== "string") {
-      report(reader, line, path, "a key must be a plain word");
+      report(reader, line, path, themeYamlText("keyPlain"));
     } else if (key.anchor !== undefined) {
-      report(reader, line, `${path}${path ? "." : ""}${key.value}`, "anchors are not allowed");
+      report(reader, line, `${path}${path ? "." : ""}${key.value}`, themeYamlText("anchors"));
     } else {
       entries.push({ key: key.value, line, value: pair.value });
     }
@@ -107,21 +111,21 @@ function textOf(reader: Reader, entry: Entry, path: string): string | null {
     if (value.anchor === undefined) {
       return value.value;
     }
-    report(reader, entry.line, path, "anchors are not allowed");
+    report(reader, entry.line, path, themeYamlText("anchors"));
     return null;
   }
-  const what = isAlias(value) ? "an alias" : "a map or a list";
-  report(reader, entry.line, path, `must be a single value, not ${what}`);
+  const what = themeYamlText(isAlias(value) ? "alias" : "mapOrList");
+  report(reader, entry.line, path, themeYamlText("singleValue", { what }));
   return null;
 }
 
 /** What is wrong with the text given as a colour; null when it is a colour literal. */
 function colourProblem(text: string): string | null {
   if (text === "") {
-    return "has no value (quote a hex colour: an unquoted # starts a YAML comment)";
+    return themeYamlText("noValue");
   }
   const fault = colourFault(text);
-  return fault === null ? null : `${shown(text)} is not a colour: ${fault}`;
+  return fault === null ? null : themeYamlText("notColour", { fault, text: shown(text) });
 }
 
 function readScheme(
@@ -133,7 +137,7 @@ function readScheme(
   const path = `tokens.${scheme}`;
   const map = asMap(node);
   if (map === null) {
-    report(reader, line, path, "must be a map of token names to colours");
+    report(reader, line, path, themeYamlText("mapTokens"));
     return {};
   }
   const colours: Record<string, string> = {};
@@ -141,7 +145,7 @@ function readScheme(
     const at = `${path}.${entry.key}`;
     const text = textOf(reader, entry, at);
     if (!isThemeToken(entry.key)) {
-      report(reader, entry.line, at, `unknown token ${shown(entry.key)}`);
+      report(reader, entry.line, at, themeYamlText("unknownToken", { token: shown(entry.key) }));
     } else if (text !== null && colourProblem(text) === null) {
       colours[entry.key] = text.trim();
     } else if (text !== null) {
@@ -158,14 +162,14 @@ function readTokens(
   const none = { dark: {}, light: {} };
   const map = asMap(entry.value);
   if (map === null) {
-    report(reader, entry.line, "tokens", "must be a map with a light and a dark section");
+    report(reader, entry.line, "tokens", themeYamlText("mapTwoSections"));
     return none;
   }
   const out: Record<ThemeScheme, Partial<Record<string, string>>> = { dark: {}, light: {} };
   for (const section of entriesOf(reader, map, "tokens")) {
     const scheme = SCHEMES.find((s) => s === section.key);
     if (scheme === undefined) {
-      report(reader, section.line, `tokens.${section.key}`, "unknown section: use light or dark");
+      report(reader, section.line, `tokens.${section.key}`, themeYamlText("unknownSection"));
     } else {
       out[scheme] = readScheme(reader, scheme, section.value, section.line);
     }
@@ -175,7 +179,7 @@ function readTokens(
 
 function readName(reader: Reader, entry: Entry | undefined): string | null {
   if (entry === undefined) {
-    report(reader, null, "name", "is required");
+    report(reader, null, "name", themeYamlText("required"));
     return null;
   }
   const name = textOf(reader, entry, "name")?.trim();
@@ -184,21 +188,11 @@ function readName(reader: Reader, entry: Entry | undefined): string | null {
   }
   const id = themeIdOf(name);
   if (name === "" || id === "") {
-    report(reader, entry.line, "name", "needs at least one letter or digit");
+    report(reader, entry.line, "name", themeYamlText("nameLetter"));
   } else if (name.length > MAX_THEME_NAME_CHARS || /\p{Cc}/u.test(name)) {
-    report(
-      reader,
-      entry.line,
-      "name",
-      `must be one line of at most ${MAX_THEME_NAME_CHARS} characters`,
-    );
+    report(reader, entry.line, "name", themeYamlText("nameOneLine", { max: MAX_THEME_NAME_CHARS }));
   } else if (BUILTIN_THEMES.some((t) => t.id === id)) {
-    report(
-      reader,
-      entry.line,
-      "name",
-      `${shown(name)} is a built-in theme: give yours another name`,
-    );
+    report(reader, entry.line, "name", themeYamlText("builtinName", { name: shown(name) }));
   } else {
     return name;
   }
@@ -215,7 +209,7 @@ function readDescription(reader: Reader, entry: Entry | undefined): string | und
       reader,
       entry.line,
       "description",
-      `is longer than ${MAX_THEME_DESCRIPTION_CHARS} characters`,
+      themeYamlText("descriptionTooLong", { max: MAX_THEME_DESCRIPTION_CHARS }),
     );
     return undefined;
   }
@@ -234,7 +228,7 @@ function readBase(reader: Reader, entry: Entry | undefined): Theme {
   const base = builtinTheme(text.trim());
   if (base === undefined) {
     const ids = BUILTIN_THEMES.map((t) => t.id).join(", ");
-    report(reader, entry.line, "base", `${shown(text)} is not a built-in theme (${ids})`);
+    report(reader, entry.line, "base", themeYamlText("notBuiltin", { ids, text: shown(text) }));
     return fallback;
   }
   return base;
@@ -245,7 +239,10 @@ const TOP_LEVEL = ["name", "description", "base", "tokens"];
 /** Parse and check a theme file; the theme it holds has every token of both schemes, from `base` where unlisted. */
 export function parseThemeYaml(text: string): ThemeParse {
   if (text.length > MAX_THEME_YAML_CHARS) {
-    const message = `the file is ${text.length} characters, over the ${MAX_THEME_YAML_CHARS} limit`;
+    const message = themeYamlText("fileTooLong", {
+      length: text.length,
+      max: MAX_THEME_YAML_CHARS,
+    });
     return { issues: [{ line: null, message, path: "" }], ok: false };
   }
   const lines = new LineCounter();
@@ -267,12 +264,17 @@ export function parseThemeYaml(text: string): ThemeParse {
   }
   const root = asMap(doc.contents);
   if (root === null) {
-    report(reader, null, "", "the file must be a map with name and tokens");
+    report(reader, null, "", themeYamlText("fileMap"));
     return { issues: reader.issues, ok: false };
   }
   const entries = entriesOf(reader, root, "");
   for (const entry of entries.filter((e) => !TOP_LEVEL.includes(e.key))) {
-    report(reader, entry.line, entry.key, `unknown key: use ${TOP_LEVEL.join(", ")}`);
+    report(
+      reader,
+      entry.line,
+      entry.key,
+      themeYamlText("unknownKey", { keys: TOP_LEVEL.join(", ") }),
+    );
   }
   const named = (key: string) => entries.find((e) => e.key === key);
   const name = readName(reader, named("name"));
@@ -281,7 +283,7 @@ export function parseThemeYaml(text: string): ThemeParse {
   const tokensEntry = named("tokens");
   const tokens = tokensEntry === undefined ? null : readTokens(reader, tokensEntry);
   if (tokensEntry === undefined) {
-    report(reader, null, "tokens", "is required");
+    report(reader, null, "tokens", themeYamlText("required"));
   }
   if (reader.issues.length > 0 || name === null || tokens === null) {
     return { issues: reader.issues, ok: false };

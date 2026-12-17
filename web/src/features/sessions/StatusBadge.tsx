@@ -11,6 +11,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { sessionsText } from "./sessions.i18n";
 
 type Look = {
   readonly tone: "destructive" | "warn" | "ok" | "secondary" | "outline";
@@ -28,9 +29,9 @@ const LOOKS: Readonly<Record<BadgeStatus, Look>> = {
 };
 
 /** The runtime fact behind an owner's word, said on hover only. */
-const RUNTIME: Partial<Record<BadgeStatus, string>> = {
-  between: "between turns: still assigned, no turn running now",
-};
+function runtimeOf(status: BadgeStatus): string | undefined {
+  return status === "between" ? sessionsText("between") : undefined;
+}
 
 /**
  * A status as a badge, its tone and icon readable at a glance and its word on it (on a phone only in a table's narrow
@@ -52,7 +53,7 @@ export function StatusBadge({
 }) {
   const look = LOOKS[status];
   const text = statusWord(status, vocab);
-  const runtime = RUNTIME[status];
+  const runtime = runtimeOf(status);
   const hide = narrow ? "max-[374px]:sr-only" : "max-sm:sr-only";
   return (
     <Badge

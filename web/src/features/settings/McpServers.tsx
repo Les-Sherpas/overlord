@@ -7,6 +7,7 @@
  */
 
 import type { McpServer } from "@overlord/api/client/types.gen";
+import { MainModel } from "@overlord/core/settings/control";
 import {
   EMPTY_MCP_SERVER_FORM,
   loginAction,
@@ -18,9 +19,10 @@ import {
   toolsCount,
   useMcpServersPage,
 } from "@overlord/core/settings/mcpServers";
+import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { EllipsisIcon, PlusIcon, Trash2Icon } from "lucide-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { Callout } from "@/components/panel/Callout";
 import {
   AlertDialog,
@@ -51,6 +53,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { openLoginTab } from "@/lib/loginTab";
+import { mcpServersText } from "./McpServers.i18n";
 import { LIST_ITEM, PART_HEADING, ROW_LIST } from "./Row";
 
 /**
@@ -107,13 +110,11 @@ function ServerFacts({ server }: { readonly server: McpServer }) {
         {serverTarget(server)}
       </span>
       {server.managed ? (
-        <span className="text-muted-foreground text-xs">
-          Overlord's own server: always mounted, kept by Overlord.
-        </span>
+        <span className="text-muted-foreground text-xs">{mcpServersText("managed")}</span>
       ) : null}
       <span className="text-muted-foreground text-xs tabular-nums">
         {server.checking && server.state !== "checking"
-          ? `${toolsCount(server)} · Checking again…`
+          ? mcpServersText("checkingAgain", { tools: toolsCount(server) })
           : toolsCount(server)}
       </span>
       {server.error === undefined ? null : (
@@ -163,15 +164,19 @@ function WaitingLogin({
       }}
     >
       <p className="text-muted-foreground">
-        Waiting for you to finish the login in your browser.{" "}
-        <a className="underline" href={url} rel="noopener noreferrer" target="_blank">
-          Open the login page
-        </a>
+        {mcpServersText.rich("waiting", {
+          link: (inner) => (
+            // i18n-ignore: a rel value
+            <a className="underline" href={url} rel="noopener noreferrer" target="_blank">
+              {inner}
+            </a>
+          ),
+        })}
       </p>
       {paste ? (
         <>
           <Label className="font-normal text-muted-foreground text-xs" htmlFor={field}>
-            Did it end on a page that does not load? Paste that page's address.
+            {mcpServersText("pasteAddress")}
           </Label>
           <div className="flex gap-2">
             <Input
@@ -179,11 +184,12 @@ function WaitingLogin({
               className="h-8 font-mono text-xs"
               id={field}
               onChange={(event) => setAddress(event.target.value)}
+              // i18n-ignore: a URL sample
               placeholder="http://localhost:…/callback?code=…"
               value={address}
             />
             <Button disabled={finishing || address.trim() === ""} size="sm" type="submit">
-              Finish login
+              {mcpServersText("finishLogin")}
             </Button>
           </div>
         </>
@@ -226,18 +232,21 @@ function ServerRow({
   return (
     <li className={LIST_ITEM}>
       <ServerFacts server={server} />
-      <fieldset aria-label={`${server.name} controls`} className={cn("ms-auto", CONTROL_COLUMNS)}>
+      <fieldset
+        aria-label={mcpServersText("controls", { name: server.name })}
+        className={cn("ms-auto", CONTROL_COLUMNS)}
+      >
         <div className="flex justify-end">
           {login === "log-in" ? (
             <Button disabled={busy} onClick={onLogin} size="sm">
-              Log in
+              {mcpServersText("logIn")}
             </Button>
           ) : login === "log-in-again" ? (
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
                   <Button
-                    aria-label={`More actions for ${server.name}`}
+                    aria-label={mcpServersText("moreActions", { name: server.name })}
                     disabled={busy}
                     size="icon-sm"
                     variant="ghost"
@@ -247,13 +256,15 @@ function ServerRow({
                 <EllipsisIcon aria-hidden="true" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-auto min-w-40">
-                <DropdownMenuItem onClick={onLogin}>Log in again</DropdownMenuItem>
+                <DropdownMenuItem onClick={onLogin}>
+                  {mcpServersText("logInAgain")}
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           ) : null}
         </div>
         <Button
-          aria-label={`Remove ${server.name}`}
+          aria-label={mcpServersText("removeName", { name: server.name })}
           className="text-destructive hover:text-destructive"
           disabled={busy}
           onClick={onRemove}
@@ -263,7 +274,7 @@ function ServerRow({
           <Trash2Icon aria-hidden="true" />
         </Button>
         <Switch
-          aria-label={`${server.name} enabled`}
+          aria-label={mcpServersText("enabled", { name: server.name })}
           checked={server.enabled}
           disabled={busy}
           onCheckedChange={onEnabled}
@@ -281,7 +292,7 @@ function ServerRow({
       {loginFailure === null ? null : (
         // omp's words may hold a URL with no break in it: they wrap anywhere rather than widen the row.
         <p className="basis-full text-muted-foreground text-xs wrap-anywhere">
-          Login failed: {loginFailure}
+          {mcpServersText("loginFailed", { reason: loginFailure })}
         </p>
       )}
     </li>
@@ -316,46 +327,45 @@ type FormFieldsProps = {
 function StdioFields({ form, set }: FormFieldsProps) {
   return (
     <>
-      <Field label="Command">
+      <Field label={mcpServersText("command")}>
         {(id) => (
           <Input
             autoComplete="off"
             className="font-mono"
             id={id}
             onChange={(e) => set({ command: e.target.value })}
+            // i18n-ignore: a command sample
             placeholder="npx"
             value={form.command}
           />
         )}
       </Field>
-      <Field hint="Separated by spaces; quote one that holds a space." label="Arguments">
+      <Field hint={mcpServersText("argsHint")} label={mcpServersText("argsLabel")}>
         {(id) => (
           <Input
             autoComplete="off"
             className="font-mono"
             id={id}
             onChange={(e) => set({ args: e.target.value })}
+            // i18n-ignore: a command sample
             placeholder="-y @scope/server"
             value={form.args}
           />
         )}
       </Field>
-      <Field label="Working directory">
+      <Field label={mcpServersText("cwdLabel")}>
         {(id) => (
           <Input
             autoComplete="off"
             className="font-mono"
             id={id}
             onChange={(e) => set({ cwd: e.target.value })}
-            placeholder="Optional"
+            placeholder={mcpServersText("cwdPlaceholder")}
             value={form.cwd}
           />
         )}
       </Field>
-      <Field
-        hint="One KEY=value per line. Stored in mcp.json; only the names are shown back."
-        label="Environment"
-      >
+      <Field hint={mcpServersText("envHint")} label={mcpServersText("envLabel")}>
         {(id) => (
           <Textarea
             autoComplete="off"
@@ -374,6 +384,7 @@ function StdioFields({ form, set }: FormFieldsProps) {
 function HttpFields({ form, set }: FormFieldsProps) {
   return (
     <>
+      {/* i18n-ignore: the same word in French */}
       <Field label="URL">
         {(id) => (
           <Input
@@ -381,12 +392,13 @@ function HttpFields({ form, set }: FormFieldsProps) {
             className="font-mono"
             id={id}
             onChange={(e) => set({ url: e.target.value })}
+            // i18n-ignore: a URL sample
             placeholder="https://example.com/mcp"
             value={form.url}
           />
         )}
       </Field>
-      <Field hint="One Name: value per line." label="Headers">
+      <Field hint={mcpServersText("headersHint")} label={mcpServersText("headersLabel")}>
         {(id) => (
           <Textarea
             autoComplete="off"
@@ -397,10 +409,7 @@ function HttpFields({ form, set }: FormFieldsProps) {
           />
         )}
       </Field>
-      <Field
-        hint="Sent as Authorization: Bearer. Leave empty to log in with OAuth after adding."
-        label="Token"
-      >
+      <Field hint={mcpServersText("tokenHint")} label={mcpServersText("tokenLabel")}>
         {(id) => (
           <Input
             autoComplete="off"
@@ -431,8 +440,11 @@ function AddServerDialog({
 }) {
   const [form, setForm] = useState<McpServerForm>(EMPTY_MCP_SERVER_FORM);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const { vocab } = useContext(MainModel);
   const set = (patch: Partial<McpServerForm>) => setForm((f) => ({ ...f, ...patch }));
   const stdio = form.transport === "stdio";
+  const commandLook = stdio ? "default" : "outline";
+  const urlLook = stdio ? "outline" : "default";
   return (
     <Dialog
       onOpenChange={(next) => {
@@ -446,9 +458,12 @@ function AddServerDialog({
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Add an MCP server</DialogTitle>
+          <DialogTitle>{mcpServersText("addTitle")}</DialogTitle>
           <DialogDescription>
-            Sessions started from now on mount it; a running session keeps what it mounted.
+            {mcpServersText("addDescription", {
+              session: word(vocab, "session"),
+              Sessions: word(vocab, "session", { many: true, sentence: true }),
+            })}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -459,51 +474,53 @@ function AddServerDialog({
             setRefusal(onAdd(form));
           }}
         >
-          <Field label="Name">
+          <Field label={mcpServersText("nameLabel")}>
             {(id) => (
               <Input
                 autoComplete="off"
                 id={id}
                 onChange={(e) => set({ name: e.target.value })}
+                // i18n-ignore: a server name sample
                 placeholder="docs"
                 value={form.name}
               />
             )}
           </Field>
           <fieldset className="m-0 flex min-w-0 gap-2 border-0 p-0">
-            <legend className="sr-only">How the server is reached</legend>
+            <legend className="sr-only">{mcpServersText("reached")}</legend>
             <Button
               aria-pressed={stdio}
               onClick={() => set({ transport: "stdio" })}
               size="sm"
               type="button"
-              variant={stdio ? "default" : "outline"}
+              variant={commandLook}
             >
-              Command
+              {mcpServersText("command")}
             </Button>
             <Button
               aria-pressed={!stdio}
               onClick={() => set({ transport: "http" })}
               size="sm"
               type="button"
-              variant={stdio ? "outline" : "default"}
+              variant={urlLook}
             >
+              {/* i18n-ignore: the same word in French */}
               URL
             </Button>
           </fieldset>
           {stdio ? <StdioFields form={form} set={set} /> : <HttpFields form={form} set={set} />}
           {(refusal ?? failure) ? (
-            <Callout title="Server not added" tone="fault">
+            <Callout title={mcpServersText("notAdded")} tone="fault">
               {refusal ?? failure}
             </Callout>
           ) : null}
         </form>
         <DialogFooter>
           <Button onClick={() => onOpenChange(false)} type="button" variant="outline">
-            Cancel
+            {mcpServersText("cancel")}
           </Button>
           <Button disabled={adding} form="add-mcp-server" type="submit">
-            Add server
+            {mcpServersText("add")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -518,12 +535,14 @@ export function McpServers() {
   const [removing, setRemoving] = useState<McpServer | null>(null);
   const managed = servers?.filter((s) => s.managed) ?? [];
   const others = servers?.filter((s) => !s.managed) ?? [];
+  const { vocab } = useContext(MainModel);
+  const session = word(vocab, "session");
+  const Sessions = word(vocab, "session", { many: true, sentence: true });
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
-          The servers of the agents' mcp.json. A change reaches sessions started from now on; a
-          running session keeps what it mounted. A login is omp's and serves every agent.
+          {mcpServersText("intro", { session, sessions: word(vocab, "session", { many: true }) })}
         </p>
         <Button
           onClick={() => {
@@ -533,28 +552,29 @@ export function McpServers() {
           size="sm"
         >
           <PlusIcon aria-hidden="true" />
-          Add server
+          {mcpServersText("add")}
         </Button>
       </div>
       {failure === null || adding ? null : (
-        <Callout title="Not done" tone="fault">
+        <Callout title={mcpServersText("notDone")} tone="fault">
           {failure}
         </Callout>
       )}
       {page.readError !== null ? (
-        <Callout title="MCP servers not read" tone="fault">
+        <Callout title={mcpServersText("notRead")} tone="fault">
           {page.readError}
         </Callout>
       ) : servers === undefined ? (
-        <p className="text-muted-foreground text-sm">Asking the MCP servers…</p>
+        <p className="text-muted-foreground text-sm">{mcpServersText("asking")}</p>
       ) : (
         <>
           {managed.length === 0 ? null : (
             <section aria-labelledby="mcp-overlord" className="flex flex-col gap-2">
               <h3 className={PART_HEADING} id="mcp-overlord">
+                {/* i18n-ignore: a product name */}
                 Overlord
               </h3>
-              <ul aria-label="Overlord's MCP server" className={ROW_LIST}>
+              <ul aria-label={mcpServersText("managedList")} className={ROW_LIST}>
                 {managed.map((server) => (
                   <ManagedRow key={server.name} server={server} />
                 ))}
@@ -563,14 +583,12 @@ export function McpServers() {
           )}
           <section aria-labelledby="mcp-others" className="flex flex-col gap-2">
             <h3 className={PART_HEADING} id="mcp-others">
-              Other servers
+              {mcpServersText("others")}
             </h3>
             {others.length === 0 ? (
-              <p className="px-1 text-muted-foreground text-sm">
-                No other server yet: Add server puts one in mcp.json.
-              </p>
+              <p className="px-1 text-muted-foreground text-sm">{mcpServersText("noOther")}</p>
             ) : (
-              <ul aria-label="MCP servers" className={ROW_LIST}>
+              <ul aria-label={mcpServersText("othersList")} className={ROW_LIST}>
                 {others.map((server) => (
                   <ServerRow
                     busy={busy}
@@ -606,15 +624,15 @@ export function McpServers() {
       <AlertDialog onOpenChange={(open) => !open && setRemoving(null)} open={removing !== null}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove {removing?.name}?</AlertDialogTitle>
+            <AlertDialogTitle>
+              {mcpServersText("removeTitle", { name: removing?.name ?? "" })}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              It leaves mcp.json. Sessions started from now on no longer mount it; a running session
-              keeps it until it restarts. A role that lists it keeps the name until you change that
-              list.
+              {mcpServersText("removeDescription", { session, Sessions })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{mcpServersText("cancel")}</AlertDialogCancel>
             <Button
               onClick={() => {
                 if (removing !== null) {
@@ -624,7 +642,7 @@ export function McpServers() {
               }}
               variant="destructive"
             >
-              Remove
+              {mcpServersText("remove")}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

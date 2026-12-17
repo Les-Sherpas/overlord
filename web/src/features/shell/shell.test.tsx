@@ -3,6 +3,8 @@ import { zTodos } from "@overlord/api/client/zod.gen";
 import { type Call, notFound, serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { todosPage } from "@overlord/api/testing/todos";
+import { setLanguage } from "@overlord/core/i18n/language";
+import { VOCAB_FR } from "@overlord/core/i18n/vocabFr";
 import { DOWN_AFTER_MS } from "@overlord/core/shell/notAnswering";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -16,6 +18,7 @@ import userEvent from "@testing-library/user-event";
 import { ThemeProvider } from "next-themes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { LanguageTree } from "@/lib/language";
 import { FakeEventSource } from "@/test/fakeEventSource";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { Shell } from "./Shell";
@@ -65,7 +68,9 @@ function renderShell(project: string, path = "/", setup = false): void {
     >
       <TooltipProvider delay={300}>
         <QueryClientProvider client={queryClient}>
-          <RouterProvider router={router} />
+          <LanguageTree>
+            <RouterProvider router={router} />
+          </LanguageTree>
         </QueryClientProvider>
       </TooltipProvider>
     </ThemeProvider>,
@@ -132,6 +137,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setLanguage("en");
   localStorage.clear();
   mainBound = true;
   processesOn = true;
@@ -678,5 +684,27 @@ describe("the signed-in shell", () => {
     workspaces = [];
     renderShell("/perso/workspace", "/", true);
     expect(await screen.findByText("the page")).toBeTruthy();
+  });
+});
+
+describe("the panel's language", () => {
+  it("follows the snapshot: a French one draws the rail in French, with the French words of the vocabulary", async () => {
+    workspaces = [{ key: "/test/workspace", name: "Test" }];
+    reshape = (snapshot) => ({
+      ...snapshot,
+      language: "fr",
+      vocab: Object.fromEntries(
+        Object.entries(VOCAB_FR).map(([id, text]) => {
+          const [one = id, many = `${one}s`] = text.split("|");
+          return [id, { many, one }];
+        }),
+      ),
+    });
+    renderShell("/test/workspace", "/tasks");
+    expect(await screen.findByText("the page")).toBeTruthy();
+    const nav = await screen.findByRole("navigation", { name: "Principale" });
+    expect(await within(nav).findByRole("link", { name: "Processus" })).toBeTruthy();
+    expect(within(nav).getByRole("link", { name: /^Tâches/u })).toBeTruthy();
+    expect(within(nav).getByRole("link", { name: "Réglages" })).toBeTruthy();
   });
 });

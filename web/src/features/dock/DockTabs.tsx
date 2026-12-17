@@ -37,6 +37,7 @@ import { SheetClose } from "@/components/ui/sheet";
 import { SCREEN_ICONS } from "@/features/plugins/screenIcons";
 import { postFailure } from "@/lib/notify";
 import { type DockApi, useDock, useFocusRequest } from "./DockProvider";
+import { dockText } from "./dock.i18n";
 import { DOCK_SHORTCUT } from "./shortcut";
 import { BUILTIN_TABS, isBuiltinTab } from "./tabs/builtin";
 
@@ -100,7 +101,7 @@ function tabView(dock: DockApi, tab: Tab): TabView {
       close: () => builtin.close?.(dock),
       closable: builtin.close !== null,
       icon: builtin.Icon == null ? null : <builtin.Icon aria-hidden="true" className={ICON} />,
-      label: builtin.label,
+      label: builtin.label(),
     };
   }
   if (isTerminalTab(tab)) {
@@ -108,11 +109,11 @@ function tabView(dock: DockApi, tab: Tab): TabView {
     return {
       ...plain,
       close: () =>
-        void dock.terminals
-          .close(tab)
-          .catch((error: unknown) =>
-            postFailure("Couldn't end the terminal's shell", messageOf(error), { area: "Actions" }),
-          ),
+        void dock.terminals.close(tab).catch((error: unknown) =>
+          postFailure(dockText("terminalEndFailed"), messageOf(error), {
+            area: dockText("actionsArea"),
+          }),
+        ),
       closable: true,
       icon: terminal === null ? null : <SquareTerminalIcon aria-hidden="true" className={ICON} />,
       label: terminal?.title,
@@ -126,7 +127,7 @@ function tabView(dock: DockApi, tab: Tab): TabView {
       close: () => dock.browsers.close(tab),
       closable: true,
       icon: <GlobeIcon aria-hidden="true" className={ICON} />,
-      label: browser?.title === "" ? "Browser tab" : browser?.title,
+      label: browser?.title === "" ? dockText("browserTab") : browser?.title,
       truncate: true,
     };
   }
@@ -136,7 +137,7 @@ function tabView(dock: DockApi, tab: Tab): TabView {
       close: () => dock.prompts.close(tab),
       closable: true,
       icon: <ScrollTextIcon aria-hidden="true" className={ICON} />,
-      label: `Prompt · ${promptSessionOf(tab)}`,
+      label: dockText("prompt", { session: promptSessionOf(tab) }),
       truncate: true,
     };
   }
@@ -226,7 +227,7 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
     <div className={cn(HEADER_BAR, HEADER_INSET, "flex shrink-0 items-stretch bg-sidebar")}>
       {/* The keys belong to the tabs inside (one tab stop, roving tabindex); the list hears them bubble. */}
       <div
-        aria-label="Side panel"
+        aria-label={dockText("sidePanel")}
         className="relative -ml-2.5 flex min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
         onKeyDown={onKeyDown}
         role="tablist"
@@ -252,10 +253,10 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
             <DropdownMenuTrigger
               render={
                 <Button
-                  aria-label="Open a screen"
+                  aria-label={dockText("openScreen")}
                   className="text-muted-foreground"
                   size="icon-header"
-                  title="Open a screen"
+                  title={dockText("openScreen")}
                   variant="ghost"
                 />
               }
@@ -277,11 +278,11 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
         )}
         {edge === "fold" ? (
           <Button
-            aria-label="Hide panel"
+            aria-label={dockText("hidePanel")}
             className="text-muted-foreground"
             onClick={dock.hide}
             size="icon-header"
-            title={`Hide panel (${DOCK_SHORTCUT})`}
+            title={dockText("hidePanelShortcut", { shortcut: DOCK_SHORTCUT })}
             variant="ghost"
           >
             <PanelRightCloseIcon aria-hidden="true" />
@@ -290,7 +291,7 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
           <SheetClose
             render={
               <Button
-                aria-label="Close"
+                aria-label={dockText("close")}
                 className="text-muted-foreground"
                 size="icon-header"
                 variant="ghost"
@@ -328,6 +329,7 @@ function DockTab({
     >
       <button
         aria-controls={panelId(tab)}
+        // i18n-ignore: key names, not words
         aria-keyshortcuts={view.closable ? "Delete Backspace" : undefined}
         aria-selected={current}
         className={cn(
@@ -379,7 +381,7 @@ function DockTab({
           )}
           onClick={onClose}
           tabIndex={-1}
-          title={`Close ${view.label} (Delete)`}
+          title={dockText("closeTab", { tab: view.label ?? "" })}
           type="button"
         >
           <XIcon className="size-3" />

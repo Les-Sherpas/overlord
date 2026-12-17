@@ -2,6 +2,7 @@ import { CircleAlertIcon, LoaderCircleIcon, type LucideIcon } from "lucide-react
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { cardsText } from "./cards.i18n";
 import { CHAT_CARD, CHAT_TEXT } from "./text";
 
 /** An approval's status tone, as both approval models (a verb for the user, a node's machine change) name it. */
@@ -69,7 +70,7 @@ export function ApprovalShell({
         </Badge>
       </header>
       <p className={`text-pretty [overflow-wrap:anywhere] ${CHAT_TEXT}`}>
-        <span className="text-muted-foreground">{asker} asks: </span>
+        <span className="text-muted-foreground">{cardsText("approvalAsks", { asker })}</span>
         {why}
       </p>
       {/* A region the keyboard reaches: a long command scrolls inside it. */}
@@ -100,7 +101,7 @@ export function ApprovalShell({
           </Button>
           {answer.deniable === false ? null : (
             <Button disabled={answer.deciding} onClick={answer.onDeny} variant="outline">
-              Deny
+              {cardsText("deny")}
             </Button>
           )}
         </div>

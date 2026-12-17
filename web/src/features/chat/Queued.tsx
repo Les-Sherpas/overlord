@@ -12,6 +12,7 @@ import { AnimatedItem, AnimatedList } from "@/components/ui/animated-list";
 import { Button } from "@/components/ui/button";
 import { useReducedMotion } from "@/lib/motion";
 import { postFailure } from "@/lib/notify";
+import { composerText } from "./composer.i18n";
 
 /** Which of the agent's two queues a message sits in. */
 type QueuedKind = keyof Queue;
@@ -20,7 +21,7 @@ type QueuedKind = keyof Queue;
 function lineOf(text: string): string {
   const n = parseCited(text).citations.length;
   const words = plainTaskRefs(wordsOf(text));
-  return n === 0 ? words : `(cites ${n} excerpt${n === 1 ? "" : "s"}) ${words}`;
+  return n === 0 ? words : composerText("citesLine", { n, words });
 }
 
 /** The message's first words: what a control that acts on it is named after, since its label cannot carry them all. */
@@ -30,7 +31,7 @@ function headOf(text: string): string {
     .filter((word) => word !== "");
   const head = words.slice(0, 8).join(" ");
   if (head === "") {
-    return "this message";
+    return composerText("thisMessage");
   }
   return words.length > 8 ? `${head}…` : head;
 }
@@ -60,10 +61,11 @@ type Row = {
 };
 
 /** When a message of `kind` reaches the session, in full and as the row says it. */
-const WHEN: Readonly<Record<QueuedKind, { readonly full: string; readonly short: string }>> = {
-  followUp: { full: "sent once this turn ends", short: "after this turn" },
-  steering: { full: "into this turn, at its next step", short: "next step" },
-};
+function whenOf(kind: QueuedKind): { readonly full: string; readonly short: string } {
+  return kind === "followUp"
+    ? { full: composerText("whenFollowFull"), short: composerText("whenFollowShort") }
+    : { full: composerText("whenSteerFull"), short: composerText("whenSteerShort") };
+}
 
 const ROW_BUTTON = "shrink-0 border-transparent bg-transparent text-muted-foreground";
 
@@ -96,7 +98,9 @@ export function Queued({
   const act = (key: string, run: () => Promise<unknown>, failed: string): void => {
     setPending(key);
     void run()
-      .catch((thrown: unknown) => postFailure(failed, messageOf(thrown), { area: "Chat" }))
+      .catch((thrown: unknown) =>
+        postFailure(failed, messageOf(thrown), { area: composerText("chatArea") }),
+      )
       .finally(() => setPending(null));
   };
   const rows: Row[] = [];
@@ -132,18 +136,18 @@ export function Queued({
           transition={{ duration: MOTION_DURATION_S, ease: MOTION_EASE_MOVE }}
         >
           <section
-            aria-label="Queued messages"
+            aria-label={composerText("queuedMessages")}
             className="mx-auto mb-2 flex w-full max-w-(--measure) min-w-0 flex-col overflow-hidden rounded-md border border-border bg-card"
           >
             <div className="flex items-center gap-1.5 border-b border-border-faint px-2.25 py-1.25 text-(length:--text-2xs) font-semibold tracking-[0.08em] text-muted-foreground uppercase">
               <ListEndIcon aria-hidden="true" className="size-3" />
-              <span>Queue</span>
+              <span>{composerText("queue")}</span>
               <span className="tabular-nums">{rows.length}</span>
             </div>
             <AnimatedList
               aria-live="polite"
               as="ol"
-              aria-label="Queued and steering messages"
+              aria-label={composerText("queuedAndSteering")}
               className="flex min-w-0 flex-col"
             >
               {rows.map((row, index) => (
@@ -152,18 +156,10 @@ export function Queued({
                     dismiss={dismiss}
                     index={index + 1}
                     onDeliver={() =>
-                      act(
-                        row.key,
-                        () => deliver(row.text, row.kind),
-                        "Couldn't stop the turn and send it",
-                      )
+                      act(row.key, () => deliver(row.text, row.kind), composerText("couldntStop"))
                     }
                     onRemove={() =>
-                      act(
-                        row.key,
-                        () => remove(row.text, row.kind),
-                        "Couldn't remove it from the queue",
-                      )
+                      act(row.key, () => remove(row.text, row.kind), composerText("couldntRemove"))
                     }
                     pending={pending}
                     resend={resend}
@@ -175,9 +171,7 @@ export function Queued({
             {steering === 0 ? null : (
               <p className="flex items-center gap-1.5 border-t border-border-faint px-2.25 py-1.25 text-(length:--text-2xs) text-subtle-foreground">
                 <InfoIcon aria-hidden="true" className="size-3 shrink-0" />
-                {steering === 1
-                  ? "1 of these reaches the turn at its next step"
-                  : `${steering} of these reach the turn at its next step`}
+                {composerText("steeringReach", { n: steering })}
               </p>
             )}
           </section>
@@ -206,6 +200,7 @@ function QueueRow({
 }) {
   const busy = pending === row.key;
   const line = lineOf(row.text);
+  const when = whenOf(row.kind);
   const { sent } = row;
   return (
     <div
@@ -231,9 +226,9 @@ function QueueRow({
           "shrink-0 text-(length:--text-2xs) text-muted-foreground",
           row.kind === "steering" && "font-medium text-accent-foreground",
         )}
-        title={WHEN[row.kind].full}
+        title={when.full}
       >
-        {WHEN[row.kind].short}
+        {when.short}
       </span>
       {/* On a phone the message takes the full width of a line of its own under its tag and buttons. */}
       <span className="flex min-w-0 flex-1 items-baseline gap-1 max-md:order-1 max-md:basis-full max-md:pl-6">
@@ -245,7 +240,9 @@ function QueueRow({
           {line}
         </span>
         {row.state === "sending" ? (
-          <span className="shrink-0 text-xs text-muted-foreground">· sending…</span>
+          <span className="shrink-0 text-xs text-muted-foreground">
+            {composerText("sendingDots")}
+          </span>
         ) : null}
       </span>
       {row.state === "failed" && sent !== undefined ? (
@@ -256,13 +253,13 @@ function QueueRow({
             className="max-w-48 truncate text-xs max-md:max-w-none max-md:min-w-0 max-md:flex-1 max-md:self-center max-md:whitespace-normal"
             title={sent.error ?? undefined}
           >
-            Not sent: {sent.error}
+            {composerText("notSent", { error: sent.error ?? "" })}
           </span>
           <Button onClick={() => resend(sent.cid)} size="xs" variant="outline">
-            Retry
+            {composerText("retry")}
           </Button>
           <Button onClick={() => dismiss(sent.cid)} size="xs" variant="ghost">
-            Dismiss
+            {composerText("dismiss")}
           </Button>
         </span>
       ) : row.state === "sending" ? (
@@ -277,12 +274,12 @@ function QueueRow({
           />
           <Button
             aria-busy={busy}
-            aria-label={`Remove from the queue: ${headOf(row.text)}`}
+            aria-label={composerText("removeFromQueueNamed", { head: headOf(row.text) })}
             className={ROW_BUTTON}
             disabled={pending !== null}
             onClick={onRemove}
             size="icon-compact"
-            title="Remove from the queue"
+            title={composerText("removeFromQueue")}
             variant="ghost"
           >
             <XIcon aria-hidden="true" />
@@ -328,9 +325,7 @@ function StopAndSend({
   return (
     <Button
       aria-busy={busy}
-      aria-label={
-        armed ? `Press again to stop the turn and send: ${head}` : `Stop and send: ${head}`
-      }
+      aria-label={composerText(armed ? "pressAgainNamed" : "stopAndSendNamed", { head })}
       className={cn(
         ROW_BUTTON,
         armed && "bg-destructive-soft text-destructive ring-1 ring-destructive-border",
@@ -338,11 +333,7 @@ function StopAndSend({
       disabled={disabled}
       onClick={press}
       size="icon-compact"
-      title={
-        armed
-          ? "Press again to stop the running turn and send this now"
-          : "Stop the running turn and send this now"
-      }
+      title={composerText(armed ? "pressAgainTitle" : "stopTitle")}
       variant="ghost"
     >
       {busy ? (

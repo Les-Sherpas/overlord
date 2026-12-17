@@ -1,6 +1,6 @@
 import type { ModelOverrideView, ProcessEntry } from "@overlord/api/client/types.gen";
 import { NO_VOCAB } from "@overlord/api/vocab";
-import { fallbackWhy, LOAD_WORD, loadWhy } from "@overlord/core/processes/rows";
+import { fallbackWhy, loadWhy, loadWord } from "@overlord/core/processes/rows";
 import { word } from "@overlord/core/vocab";
 import {
   EllipsisIcon,
@@ -30,6 +30,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { InAppLink } from "@/lib/links";
+import { rowActionsText } from "./RowActions.i18n";
 
 /** What a row's actions do to its process; each is the page's own write. */
 export type RowActionHandlers = {
@@ -41,48 +42,52 @@ export type RowActionHandlers = {
 /** The actions that ask before they act: running over the budget, freeing a slot, and ending the entry. */
 type Asked = "force" | "untrack" | "cancel";
 
-/** What a confirm dialog says for one act: its title, what follows the command in its body, and its button. */
+/** What a confirm dialog says for one act: its title, its body (the command drawn by `<cmd/>`), and its button. */
 type AskText = {
   readonly title: string;
-  readonly description: string;
+  readonly body: "forceDescription" | "untrackDescription" | EndDescription;
   readonly verb: string;
 };
 
-const ASKS: Record<"force" | "untrack", AskText> = {
-  force: {
-    description:
-      "runs now, over the CPU/memory budget and ahead of the queue. Its load counts from then on, so what waits behind it waits for that room too.",
-    title: "Run it now?",
-    verb: "Force run",
-  },
-  untrack: {
-    description:
-      "keeps running, but the queue no longer counts its load. Its slot is free, so the next build in line may start in it now, beside it.",
-    title: "Stop counting it?",
-    verb: "Stop counting",
-  },
-};
+type EndDescription = "killDescription" | "queuedDescription" | "serviceDescription";
+
+function askText(asked: "force" | "untrack"): AskText {
+  return asked === "force"
+    ? {
+        body: "forceDescription",
+        title: rowActionsText("forceTitle"),
+        verb: rowActionsText("forceRun"),
+      }
+    : {
+        body: "untrackDescription",
+        title: rowActionsText("untrackTitle"),
+        verb: rowActionsText("untrackVerb"),
+      };
+}
 
 /** How an entry ends: the menu's name for it (also the dialog's button) and the dialog's texts. */
-const ENDS: Record<"queued" | "service" | "process", AskText> = {
-  process: {
-    description:
-      "is killed now. Work it has not saved is lost, and the session that asked for it sees it fail.",
-    title: "Kill the process?",
-    verb: "Kill process",
-  },
-  queued: {
-    description:
-      "never started. It leaves the queue, and the session that asked is told it was cancelled before it ran.",
-    title: "Take it out of the queue?",
-    verb: "Remove from queue",
-  },
-  service: {
-    description: "is stopped now and stays stopped until something starts it again.",
-    title: "Stop the service?",
-    verb: "Stop service",
-  },
-};
+function endText(end: "queued" | "service" | "process"): AskText {
+  switch (end) {
+    case "process":
+      return {
+        body: "killDescription",
+        title: rowActionsText("killTitle"),
+        verb: rowActionsText("killVerb"),
+      };
+    case "queued":
+      return {
+        body: "queuedDescription",
+        title: rowActionsText("queuedTitle"),
+        verb: rowActionsText("queuedVerb"),
+      };
+    case "service":
+      return {
+        body: "serviceDescription",
+        title: rowActionsText("serviceTitle"),
+        verb: rowActionsText("serviceVerb"),
+      };
+  }
+}
 
 /** The ticket as one line: `BF: Port the queue`, its id first when it has one. */
 function ticketLine(ticket: NonNullable<ProcessEntry["ticket"]>): string {
@@ -120,29 +125,34 @@ export function RowActions({
   // A service holds no slot, a queued entry is admitted at once and uncounted by it (not what "stop counting" says), and
   // an uncounted one is already not counted: only a running counted process frees a slot.
   const untrackable = entry.running && !entry.service && entry.untrackedBy === null;
-  const end = ENDS[queued ? "queued" : entry.service ? "service" : "process"];
+  const end = endText(queued ? "queued" : entry.service ? "service" : "process");
   // The dialog keeps the end's texts while it closes, once nothing is asked.
-  const ask: AskText = asking === "force" || asking === "untrack" ? ASKS[asking] : end;
+  const ask: AskText = asking === "force" || asking === "untrack" ? askText(asking) : end;
   const command = <code className="break-all">{entry.command}</code>;
+  const variant = asking === "cancel" ? "destructive" : "default";
   return (
     <>
       <span className="inline-flex items-center justify-end gap-1">
         {queued ? (
           <Button
-            aria-label={`Force run ${entry.command}`}
+            aria-label={rowActionsText("forceRunCommand", { command: entry.command })}
             className="max-sm:hidden"
             onClick={() => setAsking("force")}
             size="xs"
             variant="outline"
           >
             <PlayIcon data-icon="inline-start" />
-            Force run
+            {rowActionsText("forceRun")}
           </Button>
         ) : null}
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
-              <Button aria-label={`Actions for ${entry.command}`} size="icon-xs" variant="ghost" />
+              <Button
+                aria-label={rowActionsText("actionsFor", { command: entry.command })}
+                size="icon-xs"
+                variant="ghost"
+              />
             }
           >
             <EllipsisIcon />
@@ -151,7 +161,9 @@ export function RowActions({
             <DropdownMenuGroup>
               <DropdownMenuLabel className="flex flex-col gap-0.5">
                 <span className="font-mono break-all">{entry.command}</span>
-                <span className="font-normal break-all">in {entry.cwd}</span>
+                <span className="font-normal break-all">
+                  {rowActionsText("inCwd", { cwd: entry.cwd })}
+                </span>
                 {entry.ticket === null || task !== null ? null : (
                   <span className="font-normal [overflow-wrap:anywhere]">
                     {word(NO_VOCAB, "ticket", { sentence: true })} {ticketLine(entry.ticket)}
@@ -159,8 +171,8 @@ export function RowActions({
                 )}
                 <span className="font-normal">
                   {entry.service
-                    ? "Service: a long-lived process, exempt from the pool"
-                    : `${LOAD_WORD[entry.load]} load: ${loadWhy(entry)}`}
+                    ? rowActionsText("service")
+                    : rowActionsText("load", { load: loadWord(entry.load), why: loadWhy(entry) })}
                 </span>
                 {fallback === undefined ? null : (
                   <span className="font-normal">{fallbackWhy(fallback)}</span>
@@ -174,7 +186,7 @@ export function RowActions({
                   }}
                   render={<a href={chat.href} />}
                 >
-                  <MessageSquareIcon /> Open chat
+                  <MessageSquareIcon /> {rowActionsText("openChat")}
                 </DropdownMenuItem>
               )}
               {task === null || entry.ticket === null ? null : (
@@ -187,7 +199,7 @@ export function RowActions({
                 >
                   <ListTodoIcon />
                   <span className="flex min-w-0 flex-col">
-                    Open {word(NO_VOCAB, "ticket")}
+                    {rowActionsText("openTicket", { ticket: word(NO_VOCAB, "ticket") })}
                     <span className="text-xs font-normal [overflow-wrap:anywhere] text-muted-foreground">
                       {ticketLine(entry.ticket)}
                     </span>
@@ -196,16 +208,16 @@ export function RowActions({
               )}
               {queued ? (
                 <DropdownMenuItem className="sm:hidden" onClick={() => setAsking("force")}>
-                  <PlayIcon /> Force run
+                  <PlayIcon /> {rowActionsText("forceRun")}
                 </DropdownMenuItem>
               ) : null}
               {untrackable ? (
                 <DropdownMenuItem onClick={() => setAsking("untrack")}>
                   <UnlinkIcon />
                   <span className="flex min-w-0 flex-col">
-                    Stop counting
+                    {rowActionsText("untrackVerb")}
                     <span className="text-xs font-normal text-muted-foreground">
-                      Frees its slot; the process keeps running
+                      {rowActionsText("untrackHint")}
                     </span>
                   </span>
                 </DropdownMenuItem>
@@ -225,11 +237,11 @@ export function RowActions({
           <AlertDialogHeader>
             <AlertDialogTitle>{ask.title}</AlertDialogTitle>
             <AlertDialogDescription>
-              {command} {ask.description}
+              {rowActionsText.rich(ask.body, { cmd: () => command })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Keep it</AlertDialogCancel>
+            <AlertDialogCancel>{rowActionsText("keepIt")}</AlertDialogCancel>
             <Button
               onClick={() => {
                 setAsking(null);
@@ -237,7 +249,7 @@ export function RowActions({
                   actions[asking](entry);
                 }
               }}
-              variant={asking === "cancel" ? "destructive" : "default"}
+              variant={variant}
             >
               {ask.verb}
             </Button>

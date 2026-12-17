@@ -18,6 +18,7 @@ import { useId } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { BlockField } from "./BlockField";
+import { partEditorText } from "./PartEditor.i18n";
 import { PartHistoryBar } from "./PartHistory";
 import { type Readers, SharedPanel, useField } from "./partFields";
 import { RuleFields } from "./RuleFields";
@@ -49,7 +50,7 @@ function NewRule({
     return (
       <li className="px-4 py-2">
         <Button onClick={() => setTyped(EMPTY)} size="sm" variant="ghost">
-          Add a rule
+          {partEditorText("addRule")}
         </Button>
       </li>
     );
@@ -60,14 +61,15 @@ function NewRule({
     rules.map((r) => r.id),
   );
   const touched = id !== "";
+  const problemId = `${idField}-problem`;
   return (
     <li className="flex flex-col gap-2 px-4 py-3">
       <div className="flex flex-col gap-1 text-xs">
         <label className="text-muted-foreground" htmlFor={idField}>
-          Id: lowercase words joined by dashes, as other rules and notices name it
+          {partEditorText("idHint")}
         </label>
         <Input
-          aria-describedby={touched && idProblem !== null ? `${idField}-problem` : undefined}
+          aria-describedby={touched && idProblem !== null ? problemId : undefined}
           aria-invalid={touched && idProblem !== null}
           className="max-w-xs font-mono"
           id={idField}
@@ -75,7 +77,7 @@ function NewRule({
           value={id}
         />
         {touched && idProblem !== null ? (
-          <span className="text-muted-foreground" id={`${idField}-problem`}>
+          <span className="text-muted-foreground" id={problemId}>
             {idProblem}
           </span>
         ) : null}
@@ -83,7 +85,7 @@ function NewRule({
       <RuleFields
         describedBy={field.errorId}
         draft={draft}
-        label="New rule"
+        label={partEditorText("newRule")}
         rule={null}
         rules={rules}
         setDraft={(d) => setTyped({ ...typed, draft: d })}
@@ -92,13 +94,13 @@ function NewRule({
       {draft.text === "" ? null : <SharedPanel readers={readers} />}
       <div className="flex flex-wrap items-center gap-2">
         <Button className="ml-auto" onClick={() => setTyped(null)} variant="outline">
-          Cancel
+          {partEditorText("cancel")}
         </Button>
         <Button
           disabled={field.flow.busy || idProblem !== null || draft.text.trim() === ""}
           onClick={() => field.save(newRule(id, draft))}
         >
-          Add the rule
+          {partEditorText("addTheRule")}
         </Button>
       </div>
       {field.dialog}
@@ -126,12 +128,14 @@ export function PartEditor({
   const saves = useRevisions(project, id, (read.data?.part.revision ?? 0) > 0);
   if (read.isError) {
     return (
-      <p className="px-4 py-3 text-muted-foreground text-sm">Not read: {messageOf(read.error)}</p>
+      <p className="px-4 py-3 text-muted-foreground text-sm">
+        {partEditorText("notRead", { error: messageOf(read.error) })}
+      </p>
     );
   }
   const part = read.data;
   if (part === undefined) {
-    return <p className="px-4 py-3 text-muted-foreground text-sm">Reading the part…</p>;
+    return <p className="px-4 py-3 text-muted-foreground text-sm">{partEditorText("reading")}</p>;
   }
   const summary = part.part;
   const readOnly = isGeneratedPart(summary);
@@ -159,9 +163,7 @@ export function PartEditor({
     <div className="flex flex-col divide-y">
       {history}
       {readOnly ? (
-        <p className="px-4 py-3 text-muted-foreground text-xs">
-          Overlord writes this part for each session: it is read here, never edited.
-        </p>
+        <p className="px-4 py-3 text-muted-foreground text-xs">{partEditorText("generated")}</p>
       ) : null}
       {part.header === null ? null : (
         <BlockField
@@ -173,9 +175,12 @@ export function PartEditor({
           readOnly={readOnly}
         />
       )}
-      <ul aria-label={`Rules of ${summary.title}`} className="flex flex-col divide-y">
+      <ul
+        aria-label={partEditorText("rulesOf", { part: summary.title })}
+        className="flex flex-col divide-y"
+      >
         {part.rules.length === 0 ? (
-          <li className="px-4 py-3 text-muted-foreground text-xs">No rules yet.</li>
+          <li className="px-4 py-3 text-muted-foreground text-xs">{partEditorText("noRules")}</li>
         ) : null}
         {part.rules.map((rule) =>
           rule.generated === null ? (

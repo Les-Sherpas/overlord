@@ -8,6 +8,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { CheckIcon, QuoteIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useDock } from "@/features/dock/DockProvider";
+import { dashboardText } from "./dashboard.i18n";
 
 /** Citing into the main session's composer: what the dashboard's Cite and a plugin row's `cite` share. */
 export type CiteInMain = {
@@ -60,20 +61,23 @@ export function CiteItem({ item }: { readonly item: DashboardItem }) {
   };
   return (
     <Button
-      aria-label={`${cited ? "Cited" : "Cite"} %${item.ref}: ${item.title}`}
+      aria-label={dashboardText(cited ? "citedLabel" : "citeLabel", {
+        ref: item.ref,
+        title: item.title,
+      })}
       aria-pressed={cited}
       className="shrink-0 border-transparent bg-transparent text-muted-foreground"
       onClick={cite}
       size="xs"
       title={
         cited
-          ? "Cited in the next message; remove it from the composer to undo"
-          : `Cite in the ${word(vocab, "main-session")}'s chat`
+          ? dashboardText("citedHint")
+          : dashboardText("citeIn", { main: word(vocab, "main-session") })
       }
       variant="ghost"
     >
       {cited ? <CheckIcon aria-hidden="true" /> : <QuoteIcon aria-hidden="true" />}
-      {cited ? "Cited" : "Cite"}
+      {dashboardText(cited ? "cited" : "cite")}
     </Button>
   );
 }

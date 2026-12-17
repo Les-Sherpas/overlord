@@ -4,6 +4,7 @@
  * re-encoded as JPEG before it joins the prompt, and an image the body cannot hold is refused where it was added.
  */
 import type { ImageContent, PromptBody } from "@overlord/api/client/types.gen";
+import { chatText } from "./chat.i18n";
 
 export const MAX_IMAGES = 4;
 /** The long edge an image is scaled down to, in pixels. */
@@ -122,15 +123,12 @@ export function admit(
   next: ImageContent,
 ): { images: ImageContent[] } | { refused: string } {
   if (current.length >= MAX_IMAGES) {
-    return { refused: `A prompt carries at most ${MAX_IMAGES} images.` };
+    return { refused: chatText("promptAtMost", { max: MAX_IMAGES }) };
   }
   const images = [...current, next];
   if (bodyBytes({ images, message: "" }) > BODY_CAP) {
     return {
-      refused:
-        current.length === 0
-          ? "The image is over 960 KiB even scaled down."
-          : "The images together are over the prompt's 960 KiB.",
+      refused: current.length === 0 ? chatText("imageTooBig") : chatText("imagesTooBig"),
     };
   }
   return { images };

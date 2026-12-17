@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { useSidebar } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { shellText } from "./shell.i18n";
 
 /** The `SidebarHeader` the zone sits in: on the header line, one row; folded to the icon rail, the mark centred. */
 export const RAIL_HEAD = `p-0 ${HEADER_BAR} ${HEADER_INSET} shrink-0 flex-row items-center gap-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0`;
@@ -53,12 +54,13 @@ export function BrandZone({
 /** The head's toggle: at its outer edge while open, the mark itself while folded, the sheet's close on a phone. */
 function FoldControl({ folded, name }: { readonly folded: boolean; readonly name: string }) {
   const { isMobile, toggleSidebar } = useSidebar();
-  const label = isMobile ? "Close sidebar" : folded ? "Expand sidebar" : "Collapse sidebar";
+  const label = shellText(isMobile ? "closeSidebar" : folded ? "expandSidebar" : "collapseSidebar");
   const control = (
     <Button
       aria-expanded={isMobile ? undefined : !folded}
+      // i18n-ignore: a key name
       aria-keyshortcuts={isMobile ? undefined : "Meta+B"}
-      aria-label={folded ? `${label}, ${name}` : label}
+      aria-label={folded ? shellText("foldedLabel", { label, name }) : label}
       className={folded ? BARE : `-mr-2 shrink-0 pointer-coarse:-mr-3.5 ${BARE}`}
       onClick={toggleSidebar}
       size="icon-header"
@@ -73,8 +75,9 @@ function FoldControl({ folded, name }: { readonly folded: boolean; readonly name
   return (
     <Tooltip>
       <TooltipTrigger render={control} />
+      {/* i18n-ignore: a side, not words */}
       <TooltipContent side={folded ? "right" : "bottom"}>
-        {folded ? `${name} · ${label}` : label}
+        {folded ? shellText("foldedTip", { label, name }) : label}
         <Kbd>⌘B</Kbd>
       </TooltipContent>
     </Tooltip>

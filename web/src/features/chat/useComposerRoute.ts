@@ -3,6 +3,7 @@ import { messageOf } from "@overlord/api/errors";
 import { type Delivery, deliveryOf, streamingOf } from "@overlord/core/chat/delivery";
 import { useArmedStop } from "@overlord/core/chat/useArmedStop";
 import { useState } from "react";
+import { composerText } from "./composer.i18n";
 
 /** How `useSend`'s `send` is called: the text, how it streams, and what runs once the agent admitted it. */
 type Send = (
@@ -78,9 +79,9 @@ export function useComposerRoute({
   };
   const armLine =
     armed === "key"
-      ? "Press Esc again to stop the turn"
+      ? composerText("pressEscAgain")
       : armed === "button"
-        ? "Press again to stop the turn"
+        ? composerText("pressAgain")
         : null;
   return { armLine, armOrStop, armed, deliverTo, press, route, setChosen };
 }

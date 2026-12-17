@@ -17,8 +17,8 @@ import type { Followup, TodoListed } from "@overlord/api/client/types.gen";
 import {
   acceptFollowup,
   actionable,
-  CALENDAR_VERB,
   calendarName,
+  calendarVerb,
   dayOf,
   destination,
   dismissFollowup,
@@ -61,6 +61,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Tip } from "./actionGroups";
 import { AnswerBody, CalendarBody } from "./followupBodies";
+import { followupsPanelText } from "./followups.i18n";
 /**
  * The side panel's "Follow up": each follow-up the scout proposed, with its buttons, or what it did. Nothing shows
  * when there is none. On a touch screen, where the ✕'s tooltip never reaches a finger, its words sit once under the
@@ -78,11 +79,11 @@ export function FollowupList({ todo }: { readonly todo: TodoListed }) {
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2">
       <h3 className="text-xs font-medium text-muted-foreground" id={headingId}>
-        Follow up
+        {followupsPanelText("followUp")}
       </h3>
       {asideOffered ? (
         <p className="hidden text-xs text-muted-foreground pointer-coarse:block">
-          The ✕ sets a follow-up aside: nothing is sent or changed.
+          {followupsPanelText("asideHint")}
         </p>
       ) : null}
       <ul className="flex flex-col divide-y divide-border-faint rounded-lg border border-border">
@@ -131,9 +132,9 @@ function FollowupItem({
           <FollowupSummary followup={followup} todoTitle={todo.title} />
         </div>
         {aside ? (
-          <Tip side="top" text="Set this follow-up aside: nothing is sent or changed.">
+          <Tip side="top" text={followupsPanelText("asideTip")}>
             <Button
-              aria-label="Set aside"
+              aria-label={followupsPanelText("setAside")}
               className="-my-1 text-muted-foreground pointer-coarse:size-11"
               onClick={() => act(dismissFollowup(followup, project))}
               size="icon-xs"
@@ -161,17 +162,14 @@ function FollowupItem({
       ) : null}
       {offersDone(todo, followup) && reply?.state !== "sending" ? (
         <div className="flex flex-wrap gap-2">
-          <Tip
-            side="top"
-            text={`Draft a message telling ${destination(followup)} it's done, in your voice, to check before it goes.`}
-          >
+          <Tip side="top" text={followupsPanelText("doneTip", { to: destination(followup) })}>
             <Button
               onClick={() => onOpen({ answer: "done", id: followup.id })}
               size="sm"
               variant="outline"
             >
               <SendIcon aria-hidden="true" data-icon="inline-start" />
-              Tell them it's done…
+              {followupsPanelText("tellDone")}
             </Button>
           </Tip>
         </div>
@@ -211,19 +209,29 @@ function FollowupSummary({
       <>
         <p className="text-pretty">
           {repeated ? (
-            <span className="text-muted-foreground">by {due}</span>
+            <span className="text-muted-foreground">{followupsPanelText("by", { due })}</span>
           ) : (
             <>
               {followup.commitment.ask}
-              {due === null ? null : <span className="text-muted-foreground"> · by {due}</span>}
+              {due === null ? null : (
+                <span className="text-muted-foreground">
+                  {" "}
+                  · {followupsPanelText("by", { due })}
+                </span>
+              )}
             </>
           )}
         </p>
         {madeByUser(followup) ? (
           <p className="text-xs text-muted-foreground">
-            You committed to this
-            {followup.target.msg_ts === null ? "" : ` on ${dayOf(followup.target.msg_ts)}`}
-            {to === null ? "" : ` to ${to}`}, on {sourceLabel(followup.target.channel)}
+            {followupsPanelText("committed", {
+              channel: sourceLabel(followup.target.channel),
+              on:
+                followup.target.msg_ts === null
+                  ? ""
+                  : followupsPanelText("committedOn", { day: dayOf(followup.target.msg_ts) }),
+              to: to === null ? "" : followupsPanelText("committedTo", { to }),
+            })}
           </p>
         ) : null}
       </>
@@ -233,7 +241,7 @@ function FollowupSummary({
   if (spec === null) {
     return null;
   }
-  const title = spec.event.title ?? spec.match?.title ?? "An event";
+  const title = spec.event.title ?? spec.match?.title ?? followupsPanelText("anEvent");
   const at = when(spec.event) ?? when({ start: spec.match?.start });
   return (
     <p className="text-pretty">
@@ -258,9 +266,9 @@ function Outcome({ followup }: { readonly followup: Followup }) {
           rel="noreferrer"
           target="_blank"
         >
-          Open
+          {followupsPanelText("open")}
           <ExternalLink aria-hidden="true" className="size-3" />
-          <span className="sr-only"> the event (new tab)</span>
+          <span className="sr-only">{followupsPanelText("openEvent")}</span>
         </a>
       )}
     </p>
@@ -273,10 +281,11 @@ function Waiting({ followup }: { readonly followup: Followup }) {
   const who = word(vocab, followup.scout ?? "overlord", { sentence: true });
   const text =
     followup.kind !== "calendar"
-      ? "Sending…"
-      : followup.state === "looking"
-        ? `${who} is finding the event on your ${calendarName(followup)}…`
-        : `${who} is making the change on your ${calendarName(followup)}…`;
+      ? followupsPanelText("sending")
+      : followupsPanelText(followup.state === "looking" ? "finding" : "making", {
+          calendar: calendarName(followup),
+          scout: who,
+        });
   return (
     <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
       <Spinner aria-hidden="true" className="size-3.5" />
@@ -300,24 +309,24 @@ function FollowupButtons({
   if (followup.kind === "decision" && followup.decision !== null) {
     return (
       <>
-        <Tip side="top" text={`Draft a Yes to check before it goes: “${followup.decision.yes}”`}>
+        <Tip side="top" text={followupsPanelText("yesTip", { text: followup.decision.yes })}>
           <Button
             onClick={() => onOpen({ answer: "yes", id: followup.id })}
             size="sm"
             variant="outline"
           >
             <CheckIcon aria-hidden="true" data-icon="inline-start" />
-            Yes
+            {followupsPanelText("yes")}
           </Button>
         </Tip>
-        <Tip side="top" text={`Draft a No to check before it goes: “${followup.decision.no}”`}>
+        <Tip side="top" text={followupsPanelText("noTip", { text: followup.decision.no })}>
           <Button
             onClick={() => onOpen({ answer: "no", id: followup.id })}
             size="sm"
             variant="outline"
           >
             <XIcon aria-hidden="true" data-icon="inline-start" />
-            No
+            {followupsPanelText("no")}
           </Button>
         </Tip>
       </>
@@ -326,27 +335,24 @@ function FollowupButtons({
   if (followup.kind === "commitment") {
     return (
       <>
-        <Tip
-          side="top"
-          text={`Send ${destination(followup)} a short acknowledgement in your voice now, and keep this in progress as yours.`}
-        >
+        <Tip side="top" text={followupsPanelText("acceptTip", { to: destination(followup) })}>
           <Button
             onClick={() => act(acceptFollowup(followup, project))}
             size="sm"
             variant="outline"
           >
             <CheckIcon aria-hidden="true" data-icon="inline-start" />
-            Accept
+            {followupsPanelText("accept")}
           </Button>
         </Tip>
-        <Tip side="top" text="Draft your refusal, with your reason, to check before it goes.">
+        <Tip side="top" text={followupsPanelText("refuseTip")}>
           <Button
             onClick={() => onOpen({ answer: "no", id: followup.id })}
             size="sm"
             variant="outline"
           >
             <XIcon aria-hidden="true" data-icon="inline-start" />
-            Refuse…
+            {followupsPanelText("refuseMore")}
           </Button>
         </Tip>
       </>
@@ -354,18 +360,14 @@ function FollowupButtons({
   }
   const op = followup.calendar?.op ?? "create";
   return (
-    <Tip
-      side="top"
-      text={`See the exact change to your ${calendarName(followup)} before it is made.`}
-    >
+    <Tip side="top" text={followupsPanelText("changeTip", { calendar: calendarName(followup) })}>
       <Button onClick={() => onOpen({ id: followup.id })} size="sm" variant="outline">
         {again ? (
           <RotateCcwIcon aria-hidden="true" data-icon="inline-start" />
         ) : (
           <CalendarIcon aria-hidden="true" data-icon="inline-start" />
         )}
-        {CALENDAR_VERB[op]}
-        {again ? " again" : "…"}
+        {followupsPanelText(again ? "again" : "opens", { verb: calendarVerb(op) })}
       </Button>
     </Tip>
   );
@@ -390,7 +392,7 @@ function answerItem({
     <DropdownMenuItem key={key} onClick={run}>
       {yes ? <CheckIcon aria-hidden="true" /> : <XIcon aria-hidden="true" />}
       <span className="min-w-0 truncate">
-        {label}: {question}
+        {followupsPanelText("answerItem", { label, question })}
       </span>
     </DropdownMenuItem>
   );
@@ -408,14 +410,14 @@ function followupItems(
     return [
       answerItem({
         key: `${followup.id}-yes`,
-        label: "Yes",
+        label: followupsPanelText("yes"),
         question,
         run: () => onOpen({ answer: "yes", id: followup.id }),
         yes: true,
       }),
       answerItem({
         key: `${followup.id}-no`,
-        label: "No",
+        label: followupsPanelText("no"),
         question,
         run: () => onOpen({ answer: "no", id: followup.id }),
         yes: false,
@@ -427,14 +429,14 @@ function followupItems(
     return [
       answerItem({
         key: `${followup.id}-yes`,
-        label: "Accept",
+        label: followupsPanelText("accept"),
         question,
         run: () => act(acceptFollowup(followup, project)),
         yes: true,
       }),
       answerItem({
         key: `${followup.id}-no`,
-        label: "Refuse",
+        label: followupsPanelText("refuse"),
         question,
         run: () => onOpen({ answer: "no", id: followup.id }),
         yes: false,
@@ -444,7 +446,7 @@ function followupItems(
   return [
     <DropdownMenuItem key={followup.id} onClick={() => onOpen({ id: followup.id })}>
       <CalendarIcon aria-hidden="true" />
-      {CALENDAR_VERB[followup.calendar?.op ?? "create"]}…
+      {followupsPanelText("opens", { verb: calendarVerb(followup.calendar?.op ?? "create") })}
     </DropdownMenuItem>,
   ];
 }
@@ -470,15 +472,16 @@ export function FollowupMenuItems({
   return (
     <>
       <DropdownMenuGroup>
-        <DropdownMenuLabel>Follow up</DropdownMenuLabel>
+        <DropdownMenuLabel>{followupsPanelText("followUp")}</DropdownMenuLabel>
         {items.flatMap((followup) => followupItems(followup, act, project, onOpen))}
         {done.map((followup) => (
           <DropdownMenuItem
+            // i18n-ignore: a React key
             key={`${followup.id}-done`}
             onClick={() => onOpen({ answer: "done", id: followup.id })}
           >
             <SendIcon aria-hidden="true" />
-            Tell them it's done…
+            {followupsPanelText("tellDone")}
           </DropdownMenuItem>
         ))}
       </DropdownMenuGroup>
@@ -512,6 +515,7 @@ export function FollowupDialog({
           <CalendarBody followup={followup} onClose={onClose} />
         ) : (
           <AnswerBody
+            // i18n-ignore: an answer value
             answer={answer ?? "yes"}
             followup={followup}
             onClose={onClose}

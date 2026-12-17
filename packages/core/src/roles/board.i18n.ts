@@ -1,0 +1,48 @@
+import { messages } from "../i18n/messages";
+
+export const boardText = messages({
+  en: {
+    autoAsk: "Auto-merge is ask: the {orchestrator} asks you before it calls each slot.",
+    autoNo: "Auto-merge is no: every ready slot waits for you.",
+    autoYes: "Auto-merge is yes: the {orchestrator} calls a ready slot.",
+    carriedLanded: "#{slot} · {pr} landed in {via} as {sha}",
+    carriedTrain: "#{slot} · {pr} in merge train{train} ({state})",
+    due: "due {when}",
+    eta: "ETA {minutes}m",
+    expired: "expired {when}",
+    noPr: "no PR yet",
+    now: "now",
+    notDefault: "{base}, not {defaultBase}",
+    ordinalFirst: "{n}st",
+    ordinalOne: "{n}st",
+    ordinalNth: "{n}th",
+    ordinalSecond: "{n}nd",
+    ordinalThird: "{n}rd",
+    prNumber: "PR #{pr}",
+    itsTrain: "its train",
+    assembling: "assembling",
+  },
+  fr: {
+    autoAsk:
+      "La fusion automatique est sur «\u202fask\u202f»\u00a0: l'{orchestrator} vous demande avant d'appeler chaque slot.",
+    autoNo: "La fusion automatique est sur «\u202fno\u202f»\u00a0: chaque slot prêt vous attend.",
+    autoYes:
+      "La fusion automatique est sur «\u202fyes\u202f»\u00a0: l'{orchestrator} appelle un slot prêt.",
+    carriedLanded: "#{slot} · {pr} intégrée dans {via} sous {sha}",
+    carriedTrain: "#{slot} · {pr} dans le train de fusion{train} ({state})",
+    due: "échéance {when}",
+    eta: "estimé {minutes} min",
+    expired: "expiré {when}",
+    noPr: "pas encore de PR",
+    now: "maintenant",
+    notDefault: "{base}, et non {defaultBase}",
+    ordinalFirst: "{n}e",
+    ordinalOne: "{n}er",
+    ordinalNth: "{n}e",
+    ordinalSecond: "{n}e",
+    ordinalThird: "{n}e",
+    prNumber: "PR #{pr}",
+    itsTrain: "son train",
+    assembling: "en assemblage",
+  },
+});

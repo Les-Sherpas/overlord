@@ -28,6 +28,7 @@ import {
 import type { ScreenEntry } from "@overlord/core/plugins/registry";
 import { type Follow, followSession } from "@overlord/core/plugins/sessionRelay";
 import { relayedTopics } from "@overlord/core/plugins/topics";
+import { vocabQuery } from "@overlord/core/vocab";
 import {
   actionDenied,
   callDenied,
@@ -44,6 +45,7 @@ import { type CiteInMain, useCiteInMain } from "@/features/dashboard/CiteItem";
 import { useDock } from "@/features/dock/DockProvider";
 import { useColourThemes } from "@/features/theme/colourTheme";
 import { ConsentDialog } from "./ConsentDialog";
+import { pluginsText } from "./plugins.i18n";
 
 /** The frame's sandbox (README section 3): scripts and forms, and nothing that opens a window or downloads. */
 const SANDBOX = "allow-scripts allow-forms";
@@ -109,6 +111,7 @@ function answerAction(host: Host, id: number, action: ActionOf): void {
       post(
         host.win,
         resultFrame(id, {
+          // i18n-ignore: a typed refusal the plugin's code reads, not the panel's text
           error: { code: "unavailable", message: "There is no chat to cite in yet." },
           ok: false,
         }),
@@ -208,6 +211,7 @@ function Screen({
   const dock = useDock();
   const citeInMain = useCiteInMain();
   const plugins = useQuery(pluginsQuery(dock.project));
+  const vocab = useQuery({ ...vocabQuery(dock.project), enabled: false }).data ?? {};
   const granted = screen.grant === "granted";
   const minted = useQuery({
     ...pluginFrameQuery(screen.pluginId, screen.screenId, dock.project, attempt),
@@ -334,7 +338,12 @@ function Screen({
     return (
       <NeedsReview onReview={() => setReviewing(true)} title={screen.title}>
         {plugin === undefined ? null : (
-          <ConsentDialog onOpenChange={setReviewing} open={reviewing} plugin={plugin} />
+          <ConsentDialog
+            onOpenChange={setReviewing}
+            open={reviewing}
+            plugin={plugin}
+            vocab={vocab}
+          />
         )}
       </NeedsReview>
     );
@@ -393,7 +402,7 @@ function Screen({
       />
       {ready ? null : (
         <Skeleton
-          aria-label={`Opening ${screen.title}`}
+          aria-label={pluginsText("opening", { title: screen.title })}
           className="absolute inset-4"
           role="status"
         />
@@ -414,12 +423,12 @@ function NeedsReview({
   return (
     <div className="grid flex-1 place-items-center p-6 text-center">
       <div className="flex flex-col items-center gap-3">
-        <p className="font-medium text-foreground text-sm">Needs your review</p>
+        <p className="font-medium text-foreground text-sm">{pluginsText("needsReview")}</p>
         <p className="max-w-xs text-muted-foreground text-sm">
-          {title} runs only once you have reviewed what it asks for.
+          {pluginsText("runsOnceReviewed", { title })}
         </p>
         <Button onClick={onReview} size="sm" variant="outline">
-          Review
+          {pluginsText("review")}
         </Button>
         {children}
       </div>
@@ -443,13 +452,15 @@ function FailedScreen({
   return (
     <div className="grid flex-1 place-items-center p-6 text-center">
       <div className="flex flex-col items-center gap-3">
-        <p className="font-medium text-foreground text-sm">{title} didn't start</p>
+        <p className="font-medium text-foreground text-sm">
+          {pluginsText("didntStart", { title })}
+        </p>
         <div className="flex gap-2">
           <Button onClick={onReload} size="sm" variant="outline">
-            Reload
+            {pluginsText("reload")}
           </Button>
           <Button aria-expanded={details} onClick={onDetails} size="sm" variant="ghost">
-            Details
+            {pluginsText("details")}
           </Button>
         </div>
         {details ? (

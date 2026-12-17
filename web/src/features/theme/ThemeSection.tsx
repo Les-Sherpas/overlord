@@ -1,4 +1,4 @@
-import { BUILTIN_THEMES } from "@overlord/core/theme/builtins";
+import { BUILTIN_THEMES, themeName } from "@overlord/core/theme/builtins";
 import { exportThemeYaml } from "@overlord/core/theme/themeExport";
 import { MAX_CUSTOM_THEMES, replacesCustom } from "@overlord/core/theme/themeStore";
 import type { Theme } from "@overlord/core/theme/themeTokens";
@@ -29,6 +29,7 @@ import {
   selectColourTheme,
   useColourThemes,
 } from "./colourTheme";
+import { themeSectionText } from "./ThemeSection.i18n";
 
 /** A file the picker hands over is read only up to this size: four bytes a character is the most UTF-8 spends. */
 const MAX_FILE_BYTES = MAX_THEME_YAML_CHARS * 4;
@@ -56,7 +57,7 @@ function ThemeItem({ theme }: { readonly theme: Theme }) {
     <SelectItem value={theme.id}>
       <span className="flex items-center gap-2">
         <Swatch theme={theme} />
-        {theme.name}
+        {themeName(theme)}
       </span>
     </SelectItem>
   );
@@ -79,6 +80,8 @@ export function ThemeSection() {
   const { active, customs } = useColourThemes();
   const input = useRef<HTMLInputElement>(null);
   const id = useId();
+  const labelId = `${id}-label`;
+  const hintId = `${id}-hint`;
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [replacing, setReplacing] = useState<Theme | null>(null);
   const [status, announce] = useAnnouncer();
@@ -89,20 +92,23 @@ export function ThemeSection() {
     if (failed === null) {
       setRefusal(null);
       setReplacing(null);
-      announce(`Imported ${theme.name} and switched to it.`);
+      announce(themeSectionText("importedAndSwitched", { name: theme.name }));
       return;
     }
     const why =
       failed === "full"
-        ? `You can keep ${MAX_CUSTOM_THEMES} custom themes: remove one, then import this again.`
-        : "This browser refused to store the theme (private mode or a full store).";
+        ? themeSectionText("full", { max: MAX_CUSTOM_THEMES })
+        : themeSectionText("storeRefused");
     setRefusal({ file, issues: [why] });
   };
 
   const read = async (file: File) => {
     setReplacing(null);
     if (file.size > MAX_FILE_BYTES) {
-      setRefusal({ file: file.name, issues: [`The file is ${file.size} bytes, over the limit.`] });
+      setRefusal({
+        file: file.name,
+        issues: [themeSectionText("fileTooBig", { size: file.size })],
+      });
       return;
     }
     const result = parseThemeYaml(await file.text());
@@ -123,12 +129,11 @@ export function ThemeSection() {
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-1">
         <div className="flex min-w-0 flex-col gap-0.5">
-          <span className="font-medium" id={`${id}-label`}>
-            Colour theme
+          <span className="font-medium" id={labelId}>
+            {themeSectionText("colourTheme")}
           </span>
-          <p className="max-w-[32rem] text-pretty text-muted-foreground text-sm" id={`${id}-hint`}>
-            Five themes are built in. A theme is a YAML file: export one to see every colour, edit
-            it in a text editor and import it back.
+          <p className="max-w-[32rem] text-pretty text-muted-foreground text-sm" id={hintId}>
+            {themeSectionText("hint")}
           </p>
         </div>
         <Select
@@ -136,29 +141,29 @@ export function ThemeSection() {
           value={active.id}
         >
           <SelectTrigger
-            aria-describedby={`${id}-hint`}
-            aria-labelledby={`${id}-label`}
+            aria-describedby={hintId}
+            aria-labelledby={labelId}
             className="w-56 max-w-full"
           >
             <SelectValue className="min-w-0">
               {() => (
                 <span className="flex items-center gap-2 truncate">
                   <Swatch theme={active} />
-                  {active.name}
+                  {themeName(active)}
                 </span>
               )}
             </SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectGroup>
-              <SelectLabel>Built in</SelectLabel>
+              <SelectLabel>{themeSectionText("builtIn")}</SelectLabel>
               {BUILTIN_THEMES.map((theme) => (
                 <ThemeItem key={theme.id} theme={theme} />
               ))}
             </SelectGroup>
             {customs.length === 0 ? null : (
               <SelectGroup>
-                <SelectLabel>Imported</SelectLabel>
+                <SelectLabel>{themeSectionText("imported")}</SelectLabel>
                 {customs.map((theme) => (
                   <ThemeItem key={theme.id} theme={theme} />
                 ))}
@@ -170,7 +175,7 @@ export function ThemeSection() {
       <div className="flex flex-wrap gap-2">
         <Button onClick={() => input.current?.click()} size="sm" variant="outline">
           <UploadIcon data-icon="inline-start" />
-          Import YAML
+          {themeSectionText("importYaml")}
         </Button>
         <Button
           onClick={() => download(`${active.id}.yaml`, exportThemeYaml(active))}
@@ -178,23 +183,23 @@ export function ThemeSection() {
           variant="outline"
         >
           <DownloadIcon data-icon="inline-start" />
-          Export YAML
+          {themeSectionText("exportYaml")}
         </Button>
         <Button
           disabled={!isCustom}
           onClick={() => {
             removeColourTheme(active.id);
-            announce(`Removed ${active.name}.`);
+            announce(themeSectionText("removed", { name: active.name }));
           }}
           size="sm"
           variant="outline"
         >
           <Trash2Icon data-icon="inline-start" />
-          Remove
+          {themeSectionText("remove")}
         </Button>
         <input
           accept=".yaml,.yml,text/yaml,application/yaml,text/plain"
-          aria-label="Theme file"
+          aria-label={themeSectionText("themeFile")}
           className="sr-only"
           data-testid="theme-file"
           onChange={(event) => {
@@ -212,8 +217,11 @@ export function ThemeSection() {
       </div>
       {refusal === null ? null : (
         <Callout
-          onDismiss={{ dismiss: () => setRefusal(null), label: "Dismiss the import error" }}
-          title={`${refusal.file} was not imported`}
+          onDismiss={{
+            dismiss: () => setRefusal(null),
+            label: themeSectionText("dismissError"),
+          }}
+          title={themeSectionText("notImported", { file: refusal.file })}
           tone="fault"
         >
           <ul className="list-disc pl-4">
@@ -224,17 +232,14 @@ export function ThemeSection() {
         </Callout>
       )}
       {replacing === null ? null : (
-        <Callout title={`Replace ${replacing.name}?`} tone="note">
-          <p>
-            An imported theme with this name is already kept. To keep both, cancel and change the
-            name in the file.
-          </p>
+        <Callout title={themeSectionText("replaceTitle", { name: replacing.name })} tone="note">
+          <p>{themeSectionText("alreadyKept")}</p>
           <div className="mt-2 flex gap-2">
             <Button onClick={() => keep(replacing, replacing.name)} size="sm" variant="outline">
-              Replace
+              {themeSectionText("replace")}
             </Button>
             <Button onClick={() => setReplacing(null)} size="sm" variant="ghost">
-              Cancel
+              {themeSectionText("cancel")}
             </Button>
           </div>
         </Callout>

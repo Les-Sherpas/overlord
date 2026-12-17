@@ -1,3 +1,4 @@
+import { NO_VOCAB } from "@overlord/api/vocab";
 import { describe, expect, it } from "vitest";
 import { autoMergeLine, slotEntry, slotQueues } from "./board";
 
@@ -50,9 +51,11 @@ describe("slotQueues", () => {
 
 describe("autoMergeLine", () => {
   it("says who decides that a ready slot is called, for each option", () => {
-    expect(autoMergeLine("yes")).toBe("Auto-merge is yes: the orchestrator calls a ready slot.");
-    expect(autoMergeLine("no")).toBe("Auto-merge is no: every ready slot waits for you.");
-    expect(autoMergeLine("ask")).toBe(
+    expect(autoMergeLine("yes", NO_VOCAB)).toBe(
+      "Auto-merge is yes: the orchestrator calls a ready slot.",
+    );
+    expect(autoMergeLine("no", NO_VOCAB)).toBe("Auto-merge is no: every ready slot waits for you.");
+    expect(autoMergeLine("ask", NO_VOCAB)).toBe(
       "Auto-merge is ask: the orchestrator asks you before it calls each slot.",
     );
   });

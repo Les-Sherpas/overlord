@@ -25,6 +25,7 @@ function token(text: string): string {
 function untilWords(until: NonNullable<PinView["until"]>): string {
   switch (until.kind) {
     case "pr":
+      // i18n-ignore: words for the agent that reads the cite
       return `pull request ${until.ref} lands`;
     case "ticket":
       return `ticket ${until.ref} closes`;
@@ -40,9 +41,13 @@ function untilWords(until: NonNullable<PinView["until"]>): string {
  */
 export function noteCitation(pin: PinView): Citation {
   const details = [
+    // i18n-ignore: read by the agent
     ...(pin.cmd === null ? [] : [`Command: ${pin.cmd}`]),
+    // i18n-ignore: read by the agent
     ...pin.links.map((link) => `Link: ${link}`),
+    // i18n-ignore: read by the agent
     ...(pin.until === null ? [] : [`Clears when: ${untilWords(pin.until)}`]),
+    // i18n-ignore: read by the agent
     ...(pin.expires === null ? [] : [`Expires: ${pin.expires}`]),
   ];
   return {

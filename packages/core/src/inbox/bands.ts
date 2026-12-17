@@ -1,4 +1,5 @@
 import type { Todo } from "@overlord/api/client/types.gen";
+import { filtersText } from "./filters.i18n";
 
 /**
  * What the user has to do about a todo, as overlordd computes it at the request's own clock: `needs` (new, a question, an
@@ -12,10 +13,16 @@ export type Band = Todo["band"];
 /** The bands in reading order. */
 export const BANDS: readonly Band[] = ["needs", "hand", "later", "closed"];
 
-/** Each band's name in the Attention filter. */
-export const BAND_LABELS: Readonly<Record<Band, string>> = {
-  closed: "Closed",
-  hand: "In hand",
-  later: "Later",
-  needs: "Needs you",
-};
+/** A band's name in the Attention filter. */
+export function bandLabel(band: Band): string {
+  switch (band) {
+    case "closed":
+      return filtersText("bandClosed");
+    case "hand":
+      return filtersText("bandHand");
+    case "later":
+      return filtersText("bandLater");
+    default:
+      return filtersText("bandNeeds");
+  }
+}

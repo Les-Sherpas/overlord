@@ -37,21 +37,26 @@ function isId(value: unknown): boolean {
 
 function actionProblem(value: unknown, at: number): string | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    // i18n-ignore: refusal read by the agent
     return `action ${at} is no object: pass {id, label, default?, danger?}`;
   }
   const action = value as Args;
   if (!isId(action["id"])) {
+    // i18n-ignore: refusal read by the agent
     return `action ${at}'s id ${JSON.stringify(action["id"] ?? null)} is not kebab-case: use lowercase words joined by dashes, at most ${MAX_ID} characters`;
   }
   const label = typeof action["label"] === "string" ? action["label"].trim() : "";
   if (label === "") {
+    // i18n-ignore: refusal read by the agent
     return `action ${at} has no label: give it the button's words`;
   }
   if (label.length > MAX_LABEL) {
+    // i18n-ignore: refusal read by the agent
     return `action ${at}'s label is over ${MAX_LABEL} characters: shorten it`;
   }
   for (const flag of ["default", "danger"]) {
     if (flag in action && typeof action[flag] !== "boolean") {
+      // i18n-ignore: refusal read by the agent
       return `action ${at}'s ${flag} is no boolean: pass true or false`;
     }
   }
@@ -60,9 +65,11 @@ function actionProblem(value: unknown, at: number): string | null {
 
 function actionsProblem(actions: unknown): string | null {
   if (!Array.isArray(actions)) {
+    // i18n-ignore: refusal read by the agent
     return "actions is no list: pass [] or 2 to 3 actions";
   }
   if (actions.length === 1 || actions.length > 3) {
+    // i18n-ignore: refusal read by the agent
     return `a card has no action or 2 to 3 actions, not ${actions.length}: add or drop actions`;
   }
   for (const [at, action] of actions.entries()) {
@@ -75,12 +82,14 @@ function actionsProblem(actions: unknown): string | null {
   const seen = new Set<unknown>();
   for (const action of listed) {
     if (seen.has(action["id"])) {
+      // i18n-ignore: refusal read by the agent
       return `the action id "${String(action["id"])}" is named twice: give each action its own id`;
     }
     seen.add(action["id"]);
   }
   const defaults = listed.filter((a) => a["default"] === true).length;
   if (listed.length > 0 && defaults !== 1) {
+    // i18n-ignore: refusal read by the agent
     return `a card with actions has exactly one default, not ${defaults}: mark the recommended action "default": true`;
   }
   return null;
@@ -89,20 +98,25 @@ function actionsProblem(actions: unknown): string | null {
 /** Why a `card` call's arguments are not shown, or null when they are. Each reason names the fix. */
 export function actionCardProblem(args: Args): string | null {
   if ("id" in args && !isId(args["id"])) {
+    // i18n-ignore: refusal read by the agent
     return `the id ${JSON.stringify(args["id"])} is not kebab-case: use lowercase words joined by dashes, at most ${MAX_ID} characters`;
   }
   const title = typeof args["title"] === "string" ? args["title"].trim() : "";
   if (title === "") {
+    // i18n-ignore: refusal read by the agent
     return "the card has no title: give it one of 1 to 120 characters";
   }
   if (title.length > MAX_TITLE) {
+    // i18n-ignore: refusal read by the agent
     return `the title is over ${MAX_TITLE} characters: shorten it and put the rest in the body`;
   }
   if ("body" in args) {
     if (typeof args["body"] !== "string") {
+      // i18n-ignore: refusal read by the agent
       return "the body is no string: pass the card's HTML as one string";
     }
     if (args["body"].length > MAX_BODY) {
+      // i18n-ignore: refusal read by the agent
       return `the body is over ${MAX_BODY} characters: cut it, and inline no large image`;
     }
   }

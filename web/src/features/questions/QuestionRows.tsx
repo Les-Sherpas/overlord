@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { ErrorLine } from "@/components/ErrorLine";
 import { Button } from "@/components/ui/button";
 import { CiteItem } from "@/features/dashboard/CiteItem";
+import { questionsText } from "./questions.i18n";
 
 /** Past a day an age turns warn and semibold: the question has waited long. */
 export function Age({
@@ -22,7 +23,7 @@ export function Age({
   const age = agoPast(at, now);
   return age === "" ? null : (
     <span className={stale ? "font-semibold text-warn tabular-nums" : "tabular-nums"}>
-      <span className="sr-only">asked </span>
+      <span className="sr-only">{questionsText("asked")}</span>
       {age}
     </span>
   );
@@ -95,7 +96,7 @@ export function AskRow({
     >
       {choices === null ? (
         <Button
-          aria-label={`Answer: ${short}`}
+          aria-label={questionsText("answerShort", { short })}
           onClick={() => {
             onAnswer();
             answer(ask);
@@ -103,7 +104,7 @@ export function AskRow({
           size="xs"
           variant="outline"
         >
-          Answer
+          {questionsText("answer")}
         </Button>
       ) : (
         choices.map((choice) => (
@@ -164,11 +165,11 @@ export function ApprovalRow({
       }
       asker={asker}
       detail={command}
-      failure={failure === null ? null : `Your answer didn't land: ${failure}`}
+      failure={failure === null ? null : questionsText("didNotLand", { failure })}
       summary={item.title}
     >
       <Button
-        aria-label={`${approveLabel}: ${short}`}
+        aria-label={questionsText("approveShort", { approve: approveLabel, short })}
         disabled={deciding}
         onClick={onApprove}
         size="xs"
@@ -178,13 +179,13 @@ export function ApprovalRow({
       </Button>
       {deniable ? (
         <Button
-          aria-label={`Deny: ${short}`}
+          aria-label={questionsText("denyShort", { short })}
           disabled={deciding}
           onClick={onDeny}
           size="xs"
           variant="outline"
         >
-          Deny
+          {questionsText("deny")}
         </Button>
       ) : null}
       <CiteItem item={item} />

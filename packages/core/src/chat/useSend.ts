@@ -2,6 +2,7 @@ import type { ImageContent, PromptBody } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { useRef } from "react";
+import { chatText } from "./chat.i18n";
 import { type RefRange, toWire } from "./chips";
 import { commentOf, formatCited, type PendingCitation } from "./cite";
 import { type AttachedFile, stillUploading, withAttachedFiles } from "./files";
@@ -56,13 +57,13 @@ export function holdingOf(
   files: readonly AttachedFile[],
 ): string | null {
   if (images.some((image) => image.error !== null)) {
-    return "An image did not attach: retry or remove it.";
+    return chatText("imageFailed");
   }
   if (images.some((image) => image.content === null)) {
-    return "An image is still being prepared.";
+    return chatText("imagePreparing");
   }
   const uploading = stillUploading(files);
-  return uploading === undefined ? null : `${uploading.name} is still uploading.`;
+  return uploading === undefined ? null : chatText("uploading", { name: uploading.name });
 }
 
 /**
@@ -121,7 +122,7 @@ export function useSend({
     const ready = images.flatMap((image) => (image.content === null ? [] : [image.content]));
     const { body, carried } = promptOf(message, { cited, files, images: ready }, behavior);
     if (bodyBytes(body) > BODY_CAP) {
-      setError("The prompt is over 960 KiB: take an image out or shorten the text.");
+      setError(chatText("promptTooBig"));
       return false;
     }
     const carriedIds = new Set(carried.map((c) => c.id));
@@ -181,11 +182,11 @@ export function useSend({
       return false;
     }
     if (disabled !== null) {
-      setError(`Not sent: ${disabled}`);
+      setError(chatText("notSent", { reason: disabled }));
       return false;
     }
     if (holding !== null) {
-      setError(`Not sent: ${holding} Send once it is ready.`);
+      setError(chatText("notSentHolding", { reason: holding }));
       return false;
     }
     setError(null);

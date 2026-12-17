@@ -38,6 +38,7 @@ import { CitedList } from "./ComposerButtons";
 import { Keys } from "./ComposerHint";
 import { type AttachKind, AttachMenu, MoreMenu } from "./ComposerMenus";
 import { ChipTip, ComposerDialogs, PromptSigil, SendControls } from "./ComposerParts";
+import { composerText } from "./composer.i18n";
 import { onComposerKey } from "./composerKeys";
 import { GhostText } from "./GhostText";
 import { ModelPicker } from "./ModelPicker";
@@ -90,17 +91,17 @@ type Props = {
 /** What the box invites: a draft while the session is down, what the checked destination does during a turn, else a message. */
 function placeholderOf(session: string, stopped: boolean, route: Delivery | null): string {
   if (stopped) {
-    return `Draft a message to ${session}…`;
+    return composerText("draftTo", { session });
   }
   switch (route) {
     case null:
-      return `Message ${session}…`;
+      return composerText("messageTo", { session });
     case "steer":
-      return `Steer ${session}'s running turn…`;
+      return composerText("steerTo", { session });
     case "queue":
-      return `Queue a message for after ${session}'s turn…`;
+      return composerText("queueTo", { session });
     case "stop":
-      return `Stop ${session}'s turn and send…`;
+      return composerText("stopTo", { session });
   }
 }
 
@@ -165,17 +166,17 @@ export const Composer = memo(function Composer({
     compact,
     onCompacted: () =>
       postNotice({
-        area: "Chat",
+        area: composerText("chatArea"),
         kind: "success",
         session,
-        title: `${session}'s conversation is summarised`,
+        title: composerText("summarised", { session }),
       }),
     onStarted: () =>
       postNotice({
-        area: "Chat",
+        area: composerText("chatArea"),
         kind: "success",
         session,
-        title: `${session} started a new conversation`,
+        title: composerText("startedNew", { session }),
       }),
     report: setError,
     startNew,
@@ -302,7 +303,7 @@ export const Composer = memo(function Composer({
           error === null ? null : "border-destructive-border",
         )}
         role="group"
-        aria-label={`Message ${session}`}
+        aria-label={composerText("messageGroup", { session })}
       >
         <CitedList cited={cited} setCited={setCited} />
         {images.length === 0 && files.length === 0 ? null : (
@@ -359,7 +360,9 @@ export const Composer = memo(function Composer({
             <span className="sr-only" id={chipList}>
               {refs.length === 0
                 ? null
-                : `Chips: ${refs.map((r) => chipSpoken(r.chip, catalog)).join(", ")}`}
+                : composerText("chips", {
+                    chips: refs.map((r) => chipSpoken(r.chip, catalog)).join(", "),
+                  })}
             </span>
             {hinting.hinted === undefined || hinting.hintAt === null ? null : (
               <ChipTip at={hinting.hintAt} id={chipHintId}>
@@ -380,7 +383,7 @@ export const Composer = memo(function Composer({
                 .join(" ")}
               aria-expanded={items.length > 0}
               aria-haspopup="listbox"
-              aria-label="Message"
+              aria-label={composerText("messageLabel")}
               className={cn(
                 "relative block max-h-[5lh] min-h-7.5 w-full min-w-0 resize-none border-0 bg-transparent p-0 shadow-none outline-none ring-0 placeholder:text-subtle-foreground focus-visible:ring-0 disabled:bg-transparent",
                 COMPOSER_TEXT,
@@ -429,8 +432,10 @@ export const Composer = memo(function Composer({
               <>
                 <GhostText onAccept={acceptGhost} text={ghost.text} />
                 <span className="sr-only" id={ghostId}>
-                  Suggested next message: {ghost.text}. Press Tab to insert it
-                  <span className="hidden pointer-coarse:inline">, or use the Use button</span>.
+                  {composerText.rich("suggested", {
+                    text: ghost.text,
+                    touch: (inner) => <span className="hidden pointer-coarse:inline">{inner}</span>,
+                  })}
                 </span>
               </>
             )}
@@ -450,7 +455,7 @@ export const Composer = memo(function Composer({
             }}
           />
           <input
-            aria-label="Files to attach"
+            aria-label={composerText("filesToAttach")}
             className="hidden"
             multiple
             onChange={(event) => {
@@ -484,7 +489,7 @@ export const Composer = memo(function Composer({
             {builtins.compact.compacting ? (
               <>
                 <Spinner aria-hidden="true" className="size-3.5" />
-                Summarising…
+                {composerText("summarising")}
               </>
             ) : null}
           </span>

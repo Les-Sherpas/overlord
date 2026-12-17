@@ -1,6 +1,8 @@
 import type { TokenGroup } from "./declaration";
 
+// i18n-ignore: CSS value
 export const fontSans = '"Geist Variable", ui-sans-serif, system-ui, sans-serif';
+// i18n-ignore: CSS value
 export const fontMono = '"Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace';
 
 /**
@@ -8,6 +10,7 @@ export const fontMono = '"Geist Mono Variable", ui-monospace, "SF Mono", Menlo, 
  * powerline and devicon glyphs, then the system mono. Both are bundled, so the first paint needs no fetch.
  */
 export const fontReadingMono =
+  // i18n-ignore: CSS value
   '"JetBrains Mono Variable", "Nerd Symbols Subset", ui-monospace, monospace';
 
 /**
@@ -21,11 +24,13 @@ export const TYPE_SCALE = 1.15;
 
 /** An interface design size in rem, scaled: `calc(<rem>rem * var(--type-scale))`. */
 export function scaledRem(rem: number): string {
+  // i18n-ignore: CSS value
   return `calc(${rem}rem * var(--type-scale))`;
 }
 
 /** A chat design size in rem, scaled without the interface text size: `calc(<rem>rem * var(--chat-type-scale))`. */
 function chatScaledRem(rem: number): string {
+  // i18n-ignore: CSS value
   return `calc(${rem}rem * var(--chat-type-scale))`;
 }
 

@@ -30,26 +30,36 @@ import { memo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UpgradeDialog } from "@/features/upgrade/UpgradeDialog";
+import { cardsText } from "./cards.i18n";
 import { TaskChip } from "./TaskChip";
 
 type Tone = "purple" | "ok" | "warn" | "info" | "outline";
 
-const TICKET_BADGE: Readonly<
-  Record<TicketStatus, { readonly tone: Tone; readonly icon: LucideIcon; readonly word: string }>
-> = {
-  closed: { icon: CircleCheckIcon, tone: "ok", word: "Closed" },
-  draft: { icon: CircleDashedIcon, tone: "outline", word: "No pull request yet" },
-  pr: { icon: GitPullRequestArrowIcon, tone: "purple", word: "Pull request open" },
-};
+type StateWords = { readonly tone: Tone; readonly icon: LucideIcon; readonly word: string };
 
-const UPGRADE_BADGE: Readonly<
-  Record<UpgradeBadge, { readonly tone: Tone; readonly icon: LucideIcon; readonly word: string }>
-> = {
-  failed: { icon: CircleAlertIcon, tone: "warn", word: "Upgrade failed" },
-  upgrade: { icon: CircleArrowUpIcon, tone: "info", word: "Waiting for an upgrade" },
-  upgraded: { icon: CircleCheckIcon, tone: "ok", word: "Upgraded" },
-  upgrading: { icon: LoaderCircleIcon, tone: "info", word: "Upgrading" },
-};
+function ticketBadge(status: TicketStatus): StateWords {
+  switch (status) {
+    case "closed":
+      return { icon: CircleCheckIcon, tone: "ok", word: cardsText("closed") };
+    case "draft":
+      return { icon: CircleDashedIcon, tone: "outline", word: cardsText("prNone") };
+    case "pr":
+      return { icon: GitPullRequestArrowIcon, tone: "purple", word: cardsText("prOpen") };
+  }
+}
+
+function upgradeBadge(badge: UpgradeBadge): StateWords {
+  switch (badge) {
+    case "failed":
+      return { icon: CircleAlertIcon, tone: "warn", word: cardsText("upgradeFailed") };
+    case "upgrade":
+      return { icon: CircleArrowUpIcon, tone: "info", word: cardsText("upgradeWaiting") };
+    case "upgraded":
+      return { icon: CircleCheckIcon, tone: "ok", word: cardsText("upgraded") };
+    case "upgrading":
+      return { icon: LoaderCircleIcon, tone: "info", word: cardsText("upgrading") };
+  }
+}
 
 function StateBadge({
   icon: Icon,
@@ -89,7 +99,7 @@ function PrLink({ pr }: { readonly pr: { readonly number: number; readonly url: 
       href={pr.url}
       rel="noreferrer"
       target="_blank"
-      title={`Open pull request #${pr.number} on GitHub`}
+      title={cardsText("openPr", { number: pr.number })}
     >
       {body}
       <ArrowUpRightIcon aria-hidden="true" className="size-3" />
@@ -107,10 +117,14 @@ function Unknown({ slug, vocab }: { readonly slug: string; readonly vocab: Vocab
       aria-label={`${word(vocab, "ticket", { sentence: true })} ${slug}`}
       className={cn(SHELL, "flex-row flex-wrap items-center gap-2")}
     >
-      <StateBadge icon={CircleHelpIcon} tone="outline" word={`Unknown ${ticket}`} />
+      <StateBadge
+        icon={CircleHelpIcon}
+        tone="outline"
+        word={cardsText("unknownTicket", { ticket })}
+      />
       <code className="font-mono text-xs text-muted-foreground">{slug}</code>
       <span className="text-xs text-muted-foreground">
-        {`no ${ticket} by that slug in this ${word(vocab, "workspace")}`}
+        {cardsText("noTicketBySlug", { ticket, workspace: word(vocab, "workspace") })}
       </span>
     </section>
   );
@@ -134,7 +148,7 @@ export function TicketCardView({
       className={SHELL}
     >
       <header className="flex items-center gap-2">
-        <StateBadge {...TICKET_BADGE[view.status]} />
+        <StateBadge {...ticketBadge(view.status)} />
         {view.pr === null ? null : (
           <span className="ml-auto">
             <PrLink pr={view.pr} />
@@ -162,16 +176,17 @@ export function UpgradeCardView({
     <Button
       className={wide ? "w-full sm:hidden" : "ml-auto max-sm:hidden"}
       onClick={upgrade}
+      // i18n-ignore: button size names
       size={wide ? "lg" : "sm"}
     >
       <CircleArrowUpIcon aria-hidden="true" />
-      Upgrade…
+      {cardsText("upgradeAction")}
     </Button>
   );
   return (
-    <section aria-label="Upgrade" className={SHELL}>
+    <section aria-label={cardsText("upgrade")} className={SHELL}>
       <header className="flex flex-wrap items-center gap-2">
-        <StateBadge {...UPGRADE_BADGE[view.badge]} />
+        <StateBadge {...upgradeBadge(view.badge)} />
         <span className="text-xs text-muted-foreground">{view.line}</span>
         {view.action ? button(false) : null}
       </header>
@@ -184,7 +199,7 @@ export function UpgradeCardView({
             {row.kind === "unknown" ? (
               <>
                 <CircleHelpIcon
-                  aria-label={`Unknown ${word(vocab, "ticket")}`}
+                  aria-label={cardsText("unknownTicket", { ticket: word(vocab, "ticket") })}
                   className="mt-1 size-3.5 shrink-0 text-muted-foreground"
                 />
                 <code className="font-mono text-xs leading-relaxed text-muted-foreground">
@@ -195,11 +210,14 @@ export function UpgradeCardView({
               <>
                 {row.closed ? (
                   <CircleCheckIcon
-                    aria-label="Closed"
+                    aria-label={cardsText("closed")}
                     className="mt-1 size-3.5 shrink-0 text-ok-core"
                   />
                 ) : (
-                  <CircleDotIcon aria-label="Open" className="mt-1 size-3.5 shrink-0 text-purple" />
+                  <CircleDotIcon
+                    aria-label={cardsText("open")}
+                    className="mt-1 size-3.5 shrink-0 text-purple"
+                  />
                 )}
                 <span className="min-w-0 flex-1 leading-relaxed">
                   <TaskChip task={row.task} />
@@ -231,7 +249,11 @@ export const TicketCard = memo(function TicketCard({
   const [upgrading, setUpgrading] = useState(false);
   if (snapshot.data === undefined) {
     // Not read yet, or not readable: the card's words, so it never vanishes from the conversation.
-    return <p className="text-xs text-muted-foreground">Card · {cardLine(card)}</p>;
+    return (
+      <p className="text-xs text-muted-foreground">
+        {cardsText("cardLine", { line: cardLine(card) })}
+      </p>
+    );
   }
   const panel = snapshot.data;
   const subjects = panel.table.subjects ?? [];

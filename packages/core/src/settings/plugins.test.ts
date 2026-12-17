@@ -7,8 +7,8 @@ import { MARKETPLACES_VIEW, REFERENCE_VIEW } from "@overlord/api/testing/plugins
 import { describe, expect, it } from "vitest";
 import {
   ALL_PLUGIN_SOURCES,
-  DEV_FOLDER,
-  NPM_OR_LINK,
+  devFolder,
+  npmOrLink,
   outcomeText,
   type PluginEntry,
   pluginEntries,
@@ -78,10 +78,10 @@ describe("the plugins list", () => {
     } as PluginView;
     const entries = pluginEntries({ marketplaces: [], offered: null }, [dev, npm]);
     expect(entries).toMatchObject([
-      { from: DEV_FOLDER, managed: false, on: true },
-      { from: NPM_OR_LINK, managed: true, on: false },
+      { from: devFolder(), managed: false, on: true },
+      { from: npmOrLink(), managed: true, on: false },
     ]);
-    expect(pluginSources(entries)).toEqual([DEV_FOLDER, NPM_OR_LINK]);
+    expect(pluginSources(entries)).toEqual([devFolder(), npmOrLink()]);
   });
 
   it("filters by source and by every word of the name, description or source, whatever the case", () => {

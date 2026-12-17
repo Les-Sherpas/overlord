@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { usePageKeys, useSingleKeys } from "@/lib/keys";
 import { useMediaQuery } from "@/lib/media";
 import { COMPACT_ICON } from "./compact";
+import { tableText } from "./table.i18n";
 
 /**
  * The search box: `/` focuses it from anywhere on the page; Escape clears it, and on an empty box leaves it. On a touch
@@ -52,7 +53,7 @@ export function Search({
     <>
       {/* Drawn only on a compact bar while the search is folded: the way in there, for the pointer and the keyboard. */}
       <Button
-        aria-label="Search"
+        aria-label={tableText("search")}
         className={cn("@3xl/toolbar:hidden group-data-[search=open]/bar:hidden", COMPACT_ICON)}
         onClick={openAndFocus}
         ref={magnifier}
@@ -71,7 +72,7 @@ export function Search({
         />
         <Input
           aria-keyshortcuts={slash ? "/" : undefined}
-          aria-label="Search"
+          aria-label={tableText("search")}
           className="pl-8"
           onBlur={() => {
             if (typed === "") {
@@ -104,7 +105,7 @@ export function Search({
         />
       </div>
       <Button
-        aria-label="Close search"
+        aria-label={tableText("closeSearch")}
         className={cn(
           "hidden @max-3xl/toolbar:group-data-[search=open]/bar:inline-flex",
           COMPACT_ICON,

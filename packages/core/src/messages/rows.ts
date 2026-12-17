@@ -1,4 +1,5 @@
 import type { TodoListed } from "@overlord/api/client/types.gen";
+import { messageRowsText } from "./rows.i18n";
 
 /**
  * Where a message stands for the user: `answer` it still waits on a reply; `answered` it was handled (its todo is done,
@@ -9,11 +10,10 @@ export type MessageState = "answer" | "answered" | "ignored";
 /** The states in the order the Messages page groups them: what waits on a reply first. */
 export const MESSAGE_STATES: readonly MessageState[] = ["answer", "answered", "ignored"];
 
-export const MESSAGE_STATE_LABELS: Readonly<Record<MessageState, string>> = {
-  answer: "To answer",
-  answered: "Answered",
-  ignored: "Ignored",
-};
+/** A state as the Messages page says it, in the panel's language. */
+export function messageStateLabel(state: MessageState): string {
+  return messageRowsText(state);
+}
 
 /** The follow-up kinds that carry a reply to the sender: once one is done, the message was answered. */
 const REPLY_KINDS: readonly string[] = ["decision", "commitment", "done"];

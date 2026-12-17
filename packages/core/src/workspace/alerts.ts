@@ -1,9 +1,11 @@
 import type { Snapshot } from "@overlord/api/client/types.gen";
 import { workSessions } from "@overlord/api/snapshot";
 import type { Vocab } from "@overlord/api/vocab";
+import { inLanguage, locale } from "../i18n/language";
 import { stopReason } from "../sessions/status";
 import { taskOfSession } from "../sessions/taskOfSession";
 import { word } from "../vocab";
+import { alertsText } from "./alerts.i18n";
 
 /** What the main session is asked to do about an alert: the verb and its object ("restart Gus"), and the message it gets. */
 export type Remedy = {
@@ -42,9 +44,11 @@ function unrecordedAlerts(snapshot: Snapshot): Omit<Alert, "tasks">[] {
     detail: null,
     keys: [`unrecorded:${ghost.name}`],
     remedy: null,
-    short: `${ghost.name} has no record`,
-    what: `${ghost.name} runs with no session record`,
-    why: `${ghost.reason === "retired" ? "its sessions row is retired" : "its sessions row was deleted"}, so it can do nothing: every call it makes is refused`,
+    short: alertsText("hasNoRecord", { name: ghost.name }),
+    what: alertsText("unrecordedWhat", { name: ghost.name }),
+    why: alertsText("unrecordedWhy", {
+      reason: alertsText(ghost.reason === "retired" ? "retired" : "deleted"),
+    }),
   }));
 }
 
@@ -59,15 +63,14 @@ export function downSessions(snapshot: Snapshot): ReadonlySet<string> {
 
 /** "Gus", "Gus and Hal", "Gus, Hal and Ivy". */
 export function listed(items: readonly string[]): string {
-  return items.length < 2
-    ? (items[0] ?? "")
-    : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+  const at = locale();
+  // English lists with no comma before "and", as en-GB writes them.
+  return new Intl.ListFormat(at === "en" ? "en-GB" : at, { type: "conjunction" }).format(items);
 }
 
 /** What a stop means for the owner, after its reason: "its session ended, so it takes no work and answers no messages". */
 export function stoppedWhy(how: "ended" | "not-running", count = 1): string {
-  const one = count === 1;
-  return `${stopReason(how, count)}, so ${one ? "it takes" : "they take"} no work and ${one ? "answers" : "answer"} no messages`;
+  return alertsText("stoppedWhy", { n: count, reason: stopReason(how, count) });
 }
 
 /**
@@ -81,8 +84,13 @@ export function stoppedRemedy(
   const names = listed(sessions);
   const one = sessions.length === 1;
   return {
-    message: `${names} stopped: ${stopReason(how, sessions.length)}. Restart ${one ? "it" : "them"}.`,
-    verb: `restart ${names}`,
+    // i18n-ignore: the request the main session reads, not the panel's text
+    message: inLanguage(
+      "en",
+      () =>
+        `${listed(sessions)} stopped: ${stopReason(how, sessions.length)}. Restart ${one ? "it" : "them"}.`,
+    ),
+    verb: alertsText("restart", { names }),
   };
 }
 
@@ -108,25 +116,26 @@ export function readAlerts(snapshot: Snapshot, v: Vocab): Alert[] {
       detail: null,
       keys: gone.map((a) => `pane:${a.name}`),
       remedy: stoppedRemedy(stopped),
-      short: `${listed(stopped)} stopped`,
+      short: alertsText("stoppedShort", { names: listed(stopped) }),
       // The vocabulary's "pane gone" is the operator's word; the owner sees what the ticket rows say.
-      what: "stopped",
+      what: alertsText("stopped"),
       why: stoppedWhy("ended", gone.length),
     });
   }
   for (const incident of snapshot.status?.incidents ?? []) {
-    const model = incident.model ?? "its model";
+    const model = incident.model ?? alertsText("itsModel");
     found.push({
       sessions: [incident.session],
       detail: incident.error,
       keys: [`incident:${incident.session}:${incident.since ?? ""}`],
       remedy: {
+        // i18n-ignore: the request the main session reads, not the panel's text
         message: `${incident.session} is ${word(v, "alert.stuck")} ${model}: the provider answers "${incident.error}". Switch ${incident.session} to a model that works so it can carry on.`,
-        verb: `switch ${incident.session}'s model`,
+        verb: alertsText("switchModel", { name: incident.session }),
       },
-      short: `${incident.session} stuck`,
-      what: `${word(v, "alert.stuck")} ${model}`,
-      why: "the model's provider keeps failing its requests, so it can't work",
+      short: alertsText("stuck", { name: incident.session }),
+      what: alertsText("stuckOn", { model, stuck: word(v, "alert.stuck") }),
+      why: alertsText("incidentWhy"),
     });
   }
   for (const host of snapshot.host_alerts) {

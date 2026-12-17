@@ -4,6 +4,7 @@ import { type UserApprovalCard, userApprovalCards } from "../approvals/approvals
 import { parseAsk } from "../asks/parseForm";
 import { type ApprovalCardView, approvalCards } from "../node/approval";
 import { word } from "../vocab";
+import { waitingText } from "./waiting.i18n";
 
 /** The names of the workspace's sessions, its main session's included: whose asks and approvals wait on the owner. */
 export function workspaceSessions(panel: Snapshot): string[] {
@@ -104,7 +105,9 @@ export function questionsWaiting({
     asks,
     count,
     label:
-      count === asks.length ? word(panel.vocab, "ask", { count }) : count === 1 ? "item" : "items",
+      count === asks.length
+        ? word(panel.vocab, "ask", { count })
+        : waitingText("items", { n: count }),
     nodes: nodeCards,
     requested,
     users: userCards,

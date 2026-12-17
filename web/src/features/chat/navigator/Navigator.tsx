@@ -26,6 +26,7 @@ import { Contents, lineTitle } from "./Contents";
 import { Legend } from "./kinds";
 import { MINIMAP_MAX, MINIMAP_MIN, Minimap } from "./Minimap";
 import { jumpTo, useLogLayout, useScrollTop } from "./measureLog";
+import { navigatorText } from "./navigator.i18n";
 
 /** The room the contents keep from the panel's left edge, and from the reading column on their right. */
 export const NAV_EDGE = 12;
@@ -264,7 +265,7 @@ export function Navigator({
     return (
       <m.nav
         animate={{ opacity: 1, x: 0 }}
-        aria-label="Conversation navigator"
+        aria-label={navigatorText("navigator")}
         className="absolute top-0 z-float flex flex-col"
         exit={{
           opacity: 0,
@@ -337,7 +338,7 @@ function ContentsSheet({
   return (
     <>
       <Button
-        aria-label="Contents of the conversation"
+        aria-label={navigatorText("contentsOf")}
         className="absolute bottom-3 left-3 z-float rounded-md shadow-md pointer-coarse:size-11"
         onClick={() => setOpen(true)}
         size="icon-sm"
@@ -348,8 +349,8 @@ function ContentsSheet({
       <Sheet onOpenChange={setOpen} open={open}>
         <SheetContent className="max-h-[80dvh] gap-2 pb-4" side="bottom">
           <SheetHeader>
-            <SheetTitle>Contents</SheetTitle>
-            <SheetDescription>Tap a line to jump to it.</SheetDescription>
+            <SheetTitle>{navigatorText("contents")}</SheetTitle>
+            <SheetDescription>{navigatorText("tap")}</SheetDescription>
           </SheetHeader>
           <Contents
             className="max-h-[50dvh] px-2"

@@ -28,7 +28,7 @@ function renderDialog(onOpenChange = vi.fn()) {
   render(
     <QueryClientProvider client={queryClient}>
       <PluginList />
-      <ConsentDialog onOpenChange={onOpenChange} open plugin={PLUGIN} />
+      <ConsentDialog onOpenChange={onOpenChange} open plugin={PLUGIN} vocab={{}} />
     </QueryClientProvider>,
   );
   return { onOpenChange, queryClient };
@@ -62,7 +62,7 @@ describe("ConsentDialog", () => {
     }
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <ConsentDialog onOpenChange={vi.fn()} open plugin={plugin} />
+        <ConsentDialog onOpenChange={vi.fn()} open plugin={plugin} vocab={{}} />
       </QueryClientProvider>,
     );
     expect(screen.getByText(/asks for nothing beyond its name/u)).toBeTruthy();

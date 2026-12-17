@@ -7,6 +7,7 @@ import type { Vocab } from "@overlord/api/vocab";
 import { weekly } from "../chantiers/weekly";
 import type { ScreenEntry } from "../plugins/registry";
 import { word } from "../vocab";
+import { cardsText } from "./cards.i18n";
 import type { DashboardItem } from "./items";
 import { rowsOfSize, type Size } from "./layout";
 import {
@@ -52,8 +53,13 @@ export function defaultSize(card: DashboardCard): Size {
   return { h: card.kind === "plugin" ? rowsOfSize(card.screen.card?.size) : 2, w: 2 };
 }
 
-function counted(parts: readonly [number, string][]): string[] {
-  return parts.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);
+type CountKey = Parameters<typeof cardsText>[0];
+
+function counted(
+  parts: readonly [number, CountKey][],
+  params: Record<string, string> = {},
+): string[] {
+  return parts.filter(([n]) => n > 0).map(([n, key]) => cardsText(key, { ...params, n }));
 }
 
 /** The cards to draw now, in order; empty when there is nothing to say and no plugin card. */
@@ -74,11 +80,13 @@ export function dashboardCards(
       item: {
         facts:
           chantiers.error === undefined
-            ? chantiers.chantiers.map((c) => `${c.title}: ${c.steps.length} to do`)
-            : [`the chantiers file cannot be read: ${chantiers.error}`],
+            ? chantiers.chantiers.map((c) =>
+                cardsText("chantierSteps", { n: c.steps.length, title: c.title }),
+              )
+            : [cardsText("unreadable", { error: chantiers.error })],
         kind: "card",
         ref: "chantiers",
-        title: "Chantiers",
+        title: cardsText("chantiers"),
       },
       kind: "chantiers",
       titles: chantiers.titles,
@@ -90,15 +98,21 @@ export function dashboardCards(
     cards.push({
       item: {
         facts: [
-          `${open} open`,
+          cardsText("open", { n: open }),
           ...counted([
             [mix.down, "down"],
             [mix.stuck, "stuck"],
-            [mix.asking, "asking you"],
+            [mix.asking, "asking"],
             [mix.working, "working"],
             [mix.waiting, "waiting"],
           ]),
-          ...mix.trouble.map((t) => `${t.down ? "down" : "stuck"}: ${t.title} (${t.slug})`),
+          ...mix.trouble.map((t) =>
+            cardsText("trouble", {
+              slug: t.slug,
+              state: cardsText(t.down ? "troubleDown" : "troubleStuck"),
+              title: t.title,
+            }),
+          ),
         ],
         kind: "card",
         ref: "tasks",
@@ -115,10 +129,10 @@ export function dashboardCards(
     cards.push({
       days,
       item: {
-        facts: [`${closed} done and ${opened} opened in the last 7 days`],
+        facts: [cardsText("week", { closed, opened })],
         kind: "card",
         ref: "week",
-        title: "This week",
+        title: cardsText("thisWeek"),
       },
       kind: "week",
     });
@@ -129,12 +143,16 @@ export function dashboardCards(
       chantiers,
       item: {
         facts: [
-          ...report.doing.map((c) => `in progress, ${c.title}: ${c.steps.join("; ")}`),
-          ...report.done.map((c) => `done this week, ${c.title}: ${c.steps.join("; ")}`),
+          ...report.doing.map((c) =>
+            cardsText("doing", { steps: c.steps.join(cardsText("stepSeparator")), title: c.title }),
+          ),
+          ...report.done.map((c) =>
+            cardsText("done", { steps: c.steps.join(cardsText("stepSeparator")), title: c.title }),
+          ),
         ],
         kind: "card",
         ref: "weekly",
-        title: "Weekly",
+        title: cardsText("weekly"),
       },
       kind: "weekly",
       now,
@@ -144,16 +162,19 @@ export function dashboardCards(
   if (inQueue(merge) + merge.merged > 0 || (merge.reviews ?? 0) > 0) {
     cards.push({
       item: {
-        facts: counted([
-          [merge.preparing, "preparing"],
-          [merge.ready, "ready"],
-          [merge.merging, "merging"],
-          [merge.merged, "merged"],
-          [merge.reviews ?? 0, "reviews waiting for a reviewer"],
-        ]),
+        facts: counted(
+          [
+            [merge.preparing, "preparing"],
+            [merge.ready, "ready"],
+            [merge.merging, "merging"],
+            [merge.merged, "merged"],
+            [merge.reviews ?? 0, "reviews"],
+          ],
+          { reviewer: word(vocab, "reviewer") },
+        ),
         kind: "card",
         ref: "merge",
-        title: "Merge queue",
+        title: cardsText("mergeQueue"),
       },
       kind: "merge",
       mix: merge,
@@ -162,7 +183,7 @@ export function dashboardCards(
   for (const screen of plugins) {
     cards.push({
       item: {
-        facts: [`a card of the plugin ${screen.pluginId}`],
+        facts: [cardsText("plugin", { plugin: screen.pluginId })],
         kind: "card",
         ref: `${screen.pluginId}/${screen.screenId}`,
         title: screen.title,

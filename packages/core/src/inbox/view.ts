@@ -3,6 +3,7 @@ import { MESSAGE_SOURCES } from "@overlord/api/messages";
 import { sameFilters } from "../table/filters";
 import type { View } from "../table/view";
 import { BANDS } from "./bands";
+import { viewText } from "./view.i18n";
 
 /**
  * The Inbox's view with nothing in its URL: every todo the user can act on (needs them, in hand, later), the closed ones
@@ -63,6 +64,8 @@ export function shownCount(
   if (hidden === 0) {
     return shown;
   }
-  const which = out.length === 1 && out[0] === "closed" ? "closed" : "in other bands";
-  return `${shown} · ${hidden} ${which} hidden`;
+  return viewText(out.length === 1 && out[0] === "closed" ? "hiddenClosed" : "hiddenOther", {
+    hidden,
+    shown,
+  });
 }

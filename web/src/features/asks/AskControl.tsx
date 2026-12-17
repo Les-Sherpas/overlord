@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NATIVE_SELECT } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
+import { askControlText } from "./AskControl.i18n";
 
 /** One choice row: at least 28px tall at the desk, 44px under a finger, its text wrapping beside the box. */
 const CHOICE_ROW =
@@ -38,7 +39,7 @@ function Label({ control }: { readonly control: ChoiceControl }) {
     <>
       {control.label}
       {control.required ? <span aria-hidden="true"> *</span> : null}
-      {control.required ? <span className="sr-only"> (required)</span> : null}
+      {control.required ? <span className="sr-only">{askControlText("required")}</span> : null}
     </>
   );
 }
@@ -75,7 +76,7 @@ function SelectControl({
   session,
 }: ControlProps<ChoiceControl> & { readonly session: string }) {
   const picked = control.choices.findIndex((c) => c.checked);
-  const prompt = control.choices.find((c) => c.value === "")?.label || "Choose…";
+  const prompt = control.choices.find((c) => c.value === "")?.label || askControlText("choose");
   const answered = picked >= 0 && control.choices[picked]?.value !== "";
   const preset = control.preset === true && !disabled;
   const ids = useFieldIds({ error: problem !== null, hint: preset });
@@ -129,7 +130,7 @@ function SelectControl({
           ),
         )}
       </select>
-      {preset ? <Hint id={ids.hintId}>{`Preset by ${session}'s form; check it.`}</Hint> : null}
+      {preset ? <Hint id={ids.hintId}>{askControlText("preset", { session })}</Hint> : null}
       <Problem id={ids.errorId} problem={problem} />
     </div>
   );
@@ -165,7 +166,7 @@ function OtherChoice({
           listed options' own sit. Typing in the field still checks it. */}
       <label className="mt-2 flex shrink-0 pointer-coarse:-my-0.5 pointer-coarse:-ml-3.5 pointer-coarse:mt-0 pointer-coarse:h-11 pointer-coarse:w-11 pointer-coarse:items-center pointer-coarse:justify-center">
         <input
-          aria-label="Other"
+          aria-label={askControlText("other")}
           checked={other.checked}
           className="size-4 accent-primary"
           disabled={disabled}
@@ -176,11 +177,11 @@ function OtherChoice({
         />
       </label>
       <Input
-        aria-label={`${control.label}: other answer`}
+        aria-label={askControlText("otherAnswer", { label: control.label })}
         className="h-7 min-w-0 flex-1 pointer-coarse:h-11"
         disabled={disabled}
         onChange={(e) => set({ checked: e.target.value.trim() !== "", text: e.target.value })}
-        placeholder="Other…"
+        placeholder={askControlText("otherPlaceholder")}
         value={other.text}
       />
     </div>
@@ -225,10 +226,11 @@ function CardView({ control, disabled, onChange }: Omit<ControlProps<CardControl
           onClick={() => set(false)}
           size="sm"
           type="button"
+          // i18n-ignore: button variants
           variant={control.value === false ? "destructive" : "outline"}
         >
           <XIcon aria-hidden="true" />
-          No
+          {askControlText("no")}
         </Button>
         <Button
           aria-pressed={control.value === true}
@@ -237,13 +239,14 @@ function CardView({ control, disabled, onChange }: Omit<ControlProps<CardControl
           onClick={() => set(true)}
           size="sm"
           type="button"
+          // i18n-ignore: button variants
           variant={control.value === true ? "default" : "outline"}
         >
           <CheckIcon aria-hidden="true" />
-          Yes
+          {askControlText("yes")}
         </Button>
         <span className="self-center text-xs text-muted-foreground max-sm:hidden">
-          {control.value === null ? "← No · Yes →" : "Press again to skip"}
+          {askControlText(control.value === null ? "keys" : "pressAgain")}
         </span>
       </div>
     </fieldset>
@@ -262,6 +265,7 @@ function ChoiceGroup({ control, problem, disabled, onChange }: ControlProps<Choi
       disabled={disabled}
       // A radio group is one answer; a checkbox group stays a plain group. Either says "required" in its legend,
       // since the visible star is hidden from assistive technology.
+      // i18n-ignore: an ARIA role
       role={control.multi ? undefined : "radiogroup"}
     >
       <legend className={cn("mb-1 font-medium", WRAP, disabled ? "text-muted-foreground" : null)}>
@@ -316,8 +320,8 @@ function hintOf(control: FieldControl): string | null {
     return null;
   }
   return control.value.length < cap * 0.8
-    ? `Up to ${cap} characters`
-    : `${control.value.length} of ${cap} characters`;
+    ? askControlText("upTo", { cap })
+    : askControlText("count", { cap, length: control.value.length });
 }
 
 /** A typed field. */

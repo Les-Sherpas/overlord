@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { ListColumn, ListTable } from "./listTypes";
+import { tableText } from "./table.i18n";
 
 /** A value as a column's menus and chips name it. */
 export function valueText<T extends RowData>(column: ListColumn<T>, value: string): ReactNode {
@@ -146,7 +147,7 @@ export function FilterChip<T extends RowData>({
         </DropdownMenuContent>
       </DropdownMenu>
       <button
-        aria-label={`Remove the ${label} filter`}
+        aria-label={tableText("removeFilter", { label })}
         className="inline-flex h-full items-center rounded-r-lg pr-2 pl-1 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
         onClick={() => setFilter(column.id, [])}
         type="button"
@@ -189,7 +190,7 @@ export function FilteredLine<T extends RowData>({
     <div className="-mb-2 flex h-8 min-w-0 items-center gap-1 text-sm text-muted-foreground">
       <p className="flex min-w-0 flex-1 items-center gap-1">
         <span className="min-w-0 truncate">
-          Filtered:{" "}
+          {tableText("filtered")}{" "}
           {values.map((v, i) => (
             <Fragment key={v.key}>
               {i === 0 ? "" : ", "}
@@ -200,7 +201,7 @@ export function FilteredLine<T extends RowData>({
         <span className="shrink-0 whitespace-nowrap tabular-nums">· {count}</span>
       </p>
       <button
-        aria-label="Clear filters"
+        aria-label={tableText("clearFilters")}
         className="relative inline-flex size-8 shrink-0 items-center justify-center rounded-md hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none after:absolute after:-inset-1.5"
         onClick={onClear}
         type="button"

@@ -7,6 +7,7 @@ import { useId } from "react";
 import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import { ConfirmChange } from "./ConfirmChange";
+import { partFieldsText } from "./partFields.i18n";
 import { sessionsWord } from "./sessionsWord";
 
 /** Who a part's save reaches, as its editor says it before the save: the roles reading it and their sessions. */
@@ -35,19 +36,21 @@ export function SharedPanel({ readers }: { readonly readers: Readers }) {
     readers.fork === null ? null : (readers.titles[readers.fork.role] ?? readers.fork.role);
   return (
     <section
-      aria-label="This part is shared"
+      aria-label={partFieldsText("shared")}
       className="flex flex-col gap-1.5 rounded-md border bg-muted/40 px-3 py-2"
     >
       <p className="text-pretty text-xs">
-        This part is shared: saving changes it for {n === 1 ? "1 role" : `${n} roles`} (
-        {namedRoles(readers.roles, readers.titles)}) and their {sessionsWord(readers.sessions)}. You
-        confirm who it reaches before it is saved.
+        {partFieldsText("sharedBody", {
+          n,
+          names: namedRoles(readers.roles, readers.titles),
+          sessions: sessionsWord(readers.sessions),
+        })}
       </p>
       {readers.fork === null || role === null ? null : (
         <p className="flex flex-wrap items-center gap-x-2 text-muted-foreground text-xs">
-          Change it only for {role} instead?
+          {partFieldsText("changeOnlyFor", { role })}
           <Button onClick={readers.fork.start} size="xs" variant="outline">
-            Fork for {role}
+            {partFieldsText("forkFor", { role })}
           </Button>
         </p>
       )}
@@ -69,20 +72,17 @@ export function DraftMoved({
   readonly onDrop: () => void;
 }) {
   return (
-    <Callout className="max-w-none" title="Changed since you opened it" tone="fault">
-      <p>
-        This text was saved elsewhere (another tab, or someone else) since you started editing it,
-        and saving yours would replace it. It reads now:
-      </p>
+    <Callout className="max-w-none" title={partFieldsText("changedSince")} tone="fault">
+      <p>{partFieldsText("movedBody")}</p>
       <pre className="my-1.5 max-h-48 overflow-auto whitespace-pre-wrap rounded-md border bg-muted p-2 font-mono text-foreground text-xs leading-relaxed">
-        {current.trim() === "" ? "(empty)" : current.trim()}
+        {current.trim() === "" ? partFieldsText("empty") : current.trim()}
       </pre>
       <div className="flex flex-wrap gap-2">
         <Button onClick={onReapply} size="sm" variant="outline">
-          Reapply my edit
+          {partFieldsText("reapply")}
         </Button>
         <Button onClick={onDrop} size="sm" variant="ghost">
-          Drop my edit
+          {partFieldsText("drop")}
         </Button>
       </div>
     </Callout>
@@ -109,7 +109,7 @@ export function useField({
   ];
   const problem =
     said.length === 0 ? null : (
-      <Callout className="max-w-none" id={errorId} title="Not saved" tone="fault">
+      <Callout className="max-w-none" id={errorId} title={partFieldsText("notSaved")} tone="fault">
         {said.length === 1 ? (
           said[0]
         ) : (

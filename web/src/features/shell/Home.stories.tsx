@@ -2,8 +2,11 @@ import type { AskJson, NodeApproval, Snapshot, UserApproval } from "@overlord/ap
 import { StreamStateContext } from "@overlord/api/shell/useChangeStream";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
+import type { Vocab } from "@overlord/api/vocab";
 import type { MainState } from "@overlord/core/shell/mainState";
+import { railText } from "@overlord/core/shell/rail.i18n";
 import type { RailLink } from "@overlord/core/shell/useShell";
+import { word } from "@overlord/core/vocab";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect } from "react";
 import { expect, fn, waitFor } from "storybook/test";
@@ -31,14 +34,39 @@ const SNAPSHOT: Snapshot = snapshotOf({
 /** Idle, as the chat's status says it: the tab and the head never disagree. */
 const MAIN: MainState = { asks: 1, name: "Lead", state: "Idle", tone: "idle" };
 
-const LINKS: readonly RailLink[] = [
-  { alarm: 1, count: 3, label: "Tasks", tip: null, to: "/tasks", words: null },
-  { alarm: 0, count: 2, label: "Messages", tip: null, to: "/messages", words: null },
-  { alarm: 0, count: 3, label: "Notes", tip: null, to: "/notes", words: null },
-  { alarm: 0, count: 1, label: "Processes", tip: null, to: "/processes", words: null },
-  { alarm: 0, count: 2, label: "Roles & jobs", tip: null, to: "/roles", words: null },
-  { alarm: 0, count: null, label: "Schedules", tip: null, to: "/schedules", words: null },
-];
+/** The rail's links in the toolbar's language, worded as `useShell` words them: a function, read when the story draws. */
+const links = (): readonly RailLink[] => {
+  const vocab = fixture.vocab as Vocab;
+  return [
+    {
+      alarm: 1,
+      count: 3,
+      label: word(vocab, "ticket", { many: true, sentence: true }),
+      tip: null,
+      to: "/tasks",
+      words: null,
+    },
+    { alarm: 0, count: 2, label: railText("messages"), tip: null, to: "/messages", words: null },
+    { alarm: 0, count: 3, label: railText("notes"), tip: null, to: "/notes", words: null },
+    { alarm: 0, count: 1, label: railText("processes"), tip: null, to: "/processes", words: null },
+    {
+      alarm: 0,
+      count: 2,
+      label: word(vocab, "special-roles", { many: true, sentence: true }),
+      tip: null,
+      to: "/roles",
+      words: null,
+    },
+    {
+      alarm: 0,
+      count: null,
+      label: railText("schedules"),
+      tip: null,
+      to: "/schedules",
+      words: null,
+    },
+  ];
+};
 
 function say(role: "user" | "assistant" | "thinking", key: string, text: string, at: number) {
   return { at, id: null, key, role, text, ts: null };
@@ -125,7 +153,7 @@ function Window({
         <div className="relative flex min-h-0 w-full flex-1">
           <SidebarRailPanel
             child={null}
-            links={LINKS}
+            links={links()}
             main={MAIN}
             mainWord="Lead"
             onHome
@@ -150,7 +178,7 @@ function Window({
         {phone ? (
           <TabBar
             home
-            links={LINKS}
+            links={links()}
             main={MAIN}
             mainWord="Lead"
             pathname="/"

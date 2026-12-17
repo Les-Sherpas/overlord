@@ -34,6 +34,7 @@ type Face = {
 /** The family names `index.css` stacks for each choice. */
 const FACES: Readonly<Record<"atkinson" | "literata", Face>> = {
   atkinson: {
+    // i18n-ignore: a font family name
     family: "Atkinson Hyperlegible Next Variable",
     files: [
       { range: LATIN, style: "normal", url: atkinson },
@@ -44,6 +45,7 @@ const FACES: Readonly<Record<"atkinson" | "literata", Face>> = {
     weight: "200 800",
   },
   literata: {
+    // i18n-ignore: a font family name
     family: "Literata Variable",
     files: [
       { range: LATIN, style: "normal", url: literata },

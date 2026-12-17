@@ -22,6 +22,7 @@ import { PartList } from "./PartList";
 import { PluginsPane } from "./PluginsPane";
 import { PART_HEADING } from "./Row";
 import { type Reveal, RolesPane } from "./roles/RolesPane";
+import { sectionPaneText } from "./SectionPane.i18n";
 import { Skills } from "./Skills";
 
 function Count({ count }: { readonly count: number }) {
@@ -147,14 +148,14 @@ export function SectionPane({
       ))}
       {group.section === INTEGRATIONS ? (
         <>
-          <Drawn title="MCP servers">
+          <Drawn title={sectionPaneText("mcpServers")}>
             <McpServers />
           </Drawn>
-          <Drawn title="Skills">
+          <Drawn title={sectionPaneText("skills")}>
             <Skills onSection={onSection} />
           </Drawn>
           <PluginsPane onSection={onSection} project={project} />
-          <Drawn title="Marketplaces">
+          <Drawn title={sectionPaneText("marketplaces")}>
             <MarketplacesPane project={project} />
           </Drawn>
         </>

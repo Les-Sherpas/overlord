@@ -2,6 +2,7 @@ import type { NodeApproval, UserApproval } from "@overlord/api/client/types.gen"
 import { cardView } from "../node/approval";
 import type { NoticeKind } from "../notify/notify";
 import { userApprovalCardView } from "./approvals";
+import { approvalsText } from "./approvals.i18n";
 
 /**
  * What came of an approval once it leaves the Brief: an approval shows there only while it waits, and its
@@ -64,7 +65,10 @@ function seenOf(users: readonly UserApproval[], nodes: readonly NodeApproval[]):
           body: card.outcome ?? "",
           kind: TONE_KIND[card.status.tone],
           session: a.requester_kind === "session" ? a.requester : undefined,
-          title: `${a.verb} #${a.id}: ${card.status.word.toLowerCase()}`,
+          title: approvalsText("outcomeTitle", {
+            status: card.status.word.toLowerCase(),
+            what: `${a.verb} #${a.id}`,
+          }),
         };
       },
       state: a.state,
@@ -78,7 +82,10 @@ function seenOf(users: readonly UserApproval[], nodes: readonly NodeApproval[]):
           body: card.outcome ?? "",
           kind: TONE_KIND[card.status.tone],
           session: a.session,
-          title: `${card.title}: ${card.status.word.toLowerCase()}`,
+          title: approvalsText("outcomeTitle", {
+            status: card.status.word.toLowerCase(),
+            what: card.title,
+          }),
         };
       },
       state: a.state,

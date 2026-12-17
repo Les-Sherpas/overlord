@@ -10,6 +10,7 @@ import {
 } from "@overlord/core/settings/access";
 import { useAccessCatalog } from "@overlord/core/settings/accessCatalog";
 import { type ControlProps, useField } from "@overlord/core/settings/control";
+import { capitalise } from "@overlord/core/text";
 import { useId } from "react";
 import {
   Combobox,
@@ -29,14 +30,23 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { controlsText } from "./controls.i18n";
 
 type Choice = { readonly name: string; readonly typed?: true };
 
-const MODES: readonly { readonly value: AccessMode; readonly label: (many: string) => string }[] = [
-  { label: (many) => `Every ${many === "servers" ? "server" : "skill"}`, value: "all" },
-  { label: () => "Only the ones I pick", value: "only" },
-  { label: () => "Every one but the ones I pick", value: "except" },
-];
+const MODES: readonly AccessMode[] = ["all", "only", "except"];
+
+/** A mode's label: `all` says every entry of the kind. */
+function modeLabel(mode: AccessMode, every: string): string {
+  switch (mode) {
+    case "all":
+      return capitalise(every);
+    case "only":
+      return controlsText("onlyPicked");
+    case "except":
+      return controlsText("allButPicked");
+  }
+}
 
 /**
  * The MCP servers or skills a role starts with: a mode (everything, only some, everything but some) and, for the
@@ -75,15 +85,15 @@ export function AccessControl({
   };
   const hint =
     access.mode !== "all" && access.names.length === 0
-      ? `Pick at least one ${words.one}: until then every ${words.one} is allowed.`
+      ? controlsText("pickAtLeast", { every: words.every, one: words.one })
       : catalog.error === null
         ? null
-        : `The installed ${words.many} could not be read: ${catalog.error}`;
+        : controlsText("installedUnread", { error: catalog.error, many: words.many });
   return (
     <div className="flex flex-col gap-2">
       <Select
         disabled={disabled}
-        items={MODES.map((m) => ({ label: m.label(words.many), value: m.value }))}
+        items={MODES.map((m) => ({ label: modeLabel(m, words.every), value: m }))}
         onValueChange={(mode: AccessMode | null) => {
           if (mode !== null && mode !== access.mode) {
             change({ mode, names: mode === "all" ? [] : access.names });
@@ -93,21 +103,21 @@ export function AccessControl({
       >
         <SelectTrigger
           aria-describedby={rowIds}
-          aria-label={`${row.label}: which`}
+          aria-label={controlsText("which", { name: row.label })}
           className="w-full"
         >
           <SelectValue className="min-w-0">
             {(value: AccessMode | null) => (
               <span className="truncate">
-                {MODES.find((m) => m.value === value)?.label(words.many)}
+                {value === null ? null : modeLabel(value, words.every)}
               </span>
             )}
           </SelectValue>
         </SelectTrigger>
         <SelectContent>
           {MODES.map((m) => (
-            <SelectItem key={m.value} value={m.value}>
-              {m.label(words.many)}
+            <SelectItem key={m} value={m}>
+              {modeLabel(m, words.every)}
             </SelectItem>
           ))}
         </SelectContent>
@@ -132,26 +142,36 @@ export function AccessControl({
         >
           <ComboboxChips className="w-full" ref={anchor}>
             {access.names.map((name) => (
-              <ComboboxChip key={name} removeLabel={`Remove ${name}`}>
+              <ComboboxChip key={name} removeLabel={controlsText("removeNamed", { name })}>
                 <span className="max-w-48 truncate">{name}</span>
               </ComboboxChip>
             ))}
             <ComboboxChipsInput
               aria-describedby={describedBy(hint !== null && hintId, rowIds)}
-              aria-label={`${row.label}: ${access.mode === "only" ? "allowed" : "kept out"}`}
-              placeholder={access.names.length === 0 ? `Add a ${words.one}…` : "Add…"}
+              aria-label={controlsText(access.mode === "only" ? "namedAllowed" : "namedKeptOut", {
+                name: row.label,
+              })}
+              placeholder={
+                access.names.length === 0
+                  ? controlsText("addOneOf", { a: words.a })
+                  : controlsText("addEllipsis")
+              }
             />
           </ComboboxChips>
           <ComboboxContent anchor={anchor}>
             <ComboboxEmpty>
               {catalog.names === undefined
-                ? `Reading the ${words.many}…`
-                : `No other ${words.many}.`}
+                ? controlsText("readingThe", { many: words.many })
+                : controlsText("noOther", { many: words.many })}
             </ComboboxEmpty>
             <ComboboxList aria-label={row.label}>
               {(c: Choice) => (
-                <ComboboxItem key={`${c.typed === true ? "typed:" : ""}${c.name}`} value={c}>
-                  {c.typed === true ? <span>Add “{c.name}”</span> : <span>{c.name}</span>}
+                <ComboboxItem key={c.typed === true ? `+${c.name}` : c.name} value={c}>
+                  {c.typed === true ? (
+                    <span>{controlsText("addTyped", { name: c.name })}</span>
+                  ) : (
+                    <span>{c.name}</span>
+                  )}
                 </ComboboxItem>
               )}
             </ComboboxList>

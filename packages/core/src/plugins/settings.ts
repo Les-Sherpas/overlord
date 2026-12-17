@@ -3,6 +3,7 @@
  * value it writes. The server checks the same declaration again; this is the immediate reason a field shows.
  */
 import type { SettingDecl } from "@overlord/api/client/types.gen";
+import { pluginSettingsText } from "./settings.i18n";
 
 export type SettingValue = string | number | boolean | null;
 
@@ -25,10 +26,10 @@ export function parseDraft(decl: SettingDecl, draft: string): Parsed {
       return { ok: true, value: null };
     }
     if (decl.max != null && [...draft].length > decl.max) {
-      return { message: `At most ${decl.max} characters.`, ok: false };
+      return { message: pluginSettingsText("atMost", { n: decl.max }), ok: false };
     }
     if (decl.pattern != null && !new RegExp(decl.pattern).test(draft)) {
-      return { message: `Must match ${decl.pattern}.`, ok: false };
+      return { message: pluginSettingsText("mustMatch", { pattern: decl.pattern }), ok: false };
     }
     return { ok: true, value: draft };
   }
@@ -38,13 +39,19 @@ export function parseDraft(decl: SettingDecl, draft: string): Parsed {
     }
     const value = Number(draft);
     if (!Number.isFinite(value) || value < decl.min || value > decl.max) {
-      return { message: `A number from ${decl.min} to ${decl.max}.`, ok: false };
+      return {
+        message: pluginSettingsText("range", { max: decl.max, min: decl.min }),
+        ok: false,
+      };
     }
     const steps = (value - decl.min) / decl.step;
     if (decl.step > 0 && Math.abs(steps - Math.round(steps)) > 1e-9) {
-      return { message: `In steps of ${decl.step} from ${decl.min}.`, ok: false };
+      return {
+        message: pluginSettingsText("steps", { min: decl.min, step: decl.step }),
+        ok: false,
+      };
     }
     return { ok: true, value };
   }
-  return { message: "Not a typed setting.", ok: false };
+  return { message: pluginSettingsText("notTyped"), ok: false };
 }

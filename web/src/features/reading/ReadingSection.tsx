@@ -5,6 +5,7 @@ import { RotateCcwIcon } from "lucide-react";
 import { useId } from "react";
 import { Markdown, NoImage } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
+import { readingSectionText } from "./ReadingSection.i18n";
 import { resetReading, setReading, useReading } from "./reading";
 
 type Option<V extends string> = {
@@ -15,98 +16,69 @@ type Option<V extends string> = {
   readonly spoken: string;
 };
 
-const SIZE_OPTIONS: readonly Option<Reading["size"]>[] = [
-  { label: "XS", spoken: "XS, 14 pixels", value: "xs" },
-  { label: "S", spoken: "S, 15 pixels", value: "s" },
-  { label: "M", spoken: "M, 16 pixels", value: "m" },
-  { label: "L", spoken: "L, 18 pixels", value: "l" },
-  { label: "XL", spoken: "XL, 20 pixels", value: "xl" },
-];
-/** Spoken as the size body text draws at: 13px design × 1.15 × the step's `UI_TEXT_SCALES`, rounded. */
-const UI_SIZE_OPTIONS: readonly Option<Reading["ui"]>[] = [
-  { label: "XS", spoken: "XS, body text 13 pixels", value: "xs" },
-  { label: "S", spoken: "S, body text 14 pixels", value: "s" },
-  { label: "M", spoken: "M, body text 15 pixels", value: "m" },
-  { label: "L", spoken: "L, body text 17 pixels", value: "l" },
-  { label: "XL", spoken: "XL, body text 19 pixels", value: "xl" },
-];
-const SUGGEST_OPTIONS: readonly Option<Reading["suggest"]>[] = [
-  { label: "On", spoken: "On, the empty box proposes the next message", value: "on" },
-  {
-    label: "Off",
-    spoken: "Off, the box proposes nothing and no proposal is requested",
-    value: "off",
-  },
-];
-const WIDTH_OPTIONS: readonly Option<Reading["width"]>[] = [
-  { label: "Narrow", spoken: "Narrow, about 58 characters a line", value: "narrow" },
-  { label: "Normal", spoken: "Normal, about 66 characters a line", value: "normal" },
-  { label: "Wide", spoken: "Wide, about 80 characters a line", value: "wide" },
-  {
-    label: "Fluid",
-    spoken:
-      "Fluid, the text and the message box fill the page beside the navigator and the right pane",
-    value: "fluid",
-  },
-];
-const SPACING_OPTIONS: readonly Option<Reading["spacing"]>[] = [
-  {
-    label: "Tight",
-    spoken: "Tight, shorter lines and no blank line between paragraphs",
-    value: "tight",
-  },
-  { label: "Normal", spoken: "Normal", value: "normal" },
-  {
-    label: "Relaxed",
-    spoken: "Relaxed, taller lines and a blank line between paragraphs",
-    value: "relaxed",
-  },
-];
-const FONT_OPTIONS: readonly Option<Reading["font"]>[] = [
-  {
-    label: "Mono",
-    spoken: "JetBrains Mono, a monospaced face with ligatures, like a terminal",
-    value: "mono",
-  },
-  { label: "Geist", spoken: "Geist, the app's face", value: "geist" },
-  { label: "Atkinson", spoken: "Atkinson Hyperlegible, drawn for low vision", value: "atkinson" },
-  { label: "Literata", spoken: "Literata, a serif for long reading", value: "literata" },
-];
-const NAVIGATOR_OPTIONS: readonly Option<Reading["navigator"]>[] = [
-  { label: "Off", spoken: "Off", value: "off" },
-  {
-    label: "Contents",
-    spoken: "Contents, a short title for each of your messages and the moments that matter",
-    value: "contents",
-  },
-  {
-    label: "Minimap",
-    spoken: "Minimap, the whole conversation in miniature, coloured by kind",
-    value: "minimap",
-  },
-];
+type Text = Parameters<typeof readingSectionText>[0];
 
-const MINIMAP_LOOK_OPTIONS: readonly Option<Reading["minimapLook"]>[] = [
-  { label: "Code", spoken: "Code, lines of text like VS Code's minimap", value: "code" },
-  { label: "Blocks", spoken: "Blocks, one soft block per message", value: "blocks" },
-];
+function option<V extends string>(value: V, label: Text, spoken: Text = label): Option<V> {
+  return { label: readingSectionText(label), spoken: readingSectionText(spoken), value };
+}
 
-const CODE_OPTIONS: readonly Option<Reading["code"]>[] = [
-  {
-    label: "Scroll",
-    spoken: "Scroll, a long line scrolls sideways inside its block",
-    value: "scroll",
-  },
-  { label: "Wrap", spoken: "Wrap, a long line continues on the next line", value: "wrap" },
-];
+const SIZES = [
+  ["xs", "sizeXs"],
+  ["s", "sizeS"],
+  ["m", "sizeM"],
+  ["l", "sizeL"],
+  ["xl", "sizeXl"],
+] as const;
+/** The pixels each size step draws at, chat text then body text: 13px design × 1.15 × the step's `UI_TEXT_SCALES`. */
+const SIZE_PX = [14, 15, 16, 18, 20] as const;
+const UI_SIZE_PX = [13, 14, 15, 17, 19] as const;
 
-const SAMPLE = `A reply reads at this size, width and spacing: the [measure](https://practicaltypography.com/line-length.html) stays near 66 characters a line whatever the size, and \`inline code\` keeps its place in the sentence.
+function sizeOptions(spoken: Text, px: readonly number[]): Option<Reading["size"]>[] {
+  return SIZES.map(([value, key], i) => {
+    const label = readingSectionText(key);
+    return { label, spoken: readingSectionText(spoken, { label, n: px[i] ?? 0 }), value };
+  });
+}
 
-\`\`\`sh
+/** Every control's choices, in the current language. */
+function readingOptions() {
+  return {
+    code: [option("scroll", "scroll", "scrollSpoken"), option("wrap", "wrap", "wrapSpoken")],
+    font: [
+      option("mono", "fontMono", "fontMonoSpoken"),
+      option("geist", "fontGeist", "fontGeistSpoken"),
+      option("atkinson", "fontAtkinson", "fontAtkinsonSpoken"),
+      option("literata", "fontLiterata", "fontLiterataSpoken"),
+    ],
+    minimapLook: [option("code", "code", "codeSpoken"), option("blocks", "blocks", "blocksSpoken")],
+    navigator: [
+      option("off", "off"),
+      option("contents", "contents", "contentsSpoken"),
+      option("minimap", "minimap", "minimapSpoken"),
+    ],
+    size: sizeOptions("sizePixels", SIZE_PX),
+    spacing: [
+      option("tight", "tight", "tightSpoken"),
+      option("normal", "normalSpacing"),
+      option("relaxed", "relaxed", "relaxedSpoken"),
+    ],
+    suggest: [option("on", "on", "onSuggestSpoken"), option("off", "off", "offSuggestSpoken")],
+    ui: sizeOptions("uiSizePixels", UI_SIZE_PX),
+    width: [
+      option("narrow", "narrow", "narrowSpoken"),
+      option("normal", "normal", "normalSpoken"),
+      option("wide", "wide", "wideSpoken"),
+      option("fluid", "fluid", "fluidSpoken"),
+    ],
+  } satisfies { readonly [K in keyof Reading]?: readonly Option<Reading[K]>[] };
+}
+
+// i18n-ignore: a shell sample drawn as code
+const SAMPLE_CODE = `\`\`\`sh
 launchctl kickstart -k gui/$(id -u)/io.spare-cycles.overlord.core && sleep 3 && launchctl print gui/$(id -u)/io.spare-cycles.overlord.core | grep state
-\`\`\`
-
-Le texte français garde ses accents, ses « guillemets » et son œuvre.`;
+\`\`\``;
+// i18n-ignore: a French sample that shows the face's accents in every language
+const SAMPLE_ACCENTS = "Le texte français garde ses accents, ses « guillemets » et son œuvre.";
 
 /** One choice among a few, as a row of segments: a radio group, so the arrow keys move between them. */
 function Segments<V extends string>({
@@ -123,19 +95,21 @@ function Segments<V extends string>({
   readonly onChange: (value: V) => void;
 }) {
   const id = useId();
+  const labelId = `${id}-label`;
+  const hintId = `${id}-hint`;
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2">
       <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="font-medium text-sm" id={`${id}-label`}>
+        <span className="font-medium text-sm" id={labelId}>
           {label}
         </span>
-        <p className="max-w-[32rem] text-pretty text-muted-foreground text-xs" id={`${id}-hint`}>
+        <p className="max-w-[32rem] text-pretty text-muted-foreground text-xs" id={hintId}>
           {hint}
         </p>
       </div>
       <RadioGroup
-        aria-describedby={`${id}-hint`}
-        aria-labelledby={`${id}-label`}
+        aria-describedby={hintId}
+        aria-labelledby={labelId}
         className="flex shrink-0 rounded-lg border border-input bg-card p-0.5"
         onValueChange={(next) => {
           const picked = options.find((o) => o.value === next);
@@ -167,6 +141,8 @@ function Segments<V extends string>({
  */
 export function ReadingSection() {
   const reading = useReading();
+  const options = readingOptions();
+  const t = readingSectionText;
   const changed = (Object.keys(DEFAULT_READING) as (keyof Reading)[]).some(
     (k) => reading[k] !== DEFAULT_READING[k],
   );
@@ -174,85 +150,85 @@ export function ReadingSection() {
     <div className="flex flex-col gap-3">
       <div className="flex flex-col divide-y">
         <Segments
-          hint="The chat's text and the message box's; tool rows and names follow it."
-          label="Chat text size"
+          hint={t("chatSizeHint")}
+          label={t("chatSize")}
           onChange={(size) => setReading({ size })}
-          options={SIZE_OPTIONS}
+          options={options.size}
           value={reading.size}
         />
         <Segments
-          hint="Everything outside the chat's text: navigation, cards, settings, the dashboard. The chat keeps its own size."
-          label="Interface text size"
+          hint={t("uiSizeHint")}
+          label={t("uiSize")}
           onChange={(ui) => setReading({ ui })}
-          options={UI_SIZE_OPTIONS}
+          options={options.ui}
           value={reading.ui}
         />
         <Segments
-          hint="After a turn, the model proposes your next message in grey in the empty box: Tab or → inserts it, Esc or typing dismisses it. Each proposal costs one extra model request."
-          label="Next message"
+          hint={t("nextMessageHint")}
+          label={t("nextMessage")}
           onChange={(suggest) => setReading({ suggest })}
-          options={SUGGEST_OPTIONS}
+          options={options.suggest}
           value={reading.suggest}
         />
         <Segments
-          hint="How long a line of a reply runs; Fluid fills the page beside the navigator and the right pane, the message box too. Tables may be wider."
-          label="Width"
+          hint={t("widthHint")}
+          label={t("width")}
           onChange={(width) => setReading({ width })}
-          options={WIDTH_OPTIONS}
+          options={options.width}
           value={reading.width}
         />
         <Segments
-          hint="Tight sets shorter lines and no blank line between paragraphs; Relaxed sets taller lines and a blank line between them."
-          label="Spacing"
+          hint={t("spacingHint")}
+          label={t("spacing")}
           onChange={(spacing) => setReading({ spacing })}
-          options={SPACING_OPTIONS}
+          options={options.spacing}
           value={reading.spacing}
         />
         <Segments
-          hint="The face replies are set in. Mono (JetBrains Mono, with ligatures) is built in; the others are fetched the first time you choose one."
-          label="Font"
+          hint={t("fontHint")}
+          label={t("font")}
           onChange={(font) => setReading({ font })}
-          options={FONT_OPTIONS}
+          options={options.font}
           value={reading.font}
         />
         <Segments
-          hint="A line of code longer than the column scrolls inside its block, or wraps onto the next line."
-          label="Code blocks"
+          hint={t("codeBlocksHint")}
+          label={t("codeBlocks")}
           onChange={(code) => setReading({ code })}
-          options={CODE_OPTIONS}
+          options={options.code}
           value={reading.code}
         />
         <Segments
-          hint="Beside the conversation on a wide screen, from a button on a phone: your questions, the agent's asks, decisions, problems and what got done, each in its colour."
-          label="Navigator"
+          hint={t("navigatorHint")}
+          label={t("navigator")}
           onChange={(navigator) => setReading({ navigator })}
-          options={NAVIGATOR_OPTIONS}
+          options={options.navigator}
           value={reading.navigator}
         />
         {reading.navigator === "minimap" ? (
           <Segments
-            hint="Code draws each message as lines of text, as VS Code does; Blocks draws one soft block per message."
-            label="Minimap style"
+            hint={t("minimapStyleHint")}
+            label={t("minimapStyle")}
             onChange={(minimapLook) => setReading({ minimapLook })}
-            options={MINIMAP_LOOK_OPTIONS}
+            options={options.minimapLook}
             value={reading.minimapLook}
           />
         ) : null}
       </div>
       <figure className="flex flex-col gap-1.5">
-        <figcaption className="text-muted-foreground text-xs">Sample</figcaption>
+        <figcaption className="text-muted-foreground text-xs">{t("sample")}</figcaption>
         <div className="reading chat-face rounded-xl border bg-reading px-4 py-3 text-(length:--chat-text) leading-(--chat-leading)">
-          <Markdown image={NoImage} text={SAMPLE} />
+          <Markdown
+            image={NoImage}
+            text={`${t("sampleIntro")}\n\n${SAMPLE_CODE}\n\n${SAMPLE_ACCENTS}`}
+          />
         </div>
       </figure>
-      <p className="text-muted-foreground text-xs">
-        Kept in this browser. Your browser's text size and zoom, and an iPhone's text size, scale it
-        too.
-      </p>
+      <p className="text-muted-foreground text-xs">{t("kept")}</p>
       <div>
         <Button disabled={!changed} onClick={resetReading} size="sm" variant="outline">
           <RotateCcwIcon data-icon="inline-start" />
-          Reset to the defaults
+          {t("reset")}
         </Button>
       </div>
     </div>

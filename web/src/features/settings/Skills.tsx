@@ -5,6 +5,7 @@
  */
 
 import type { Skill } from "@overlord/api/client/types.gen";
+import { MainModel } from "@overlord/core/settings/control";
 import { useSkillMarketplaceCount } from "@overlord/core/settings/marketplaces";
 import {
   ALL_SOURCES,
@@ -13,7 +14,8 @@ import {
   toSwitch,
   useSkillsPage,
 } from "@overlord/core/settings/skills";
-import { useState } from "react";
+import { word } from "@overlord/core/vocab";
+import { type ReactNode, useContext, useState } from "react";
 import { Callout } from "@/components/panel/Callout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,6 +30,9 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { ManageMarketplaces } from "./MarketplacesPane";
 import { ROW_LIST } from "./Row";
+import { skillsText } from "./Skills.i18n";
+
+const code = (inner: ReactNode) => <code>{inner}</code>;
 
 /** The filter over the skills: a source, words, and the switch of every shown skill at once. */
 function SkillsFilter({
@@ -48,19 +53,19 @@ function SkillsFilter({
   readonly onAll: (names: string[], enabled: boolean) => void;
 }) {
   const options = [
-    { label: "All sources", value: ALL_SOURCES },
+    { label: skillsText("allSources"), value: ALL_SOURCES },
     ...sources.map((s) => ({ label: s, value: s })),
-    { label: "Built in", value: BUILT_IN_SKILLS },
+    { label: skillsText("builtIn"), value: BUILT_IN_SKILLS },
   ];
   const toOn = toSwitch(shown, true);
   const toOff = toSwitch(shown, false);
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Input
-        aria-label="Filter skills"
+        aria-label={skillsText("filter")}
         className="min-w-40 flex-1"
         onChange={(e) => onQuery(e.target.value)}
-        placeholder="Filter by name or description"
+        placeholder={skillsText("filterPlaceholder")}
         type="search"
         value={query}
       />
@@ -69,7 +74,7 @@ function SkillsFilter({
         onValueChange={(value) => onSource(value ?? ALL_SOURCES)}
         value={source}
       >
-        <SelectTrigger aria-label="Source" className="w-44 max-w-full">
+        <SelectTrigger aria-label={skillsText("source")} className="w-44 max-w-full">
           <SelectValue className="min-w-0">
             {(value: string | null) => (
               <span className="truncate">
@@ -87,22 +92,22 @@ function SkillsFilter({
         </SelectContent>
       </Select>
       <Button
-        aria-label={`Turn on the ${toOn.length} shown skills that are off`}
+        aria-label={skillsText("turnOn", { n: toOn.length })}
         disabled={toOn.length === 0}
         onClick={() => onAll(toOn, true)}
         size="sm"
         variant="outline"
       >
-        All on
+        {skillsText("allOn")}
       </Button>
       <Button
-        aria-label={`Turn off the ${toOff.length} shown skills that are on`}
+        aria-label={skillsText("turnOff", { n: toOff.length })}
         disabled={toOff.length === 0}
         onClick={() => onAll(toOff, false)}
         size="sm"
         variant="outline"
       >
-        All off
+        {skillsText("allOff")}
       </Button>
     </div>
   );
@@ -135,10 +140,10 @@ function SkillRow({
         )}
       </div>
       <Badge className="max-w-32 shrink-0 truncate" variant="secondary">
-        {skill.source ?? "Built in"}
+        {skill.source ?? skillsText("builtIn")}
       </Badge>
       <Switch
-        aria-label={`${skill.name} on`}
+        aria-label={skillsText("on", { name: skill.name })}
         checked={skill.enabled}
         disabled={busy}
         onCheckedChange={onEnabled}
@@ -153,6 +158,7 @@ export function Skills({ onSection }: { readonly onSection: (id: string) => void
   const fromMarketplaces = useSkillMarketplaceCount(skills);
   const [source, setSource] = useState(ALL_SOURCES);
   const [query, setQuery] = useState("");
+  const { vocab } = useContext(MainModel);
   const shown = skills === undefined ? [] : shownSkills(skills, source, query);
   const sourceNames = [
     ...new Set(
@@ -164,48 +170,42 @@ export function Skills({ onSection }: { readonly onSection: (id: string) => void
   return (
     <div className="flex flex-col gap-3">
       <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
-        Skills come from omp: its marketplaces, the cross-agent folder <code>~/.agents/skills</code>
-        , and its built-in skills. Turn off a skill you do not want; a change reaches the sessions
-        started from now on. Add a skill with <code>npx skills add</code> (into{" "}
-        <code>~/.agents/skills</code>), a marketplace or <code>omp skill install</code>; it appears
-        here after the next read. Keep a skill a role needs in Roles, under the role's Access.
+        {skillsText.rich("intro", { code, sessions: word(vocab, "session", { many: true }) })}
       </p>
       <ManageMarketplaces count={fromMarketplaces} onSection={onSection} />
       {dropped.length === 0 ? null : (
         <Callout
-          onDismiss={{ dismiss: page.dismissDropped, label: "Dismiss the dropped skill entries" }}
-          title="Role skill entries dropped"
+          onDismiss={{ dismiss: page.dismissDropped, label: skillsText("dismissDropped") }}
+          title={skillsText("dropped")}
           tone="fault"
         >
-          <p>
-            Skill sources no longer exist, and these role entries named one omp does not know, so
-            they were removed and the role no longer follows them. List skill names in Roles, under
-            the role's Access, instead.
-          </p>
-          <ul aria-label="Dropped skill entries" className="list-disc pl-4">
+          <p>{skillsText("droppedText")}</p>
+          <ul aria-label={skillsText("droppedList")} className="list-disc pl-4">
             {dropped.map((d) => (
               <li key={`${d.workspace}/${d.setting}/${d.entry}`}>
-                <code>{d.entry}</code> in <code>{d.setting}</code> of <code>{d.workspace}</code>
+                {skillsText.rich("droppedEntry", {
+                  entry: <code>{d.entry}</code>,
+                  setting: <code>{d.setting}</code>,
+                  where: <code>{d.workspace}</code>,
+                })}
               </li>
             ))}
           </ul>
         </Callout>
       )}
       {failure === null ? null : (
-        <Callout title="Not done" tone="fault">
+        <Callout title={skillsText("notDone")} tone="fault">
           {failure}
         </Callout>
       )}
       {page.readError !== null ? (
-        <Callout title="Skills not read" tone="fault">
+        <Callout title={skillsText("notRead")} tone="fault">
           {page.readError}
         </Callout>
       ) : skills === undefined ? (
-        <p className="text-muted-foreground text-sm">Reading the skills…</p>
+        <p className="text-muted-foreground text-sm">{skillsText("reading")}</p>
       ) : skills.length === 0 ? (
-        <p className="text-muted-foreground text-sm">
-          No skill yet: add one with <code>npx skills add</code> or <code>omp skill install</code>.
-        </p>
+        <p className="text-muted-foreground text-sm">{skillsText.rich("empty", { code })}</p>
       ) : (
         <div className="flex flex-col gap-2">
           <SkillsFilter
@@ -218,9 +218,9 @@ export function Skills({ onSection }: { readonly onSection: (id: string) => void
             sources={sourceNames}
           />
           {shown.length === 0 ? (
-            <p className="text-muted-foreground text-sm">No skill matches the filter.</p>
+            <p className="text-muted-foreground text-sm">{skillsText("noMatch")}</p>
           ) : (
-            <ul aria-label="Skills" className={ROW_LIST}>
+            <ul aria-label={skillsText("list")} className={ROW_LIST}>
               {shown.map((skill) => (
                 <SkillRow
                   busy={busy}

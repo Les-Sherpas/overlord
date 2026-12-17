@@ -1,6 +1,7 @@
 import type { ServedRequest } from "@overlord/api/client/types.gen";
 
 /** The provider Mimic names for its own account pool; any other one served the request as a fallback. */
+// i18n-ignore: provider name
 const POOL_PROVIDER = "Anthropic";
 
 /**

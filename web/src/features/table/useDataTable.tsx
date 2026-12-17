@@ -28,6 +28,7 @@ import { SelectionBar } from "./SelectionBar";
 import { useColumnVisibility } from "./state";
 import type { TableEmptyContent } from "./TableEmpty";
 import { Toolbar } from "./Toolbar";
+import { tableText } from "./table.i18n";
 
 /**
  * A list page's table, as its two parts: `toolbar` (search, column filters as chips, + Filter, the count, View with
@@ -210,7 +211,11 @@ export function useDataTable<T extends RowData>(options: DataTableOptions<T>): D
     <>
       {held.length === 0 ? null : (
         <FilteredLine
-          count={filtered === all ? `${all} ${noun(all)}` : `${filtered} of ${all}`}
+          count={
+            filtered === all
+              ? tableText("count", { noun: noun(all), total: all })
+              : tableText("filteredCount", { shown: filtered, total: all })
+          }
           held={held}
           onClear={() => onView({ ...view, filters: pageFilters(view, filterable) })}
         />
@@ -499,7 +504,7 @@ function TableGrid<T extends RowData>({
                   scope="col"
                 >
                   <Checkbox
-                    aria-label="Select all"
+                    aria-label={tableText("selectAll")}
                     checked={allOn}
                     indeterminate={chosen > 0 && !allOn}
                     onCheckedChange={selection.pickAll}

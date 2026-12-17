@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { AskPartView } from "@/features/asks/AskControl";
 import { controlIn } from "@/features/asks/AskDialog";
 import { isSendChord, SEND_SHORTCUT } from "@/lib/keys";
+import { cardsText } from "./cards.i18n";
 import { CHAT_CARD, CHAT_TEXT } from "./text";
 
 /** The form's title when it opens with a heading, and the parts after it. */
@@ -32,7 +33,7 @@ function Frame({
   readonly children: ReactNode;
 }) {
   return (
-    <section aria-label={`Ask: ${title}`} className={CHAT_CARD}>
+    <section aria-label={cardsText("askLabel", { title })} className={CHAT_CARD}>
       <header className="flex items-start gap-2">
         <CircleHelpIcon
           aria-hidden="true"
@@ -56,11 +57,11 @@ function Frame({
 /** A settled ask: the user's answers as the main session got them, or that they dismissed it. */
 function Settled({ title, answer }: { readonly title: string; readonly answer: Answer }) {
   return (
-    <Frame state={answer.kind === "answered" ? "Answered" : "Dismissed"} title={title}>
+    <Frame state={cardsText(answer.kind === "answered" ? "answered" : "dismissed")} title={title}>
       {answer.kind === "dismissed" ? (
         <p className="flex items-center gap-2 text-muted-foreground">
           <CircleSlashIcon aria-hidden="true" className="size-4" />
-          Dismissed without an answer.
+          {cardsText("dismissedNoAnswer")}
         </p>
       ) : (
         <ul className={`flex flex-col gap-1 ${CHAT_TEXT}`}>
@@ -89,7 +90,7 @@ function Frozen({
 }) {
   const { title, rest } = useMemo(() => titled(parseAsk(html, { other: true })), [html]);
   return (
-    <Frame state={note} title={title ?? `${session} asks`}>
+    <Frame state={note} title={title ?? cardsText("asks", { session })}>
       {rest.map((part, at) =>
         part.kind === "hidden" ? null : (
           // biome-ignore lint/suspicious/noArrayIndexKey: the form fixes its parts.
@@ -134,12 +135,12 @@ function Open({
   const frozen = sent || form.sending !== null;
   let state: string | null = null;
   if (sent) {
-    state = "Sent";
+    state = cardsText("sent");
   } else if (form.sending !== null) {
-    state = "Sending…";
+    state = cardsText("sending");
   }
   return (
-    <Frame state={state} title={title ?? `${ask.session} asks`}>
+    <Frame state={state} title={title ?? cardsText("asks", { session: ask.session })}>
       <form
         className="flex min-w-0 flex-col gap-3"
         noValidate
@@ -175,6 +176,7 @@ function Open({
         {form.trouble === null ? null : (
           <Alert
             className="[overflow-wrap:anywhere] *:w-full"
+            // i18n-ignore: variant names
             variant={form.trouble.sent === "unknown" ? "warn" : "destructive"}
           >
             <AlertTitle>{form.trouble.title}</AlertTitle>
@@ -189,7 +191,7 @@ function Open({
           )}
         >
           <Button className="max-sm:h-11 max-sm:flex-1" disabled={frozen} size="sm" type="submit">
-            {form.sending === "answer" ? "Sending…" : "Send"}
+            {cardsText(form.sending === "answer" ? "sending" : "send")}
             {/* No opacity: at 70 % "Ctrl↵" fell to 4.1:1 (light) and 3.4:1 (dark) on the primary button. */}
             <kbd className="ml-1 font-sans text-xs font-normal max-sm:hidden">
               {SEND_SHORTCUT.shown}
@@ -203,10 +205,10 @@ function Open({
             type="button"
             variant="ghost"
           >
-            Dismiss
+            {cardsText("dismiss")}
           </Button>
           <span className="text-xs text-muted-foreground max-sm:hidden">
-            Your answer reaches {ask.session} as a message.
+            {cardsText("answerReaches", { session: ask.session })}
           </span>
         </div>
       </form>
@@ -243,16 +245,16 @@ export const AskCard = memo(function AskCard({
 }) {
   if (answer !== undefined) {
     const { title } = titled(parseAsk(html));
-    return <Settled answer={answer} title={title ?? `${session} asked`} />;
+    return <Settled answer={answer} title={title ?? cardsText("asked", { session })} />;
   }
   if (pending !== undefined) {
     return <Open act={act} ask={pending} project={project} />;
   }
-  let note = "Opening…";
+  let note = cardsText("opening");
   if (superseded) {
-    note = "Superseded";
+    note = cardsText("superseded");
   } else if (followed) {
-    note = "No longer open";
+    note = cardsText("noLongerOpen");
   }
   return <Frozen session={session} html={html} note={note} />;
 });

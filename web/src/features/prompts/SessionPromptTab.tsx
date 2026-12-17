@@ -20,6 +20,7 @@ import {
   ToolsLayer,
   useFilteredPieces,
 } from "./PromptPieces";
+import { promptsText } from "./prompts.i18n";
 import { RoleFinalPrompt } from "./RoleFinalPrompt";
 
 const SHOWN = ["exact", "role"] as const;
@@ -40,19 +41,17 @@ function ExactPrompt({ project, session }: { readonly project: string; readonly 
       variant="outline"
     >
       <RotateCwIcon aria-hidden="true" />
-      Read again
+      {promptsText("readAgain")}
     </Button>
   );
   if (view === null) {
     return read.isError ? (
       <div className="flex flex-col items-start gap-2 px-3 py-2 text-sm">
-        <p>
-          Couldn't read {session}'s prompt: {messageOf(read.error)}
-        </p>
+        <p>{promptsText("readSessionFailed", { error: messageOf(read.error), session })}</p>
         {again}
       </div>
     ) : (
-      <p className={`${META} px-3 py-2`}>Reading {session}'s prompt…</p>
+      <p className={`${META} px-3 py-2`}>{promptsText("readingSession", { session })}</p>
     );
   }
   const shownSet = new Set(shown);
@@ -61,14 +60,12 @@ function ExactPrompt({ project, session }: { readonly project: string; readonly 
       <div className="flex flex-col gap-2 border-b border-border px-3 py-2">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className={META}>
-            {view.labelledByOmp
-              ? "Exact, as omp holds it · labelled by omp"
-              : "Exact, as omp holds it · only Overlord's texts are labelled"}
+            {promptsText(view.labelledByOmp ? "exactLabelled" : "exactUnlabelled")}
           </span>
           <SizeLine text={view.text} />
           <span className="ml-auto flex items-center gap-1">
             {again}
-            <CopyButton text={view.text} what={`${session}'s prompt`} />
+            <CopyButton text={view.text} what={promptsText("sessionPrompt", { session })} />
           </span>
         </div>
         {view.problems.length === 0 ? null : (
@@ -84,7 +81,10 @@ function ExactPrompt({ project, session }: { readonly project: string; readonly 
         <SourceFilter filter={filter} pieces={pieces} />
       </div>
       <PromptPieceList pieces={view.pieces.filter((piece) => shownSet.has(piece))} />
-      <ToolsLayer title="Tools offered" tools={view.tools.filter((piece) => shownSet.has(piece))} />
+      <ToolsLayer
+        title={promptsText("toolsOffered")}
+        tools={view.tools.filter((piece) => shownSet.has(piece))}
+      />
     </>
   );
 }
@@ -104,7 +104,7 @@ export function SessionPromptTab({ session }: { readonly session: string }) {
       <div className="flex items-center gap-2 px-3 pt-2">
         {role === null ? null : (
           <ToggleGroup
-            aria-label="Prompt to show"
+            aria-label={promptsText("promptToShow")}
             onValueChange={(next) => setShowing(isOneOf(SHOWN, next[0]) ? next[0] : showing)}
             size="sm"
             spacing={1}
@@ -112,10 +112,10 @@ export function SessionPromptTab({ session }: { readonly session: string }) {
             variant="outline"
           >
             <ToggleGroupItem className="text-xs" value="exact">
-              {session}, live
+              {promptsText("live", { session })}
             </ToggleGroupItem>
             <ToggleGroupItem className="text-xs" value="role">
-              The {role} role now
+              {promptsText("roleNow", { role })}
             </ToggleGroupItem>
           </ToggleGroup>
         )}

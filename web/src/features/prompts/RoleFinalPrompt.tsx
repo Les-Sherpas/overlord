@@ -1,7 +1,7 @@
 import type { GeneratedV1, Profile } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { roleAssemblyQuery } from "@overlord/api/prompts/finalPrompt";
-import { GENERATED, rolePromptView } from "@overlord/core/prompts/finalPrompt";
+import { generatedNote, rolePromptView } from "@overlord/core/prompts/finalPrompt";
 import { useQuery } from "@tanstack/react-query";
 import { RotateCwIcon } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
@@ -16,6 +16,7 @@ import {
   ToolsLayer,
   useFilteredPieces,
 } from "./PromptPieces";
+import { promptsText } from "./prompts.i18n";
 
 /** One ask to scroll to a generated text: `seq` tells two asks for the same text apart. */
 export type ReadRequest = { readonly what: GeneratedV1; readonly seq: number };
@@ -72,43 +73,38 @@ export function RoleFinalPrompt({
   if (view === null) {
     return read.isError ? (
       <div className="flex flex-col items-start gap-2 px-3 py-2 text-sm">
-        <p>
-          Couldn't read the {roleId} role's prompt: {messageOf(read.error)}
-        </p>
+        <p>{promptsText("readRoleFailed", { error: messageOf(read.error), role: roleId })}</p>
         <Button onClick={() => void read.refetch()} size="sm" variant="outline">
           <RotateCwIcon aria-hidden="true" />
-          Read again
+          {promptsText("readAgain")}
         </Button>
       </div>
     ) : (
-      <p className={`${META} px-3 py-2`}>Reading the {roleId} role's prompt…</p>
+      <p className={`${META} px-3 py-2`}>{promptsText("readingRole", { role: roleId })}</p>
     );
   }
   const shownSet = new Set(shown);
   return (
     <section
-      aria-label={`Final prompt of the ${roleId} role`}
+      aria-label={promptsText("finalPromptOf", { role: roleId })}
       className="flex min-w-0 flex-col"
       ref={root}
     >
       <div className="flex flex-col gap-2 border-b border-border px-3 py-2">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className={META}>Preview · Overlord's part, for a stand-in session</span>
+          <span className={META}>{promptsText("preview")}</span>
           <SizeLine text={view.text} />
           <span className="ml-auto">
-            <CopyButton text={view.text} what={`The ${roleId} role's prompt`} />
+            <CopyButton text={view.text} what={promptsText("rolePrompt", { role: roleId })} />
           </span>
         </div>
-        <p className={META}>
-          omp reads its base prompt, skills, the repo's AGENTS.md and other MCP servers' text before
-          this: they depend on the session, so a live session's prompt tab shows them.
-        </p>
+        <p className={META}>{promptsText("previewNote")}</p>
         <SourceFilter filter={filter} pieces={all} />
       </div>
       <PromptPieceList pieces={view.pieces.filter((piece) => shownSet.has(piece))} />
       <ToolsLayer
-        note={GENERATED}
-        title="Tools"
+        note={generatedNote()}
+        title={promptsText("tools")}
         tools={view.tools.filter((piece) => shownSet.has(piece))}
       />
     </section>

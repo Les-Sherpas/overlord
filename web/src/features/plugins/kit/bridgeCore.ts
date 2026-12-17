@@ -142,6 +142,7 @@ function settle(request: Pending | undefined, frame: Record<string, unknown>): v
   request?.reject(
     new PluginRequestError(
       "code" in error && typeof error.code === "string" ? error.code : "unavailable",
+      // i18n-ignore: the kit runs in the plugin's own page, which has no panel language
       "message" in error && typeof error.message === "string" ? error.message : "The host refused.",
       "reason" in error ? reasonOf(error.reason) : null,
     ),

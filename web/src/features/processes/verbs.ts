@@ -1,18 +1,22 @@
 import type { ProcessEntry } from "@overlord/api/client/types.gen";
 import { useCancelEntry, useForceEntry, useUntrackEntry } from "@overlord/api/processes/query";
 import { postFailure, postNotice } from "@/lib/notify";
+import { processVerbsText } from "./verbs.i18n";
+
+type VerbKey = Parameters<typeof processVerbsText>[0];
 
 /**
  * What the queue says of a verb: a receipt on success, naming the verb over the entry's command (the whole command is
  * kept under Details in the centre), and a failure under `failed` with the reason. `verb` (or its answer for the entry) is said on the entry's
  * command, `failed` is the failure's title.
  */
-function notices(verb: string | ((entry: ProcessEntry) => string), failed: string) {
-  const said = (entry: ProcessEntry) => (typeof verb === "string" ? verb : verb(entry));
+function notices(verb: VerbKey | ((entry: ProcessEntry) => VerbKey), failed: VerbKey) {
+  const said = (entry: ProcessEntry) =>
+    processVerbsText(typeof verb === "string" ? verb : verb(entry));
   return {
     onDone: (entry: ProcessEntry) =>
       void postNotice({
-        area: "Processes",
+        area: processVerbsText("area"),
         body: entry.command,
         details: entry.command,
         key: `process:${said(entry)}:${entry.command}`,
@@ -20,7 +24,8 @@ function notices(verb: string | ((entry: ProcessEntry) => string), failed: strin
         mono: true,
         title: said(entry),
       }),
-    onError: (reason: string) => void postFailure(failed, reason, { area: "Processes" }),
+    onError: (reason: string) =>
+      void postFailure(processVerbsText(failed), reason, { area: processVerbsText("area") }),
   };
 }
 
@@ -30,22 +35,18 @@ export function useCancelProcess(project: string): (entry: ProcessEntry) => Prom
     project,
     notices(
       (entry) =>
-        !entry.running && !entry.service
-          ? "Removed from queue"
-          : entry.service
-            ? "Stopped service"
-            : "Killed",
-      "Couldn't stop it",
+        !entry.running && !entry.service ? "removed" : entry.service ? "stoppedService" : "killed",
+      "cancelFailed",
     ),
   );
 }
 
 /** Run one waiting entry now, past the pool's pricing, and say how it went. */
 export function useForceProcess(project: string): (entry: ProcessEntry) => Promise<void> {
-  return useForceEntry(project, notices("Running", "Couldn't run it"));
+  return useForceEntry(project, notices("running", "forceFailed"));
 }
 
 /** Stop counting one entry: free its slot without killing it; say how it went. */
 export function useUntrackProcess(project: string): (entry: ProcessEntry) => Promise<void> {
-  return useUntrackEntry(project, notices("Stopped counting", "Couldn't stop counting it"));
+  return useUntrackEntry(project, notices("untracked", "untrackFailed"));
 }

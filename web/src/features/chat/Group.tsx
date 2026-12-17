@@ -1,4 +1,4 @@
-import { groupLabel, groupTitle, type ToolGroup } from "@overlord/core/chat/fold";
+import { groupLabel, groupTitle, type ToolGroup, workedBare } from "@overlord/core/chat/fold";
 import { IrcNamesContext, recipientOf } from "@overlord/core/chat/ircNames";
 import { useNow } from "@overlord/core/now";
 import { CircleXIcon, ListTreeIcon } from "lucide-react";
@@ -8,6 +8,7 @@ import { EventLine } from "./EventLine";
 import { When } from "./Message";
 import { Thinking } from "./Thinking";
 import { ToolCall } from "./ToolCall";
+import { transcriptText } from "./transcript.i18n";
 
 /** A running group's title, its time counting up: only the live group reads the clock, so the rest never redraw. */
 function LiveTitle({ group }: { readonly group: ToolGroup }) {
@@ -52,6 +53,7 @@ export const Group = memo(function Group({ group, opens = false }: Props) {
           <div className="flex flex-col">
             {group.rows.map((row) =>
               row.kind === "thinking" ? (
+                // i18n-ignore: open-state key
                 <Thinking key={row.key} openKey={`row:${row.key}`} text={row.text} />
               ) : (
                 <ToolCall
@@ -59,6 +61,7 @@ export const Group = memo(function Group({ group, opens = false }: Props) {
                   images={row.images}
                   key={row.key}
                   line={row.line}
+                  // i18n-ignore: open-state key
                   openKey={`row:${row.key}`}
                   result={row.result}
                   run={row.run}
@@ -73,13 +76,13 @@ export const Group = memo(function Group({ group, opens = false }: Props) {
       icon={group.live ? <Spinner /> : <ListTreeIcon />}
       // A finished run with no time to give leads with what it did ("Thought · 1 tool call"): a bare "Worked" before it
       // read as one phrase, "Worked Thought".
-      lead={group.live ? <LiveTitle group={group} /> : finished === "Worked" ? undefined : finished}
+      lead={group.live ? <LiveTitle group={group} /> : workedBare(group) ? undefined : finished}
       openKey={group.key}
       status={
         group.failed > 0 ? (
           <span className="flex items-center gap-1 text-destructive">
             <CircleXIcon aria-hidden="true" />
-            {group.failed} failed
+            {transcriptText("failedCount", { n: group.failed })}
           </span>
         ) : undefined
       }

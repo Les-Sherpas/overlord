@@ -8,6 +8,7 @@ import { usePanel } from "../panel/context";
 import type { View } from "../table/view";
 import { stateWord, word } from "../vocab";
 import type { Handlers } from "./actionTips";
+import { bulkText } from "./bulk.i18n";
 import type { RowMotion } from "./leaving";
 import { levelName } from "./marks";
 
@@ -44,9 +45,11 @@ export function bulkAct(args: {
   const refused: string[] = [];
   let reason = "";
   const undo: Act = {
-    failed: `undo the change to ${count} ${noun(count)}`,
-    label: "put back",
-    outcome: () => ({ label: `${changed.length} ${noun(changed.length)} put back` }),
+    failed: bulkText("undoFailed", { n: count, todos: noun(count) }),
+    label: bulkText("putBack"),
+    outcome: () => ({
+      label: bulkText("putBackDone", { n: changed.length, todos: noun(changed.length) }),
+    }),
     run: async () => {
       for (const id of changed) {
         motion?.restore(id);
@@ -60,18 +63,26 @@ export function bulkAct(args: {
     },
   };
   return {
-    failed: `change ${count} ${noun(count)}`,
-    label: `${count} ${noun(count)} ${verb}`,
+    failed: bulkText("changeFailed", { n: count, todos: noun(count) }),
+    label: bulkText("changed", { n: count, todos: noun(count), verb }),
     outcome: () => {
-      const left = skipped === 0 ? "" : `; ${skipped} already so`;
+      const left = skipped === 0 ? "" : bulkText("alreadySo", { n: skipped });
       if (refused.length === 0) {
         return {
-          label: `${changed.length} ${noun(changed.length)} ${verb}${left}`,
+          label: `${bulkText("changed", { n: changed.length, todos: noun(changed.length), verb })}${left}`,
           ...(changed.length === 0 ? {} : { undo }),
         };
       }
       return {
-        label: `${changed.length} of ${ids.length} ${verb}; ${refused.length} refused (${refused.join(", ")}): ${reason}${left}`,
+        label: bulkText("partly", {
+          changed: changed.length,
+          ids: refused.join(", "),
+          left,
+          reason,
+          refused: refused.length,
+          total: ids.length,
+          verb,
+        }),
         undo,
       };
     },
@@ -147,7 +158,7 @@ export function useBulkTodoActions({ todos, all, motion, clear }: BulkTarget): {
         project,
         same: (t) => t.level === level,
         todos: targets,
-        verb: `set to priority ${levelName(level)}`,
+        verb: bulkText("levelVerb", { level: levelName(level) }),
         vocab,
       }),
     );
@@ -164,7 +175,9 @@ export function useBulkTodoActions({ todos, all, motion, clear }: BulkTarget): {
             // One already in hand (the main session's or the user's) gets no second hand-off notice.
             same: (t) => t.state === "in_progress",
             todos: targets,
-            verb: `sent to the ${word(vocab, "main-session", { sentence: true })}`,
+            verb: bulkText("handOffVerb", {
+              main: word(vocab, "main-session", { sentence: true }),
+            }),
             vocab,
           }),
         ),
@@ -183,7 +196,10 @@ export function useBulkTodoActions({ todos, all, motion, clear }: BulkTarget): {
           same: (t) =>
             window === "forever" && t.state === "postponed" && t.postponed_until === null,
           todos: targets,
-          verb: `postponed ${label === "forever" ? "forever" : `for ${label}`}`,
+          verb:
+            window === "forever"
+              ? bulkText("postponedForever")
+              : bulkText("postponedFor", { window: label }),
           vocab,
         }),
       ),

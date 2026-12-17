@@ -2,6 +2,7 @@ import type { Snapshot } from "@overlord/api/client/types.gen";
 import { snapshotQuery } from "@overlord/api/snapshot";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { unsaid } from "@overlord/api/testing/said";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { sessionLink } from "@overlord/core/panel/context";
 import { fromToggle, readView, writeView } from "@overlord/core/table/view";
@@ -517,6 +518,10 @@ describe("the Tasks page", () => {
               const waiting = {
                 detail: "Its session declared a wait on #887 merging.",
                 kind: "wait",
+                said: unsaid(
+                  "Waiting on #887 to merge",
+                  "Its session declared a wait on #887 merging.",
+                ),
                 text: "Waiting on #887 to merge",
               };
               return [{ ...s, waiting, watcher: watcher(0.98) }];
@@ -536,6 +541,7 @@ describe("the Tasks page", () => {
               waiting: {
                 detail: "Ann runs fix-login first.",
                 kind: "queued",
+                said: unsaid("Queued behind F", "Ann runs fix-login first."),
                 text: "Queued behind F",
                 ticket: "fix-login",
               },
@@ -1085,7 +1091,12 @@ describe("what a ticket waits on", () => {
       withTickets({
         "cache-bust": { waiting: undefined },
         "docs-sweep": {
-          waiting: { detail: "Nothing holds it.", kind: "unknown", text: "Waiting on: unknown" },
+          waiting: {
+            detail: "Nothing holds it.",
+            kind: "unknown",
+            said: unsaid("Waiting on: unknown", "Nothing holds it."),
+            text: "Waiting on: unknown",
+          },
         },
       }),
     );
@@ -1107,6 +1118,10 @@ describe("what a ticket waits on", () => {
           waiting: {
             detail: "Bob runs D first: this one starts once it closes.",
             kind: "queued",
+            said: unsaid(
+              "Queued behind D · Bust the asset cache",
+              "Bob runs D first: this one starts once it closes.",
+            ),
             text: "Queued behind D · Bust the asset cache",
             ticket: "cache-bust",
           },

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { postNotice } from "@/lib/notify";
+import { clipboardText } from "./copy.i18n";
 
 /** How long a copy control says it copied. */
 const COPIED_MS = 1500;
@@ -32,7 +33,7 @@ export function useCopy(failed: string): {
     (text: string) => {
       void copyText(text).then(
         () => setCopied(true),
-        () => postNotice({ area: "Clipboard", kind: "error", title: failed }),
+        () => postNotice({ area: clipboardText("area"), kind: "error", title: failed }),
       );
     },
     [failed],

@@ -1,5 +1,6 @@
 import type { PinView } from "@overlord/api/client/types.gen";
 import { ago, DAY_MS, HOUR_MS, instant } from "../time";
+import { notesText } from "./notes.i18n";
 
 /** A note pinned this recently is "just added": it starts open and holds a highlight for a moment. */
 export const FRESH_MS = 90_000;
@@ -18,15 +19,15 @@ export type LevelView = {
 export function levelView(level: string): LevelView {
   switch (level) {
     case "CRITICAL":
-      return { bars: 4, tone: "danger", word: "critical" };
+      return { bars: 4, tone: "danger", word: notesText("critical") };
     case "HIGH":
-      return { bars: 3, tone: "warn", word: "high" };
+      return { bars: 3, tone: "warn", word: notesText("high") };
     case "MEDIUM":
-      return { bars: 2, tone: "quiet", word: "medium" };
+      return { bars: 2, tone: "quiet", word: notesText("medium") };
     case "LOW":
-      return { bars: 1, tone: "quiet", word: "low" };
+      return { bars: 1, tone: "quiet", word: notesText("low") };
     default:
-      return { bars: 0, tone: "quiet", word: "no level" };
+      return { bars: 0, tone: "quiet", word: notesText("noLevel") };
   }
 }
 
@@ -50,7 +51,7 @@ export function noteExpiry(expires: string | null, now: number): ExpiryView | nu
   }
   const left = at - now;
   if (left <= 0) {
-    return { text: "expired", tone: "expired" };
+    return { text: notesText("expiredWord"), tone: "expired" };
   }
   const text = ago(at, now);
   if (left < HOUR_MS) {

@@ -4,6 +4,7 @@ import type {
   UserSchedule,
   UserScheduleInput,
 } from "@overlord/api/client/types.gen";
+import { scheduleFormText } from "./form.i18n";
 
 /** Most characters a schedule's title takes. */
 export const TITLE_MAX = 80;
@@ -51,19 +52,19 @@ export function previewFresh(preview: Preview | null, when: string): preview is 
 /** Why the form cannot be saved as it stands, in the words the Save button's hint says; null when it can. */
 export function saveBlocker(draft: ScheduleDraft, preview: Preview | null): string | null {
   if (draft.title.trim() === "") {
-    return "Give it a title.";
+    return scheduleFormText("giveTitle");
   }
   if (draft.title.trim().length > TITLE_MAX) {
-    return `Keep the title to ${TITLE_MAX} characters.`;
+    return scheduleFormText("titleMax", { max: TITLE_MAX });
   }
   if (whenKey(draft.when) === "") {
-    return "Say when it runs.";
+    return scheduleFormText("sayWhen");
   }
   if (!previewFresh(preview, draft.when)) {
-    return "Explain the schedule first, so you see when it runs.";
+    return scheduleFormText("explainFirst");
   }
   if (draft.prompt.trim() === "") {
-    return "Write the prompt it runs.";
+    return scheduleFormText("writePrompt");
   }
   return null;
 }

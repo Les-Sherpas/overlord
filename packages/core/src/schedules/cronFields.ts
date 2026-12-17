@@ -3,6 +3,7 @@
  * or a list of values. An expression the builder cannot show (names, `L`, `#`, `W`, `?`, a range with a step, several
  * expressions joined by `;`, a macro) has no `Fields`: it is edited as text only.
  */
+import { cronFieldsText } from "./cronFields.i18n";
 
 export type FieldName = "minute" | "hour" | "day" | "month" | "weekday";
 
@@ -153,14 +154,19 @@ export function single(field: Field): number | null {
 
 export type PresetId = "minutes" | "hourly" | "daily" | "weekly" | "monthly" | "custom";
 
-export const PRESETS: readonly { readonly id: PresetId; readonly label: string }[] = [
-  { id: "minutes", label: "Every N minutes" },
-  { id: "hourly", label: "Hourly" },
-  { id: "daily", label: "Daily" },
-  { id: "weekly", label: "Weekly" },
-  { id: "monthly", label: "Monthly" },
-  { id: "custom", label: "Custom" },
+export const PRESETS: readonly PresetId[] = [
+  "minutes",
+  "hourly",
+  "daily",
+  "weekly",
+  "monthly",
+  "custom",
 ];
+
+/** A preset's name in the builder's Repeat menu. */
+export function presetLabel(preset: PresetId): string {
+  return cronFieldsText(preset);
+}
 
 const isEvery = (f: Field) => f.kind === "every";
 

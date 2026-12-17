@@ -17,6 +17,7 @@ import { heightVar } from "@/lib/heightVar";
 import type { Features } from "./features";
 import { type Facets, FilterItems } from "./filters";
 import { ResizeHandle, type ResizeProps } from "./ResizeHandle";
+import { tableText } from "./table.i18n";
 
 function SortMark({ dir }: { readonly dir: false | "asc" | "desc" }) {
   if (dir === "asc") {
@@ -104,7 +105,7 @@ export function HeaderCell<T extends RowData>({
           <button
             className="-ml-1 inline-flex items-center gap-1 rounded-sm px-1 py-0.5 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
             onClick={column.getToggleSortingHandler()}
-            title="Sort; shift-click adds a key"
+            title={tableText("sortShift")}
             type="button"
           >
             {meta?.label}
@@ -118,7 +119,7 @@ export function HeaderCell<T extends RowData>({
             <DropdownMenuTrigger
               render={
                 <Button
-                  aria-label={`Filter ${meta.label}`}
+                  aria-label={tableText("filterColumn", { label: meta.label })}
                   className={cn(
                     "size-6 rounded-sm pointer-coarse:hidden",
                     chosen.length === 0 &&

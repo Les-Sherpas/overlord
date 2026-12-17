@@ -2,6 +2,7 @@ import { PanelRightOpenIcon } from "lucide-react";
 import { useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { useDock, useDockOrNull, useFocusRequest } from "./DockProvider";
+import { dockText } from "./dock.i18n";
 import { DOCK_SHORTCUT } from "./shortcut";
 
 /**
@@ -23,12 +24,12 @@ function DockToggleButton() {
   useFocusRequest("toggle", () => ref.current?.focus());
   return (
     <Button
-      aria-label="Show panel"
+      aria-label={dockText("showPanel")}
       className="shrink-0 animate-in text-muted-foreground duration-(--motion-duration) ease-out fade-in-0"
       onClick={dock.show}
       ref={ref}
       size="icon-header"
-      title={`Show panel (${DOCK_SHORTCUT})`}
+      title={dockText("showPanelShortcut", { shortcut: DOCK_SHORTCUT })}
       variant="outline"
     >
       <PanelRightOpenIcon aria-hidden="true" />

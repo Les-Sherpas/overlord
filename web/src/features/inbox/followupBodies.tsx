@@ -2,8 +2,8 @@
 import type { Followup } from "@overlord/api/client/types.gen";
 import {
   type Answer,
-  CALENDAR_VERB,
   calendarName,
+  calendarVerb,
   destination,
   type Line,
 } from "@overlord/core/inbox/followups";
@@ -23,6 +23,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { copyText } from "@/lib/copy";
 import { isSendChord, SEND_SHORTCUT } from "@/lib/keys";
 import { postNotice } from "@/lib/notify";
+import { followupBodiesText } from "./followupBodies.i18n";
 
 /** What the owner is told once an answer went out: said as sent, or copied where overlord can't send. */
 export function tellSent(sent: AnswerSent): void {
@@ -75,13 +76,13 @@ export function AnswerBody({
       {phase === "reason" ? (
         <div className="flex flex-col gap-1.5">
           <label className="text-xs font-medium" htmlFor={bodyId}>
-            Why, in your words (optional)
+            {followupBodiesText("reasonLabel")}
           </label>
           <Textarea
             autoFocus
             id={bodyId}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="No room this sprint"
+            placeholder={followupBodiesText("reasonExample")}
             rows={3}
             value={reason}
           />
@@ -89,13 +90,18 @@ export function AnswerBody({
       ) : phase === "drafting" ? (
         <p className="flex items-center gap-2 text-muted-foreground" role="status">
           <Spinner aria-hidden="true" className="size-4" />
-          Drafting in your voice…
+          {followupBodiesText("drafting")}
         </p>
       ) : (
         <div className="flex flex-col gap-1.5">
           <label className="text-xs text-muted-foreground" htmlFor={bodyId}>
-            To{" "}
-            <span className="font-medium text-foreground">{destination(followup, recipient)}</span>
+            {followupBodiesText.rich("to", {
+              who: () => (
+                <span className="font-medium text-foreground">
+                  {destination(followup, recipient)}
+                </span>
+              ),
+            })}
           </label>
           <Textarea
             autoFocus
@@ -120,19 +126,19 @@ export function AnswerBody({
       )}
       <DialogFooter>
         <Button onClick={onClose} variant="outline">
-          Cancel
+          {followupBodiesText("cancel")}
         </Button>
         {phase === "reason" ? (
-          <Button onClick={() => draft(reason.trim())}>Draft the refusal</Button>
+          <Button onClick={() => draft(reason.trim())}>{followupBodiesText("draftRefusal")}</Button>
         ) : phase === "editing" || phase === "sending" ? (
           <>
             <Button disabled={phase === "sending"} onClick={redraft} variant="ghost">
               <RotateCcwIcon aria-hidden="true" data-icon="inline-start" />
-              Redraft
+              {followupBodiesText("redraft")}
             </Button>
             <Button disabled={phase === "sending"} onClick={send}>
               {phase === "sending" ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}
-              Send
+              {followupBodiesText("send")}
               <span className="text-xs opacity-70 max-sm:hidden">{SEND_SHORTCUT.shown}</span>
             </Button>
           </>
@@ -152,12 +158,12 @@ function Lines({ lines, diff }: { readonly lines: readonly Line[]; readonly diff
           <dd className="flex flex-col gap-0.5 [overflow-wrap:anywhere]">
             {diff && l.before !== undefined ? (
               <span className="text-muted-foreground line-through decoration-muted-foreground/60">
-                <span className="sr-only">Now: </span>
-                {l.before ?? "(none)"}
+                <span className="sr-only">{followupBodiesText("now")}</span>
+                {l.before ?? followupBodiesText("none")}
               </span>
             ) : null}
             <span>
-              {diff ? <span className="sr-only">After: </span> : null}
+              {diff ? <span className="sr-only">{followupBodiesText("after")}</span> : null}
               {l.after}
             </span>
           </dd>
@@ -177,7 +183,7 @@ export function CalendarBody({
 }) {
   const { vocab } = usePanel();
   const change = useCalendarChange(followup, (message) => {
-    postNotice({ area: "Calendar", kind: "success", title: message });
+    postNotice({ area: followupBodiesText("calendar"), kind: "success", title: message });
     onClose();
   });
   const { attendees, busy, confirm, error, looking, lookUp, notify, op, ready, setNotify, shown } =
@@ -186,20 +192,21 @@ export function CalendarBody({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{CALENDAR_VERB[op]}</DialogTitle>
+        <DialogTitle>{calendarVerb(op)}</DialogTitle>
         <DialogDescription>
-          {op === "create"
-            ? `This event goes on your ${calendarName(followup)}.`
-            : op === "update"
-              ? `This changes the event on your ${calendarName(followup)}.`
-              : `This deletes the event from your ${calendarName(followup)}.`}
+          {followupBodiesText(
+            op === "create" ? "createsEvent" : op === "update" ? "updatesEvent" : "deletesEvent",
+            { calendar: calendarName(followup) },
+          )}
         </DialogDescription>
       </DialogHeader>
       {looking ? (
         <p className="flex items-center gap-2 text-muted-foreground" role="status">
           <Spinner aria-hidden="true" className="size-4" />
-          {word(vocab, followup.scout ?? "overlord", { sentence: true })} is finding the event on
-          your {calendarName(followup)}. You can close this: the panel shows when it is found.
+          {followupBodiesText("finding", {
+            calendar: calendarName(followup),
+            scout: word(vocab, followup.scout ?? "overlord", { sentence: true }),
+          })}
         </p>
       ) : ready && shown.lines.length > 0 ? (
         <Lines diff={shown.diff} lines={shown.lines} />
@@ -217,27 +224,28 @@ export function CalendarBody({
       {ready && attendees.length > 0 ? (
         <label className="flex items-center gap-2" htmlFor={notifyId}>
           <Checkbox checked={notify} id={notifyId} onCheckedChange={(v) => setNotify(v === true)} />
-          Send the guests Google’s {op === "delete" ? "cancellation" : "invitation"}
+          {followupBodiesText(op === "delete" ? "notifyCancel" : "notifyInvite")}
         </label>
       ) : null}
       <DialogFooter>
         <Button onClick={onClose} variant="outline">
-          {looking ? "Close" : "Cancel"}
+          {followupBodiesText(looking ? "close" : "cancel")}
         </Button>
         {op !== "create" && followup.state === "failed" ? (
           <Button disabled={busy} onClick={lookUp} variant="ghost">
             <RotateCcwIcon aria-hidden="true" data-icon="inline-start" />
-            Look again
+            {followupBodiesText("lookAgain")}
           </Button>
         ) : null}
         {ready ? (
           <Button
             disabled={busy}
             onClick={confirm}
+            // i18n-ignore: button variants
             variant={op === "delete" ? "destructive" : "default"}
           >
             {busy ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}
-            {CALENDAR_VERB[op]}
+            {calendarVerb(op)}
           </Button>
         ) : null}
       </DialogFooter>

@@ -9,6 +9,7 @@ import { TriangleAlertIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { AskMain } from "@/features/workspace/Alerts";
+import { transcriptText } from "./transcript.i18n";
 
 /**
  * A stopped session's chat says what the Sessions panel's banner and the home's strip say: why it stopped, what that means, and the
@@ -40,7 +41,7 @@ export function Stopped({
       {/* A phone's alert is one line and its remedy: the reason is in the state badge's tap and read aloud here. */}
       <Alert variant="warn">
         <TriangleAlertIcon />
-        <AlertTitle>{session} stopped</AlertTitle>
+        <AlertTitle>{transcriptText("stoppedTitle", { session })}</AlertTitle>
         <AlertDescription
           className={cn(
             "flex basis-full flex-wrap items-center gap-x-2 gap-y-1 [&_p:not(:last-child)]:mb-0",
@@ -52,9 +53,13 @@ export function Stopped({
             {main === session ? (
               <>
                 {" "}
-                From the Terminal,{" "}
-                <code className="font-mono">overlord restart --model &lt;model&gt;</code> starts the{" "}
-                {word(vocab, "main-session")} on a fresh session.
+                {transcriptText.rich("restartHint", {
+                  code: (
+                    // i18n-ignore: a CLI command
+                    <code className="font-mono">overlord restart --model &lt;model&gt;</code>
+                  ),
+                  main: word(vocab, "main-session"),
+                })}
               </>
             ) : null}
           </p>

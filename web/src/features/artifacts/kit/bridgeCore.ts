@@ -28,12 +28,16 @@ import { forwardAppShortcuts, fromParent, setSchemeAttribute } from "../../../co
 /** The most characters a report quotes. */
 const MAX_TEXT = 2000;
 /** How the hovered element shows while Cite element is on. */
+// i18n-ignore: CSS
 const OUTLINE = "2px solid var(--color-primary, currentColor)";
 /** The cursor of a page whose elements are being picked, over the page's own cursors. */
+// i18n-ignore: CSS
 const PICK_CURSOR = "*{cursor:crosshair !important}";
 /** What of a read-only page takes no input: its forms, their fields, and any field or editable element outside one. */
+// i18n-ignore: a selector
 const READ_ONLY_TARGETS = "form, input, textarea, select, [contenteditable]";
 /** A read-only page's forms show they take no input. */
+// i18n-ignore: CSS
 const READ_ONLY_CURSOR = `:is(${READ_ONLY_TARGETS}), :is(${READ_ONLY_TARGETS}) *{cursor:not-allowed !important}`;
 /** How long a selection holds still before it is reported: a drag, or a Shift+Arrow run, reports once it stops. */
 const SELECTION_SETTLE_MS = 250;

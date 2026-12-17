@@ -8,6 +8,7 @@ import { cn } from "cn";
 import { ChevronDownIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { Markdown, NoImage } from "@/components/Markdown";
+import { sessionsText } from "./sessions.i18n";
 import { useClamped } from "./useClamped";
 
 export function NowLine({
@@ -24,7 +25,7 @@ export function NowLine({
   return (
     <div className="flex min-w-0 gap-2 text-sm leading-relaxed" data-slot="now-line">
       <span className="shrink-0 pt-px font-semibold text-(length:--text-2xs) text-subtle-foreground uppercase tracking-wider">
-        Now
+        {sessionsText("now")}
       </span>
       <div className="min-w-0 flex-1" data-slot="ticket-summary">
         <div
@@ -44,7 +45,7 @@ export function NowLine({
             onClick={() => setOpen((was) => !was)}
             type="button"
           >
-            The whole summary
+            {sessionsText("wholeSummary")}
             <ChevronDownIcon
               aria-hidden="true"
               className={cn("size-3 transition-transform", open && "rotate-180")}

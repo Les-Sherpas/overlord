@@ -10,6 +10,7 @@ import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import type { AttentionTone } from "@/features/table/rows";
 import { useDataTable } from "@/features/table/useDataTable";
 import { roleColumns } from "./columns";
+import { rolesText } from "./roles.i18n";
 import { SlotBoard } from "./SlotBoard";
 
 /** The Roles & jobs page's view with nothing in its URL: by kind (scouts, jobs), by name. */
@@ -84,12 +85,14 @@ export function RolesPage({
     },
     empty: {
       description: on
-        ? `Each ${word(vocab, "scout")} watches a source for new work, and each job runs on a timer.`
-        : `Show them again with "Show ${title}" in the Panel section of the settings.`,
+        ? rolesText("emptyOn", { scout: word(vocab, "scout") })
+        : rolesText("emptyOff", { title }),
       icon: <BriefcaseBusinessIcon />,
-      title: on ? `No ${word(vocab, "special-roles", { many: true })} yet` : `${title} are off`,
+      title: on
+        ? rolesText("emptyOnTitle", { roles: word(vocab, "special-roles", { many: true }) })
+        : rolesText("emptyOffTitle", { title }),
     },
-    groups: [{ id: "kind", label: "Kind" }],
+    groups: [{ id: "kind", label: rolesText("kind") }],
     label: title,
     name: "roles",
     noun: (n) => word(vocab, "special-roles", { count: n }),
@@ -99,7 +102,7 @@ export function RolesPage({
       // A session that stopped or stalled, a scout or job whose last run failed, or a failing or stale watcher asks for
       // the owner.
       attention: roleAttention,
-      hint: (r) => (r.session === null ? null : "Open its chat"),
+      hint: (r) => (r.session === null ? null : rolesText("openChat")),
       link: (r) => {
         if (r.session === null) {
           return null;
@@ -112,7 +115,9 @@ export function RolesPage({
     toolbarOptions: {
       // On a phone the Filter button folds into View, so the title fits beside the toolbar.
       filterInView: true,
-      searchLabel: `/ search ${word(vocab, "special-roles", { many: true })}`,
+      searchLabel: rolesText("searchRoles", {
+        roles: word(vocab, "special-roles", { many: true }),
+      }),
     },
     view,
   });
@@ -122,10 +127,12 @@ export function RolesPage({
         <PageHeader title={title} toolbar={rows.length === 0 ? undefined : list.toolbar} />
         {list.body}
         <SlotBoard
+          // i18n-ignore: the setting's value when none is read
           autoMerge={panel.status?.auto_merge ?? "no"}
           change={panel.status?.auto_merge_change ?? null}
           now={now}
           slots={slots}
+          vocab={vocab}
         />
       </div>
     </WorkspacePage>

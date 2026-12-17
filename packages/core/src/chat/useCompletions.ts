@@ -1,4 +1,5 @@
 import { useDashboardItems } from "../dashboard/useDashboardItems";
+import { chatText } from "./chat.i18n";
 import type { EditorState } from "./editor";
 import { type FileNotice, useFileMention } from "./FileMention";
 import { useSlashMenu } from "./SlashMenu";
@@ -57,7 +58,16 @@ export function useCompletions(
   const tickets = useTicketWord(project, { many: true, sentence: true });
   const trigger = slash?.start ?? mention?.start ?? ticket?.start ?? item?.start ?? 0;
   if (mention !== null) {
-    return { item, items: files, label: "Files", mention, notice, slash, ticket, trigger };
+    return {
+      item,
+      items: files,
+      label: chatText("files"),
+      mention,
+      notice,
+      slash,
+      ticket,
+      trigger,
+    };
   }
   if (ticket !== null) {
     return {
@@ -75,7 +85,7 @@ export function useCompletions(
     return {
       item,
       items: open ? itemSuggestions(dashboard, item.query) : [],
-      label: "Dashboard",
+      label: chatText("dashboard"),
       mention,
       notice: null,
       slash,
@@ -86,7 +96,7 @@ export function useCompletions(
   return {
     item,
     items: commands,
-    label: "Commands",
+    label: chatText("commands"),
     mention,
     notice: null,
     slash,

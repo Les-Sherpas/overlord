@@ -7,6 +7,7 @@ import type { PartSummaryV1, Profile, RoleV1 } from "@overlord/api/client/types.
 import { roleName } from "@overlord/core/prompts/roles";
 import { type UsedByRow, usedByMatrix } from "@overlord/core/prompts/sharedParts";
 import { Button } from "@/components/ui/button";
+import { usedByMatrixText } from "./UsedByMatrix.i18n";
 
 const HEAD = "px-3 py-2 font-medium text-muted-foreground text-xs";
 
@@ -51,7 +52,7 @@ function Rows({
                   <span aria-hidden="true" className="text-subtle-foreground">
                     ·
                   </span>
-                  <span className="sr-only">not read</span>
+                  <span className="sr-only">{usedByMatrixText("notRead")}</span>
                 </>
               ) : (
                 place
@@ -85,21 +86,20 @@ export function UsedByMatrix({
   const open = (part: PartSummaryV1) =>
     part.scope === "shared" || part.role === null ? onPart(part.id) : onRole(part.role);
   return (
-    <section aria-label="Used by" className="flex min-w-0 flex-1 flex-col gap-3">
+    <section aria-label={usedByMatrixText("usedBy")} className="flex min-w-0 flex-1 flex-col gap-3">
       <div className="flex flex-col gap-1">
-        <h3 className="font-semibold text-base">Used by</h3>
+        <h3 className="font-semibold text-base">{usedByMatrixText("usedBy")}</h3>
         <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
-          Which role reads which part, and where: a number is the part's place in the role's stack.
-          To change it, open a shared part's page or a role's stack.
+          {usedByMatrixText("intro")}
         </p>
       </div>
       <div className="overflow-x-auto rounded-md border bg-card">
         <table className="w-full min-w-max border-collapse text-sm">
-          <caption className="sr-only">Each part's place in each role's stack</caption>
+          <caption className="sr-only">{usedByMatrixText("caption")}</caption>
           <thead>
             <tr className="border-b">
               <th className={`${HEAD} text-left`} scope="col">
-                Part
+                {usedByMatrixText("part")}
               </th>
               {roles.map((r) => (
                 <th className={`${HEAD} text-center`} key={r.role} scope="col">
@@ -107,19 +107,19 @@ export function UsedByMatrix({
                 </th>
               ))}
               <th className={`${HEAD} text-right`} scope="col">
-                Roles
+                {usedByMatrixText("roles")}
               </th>
             </tr>
           </thead>
           <Rows
             columns={roles.length + 2}
-            label="Shared"
+            label={usedByMatrixText("shared")}
             onOpen={open}
             rows={rows.filter((r) => r.part.scope === "shared")}
           />
           <Rows
             columns={roles.length + 2}
-            label="A role's own"
+            label={usedByMatrixText("own")}
             onOpen={open}
             rows={rows.filter((r) => r.part.scope === "local")}
           />

@@ -15,15 +15,19 @@ const NAMED = /<(?:input|select|textarea|card)\b[^>]*\bname\s*=/iu;
 export function formProblem(html: string): string | null {
   const h = html.trim();
   if (h === "") {
+    // i18n-ignore: refusal read by the agent
     return "the form is empty";
   }
   if (h.length > MAX) {
+    // i18n-ignore: refusal read by the agent
     return `the form is over ${MAX} characters`;
   }
   if (!h.toLowerCase().includes("<form")) {
+    // i18n-ignore: refusal read by the agent
     return "the html holds no <form>";
   }
   if (!NAMED.test(h)) {
+    // i18n-ignore: refusal read by the agent
     return "the form has no named control";
   }
   return null;

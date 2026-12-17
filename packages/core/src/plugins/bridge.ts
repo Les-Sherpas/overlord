@@ -20,6 +20,7 @@ import type { z } from "zod";
 import type { Citation } from "../chat/cite";
 import { itemQueueKey } from "../dashboard/items";
 import type { ScreenBadge } from "../dock/state";
+import { bridgeText } from "./bridge.i18n";
 
 /** A frame the screen posts, as the schema reads it. */
 export type HostMessage = z.infer<typeof zPluginBridgeToHost>;
@@ -85,6 +86,7 @@ function rootIssue(
 ): { readonly path: readonly PropertyKey[]; readonly reason: string } {
   const issue = issues[0];
   if (issue === undefined) {
+    // i18n-ignore: a contract error for the plugin's author, beside zod's own English
     return { path: base, reason: "Invalid input" };
   }
   const path = [...base, ...issue.path];
@@ -103,6 +105,7 @@ function rootIssue(
   const expected = tags.flatMap((t) => (t.code === "invalid_value" ? t.values : []));
   return {
     path: [...path, ...tag.path],
+    // i18n-ignore: a contract error for the plugin's author, beside zod's own English
     reason: `expected one of ${expected.map((v) => JSON.stringify(v)).join("|")}`,
   };
 }
@@ -232,10 +235,10 @@ export type FrameFailure =
 export function failureDetails(failure: FrameFailure): string {
   switch (failure.kind) {
     case "mint":
-      return `The host could not open the screen: ${failure.message}`;
+      return bridgeText("mint", { message: failure.message });
     case "not-ready":
-      return "The screen's page loaded but did not say it was ready within 8 seconds: it is missing, or its script did not run.";
+      return bridgeText("notReady");
     case "malformed":
-      return `The screen sent a message that is not part of contract 1: ${failure.problem}.`;
+      return bridgeText("malformed", { problem: failure.problem });
   }
 }

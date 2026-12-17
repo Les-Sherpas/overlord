@@ -12,6 +12,7 @@ import { BAND_ROW, NeedsBand } from "@/features/asks/NeedsBand";
 import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { StatusBadge } from "@/features/sessions/StatusBadge";
 import { AskMain, sessionNames } from "@/features/workspace/Alerts";
+import { needsYouText } from "./needsYou.i18n";
 
 /** One row of the strip: 32px at the desk, wrapping under a finger so its buttons keep their 44px. */
 
@@ -86,9 +87,9 @@ function Strip({
   return (
     <NeedsBand
       className={className}
-      label="Needs you"
+      label={needsYouText("label")}
       line={needsLine(needs, vocab)}
-      noun="what needs you"
+      noun={needsYouText("noun")}
       rows={rows}
     />
   );

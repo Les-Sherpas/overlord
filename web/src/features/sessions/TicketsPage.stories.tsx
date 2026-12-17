@@ -1,5 +1,6 @@
 import type { Snapshot } from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { saying, waitingOf } from "@overlord/api/testing/said";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { SUMMARY_SPLIT_KEY } from "@overlord/core/sessions/summarySplit";
 import type { Meta, StoryObj } from "@storybook/react-vite";
@@ -245,11 +246,14 @@ const HELD_SNAPSHOT: Snapshot = snapshotOf({
     ...fixture.table,
     subjects: fixture.table.subjects.flatMap((s): Record<string, unknown>[] => {
       if (s.slug === "docs-sweep") {
-        const waiting = {
-          detail: "Its session declared a wait on #887 merging.",
-          kind: "wait",
-          text: "Waiting on #887 to merge",
-        };
+        const waiting = waitingOf(
+          "wait",
+          saying("Waiting for {first}{more}", { first: "o/r#887 to merge", more: "" }),
+          saying("{session} declared a wait: overlord wakes it once every fact holds ({waits}).", {
+            session: "Ann",
+            waits: "o/r#887 to merge",
+          }),
+        );
         return [{ ...s, waiting, watcher: held(0.95) }];
       }
       if (s.slug !== "fix-login") {
@@ -261,12 +265,19 @@ const HELD_SNAPSHOT: Snapshot = snapshotOf({
         id: "H",
         slug: "login-copy",
         title: "Reword the login page",
-        waiting: {
-          detail: "Ann runs fix-login first.",
-          kind: "queued",
-          text: "Queued behind F",
-          ticket: "fix-login",
-        },
+        waiting: waitingOf(
+          "queued",
+          saying("Queued behind {head_name} · {title}", {
+            head_name: "F",
+            title: "Fix the login redirect",
+          }),
+          saying("{session} runs {head_name} first: this one starts once it closes{place}.", {
+            head_name: "F",
+            place: "",
+            session: "Ann",
+          }),
+          { ticket: "fix-login" },
+        ),
         watcher: held(0.51),
       };
       return [s, behind];
@@ -284,11 +295,16 @@ function onHost(
   session: string,
   host: { word: string | null; gone?: boolean; waiting?: Record<string, unknown> },
 ) {
-  const waiting = host.waiting ?? {
-    detail: `Overlord can see no reason it waits: no task ahead of it, no question for you, nothing ${session} said it waits for, no checks running and no merge in line. Ask ${session} where it stands.`,
-    kind: "unknown",
-    text: "Waiting on: unknown",
-  };
+  const waiting =
+    host.waiting ??
+    waitingOf(
+      "unknown",
+      saying("Waiting on: unknown"),
+      saying(
+        "Overlord can see no reason it waits: no task ahead of it, no question for you, nothing {session} said it waits for, no checks running and no merge in line. Ask {session} where it stands.",
+        { session },
+      ),
+    );
   const base = fixture.table.subjects[0];
   return {
     session: {
@@ -312,11 +328,11 @@ function onHost(
 
 const HOSTED = [
   onHost("asks", "Ask the user which tone", "Dee", {
-    waiting: {
-      detail: "Dee asked you something: answer its ask.",
-      kind: "ask",
-      text: "Waiting on your answer",
-    },
+    waiting: waitingOf(
+      "ask",
+      saying("Waiting on your answer"),
+      saying("{session} asked you something: answer its ask.", { session: "Dee" }),
+    ),
     word: "blocked",
   }),
   onHost("starts", "Start the migration", "Eve", { word: null }),
@@ -573,11 +589,7 @@ function statusRow(
     readonly session?: string | null;
     readonly tag?: string;
     readonly reason?: string;
-    readonly waiting?: {
-      readonly kind: string;
-      readonly text: string;
-      readonly detail: string;
-    } | null;
+    readonly waiting?: ReturnType<typeof waitingOf> | null;
     readonly links?: unknown[];
     readonly progress?: number;
     readonly summary?: string;
@@ -639,11 +651,11 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
         reason: "review of #117",
         summary: "Pushed the guard; the gate is green on the head.",
         tag: "waiting",
-        waiting: {
-          detail: "#117's review waits for a free pool reviewer.",
-          kind: "review_waiting",
-          text: "Waiting for a reviewer · #117",
-        },
+        waiting: waitingOf(
+          "review_waiting",
+          saying("Waiting for a reviewer · {pr}", { pr: "#117" }),
+          saying("{pr}'s review waits for a free pool reviewer.", { pr: "#117" }),
+        ),
       }),
       statusRow("R2", "ci-118", "Retry the webhook on a 502", {
         links: [
@@ -658,11 +670,11 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
         reason: "Merge called · #118",
         summary: "Backoff in place; the slot is called and CI runs.",
         tag: "waiting",
-        waiting: {
-          detail: "#118's checks run on its head.",
-          kind: "ci_running",
-          text: "CI running · #118",
-        },
+        waiting: waitingOf(
+          "ci_running",
+          saying("CI running · {pr}", { pr: "#118" }),
+          saying("Checks still run on {pr}.", { pr: "#118" }),
+        ),
       }),
       statusRow("R3", "ci-119", "Cap the transcript at 10k lines", {
         links: [
@@ -680,11 +692,14 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
         progress: 0.7,
         summary: "Capped the buffer; lint fails on an unused import.",
         tag: "testing",
-        waiting: {
-          detail: "#119's lint check failed: biome.",
-          kind: "ci_failing",
-          text: "CI failing · #119 · lint",
-        },
+        waiting: waitingOf(
+          "ci_failing",
+          saying("CI red: {checks} · {slot_pr}", { checks: "lint", slot_pr: "#119" }),
+          saying(
+            "{checks} failed on {slot_pr}'s head {head}: {session} fixes it and pushes; a red head is neither reviewed nor called.",
+            { checks: "lint", head: "1a2b3c4", session: "Bob", slot_pr: "#119" },
+          ),
+        ),
       }),
       statusRow("R4", "research-cache", "Find why the asset cache misses", {
         progress: 0.2,
@@ -697,20 +712,22 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
         session: "Cy",
         summary: "Drafted the section; ended its turn.",
         tag: "implementing",
-        waiting: {
-          detail:
-            "Cy finished its turn and holds the ticket; nothing runs and nothing it said it waits for.",
-          kind: "unknown",
-          text: "Waiting on: unknown",
-        },
+        waiting: waitingOf(
+          "unknown",
+          saying("Waiting on: unknown"),
+          saying(
+            "Overlord can see no reason it waits: no task ahead of it, no question for you, nothing {session} said it waits for, no checks running and no merge in line. Ask {session} where it stands.",
+            { session: "Cy" },
+          ),
+        ),
       }),
       statusRow("R6", "queued-pr", "Rename the merge train verbs", {
         session: null,
-        waiting: {
-          detail: "Nobody holds it yet: it waits to be handed to a session.",
-          kind: "unassigned",
-          text: "Not given to a session yet",
-        },
+        waiting: waitingOf(
+          "unassigned",
+          saying("Not given to a session yet"),
+          saying("Nobody holds it yet: it waits to be handed to a session."),
+        ),
       }),
     ],
   },
@@ -895,14 +912,16 @@ export const TicketPanelWaitingOnAPinNote: Story = {
             ? {
                 ...s,
                 alerts: [{ detail: "idle since 09:00", kind: "stall", since: null }],
-                waiting: {
-                  detail: "A pin tied to it waits on you.",
-                  kind: "question",
-                  note: "Mac VM pool: nearly done (FloppySagan, DappledFeynman)",
-                  note_body:
-                    "- ✅ PR #9 merged\n- Run `just check` on the pool, then pick the image\n  - nested: [the plan](https://example.com/plan)",
-                  text: "Waiting on you",
-                },
+                waiting: waitingOf(
+                  "question",
+                  saying("Waiting on you"),
+                  saying("A pin tied to it waits on you."),
+                  {
+                    note: "Mac VM pool: nearly done (FloppySagan, DappledFeynman)",
+                    note_body:
+                      "- ✅ PR #9 merged\n- Run `just check` on the pool, then pick the image\n  - nested: [the plan](https://example.com/plan)",
+                  },
+                ),
               }
             : s,
         ),

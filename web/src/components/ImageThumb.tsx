@@ -1,5 +1,6 @@
 import { cn } from "cn";
 import { ViewableImage } from "./ImageViewer";
+import { kitText } from "./kit.i18n";
 
 /** One picture to show: where its bytes are (a data URI or the image route) and what to call it. */
 type Picture = { readonly src: string; readonly name: string };
@@ -40,7 +41,7 @@ export function numbered(
   images: readonly { readonly data: string; readonly mimeType: string }[],
 ): Picture[] {
   return images.map((image, index) => ({
-    name: `Image ${index + 1} of ${images.length}`,
+    name: kitText("imageNumbered", { count: images.length, index: index + 1 }),
     src: `data:${image.mimeType};base64,${image.data}`,
   }));
 }

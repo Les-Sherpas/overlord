@@ -24,6 +24,7 @@ import type { InAppLink } from "@/lib/links";
 import { AskChip } from "./AskChip";
 import { ActivityDot } from "./activity";
 import { CiProgress } from "./CiProgress";
+import { ticketColumnsText } from "./columns.i18n";
 import { LinksCell } from "./LinksCell";
 import { NodeBadge } from "./NodeBadge";
 import { ProgressBar } from "./progress";
@@ -40,9 +41,9 @@ function bandWord(band: Band, vocab: Vocab): string {
   const tickets = word(vocab, "ticket", { many: true });
   switch (band) {
     case "open":
-      return `Open ${tickets}`;
+      return ticketColumnsText("openBand", { tickets });
     case "closed":
-      return `Closed ${tickets}`;
+      return ticketColumnsText("closedBand", { tickets });
     default:
       return band satisfies never;
   }
@@ -79,8 +80,10 @@ function TitleCell({
   const summary = plainLine(row.state?.summary ?? "");
   const at = summary === "" ? null : (row.subject.watcher?.last_ok ?? null);
   const stalled = stalledReason(row.subject);
-  const ageWord =
-    at === null ? "" : row.held ? `as of ${agoPast(at, now)}` : `updated ${agoPast(at, now)}`;
+  let ageWord = "";
+  if (at !== null) {
+    ageWord = ticketColumnsText(row.held ? "asOf" : "updated", { ago: agoPast(at, now) });
+  }
   return (
     <span className="flex min-w-0 items-start gap-2">
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -88,7 +91,7 @@ function TitleCell({
           <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{row.subject.title}</span>
           {stalled === null ? null : (
             <Badge data-slot="task-stalled" title={stalled} variant="secondary">
-              Stalled
+              {ticketColumnsText("stalled")}
             </Badge>
           )}
           {row.node === null ? null : <NodeBadge node={row.node} />}
@@ -100,7 +103,11 @@ function TitleCell({
           {at === null ? null : (
             <span
               className="text-subtle-foreground tabular-nums"
-              title={row.held ? `Last state, ${heldMark(row.subject, now)}` : undefined}
+              title={
+                row.held
+                  ? ticketColumnsText("lastState", { mark: heldMark(row.subject, now) })
+                  : undefined
+              }
             >
               {ageWord} ·{" "}
             </span>
@@ -136,6 +143,10 @@ function ProgressCell({
   if (state === null) {
     return <span className="text-subtle-foreground">—</span>;
   }
+  let tone: "held" | "warn" | "ok" = watcher.stale ? "warn" : "ok";
+  if (row.held) {
+    tone = "held";
+  }
   return (
     <Tooltip>
       <TooltipTrigger
@@ -144,11 +155,11 @@ function ProgressCell({
             <ProgressBar
               confidence={state.confidence.value}
               progress={state.progress}
-              tone={row.held ? "held" : watcher.stale ? "warn" : "ok"}
+              tone={tone}
             />
             {watcher.stale ? (
               <TriangleAlertIcon
-                aria-label="Watcher behind or failing"
+                aria-label={ticketColumnsText("watcherStale")}
                 className="size-3.5 text-warn"
               />
             ) : null}
@@ -158,18 +169,22 @@ function ProgressCell({
       <TooltipContent>
         <span className="flex max-w-xs flex-col gap-0.5">
           {row.held ? (
-            <span>Last state, {heldMark(row.subject, now)}</span>
+            <span>{ticketColumnsText("lastState", { mark: heldMark(row.subject, now) })}</span>
           ) : watcher.last_ok === null ? null : (
-            <span>Updated {agoPast(watcher.last_ok, now)}</span>
+            <span>{ticketColumnsText("updatedTitle", { ago: agoPast(watcher.last_ok, now) })}</span>
           )}
           <span>
-            Status {state.current_status}
-            {state.waiting_on ? ` · ${plainLine(state.waiting_on)}` : ""}, before{" "}
-            {state.previous_status}
+            {ticketColumnsText("statusLine", {
+              previous: state.previous_status,
+              status: state.current_status,
+              waiting: state.waiting_on ? ` · ${plainLine(state.waiting_on)}` : "",
+            })}
           </span>
           <span>{progressText(state.progress, state.confidence.value)}</span>
           {state.confidence.reason === "" ? null : <span>{state.confidence.reason}</span>}
-          {watcher.error === null ? null : <span>Last error: {watcher.error}</span>}
+          {watcher.error === null ? null : (
+            <span>{ticketColumnsText("lastError", { error: watcher.error })}</span>
+          )}
         </span>
       </TooltipContent>
     </Tooltip>
@@ -180,7 +195,9 @@ function ProgressCell({
  * What the Status column holds for an open ticket whose watcher wrote no state yet. Three words, so it never collides
  * with a watcher tag (`watcher/state.rs` `is_tag`: one or two words).
  */
-const NO_STATE = "no state yet";
+function noState(): string {
+  return ticketColumnsText("noStateYet");
+}
 
 /** `StatusReason` as one plain line, for a surface that cannot draw its link; null while the ticket progresses. */
 function reasonWords(row: PanelRow): string | null {
@@ -260,7 +277,10 @@ function StatusFlags({ row, stale }: { readonly row: PanelRow; readonly stale: b
     <span className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
       <AskChip row={row} />
       {stale ? (
-        <TriangleAlertIcon aria-label="Watcher behind or failing" className="size-3.5 text-warn" />
+        <TriangleAlertIcon
+          aria-label={ticketColumnsText("watcherStale")}
+          className="size-3.5 text-warn"
+        />
       ) : null}
     </span>
   );
@@ -340,7 +360,7 @@ function StatusCell({
           data-slot="watcher-failure"
           title={failure}
         >
-          Watcher failing: {failure}
+          {ticketColumnsText("watcherFailing", { failure })}
         </span>
       )}
       {ci ? (
@@ -350,7 +370,7 @@ function StatusCell({
       ) : leadIsTag ? (
         <StateTag from={row.from} held={row.held} line="lead" tag={tag} />
       ) : tag === undefined && isOpen(row.subject) && failure === null ? (
-        <span className="text-xs text-subtle-foreground">{NO_STATE}</span>
+        <span className="text-xs text-subtle-foreground">{noState()}</span>
       ) : null}
       {(tag === undefined || leadIsTag) && ciReason === null ? null : (
         <StatusAside ciReason={ciReason} row={row} tag={leadIsTag ? undefined : tag} />
@@ -366,7 +386,9 @@ function StatusCell({
 function AgeCell({ age, row }: { readonly age: unknown; readonly row: PanelRow }) {
   return (
     <span className="text-xs text-muted-foreground tabular-nums">
-      {row.subject.closed ? <span className="max-sm:hidden">closed </span> : null}
+      {row.subject.closed ? (
+        <span className="max-sm:hidden">{ticketColumnsText("closedPrefix")}</span>
+      ) : null}
       {typeof age === "number" && age > 0 ? spanShort(age) : "—"}
     </span>
   );
@@ -399,7 +421,7 @@ export function panelColumns({
       id: "band",
       meta: {
         groupOnly: true,
-        label: "Open or closed",
+        label: ticketColumnsText("band"),
         valueLabel: (v) => bandWord(BANDS[bandRank(v)] ?? "open", vocab),
       },
       sortFn: (a, b, id) => bandRank(a.getValue(id)) - bandRank(b.getValue(id)),
@@ -407,18 +429,18 @@ export function panelColumns({
     {
       accessorFn: (r) => r.order,
       id: "order",
-      meta: { groupOnly: true, label: "Order" },
+      meta: { groupOnly: true, label: ticketColumnsText("order") },
       sortFn: "basic",
     },
     {
       accessorFn: (r) => r.subject.id ?? "",
       cell: ({ getValue }) => {
         const id = String(getValue());
-        return id === "" ? null : <CopyText label="id" text={id} />;
+        return id === "" ? null : <CopyText label={ticketColumnsText("id")} text={id} />;
       },
       id: "id",
       maxSize: COL.ID_CEILING_SHORT,
-      meta: { from: "sm", label: "ID", search: true },
+      meta: { from: "sm", label: ticketColumnsText("idHeader"), search: true },
       minSize: COL.ID_FLOOR,
       size: COL.ID,
       sortFn: "alphanumeric",
@@ -432,7 +454,7 @@ export function panelColumns({
         label: word(vocab, "ticket", { sentence: true }),
         primary: true,
         search: true,
-        sortWords: ["A to Z", "Z to A"],
+        sortWords: [ticketColumnsText("aToZ"), ticketColumnsText("zToA")],
       },
       minSize: COL.TITLE_FLOOR,
       sortFn: "text",
@@ -446,19 +468,22 @@ export function panelColumns({
       meta: {
         filter: true,
         groupOnly: true,
-        label: "Activity",
+        label: ticketColumnsText("activity"),
         valueLabel: (v) => {
           const key = ACTIVITIES.find((a) => a === v);
-          return key === undefined ? (v === "" ? "closed" : v) : activityWord(key, vocab);
+          if (key !== undefined) {
+            return activityWord(key, vocab);
+          }
+          return v === "" ? ticketColumnsText("closed") : v;
         },
       },
       sortFn: (a, b, id) => activityRank(a.getValue(id)) - activityRank(b.getValue(id)),
       sortUndefined: "last",
     },
     {
-      // The watcher's tag, the filter's values; an open ticket with none yet holds `NO_STATE`, so the column never reads
+      // The watcher's tag, the filter's values; an open ticket with none yet holds `noState()`, so the column never reads
       // empty and a phone's second line keeps what its cell draws.
-      accessorFn: (r) => r.state?.current_status ?? (isOpen(r.subject) ? NO_STATE : undefined),
+      accessorFn: (r) => r.state?.current_status ?? (isOpen(r.subject) ? noState() : undefined),
       cell: ({ row }) => (
         <StatusCell row={row.original} staleMark={!progress} ticketLink={ticketLink} />
       ),
@@ -470,8 +495,8 @@ export function panelColumns({
         className: "align-top pt-2.5",
         filter: true,
         headerSortOnly: true,
-        label: "Status",
-        valueLabel: (v) => (v === "" ? "no state" : v),
+        label: ticketColumnsText("status"),
+        valueLabel: (v) => (v === "" ? ticketColumnsText("noState") : v),
       },
       minSize: COL.WORD,
       size: COL.STATUS,
@@ -493,8 +518,8 @@ export function panelColumns({
               aside: true,
               className: "align-top pt-2.5",
               from: "lg",
-              label: "Progress",
-              sortWords: ["least done first", "most done first"],
+              label: ticketColumnsText("progress"),
+              sortWords: [ticketColumnsText("leastDone"), ticketColumnsText("mostDone")],
             },
             minSize: COL.BADGE_FLOOR,
             size: COL.BADGE,
@@ -507,7 +532,7 @@ export function panelColumns({
       // Drawn under the title; searched, never a column.
       accessorFn: (r) => r.state?.summary ?? "",
       id: "summary",
-      meta: { groupOnly: true, label: "Summary", search: true },
+      meta: { groupOnly: true, label: ticketColumnsText("summary"), search: true },
     },
     {
       // Drawn under the Status chip; searched, never a column.
@@ -516,12 +541,12 @@ export function panelColumns({
         return `${waiting === null ? "" : waitingLine(waiting)} ${r.state?.waiting_on ?? ""}`.trim();
       },
       id: "waiting",
-      meta: { groupOnly: true, label: "Waiting on", search: true },
+      meta: { groupOnly: true, label: ticketColumnsText("waitingOn"), search: true },
     },
     {
       accessorFn: (r) => r.subject.slug,
       id: "slug",
-      meta: { groupOnly: true, label: "Slug", search: true },
+      meta: { groupOnly: true, label: ticketColumnsText("slug"), search: true },
     },
     {
       // Every pull request of the ticket, in any repository, as overlordd reads them (`Subject.links`), never from an
@@ -529,7 +554,7 @@ export function panelColumns({
       accessorFn: (r) => linksSortValue(r.subject.links),
       cell: ({ row }) => <LinksCell links={row.original.subject.links} />,
       id: "pr",
-      meta: { from: "lg", label: "PR" },
+      meta: { from: "lg", label: ticketColumnsText("pr") },
       minSize: COL.WORD,
       size: COL.LINK,
       sortFn: "basic",
@@ -547,7 +572,7 @@ export function panelColumns({
       },
       filterFn: oneOf,
       id: "train",
-      meta: { filter: true, from: "lg", label: "Merge train" },
+      meta: { filter: true, from: "lg", label: ticketColumnsText("mergeTrain") },
       minSize: COL.NARROW,
       size: COL.WORD,
       sortFn: "basic",
@@ -565,10 +590,11 @@ export function panelColumns({
       meta: {
         aside: true,
         className: "text-right",
-        foldLabel: (r: PanelRow) => (r.subject.closed ? "closed" : "age"),
+        foldLabel: (r: PanelRow) =>
+          r.subject.closed ? ticketColumnsText("closed") : ticketColumnsText("ageFold"),
         from: "sm",
-        label: "Age",
-        sortWords: ["newest first", "oldest first"],
+        label: ticketColumnsText("age"),
+        sortWords: [ticketColumnsText("newestFirst"), ticketColumnsText("oldestFirst")],
       },
       minSize: COL.ID,
       size: COL.COMPACT,
@@ -581,7 +607,11 @@ export function panelColumns({
       enableResizing: false,
       enableSorting: false,
       id: "actions",
-      meta: { className: "px-1 text-right max-sm:w-14", label: "Actions", quiet: true },
+      meta: {
+        className: "px-1 text-right max-sm:w-14",
+        label: ticketColumnsText("actions"),
+        quiet: true,
+      },
       size: COL.NARROW,
     },
   ];

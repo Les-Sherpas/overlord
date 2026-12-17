@@ -2,6 +2,7 @@ import type { TableTicket } from "@overlord/api/client/types.gen";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { ListTodoIcon } from "lucide-react";
+import { transcriptText } from "./transcript.i18n";
 
 /** A task's title, then its id: one line the width cuts at the title's end. */
 export function TaskLabel({ task }: { readonly task: Pick<TableTicket, "id" | "title"> }) {
@@ -35,7 +36,7 @@ export function TaskLink({
         className,
       )}
       search={{ project, task: task.slug }}
-      title={`Open ${task.slug}'s panel`}
+      title={transcriptText("openPanel", { slug: task.slug })}
       to="/tasks"
     >
       <ListTodoIcon aria-hidden="true" className="size-3.5 shrink-0" />

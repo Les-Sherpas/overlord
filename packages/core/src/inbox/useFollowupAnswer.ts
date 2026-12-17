@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { usePanel } from "../panel/context";
 import { sourceLabel } from "../sources";
 import { type Answer, destination } from "./followups";
+import { followupAnswerText } from "./useFollowupAnswer.i18n";
 
 export type AnswerPhase = "reason" | "drafting" | "editing" | "sending";
 
@@ -70,7 +71,7 @@ export function useFollowupAnswer({
         setPhase("editing");
       },
       (e: unknown) => {
-        setError(`Couldn't draft the answer: ${messageOf(e)}`);
+        setError(followupAnswerText("draftFailed", { error: messageOf(e) }));
         setPhase(refusal ? "reason" : "editing");
       },
     );
@@ -85,7 +86,7 @@ export function useFollowupAnswer({
   const send = () => {
     const text = body.trim();
     if (text === "") {
-      setError("The answer is empty: write what to send.");
+      setError(followupAnswerText("empty"));
       return;
     }
     setPhase("sending");
@@ -96,14 +97,14 @@ export function useFollowupAnswer({
     }).then(
       ({ data }) => {
         if (data.body === undefined) {
-          onSent({ sent: `Sent to ${destination(f, recipient)}` });
+          onSent({ sent: followupAnswerText("sentTo", { to: destination(f, recipient) }) });
         } else {
           const channel = sourceLabel(f.target.channel);
-          const why = data.reason ?? `overlord can't send on ${channel}`;
+          const why = data.reason ?? followupAnswerText("cannotSend", { channel });
           onSent({
             copy: {
-              done: `Copied: paste it in ${channel} (${why})`,
-              failed: `Not sent and not copied: ${why}`,
+              done: followupAnswerText("copied", { channel, why }),
+              failed: followupAnswerText("notCopied", { why }),
               text: data.body,
             },
           });
@@ -111,7 +112,7 @@ export function useFollowupAnswer({
         void refresh();
       },
       (e: unknown) => {
-        setError(`Couldn't send: ${messageOf(e)}`);
+        setError(followupAnswerText("sendFailed", { error: messageOf(e) }));
         setPhase("editing");
       },
     );
@@ -130,10 +131,14 @@ export function useFollowupAnswer({
     setBody,
     setReason,
     telling,
-    title: telling
-      ? "Tell them it's done"
-      : f.kind === "commitment"
-        ? "Refuse"
-        : `Answer ${answer === "yes" ? "Yes" : "No"}`,
+    title: followupAnswerText(
+      telling
+        ? "tellDone"
+        : f.kind === "commitment"
+          ? "refuse"
+          : answer === "yes"
+            ? "answerYes"
+            : "answerNo",
+    ),
   };
 }

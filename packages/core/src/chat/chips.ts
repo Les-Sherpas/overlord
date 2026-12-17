@@ -5,7 +5,9 @@
  * (`chipLabel`) as a tracked range of its text, which `RefCards` paints as the chip and the composer deletes whole;
  * `toWire` writes the wire text back on send and copy.
  */
-import { BUILTINS, inCode } from "./slash";
+
+import { chatText } from "./chat.i18n";
+import { BUILTINS, builtinCommands, inCode } from "./slash";
 import { formatTaskRef, parseTaskRefs, refLabel, type TaskRef } from "./tasks";
 
 export type Chip =
@@ -78,11 +80,13 @@ export function chipSpoken(chip: Chip, catalog: Catalog | null): string {
     case "task":
       return `ticket ${chip.task.title}`;
     case "skill":
-      return missingSkill(chip, catalog) ? `no such skill ${chip.name}` : `skill ${chip.name}`;
+      return missingSkill(chip, catalog)
+        ? chatText("noSuchSkillSpoken", { name: chip.name })
+        : chatText("skillSpoken", { name: chip.name });
     case "command":
-      return `command ${chip.name}`;
+      return chatText("commandSpoken", { name: chip.name });
     case "file":
-      return `${chip.path.endsWith("/") ? "folder" : "file"} ${chip.path}`;
+      return chatText(chip.path.endsWith("/") ? "folderSpoken" : "fileSpoken", { path: chip.path });
   }
 }
 
@@ -93,15 +97,20 @@ export function chipHint(chip: Chip, catalog: Catalog | null): string | null {
       return `${chip.task.slug} · ${chip.task.title}`;
     case "skill": {
       if (missingSkill(chip, catalog)) {
-        return `No such skill: ${chip.name}`;
+        return chatText("noSuchSkillHint", { name: chip.name });
       }
       const about = catalog?.skills.get(chip.name);
-      return about === undefined || about === "" ? `Skill ${chip.name}` : about;
+      return about === undefined || about === ""
+        ? chatText("skillHint", { name: chip.name })
+        : about;
     }
     case "command": {
       const about =
-        catalog?.commands.get(chip.name) ?? BUILTINS.find((b) => b.name === chip.name)?.description;
-      return about === undefined || about === "" ? `Command /${chip.name}` : about;
+        catalog?.commands.get(chip.name) ??
+        builtinCommands().find((b) => b.name === chip.name)?.description;
+      return about === undefined || about === ""
+        ? chatText("commandHint", { command: chip.name })
+        : about;
     }
     case "file":
       return chip.path;

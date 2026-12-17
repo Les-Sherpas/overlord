@@ -9,6 +9,7 @@ use overlord_core::Error;
 use overlord_db::Db;
 use serde::Serialize;
 
+use super::said::{Said, said};
 use super::waits::waits_of;
 use crate::merge::ci::{link_verdict, names, slot_ci};
 use crate::merge::policy::{AutoMerge, auto_merge};
@@ -69,6 +70,13 @@ pub enum WaitingKind {
     Unknown,
 }
 
+/// The two sentences of a waiting fact, as [`Said`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct WaitingSaid {
+    pub text: Said,
+    pub detail: Said,
+}
+
 /// One ticket's waiting fact: the few words under its status, the sentence its tooltip says, the ticket it waits
 /// behind, when one does, and the object of the wait as the watcher's state names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -76,6 +84,8 @@ pub struct WaitingOn {
     pub kind: WaitingKind,
     pub text: String,
     pub detail: String,
+    /// `text` and `detail` as sentences, for a panel in another language than English.
+    pub said: WaitingSaid,
     /// The slug of the ticket it waits behind, for a link.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -95,11 +105,12 @@ pub struct WaitingOn {
     pub object: String,
 }
 
-fn fact(kind: WaitingKind, text: String, detail: String, object: String) -> WaitingOn {
+fn fact(kind: WaitingKind, text: Said, detail: Said, object: String) -> WaitingOn {
     WaitingOn {
         kind,
-        text,
-        detail,
+        text: text.en(),
+        detail: detail.en(),
+        said: WaitingSaid { text, detail },
         ticket: None,
         note: None,
         note_body: None,
@@ -185,9 +196,9 @@ fn ticket_rows(db: &Db, key: &str) -> Result<HashMap<String, Row>, Error> {
 
 /// `merged:https://github.com/o/r/pull/7` reads `o/r#7 to merge`; `live:<sha>` reads `abc1234 to go live`;
 /// `node:laptop` reads `node laptop to come back`.
-fn wait_words(kind: &str, target: &str) -> String {
+fn wait_words(kind: &str, target: &str) -> Said {
     if kind == crate::node::offline::WAIT_KIND {
-        return format!("node {target} to come back");
+        return said!("node {target} to come back", target = target);
     }
     let what = target
         .strip_prefix("https://github.com/")
@@ -197,13 +208,13 @@ fn wait_words(kind: &str, target: &str) -> String {
         })
         .unwrap_or_else(|| short(target).to_owned());
     match kind {
-        "merged" => format!("{what} to merge"),
-        "live" => format!("{what} to go live"),
-        _ => "the main session's answer".to_owned(),
+        "merged" => said!("{what} to merge", what = what),
+        "live" => said!("{what} to go live", what = what),
+        _ => said!("the main session's answer"),
     }
 }
 
-/// The object of a wait on the user (an ask, a pin tied to the ticket).
+/// The object of a wait on the user (an ask, a pin tied to the ticket): what the watcher reads, never the panel.
 const USER_ANSWER: &str = "the user's answer";
 
 /// A pin asking the user about a ticket: its title and its optional Markdown body.
@@ -289,8 +300,8 @@ fn waiting_fact_of_ticket(
     let Some(session) = t.session.as_deref() else {
         return Ok(fact(
             WaitingKind::Unassigned,
-            "Not given to a session yet".to_owned(),
-            "Nobody holds it yet: it waits to be handed to a session.".to_owned(),
+            said!("Not given to a session yet"),
+            said!("Nobody holds it yet: it waits to be handed to a session."),
             String::new(),
         ));
     };
@@ -303,9 +314,10 @@ fn waiting_fact_of_ticket(
     if row.pending_brief {
         return Ok(fact(
             WaitingKind::Starting,
-            "Not started · start prompt pending".to_owned(),
-            format!(
-                "Its start prompt waits for {session}'s turn to end: overlord sends it once that turn is over."
+            said!("Not started · start prompt pending"),
+            said!(
+                "Its start prompt waits for {session}'s turn to end: overlord sends it once that turn is over.",
+                session = session
             ),
             String::new(),
         ));
@@ -313,8 +325,11 @@ fn waiting_fact_of_ticket(
     if facts.asking.contains(session) {
         return Ok(fact(
             WaitingKind::Ask,
-            "Waiting on your answer".to_owned(),
-            format!("{session} asked you something: answer its ask."),
+            said!("Waiting on your answer"),
+            said!(
+                "{session} asked you something: answer its ask.",
+                session = session
+            ),
             USER_ANSWER.to_owned(),
         ));
     }
@@ -324,8 +339,8 @@ fn waiting_fact_of_ticket(
             note_body: body.clone(),
             ..fact(
                 WaitingKind::Question,
-                "Waiting on you".to_owned(),
-                "A pin tied to it waits on you.".to_owned(),
+                said!("Waiting on you"),
+                said!("A pin tied to it waits on you."),
                 USER_ANSWER.to_owned(),
             )
         });
@@ -346,8 +361,12 @@ fn waiting_fact_of_ticket(
     if let (Some(pr), Some(PrChecks::Fail)) = (&pr, checks) {
         return Ok(fact(
             WaitingKind::CiFailing,
-            format!("CI failing · {pr}"),
-            format!("Checks fail on {pr}: {session} fixes them."),
+            said!("CI failing · {pr}", pr = pr),
+            said!(
+                "Checks fail on {pr}: {session} fixes them.",
+                pr = pr,
+                session = session
+            ),
             format!("CI fix on {pr}"),
         ));
     }
@@ -358,16 +377,17 @@ fn waiting_fact_of_ticket(
     if let (Some(pr), Some(PrChecks::Pending)) = (&pr, checks) {
         return Ok(fact(
             WaitingKind::CiRunning,
-            format!("CI running · {pr}"),
-            format!("Checks still run on {pr}."),
+            said!("CI running · {pr}", pr = pr),
+            said!("Checks still run on {pr}.", pr = pr),
             format!("CI on {pr}"),
         ));
     }
     Ok(fact(
         WaitingKind::Unknown,
-        "Waiting on: unknown".to_owned(),
-        format!(
-            "Overlord can see no reason it waits: no task ahead of it, no question for you, nothing {session} said it waits for, no checks running and no merge in line. Ask {session} where it stands."
+        said!("Waiting on: unknown"),
+        said!(
+            "Overlord can see no reason it waits: no task ahead of it, no question for you, nothing {session} said it waits for, no checks running and no merge in line. Ask {session} where it stands.",
+            session = session
         ),
         String::new(),
     ))
@@ -394,18 +414,33 @@ fn queued_fact(
         .find(|h| h.slug == head.slug)
         .map_or(head.slug.as_str(), name_of);
     let place = if queued.len() > 1 {
-        format!(", {} of {} in its queue", position + 1, queued.len())
+        vec![said!(
+            ", {position} of {total} in its queue",
+            position = position + 1,
+            total = queued.len()
+        )]
     } else {
-        String::new()
+        Vec::new()
     };
+    let text = said!(
+        "Queued behind {head_name} · {title}",
+        head_name = head_name,
+        title = head.title
+    );
+    let detail = said!(
+        "{session} runs {head_name} first: this one starts once it closes{place}.",
+        session = session,
+        head_name = head_name
+    )
+    .parts("place", place);
     Ok(Some(WaitingOn {
-        kind: WaitingKind::Queued,
-        text: format!("Queued behind {head_name} · {}", head.title),
-        detail: format!("{session} runs {head_name} first: this one starts once it closes{place}."),
         ticket: Some(head.slug.clone()),
-        note: None,
-        note_body: None,
-        object: format!("{head_name} to close"),
+        ..fact(
+            WaitingKind::Queued,
+            text,
+            detail,
+            format!("{head_name} to close"),
+        )
     }))
 }
 
@@ -421,7 +456,7 @@ fn wait_fact(
     let own = newest.and_then(|m| {
         m.pr.map(|pr| format!("https://github.com/{}/pull/{pr}", m.repo))
     });
-    let waits: Vec<String> = waits_of(db, key, &t.slug)?
+    let waits: Vec<Said> = waits_of(db, key, &t.slug)?
         .into_iter()
         .filter(|w| w.released.is_none())
         .filter(|w| {
@@ -436,18 +471,26 @@ fn wait_fact(
         return Ok(None);
     };
     let more = if waits.len() > 1 {
-        format!(" +{}", waits.len() - 1)
+        vec![said!(" +{n}", n = waits.len() - 1)]
     } else {
-        String::new()
+        Vec::new()
     };
+    let object = format!(
+        "{}{}",
+        first.en(),
+        more.first().map_or_else(String::new, Said::en)
+    );
     Ok(Some(fact(
         WaitingKind::Wait,
-        format!("Waiting for {first}{more}"),
-        format!(
-            "{session} declared a wait: overlord wakes it once every fact holds ({}).",
-            waits.join(", ")
-        ),
-        format!("{first}{more}"),
+        said!("Waiting for {first}{more}")
+            .parts("first", vec![first.clone()])
+            .parts("more", more),
+        said!(
+            "{session} declared a wait: overlord wakes it once every fact holds ({waits}).",
+            session = session
+        )
+        .parts("waits", waits.clone()),
+        object,
     )))
 }
 
@@ -478,11 +521,17 @@ fn slot_red_fact(
     let slot_pr = m.pr.map_or_else(|| m.label(), |n| format!("#{n}"));
     Ok(Some(fact(
         WaitingKind::CiFailing,
-        format!("CI red: {} · {slot_pr}", names(&red)),
-        format!(
-            "{} failed on {slot_pr}'s head {}: {session} fixes it and pushes; a red head is neither reviewed nor called.",
-            names(&red),
-            short(&m.head_sha)
+        said!(
+            "CI red: {checks} · {slot_pr}",
+            checks = names(&red),
+            slot_pr = slot_pr
+        ),
+        said!(
+            "{checks} failed on {slot_pr}'s head {head}: {session} fixes it and pushes; a red head is neither reviewed nor called.",
+            checks = names(&red),
+            slot_pr = slot_pr,
+            head = short(&m.head_sha),
+            session = session
         ),
         format!("CI fix on {slot_pr}"),
     )))
@@ -490,16 +539,34 @@ fn slot_red_fact(
 
 fn session_gone(db: &Db, key: &str, session: &str, now: f64) -> Result<Option<WaitingOn>, Error> {
     let row = read_session(db, key, session)?;
-    let why = match row {
-        None => "is gone",
-        Some(s) if s.retired_ts.is_some() => "retired",
-        Some(s) if s.gone_ts.is_some_and(|g| now - g >= GONE_SECONDS) => "ended",
+    let (text, detail) = match row {
+        None => (
+            said!("Session {session} is gone", session = session),
+            said!(
+                "{session} is gone: it needs restarting, or handing to another session.",
+                session = session
+            ),
+        ),
+        Some(s) if s.retired_ts.is_some() => (
+            said!("Session {session} retired", session = session),
+            said!(
+                "{session} retired: it needs restarting, or handing to another session.",
+                session = session
+            ),
+        ),
+        Some(s) if s.gone_ts.is_some_and(|g| now - g >= GONE_SECONDS) => (
+            said!("Session {session} ended", session = session),
+            said!(
+                "{session} ended: it needs restarting, or handing to another session.",
+                session = session
+            ),
+        ),
         Some(_) => return Ok(None),
     };
     Ok(Some(fact(
         WaitingKind::SessionGone,
-        format!("Session {session} {why}"),
-        format!("{session} {why}: it needs restarting, or handing to another session."),
+        text,
+        detail,
         String::new(),
     )))
 }
@@ -551,12 +618,18 @@ fn train_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<Waitin
         let train = train_pr.map_or_else(|| "its train".to_owned(), |n| format!("#{n}"));
         return Ok(Some(fact(
             WaitingKind::MergeCall,
-            format!("Landed in merge train {train} · {pr}"),
-            format!(
-                "{pr}'s commits are on {} already, merged with train {train} as {}: its own pull request is \
+            said!(
+                "Landed in merge train {train} · {pr}",
+                train = train,
+                pr = pr
+            ),
+            said!(
+                "{pr}'s commits are on {base} already, merged with train {train} as {sha}: its own pull request is \
                  redundant.",
-                slot.base,
-                short(&sha)
+                pr = pr,
+                base = slot.base,
+                train = train,
+                sha = short(&sha)
             ),
             format!("merge of train {train}"),
         )));
@@ -572,16 +645,21 @@ fn train_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<Waitin
     };
     Ok(Some(fact(
         WaitingKind::MergeCall,
-        format!("In merge train {shown} · {pr}"),
+        said!("In merge train {shown} · {pr}", shown = shown, pr = pr),
         if train.state == crate::merge::train::TrainState::Assembling {
-            format!(
-                "{pr} rides the merge train {} {driver} declared, which has no pull request yet: it is called \
+            said!(
+                "{pr} rides the merge train {train} {driver} declared, which has no pull request yet: it is called \
                  on nothing of its own, and merges when the train's pull request does.",
-                train.name(),
+                pr = pr,
+                train = train.name(),
                 driver = train.driver
             )
         } else {
-            format!("{pr} rides merge train {name}: it merges when the train does.")
+            said!(
+                "{pr} rides merge train {name}: it merges when the train does.",
+                pr = pr,
+                name = name
+            )
         },
         format!("merge of train {name}"),
     )))
@@ -590,15 +668,17 @@ fn train_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<Waitin
 /// Ready `slot` held for the user by `merge.auto-merge`: `no`, or `ask` with its call not yet approved.
 fn auto_merge_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<WaitingOn>, Error> {
     let held = match auto_merge(db, key)? {
-        AutoMerge::No if slot.state == SlotState::Ready => Some(format!(
-            "merge.auto-merge is no: {pr} waits for you to set it to yes or ask."
+        AutoMerge::No if slot.state == SlotState::Ready => Some(said!(
+            "merge.auto-merge is no: {pr} waits for you to set it to yes or ask.",
+            pr = pr
         )),
         AutoMerge::Ask
             if slot.state == SlotState::Ready && !crate::merge::slots::approved(db, key, slot)? =>
         {
-            Some(format!(
-                "merge.auto-merge is ask: {pr} waits for your approval of its call (`overlord merge approve --slot {}`).",
-                slot.slot_no
+            Some(said!(
+                "merge.auto-merge is ask: {pr} waits for your approval of its call (`overlord merge approve --slot {slot}`).",
+                pr = pr,
+                slot = slot.slot_no
             ))
         }
         AutoMerge::Yes | AutoMerge::No | AutoMerge::Ask => None,
@@ -606,7 +686,7 @@ fn auto_merge_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<W
     Ok(held.map(|detail| {
         fact(
             WaitingKind::MergeAwaitsUser,
-            format!("Merge waits for you · {pr}"),
+            said!("Merge waits for you · {pr}", pr = pr),
             detail,
             "merge approval".to_owned(),
         )
@@ -617,29 +697,38 @@ fn auto_merge_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<W
 fn call_fact(slot: &Slot, pr: &str, session: &str, now: f64) -> Option<WaitingOn> {
     match slot.state {
         SlotState::Called => {
-            let expires = slot.expires_ts.map_or_else(String::new, |e| {
-                format!(" within {}m", minutes(e - now).max(0))
-            });
+            let expires: Vec<Said> = slot
+                .expires_ts
+                .map(|e| said!(" within {minutes}m", minutes = minutes(e - now).max(0)))
+                .into_iter()
+                .collect();
+            let step: Vec<Said> = slot
+                .note
+                .as_deref()
+                .map(|n| said!(" ({note})", note = n))
+                .into_iter()
+                .collect();
             Some(fact(
                 WaitingKind::MergeCalled,
-                format!("Merge called · {pr}"),
-                format!(
-                    "Slot {} is called: overlord lands {pr}{expires}{step}.",
-                    slot.label(),
-                    step = slot
-                        .note
-                        .as_deref()
-                        .map_or_else(String::new, |n| format!(" ({n})"))
-                ),
+                said!("Merge called · {pr}", pr = pr),
+                said!(
+                    "Slot {slot} is called: overlord lands {pr}{expires}{step}.",
+                    slot = slot.label(),
+                    pr = pr
+                )
+                .parts("expires", expires)
+                .parts("step", step),
                 format!("merge of {pr}"),
             ))
         }
         SlotState::Expired => Some(fact(
             WaitingKind::MergeExpired,
-            format!("Merge call expired · {pr}"),
-            format!(
-                "Slot {}'s call ran out before {pr} merged: {session} marks it ready again to requeue it.",
-                slot.label()
+            said!("Merge call expired · {pr}", pr = pr),
+            said!(
+                "Slot {slot}'s call ran out before {pr} merged: {session} marks it ready again to requeue it.",
+                slot = slot.label(),
+                pr = pr,
+                session = session
             ),
             format!("requeue of {pr}"),
         )),
@@ -660,9 +749,11 @@ fn review_fact(
     match review_state(db, key, slot, gate)? {
         ReviewState::Changes => Ok(Some(fact(
             WaitingKind::ReviewChanges,
-            format!("Changes requested · {pr}"),
-            format!(
-                "The review asked for changes on {pr}'s head: {session} fixes them and asks again."
+            said!("Changes requested · {pr}", pr = pr),
+            said!(
+                "The review asked for changes on {pr}'s head: {session} fixes them and asks again.",
+                pr = pr,
+                session = session
             ),
             format!("review fixes on {pr}"),
         ))),
@@ -674,8 +765,13 @@ fn review_fact(
                     let who = r.reviewer.unwrap_or_else(|| "a reviewer".to_owned());
                     fact(
                         WaitingKind::InReview,
-                        format!("Under review by {who} · {pr}"),
-                        format!("{who} reviews {pr} at {}.", short(&slot.head_sha)),
+                        said!("Under review by {who} · {pr}", who = who, pr = pr),
+                        said!(
+                            "{who} reviews {pr} at {head}.",
+                            who = who,
+                            pr = pr,
+                            head = short(&slot.head_sha)
+                        ),
                         format!("review of {pr}"),
                     )
                 }
@@ -684,13 +780,17 @@ fn review_fact(
                         .as_ref()
                         .map_or(0, |r| crate::reviewer::requests::waited_minutes(r, now));
                     let detail = if waited >= 1 {
-                        format!("{pr}'s review has waited {waited} min for a reviewer.")
+                        said!(
+                            "{pr}'s review has waited {waited} min for a reviewer.",
+                            pr = pr,
+                            waited = waited
+                        )
                     } else {
-                        format!("{pr}'s review waits for a free pool reviewer.")
+                        said!("{pr}'s review waits for a free pool reviewer.", pr = pr)
                     };
                     fact(
                         WaitingKind::ReviewWaiting,
-                        format!("Waiting for a reviewer · {pr}"),
+                        said!("Waiting for a reviewer · {pr}", pr = pr),
                         detail,
                         format!("a reviewer for {pr}"),
                     )
@@ -706,10 +806,12 @@ fn turn_fact(slot: &Slot, pr: &str, session: &str, facts: &Facts) -> WaitingOn {
     if slot.state == SlotState::Preparing {
         return fact(
             WaitingKind::MergePreparing,
-            format!("Slot {} attached · {pr}", slot.label()),
-            format!(
-                "{pr} is attached to slot {}: {session} marks it ready once its gate is green.",
-                slot.label()
+            said!("Slot {slot} attached · {pr}", slot = slot.label(), pr = pr),
+            said!(
+                "{pr} is attached to slot {slot}: {session} marks it ready once its gate is green.",
+                pr = pr,
+                slot = slot.label(),
+                session = session
             ),
             format!("gate on {pr}"),
         );
@@ -727,26 +829,32 @@ fn turn_fact(slot: &Slot, pr: &str, session: &str, facts: &Facts) -> WaitingOn {
             .find(|t| t.slug == o.slug)
             .map_or(o.slug.as_str(), name_of);
         return WaitingOn {
-            kind: WaitingKind::BaseBusy,
-            text: format!("Waiting behind a merge on {} · {pr}", slot.base),
-            detail: format!(
-                "{other} ({}) holds {} {}'s call: {pr} is called once it merges.",
-                o.label(),
-                slot.repo,
-                slot.base
-            ),
             ticket: Some(o.slug.clone()),
-            note: None,
-            note_body: None,
-            object: format!("merge base of {pr}"),
+            ..fact(
+                WaitingKind::BaseBusy,
+                said!(
+                    "Waiting behind a merge on {base} · {pr}",
+                    base = slot.base,
+                    pr = pr
+                ),
+                said!(
+                    "{other} ({slot}) holds {repo} {base}'s call: {pr} is called once it merges.",
+                    other = other,
+                    slot = o.label(),
+                    repo = slot.repo,
+                    base = slot.base,
+                    pr = pr
+                ),
+                format!("merge base of {pr}"),
+            )
         };
     }
     fact(
         WaitingKind::MergeCall,
-        format!("Waiting to be called · {pr}"),
-        format!(
-            "Slot {} is ready: the orchestrator calls it in its turn (`merge_plan`).",
-            slot.label()
+        said!("Waiting to be called · {pr}", pr = pr),
+        said!(
+            "Slot {slot} is ready: the orchestrator calls it in its turn (`merge_plan`).",
+            slot = slot.label()
         ),
         format!("merge call for {pr}"),
     )
@@ -785,6 +893,30 @@ mod tests {
     const SHA: &str = "1111111111111111111111111111111111111111";
     const T0: f64 = 1_800_000_000.0;
     const NOW: f64 = T0 + 600.0;
+
+    /// `packages/core/src/i18n/saidShapes.json` lists every sentence this file can say, one template each:
+    /// `OVERLORD_SERVER_TEXTS_BLESS=1` (`just server-texts`) rewrites it; without it a drifted copy fails, and the web's
+    /// catalogue test fails on a shape with no French.
+    #[test]
+    fn committed_shapes_are_the_sources_own() {
+        let source = include_str!("waiting_on.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        let mut templates = crate::swarm::said::templates_of(production);
+        templates.sort();
+        let mut text = serde_json::to_string_pretty(&templates).unwrap();
+        text.push('\n');
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/core/src/i18n/saidShapes.json");
+        if std::env::var("OVERLORD_SERVER_TEXTS_BLESS").as_deref() == Ok("1") {
+            std::fs::write(&path, &text).unwrap();
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            committed == text,
+            "{} is not this file's shapes: run `just server-texts`",
+            path.display()
+        );
+    }
 
     fn fresh() -> Db {
         let db = testdb();

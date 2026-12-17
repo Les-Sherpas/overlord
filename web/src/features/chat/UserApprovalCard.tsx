@@ -1,6 +1,7 @@
 import { type UserApprovalCard, useUserApprovalCards } from "@overlord/core/approvals/approvals";
 import { ShieldCheckIcon } from "lucide-react";
 import { ApprovalShell } from "./ApprovalShell";
+import { cardsText } from "./cards.i18n";
 
 /**
  * A verb acting for the user that a session or a token asked to run, in its chat: the exact call, who asked, why it
@@ -21,12 +22,12 @@ export function UserApprovalCardView({
 }) {
   return (
     <ApprovalShell
-      answer={{ approveLabel: "Approve", deciding, onApprove, onDeny, open: card.open }}
+      answer={{ approveLabel: cardsText("approve"), deciding, onApprove, onDeny, open: card.open }}
       asker={card.requester}
-      command={{ label: "Call", text: card.command }}
-      failure={failure === null ? null : <>Your answer didn't land: {failure}</>}
+      command={{ label: cardsText("call"), text: card.command }}
+      failure={failure === null ? null : cardsText("didntLand", { failure })}
       icon={ShieldCheckIcon}
-      label={`Approval #${card.id}: ${card.title}`}
+      label={cardsText("approvalLabel", { id: card.id, title: card.title })}
       status={card.status}
       title={card.title}
       why={card.why}

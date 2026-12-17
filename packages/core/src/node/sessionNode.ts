@@ -4,7 +4,9 @@
  * of the snapshot's status (`HomeView.node`); a session this machine runs has none.
  */
 import type { SessionNode, Snapshot } from "@overlord/api/client/types.gen";
+import { locale } from "../i18n/language";
 import { agoPast } from "../time";
+import { sessionNodeText } from "./sessionNode.i18n";
 
 /** What the node of a session is now: answering; asleep (silent past 45 s, its sessions parked until it is back); or
  * revoked (its sessions parked for good). */
@@ -33,28 +35,43 @@ export function nodeState(node: SessionNode): NodeState {
 }
 
 /** The words of a state that needs them; an answering node needs none. */
-const STATE_WORD: Record<NodeState, string | null> = {
-  asleep: "node asleep",
+const STATE_WORD: Record<NodeState, "asleep" | "revoked" | null> = {
+  asleep: "asleep",
   online: null,
-  revoked: "node revoked",
+  revoked: "revoked",
 };
 
 /** The view of `node` at `now` (epoch ms). Every age reads as the page's others do (`agoPast`). */
 export function nodeView(node: SessionNode, now: number): NodeView {
   const state = nodeState(node);
-  const stateWord = STATE_WORD[state];
+  const stateKey = STATE_WORD[state];
+  const stateWord = stateKey === null ? null : sessionNodeText(stateKey);
+  const loadAt =
+    node.load_at === null ? null : sessionNodeText("lastLoad", { ago: agoPast(node.load_at, now) });
   const lastLoad =
-    node.load_at === null
-      ? null
-      : `last load ${agoPast(node.load_at, now)}${
-          node.load_average === null ? "" : `, load ${node.load_average.toFixed(2)}`
-        }`;
-  const parked = node.parked_since === null ? "" : `, parked ${agoPast(node.parked_since, now)}`;
-  const status = stateWord === null ? "online" : `${stateWord}${parked}`;
+    loadAt === null || node.load_average === null
+      ? loadAt
+      : sessionNodeText("load", {
+          average: node.load_average.toLocaleString(locale(), {
+            maximumFractionDigits: 2,
+            minimumFractionDigits: 2,
+          }),
+          lastLoad: loadAt,
+        });
+  const status =
+    stateWord === null
+      ? sessionNodeText("online")
+      : node.parked_since === null
+        ? stateWord
+        : sessionNodeText("parked", { ago: agoPast(node.parked_since, now), state: stateWord });
   return {
     badge: node.name,
     lastLoad,
-    line: `Runs on node ${node.name} · ${status} · ${lastLoad ?? "no load yet"}`,
+    line: sessionNodeText("runsOn", {
+      load: lastLoad ?? sessionNodeText("noLoad"),
+      node: node.name,
+      status,
+    }),
     state,
     stateWord,
   };

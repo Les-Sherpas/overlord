@@ -7,6 +7,7 @@ import { useEffect, useEffectEvent, useRef } from "react";
 import { useDock } from "@/features/dock/DockProvider";
 import { notifications } from "@/lib/notify";
 import { toggleCentre } from "./Bell";
+import { notifyUiText } from "./notify.i18n";
 import { useApprovalOutcomes } from "./useApprovalOutcomes";
 
 /**
@@ -27,8 +28,8 @@ function useAsksPopUp(asks: readonly AskJson[] | null, openCentre: () => void): 
       if (!was.has(ask.id)) {
         notifications.notify({
           ...firstSentence(askSummary(ask.html)),
-          action: { label: "Answer", run: openCentre },
-          area: "Ask",
+          action: { label: notifyUiText("answer"), run: openCentre },
+          area: notifyUiText("ask"),
           cause: "agent",
           key: askKey(ask.id),
           kind: "decision",

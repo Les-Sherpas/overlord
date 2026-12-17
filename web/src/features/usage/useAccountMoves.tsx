@@ -7,6 +7,7 @@ import {
   movedTo,
 } from "@overlord/core/usage/accounts";
 import { type KeyboardEvent, type PointerEvent, useLayoutEffect, useRef, useState } from "react";
+import { usageText } from "./usage.i18n";
 
 /** How a row is moved: dragged by its handle, or the handle focused and moved with the arrow keys. */
 export interface RowMove {
@@ -62,7 +63,13 @@ export function useAccountMoves(read: readonly MimicAccountRow[], accounts: Mimi
         const next = movedTo(ids, id, ids.indexOf(id) + step);
         if (next !== ids) {
           keyMoved.current = id;
-          setMoved(`${row.label} moved to ${next.indexOf(id) + 1} of ${next.length}.`);
+          setMoved(
+            usageText("moved", {
+              count: next.length,
+              label: row.label,
+              position: next.indexOf(id) + 1,
+            }),
+          );
           accounts.reorder(next);
         }
       },

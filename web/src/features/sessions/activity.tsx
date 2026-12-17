@@ -2,6 +2,7 @@ import type { Vocab } from "@overlord/api/vocab";
 import { type Activity, activityDetail, activityWord } from "@overlord/core/sessions/activity";
 import { statusWord } from "@overlord/core/sessions/status";
 import { cn } from "cn";
+import { sessionsText } from "./sessions.i18n";
 
 /**
  * Each activity's look, told apart by shape as well as colour (a reader may see neither hue nor motion): a soft halo for
@@ -42,7 +43,7 @@ export function ActivityDot({
   if (activity === null) {
     return <span aria-hidden="true" className={cn("inline-flex size-2 shrink-0", className)} />;
   }
-  const label = `Session: ${activityWord(activity, vocab)}`;
+  const label = sessionsText("session", { activity: activityWord(activity, vocab) });
   return (
     <span
       aria-label={label}

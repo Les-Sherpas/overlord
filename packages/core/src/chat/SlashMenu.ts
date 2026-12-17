@@ -5,7 +5,7 @@ import { matchSorter } from "match-sorter";
 import { z } from "zod";
 import type { Chip } from "./chips";
 import { parseEach } from "./parseEach";
-import { BUILTINS, type SlashToken } from "./slash";
+import { BUILTINS, builtinCommands, type SlashToken } from "./slash";
 import type { Suggestion } from "./suggestion";
 
 /** How long the agent's command list is trusted before it is read again: it changes when extensions or skills do. */
@@ -90,7 +90,7 @@ export function useSlashMenu(
   const all: Command[] = token.inline
     ? (commands.data ?? []).filter((c) => c.source === "skill")
     : [
-        ...BUILTINS,
+        ...builtinCommands(),
         ...(commands.data ?? []).filter((c) => !BUILTINS.some((b) => b.name === c.name)),
       ];
   // Ranked by name, then by alias; letters in order anywhere in either still match (`cmt` finds `commit`).

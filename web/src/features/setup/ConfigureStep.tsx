@@ -8,6 +8,7 @@ import { Link } from "@tanstack/react-router";
 import { CircleAlert } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
 import { TechnicalDetail } from "./Detail";
+import { setupPageText } from "./setup.i18n";
 
 /**
  * A create that stopped after the workspace was recorded: that it exists, what the snapshot records it has so far, and
@@ -35,13 +36,23 @@ function Partway({
       <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
       <div className="flex min-w-0 flex-col gap-1">
         <p className="text-pretty font-medium">
-          The {word(vocab, "workspace")} exists, but creating it stopped before the end.
+          {setupPageText("partway", { workspace: word(vocab, "workspace") })}
         </p>
         {table === undefined || recorded === undefined ? null : (
           <p className="text-pretty">
             {recorded.length === 0
-              ? `It has ${table.workspace.main}, the ${word(vocab, "main-session")}; no ${word(vocab, "session")} started.`
-              : `It has ${table.workspace.main}, the ${word(vocab, "main-session")}, and ${recorded.length} ${word(vocab, "session", { count: recorded.length })}: ${recorded.map((a) => a.name).join(", ")}. The panel shows which of them run.`}
+              ? setupPageText("partwayNone", {
+                  main: table.workspace.main ?? "",
+                  mainSession: word(vocab, "main-session"),
+                  session: word(vocab, "session"),
+                })
+              : setupPageText("partwaySome", {
+                  main: table.workspace.main ?? "",
+                  mainSession: word(vocab, "main-session"),
+                  n: recorded.length,
+                  names: recorded.map((a) => a.name).join(", "),
+                  sessions: word(vocab, "session", { count: recorded.length }),
+                })}
           </p>
         )}
         <TechnicalDetail text={error} />
@@ -76,17 +87,17 @@ export function ConfigureStep({
           search={search}
           to="/"
         >
-          Talk to the {word(vocab, "main-session")}
+          {setupPageText("talkTo", { mainSession: word(vocab, "main-session") })}
         </Link>
         <Link className={buttonVariants({ variant: "outline" })} search={search} to="/tasks">
-          Open {word(vocab, "ticket", { many: true })}
+          {setupPageText("openTickets", { tickets: word(vocab, "ticket", { many: true }) })}
         </Link>
         <Link
           className="w-fit px-2 py-1 font-medium text-primary underline-offset-4 hover:underline pointer-coarse:py-3"
           search={search}
           to="/settings"
         >
-          All settings
+          {setupPageText("allSettings")}
         </Link>
       </div>
     </div>

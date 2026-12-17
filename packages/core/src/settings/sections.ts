@@ -12,6 +12,7 @@ import {
   sectionGroup,
 } from "./rows";
 import type { SearchResult } from "./search";
+import { sectionsText } from "./sections.i18n";
 
 export type SettingsSection = {
   /** The section's id in the URL. */
@@ -72,14 +73,14 @@ function secretsAlert(group: Group): string | undefined {
   const missing = rows.filter((r) => r.sealed !== undefined && needed(r.sealed)).length;
   const said: string[] = [];
   if (key?.state === "missing") {
-    said.push("key missing: no secret can be read");
+    said.push(sectionsText("keyMissing"));
   } else if (key?.state === "empty") {
-    said.push("key file holds no key: no secret can be read");
+    said.push(sectionsText("keyEmpty"));
   } else if (key !== undefined && key.state !== "ok") {
-    said.push("wrong key: no secret can be read");
+    said.push(sectionsText("keyWrong"));
   }
   if (missing > 0) {
-    said.push(`${missing} needed, not set`);
+    said.push(sectionsText("neededNotSet", { n: missing }));
   }
   return said.length === 0 ? undefined : said.join(" · ");
 }
@@ -153,25 +154,23 @@ export function legacyTarget(search: {
 /** The id of the pane that lists every row differing from its default. */
 export const CHANGED = "changed";
 
-/** The title and line under it of every pane the page draws itself. */
-export const OWN_PANES: Readonly<
-  Record<string, { readonly title: string; readonly lead: string }>
-> = {
-  [CHANGED]: {
-    lead: "Every setting that differs from its default. Reset one to give it back its default.",
-    title: "Changed",
-  },
-  appearance: { lead: "How this browser draws overlord.", title: "Appearance" },
-  install: { lead: "Overlord as an app on this device.", title: "Install app" },
-  reading: {
-    lead: "How this browser sets the chat's text, the interface's, and what the message box proposes.",
-    title: "Reading",
-  },
-  vault: {
-    lead: "The password-manager grants open on your nodes, and the nodes that can open one.",
-    title: "Vault",
-  },
-};
+/** The title and line under it of a pane the page draws itself, in the panel's language; none for any other id. */
+export function ownPane(id: string): { readonly title: string; readonly lead: string } | undefined {
+  switch (id) {
+    case CHANGED:
+      return { lead: sectionsText("changedLead"), title: sectionsText("changedTitle") };
+    case "appearance":
+      return { lead: sectionsText("appearanceLead"), title: sectionsText("appearanceTitle") };
+    case "install":
+      return { lead: sectionsText("installLead"), title: sectionsText("installTitle") };
+    case "reading":
+      return { lead: sectionsText("readingLead"), title: sectionsText("readingTitle") };
+    case "vault":
+      return { lead: sectionsText("vaultLead"), title: sectionsText("vaultTitle") };
+    default:
+      return undefined;
+  }
+}
 
 /** The ids of the entries past the payload's sections, drawn by the page itself, in the order the column lists them. */
 export const PERSONAL_IDS = ["vault", "appearance", "reading", "install"] as const;
@@ -198,9 +197,9 @@ export function bySection(rows: readonly SettingRow[]): [string, SettingRow[]][]
 /** What the status region says of a search. */
 export function matchSentence(total: number, typed: string): string {
   if (total === 0) {
-    return `No setting matches “${typed.trim()}”.`;
+    return sectionsText("noMatch", { typed: typed.trim() });
   }
-  return total === 1 ? "1 setting matches." : `${total} settings match.`;
+  return sectionsText("matches", { n: total });
 }
 
 /** The heading, the line under it and the alert of the pane shown: a search's results, else the section or own pane. */
@@ -223,15 +222,15 @@ export function paneHeading({
     // No match says so in the pane itself, beside the way out: the lead would only repeat it.
     return {
       alert: undefined,
-      heading: `Results for “${typed.trim()}”`,
+      heading: sectionsText("resultsFor", { typed: typed.trim() }),
       lead: found?.total === 0 ? "" : said,
     };
   }
-  const own = current === null ? undefined : OWN_PANES[current];
+  const own = current === null ? undefined : ownPane(current);
   const shown = sections.find((s) => s.id === current);
   return {
     alert: shown?.alert,
-    heading: shown?.title ?? own?.title ?? "Settings",
+    heading: shown?.title ?? own?.title ?? sectionsText("settings"),
     lead: shown?.lead ?? own?.lead ?? "",
   };
 }

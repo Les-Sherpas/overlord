@@ -5,6 +5,7 @@
  */
 
 import { isFleeting, type NoticeEntry } from "./notify";
+import { notifyText } from "./notify.i18n";
 
 /** The key of an open ask's pop-up: the asks watcher notifies under it and removes it once the ask is answered. */
 export function askKey(id: number): string {
@@ -72,7 +73,7 @@ export function centreOf(
   const sections: { label: string; groups: CentreGroup[] }[] = [];
   for (const group of groups.values()) {
     const newest = group.entries[0]?.last ?? 0;
-    const label = now - newest < RECENT_MS ? "Last 10 minutes" : "Earlier";
+    const label = notifyText(now - newest < RECENT_MS ? "lastTenMinutes" : "earlier");
     const last = sections.at(-1);
     if (last?.label === label) {
       last.groups.push(group);

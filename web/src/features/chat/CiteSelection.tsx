@@ -12,6 +12,7 @@ import {
   fieldWidth,
 } from "@/components/cite/geometry";
 import { Button } from "@/components/ui/button";
+import { transcriptText } from "./transcript.i18n";
 
 type Picked = {
   readonly excerpt: string;
@@ -141,7 +142,7 @@ export function CiteSelection({
           }}
         >
           <CommentField
-            label="Comment on the cited excerpt"
+            label={transcriptText("commentOnExcerpt")}
             onCancel={close}
             onSave={(comment) => {
               cite({
@@ -180,7 +181,7 @@ export function CiteSelection({
         variant="outline"
       >
         <TextQuoteIcon aria-hidden="true" />
-        Cite
+        {transcriptText("cite")}
       </Button>
     </div>
   );

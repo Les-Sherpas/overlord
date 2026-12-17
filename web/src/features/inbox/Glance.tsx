@@ -2,7 +2,7 @@ import type { Vocab } from "@overlord/api/vocab";
 import type { Glance } from "@overlord/core/inbox/glance";
 import { word } from "@overlord/core/vocab";
 import { Segment } from "@/features/sessions/Pulse";
-import { plural } from "@/lib/plural";
+import { glanceText } from "./Glance.i18n";
 
 /**
  * The line over the Inbox table that answers the owner's first question before they read a row, as Tasks' pulse does:
@@ -15,22 +15,21 @@ export function InboxGlance({ glance, vocab }: { readonly glance: Glance; readon
   const { needs, asking, failed } = glance;
   return (
     <section
-      aria-label="Messages at a glance"
+      aria-label={glanceText("label")}
       className="flex min-h-8 flex-wrap items-center gap-x-5 gap-y-1 rounded-md border bg-card px-3 py-1.5 text-xs text-muted-foreground max-md:min-h-0 max-md:gap-x-3 max-md:border-0 max-md:bg-transparent max-md:p-0"
     >
       <span className="text-foreground tabular-nums">
-        {needs === 0 ? (
-          `No ${word(vocab, "todo", { many: true })} need you`
-        ) : (
-          <>
-            {needs} <span className="max-md:sr-only">{word(vocab, "todo", { count: needs })} </span>
-            {plural(needs, "needs", "need")} you
-          </>
-        )}
+        {needs === 0
+          ? glanceText("none", { todos: word(vocab, "todo", { many: true }) })
+          : glanceText.rich("needs", {
+              needs,
+              noun: (inner) => <span className="max-md:sr-only">{inner}</span>,
+              todo: word(vocab, "todo", { count: needs }),
+            })}
       </span>
       <ul className="flex flex-wrap items-center gap-x-4 gap-y-1 max-md:gap-x-3">
-        <Segment count={asking} label="asking you" tone="bg-info-core" />
-        <Segment count={failed} label="failed" tone="bg-destructive-core" />
+        <Segment count={asking} label={glanceText("asking")} tone="bg-info-core" />
+        <Segment count={failed} label={glanceText("failed")} tone="bg-destructive-core" />
       </ul>
     </section>
   );

@@ -6,6 +6,7 @@ import { FileIcon, FileVideoIcon, RotateCwIcon, XIcon } from "lucide-react";
 import { ViewableImage } from "@/components/ImageViewer";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { composerText } from "./composer.i18n";
 
 /** The files a paste, a drop or the picker carries: images ride in the prompt, any other file is uploaded. */
 export function splitFiles(files: readonly File[]): { images: File[]; others: File[] } {
@@ -29,7 +30,7 @@ export function FileChips({
     return null;
   }
   return (
-    <ul aria-label="Attached files" className="flex flex-wrap gap-2">
+    <ul aria-label={composerText("attachedFiles")} className="flex flex-wrap gap-2">
       {files.map((file) => {
         const Icon = file.type.startsWith("video/") ? FileVideoIcon : FileIcon;
         return (
@@ -46,10 +47,12 @@ export function FileChips({
               {file.name}
             </span>
             <span className="shrink-0 text-muted-foreground tabular-nums">
-              {file.path === null ? `uploading ${sizeWords(file.size)}…` : sizeWords(file.size)}
+              {file.path === null
+                ? composerText("uploadingSize", { size: sizeWords(file.size) })
+                : sizeWords(file.size)}
             </span>
             <Button
-              aria-label={`Remove ${file.name}`}
+              aria-label={composerText("removeFile", { name: file.name })}
               className="shrink-0 pointer-coarse:size-8"
               onClick={() => remove(file.id)}
               size="icon-xs"
@@ -81,9 +84,9 @@ export function ImageChips({
     return null;
   }
   return (
-    <ul aria-label="Attached images" className="flex flex-wrap gap-2">
+    <ul aria-label={composerText("attachedImages")} className="flex flex-wrap gap-2">
       {images.map((image, index) => {
-        const name = `Attached image ${index + 1} of ${images.length}`;
+        const name = composerText("attachedImage", { n: index + 1, total: images.length });
         return (
           <li className="relative" key={image.id}>
             <ViewableImage className="block" name={name} src={image.preview}>
@@ -101,23 +104,26 @@ export function ImageChips({
                 className="pointer-events-none absolute inset-0 flex items-center justify-center"
                 role="status"
               >
-                <Spinner aria-label={`Preparing image ${index + 1}`} className="size-5" />
+                <Spinner
+                  aria-label={composerText("preparingImage", { n: index + 1 })}
+                  className="size-5"
+                />
               </span>
             ) : null}
             {image.error === null ? null : (
               <Button
-                aria-label={`Retry image ${index + 1}: ${image.error}`}
+                aria-label={composerText("retryImage", { error: image.error, n: index + 1 })}
                 className="absolute inset-x-1 bottom-1 h-5 text-xs"
                 onClick={() => retry(image.id)}
                 size="xs"
                 title={image.error}
                 variant="destructive"
               >
-                <RotateCwIcon /> Retry
+                <RotateCwIcon /> {composerText("retry")}
               </Button>
             )}
             <Button
-              aria-label={`Remove image ${index + 1}`}
+              aria-label={composerText("removeImage", { n: index + 1 })}
               className="absolute top-1 right-1 pointer-coarse:size-8"
               onClick={() => remove(image.id)}
               size="icon-xs"

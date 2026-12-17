@@ -24,23 +24,29 @@ function isKind(kind: unknown): kind is CardKind {
 /** Why `{kind, slugs}` is not shown as a card, or null when it is. */
 export function cardProblem(kind: unknown, slugs: unknown): string | null {
   if (!isKind(kind)) {
+    // i18n-ignore: refusal read by the agent
     return `the kind is one of ${CARD_KINDS.join(", ")}`;
   }
   // Said to the main session, never shown in the web app: in slugs, which no workspace renames.
   if (!Array.isArray(slugs) || slugs.length === 0) {
+    // i18n-ignore: refusal read by the agent
     return "name at least one slug";
   }
   const bad = slugs.find((s) => typeof s !== "string" || !SLUG.test(s));
   if (bad !== undefined) {
+    // i18n-ignore: refusal read by the agent
     return `${JSON.stringify(bad)} is not a slug`;
   }
   if (new Set(slugs).size !== slugs.length) {
+    // i18n-ignore: refusal read by the agent
     return "a slug is named twice";
   }
   if (kind !== "upgrade" && slugs.length > 1) {
+    // i18n-ignore: refusal read by the agent
     return `a ${kind} card names one slug: one call per slug`;
   }
   if (slugs.length > MAX) {
+    // i18n-ignore: refusal read by the agent
     return `an upgrade card lists at most ${MAX} slugs`;
   }
   return null;

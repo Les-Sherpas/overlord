@@ -4,6 +4,8 @@
  * week ends on `week_start` and starts on the one before: a step done on that day counts in the week that ends on it.
  */
 import type { ChantiersView } from "@overlord/api/client/types.gen";
+import { locale } from "../i18n/language";
+import { weeklyText } from "./weekly.i18n";
 
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
@@ -107,20 +109,16 @@ export function weekly(view: ChantiersView, now: number, offset: number): Weekly
   return { current, doing, done, week };
 }
 
-const DAY_LABEL = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  weekday: "short",
-});
-
-/** `Thu 11 Dec – Wed 17 Dec`. */
+/** `Thu 11 Dec – Wed 17 Dec`: English reads its days day first, as `en-GB` writes them. */
 export function weekLabel(week: Week): string {
-  return `${DAY_LABEL.format(week.start)} – ${DAY_LABEL.format(week.end)}`;
+  const at = locale();
+  const day = new Intl.DateTimeFormat(at === "en" ? "en-GB" : at, {
+    day: "numeric",
+    month: "short",
+    weekday: "short",
+  });
+  return `${day.format(week.start)} – ${day.format(week.end)}`;
 }
-
-/** The weekly's two blocks' headings. */
-export const DOING_HEADING = "Chantiers in progress";
-export const DONE_HEADING = "Chantiers done this week";
 
 function block(heading: string, chantiers: readonly WeeklyChantier[], empty: string): string {
   const body =
@@ -133,8 +131,14 @@ function block(heading: string, chantiers: readonly WeeklyChantier[], empty: str
 /** The weekly as Markdown: a `##` per block, a `###` per chantier, a `-` per step. */
 export function weeklyMarkdown(report: Weekly): string {
   const blocks = [
-    ...(report.current ? [block(DOING_HEADING, report.doing, "Nothing in progress.")] : []),
-    block(`${DONE_HEADING} (${weekLabel(report.week)})`, report.done, "Nothing done this week."),
+    ...(report.current
+      ? [block(weeklyText("doingHeading"), report.doing, weeklyText("nothingDoing"))]
+      : []),
+    block(
+      weeklyText("doneHeadingOf", { week: weekLabel(report.week) }),
+      report.done,
+      weeklyText("nothingDone"),
+    ),
   ];
   return `${blocks.join("\n\n")}\n`;
 }

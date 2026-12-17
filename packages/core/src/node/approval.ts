@@ -3,6 +3,7 @@ import { messageOf } from "@overlord/api/errors";
 import { nodeApprovalsQuery, useDecideNodeApproval } from "@overlord/api/node/approvals";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { nodeApprovalText } from "./approval.i18n";
 
 /**
  * A machine change a session on a node asks for, as the Brief shows it (docs/design/distributed-overlord, README 9.1):
@@ -48,14 +49,17 @@ function digest(full: string): Digest {
 }
 
 const STATUS: Readonly<
-  Record<NodeApprovalState, { readonly word: string; readonly tone: ApprovalTone }>
+  Record<
+    NodeApprovalState,
+    { readonly word: Parameters<typeof nodeApprovalText>[0]; readonly tone: ApprovalTone }
+  >
 > = {
-  approved: { tone: "ok", word: "Approved" },
-  approving: { tone: "info", word: "Sending" },
-  cancelled: { tone: "neutral", word: "Password cancelled" },
-  denied: { tone: "neutral", word: "Denied" },
-  pending: { tone: "info", word: "Waiting for you" },
-  refused: { tone: "warn", word: "Refused by the node" },
+  approved: { tone: "ok", word: "statusApproved" },
+  approving: { tone: "info", word: "statusApproving" },
+  cancelled: { tone: "neutral", word: "statusCancelled" },
+  denied: { tone: "neutral", word: "statusDenied" },
+  pending: { tone: "info", word: "statusPending" },
+  refused: { tone: "warn", word: "statusRefused" },
 };
 
 function outcome(state: NodeApprovalState, node: string): string | null {
@@ -63,15 +67,12 @@ function outcome(state: NodeApprovalState, node: string): string | null {
     case "pending":
       return null;
     case "approving":
-      return `Sending the approval to ${node}.`;
     case "approved":
-      return `Sent to ${node}. It runs this exact command, and only if the command's digest still matches.`;
-    case "denied":
-      return "Denied. It will not run.";
     case "cancelled":
-      return `It ran on ${node} and its password prompt there was cancelled: what needed the password did not run.`;
     case "refused":
-      return `${node} refused it: the request was not waiting there (it ran, the node restarted) or the command was not the one approved. It did not run on this answer.`;
+      return nodeApprovalText(state, { node });
+    case "denied":
+      return nodeApprovalText("denied");
   }
 }
 
@@ -85,18 +86,21 @@ export function cardView(approval: NodeApproval): ApprovalCardView {
     key: `${approval.node}/${approval.request}`,
     node: approval.node,
     nodeName: approval.node_name,
-    note: `Runs on ${approval.node_name}. If it needs your password, you type it on ${approval.node_name} itself, never here: Overlord never asks for it or carries it.`,
+    note: nodeApprovalText("note", { node: approval.node_name }),
     open,
     outcome:
       open && approval.run_sent
-        ? `The run was sent to ${approval.node_name} but not confirmed: it may have run. Approve again to resend it; it runs at most once.`
+        ? nodeApprovalText("sentUnconfirmed", { node: approval.node_name })
         : outcome(approval.state, approval.node_name),
     request: approval.request,
     scriptDigest: approval.script_sha256 === null ? null : digest(approval.script_sha256),
     session: approval.session,
     state: approval.state,
-    status: STATUS[approval.state],
-    title: open ? `Run a command on ${approval.node_name}?` : `Command on ${approval.node_name}`,
+    status: {
+      tone: STATUS[approval.state].tone,
+      word: nodeApprovalText(STATUS[approval.state].word),
+    },
+    title: nodeApprovalText(open ? "titleOpen" : "titleDone", { node: approval.node_name }),
     why: approval.why,
   };
 }

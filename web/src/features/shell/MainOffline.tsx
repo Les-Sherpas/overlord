@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { OctagonXIcon, XIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { shellText } from "./shell.i18n";
 
 /**
  * The app's one banner about the main session: drawn while no rpc child holds its home (`status.main_bound` false), so nothing
@@ -36,12 +37,12 @@ export function MainOffline({
     >
       <OctagonXIcon aria-hidden="true" className="size-4 shrink-0" />
       <p className="min-w-0 flex-1 truncate">
-        <span className="font-semibold">{main} is offline</span>
-        {now - since.current < 60_000 ? "" : `, since ${ago(since.current, now)}`}
+        <span className="font-semibold">{shellText("mainOffline", { main })}</span>
+        {now - since.current < 60_000
+          ? ""
+          : shellText("mainOfflineSince", { ago: ago(since.current, now) })}
         {/* One line (DESIGN.md rule one): on a phone the why is read aloud only, at the desk it is cut to the line. */}
-        <span className="max-md:sr-only">
-          : its session isn't running, so nothing gets dispatched, answered or merged.
-        </span>
+        <span className="max-md:sr-only">{shellText("mainOfflineWhy")}</span>
       </p>
       {home ? null : (
         <Link
@@ -53,15 +54,15 @@ export function MainOffline({
           search={{ project }}
           to="/"
         >
-          Open {mainWord}
+          {shellText("open", { what: mainWord })}
         </Link>
       )}
       <Button
-        aria-label="Dismiss the session warning"
+        aria-label={shellText("dismissSession")}
         className="shrink-0"
         onClick={() => setDismissed(true)}
         size="icon-sm"
-        title="Dismiss"
+        title={shellText("dismiss")}
         variant="ghost"
       >
         <XIcon aria-hidden="true" />

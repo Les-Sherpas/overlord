@@ -15,6 +15,7 @@ import type { Features } from "./features";
 import { valueText } from "./filters";
 import type { ListColumn, ListRow, ListTable } from "./listTypes";
 import { PrimaryControl } from "./PrimaryControl";
+import { tableText } from "./table.i18n";
 
 /** The word a column's `aside` cell carries before it on a phone's second line, for its `row` (`foldLabel`). */
 function foldLabelOf<T extends RowData>(column: ListColumn<T>, row: T): string | undefined {
@@ -269,7 +270,11 @@ export function BodyRow<T extends RowData>({
           }
         >
           <Checkbox
-            aria-label={rowName === undefined ? "Select" : `Select ${rowName(row.original)}`}
+            aria-label={
+              rowName === undefined
+                ? tableText("select")
+                : tableText("selectRow", { name: rowName(row.original) })
+            }
             checked={selected}
             onClick={(event) => {
               event.stopPropagation();

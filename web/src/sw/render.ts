@@ -84,6 +84,7 @@ export function renderWorker(
 
 /** `index.html` naming its build, the tag right after the charset so it is read before anything runs. */
 export function stampIndex(html: string, version: string): string {
+  // i18n-ignore: HTML markup, not text
   const tag = `<meta name="${BUILD_META}" content="${version}" />`;
   const stamped = html.replace(/(<meta charset="[^"]*"\s*\/?>)/u, `$1\n    ${tag}`);
   if (stamped === html) {

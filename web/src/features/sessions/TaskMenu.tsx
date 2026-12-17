@@ -25,24 +25,46 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useDockPromptsOrNull } from "@/features/dock/DockProvider";
 import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
+import { taskMenuText } from "./TaskMenu.i18n";
 
 /**
- * An `aside`: one `[panel] <action> <slug>: …` notice to the main session, nothing written. `request` says what is asked
- * of whom ("the main session to pause fix-login"), for the done toast and a refusal's.
+ * An `aside`: one `[panel] <action> <slug>: …` notice to the main session, nothing written. `failed` and `label` say what
+ * is asked of whom ("asked the main session to pause fix-login"), for a refusal's toast and the done toast.
  */
 function asideAct(args: {
   readonly project: string;
   readonly slug: string;
   readonly action: AsideBody["action"];
-  readonly request: string;
+  readonly failed: string;
+  readonly label: string;
   readonly text?: string | undefined;
 }): Act {
-  const { action, request, project, slug, text } = args;
-  return {
-    failed: `ask ${request}`,
-    label: `asked ${request}`,
-    run: () => asideTicket(project, slug, action, text),
-  };
+  const { action, failed, label, project, slug, text } = args;
+  return { failed, label, run: () => asideTicket(project, slug, action, text) };
+}
+
+/** The texts of a request to the main session to pause, close or delete a ticket. */
+function asideTexts(action: "close" | "delete" | "pause", params: { main: string; slug: string }) {
+  switch (action) {
+    case "close":
+      return {
+        failed: taskMenuText("askCloseFailed", params),
+        label: taskMenuText("askCloseLabel", params),
+        title: taskMenuText("askCloseTitle", params),
+      };
+    case "delete":
+      return {
+        failed: taskMenuText("askDeleteFailed", params),
+        label: taskMenuText("askDeleteLabel", params),
+        title: taskMenuText("askDeleteTitle", params),
+      };
+    case "pause":
+      return {
+        failed: taskMenuText("askPauseFailed", params),
+        label: taskMenuText("askPauseLabel", params),
+        title: taskMenuText("askPauseTitle", params),
+      };
+  }
 }
 
 /** What acts on the session holding the task at once, past the main session: steer, abort its turn, take the task off. */
@@ -59,43 +81,45 @@ function DirectActions({
   const ticketWord = word(vocab, "ticket");
   return (
     <DropdownMenuGroup>
-      <DropdownMenuLabel>Act now</DropdownMenuLabel>
+      <DropdownMenuLabel>{taskMenuText("actNow")}</DropdownMenuLabel>
       <DropdownMenuSub>
-        <DropdownMenuSubTrigger>Steer {session} directly</DropdownMenuSubTrigger>
+        <DropdownMenuSubTrigger>
+          {taskMenuText("steerDirectly", { session })}
+        </DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="min-w-48">
           <DropdownMenuItem
             onClick={() =>
               prompt({
                 act: (v) => ({
-                  failed: `steer ${session}`,
-                  label: `steered ${session}`,
+                  failed: taskMenuText("steerFailed", { session }),
+                  label: taskMenuText("steerLabel", { session }),
                   run: () => steerSession(project, session, v.text ?? ""),
                 }),
-                confirm: "Steer",
-                description: `Straight into ${session}'s turn, past the ${main}.`,
-                fields: [{ label: "Message", multiline: true, name: "text" }],
-                title: `Steer ${session} (${title})`,
+                confirm: taskMenuText("steer"),
+                description: taskMenuText("steerDescription", { main, session }),
+                fields: [{ label: taskMenuText("message"), multiline: true, name: "text" }],
+                title: taskMenuText("steerTitle", { session, title }),
               })
             }
           >
-            Send a message…
+            {taskMenuText("sendMessage")}
           </DropdownMenuItem>
           <DropdownMenuItem
             onClick={() =>
               prompt({
                 act: () => ({
-                  failed: `abort ${session}'s turn`,
-                  label: `aborted ${session}'s turn`,
+                  failed: taskMenuText("abortFailed", { session }),
+                  label: taskMenuText("abortLabel", { session }),
                   run: () => abortSession(project, session),
                 }),
-                confirm: "Abort turn",
-                description: `${session} stops what it is doing right now, mid-step.`,
+                confirm: taskMenuText("abortConfirm"),
+                description: taskMenuText("abortDescription", { session }),
                 fields: [],
-                title: `Abort the turn of ${session} (${title})?`,
+                title: taskMenuText("abortTitle", { session, title }),
               })
             }
           >
-            Abort its turn…
+            {taskMenuText("abortItem")}
           </DropdownMenuItem>
         </DropdownMenuSubContent>
       </DropdownMenuSub>
@@ -104,18 +128,22 @@ function DirectActions({
           onClick={() =>
             prompt({
               act: () => ({
-                failed: `take ${slug} off ${session}`,
-                label: `took ${slug} off ${session}`,
+                failed: taskMenuText("takeOffFailed", { session, slug }),
+                label: taskMenuText("takeOffLabel", { session, slug }),
                 run: () => deallocateTicket(project, slug),
               }),
-              confirm: `Take it off ${session}`,
-              description: `${session} lets go of it and the ${ticketWord} stays open with no ${word(vocab, "session")}.`,
+              confirm: taskMenuText("takeOffConfirm", { session }),
+              description: taskMenuText("takeOffDescription", {
+                session,
+                sessionWord: word(vocab, "session"),
+                ticket: ticketWord,
+              }),
               fields: [],
-              title: `Take ${slug} off ${session}?`,
+              title: taskMenuText("takeOffTitle", { session, slug }),
             })
           }
         >
-          Take off {session}…
+          {taskMenuText("takeOffItem", { session })}
         </DropdownMenuItem>
       )}
     </DropdownMenuGroup>
@@ -132,24 +160,23 @@ function AskMainSubmenu({
 }) {
   const { vocab, prompt, project } = usePanel();
   const main = word(vocab, "main-session");
-  const nobody = `no ${word(vocab, "session")} holds this ${word(vocab, "ticket")}`;
-  const confirmAside = (action: "close" | "delete" | "pause") =>
+  const nobody = taskMenuText("nobody", {
+    session: word(vocab, "session"),
+    ticket: word(vocab, "ticket"),
+  });
+  const confirmAside = (action: "close" | "delete" | "pause") => {
+    const texts = asideTexts(action, { main, slug });
     prompt({
-      act: () =>
-        asideAct({
-          action,
-          project,
-          request: `the ${main} to ${action} ${slug}`,
-          slug,
-        }),
-      confirm: "Ask",
-      description: `The ${main} gets the request and decides; nothing changes until it acts.`,
+      act: () => asideAct({ action, failed: texts.failed, label: texts.label, project, slug }),
+      confirm: taskMenuText("ask"),
+      description: taskMenuText("askDescription", { main }),
       fields: [],
-      title: `Ask the ${main} to ${action} ${slug}?`,
+      title: texts.title,
     });
+  };
   return (
     <DropdownMenuSub>
-      <DropdownMenuSubTrigger>Ask the {main} to…</DropdownMenuSubTrigger>
+      <DropdownMenuSubTrigger>{taskMenuText("askMain", { main })}</DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="min-w-40">
         <DropdownMenuGroup>
           <DropdownMenuItem
@@ -159,19 +186,20 @@ function AskMainSubmenu({
                 act: (v) =>
                   asideAct({
                     action: "steer",
+                    failed: taskMenuText("steerMainFailed", { main, slug }),
+                    label: taskMenuText("steerMainLabel", { main, slug }),
                     project,
-                    request: `the ${main} to steer ${slug}`,
                     slug,
                     text: v.text,
                   }),
-                confirm: "Send",
-                description: `The ${main} gets your words and steers ${session ?? nobody}.`,
-                fields: [{ label: "What to tell", multiline: true, name: "text" }],
-                title: `Ask the ${main} to steer ${slug}`,
+                confirm: taskMenuText("send"),
+                description: taskMenuText("steerMainDescription", { main, who: session ?? nobody }),
+                fields: [{ label: taskMenuText("whatToTell"), multiline: true, name: "text" }],
+                title: taskMenuText("steerMainTitle", { main, slug }),
               })
             }
           >
-            Steer…
+            {taskMenuText("steerItem")}
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled={session === null}
@@ -180,23 +208,30 @@ function AskMainSubmenu({
                 act: (v) =>
                   asideAct({
                     action: "rename",
+                    failed: taskMenuText("renameFailed", { slug }),
+                    label: taskMenuText("renameLabel", { slug }),
                     project,
-                    request: `for a new title for ${slug}`,
                     slug,
                     text: v.title,
                   }),
-                confirm: "Ask",
-                description: `${session ?? nobody} is asked to retitle it; the panel writes no title.`,
-                fields: [{ label: "New title", name: "title" }],
-                title: `Ask for a new title for ${slug}`,
+                confirm: taskMenuText("ask"),
+                description: taskMenuText("renameDescription", { who: session ?? nobody }),
+                fields: [{ label: taskMenuText("newTitle"), name: "title" }],
+                title: taskMenuText("renameTitle", { slug }),
               })
             }
           >
-            Rename…
+            {taskMenuText("rename")}
           </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => confirmAside("pause")}>Pause…</DropdownMenuItem>
-          <DropdownMenuItem onClick={() => confirmAside("close")}>Close…</DropdownMenuItem>
-          <DropdownMenuItem onClick={() => confirmAside("delete")}>Delete…</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => confirmAside("pause")}>
+            {taskMenuText("askPause")}
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => confirmAside("close")}>
+            {taskMenuText("askClose")}
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => confirmAside("delete")}>
+            {taskMenuText("askDelete")}
+          </DropdownMenuItem>
         </DropdownMenuGroup>
       </DropdownMenuSubContent>
     </DropdownMenuSub>
@@ -228,7 +263,7 @@ export function TaskMenu({
       <DropdownMenuTrigger
         render={
           <Button
-            aria-label={`Actions for ${slug}`}
+            aria-label={taskMenuText("actionsFor", { slug })}
             className="pointer-coarse:size-11"
             size="icon"
             variant="ghost"
@@ -241,19 +276,21 @@ export function TaskMenu({
         {oldest === undefined ? null : (
           <>
             <DropdownMenuItem onClick={() => answer(oldest)}>
-              Answer {session}'s {pending.length === 1 ? "ask" : `oldest ask (${pending.length})`}
+              {pending.length === 1
+                ? taskMenuText("answer", { session: session ?? "" })
+                : taskMenuText("answerOldest", { n: pending.length, session: session ?? "" })}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
           </>
         )}
         <DropdownMenuItem onClick={() => void openTerminal({ ticket: slug })}>
           <SquareTerminalIcon aria-hidden="true" />
-          Open a terminal here
+          {taskMenuText("openTerminal")}
         </DropdownMenuItem>
         {session === null || prompts === null ? null : (
           <DropdownMenuItem onClick={() => prompts.open(session)}>
             <ScrollTextIcon aria-hidden="true" />
-            {session}'s system prompt
+            {taskMenuText("systemPrompt", { session })}
           </DropdownMenuItem>
         )}
         <DropdownMenuSeparator />
@@ -269,22 +306,22 @@ export function TaskMenu({
           onClick={() =>
             prompt({
               act: () => ({
-                failed: `delete ${slug}`,
-                label: `deleted ${slug}`,
+                failed: taskMenuText("deleteFailed", { slug }),
+                label: taskMenuText("deleteLabel", { slug }),
                 run: () => deleteTicket(project, slug),
               }),
-              confirm: "Delete",
+              confirm: taskMenuText("delete"),
               description:
                 session === null
-                  ? "Its row and history go; this cannot be undone."
-                  : `${session} is working on it: it will be stopped and released.`,
+                  ? taskMenuText("deleteDescription")
+                  : taskMenuText("deleteWorking", { session }),
               fields: [],
-              title: `Delete ${ticketWord} ${slug}?`,
+              title: taskMenuText("deleteTitle", { slug, ticket: ticketWord }),
             })
           }
           variant="destructive"
         >
-          Delete now…
+          {taskMenuText("deleteItem")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

@@ -13,6 +13,7 @@ import {
   SquareTerminalIcon,
 } from "lucide-react";
 import { ApprovalShell } from "./ApprovalShell";
+import { cardsText } from "./cards.i18n";
 
 const OUTCOME_ICON: Readonly<Record<ApprovalCardView["state"], LucideIcon>> = {
   approved: CircleCheckIcon,
@@ -60,7 +61,7 @@ export function NodeApprovalCardView({
   return (
     <ApprovalShell
       answer={{
-        approveLabel: "Approve and run",
+        approveLabel: cardsText("approveAndRun"),
         deciding,
         deniable: card.deniable,
         onApprove,
@@ -68,24 +69,18 @@ export function NodeApprovalCardView({
         open: card.open,
       }}
       asker={card.session}
-      command={{ label: "Command", text: card.command }}
-      failure={
-        failure === null ? null : (
-          <>
-            Your answer didn't reach {card.nodeName}: {failure}
-          </>
-        )
-      }
+      command={{ label: cardsText("command"), text: card.command }}
+      failure={failure === null ? null : cardsText("didntReach", { failure, node: card.nodeName })}
       icon={SquareTerminalIcon}
-      label={`Approval: ${card.title}`}
+      label={cardsText("approvalLabelNode", { title: card.title })}
       status={card.status}
       title={card.title}
       why={card.why}
     >
       <dl className="flex flex-col gap-1 text-(length:--chat-meta) text-muted-foreground">
-        <DigestLine digest={card.commandDigest} label="Command SHA-256" />
+        <DigestLine digest={card.commandDigest} label={cardsText("commandSha")} />
         {card.scriptDigest === null ? null : (
-          <DigestLine digest={card.scriptDigest} label="Script SHA-256 (stated, not checked)" />
+          <DigestLine digest={card.scriptDigest} label={cardsText("scriptSha")} />
         )}
       </dl>
       <p className="flex items-start gap-2 text-(length:--chat-meta) text-muted-foreground">

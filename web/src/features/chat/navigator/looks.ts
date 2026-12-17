@@ -20,12 +20,16 @@ import { MARK_GLYPH } from "./kinds";
 export const LOOK_LABELS: Record<MinimapLook, { readonly name: string; readonly about: string }> = {
   blocks: {
     about:
+      // i18n-ignore: story-only labels
       "Soft blocks with a gap, one per row: yours on the right, moments tinted in their colour.",
+    // i18n-ignore: story-only label
     name: "Blocks",
   },
   code: {
     about:
+      // i18n-ignore: story-only labels
       "VS Code's texture: lines of words, a wash on the rows that matter and their shape at the right.",
+    // i18n-ignore: story-only label
     name: "Code",
   },
 };

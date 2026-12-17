@@ -1,5 +1,7 @@
 import type { UsageStatus } from "@overlord/api/client/types.gen";
-import { HOUR_MS, LOCALE, WEEK_MS } from "../time";
+import { locale as currentLocale } from "../i18n/language";
+import { HOUR_MS, WEEK_MS } from "../time";
+import { usageCoreText } from "./usageCore.i18n";
 
 /**
  * The pool's share left over the coming week, from Mimic's menu bar projection (`UsageForecast.project`, contract
@@ -226,7 +228,7 @@ export function forecastOfStatus(status: UsageStatus["status"], now: number): Fo
         ? []
         : [
             {
-              label: account.label ?? "unnamed account",
+              label: account.label ?? usageCoreText("unnamedAccount"),
               weight: account.weight ?? null,
               resetsAt: account.sevenDay.resetsAt,
               index,
@@ -241,7 +243,11 @@ export function forecastOfStatus(status: UsageStatus["status"], now: number): Fo
  * "Wed 14:00" in the viewer's calendar, the weekday capitalised as a label starts (Mimic's `moment`); `locale` defaults to the
  * page's English, `timeZone` to the viewer's.
  */
-export function forecastMoment(at: number, locale: string = LOCALE, timeZone?: string): string {
+export function forecastMoment(
+  at: number,
+  locale: string = currentLocale(),
+  timeZone?: string,
+): string {
   const parts = new Intl.DateTimeFormat(locale, {
     weekday: "short",
     hour: "2-digit",
@@ -255,7 +261,7 @@ export function forecastMoment(at: number, locale: string = LOCALE, timeZone?: s
 }
 
 /** The largest of days, hours, minutes the span holds, spoken in one unit: "20 hours". */
-function spoken(ms: number, locale: string = LOCALE): string {
+function spoken(ms: number, locale: string = currentLocale()): string {
   const minutes = Math.floor(ms / 60_000);
   const [unit, count] =
     minutes >= 1440
@@ -269,24 +275,27 @@ function spoken(ms: number, locale: string = LOCALE): string {
 /** The screen reader's value: "Pool 20% left, refills Wed 14:00 and Thu 09:00, lockout in 5 days". */
 export function forecastSummary(
   forecast: Forecast,
-  locale: string = LOCALE,
+  locale: string = currentLocale(),
   timeZone?: string,
 ): string {
-  const parts = [`Pool ${Math.round(forecast.startLeftPct)}% left`];
+  const parts = [usageCoreText("poolLeft", { pct: Math.round(forecast.startLeftPct) })];
   if (forecast.refills.length === 0) {
-    parts.push("no refill this week");
+    parts.push(usageCoreText("noRefill"));
   } else {
     const moments = forecast.refills.map((r) => forecastMoment(r.at, locale, timeZone));
-    parts.push(`refills ${new Intl.ListFormat(locale, { type: "conjunction" }).format(moments)}`);
+    const list = new Intl.ListFormat(locale, { type: "conjunction" }).format(moments);
+    parts.push(usageCoreText("refills", { moments: list }));
   }
   if (forecast.lockoutAt !== null) {
     parts.push(
       forecast.lockoutAt <= forecast.start
-        ? "pool spent now"
-        : `lockout in ${spoken(forecast.lockoutAt - forecast.start, locale)}`,
+        ? usageCoreText("poolSpent")
+        : usageCoreText("lockoutIn", {
+            countdown: spoken(forecast.lockoutAt - forecast.start, locale),
+          }),
     );
   } else if (forecast.paced) {
-    parts.push("no lockout");
+    parts.push(usageCoreText("noLockout"));
   }
   return parts.join(", ");
 }

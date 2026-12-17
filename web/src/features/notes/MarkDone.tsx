@@ -6,6 +6,7 @@ import { usePanel } from "@overlord/core/panel/context";
 import { CheckIcon } from "lucide-react";
 import { useAnimatedList } from "@/components/ui/animated-list";
 import { Button } from "@/components/ui/button";
+import { notesUiText } from "./notes.i18n";
 
 /** A list of notes: one card under the other; each `li` carries its own 4px of gap. */
 export const LIST = "flex flex-col";
@@ -26,12 +27,12 @@ export function MarkDone({ pin }: { readonly pin: PinView }) {
   const motion = useAnimatedList();
   return (
     <Button
-      aria-label={`Mark done: ${excerpt(plainLine(pin.title))}`}
+      aria-label={notesUiText("markDoneLabel", { title: excerpt(plainLine(pin.title)) })}
       className="shrink-0 border-transparent bg-transparent text-subtle-foreground"
       data-slot="mark-done"
       onClick={() => act(markPinDone(pin, project, motion))}
       size="icon-sm"
-      title="Mark done"
+      title={notesUiText("markDone")}
       variant="ghost"
     >
       <CheckIcon aria-hidden="true" />

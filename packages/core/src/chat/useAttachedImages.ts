@@ -1,6 +1,7 @@
 import type { ImageContent } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { chatText } from "./chat.i18n";
 import { admit, type Canvas, digestOf, encodeImage, MAX_IMAGES } from "./images";
 
 /**
@@ -109,7 +110,7 @@ export function useAttachedImages(
     const [, ...later] = latest.current.filter((image) => digests.current.get(image.id) === digest);
     if (later.length > 0) {
       take(new Set(later.map((image) => image.id)));
-      report("That image is already attached.");
+      report(chatText("alreadyAttached"));
     }
   };
 
@@ -129,7 +130,7 @@ export function useAttachedImages(
       void encode(id, file);
     }
     if (refused > 0) {
-      report(`A prompt carries at most ${MAX_IMAGES} images: ${refused} not attached.`);
+      report(chatText("promptAtMostRefused", { max: MAX_IMAGES, refused }));
     }
   };
 

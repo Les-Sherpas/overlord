@@ -9,6 +9,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { usageText } from "./usage.i18n";
 
 /** The yes a `/compact` waits on, naming what the summary keeps. */
 export function CompactDialog({
@@ -23,16 +24,15 @@ export function CompactDialog({
     <AlertDialog onOpenChange={(next) => setAsk(next ? (ask ?? "") : null)} open={ask !== null}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Summarise {session}'s conversation?</AlertDialogTitle>
+          <AlertDialogTitle>{usageText("compactQuestion", { session })}</AlertDialogTitle>
           <AlertDialogDescription>
-            The conversation so far is replaced by a summary, which frees up room for the next
-            turns.
-            {ask === null || ask === "" ? null : ` The summary keeps: ${ask}`}
+            {usageText("compactWhat")}
+            {ask === null || ask === "" ? null : usageText("compactKeeps", { ask })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <Button onClick={confirm}>Summarise</Button>
+          <AlertDialogCancel>{usageText("cancel")}</AlertDialogCancel>
+          <Button onClick={confirm}>{usageText("summarise")}</Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

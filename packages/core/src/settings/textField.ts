@@ -1,6 +1,7 @@
 import type { SettingRow } from "@overlord/api/client/types.gen";
 import { type ControlProps, useField } from "./control";
 import { defaultLabel } from "./rows";
+import { settingsFieldsText } from "./settingsRows.i18n";
 
 /** Why a typed value is refused before any write: a number that is not whole or is under its minimum; else null. */
 export function numberRefusal(control: SettingRow["control"], value: string): string | null {
@@ -10,7 +11,7 @@ export function numberRefusal(control: SettingRow["control"], value: string): st
   const n = Number(value);
   return Number.isInteger(n) && n >= control.min
     ? null
-    : `A whole number, at least ${control.min}.`;
+    : settingsFieldsText("wholeNumber", { min: control.min });
 }
 
 /** A row whose value is an address: its id ends in `url` or `endpoint` (Mimic's, Vigie's, the telemetry endpoint). */
@@ -40,12 +41,12 @@ export function keyboardOf(row: SettingRow): {
 /** What an empty field says: a secret's reason, else the default it gives back, else what the empty value is shown as. */
 function placeholderOf(row: SettingRow, unnamed: string | undefined): string | undefined {
   if (row.secret === true) {
-    return "Hidden. Type a new value to replace it.";
+    return settingsFieldsText("hiddenReplace");
   }
   if (row.default !== undefined && row.default !== "") {
-    return `Default: ${defaultLabel(row)}`;
+    return settingsFieldsText("default", { label: defaultLabel(row) });
   }
-  return unnamed === undefined ? undefined : `Shown as ${unnamed}`;
+  return unnamed === undefined ? undefined : settingsFieldsText("shownAs", { value: unnamed });
 }
 
 /**

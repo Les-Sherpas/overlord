@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { Gate } from "@/components/page/Gate";
 import { RouteError } from "@/components/RouteError";
 import { Button } from "@/components/ui/button";
+import { shellText } from "./shell.i18n";
 
 /** How often the page asks again on its own while the Mac stays out of reach. */
 export const RETRY_MS = 15_000;
@@ -33,16 +34,12 @@ export function Unreachable({
   const detail = messageOf(error);
   return (
     <Gate
-      description={
-        offline
-          ? "This device is offline. Overlord opens as soon as it is back on a network."
-          : "Your Mac didn't answer: it may be asleep, off the network, or overlordd may be stopped. Overlord opens as soon as it answers."
-      }
+      description={shellText(offline ? "deviceOffline" : "macSilent")}
       footer={offline || detail === "" ? undefined : detail}
-      title="Overlord can't reach your Mac"
+      title={shellText("cantReach")}
     >
       <Button onClick={onRetry} variant="outline">
-        Try again
+        {shellText("tryAgain")}
       </Button>
     </Gate>
   );

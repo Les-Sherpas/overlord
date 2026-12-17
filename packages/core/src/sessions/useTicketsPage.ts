@@ -5,6 +5,7 @@ import { readAlerts } from "../workspace/alerts";
 import { type PanelRow, panelRows, stateShape, subjectRow } from "./rows";
 import { ticketFacts } from "./status";
 import { sameShape } from "./tag";
+import { ticketsPageAnnounceText } from "./useTicketsPage.i18n";
 
 /**
  * What the Tasks page reads from the snapshot: the panel, the main session's asks, the table's rows with the state
@@ -27,7 +28,7 @@ export function useTicketsPage(snapshot: Snapshot, shown: string | null) {
   const hadAsks = useRef(mainAsks.length > 0);
   const [announcement, announce] = useState("");
   useEffect(() => {
-    announce(hadAsks.current && mainAsks.length === 0 ? "No asks left" : "");
+    announce(hadAsks.current && mainAsks.length === 0 ? ticketsPageAnnounceText("noAsks") : "");
     hadAsks.current = mainAsks.length > 0;
   }, [mainAsks.length]);
   const openSubject =

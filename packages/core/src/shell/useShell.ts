@@ -11,6 +11,7 @@ import { runningTickets } from "../sessions/rows";
 import { sessionAttention } from "../sessions/status";
 import { word } from "../vocab";
 import { type MainState, mainState } from "./mainState";
+import { railText } from "./rail.i18n";
 
 /**
  * What the shell reads from the snapshot: the main session, its asks waiting on the user and whether its process is bound,
@@ -49,12 +50,17 @@ function shellView(snapshot: Snapshot): ShellView {
 
 /** "2 sessions need attention": what the Tasks item's danger count says aloud and in its tooltip. */
 function attentionLabel(count: number, vocab: Vocab): string {
-  return `${count} ${word(vocab, "session", { count })} ${count === 1 ? "needs" : "need"} attention`;
+  return railText("attention", { n: count, sessions: word(vocab, "session", { count }) });
 }
 
 /** What the Roles & jobs count counts, in the workspace's words, said in its tooltip. */
 function rolesRunningLabel(vocab: Vocab): string {
-  return `scheduled runs in progress (${word(vocab, "scout")} ${word(vocab, "scan", { many: true })}, jobs), the ${word(vocab, "orchestrator")} in a turn, ${word(vocab, "reviewer", { many: true })} reviewing`;
+  return railText("rolesRunning", {
+    orchestrator: word(vocab, "orchestrator"),
+    reviewers: word(vocab, "reviewer", { many: true }),
+    scans: word(vocab, "scan", { many: true }),
+    scout: word(vocab, "scout"),
+  });
 }
 
 /** The non-zero counts' words, joined: "3 running · 1 session needs attention"; null when none is said. */
@@ -119,7 +125,8 @@ function useRailLinks(
   const running = view?.running ?? 0;
   const rolesRunning = view?.rolesRunning ?? null;
   const vocab = view?.vocab ?? {};
-  const rolesWords = rolesRunning === null || rolesRunning === 0 ? null : `${rolesRunning} running`;
+  const rolesWords =
+    rolesRunning === null || rolesRunning === 0 ? null : railText("running", { n: rolesRunning });
   return [
     {
       alarm: attention,
@@ -128,14 +135,14 @@ function useRailLinks(
       tip: null,
       to: "/tasks",
       words: joined([
-        running === 0 ? null : `${running} running`,
+        running === 0 ? null : railText("running", { n: running }),
         attention === 0 ? null : attentionLabel(attention, vocab),
       ]),
     },
     {
       alarm: 0,
       count: todos.data ?? null,
-      label: "Messages",
+      label: railText("messages"),
       tip: null,
       to: "/messages",
       words: null,
@@ -143,7 +150,7 @@ function useRailLinks(
     {
       alarm: 0,
       count: view?.notes ?? null,
-      label: "Notes",
+      label: railText("notes"),
       tip: null,
       to: "/notes",
       words: null,
@@ -151,7 +158,7 @@ function useRailLinks(
     {
       alarm: 0,
       count: processes.data ?? null,
-      label: "Processes",
+      label: railText("processes"),
       tip: null,
       to: "/processes",
       words: null,
@@ -159,7 +166,7 @@ function useRailLinks(
     {
       alarm: 0,
       count: null,
-      label: "Browser",
+      label: railText("browser"),
       tip: null,
       to: "/browser",
       words: null,
@@ -168,14 +175,17 @@ function useRailLinks(
       alarm: 0,
       count: rolesRunning,
       label: word(vocab, "special-roles", { many: true, sentence: true }),
-      tip: rolesWords === null ? null : `${rolesWords}: ${rolesRunningLabel(vocab)}`,
+      tip:
+        rolesWords === null
+          ? null
+          : railText("tip", { what: rolesRunningLabel(vocab), words: rolesWords }),
       to: "/roles",
       words: rolesWords,
     },
     {
       alarm: 0,
       count: null,
-      label: "Schedules",
+      label: railText("schedules"),
       tip: null,
       to: "/schedules",
       words: null,
@@ -183,7 +193,7 @@ function useRailLinks(
     {
       alarm: 0,
       count: null,
-      label: "Memory",
+      label: railText("memory"),
       tip: null,
       to: "/memory",
       words: null,

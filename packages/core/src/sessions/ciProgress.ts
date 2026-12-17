@@ -8,6 +8,7 @@
 import type { CheckRun, LinkChecks, RunState } from "@overlord/api/client/types.gen";
 import { span } from "../chat/fold";
 import { msOf, spanShort } from "../time";
+import { ciProgressText } from "./ciProgress.i18n";
 
 /** Where the run stands: one check failed, all passed, or still under way. */
 export type CiVerdict = "failed" | "passed" | "running";
@@ -43,12 +44,9 @@ export type CiProgressView = {
 
 const ORDER: Readonly<Record<RunState, number>> = { failed: 1, passed: 0, queued: 3, running: 2 };
 
-const WORDS: Readonly<Record<RunState, string>> = {
-  failed: "failed",
-  passed: "passed",
-  queued: "queued",
-  running: "running",
-};
+function stateWords(state: RunState): string {
+  return ciProgressText(state);
+}
 
 /** Whether a link's checks are under way: read, none failed, and one still running or queued. */
 export function ciRunning(checks: LinkChecks): boolean {
@@ -88,9 +86,11 @@ function usualOf(run: CheckRun, now: number): string | null {
   const usual = msOf(run.usual);
   const ran = runningMs(run, now);
   if (ran === null) {
-    return `usually ${spanShort(usual)}`;
+    return ciProgressText("usually", { span: spanShort(usual) });
   }
-  return ran >= usual ? `past its usual ${spanShort(usual)}` : `~${spanShort(usual - ran)} left`;
+  return ran >= usual
+    ? ciProgressText("pastUsual", { span: spanShort(usual) })
+    : ciProgressText("left", { span: spanShort(usual - ran) });
 }
 
 /**
@@ -110,7 +110,9 @@ function leftOf(runs: readonly CheckRun[], now: number): string | null {
   if (open.length === 0) {
     return null;
   }
-  return left <= 0 ? "past usual time" : `~${spanShort(left)} left`;
+  return left <= 0
+    ? ciProgressText("pastUsualTime")
+    : ciProgressText("left", { span: spanShort(left) });
 }
 
 /** A link's checks as the progress element draws them at `now` (epoch ms); null when no check was read. */
@@ -137,11 +139,13 @@ export function ciProgress(checks: LinkChecks, now: number): CiProgressView | nu
   const count = `${done}/${runs.length}`;
   const states = (["passed", "failed", "running", "queued"] as const)
     .filter((s) => tally[s] > 0)
-    .map((s) => `${tally[s]} ${WORDS[s]}`);
+    .map((s) => ciProgressText("tally", { n: tally[s], state: stateWords(s) }));
   const summary = [
-    `CI ${count} done`,
+    ciProgressText("done", { count }),
     states.join(", "),
-    elapsed === null || verdict !== "running" ? null : `running ${elapsed}`,
+    elapsed === null || verdict !== "running"
+      ? null
+      : ciProgressText("runningFor", { span: elapsed }),
     left,
   ]
     .filter((part) => part !== null)
@@ -156,7 +160,7 @@ export function ciProgress(checks: LinkChecks, now: number): CiProgressView | nu
       name: run.name,
       state: run.state,
       usual: usualOf(run, now),
-      words: WORDS[run.state],
+      words: stateWords(run.state),
     })),
     segments: runs.map((run) => run.state),
     summary,

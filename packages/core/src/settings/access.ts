@@ -6,6 +6,7 @@
  * overlord verbs as the role fixes them.
  */
 import type { Profile, RoleAccess, RoleVerb, SettingRow } from "@overlord/api/client/types.gen";
+import { accessText } from "./access.i18n";
 
 /** `all`: no filter. `only`: just the names. `except`: everything but the names. */
 export type AccessMode = "all" | "only" | "except";
@@ -15,16 +16,27 @@ export type Access = { readonly mode: AccessMode; readonly names: readonly strin
 /** What a row lists: the MCP servers or the skills a role starts with. */
 export type AccessKind = "mcp" | "skills";
 
-const WORDS: Readonly<
-  Record<AccessKind, { readonly one: string; readonly many: string; readonly title: string }>
-> = {
-  mcp: { many: "servers", one: "server", title: "MCP servers" },
-  skills: { many: "skills", one: "skill", title: "Skills" },
-};
-
-/** What the list's entries are called (`server`/`servers`), and the kind's title (`MCP servers`). */
+/**
+ * What the list's entries are called (`server`/`servers`, `a server`, `every server`), and the kind's title
+ * (`MCP servers`), in the panel's language.
+ */
 export function accessWords(kind: AccessKind) {
-  return WORDS[kind];
+  if (kind === "mcp") {
+    return {
+      a: accessText("mcpA"),
+      every: accessText("mcpEvery"),
+      many: accessText("mcpMany"),
+      one: accessText("mcpOne"),
+      title: accessText("mcpTitle"),
+    };
+  }
+  return {
+    a: accessText("skillsA"),
+    every: accessText("skillsEvery"),
+    many: accessText("skillsMany"),
+    one: accessText("skillsOne"),
+    title: accessText("skillsTitle"),
+  };
 }
 
 /** The setting's text as a mode and its names: entries allowing win over entries denying, as the daemon reads them. */

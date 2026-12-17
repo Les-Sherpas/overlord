@@ -1,8 +1,8 @@
 import {
   DEFAULT_DELIVERY,
-  DELIVERY_SAID,
-  DELIVERY_WORDS,
   type Delivery,
+  deliverySaid,
+  deliveryWord,
 } from "@overlord/core/chat/delivery";
 import { cn } from "cn";
 import { ChevronDownIcon, ClockIcon, CornerDownRightIcon, SquareIcon } from "lucide-react";
@@ -15,6 +15,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { composerText } from "./composer.i18n";
 
 /** A destination's glyph, in the order the bar draws them. */
 const SEGMENTS = [
@@ -50,10 +51,11 @@ export function RouteControl({
   if (!busy) {
     return null;
   }
+  const ariaDisabled = disabled ? "true" : undefined;
   return (
     <div
-      aria-disabled={disabled ? "true" : undefined}
-      aria-label="Where this message goes"
+      aria-disabled={ariaDisabled}
+      aria-label={composerText("whereGoes")}
       className="inline-flex shrink-0 items-center gap-px rounded-md border border-border bg-muted p-0.5 @max-[495px]:p-px"
       onKeyDown={(event) => {
         if (disabled) {
@@ -85,7 +87,7 @@ export function RouteControl({
       {SEGMENTS.map(({ icon: Icon, value: destination }) => {
         const checked = (value ?? DEFAULT_DELIVERY) === destination;
         const danger = destination === "stop";
-        const name = `${DELIVERY_WORDS[destination]}: ${DELIVERY_SAID[destination]}`;
+        const name = `${deliveryWord(destination)}: ${deliverySaid(destination)}`;
         return (
           <Button
             aria-checked={checked}
@@ -104,7 +106,7 @@ export function RouteControl({
             role="radio"
             size="xs"
             tabIndex={checked ? 0 : -1}
-            title={`${DELIVERY_WORDS[destination]} · ${DELIVERY_SAID[destination]}`}
+            title={`${deliveryWord(destination)} · ${deliverySaid(destination)}`}
             variant="ghost"
           >
             <Icon aria-hidden="true" />
@@ -141,7 +143,7 @@ export function RouteChooser({
       <DropdownMenuTrigger
         render={
           <Button
-            aria-label={`Where this message goes: ${DELIVERY_WORDS[checked]}`}
+            aria-label={composerText("whereGoesNow", { word: deliveryWord(checked) })}
             className={cn(
               "shrink-0 gap-1 font-medium shadow-none ring-1 ring-inset",
               checked === "stop"
@@ -155,7 +157,7 @@ export function RouteChooser({
         }
       >
         <Icon aria-hidden="true" />
-        {DELIVERY_WORDS[checked]}
+        {deliveryWord(checked)}
         {/* Under 430px the chevron goes, as the model chip's does: its room is the model's name. */}
         <ChevronDownIcon
           aria-hidden="true"
@@ -165,7 +167,7 @@ export function RouteChooser({
       <DropdownMenuContent align="end" className="w-72 rounded-md p-1" side="top">
         <DropdownMenuRadioGroup onValueChange={(next: Delivery) => onChange(next)} value={checked}>
           <DropdownMenuLabel className="px-2 pt-1.5 pb-1 text-(length:--text-2xs) font-semibold tracking-[0.025em] uppercase">
-            Where this message goes
+            {composerText("whereGoes")}
           </DropdownMenuLabel>
           {SEGMENTS.map(({ icon: SegmentIcon, value: destination }) => (
             <DropdownMenuRadioItem
@@ -176,8 +178,8 @@ export function RouteChooser({
             >
               <SegmentIcon aria-hidden="true" className="mt-0.5" />
               <span className="flex flex-col">
-                <span className="font-medium">{DELIVERY_WORDS[destination]}</span>
-                <span className="text-xs text-muted-foreground">{DELIVERY_SAID[destination]}</span>
+                <span className="font-medium">{deliveryWord(destination)}</span>
+                <span className="text-xs text-muted-foreground">{deliverySaid(destination)}</span>
               </span>
             </DropdownMenuRadioItem>
           ))}

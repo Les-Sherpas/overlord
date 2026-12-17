@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { openLoginTab } from "@/lib/loginTab";
+import { usageText } from "./usage.i18n";
 
 /**
  * Mimic answers but has no Claude account: the sign-in page opens in a new tab, ends on a `<code>#<state>`, pasted here,
@@ -26,16 +27,15 @@ export function ConnectClaudeAccount({ project }: { readonly project: string }) 
     <fieldset aria-labelledby={headingId} className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-col gap-1">
         <h3 className="font-medium" id={headingId}>
-          Connect your Claude account
+          {usageText("connectTitle")}
         </h3>
         <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
-          Mimic answers, but has no Claude account to make model calls with. Sign in to one in a new
-          tab; the page ends on a code to paste here.
+          {usageText("connectHint")}
         </p>
       </div>
       {flow.signIn.step === "code" ? (
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={codeId}>Code</Label>
+          <Label htmlFor={codeId}>{usageText("code")}</Label>
           <div className="flex items-center gap-2">
             <Input
               autoComplete="off"
@@ -48,23 +48,25 @@ export function ConnectClaudeAccount({ project }: { readonly project: string }) 
                   finish();
                 }
               }}
+              // i18n-ignore: the code's shape, as the sign-in page prints it
               placeholder="code#state"
               spellCheck={false}
               value={code}
             />
             <Button disabled={flow.finishing} focusableWhenDisabled onClick={finish} type="button">
-              {flow.finishing ? "Connecting…" : "Connect"}
+              {usageText(flow.finishing ? "connecting" : "connect")}
             </Button>
           </div>
           <p className="text-muted-foreground text-xs">
-            The sign-in page opened in a new tab.{" "}
+            {usageText("signInOpened")}{" "}
             <a
               className="text-primary underline-offset-4 hover:underline"
               href={flow.signIn.url}
+              // i18n-ignore: link relations
               rel="noopener noreferrer"
               target="_blank"
             >
-              Open it again
+              {usageText("openAgain")}
             </a>
           </p>
         </div>
@@ -76,7 +78,7 @@ export function ConnectClaudeAccount({ project }: { readonly project: string }) 
           onClick={flow.startSignIn}
           type="button"
         >
-          {flow.starting ? "Opening…" : "Open the sign-in page"}
+          {usageText(flow.starting ? "opening" : "openSignIn")}
         </Button>
       )}
       {flow.signInFailure === null ? null : <ErrorLine>{flow.signInFailure}</ErrorLine>}

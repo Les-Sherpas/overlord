@@ -13,6 +13,7 @@ import {
 } from "@overlord/api/settings/skills";
 import { useContext, useState } from "react";
 import { Announce } from "./announce";
+import { skillsCoreText } from "./skills.i18n";
 
 /** The source filter's value for every skill; no marketplace name holds a `*`. */
 export const ALL_SOURCES = "*";
@@ -48,10 +49,8 @@ export function toSwitch(shown: readonly Skill[], enabled: boolean): string[] {
 
 /** What the announcer says once skills are turned on or off. */
 export function switchedText(names: readonly string[], enabled: boolean): string {
-  const what = names.length === 1 ? names[0] : `${names.length} skills`;
-  return enabled
-    ? `Turned on ${what}. Sessions started from now on load ${names.length === 1 ? "it" : "them"}.`
-    : `Turned off ${what}. Sessions started from now on do without ${names.length === 1 ? "it" : "them"}.`;
+  const what = names.length === 1 ? names[0] : skillsCoreText("count", { n: names.length });
+  return skillsCoreText(enabled ? "turnedOn" : "turnedOff", { n: names.length, what: what ?? "" });
 }
 
 /** The skills page's state: the list, its switch writes and the failure of the last one. */

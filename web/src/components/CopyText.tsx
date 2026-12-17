@@ -1,5 +1,6 @@
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { useCopy } from "@/lib/copy";
+import { kitText } from "./kit.i18n";
 
 /**
  * A short value (a ticket's id, a merge slot's number) drawn in monospace as a button that copies it: a copy mark
@@ -15,17 +16,17 @@ export function CopyText({
   readonly label: string;
   readonly shown?: string | undefined;
 }) {
-  const { copied, copy } = useCopy(`The ${label} couldn't be copied`);
+  const { copied, copy } = useCopy(kitText("copyFailed", { label }));
   return (
     <>
       <button
-        aria-label={`Copy ${label} ${text}`}
+        aria-label={kitText("copyValue", { label, text })}
         className="group/copy -mx-1 inline-flex cursor-copy items-center gap-1 rounded-sm px-1 py-0.5 font-mono text-xs text-subtle-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
         onClick={(event) => {
           event.stopPropagation();
           copy(text);
         }}
-        title={copied ? "Copied" : `Copy ${label}`}
+        title={copied ? kitText("copied") : kitText("copyLabel", { label })}
         type="button"
       >
         {shown ?? text}
@@ -39,7 +40,7 @@ export function CopyText({
         )}
       </button>
       <span aria-live="polite" className="sr-only">
-        {copied ? `${label} ${text} copied` : ""}
+        {copied ? kitText("copiedValue", { label, text }) : ""}
       </span>
     </>
   );

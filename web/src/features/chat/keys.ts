@@ -8,4 +8,5 @@ export const CTRL = MAC_BY_AGENT ? "⌃" : "Ctrl+";
 /** The key held with Enter to take its other destination (`composerKeys.ts`): `⌘Enter` on a Mac, `Ctrl+Enter` elsewhere. */
 export const INVERT = MAC_BY_AGENT ? "⌘" : "Ctrl+";
 /** The Alt key as a screen reader says it. */
+// i18n-ignore: keyboard key name
 export const ALT_NAME = MAC_BY_AGENT ? "Option" : "Alt";

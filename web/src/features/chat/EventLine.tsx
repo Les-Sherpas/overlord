@@ -150,6 +150,7 @@ export function EventLine({
       >
         {opens ? (
           <button
+            // i18n-ignore: element id suffix
             aria-controls={drawn ? `${id}-body` : undefined}
             aria-expanded={open}
             className={cn(
@@ -187,6 +188,7 @@ export function EventLine({
       </div>
       {drawn ? (
         // The rail and its spacing sit inside: a closed `until-found` panel keeps its own box, so it must have none.
+        // i18n-ignore: element id suffix
         <div id={`${id}-body`} ref={panel}>
           <div
             className={cn(

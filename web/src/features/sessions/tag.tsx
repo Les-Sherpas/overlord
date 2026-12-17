@@ -89,8 +89,9 @@ function Chip({
       </span>
     );
   }
+  const variant = held ? "outline" : stateTone(tag);
   return (
-    <Badge className="max-w-full bg-transparent" variant={held ? "outline" : stateTone(tag)}>
+    <Badge className="max-w-full bg-transparent" variant={variant}>
       {Icon === null ? null : <Icon aria-hidden="true" />}
       <span className="truncate" title={tag}>
         {tag}

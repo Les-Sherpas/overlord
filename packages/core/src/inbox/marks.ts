@@ -10,6 +10,7 @@ import {
 import type { Vocab } from "@overlord/api/vocab";
 import type { Act } from "../panel/actions";
 import { stateWord, word } from "../vocab";
+import { marksText } from "./marks.i18n";
 
 /**
  * Marking one todo as `body.state`, as `overlord todo set-state` would: the Inbox panel's marks and the Brief's row
@@ -23,7 +24,7 @@ export function markTodo(
   vocab: Vocab,
 ): Act {
   return {
-    failed: `mark ${todo.id} ${stateWord(vocab, "todo", body.state)}`,
+    failed: marksText("markFailed", { id: todo.id, state: stateWord(vocab, "todo", body.state) }),
     label: `${todo.id} ${stateWord(vocab, "todo", body.state)}`,
     run: () => writeTodoState(project, todo.id, body),
   };
@@ -35,8 +36,8 @@ export const NEEDS_REASON: readonly TodoStateBody["state"][] = ["ask", "error"];
 /** Putting one todo back to its state before its last change, as `overlord todo undo` would. */
 export function undoTodo(todo: Pick<Todo, "id">, project: string): Act {
   return {
-    failed: `undo the last change to ${todo.id}`,
-    label: `${todo.id} back to its state before the last change`,
+    failed: marksText("undoFailed", { id: todo.id }),
+    label: marksText("undone", { id: todo.id }),
     run: () => writeTodoUndo(project, todo.id),
   };
 }
@@ -48,9 +49,9 @@ export function undoTodo(todo: Pick<Todo, "id">, project: string): Act {
 export function sendTodo(todo: Pick<Todo, "id" | "title">, project: string, vocab: Vocab): Act {
   const main = word(vocab, "main-session", { sentence: true });
   return {
-    failed: `send ${todo.id} to the ${main}`,
-    label: `Sent to the ${main}: ${todo.title}`,
-    pending: `Sending to the ${main}…`,
+    failed: marksText("sendFailed", { id: todo.id, main }),
+    label: marksText("sent", { main, title: todo.title }),
+    pending: marksText("sending", { main }),
     run: () => writeTodoHandOff(project, todo.id),
     undo: undoTodo(todo, project),
     undoFor: ROW_UNDO_MS,
@@ -78,14 +79,19 @@ export function isCommitNote(todo: Pick<Todo, "state" | "note">): boolean {
 export const CLOSING = ["stale", "noise", "done", "cancelled"] as const;
 export type Closing = (typeof CLOSING)[number];
 
+/** One postpone window and the user's words for it. */
+export type Window = { readonly window: PostponeWindow; readonly label: string };
+
 /** The user's words for the postpone windows, in `POSTPONE_WINDOWS`' order. */
-export const WINDOWS: readonly { readonly window: PostponeWindow; readonly label: string }[] = [
-  { label: "1 hour", window: "1h" },
-  { label: "1 day", window: "1d" },
-  { label: "1 week", window: "1w" },
-  { label: "1 month", window: "1m" },
-  { label: "forever", window: "forever" },
-];
+export function windows(): readonly Window[] {
+  return [
+    { label: marksText("hour"), window: "1h" },
+    { label: marksText("day"), window: "1d" },
+    { label: marksText("week"), window: "1w" },
+    { label: marksText("month"), window: "1m" },
+    { label: marksText("forever"), window: "forever" },
+  ];
+}
 
 /** How long a row action's Undo stays offered: one row is undone at once or not at all. */
 export const ROW_UNDO_MS = 6000;
@@ -116,7 +122,7 @@ function leaving(todo: Todo, a: Act, hooks: RowContext): Act {
     },
     undo: {
       ...undo,
-      label: `Back: ${todo.title}`,
+      label: marksText("back", { title: todo.title }),
       run: () => {
         hooks.onStay?.(todo);
         return undo.run();
@@ -131,24 +137,25 @@ export function closeTodo(todo: Todo, to: Closing, row: RowContext): Act {
   const mark = markTodo(todo, { state: to }, row.project, row.vocab);
   return leaving(
     todo,
-    { ...mark, label: `Marked ${stateWord(row.vocab, "todo", to)}: ${todo.title}` },
+    {
+      ...mark,
+      label: marksText("marked", { state: stateWord(row.vocab, "todo", to), title: todo.title }),
+    },
     row,
   );
 }
 
-/** Postponing one todo for one of `WINDOWS`, as `overlord todo postpone` would, with Undo. */
-export function postponeTodo(
-  todo: Todo,
-  { window, label }: (typeof WINDOWS)[number],
-  row: RowContext,
-): Act {
-  const span = label === "forever" ? "forever" : `for ${label}`;
+/** Postponing one todo for one of `windows()`, as `overlord todo postpone` would, with Undo. */
+export function postponeTodo(todo: Todo, { window, label }: Window, row: RowContext): Act {
   const { project } = row;
   return leaving(
     todo,
     {
-      failed: `postpone ${todo.id}`,
-      label: `Postponed ${span}: ${todo.title}`,
+      failed: marksText("postponeFailed", { id: todo.id }),
+      label:
+        window === "forever"
+          ? marksText("postponedForever", { title: todo.title })
+          : marksText("postponedFor", { title: todo.title, window: label }),
       run: () => writeTodoPostpone(project, todo.id, window),
     },
     row,
@@ -157,7 +164,18 @@ export function postponeTodo(
 
 /** A todo's level as the user reads it: `high`, `none`. */
 export function levelName(level: Todo["level"]): string {
-  return level.toLowerCase();
+  switch (level) {
+    case "CRITICAL":
+      return marksText("levelCritical");
+    case "HIGH":
+      return marksText("levelHigh");
+    case "MEDIUM":
+      return marksText("levelMedium");
+    case "LOW":
+      return marksText("levelLow");
+    default:
+      return marksText("levelNone");
+  }
 }
 
 /** `call`, the patch it was drawn with taken back when overlordd refuses it. */
@@ -180,12 +198,12 @@ export function levelTodo(
 ): Act {
   const undo = undoTodo(todo, project);
   return {
-    failed: `set ${todo.id}'s priority to ${levelName(level)}`,
-    label: `Priority ${levelName(level)}: ${todo.title}`,
+    failed: marksText("levelFailed", { id: todo.id, level: levelName(level) }),
+    label: marksText("priority", { level: levelName(level), title: todo.title }),
     run: () => optimistic(patch(todo.id, { level }), () => writeTodoLevel(project, todo.id, level)),
     undo: {
       ...undo,
-      label: `Priority back to ${levelName(todo.level)}: ${todo.title}`,
+      label: marksText("priorityBack", { level: levelName(todo.level), title: todo.title }),
       run: () => optimistic(patch(todo.id, { level: todo.level }), undo.run),
     },
     undoFor: ROW_UNDO_MS,
@@ -207,11 +225,14 @@ export function openTodo(
   const undo = undoTodo(todo, project);
   return {
     ...mark,
-    label: `Marked ${stateWord(vocab, "todo", to)}: ${todo.title}`,
+    label: marksText("marked", { state: stateWord(vocab, "todo", to), title: todo.title }),
     run: () => optimistic(patch(todo.id, { state: to }), mark.run),
     undo: {
       ...undo,
-      label: `Back to ${stateWord(vocab, "todo", todo.state)}: ${todo.title}`,
+      label: marksText("backTo", {
+        state: stateWord(vocab, "todo", todo.state),
+        title: todo.title,
+      }),
       run: () => optimistic(patch(todo.id, { state: todo.state }), undo.run),
     },
     undoFor: ROW_UNDO_MS,

@@ -18,6 +18,7 @@ use super::Swarm;
 use super::status::{Sections, SwarmStatus, status};
 use super::table::{TableJson, table_json};
 use crate::config::panel::section_flags;
+use crate::config::panel::{PanelLanguage, panel_language};
 use crate::config::row::{PANEL_INTERVAL_DEFAULT, PanelFlag, USAGE_RESET_DEFAULT, USAGE_RESETS};
 use crate::config::stored::USAGE_RESET;
 use crate::cron::index::listing;
@@ -26,7 +27,7 @@ use crate::session_files::entry::{Entry, as_entry, entry_ts, message_of, object_
 use crate::store::asks::{AskJson, pending_ask_json};
 use crate::store::sessions::{ListOptions, list_sessions, main_session, standing_sessions};
 use crate::store::stored::{stored_choice, stored_int};
-use crate::vocab::{Term, Vocabulary, vocabulary};
+use crate::vocab::{Term, Vocabulary, panel_vocabulary};
 
 /// The panel's own sections: which of them show.
 fn sections_of(db: &Db, key: &str, todos_on: bool) -> Result<BTreeMap<PanelFlag, bool>, Error> {
@@ -67,6 +68,8 @@ pub struct PanelRead {
     pub status: Option<SwarmStatus>,
     pub table: TableJson,
     pub usage_reset: UsageReset,
+    /// The panel's language (`panel.language`); `vocab` holds its default words, the workspace's own over them.
+    pub language: PanelLanguage,
     #[schema(value_type = BTreeMap<String, Term>)]
     pub vocab: Vocabulary,
 }
@@ -113,6 +116,7 @@ pub async fn panel_read(s: &Swarm, key: &str, now: f64) -> Result<PanelRead, Err
         "delta" => UsageReset::Delta,
         _ => UsageReset::Absolute,
     };
+    let language = panel_language(&db, key)?;
     Ok(PanelRead {
         asks,
         coordinators: false,
@@ -125,7 +129,8 @@ pub async fn panel_read(s: &Swarm, key: &str, now: f64) -> Result<PanelRead, Err
         status,
         table,
         usage_reset,
-        vocab: vocabulary(&db, key)?,
+        language,
+        vocab: panel_vocabulary(&db, key, language)?,
     })
 }
 

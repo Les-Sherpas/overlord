@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { ConfigureStep } from "./ConfigureStep";
 import { Field } from "./Field";
 import { ModelPart } from "./ModelPart";
+import { setupPageText } from "./setup.i18n";
 
 type SetupSearch = { readonly project: string };
 
@@ -81,18 +82,15 @@ function Summary({
   readonly model: string | null;
 }) {
   if (blocker !== null || model === null) {
-    return <>{blocker ?? "Choose an AI model to continue."}</>;
+    return <>{blocker ?? setupPageText("chooseModel")}</>;
   }
-  return (
-    <>
-      Creates <strong className="font-semibold text-foreground">{name.trim()}</strong> and starts
-      its {word(NO_VOCAB, "main-session")} on{" "}
-      <strong className="font-semibold text-foreground">
-        {model === MIMIC_AUTO ? "Mimic" : modelName(model)}
-      </strong>
-      .
-    </>
-  );
+  return setupPageText.rich("summary", {
+    mainSession: word(NO_VOCAB, "main-session"),
+    // i18n-ignore: a proper noun
+    model: model === MIMIC_AUTO ? "Mimic" : modelName(model),
+    name: name.trim(),
+    strong: (inner) => <strong className="font-semibold text-foreground">{inner}</strong>,
+  });
 }
 
 /**
@@ -134,10 +132,10 @@ function SetupForm({
       }}
     >
       <Part
-        description="overlord runs every session through Mimic, the one model gateway. Give it Mimic's address and key."
+        description={setupPageText("connectDescription", { session: word(NO_VOCAB, "session") })}
         grow
         step={1}
-        title="Connect Mimic"
+        title={setupPageText("connectTitle")}
       >
         <ModelPart
           model={model}
@@ -148,19 +146,14 @@ function SetupForm({
         />
       </Part>
       <Part
-        description={
-          <>
-            Its project is <span className="font-mono">{project}</span>.
-          </>
-        }
+        description={setupPageText.rich("projectIs", {
+          mono: (inner) => <span className="font-mono">{inner}</span>,
+          project,
+        })}
         step={2}
-        title={`Name the ${word(NO_VOCAB, "workspace")}`}
+        title={setupPageText("nameTitle", { workspace: word(NO_VOCAB, "workspace") })}
       >
-        <Field
-          error={nameError}
-          hint="Picked for you. You can change it now or later in Settings."
-          label="Name"
-        >
+        <Field error={nameError} hint={setupPageText("nameHint")} label={setupPageText("name")}>
           {(attrs) => (
             <div className="flex items-center gap-2">
               <Input
@@ -171,7 +164,7 @@ function SetupForm({
                 value={name}
               />
               <Button
-                aria-label="Pick another name"
+                aria-label={setupPageText("pickAnotherName")}
                 onClick={form.shuffle}
                 size="icon"
                 type="button"
@@ -187,14 +180,12 @@ function SetupForm({
         {form.createError === null ? null : (
           <div className="flex flex-col gap-0.5" role="alert">
             <p className="text-pretty text-destructive [overflow-wrap:anywhere]">
-              {form.unsure
-                ? `Creating stopped: ${form.createError}`
-                : `Nothing was created: ${form.createError}`}
+              {setupPageText(form.unsure ? "creatingStopped" : "nothingCreated", {
+                error: form.createError,
+              })}
             </p>
             <p className="text-pretty font-sans text-muted-foreground">
-              {form.unsure
-                ? "Whether anything was created could not be read; reload the page to see."
-                : "Change what the reason points to, then create again."}
+              {setupPageText(form.unsure ? "unsureHint" : "retryHint")}
             </p>
           </div>
         )}
@@ -213,8 +204,8 @@ function SetupForm({
                 />
                 <span>
                   {elapsed < SLOW_S
-                    ? `Starting the ${main}; this can take a minute.`
-                    : "Still starting; this can take a few minutes."}{" "}
+                    ? setupPageText("starting", { main })
+                    : setupPageText("stillStarting")}{" "}
                   <span aria-hidden className="tabular-nums">
                     {elapsed > 0 ? `${elapsed} s` : ""}
                   </span>
@@ -234,7 +225,7 @@ function SetupForm({
             focusableWhenDisabled
             type="submit"
           >
-            {creating ? "Creating…" : "Create and start"}
+            {setupPageText(creating ? "creating" : "createAndStart")}
           </Button>
         </div>
       </div>
@@ -251,8 +242,10 @@ function WorkspacesUnread({
   return workspaces.isError ? (
     <div className="flex flex-col items-start gap-3 text-sm">
       <ErrorLine className="text-pretty" size="inherit">
-        This Mac's {word(NO_VOCAB, "workspace", { many: true })} could not be read:{" "}
-        {messageOf(workspaces.error)}
+        {setupPageText("workspacesUnread", {
+          error: messageOf(workspaces.error),
+          workspaces: word(NO_VOCAB, "workspace", { many: true }),
+        })}
       </ErrorLine>
       <Button
         disabled={workspaces.isFetching}
@@ -260,12 +253,14 @@ function WorkspacesUnread({
         onClick={() => void workspaces.refetch()}
         variant="outline"
       >
-        {workspaces.isFetching ? "Reading…" : "Read them again"}
+        {setupPageText(workspaces.isFetching ? "reading" : "readAgain")}
       </Button>
     </div>
   ) : (
     <p className="text-muted-foreground text-sm" role="status">
-      Reading this Mac's {word(NO_VOCAB, "workspace", { many: true })}…
+      {setupPageText("readingWorkspaces", {
+        workspaces: word(NO_VOCAB, "workspace", { many: true }),
+      })}
     </p>
   );
 }

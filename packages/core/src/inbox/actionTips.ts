@@ -1,14 +1,12 @@
 import type { Vocab } from "@overlord/api/vocab";
 import { word } from "../vocab";
-import type { Closing, WINDOWS } from "./marks";
+import { actionTipsText } from "./actionTips.i18n";
+import type { Closing, Window } from "./marks";
 
-/** One of the postpone windows (`WINDOWS`). */
-export type Window = (typeof WINDOWS)[number];
-
-/** The words an explanation is written with: one todo (`this todo`, `it`) or a selection (`these 3 todos`, `them`). */
+/** The words an explanation is written with: one todo (`this todo`) or a selection (`these 3 todos`), and their count. */
 export type Words = {
   readonly these: string;
-  readonly it: string;
+  readonly n: number;
   readonly todo: string;
   readonly scout: string;
   readonly main: string;
@@ -17,24 +15,23 @@ export type Words = {
 /** The words for `count` todos in the workspace's vocabulary. */
 export function actionWords(vocab: Vocab, count: number): Words {
   return {
-    it: count === 1 ? "it" : "them",
     main: word(vocab, "main-session", { sentence: true }),
+    n: count,
     scout: word(vocab, "scout"),
     these:
       count === 1
-        ? `this ${word(vocab, "todo")}`
-        : `these ${count} ${word(vocab, "todo", { count })}`,
+        ? actionTipsText("theseOne", { todo: word(vocab, "todo") })
+        : actionTipsText("theseMany", { n: count, todos: word(vocab, "todo", { count }) }),
     todo: word(vocab, "todo"),
   };
 }
 
-export const HAND_OFF_LABEL = "Hand off";
+export const handOffLabel = () => actionTipsText("handOff");
 export const handOffTip = (w: Words) =>
-  `Send ${w.these}, with source and context, to the ${w.main}, who picks ${w.it} up.`;
+  actionTipsText("handOffTip", { main: w.main, n: w.n, these: w.these });
 
-export const POSTPONE_LABEL = "Postpone";
-export const postponeTip = (w: Words) =>
-  `Hide ${w.these} for a while: back in the inbox when the time is up.`;
+export const postponeLabel = () => actionTipsText("postpone");
+export const postponeTip = (w: Words) => actionTipsText("postponeTip", { these: w.these });
 
 /** A mark's tone: the two final verdicts coloured (done green, cancelled red), the rest plain. */
 export type MarkTone = "default" | "success" | "destructive";
@@ -47,29 +44,31 @@ export const MARKS: readonly {
 }[] = [
   {
     state: "done",
-    tip: (w) => `The work is finished. Closes ${w.it}.`,
+    tip: (w) => actionTipsText("doneTip", { n: w.n }),
     tone: "success",
   },
   {
     state: "cancelled",
-    tip: (w) => `Won't be done: called off on purpose. Closes ${w.it}.`,
+    tip: (w) => actionTipsText("cancelledTip", { n: w.n }),
     tone: "destructive",
   },
   {
     state: "stale",
-    tip: (w) => `Was real but no longer matters: time overtook ${w.it}. Closes ${w.it}.`,
+    tip: (w) => actionTipsText("staleTip", { n: w.n }),
     tone: "default",
   },
   {
     state: "noise",
-    tip: (w) =>
-      `The ${w.scout} was wrong: never a real ${w.todo}. Closes ${w.it} and teaches the ${w.scout}.`,
+    tip: (w) => actionTipsText("noiseTip", { n: w.n, scout: w.scout, todo: w.todo }),
     tone: "default",
   },
 ];
 
 /** A postpone window's entry in a menu. */
-export const windowLabel = (w: Window) => (w.label === "forever" ? "Forever" : `For ${w.label}`);
+export const windowLabel = (w: Window) =>
+  w.window === "forever"
+    ? actionTipsText("forever")
+    : actionTipsText("forWindow", { window: w.label });
 
 /**
  * What the entries do, and why one wouldn't apply (`null`: it does). `count` is

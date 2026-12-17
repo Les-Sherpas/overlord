@@ -13,6 +13,7 @@ import {
   fieldWidth,
 } from "@/components/cite/geometry";
 import { Button } from "@/components/ui/button";
+import { artifactsText } from "./artifacts.i18n";
 
 /** The button that offers the chat, centred on its width: wider than Cite. */
 const OFFER_BUTTON_WIDTH = 200;
@@ -98,30 +99,26 @@ export function ArtifactCite({
         >
           {chat === null ? (
             <CommentField
-              label="Comment on the cited part of the artifact"
+              label={artifactsText("commentCited")}
               onCancel={onCancel}
               onDraft={onDraft}
               onSave={onSave}
-              placeholder={
-                pick.kind === "element"
-                  ? "Comment on this element (optional)"
-                  : "Comment on this excerpt (optional)"
-              }
+              placeholder={artifactsText(
+                pick.kind === "element" ? "commentElement" : "commentExcerpt",
+              )}
             />
           ) : (
             <fieldset
-              aria-label={`${chat.session}'s chat`}
+              aria-label={artifactsText("chat", { session: chat.session })}
               className="m-0 flex min-w-0 flex-col gap-2 p-0"
             >
-              <p className="text-sm">
-                {chat.session}'s chat isn't open. Open it to cite this part.
-              </p>
+              <p className="text-sm">{artifactsText("chatClosed", { session: chat.session })}</p>
               <div className="flex justify-end gap-1.5">
                 <Button onClick={onCancel} size="xs" variant="ghost">
-                  Cancel
+                  {artifactsText("cancel")}
                 </Button>
                 <Button autoFocus onClick={chat.open} size="xs">
-                  Open {chat.session}'s chat
+                  {artifactsText("openChat", { session: chat.session })}
                 </Button>
               </div>
             </fieldset>
@@ -153,7 +150,9 @@ export function ArtifactCite({
         variant="outline"
       >
         <TextQuoteIcon aria-hidden="true" />
-        {chat === null ? "Cite" : `Open ${chat.session}'s chat to cite`}
+        {chat === null
+          ? artifactsText("cite")
+          : artifactsText("openChatToCite", { session: chat.session })}
       </Button>
     </div>
   );

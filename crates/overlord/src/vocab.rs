@@ -18,10 +18,11 @@ use rusqlite::OptionalExtension as _;
 use serde::ser::SerializeMap as _;
 use serde::{Serialize, Serializer};
 
+use crate::config::panel::PanelLanguage;
 use crate::store::stored::stored_with_prefix;
 
 macro_rules! terms {
-    ($($variant:ident => $id:literal = $default:literal,)*) => {
+    ($($variant:ident => $id:literal = $default:literal / $french:literal,)*) => {
         /// A term's id (`TERM_IDS`), in its order.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub enum TermId {
@@ -45,71 +46,81 @@ macro_rules! terms {
                     $(TermId::$variant => $default,)*
                 }
             }
+
+            /// Its default words in the panel's `language`: the prompts always read [`TermId::default_text`].
+            pub const fn panel_default_text(self, language: PanelLanguage) -> &'static str {
+                match language {
+                    PanelLanguage::En => self.default_text(),
+                    PanelLanguage::Fr => match self {
+                        $(TermId::$variant => $french,)*
+                    },
+                }
+            }
         }
     };
 }
 
 terms! {
-    Workspace => "workspace" = "workspace",
-    MainSession => "main-session" = "main session|main sessions",
-    Session => "session" = "session|sessions",
-    Ticket => "ticket" = "task",
-    Todo => "todo" = "todo",
-    Scout => "scout" = "scout",
-    Documentalist => "documentalist" = "documentalist|documentalists",
-    Reviewer => "reviewer" = "reviewer",
-    Orchestrator => "orchestrator" = "orchestrator",
-    Supervisor => "supervisor" = "supervisor",
-    Pin => "pin" = "pin",
-    Pinned => "pinned" = "pinned|pinned",
-    SpecialRoles => "special-roles" = "role & job|roles & jobs",
-    Idle => "idle" = "idle|idle",
-    Scan => "scan" = "scan",
-    Pass => "pass" = "pass|passes",
-    StateTicketOpen => "state.ticket.open" = "open|open",
-    StateTicketDone => "state.ticket.done" = "done|done",
-    StateLiveWorking => "state.live.working" = "working|working",
-    StateLiveIdle => "state.live.idle" = "idle|idle",
-    StateLiveGone => "state.live.gone" = "gone|gone",
-    StateLiveBetween => "state.live.between" = "waiting|waiting",
-    StateTodoNew => "state.todo.new" = "not started|not started",
-    StateTodoPostponed => "state.todo.postponed" = "postponed|postponed",
-    StateTodoInProgress => "state.todo.in_progress" = "in progress|in progress",
-    StateTodoDelegating => "state.todo.delegating" = "delegating|delegating",
-    StateTodoDone => "state.todo.done" = "done|done",
-    StateTodoStale => "state.todo.stale" = "stale|stale",
-    StateTodoAsk => "state.todo.ask" = "ask|ask",
-    StateTodoError => "state.todo.error" = "error|error",
-    StateTodoCancelled => "state.todo.cancelled" = "cancelled|cancelled",
-    StateTodoNoise => "state.todo.noise" = "noise|noise",
-    MenuTodoDone => "menu.todo.done" = "Done|Done",
-    MenuTodoStale => "menu.todo.stale" = "Stale|Stale",
-    MenuTodoCancelled => "menu.todo.cancelled" = "Cancelled|Cancelled",
-    MenuTodoNoise => "menu.todo.noise" = "Noise|Noise",
-    MenuTodoInProgress => "menu.todo.in_progress" = "In progress|In progress",
-    MenuTodoDelegating => "menu.todo.delegating" = "Delegated|Delegated",
-    MenuTodoAsk => "menu.todo.ask" = "Needs an answer|Needs an answer",
-    MenuTodoError => "menu.todo.error" = "Error|Error",
-    AlertStalled => "alert.stalled" = "stalled on|stalled on",
-    AlertStuck => "alert.stuck" = "stuck on|stuck on",
-    AlertPaneGone => "alert.pane-gone" = "pane gone|pane gone",
-    AlertNoTurn => "alert.no-turn" = "never started|never started",
-    NowAsking => "now.asking" = "waiting on you|waiting on you",
-    WhenToday => "when.today" = "today|today",
-    WhenYesterday => "when.yesterday" = "yesterday|yesterday",
-    WhenWeek => "when.week" = "last week|last week",
-    WhenMonth => "when.month" = "last month|last month",
-    WhenQuarter => "when.quarter" = "last quarter|last quarter",
-    WhenYear => "when.year" = "last year|last year",
-    WhenOlder => "when.older" = "older|older",
-    GroupWorking => "group.working" = "working|working",
-    GroupReview => "group.review" = "in review|in review",
-    GroupMerging => "group.merging" = "merging|merging",
-    GroupShipping => "group.shipping" = "shipping|shipping",
-    GroupLive => "group.live" = "live|live",
-    GroupIdle => "group.idle" = "idle|idle",
-    TimeIn => "time.in" = "in|in",
-    TimeNow => "time.now" = "now|now",
+    Workspace => "workspace" = "workspace" / "espace de travail|espaces de travail",
+    MainSession => "main-session" = "main session|main sessions" / "session principale|sessions principales",
+    Session => "session" = "session|sessions" / "session|sessions",
+    Ticket => "ticket" = "task" / "tâche|tâches",
+    Todo => "todo" = "todo" / "action|actions",
+    Scout => "scout" = "scout" / "éclaireur|éclaireurs",
+    Documentalist => "documentalist" = "documentalist|documentalists" / "documentaliste|documentalistes",
+    Reviewer => "reviewer" = "reviewer" / "relecteur|relecteurs",
+    Orchestrator => "orchestrator" = "orchestrator" / "orchestrateur|orchestrateurs",
+    Supervisor => "supervisor" = "supervisor" / "superviseur|superviseurs",
+    Pin => "pin" = "pin" / "épingle|épingles",
+    Pinned => "pinned" = "pinned|pinned" / "épinglé|épinglés",
+    SpecialRoles => "special-roles" = "role & job|roles & jobs" / "rôle & job|rôles & jobs",
+    Idle => "idle" = "idle|idle" / "inactive|inactives",
+    Scan => "scan" = "scan" / "analyse|analyses",
+    Pass => "pass" = "pass|passes" / "passage|passages",
+    StateTicketOpen => "state.ticket.open" = "open|open" / "ouverte|ouvertes",
+    StateTicketDone => "state.ticket.done" = "done|done" / "terminée|terminées",
+    StateLiveWorking => "state.live.working" = "working|working" / "au travail|au travail",
+    StateLiveIdle => "state.live.idle" = "idle|idle" / "inactive|inactives",
+    StateLiveGone => "state.live.gone" = "gone|gone" / "partie|parties",
+    StateLiveBetween => "state.live.between" = "waiting|waiting" / "en attente|en attente",
+    StateTodoNew => "state.todo.new" = "not started|not started" / "pas commencée|pas commencées",
+    StateTodoPostponed => "state.todo.postponed" = "postponed|postponed" / "reportée|reportées",
+    StateTodoInProgress => "state.todo.in_progress" = "in progress|in progress" / "en cours|en cours",
+    StateTodoDelegating => "state.todo.delegating" = "delegating|delegating" / "déléguée|déléguées",
+    StateTodoDone => "state.todo.done" = "done|done" / "faite|faites",
+    StateTodoStale => "state.todo.stale" = "stale|stale" / "périmée|périmées",
+    StateTodoAsk => "state.todo.ask" = "ask|ask" / "question|questions",
+    StateTodoError => "state.todo.error" = "error|error" / "erreur|erreurs",
+    StateTodoCancelled => "state.todo.cancelled" = "cancelled|cancelled" / "annulée|annulées",
+    StateTodoNoise => "state.todo.noise" = "noise|noise" / "bruit|bruit",
+    MenuTodoDone => "menu.todo.done" = "Done|Done" / "Faite|Faites",
+    MenuTodoStale => "menu.todo.stale" = "Stale|Stale" / "Périmée|Périmées",
+    MenuTodoCancelled => "menu.todo.cancelled" = "Cancelled|Cancelled" / "Annulée|Annulées",
+    MenuTodoNoise => "menu.todo.noise" = "Noise|Noise" / "Bruit|Bruit",
+    MenuTodoInProgress => "menu.todo.in_progress" = "In progress|In progress" / "En cours|En cours",
+    MenuTodoDelegating => "menu.todo.delegating" = "Delegated|Delegated" / "Déléguée|Déléguées",
+    MenuTodoAsk => "menu.todo.ask" = "Needs an answer|Needs an answer" / "Attend une réponse|Attendent une réponse",
+    MenuTodoError => "menu.todo.error" = "Error|Error" / "Erreur|Erreurs",
+    AlertStalled => "alert.stalled" = "stalled on|stalled on" / "à l'arrêt sur|à l'arrêt sur",
+    AlertStuck => "alert.stuck" = "stuck on|stuck on" / "bloquée sur|bloquées sur",
+    AlertPaneGone => "alert.pane-gone" = "pane gone|pane gone" / "volet disparu|volets disparus",
+    AlertNoTurn => "alert.no-turn" = "never started|never started" / "jamais démarrée|jamais démarrées",
+    NowAsking => "now.asking" = "waiting on you|waiting on you" / "vous attend|vous attendent",
+    WhenToday => "when.today" = "today|today" / "aujourd'hui|aujourd'hui",
+    WhenYesterday => "when.yesterday" = "yesterday|yesterday" / "hier|hier",
+    WhenWeek => "when.week" = "last week|last week" / "la semaine dernière|la semaine dernière",
+    WhenMonth => "when.month" = "last month|last month" / "le mois dernier|le mois dernier",
+    WhenQuarter => "when.quarter" = "last quarter|last quarter" / "le trimestre dernier|le trimestre dernier",
+    WhenYear => "when.year" = "last year|last year" / "l'année dernière|l'année dernière",
+    WhenOlder => "when.older" = "older|older" / "plus ancien|plus anciens",
+    GroupWorking => "group.working" = "working|working" / "en cours|en cours",
+    GroupReview => "group.review" = "in review|in review" / "en relecture|en relecture",
+    GroupMerging => "group.merging" = "merging|merging" / "en fusion|en fusion",
+    GroupShipping => "group.shipping" = "shipping|shipping" / "en livraison|en livraison",
+    GroupLive => "group.live" = "live|live" / "en production|en production",
+    GroupIdle => "group.idle" = "idle|idle" / "inactive|inactives",
+    TimeIn => "time.in" = "in|in" / "dans|dans",
+    TimeNow => "time.now" = "now|now" / "maintenant|maintenant",
 }
 
 impl TermId {
@@ -172,6 +183,11 @@ impl Default for Vocabulary {
 impl Vocabulary {
     /// The default words, each override's term in place of the default's; no user's name.
     pub fn with(overrides: &BTreeMap<TermId, Term>) -> Vocabulary {
+        Vocabulary::in_language(overrides, PanelLanguage::En)
+    }
+
+    /// The panel's default words in `language`, each override's term in place of the default's; no user's name.
+    pub fn in_language(overrides: &BTreeMap<TermId, Term>, language: PanelLanguage) -> Vocabulary {
         Vocabulary {
             terms: TermId::ALL
                 .iter()
@@ -179,7 +195,7 @@ impl Vocabulary {
                     let term = overrides
                         .get(&id)
                         .cloned()
-                        .unwrap_or_else(|| Term::parse(id.default_text()));
+                        .unwrap_or_else(|| Term::parse(id.panel_default_text(language)));
                     (id, term)
                 })
                 .collect(),
@@ -439,6 +455,15 @@ pub fn check_user_name(value: &str) -> Result<(), Error> {
 /// next read says the new words.
 pub fn vocabulary(db: &Db, key: &str) -> Result<Vocabulary, Error> {
     Ok(Vocabulary::with(&vocab_overrides(db, key)?).with_user(user_name(db, key)?))
+}
+
+/// The words the panel shows: [`vocabulary`] on the defaults of the panel's `language`, the workspace's own terms
+/// still over them. Never a prompt's: a session reads [`vocabulary`].
+pub fn panel_vocabulary(db: &Db, key: &str, language: PanelLanguage) -> Result<Vocabulary, Error> {
+    Ok(
+        Vocabulary::in_language(&vocab_overrides(db, key)?, language)
+            .with_user(user_name(db, key)?),
+    )
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BUILTIN_THEMES, builtinTheme } from "./builtins";
+import { BUILTIN_THEMES, builtinTheme, themeDescription } from "./builtins";
 import { exportThemeYaml } from "./themeExport";
 import { describeIssue, MAX_THEME_YAML_CHARS, parseThemeYaml, themeIdOf } from "./themeYaml";
 
@@ -174,7 +174,12 @@ describe("exportThemeYaml", () => {
     for (const theme of BUILTIN_THEMES) {
       const text = exportThemeYaml(theme).replace(/^name: .*$/mu, "name: Copy");
       const back = parseThemeYaml(text);
-      expect(back.ok && back.theme).toEqual({ ...theme, id: "copy", name: "Copy" });
+      expect(back.ok && back.theme).toEqual({
+        ...theme,
+        description: themeDescription(theme),
+        id: "copy",
+        name: "Copy",
+      });
     }
   });
 

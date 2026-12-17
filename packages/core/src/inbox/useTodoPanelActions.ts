@@ -3,6 +3,7 @@ import { writeTodoInvestigate } from "@overlord/api/inbox/todoWrites";
 import { usePanel } from "../panel/context";
 import { stateWord } from "../vocab";
 import { markTodo, NEEDS_REASON, undoTodo } from "./marks";
+import { todoActionsText } from "./useTodoActions.i18n";
 
 /** The states the panel's More offers past the closing ones: the triage states the user may set by hand. */
 const MORE: readonly TodoStateBody["state"][] = ["in_progress", "ask", "error"];
@@ -22,17 +23,20 @@ export function useTodoPanelActions(todo: TodoListed): {
   return {
     investigate: () =>
       act({
-        failed: `start the investigation of ${todo.id}`,
-        label: `${todo.id} under investigation`,
+        failed: todoActionsText("investigateFailed", { id: todo.id }),
+        label: todoActionsText("investigating", { id: todo.id }),
         run: () => writeTodoInvestigate(project, todo.id),
       }),
     markAs: (s) =>
       NEEDS_REASON.includes(s)
         ? prompt({
             act: (v) => markTodo(todo, { note: (v.note ?? "").trim(), state: s }, project, vocab),
-            confirm: "Mark",
-            fields: [{ label: "Reason", multiline: true, name: "note" }],
-            title: `Mark ${todo.id} ${stateWord(vocab, "todo", s)}`,
+            confirm: todoActionsText("mark"),
+            fields: [{ label: todoActionsText("reason"), multiline: true, name: "note" }],
+            title: todoActionsText("markTitle", {
+              id: todo.id,
+              state: stateWord(vocab, "todo", s),
+            }),
           })
         : act(markTodo(todo, { state: s }, project, vocab)),
     nothingToUndo: todo.state === "new" && todo.state_ts <= todo.created_ts,

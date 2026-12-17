@@ -9,6 +9,7 @@ import { ChevronRightIcon, MessageCircleQuestionIcon } from "lucide-react";
 import { SessionLink } from "@/components/panel/SessionLink";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { askRowText } from "./AskRow.i18n";
 import { BAND_ROW } from "./NeedsBand";
 
 function focusHeading(): void {
@@ -39,7 +40,7 @@ export function AskRow({
     <>
       {choices?.map((choice) => (
         <Button
-          aria-label={`Answer ${ask.session}: ${choice.label}`}
+          aria-label={askRowText("answerChoice", { choice: choice.label, session: ask.session })}
           key={choice.label}
           className="pointer-coarse:min-w-11"
           onClick={() => send(choice)}
@@ -77,12 +78,13 @@ export function AskRow({
           {answers}
           {choices === null ? (
             <Button
-              aria-label={`Answer ${ask.session}`}
+              aria-label={askRowText("answerSession", { session: ask.session })}
               onClick={() => answer(ask)}
               size="sm"
+              // i18n-ignore: button variants
               variant={first ? "default" : "ghost"}
             >
-              Answer
+              {askRowText("answer")}
             </Button>
           ) : null}
           <span className="ml-auto text-2xs tabular-nums">{agoPast(ask.created, now)}</span>
@@ -114,12 +116,15 @@ export function AskRow({
       <span className="flex flex-wrap items-center gap-1">
         {answers}
         <Button
-          aria-label={choices === null ? `Answer ${ask.session}` : `Open ${ask.session}'s ask`}
+          aria-label={askRowText(choices === null ? "answerSession" : "openAsk", {
+            session: ask.session,
+          })}
           onClick={() => answer(ask)}
           size="sm"
+          // i18n-ignore: button variants
           variant={choices === null && first ? "default" : "ghost"}
         >
-          {choices === null ? "Answer" : "Open"}
+          {askRowText(choices === null ? "answer" : "open")}
         </Button>
       </span>
       {problem}

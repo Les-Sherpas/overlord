@@ -2,6 +2,7 @@ import { sessionTreeQuery } from "@overlord/api/chat/query";
 import { useNavigateTree } from "@overlord/api/chat/writes";
 import { messageOf } from "@overlord/api/errors";
 import { useQuery } from "@tanstack/react-query";
+import { chatText } from "./chat.i18n";
 import { type TreeRow, treeRows } from "./tree";
 
 type SessionTreeSettings = {
@@ -45,7 +46,7 @@ export function useSessionTree(
   if (navigate.error !== null) {
     error = messageOf(navigate.error);
   } else if (navigate.data?.cancelled === true) {
-    error = "The rewind was cancelled; the conversation is unchanged.";
+    error = chatText("rewindCancelled");
   }
 
   /** The dialog opened or closed: a closed one forgets its last rewind's failure. */

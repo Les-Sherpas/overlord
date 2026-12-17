@@ -1,4 +1,5 @@
 import type { AgentCounts } from "@overlord/api/client/types.gen";
+import { agentCountsText } from "./words.i18n";
 
 /** One count as the strip draws it: its figure (`?` when unknown) and its noun, singular for one. */
 export type AgentCountPart = { readonly figure: string; readonly noun: string };
@@ -10,8 +11,11 @@ export type AgentCountWords = {
   readonly details: readonly [string, string, string];
 };
 
-function part(count: number | null, one: string): AgentCountPart {
-  return { figure: count === null ? "?" : String(count), noun: count === 1 ? one : `${one}s` };
+function part(count: number | null, noun: "session" | "agent" | "subagent"): AgentCountPart {
+  return {
+    figure: count === null ? "?" : String(count),
+    noun: agentCountsText(noun, { n: count ?? 2 }),
+  };
 }
 
 /**
@@ -25,13 +29,14 @@ export function agentCountWords({ sessions, agents, subagents }: AgentCounts): A
     part(subagents, "subagent"),
   ] as const;
   const said = parts.map((p) => `${p.figure} ${p.noun}`);
+  const counted = (i: 0 | 1 | 2) => said[i] ?? "";
   return {
     details: [
-      `${said[0]} in every workspace: main, workers, reviewers, orchestrators`,
-      `${said[1]} running: one omp per live session`,
+      agentCountsText("sessionsDetail", { counted: counted(0) }),
+      agentCountsText("agentsDetail", { counted: counted(1) }),
       subagents === null
-        ? "Subagents unknown: omp's agent mesh does not answer"
-        : `${said[2]} running: the task children of those agents`,
+        ? agentCountsText("subagentsUnknown")
+        : agentCountsText("subagentsDetail", { counted: counted(2) }),
     ],
     line: said.join(" · "),
     parts,

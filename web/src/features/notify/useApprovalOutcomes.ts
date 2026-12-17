@@ -4,6 +4,7 @@ import { approvalOutcomes, type LiveApprovals } from "@overlord/core/approvals/o
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { notifications } from "@/lib/notify";
+import { notifyUiText } from "./notify.i18n";
 
 /**
  * An approval leaves its chat once answered; what came of it ("It ran, once.", "Denied.") is posted to the centre here,
@@ -21,7 +22,7 @@ export function useApprovalOutcomes(): void {
     live.current = next.live;
     for (const outcome of next.outcomes) {
       notifications.notify({
-        area: "Approvals",
+        area: notifyUiText("approvals"),
         body: outcome.body,
         cause: "agent",
         key: outcome.key,

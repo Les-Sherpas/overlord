@@ -6,6 +6,7 @@ import { GaugeIcon, LoaderCircleIcon, ShrinkIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { postFailure, postNotice } from "@/lib/notify";
 import { CompactDialog } from "./CompactDialog";
+import { usageText } from "./usage.i18n";
 
 const CONTEXT_CLASS: Record<ContextTone, string> = {
   destructive: "text-destructive",
@@ -32,15 +33,15 @@ export function ContextMeter({
     compact,
     (error) => {
       if (error !== null) {
-        postFailure("Couldn't summarise the conversation", error, { area: "Chat", session });
+        postFailure(usageText("compactFailed"), error, { area: usageText("chatArea"), session });
       }
     },
     () =>
       postNotice({
-        area: "Chat",
+        area: usageText("chatArea"),
         kind: "success",
         session,
-        title: `${session}'s conversation is summarised`,
+        title: usageText("compacted", { session }),
       }),
   );
   if (reading === null) {
@@ -49,7 +50,7 @@ export function ContextMeter({
   const { percent, tone } = reading;
   const busy = compacting.compacting || reading.compacting;
   const unavailable = busy || reading.working;
-  const pending = busy ? "Summarising…" : "Summarise";
+  const pending = usageText(busy ? "summarising" : "summarise");
   return (
     <div className="flex h-full min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap px-2">
       <span
@@ -58,13 +59,13 @@ export function ContextMeter({
         role="status"
       >
         <span aria-hidden="true">{percent}%</span>
-        <span className="sr-only">
-          Context {percent}% used, {session}
-        </span>
+        <span className="sr-only">{usageText("contextUsed", { percent, session })}</span>
       </span>
-      <span className="truncate">context · {session}</span>
+      <span className="truncate">{usageText("contextSession", { session })}</span>
       <Button
-        aria-label={`${pending} ${session}'s conversation`}
+        aria-label={usageText(busy ? "summarisingConversation" : "summariseConversation", {
+          session,
+        })}
         className="h-5 gap-1 px-1.5 text-xs"
         disabled={unavailable}
         onClick={() => compacting.setAsk("")}
@@ -109,7 +110,7 @@ export function ContextGauge({
       <span className={`tabular-nums font-semibold ${CONTEXT_CLASS[tone]}`} data-tone={tone}>
         {percent}%
       </span>{" "}
-      <span className="@max-[495px]:sr-only">context</span>
+      <span className="@max-[495px]:sr-only">{usageText("context")}</span>
     </span>
   );
 }

@@ -1,6 +1,7 @@
 import type { Sent } from "@overlord/core/chat/outbox";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
+import { composerText } from "./composer.i18n";
 import { Message } from "./Message";
 
 /**
@@ -29,17 +30,17 @@ export function Unsent({
           className="flex flex-wrap items-center justify-end gap-2 text-(length:--chat-meta) text-destructive"
           role="alert"
         >
-          <span>Not sent: {sent.error}</span>
+          <span>{composerText("notSent", { error: sent.error ?? "" })}</span>
           <Button onClick={() => resend(sent.cid)} size="xs" variant="outline">
-            Retry
+            {composerText("retry")}
           </Button>
           <Button onClick={() => dismiss(sent.cid)} size="xs" variant="ghost">
-            Dismiss
+            {composerText("dismiss")}
           </Button>
         </p>
       ) : (
         <span className="sr-only" role="status">
-          Sending
+          {composerText("sendingSr")}
         </span>
       )}
     </div>

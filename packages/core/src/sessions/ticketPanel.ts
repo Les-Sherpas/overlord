@@ -1,7 +1,7 @@
 import { artifactsQuery } from "@overlord/api/artifacts/api";
 import type { TicketState } from "@overlord/api/client/types.gen";
 import { useQuery } from "@tanstack/react-query";
-import { NO_REASON } from "./tag";
+import { noReasonText } from "./tag";
 
 /** What follows the state line's colon: what a waiting state waits on, else a blocked one's missing reason. The watcher's summary is the "Now" line's, so it is never repeated here. */
 export function stateReason(state: TicketState): string {
@@ -9,7 +9,7 @@ export function stateReason(state: TicketState): string {
   if (waitingOn !== "") {
     return waitingOn;
   }
-  return state.current_status === "blocked" ? NO_REASON : "";
+  return state.current_status === "blocked" ? noReasonText() : "";
 }
 
 /** The ticket `slug`'s artifacts, newest first; undefined until read, and never read while `enabled` is false. */

@@ -18,6 +18,7 @@ import { BESIDE_SEARCH, COMPACT_ICON, type SecondaryTool } from "./compact";
 import { type Facets, FilterChip } from "./filters";
 import type { ListColumn, ListTable } from "./listTypes";
 import { Search } from "./Search";
+import { tableText } from "./table.i18n";
 import {
   FilterMenu,
   hasPhoneItems,
@@ -122,7 +123,10 @@ type ToolbarTools = {
 function ToolbarCount({ count }: { readonly count: ToolbarCount }) {
   const { shown, total, noun, text } = count;
   const said =
-    text ?? (shown === total ? `${total} ${noun(total)}` : `${shown} of ${total} ${noun(total)}`);
+    text ??
+    (shown === total
+      ? tableText("count", { noun: noun(total), total })
+      : tableText("countOf", { noun: noun(total), shown, total }));
   const [status, announce] = useAnnouncer();
   useSettledAnnounce(said, announce);
   return (
@@ -131,12 +135,13 @@ function ToolbarCount({ count }: { readonly count: ToolbarCount }) {
         {text === undefined ? (
           // One flex item, so the spaces between the counts and the words stay.
           <span>
-            {shown === total ? null : (
-              <>
-                <Count value={shown} /> of{" "}
-              </>
-            )}
-            <Count value={total} /> {noun(total)}
+            {shown === total
+              ? tableText.rich("count", { noun: noun(total), total: <Count value={total} /> })
+              : tableText.rich("countOf", {
+                  noun: noun(total),
+                  shown: <Count value={shown} />,
+                  total: <Count value={total} />,
+                })}
           </span>
         ) : (
           text
@@ -221,8 +226,10 @@ export function Toolbar<T extends RowData>({
   const sortedBy = sort.columns.find((c) => sortValue.startsWith(`${c.id}:`));
   const viewHolds = sortedBy !== undefined || (menuFilter && active.length > 0);
   const held = [
-    sortedBy === undefined ? null : `sorted by ${sortedBy.columnDef.meta?.label}`,
-    menuFilter && active.length > 0 ? `${active.length} filtered` : null,
+    sortedBy === undefined
+      ? null
+      : tableText("heldSorted", { label: sortedBy.columnDef.meta?.label ?? "" }),
+    menuFilter && active.length > 0 ? tableText("heldFiltered", { n: active.length }) : null,
   ].filter((part) => part !== null);
   // A search that holds keeps the field open: a filtered list never hides why it is short.
   const open = searching || view.q !== "";
@@ -304,7 +311,9 @@ export function Toolbar<T extends RowData>({
           {hasViewSections(sections) || hasPhoneItems(phoneItems) ? (
             <ViewMenu
               holds={viewHolds}
-              label={held.length === 0 ? undefined : `View, ${held.join(", ")}`}
+              label={
+                held.length === 0 ? undefined : tableText("viewHeld", { held: held.join(", ") })
+              }
               onOpenChange={(on) => setColumnsHeld(on ? columnsNow : null)}
               onView={onView}
               phone={phoneItems}

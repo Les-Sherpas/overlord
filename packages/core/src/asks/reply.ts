@@ -1,6 +1,7 @@
 import { type AskAnswerBody, answerAsk } from "@overlord/api/asks/answer";
 import { useState } from "react";
 import { type AskPart, answerLines, formData } from "./parseForm";
+import { replyText } from "./reply.i18n";
 import { type ReplyTrouble, replyTrouble } from "./replyTrouble";
 
 /** The ask a form answers, as `/api/snapshot` lists it. */
@@ -56,11 +57,11 @@ export function replyOf(ask: PendingAsk, parts: readonly AskPart[]): AskAnswerBo
 export function closedMessage(trouble: ReplyTrouble | null, session: string): string {
   switch (trouble?.sent) {
     case "undelivered":
-      return `${session}'s ask closed without your reply reaching it.`;
+      return replyText("closedUndelivered", { session });
     case "unknown":
-      return `${session}'s ask is no longer waiting; check ${session}'s chat to see whether your reply arrived.`;
+      return replyText("closedUnknown", { session });
     default:
-      return `${session}'s ask was settled elsewhere, so there is nothing left to send.`;
+      return replyText("settledElsewhere", { session });
   }
 }
 
@@ -84,11 +85,8 @@ export function useAskReply(ask: PendingAsk, act: (a: ReplyAct) => void, onTaken
   const send = (kind: ReplyKind, body: AskAnswerBody) =>
     act({
       inline: true,
-      label: kind === "answer" ? `Answered ${ask.session}'s ask` : `Declined ${ask.session}'s ask`,
-      pending:
-        kind === "answer"
-          ? `Sending your answer to ${ask.session}…`
-          : `Declining ${ask.session}'s ask…`,
+      label: replyText(kind === "answer" ? "answered" : "declined", { session: ask.session }),
+      pending: replyText(kind === "answer" ? "sending" : "declining", { session: ask.session }),
       run: async () => {
         setSending(kind);
         setTrouble(null);

@@ -1,4 +1,4 @@
-import { KIND_LABELS, KINDS, type NavKind } from "@overlord/core/chat/navigator/entries";
+import { KINDS, kindLabel, type NavKind } from "@overlord/core/chat/navigator/entries";
 import { cn } from "cn";
 import {
   BotMessageSquareIcon,
@@ -10,6 +10,7 @@ import {
   TriangleAlertIcon,
   UserRoundIcon,
 } from "lucide-react";
+import { navigatorText } from "./navigator.i18n";
 
 /** Each kind's icon (the cue that is not colour) and its colour, as text and as a fill. */
 export const KIND_STYLE: Record<
@@ -20,32 +21,39 @@ export const KIND_STYLE: Record<
     css: "--nav-ask",
     fill: "bg-nav-ask",
     icon: CircleQuestionMarkIcon,
+    // i18n-ignore: class name
     text: "text-nav-ask",
   },
   decision: {
     css: "--nav-decision",
     fill: "bg-nav-decision",
     icon: SignpostIcon,
+    // i18n-ignore: class name
     text: "text-nav-decision",
   },
+  // i18n-ignore: class name
   done: { css: "--nav-done", fill: "bg-nav-done", icon: CircleCheckIcon, text: "text-nav-done" },
+  // i18n-ignore: class name
   user: { css: "--nav-user", fill: "bg-nav-user", icon: UserRoundIcon, text: "text-nav-user" },
   problem: {
     css: "--nav-problem",
     fill: "bg-nav-problem",
     icon: TriangleAlertIcon,
+    // i18n-ignore: class name
     text: "text-nav-problem",
   },
   question: {
     css: "--nav-user",
     fill: "bg-nav-user",
     icon: MessageCircleQuestionMarkIcon,
+    // i18n-ignore: class name
     text: "text-nav-user",
   },
   update: {
     css: "--nav-update",
     fill: "bg-nav-update",
     icon: BotMessageSquareIcon,
+    // i18n-ignore: class name
     text: "text-muted-foreground",
   },
 };
@@ -87,7 +95,9 @@ function MarkGlyph({ kind }: { readonly kind: NavKind }) {
       {glyph === undefined ? null : (
         <path
           d={glyph.d}
+          // i18n-ignore: SVG paint
           fill={glyph.ring ? "none" : "currentColor"}
+          // i18n-ignore: SVG paint
           stroke={glyph.ring ? "currentColor" : "none"}
           strokeWidth={glyph.ring ? 1.5 : 0}
         />
@@ -99,13 +109,16 @@ function MarkGlyph({ kind }: { readonly kind: NavKind }) {
 /** What each colour, icon and minimap shape means: the kinds in order, each with its icon, colour, shape and name. */
 export function Legend({ className }: { readonly className?: string }) {
   return (
-    <ul aria-label="Legend" className={cn("flex flex-col gap-1.5 text-xs", className)}>
+    <ul
+      aria-label={navigatorText("legend")}
+      className={cn("flex flex-col gap-1.5 text-xs", className)}
+    >
       {KINDS.map((kind) => (
         <li className="flex items-center gap-2" key={kind}>
           <KindIcon kind={kind} />
           <span className={cn("h-3 w-1 shrink-0 rounded-full", KIND_STYLE[kind].fill)} />
           <MarkGlyph kind={kind} />
-          <span className="text-foreground">{KIND_LABELS[kind]}</span>
+          <span className="text-foreground">{kindLabel(kind)}</span>
         </li>
       ))}
     </ul>

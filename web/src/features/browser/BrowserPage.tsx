@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/page/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Code, TableEmpty } from "@/features/table/TableEmpty";
+import { browserText } from "./browser.i18n";
 
 function TabRow({
   tab,
@@ -23,11 +24,11 @@ function TabRow({
         <GlobeIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-sm font-medium">
-            {tab.title === "" ? "Untitled tab" : tab.title}
+            {tab.title === "" ? browserText("untitled") : tab.title}
           </span>
           <span className="truncate font-mono text-xs text-muted-foreground">{tab.url}</span>
         </span>
-        {tab.held ? <Badge variant="warn">Held by you</Badge> : null}
+        {tab.held ? <Badge variant="warn">{browserText("heldByYou")}</Badge> : null}
       </button>
     </li>
   );
@@ -38,32 +39,30 @@ function emptyOf(state: BrowserState, session: string | null, onShowAll: () => v
   if (!state.enabled) {
     return (
       <TableEmpty
-        description={
-          <>
-            Agents have no browser of their own on this host. Set the host setting{" "}
-            <Code>browser.socket</Code> to the socket of a Chrome to turn it on.
-          </>
-        }
+        description={browserText.rich("noBrowserHint", {
+          // i18n-ignore: a host setting's key
+          code: () => <Code>browser.socket</Code>,
+        })}
         icon={<GlobeIcon />}
-        title="No server browser"
+        title={browserText("noBrowser")}
       />
     );
   }
   if (!state.up) {
     return (
       <TableEmpty
-        description="The browser's host does not answer on its socket. Its tabs show here again once it does."
+        description={browserText("notAnsweringHint")}
         icon={<TriangleAlertIcon />}
-        title="The browser is not answering"
+        title={browserText("notAnswering")}
       />
     );
   }
   if (state.tabs.length === 0) {
     return (
       <TableEmpty
-        description="Pages sessions open through the server browser show here, with a way to take them over."
+        description={browserText("noTabsHint")}
         icon={<GlobeIcon />}
-        title="No tabs open"
+        title={browserText("noTabs")}
       />
     );
   }
@@ -72,12 +71,12 @@ function emptyOf(state: BrowserState, session: string | null, onShowAll: () => v
       <TableEmpty
         action={
           <Button onClick={onShowAll} size="sm" variant="outline">
-            Show every tab
+            {browserText("showEvery")}
           </Button>
         }
-        description="This session has no page open in the server browser."
+        description={browserText("noTabsForHint")}
         icon={<GlobeIcon />}
-        title={`No tabs for ${session}`}
+        title={browserText("noTabsFor", { session })}
       />
     );
   }
@@ -106,22 +105,28 @@ export function BrowserPage({
   );
   return (
     <div className="flex min-h-full flex-col gap-4">
-      <PageHeader title={session === null ? "Browser" : `Browser · ${session}`} />
+      <PageHeader
+        title={session === null ? browserText("browser") : browserText("browserOf", { session })}
+      />
       {empty ?? (
         <div className="flex flex-col gap-5">
           {session === null ? null : (
             <Button className="w-fit" onClick={onShowAll} size="sm" variant="ghost">
-              Show every tab
+              {browserText("showEvery")}
             </Button>
           )}
           {groups.map((group) => (
             <section
-              aria-label={group.session === null ? "Opened by you" : `Driven by ${group.session}`}
+              aria-label={
+                group.session === null
+                  ? browserText("openedByYou")
+                  : browserText("drivenBy", { session: group.session })
+              }
               className="flex flex-col gap-2"
               key={group.session ?? ""}
             >
               <h2 className="text-xs font-medium text-muted-foreground">
-                {group.session === null ? "Opened by you" : group.session}
+                {group.session ?? browserText("openedByYou")}
               </h2>
               <ul className="flex flex-col gap-2">
                 {group.tabs.map((tab) => (

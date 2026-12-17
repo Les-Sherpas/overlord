@@ -1,3 +1,4 @@
+import { gesturesText } from "./gestures.i18n";
 /** The most the image zooms past its fitted size. */
 export const MAX_SCALE = 4;
 /** Two taps this close in time and place are a double tap. */
@@ -51,5 +52,5 @@ export function fitRatio(natural: Size | null, room: Size): number {
 
 /** How a zoom is said aloud: "Fit" at the fitted size, else the picture's size against its true one, in percent. */
 export function zoomLabel(scale: number, ratio: number): string {
-  return scale <= 1.01 ? "Fit" : `${Math.round(scale * ratio * 100)} %`;
+  return scale <= 1.01 ? gesturesText("fit") : `${Math.round(scale * ratio * 100)} %`;
 }

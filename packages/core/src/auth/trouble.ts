@@ -1,6 +1,7 @@
 import { AuthRefused } from "@overlord/api/auth";
 import { NO_VOCAB } from "@overlord/api/vocab";
 import { word } from "../vocab";
+import { troubleText } from "./trouble.i18n";
 
 /**
  * A failed Google sign-in as the owner reads it. `detail`: overlordd's own words, for a disclosure; null when they
@@ -23,12 +24,11 @@ function plain(text: string): AuthTrouble {
 function slugAdvice(): Readonly<Record<string, string>> {
   const workspace = word(NO_VOCAB, "workspace");
   return {
-    disabled: `No Google account is allowed to sign in to this ${workspace} yet. Add yours to the allowlist ("OVERLORD_AUTH_ALLOW") in overlordd.json, then sign in.`,
-    exchange:
-      "Google didn't confirm the sign-in. Try again; if it repeats, check that this Mac can reach Google.",
-    expired: "That sign-in took too long or was already used. Sign in with Google again.",
-    "not-allowed": `That Google account isn't allowed to sign in to this ${workspace}. Sign in with an allowed account, or add this one to the allowlist ("OVERLORD_AUTH_ALLOW") in overlordd.json.`,
-    unconfigured: `Google sign-in is off: this ${workspace} has no Google OAuth client of its own yet. Add a Google "Desktop app" OAuth client's id and secret to overlordd.json ("OVERLORD_GOOGLE_CLIENT_ID", "OVERLORD_GOOGLE_CLIENT_SECRET"), then sign in.`,
+    disabled: troubleText("disabled", { workspace }),
+    exchange: troubleText("exchange"),
+    expired: troubleText("expired"),
+    "not-allowed": troubleText("notAllowed", { workspace }),
+    unconfigured: troubleText("unconfigured", { workspace }),
   };
 }
 
@@ -40,7 +40,7 @@ export function explainSlug(slug: string): AuthTrouble {
   const advice = slugAdvice();
   // `hasOwn`: a slug such as `constructor` must not read the object's prototype.
   const known = Object.hasOwn(advice, slug) ? advice[slug] : undefined;
-  return plain(known ?? "The sign-in didn't complete. Sign in with Google again.");
+  return plain(known ?? troubleText("incomplete"));
 }
 
 /**
@@ -50,7 +50,7 @@ export function explainSlug(slug: string): AuthTrouble {
  */
 export function explainAuth(thrown: unknown): AuthTrouble {
   if (!(thrown instanceof AuthRefused)) {
-    return plain("Something went wrong. Try again.");
+    return plain(troubleText("failed"));
   }
   if (thrown.status === 403 && Object.hasOwn(slugAdvice(), thrown.message)) {
     return explainSlug(thrown.message);
@@ -61,24 +61,25 @@ export function explainAuth(thrown: unknown): AuthTrouble {
 }
 
 /** overlordd's refusals that call for their own advice. */
+// i18n-ignore: overlordd's refusal text, matched as is
 const ORIGIN = "origin mismatch";
 
 function refusalAdvice(refused: AuthRefused): string {
   const workspace = word(NO_VOCAB, "workspace");
   if (refused.status === 0 || (refused.status >= 502 && refused.status <= 504)) {
-    return `The ${workspace} isn't answering. Check that it is running on your Mac, then try again.`;
+    return troubleText("notAnswering", { workspace });
   }
   if (refused.status >= 500) {
-    return `The ${workspace} hit an error. Try again; if it repeats, restart it from the Mac app.`;
+    return troubleText("serverError", { workspace });
   }
   if (refused.status === 429) {
-    return "Too many attempts. Wait a minute, then try again.";
+    return troubleText("tooMany");
   }
   if (refused.message === ORIGIN) {
-    return `This address isn't one the ${workspace} accepts. Open the app from the Mac app instead.`;
+    return troubleText("origin", { workspace });
   }
   if (refused.status === 400) {
-    return "That isn't the address Google left you on. Copy the whole address of the page that didn't load, then paste it again.";
+    return troubleText("badPaste");
   }
-  return "The sign-in wasn't accepted. Sign in with Google again.";
+  return troubleText("refused");
 }

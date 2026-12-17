@@ -5,6 +5,7 @@ import { zModelBody } from "@overlord/api/client/zod.gen";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { z } from "zod";
+import { chatText } from "./chat.i18n";
 import { nextHighlight } from "./highlight";
 import { parseEach } from "./parseEach";
 
@@ -28,6 +29,7 @@ function pickerRows(data: GetApiSessionsByIdModelsResponse): {
   readonly rows: ModelRow[];
   readonly recent: number;
 } {
+  // i18n-ignore: log label
   return { recent: data.recent, rows: parseEach(data.rows, zRow, "model picker rows") };
 }
 
@@ -43,11 +45,11 @@ export function rowFacts(row: ModelRow): string {
   const roles = (row.roles ?? []).map((r) => r.label).filter((label) => label !== "");
   return [
     row.role === undefined ? undefined : `@${row.role}`,
-    roles.length === 0 ? undefined : `used for ${roles.join(", ")}`,
+    roles.length === 0 ? undefined : chatText("usedFor", { roles: roles.join(", ") }),
     row.thinkingLevel === undefined || row.thinkingLevel === ""
       ? undefined
-      : `thinking ${row.thinkingLevel}`,
-    row.overContext === true ? "too small for this conversation" : undefined,
+      : chatText("thinkingFact", { level: row.thinkingLevel }),
+    row.overContext === true ? chatText("tooSmall") : undefined,
   ]
     .filter((part): part is string => part !== undefined)
     .join(" · ");

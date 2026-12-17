@@ -9,6 +9,7 @@ import {
   userApprovalRef,
 } from "@overlord/core/questions/waiting";
 import { ApprovalRow, AskRow } from "./QuestionRows";
+import { questionsText } from "./questions.i18n";
 
 /**
  * What waits on the owner, as the Questions button's list: the asks (the main session's first), then the approvals,
@@ -34,7 +35,7 @@ export function QuestionsList({
   const users = useUserApprovalCards({ project, sessions });
   const nodes = useNodeApprovalCards(sessions);
   if (waiting.count === 0) {
-    return <p className="px-3 py-4 text-sm text-muted-foreground">Nothing waits on you.</p>;
+    return <p className="px-3 py-4 text-sm text-muted-foreground">{questionsText("nothing")}</p>;
   }
   return (
     <ul className="flex min-w-0 flex-col">
@@ -43,6 +44,7 @@ export function QuestionsList({
           ask={ask}
           asker={askerName(ask.session, main, vocab)}
           item={askItem(ask, main, vocab, now)}
+          // i18n-ignore: a React key
           key={`ask:${ask.id}`}
           now={now}
           onAnswer={onAnswer}
@@ -53,12 +55,13 @@ export function QuestionsList({
         const requested = waiting.requested.get(ref) ?? null;
         return (
           <ApprovalRow
-            approveLabel="Approve"
+            approveLabel={questionsText("approve")}
             asker={card.requester}
             command={card.command}
             deciding={users.deciding === card.id}
             failure={users.failure?.id === card.id ? users.failure.message : null}
             item={approvalItem(card, { asker: card.requester, now, ref, requested })}
+            // i18n-ignore: a React key
             key={`user:${card.id}`}
             now={now}
             onApprove={() => void users.approve(card)}
@@ -72,13 +75,14 @@ export function QuestionsList({
         const requested = waiting.requested.get(ref) ?? null;
         return (
           <ApprovalRow
-            approveLabel="Approve and run"
+            approveLabel={questionsText("approveAndRun")}
             asker={card.session}
             command={card.command}
             deciding={nodes.deciding === card.key}
             deniable={card.deniable}
             failure={nodes.failure?.key === card.key ? nodes.failure.message : null}
             item={approvalItem(card, { asker: card.session, now, ref, requested })}
+            // i18n-ignore: a React key
             key={`node:${card.key}`}
             now={now}
             onApprove={() => void nodes.approve(card)}

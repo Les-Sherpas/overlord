@@ -22,6 +22,7 @@ import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { ScheduleEditor } from "./ScheduleEditor";
+import { scheduleRowText } from "./ScheduleRow.i18n";
 
 /** How many fire times the line names. */
 const LINE_RUNS = 2;
@@ -40,8 +41,10 @@ function nextText(schedule: string, now: number): string {
   }
   const runs = nextRuns(schedule, now, LINE_RUNS);
   return runs.length === 0
-    ? "Never: no date matches"
-    : `Next ${runs.map((run) => formatRun(run, now)).join(", then ")}`;
+    ? scheduleRowText("never")
+    : scheduleRowText("next", {
+        runs: runs.map((run) => formatRun(run, now)).join(scheduleRowText("runSeparator")),
+      });
 }
 
 function ScheduleLine({
@@ -81,29 +84,29 @@ function ScheduleLine({
           {toggle === null ? null : (
             <span className="flex items-center gap-2">
               <Switch
-                aria-label={`${row.label} schedule on`}
+                aria-label={scheduleRowText("switch", { name: row.label })}
                 checked={toggle.on}
                 disabled={toggle.disabled}
                 onCheckedChange={toggle.change}
               />
               <span aria-hidden="true" className="w-6 text-muted-foreground text-xs">
-                {toggle.on ? "On" : "Off"}
+                {scheduleRowText(toggle.on ? "on" : "off")}
               </span>
             </span>
           )}
           <Button
-            aria-label={`Edit schedule ${row.label}`}
+            aria-label={scheduleRowText("editSchedule", { name: row.label })}
             onClick={() => setEditing(true)}
             size="sm"
             variant="outline"
           >
             <PencilIcon aria-hidden="true" />
-            Edit
+            {scheduleRowText("edit")}
           </Button>
         </div>
       </div>
       {toggle?.error === undefined ? null : (
-        <Callout title="Not saved" tone="fault">
+        <Callout title={scheduleRowText("notSaved")} tone="fault">
           {toggle.error}
         </Callout>
       )}

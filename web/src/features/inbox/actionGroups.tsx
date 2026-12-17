@@ -8,17 +8,17 @@
 
 import {
   actionWords,
-  HAND_OFF_LABEL,
   type Handlers,
+  handOffLabel,
   handOffTip,
   MARKS,
   type MarkTone,
-  POSTPONE_LABEL,
+  postponeLabel,
   postponeTip,
   type Words,
   windowLabel,
 } from "@overlord/core/inbox/actionTips";
-import { type Closing, WINDOWS } from "@overlord/core/inbox/marks";
+import { type Closing, windows } from "@overlord/core/inbox/marks";
 import { usePanel } from "@overlord/core/panel/context";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
@@ -47,6 +47,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { actionGroupsText } from "./actionGroups.i18n";
 
 /** How long an entry is hovered or focused before its explanation shows: long enough to stay out of the way. */
 const TIP_DELAY_MS = 1000;
@@ -137,22 +138,22 @@ export function ActionMenuItems({ handlers }: { readonly handlers: Handlers }) {
   return (
     <>
       <DropdownMenuGroup>
-        <DropdownMenuLabel>Actions</DropdownMenuLabel>
+        <DropdownMenuLabel>{actionGroupsText("actions")}</DropdownMenuLabel>
         <Tip text={handOff.why ?? handOffTip(words)}>
           <DropdownMenuItem className={why} disabled={handOff.why !== null} onClick={handOff.run}>
             <SendIcon aria-hidden="true" />
-            <Described text={handOff.why ?? handOffTip(words)}>{HAND_OFF_LABEL}</Described>
+            <Described text={handOff.why ?? handOffTip(words)}>{handOffLabel()}</Described>
           </DropdownMenuItem>
         </Tip>
         <DropdownMenuSub onOpenChange={setWindowsOpen}>
           <Tip hidden={windowsOpen} text={postponeTip(words)}>
-            <DropdownMenuSubTrigger label={POSTPONE_LABEL}>
+            <DropdownMenuSubTrigger label={postponeLabel()}>
               <ClockIcon aria-hidden="true" />
-              <Described text={postponeTip(words)}>{POSTPONE_LABEL}</Described>
+              <Described text={postponeTip(words)}>{postponeLabel()}</Described>
             </DropdownMenuSubTrigger>
           </Tip>
           <DropdownMenuSubContent className="min-w-36">
-            {WINDOWS.map((w) => {
+            {windows().map((w) => {
               const no = handlers.postponeWhy(w);
               const item = (
                 <DropdownMenuItem
@@ -177,7 +178,7 @@ export function ActionMenuItems({ handlers }: { readonly handlers: Handlers }) {
       </DropdownMenuGroup>
       <DropdownMenuSeparator />
       <DropdownMenuGroup>
-        <DropdownMenuLabel>Mark as</DropdownMenuLabel>
+        <DropdownMenuLabel>{actionGroupsText("markAs")}</DropdownMenuLabel>
         {MARKS.map(({ state, tone, tip }) => {
           const Icon = MARK_ICONS[state];
           const no = handlers.markWhy(state);
@@ -244,6 +245,7 @@ export function ActionGroups({
         focusableWhenDisabled
         onClick={args.why === null ? args.run : undefined}
         size="sm"
+        // i18n-ignore: button variants
         variant={args.main ? "default" : "outline"}
       >
         <args.Icon aria-hidden="true" data-icon="inline-start" />
@@ -257,11 +259,14 @@ export function ActionGroups({
         stacked ? "flex flex-col items-start gap-2" : "flex flex-wrap items-center gap-1.5"
       }
     >
-      <fieldset aria-label="Actions" className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <fieldset
+        aria-label={actionGroupsText("actions")}
+        className="flex min-w-0 flex-wrap items-center gap-1.5"
+      >
         {entry({
           Icon: SendIcon,
           key: "hand-off",
-          label: HAND_OFF_LABEL,
+          label: handOffLabel(),
           main: primary,
           run: handOff.run,
           tip: handOffTip(words),
@@ -271,7 +276,10 @@ export function ActionGroups({
         {actions}
       </fieldset>
       {stacked ? null : <span aria-hidden="true" className="mx-0.5 h-5 w-px shrink-0 bg-border" />}
-      <fieldset aria-label="Mark as" className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <fieldset
+        aria-label={actionGroupsText("markAs")}
+        className="flex min-w-0 flex-wrap items-center gap-1.5"
+      >
         {MARKS.map(({ state, tone, tip }) =>
           entry({
             className: TONE_TEXT[tone],
@@ -307,7 +315,7 @@ function PostponeMenu({
           render={
             <Button className={className} size="sm" variant="outline">
               <ClockIcon aria-hidden="true" data-icon="inline-start" />
-              {POSTPONE_LABEL}
+              {postponeLabel()}
               <ChevronDownIcon data-icon="inline-end" />
             </Button>
           }
@@ -315,8 +323,8 @@ function PostponeMenu({
       </Tip>
       <DropdownMenuContent align="start" side={menuSide}>
         <DropdownMenuGroup>
-          <DropdownMenuLabel>Postpone</DropdownMenuLabel>
-          {WINDOWS.map((w) => (
+          <DropdownMenuLabel>{postponeLabel()}</DropdownMenuLabel>
+          {windows().map((w) => (
             <DropdownMenuItem
               disabled={handlers.postponeWhy(w) !== null}
               key={w.window}
@@ -427,7 +435,7 @@ export function PhoneMore({
       <DropdownMenuTrigger
         render={
           <Button size="sm" variant="outline">
-            More
+            {actionGroupsText("more")}
             <ChevronDownIcon data-icon="inline-end" />
           </Button>
         }
@@ -435,10 +443,10 @@ export function PhoneMore({
       <DropdownMenuContent align="end" side="top">
         {handOff ? (
           <DropdownMenuGroup>
-            <DropdownMenuLabel>Actions</DropdownMenuLabel>
+            <DropdownMenuLabel>{actionGroupsText("actions")}</DropdownMenuLabel>
             <MoreEntry
               Icon={SendIcon}
-              label={HAND_OFF_LABEL}
+              label={handOffLabel()}
               run={handlers.handOff.run}
               text={handOffTip(words)}
               tone="default"
@@ -447,7 +455,7 @@ export function PhoneMore({
           </DropdownMenuGroup>
         ) : null}
         <DropdownMenuGroup>
-          <DropdownMenuLabel>Mark as</DropdownMenuLabel>
+          <DropdownMenuLabel>{actionGroupsText("markAs")}</DropdownMenuLabel>
           {MARKS.filter(({ state }) => state !== "done").map(({ state, tone, tip }) => (
             <MoreEntry
               Icon={MARK_ICONS[state]}

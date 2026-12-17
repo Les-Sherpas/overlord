@@ -17,6 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { marketplacesText } from "./Marketplaces.i18n";
 
 /** The token select: no token, or one of the stored secrets; `current` stays listed once its secret is unset. */
 export function TokenSelect({
@@ -95,14 +96,14 @@ export function MarketplaceTokenControls({
         // is cut to a few characters.
         <div className="flex items-center gap-2 max-md:basis-full max-md:flex-col max-md:items-stretch max-md:gap-1">
           <label className="text-muted-foreground text-xs" htmlFor={id}>
-            Token
+            {marketplacesText("token")}
           </label>
           <TokenSelect
             className="max-md:w-full max-md:flex-none"
             current={token}
             disabled={busy}
             id={id}
-            label={`Token of ${name}`}
+            label={marketplacesText("tokenOf", { name })}
             onChange={onToken}
             project={project}
             value={token}
@@ -110,7 +111,7 @@ export function MarketplaceTokenControls({
         </div>
       ) : null}
       <Button disabled={busy} onClick={onRefresh} size="sm" variant="outline">
-        Refresh
+        {marketplacesText("refresh")}
       </Button>
     </div>
   );

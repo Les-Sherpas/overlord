@@ -7,7 +7,6 @@
 export const THEME_TOKEN_GROUPS = [
   {
     id: "surfaces",
-    title: "Surfaces: the canvas, the working cards, the chrome and the chat's paper",
     tokens: [
       "background",
       "card",
@@ -22,7 +21,6 @@ export const THEME_TOKEN_GROUPS = [
   },
   {
     id: "text",
-    title: "Text: body, secondary and faint ink",
     tokens: [
       "foreground",
       "card-foreground",
@@ -35,12 +33,10 @@ export const THEME_TOKEN_GROUPS = [
   },
   {
     id: "borders",
-    title: "Borders: three weights of rule, a field's edge and the rail's rule",
     tokens: ["border", "border-faint", "border-strong", "input", "field", "sidebar-border"],
   },
   {
     id: "accents",
-    title: "Accents: the one cursor colour, its quiet fill, focus rings, selection and chat links",
     tokens: [
       "primary",
       "primary-foreground",
@@ -57,7 +53,6 @@ export const THEME_TOKEN_GROUPS = [
   },
   {
     id: "status",
-    title: "Status tones: each a soft fill, a border, a text colour and (not purple) a swatch",
     tokens: [
       "destructive",
       "danger-soft",

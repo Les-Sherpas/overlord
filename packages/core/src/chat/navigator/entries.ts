@@ -5,6 +5,7 @@
  * kept (`useTitles`).
  */
 import type { TranscriptEntry } from "@overlord/api/events";
+import { chatText } from "../chat.i18n";
 import { parseCited } from "../cite";
 import type { Spoken, Turn } from "../fold";
 
@@ -130,12 +131,14 @@ function titleOf(entry: TranscriptEntry): string {
     const body = parseCited(entry.text).body;
     const words =
       entry.skill === undefined || entry.skill === null ? body : `/${entry.skill} ${body}`;
-    return shortTitle(words) || "Image";
+    return shortTitle(words) || chatText("image");
   }
   if (entry.role === "card" && entry.card !== undefined && entry.card !== null) {
-    const what = { live: "Live", merged: "Merged", ready: "Ready", upgrade: "Upgrade" }[
-      entry.card.kind
-    ];
+    const what = chatText(
+      { live: "cardLive", merged: "cardMerged", ready: "cardReady", upgrade: "cardUpgrade" }[
+        entry.card.kind
+      ] as "cardLive",
+    );
     return `${what}: ${entry.card.slugs.join(", ")}`;
   }
   return shortTitle(entry.text) || entry.role;
@@ -186,7 +189,7 @@ export function outlineOf(
   const add = (row: Spoken) => {
     const { kind, title } = described(row.entry);
     if (sections.length === 0) {
-      open({ key: row.key, kind: "update", ref: null, title: "Start" });
+      open({ key: row.key, kind: "update", ref: null, title: chatText("start") });
     }
     const section = sections.length - 1;
     marks.push({ key: row.key, kind, section });
@@ -238,12 +241,15 @@ export function titleRefs(lines: readonly NavLine[], streaming: ReadonlySet<stri
 }
 
 /** What each kind is called, for the legend and a screen reader. */
-export const KIND_LABELS: Record<NavKind, string> = {
-  ask: "The agent asks",
-  decision: "Decision",
-  done: "Done, ready or merged",
-  user: "Your message",
-  problem: "Problem or error",
-  question: "Your question",
-  update: "Update",
-};
+export function kindLabel(kind: NavKind): string {
+  const key = {
+    ask: "kindAsk",
+    decision: "kindDecision",
+    done: "kindDone",
+    problem: "kindProblem",
+    question: "kindQuestion",
+    update: "kindUpdate",
+    user: "kindUser",
+  } as const;
+  return chatText(key[kind]);
+}

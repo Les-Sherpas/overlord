@@ -26,9 +26,17 @@ import { DockRow } from "@/features/dock/DockRow";
 import { postFailure } from "@/lib/notify";
 import { ArtifactCite } from "./ArtifactCite";
 import { ArtifactFrameView } from "./ArtifactFrameView";
+import { artifactsText } from "./artifacts.i18n";
 import { EndReviewButton } from "./EndReviewButton";
 import { useOpenChat } from "./openChat";
-import { closedWords, type Failure, failureOf, openAlone, STATE_BADGE } from "./states";
+import {
+  artifactStateWord,
+  closedWords,
+  type Failure,
+  failureOf,
+  openAlone,
+  STATE_BADGE,
+} from "./states";
 import { useFrameResize } from "./useFrameResize";
 
 /**
@@ -89,7 +97,9 @@ export function ArtifactPanel({
   );
   const end = useEndArtifact(project, artifactId, {
     onError: (thrown) =>
-      postFailure("The review couldn't be ended", messageOf(thrown), { area: "Artifacts" }),
+      postFailure(artifactsText("endFailed"), messageOf(thrown), {
+        area: artifactsText("artifacts"),
+      }),
     // The button leaves with the state change: the focus goes to the panel first.
     onSuccess: () => root.current?.focus(),
   });
@@ -97,27 +107,27 @@ export function ArtifactPanel({
   if (view.error !== null) {
     failure = failureOf(view.error);
   } else if (src !== undefined && unloaded === src) {
-    failure = { detail: null, retry: true, words: "The page didn't load." };
+    failure = { detail: null, retry: true, words: artifactsText("notLoaded") };
   }
   const closed = state === "ended" || state === "archived" ? state : null;
   const dock = useDock();
   // The composer is out of sight in a sheet, and in Full screen: what was cited is said, and the way to it shown.
   const composerHidden = dock.mode === "sheet" || dock.state.full;
-  const session = artifact?.session ?? "The session";
+  const session = artifact?.session ?? artifactsText("theSession");
   let note: { readonly words: string; readonly actions: ReactNode } | null = null;
   if (citing.waiting) {
     note = {
       actions: (
         <div className="flex gap-1.5">
           <Button onClick={openChat} size="xs">
-            Open {session}'s chat
+            {artifactsText("openChat", { session })}
           </Button>
           <Button onClick={citing.discardHeld} size="xs" variant="ghost">
-            Discard
+            {artifactsText("discard")}
           </Button>
         </div>
       ),
-      words: `Waiting for ${session}'s chat to open to add your answer.`,
+      words: artifactsText("waiting", { session }),
     };
   } else if (citing.added) {
     note = {
@@ -135,17 +145,19 @@ export function ArtifactPanel({
           size="xs"
           variant="outline"
         >
-          Show
+          {artifactsText("show")}
         </Button>
       ) : null,
-      words: `Added to ${session}'s next message.`,
+      words: artifactsText("added", { session }),
     };
   } else if (citing.citing) {
-    note = { actions: null, words: "Click an element of the page to cite it." };
+    note = { actions: null, words: artifactsText("clickToCiteNote") };
   }
   return (
     <section
-      aria-label={title === null ? "Artifact" : `Artifact ${title}`}
+      aria-label={
+        title === null ? artifactsText("artifact") : artifactsText("artifactNamed", { title })
+      }
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-card text-card-foreground outline-none"
       ref={root}
       tabIndex={-1}
@@ -156,25 +168,25 @@ export function ArtifactPanel({
             {state === "open" ? (
               <>
                 <Toggle
-                  aria-label="Cite element"
+                  aria-label={artifactsText("citeElement")}
                   disabled={artifact === undefined}
                   onPressedChange={citing.setCiting}
                   pressed={citing.citing}
                   size="row"
-                  title="Click an element of the page to cite it"
+                  title={artifactsText("clickToCite")}
                   variant="button"
                 >
                   <MousePointerClickIcon aria-hidden="true" />
-                  <span className="@max-[23rem]/row:hidden">Cite element</span>
+                  <span className="@max-[23rem]/row:hidden">{artifactsText("citeElement")}</span>
                 </Toggle>
                 <EndReviewButton onEnd={() => end.mutate()} pending={end.isPending} />
               </>
             ) : null}
             <Button
-              aria-label="Open in its own window"
+              aria-label={artifactsText("openAlone")}
               onClick={() => openAlone(project, artifactId)}
               size="icon-sm"
-              title="Open in its own window"
+              title={artifactsText("openAlone")}
               variant="outline"
             >
               <AppWindowIcon aria-hidden="true" />
@@ -186,7 +198,7 @@ export function ArtifactPanel({
           <>
             {title === null ? (
               <span className="min-w-0 truncate">
-                {view.error === null ? "Opening…" : "Artifact"}
+                {artifactsText(view.error === null ? "opening" : "artifact")}
               </span>
             ) : (
               <span className="min-w-0 truncate font-semibold text-foreground" title={title}>
@@ -195,7 +207,7 @@ export function ArtifactPanel({
             )}
             {state === null ? null : (
               <span className={state === "open" ? "@max-sm/row:hidden" : "@max-xs/row:hidden"}>
-                <Badge variant={STATE_BADGE[state]}>{state}</Badge>
+                <Badge variant={STATE_BADGE[state]}>{artifactStateWord(state)}</Badge>
               </span>
             )}
           </>
@@ -229,14 +241,14 @@ export function ArtifactPanel({
           {failure.retry ? (
             <Button onClick={view.retry} size="sm" variant="outline">
               <RotateCwIcon aria-hidden="true" />
-              Try again
+              {artifactsText("tryAgain")}
             </Button>
           ) : null}
         </div>
       )}
       {failure === null && view.frame === undefined ? (
         <p className="p-4 text-muted-foreground text-sm" role="status">
-          Opening the artifact…
+          {artifactsText("openingArtifact")}
         </p>
       ) : null}
       {failure !== null || view.frame === undefined || scheme === undefined ? null : (
@@ -251,7 +263,7 @@ export function ArtifactPanel({
             reveal={reveal}
             scheme={scheme}
             src={view.frame.src}
-            title={`Artifact: ${title ?? view.frame.title}`}
+            title={artifactsText("artifactTitle", { title: title ?? view.frame.title })}
           />
           {citing.pick === null ? null : (
             <ArtifactCite

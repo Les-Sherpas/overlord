@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { Gate } from "@/components/page/Gate";
 import { resetServiceWorker } from "@/pwa";
+import { routesText } from "./-routes.i18n";
 
 export const Route = createFileRoute("/sw-reset")({ component: SwReset });
 
@@ -17,10 +18,5 @@ function SwReset() {
       })
       .then(() => window.location.replace("/"));
   }, []);
-  return (
-    <Gate
-      description="Removing this device's offline copy of Overlord, then opening it fresh from your Mac."
-      title="Resetting Overlord"
-    />
-  );
+  return <Gate description={routesText("resetDescription")} title={routesText("resetTitle")} />;
 }

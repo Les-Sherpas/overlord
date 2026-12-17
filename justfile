@@ -89,6 +89,10 @@ leaks base="origin/main":
     fi
     git diff --name-status --no-renames -z "$merge_base" HEAD | bun scripts/synthetic-data.ts -
 
+[doc("Write packages/core/src/i18n/serverTexts.json, every text of the settings page and every sentence of a task's waiting fact the French panel translates (saidShapes.json beside it); `just test` fails on drift")]
+server-texts:
+    OVERLORD_SERVER_TEXTS_BLESS=1 cargo test --locked -p overlord --lib -- committed_server_texts_are_the_settings_page_s_own committed_shapes_are_the_sources_own
+
 [doc("Write the root openapi.json the routes generate (utoipa, crates/overlord/src/api/openapi.rs); `just test` fails on drift")]
 openapi:
     OVERLORD_OPENAPI_BLESS=1 cargo test --locked -p overlord --lib tests::api_openapi::committed_openapi_is_the_generated_document

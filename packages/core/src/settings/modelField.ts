@@ -6,6 +6,7 @@ import { useContext, useState } from "react";
 import { groupModels, levelOf, modelName } from "../models";
 import { type ControlProps, MainModel, useField } from "./control";
 import { inheritance, inherits } from "./rows";
+import { settingsFieldsText } from "./settingsRows.i18n";
 
 /** What an empty field says applies: the model it falls back to, else its own default, else nothing yet. */
 function emptySays(row: SettingRow, inherited: string | null): string {
@@ -13,8 +14,8 @@ function emptySays(row: SettingRow, inherited: string | null): string {
     return inherited;
   }
   return row.default === undefined || row.default === ""
-    ? "No model"
-    : `Default: ${modelName(row.default)}`;
+    ? settingsFieldsText("noModel")
+    : settingsFieldsText("default", { label: modelName(row.default) });
 }
 
 /**
@@ -57,7 +58,7 @@ export function useModelField({
   if (models.isError) {
     hint = messageOf(models.error);
   } else if (unlisted) {
-    hint = "Not a listed model: check the spelling before saving.";
+    hint = settingsFieldsText("notListedModel");
   }
   return {
     dirty,

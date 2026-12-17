@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
+import { composerText } from "./composer.i18n";
 import { ALT } from "./keys";
 import { useNavigatorSwitch } from "./navigator/NavigatorToggle";
 import { PopoverKey } from "./PopoverSurface";
@@ -63,11 +64,11 @@ export function AttachMenu({
       <DropdownMenuTrigger
         render={
           <Button
-            aria-label="Attach a file"
+            aria-label={composerText("attachFile")}
             className={DOOR}
             disabled={disabled}
             size="icon-compact"
-            title={`Attach an image, a video or any file up to ${UPLOAD_LIMIT} (or paste or drop one)`}
+            title={composerText("attachTitle", { limit: UPLOAD_LIMIT })}
             variant="ghost"
           />
         }
@@ -77,25 +78,37 @@ export function AttachMenu({
       <DropdownMenuContent align="start" className={POPUP} side="top">
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex items-center justify-between px-2 pt-1.5 pb-1 text-(length:--text-2xs) font-semibold tracking-[0.025em] uppercase">
-            Attach
+            {composerText("attach")}
             <span className="flex gap-1 font-normal tracking-normal normal-case">
               <PopoverKey>{ALT}</PopoverKey>
               <PopoverKey>A</PopoverKey>
             </span>
           </DropdownMenuLabel>
-          <Row icon={<ImageIcon />} note="PNG, JPEG, GIF, WebP" onClick={() => onPick("image")}>
-            Image
+          <Row
+            icon={<ImageIcon />}
+            note={composerText("imageNote")}
+            onClick={() => onPick("image")}
+          >
+            {composerText("image")}
           </Row>
-          <Row icon={<FileIcon />} note={`up to ${UPLOAD_LIMIT}`} onClick={() => onPick("file")}>
-            File or video
+          <Row
+            icon={<FileIcon />}
+            note={composerText("upTo", { limit: UPLOAD_LIMIT })}
+            onClick={() => onPick("file")}
+          >
+            {composerText("fileOrVideo")}
           </Row>
-          <Row icon={<FolderIcon />} note="a path the agent reads" onClick={() => onPick("folder")}>
-            Folder
+          <Row
+            icon={<FolderIcon />}
+            note={composerText("folderNote")}
+            onClick={() => onPick("folder")}
+          >
+            {composerText("folder")}
           </Row>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <p className="px-2 py-1.5 text-(length:--text-2xs) text-muted-foreground">
-          Or paste, or drop anywhere on the bar
+          {composerText("pasteDrop")}
         </p>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -153,7 +166,7 @@ export function ChatViewItems({
   const main = dock?.main;
   return (
     <DropdownMenuGroup>
-      <DropdownMenuLabel className={HEADING}>This chat</DropdownMenuLabel>
+      <DropdownMenuLabel className={HEADING}>{composerText("thisChat")}</DropdownMenuLabel>
       <DropdownMenuCheckboxItem
         checked={details}
         className={SWITCH_ROW}
@@ -162,7 +175,7 @@ export function ChatViewItems({
         onCheckedChange={onDetails}
       >
         <ListTreeIcon />
-        Details
+        {composerText("details")}
       </DropdownMenuCheckboxItem>
       <DropdownMenuCheckboxItem
         checked={navigator.on}
@@ -171,7 +184,7 @@ export function ChatViewItems({
         onCheckedChange={navigator.set}
       >
         <navigator.Icon />
-        Navigator
+        {composerText("navigator")}
       </DropdownMenuCheckboxItem>
       {terminal ? (
         <DropdownMenuItem
@@ -179,13 +192,13 @@ export function ChatViewItems({
           onClick={() => void openTerminal(session === main ? {} : { session })}
         >
           <SquareTerminalIcon />
-          Open a terminal
+          {composerText("openTerminal")}
         </DropdownMenuItem>
       ) : null}
       {dock === null ? null : (
         <DropdownMenuItem className={ROW} onClick={() => dock.prompts.open(session)}>
           <ScrollTextIcon />
-          System prompt
+          {composerText("systemPrompt")}
         </DropdownMenuItem>
       )}
     </DropdownMenuGroup>
@@ -217,7 +230,7 @@ export function MoreMenu({
       <DropdownMenuTrigger
         render={
           <Button
-            aria-label={view === undefined ? "More conversation actions" : "More chat actions"}
+            aria-label={composerText(view === undefined ? "moreConversation" : "moreChat")}
             className={DOOR}
             disabled={!live && view === undefined}
             size="icon-compact"
@@ -237,14 +250,16 @@ export function MoreMenu({
         {stopped ? null : (
           <>
             <DropdownMenuGroup>
-              <DropdownMenuLabel className={HEADING}>Conversation</DropdownMenuLabel>
+              <DropdownMenuLabel className={HEADING}>
+                {composerText("conversation")}
+              </DropdownMenuLabel>
               <DropdownMenuItem
                 className={ROW}
                 disabled={!live}
                 onClick={() => builtins.run("tree", "")}
               >
                 <HistoryIcon />
-                Rewind to an earlier message…
+                {composerText("rewind")}
               </DropdownMenuItem>
               <DropdownMenuItem
                 className={ROW}
@@ -252,7 +267,7 @@ export function MoreMenu({
                 onClick={() => builtins.run("compact", "")}
               >
                 <ListMinusIcon />
-                Summarise to make room for more conversation…
+                {composerText("summariseRoom")}
               </DropdownMenuItem>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
@@ -262,7 +277,7 @@ export function MoreMenu({
               onClick={() => builtins.run("new", "")}
             >
               <MessageSquarePlusIcon />
-              Start a new conversation
+              {composerText("startNew")}
             </DropdownMenuItem>
           </>
         )}

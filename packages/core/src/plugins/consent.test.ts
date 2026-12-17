@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { COMPONENTS_NOTE, consentLines } from "./consent";
+import { componentsNote, consentLines } from "./consent";
 
 const NO_COMPONENTS = { mcp_servers: [], skills: [] };
 
 describe("consentLines", () => {
   it("says nothing for a plugin that asks for nothing", () => {
-    expect(consentLines([], NO_COMPONENTS)).toEqual({
+    expect(consentLines([], NO_COMPONENTS, {})).toEqual({
       components: [],
       componentsNote: "",
       tiers: [],
@@ -26,6 +26,7 @@ describe("consentLines", () => {
         { kind: "transcript.read", sessions: "any" },
       ],
       NO_COMPONENTS,
+      {},
     );
     expect(content.tiers).toEqual([
       { lines: ["Read your sessions in this workspace"], tier: "Workspace, read" },
@@ -64,6 +65,7 @@ describe("consentLines", () => {
         { kind: "github.read", owners: "any" },
       ],
       NO_COMPONENTS,
+      { ticket: { many: "tickets", one: "ticket" } },
     );
     expect(content.tiers.map((entry) => entry.lines)).toEqual([
       [
@@ -78,14 +80,18 @@ describe("consentLines", () => {
   });
 
   it("names the omp components, with how each MCP server starts, and says they are unsandboxed", () => {
-    const content = consentLines([], {
-      mcp_servers: [
-        { args: ["-y", "@scope/docs"], command: "npx", name: "docs", transport: "stdio" },
-        { args: [], name: "remote", transport: "http", url: "https://mcp.example.org/sse" },
-        { name: "bare", transport: "stdio", command: "server" },
-      ],
-      skills: ["review", "brief"],
-    });
+    const content = consentLines(
+      [],
+      {
+        mcp_servers: [
+          { args: ["-y", "@scope/docs"], command: "npx", name: "docs", transport: "stdio" },
+          { args: [], name: "remote", transport: "http", url: "https://mcp.example.org/sse" },
+          { name: "bare", transport: "stdio", command: "server" },
+        ],
+        skills: ["review", "brief"],
+      },
+      {},
+    );
     expect(content.components).toEqual([
       "Skill review",
       "Skill brief",
@@ -93,6 +99,6 @@ describe("consentLines", () => {
       "MCP server remote (http): https://mcp.example.org/sse",
       "MCP server bare (stdio): server",
     ]);
-    expect(content.componentsNote).toBe(COMPONENTS_NOTE);
+    expect(content.componentsNote).toBe(componentsNote());
   });
 });

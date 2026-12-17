@@ -1,29 +1,49 @@
-/**
- * The one locale every date, time, number and list the page writes is formatted in. The interface is written in English,
- * so its dates are too: a browser set to French would otherwise print "15 janv." beside "2m ago".
- */
-export const LOCALE = "en";
-
-const FULL = new Intl.DateTimeFormat(LOCALE, {
-  day: "numeric",
-  hour: "numeric",
-  minute: "numeric",
-  month: "numeric",
-  second: "numeric",
-  year: "numeric",
-});
+import { locale } from "./i18n/language";
 
 /**
- * An instant in full (`12/15/2026, 9:05:03 AM`), as `toLocaleString(LOCALE)` writes it (its default fields, spelled
- * out), from one formatter built once rather than one per call.
+ * Each formatter the page reuses, by locale and name, built on first use in that locale: the page formats in the panel's
+ * language (`locale()`), never the browser's, so a date reads in the language of the words around it.
  */
-export function fullDateTime(ms: number): string {
-  return FULL.format(ms);
+const FORMATTERS = new Map<
+  string,
+  Intl.DateTimeFormat | Intl.RelativeTimeFormat | Intl.DurationFormat
+>();
+
+function formatter<F extends Intl.DateTimeFormat | Intl.RelativeTimeFormat | Intl.DurationFormat>(
+  name: string,
+  build: (at: string) => F,
+): F {
+  const key = `${locale()} ${name}`;
+  let found = FORMATTERS.get(key) as F | undefined;
+  if (found === undefined) {
+    found = build(locale());
+    FORMATTERS.set(key, found);
+  }
+  return found;
 }
 
-/** A time of day in English (`9:05 AM`): every clock time the page shows. */
+/**
+ * An instant in full (`12/15/2026, 9:05:03 AM`, `15/12/2026 09:05:03`), as `toLocaleString(locale())` writes it (its
+ * default fields, spelled out).
+ */
+export function fullDateTime(ms: number): string {
+  return formatter(
+    "full",
+    (at) =>
+      new Intl.DateTimeFormat(at, {
+        day: "numeric",
+        hour: "numeric",
+        minute: "numeric",
+        month: "numeric",
+        second: "numeric",
+        year: "numeric",
+      }),
+  ).format(ms);
+}
+
+/** A time of day (`9:05 AM`, `09:05`): every clock time the page shows. */
 export function clockTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString(LOCALE, { hour: "numeric", minute: "2-digit" });
+  return new Date(ms).toLocaleTimeString(locale(), { hour: "numeric", minute: "2-digit" });
 }
 
 /** An instant as epoch ms: an ISO string, or a number that is already ms. Null for none or an unreadable one. */
@@ -37,7 +57,7 @@ export function instant(at: string | number | null | undefined): number | null {
 
 /**
  * The units a span reads in, largest first: their length in seconds and the options of their narrow form (`12m`), drawn
- * even at 0 (a span under half a second reads `0s`). In English, as the page's own words around them are.
+ * even at 0 (a span under half a second reads `0s`), in the panel's language.
  */
 const UNITS = [
   ["day", 86_400, { daysDisplay: "always", style: "narrow" }],
@@ -52,15 +72,8 @@ type Unit = (typeof UNITS)[number][0];
  * Each unit's narrow form, built on first use, never at load: a browser without `Intl.DurationFormat` (before Firefox
  * 136) still loads the page.
  */
-const NARROW = new Map<Unit, Intl.DurationFormat>();
-
 function narrow(unit: Unit, options: Intl.DurationFormatOptions): Intl.DurationFormat {
-  let format = NARROW.get(unit);
-  if (format === undefined) {
-    format = new Intl.DurationFormat("en", options);
-    NARROW.set(unit, format);
-  }
-  return format;
+  return formatter(`narrow ${unit}`, (at) => new Intl.DurationFormat(at, options));
 }
 
 /** A span's size in its largest unit, whole units only: 3 h 59 min is 3 hours. */
@@ -76,9 +89,6 @@ export function spanShort(ms: number): string {
   return narrow(unit, options).format({ [`${unit}s`]: count });
 }
 
-/** `12m ago`, `in 12m`. */
-const RELATIVE = new Intl.RelativeTimeFormat(LOCALE, { style: "narrow" });
-
 /**
  * How long ago `at` was, `12m ago`, or `in 12m` for an instant still ahead (a deadline, a next run); empty for none. A
  * past event's label ("Asked …", "updated …") reads `agoPast`, so a clock ahead of this one never dates it ahead.
@@ -90,7 +100,10 @@ export function ago(at: string | number | null | undefined, now: number): string
   }
   const { count, unit } = largest(now - ms);
   // Now itself is past: `-0` reads `0s ago`.
-  return RELATIVE.format(ms > now ? count : -count, unit);
+  return formatter(
+    "relative",
+    (at) => new Intl.RelativeTimeFormat(at, { style: at === "en" ? "narrow" : "short" }),
+  ).format(ms > now ? count : -count, unit);
 }
 
 /**
@@ -116,7 +129,7 @@ export function agoOrDay(ms: number, now: number): string {
     return ago(ms, now);
   }
   const at = new Date(ms);
-  return at.toLocaleDateString(LOCALE, {
+  return at.toLocaleDateString(locale(), {
     day: "numeric",
     month: "short",
     ...(at.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }),

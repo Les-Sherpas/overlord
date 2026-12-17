@@ -1,4 +1,4 @@
-import { KIND_LABELS, type NavKind, type NavLine } from "@overlord/core/chat/navigator/entries";
+import { kindLabel, type NavKind, type NavLine } from "@overlord/core/chat/navigator/entries";
 import { titleId } from "@overlord/core/chat/navigator/useTitles";
 import { cn } from "cn";
 import {
@@ -118,6 +118,7 @@ function SectionSpans({
         const here = section === current;
         const moments = span.last > span.first;
         return here || moments ? (
+          // i18n-ignore: React key
           <div key={`span:${lines[span.first]?.key}`}>
             {here ? (
               <span
@@ -276,8 +277,9 @@ export function Contents({
           const node = <LineNode kind={line.kind} section={section} />;
           const lineButton = (children?: ReactNode) => (
             <button
+              // i18n-ignore: ARIA token
               aria-current={here ? "location" : undefined}
-              aria-label={`${KIND_LABELS[line.kind]}: ${title}`}
+              aria-label={`${kindLabel(line.kind)}: ${title}`}
               className={cn(
                 "flex h-full w-full min-w-0 items-center gap-2 rounded-lg pr-2 pl-3 text-left text-xs outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                 section ? "font-medium text-foreground" : "text-muted-foreground",
@@ -302,7 +304,7 @@ export function Contents({
                 // The icon alone: its kind and title show at once beside it, on hover and on the keyboard's focus.
                 <Tooltip>
                   <TooltipTrigger delay={0} render={lineButton(node)} />
-                  <TooltipContent side="right">{`${KIND_LABELS[line.kind]}: ${title}`}</TooltipContent>
+                  <TooltipContent side="right">{`${kindLabel(line.kind)}: ${title}`}</TooltipContent>
                 </Tooltip>
               ) : (
                 lineButton(

@@ -19,7 +19,7 @@ import { heldMark, type SubjectRow } from "@overlord/core/sessions/rows";
 import { stalledReason } from "@overlord/core/sessions/stagnation";
 import type { StateShape } from "@overlord/core/sessions/tag";
 import { stateReason, useTicketArtifacts } from "@overlord/core/sessions/ticketPanel";
-import { waitingOf } from "@overlord/core/sessions/waiting";
+import { waitingOf, waitingSentence } from "@overlord/core/sessions/waiting";
 import { agoPast } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
@@ -44,6 +44,7 @@ import { ConfidenceInfo, ProgressBar } from "./progress";
 import { TaskMenu } from "./TaskMenu";
 import { TicketHistory } from "./TicketHistory";
 import { TicketLinks } from "./TicketLinks";
+import { ticketPanelText } from "./TicketPanel.i18n";
 import { StateTag } from "./tag";
 import { PinQuestion, WaitingLine } from "./waiting";
 
@@ -74,7 +75,7 @@ function StateLine({
             <StateTag held={held} tag={before} />
           </span>
           <ArrowRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-subtle-foreground" />
-          <span className="sr-only">now</span>
+          <span className="sr-only">{ticketPanelText("now")}</span>
         </>
       )}
       <span className="inline-flex max-w-[55%] min-w-0 shrink items-center gap-1.5">
@@ -92,7 +93,7 @@ function StateLine({
               openOnHover={true}
               render={
                 <button
-                  aria-label={`Reason: ${reason}`}
+                  aria-label={ticketPanelText("reasonOf", { reason })}
                   className={`relative flex min-w-0 flex-1 cursor-default rounded-sm text-left text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${TAP_BAND}`}
                   data-slot="ticket-reason"
                   type="button"
@@ -103,7 +104,7 @@ function StateLine({
             </PopoverTrigger>
             <PopoverContent
               align="start"
-              aria-label="Reason"
+              aria-label={ticketPanelText("reason")}
               className="w-72 text-xs [overflow-wrap:anywhere]"
             >
               <Markdown image={NoImage} text={reasonText} />
@@ -130,7 +131,7 @@ function Updated({ at, now }: { readonly at: string; readonly now: number }) {
             className="whitespace-nowrap rounded-sm text-muted-foreground text-xs focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
             dateTime={at}
           >
-            Updated {agoPast(at, now)}
+            {ticketPanelText("updated", { ago: agoPast(at, now) })}
             <span className="hidden pointer-coarse:inline" data-slot="ticket-updated-clock">
               {" "}
               · {clock}
@@ -139,7 +140,9 @@ function Updated({ at, now }: { readonly at: string; readonly now: number }) {
         }
         tabIndex={0}
       />
-      <TooltipContent>{`${dayLabel(dayOf(at), now)}, ${clock}`}</TooltipContent>
+      <TooltipContent>
+        {ticketPanelText("updatedTooltip", { clock, day: dayLabel(dayOf(at), now) })}
+      </TooltipContent>
     </Tooltip>
   );
 }
@@ -196,6 +199,10 @@ function ProgressLine({
  * The ticket's artifacts (spec §2), newest first, each with its state; each opens in the dock's Artifacts tab. Outside the
  * shell (a page drawn alone) there is no tab to open them in, so the row is not drawn.
  */
+function artifactVariant(state: string) {
+  return state === "open" ? "ok" : "secondary";
+}
+
 function TicketArtifacts({ slug }: { readonly slug: string }) {
   const dock = useDockOrNull();
   const { project } = usePanel();
@@ -209,7 +216,7 @@ function TicketArtifacts({ slug }: { readonly slug: string }) {
         <span aria-hidden="true" className="mr-1.5 text-primary">
           #
         </span>
-        Artifacts
+        {ticketPanelText("artifacts")}
       </h3>
       <ul className="flex min-w-0 flex-col gap-1">
         {artifacts.map((artifact) => (
@@ -221,7 +228,7 @@ function TicketArtifacts({ slug }: { readonly slug: string }) {
             >
               {artifact.title}
             </button>
-            <Badge variant={artifact.state === "open" ? "ok" : "secondary"}>{artifact.state}</Badge>
+            <Badge variant={artifactVariant(artifact.state)}>{artifact.state}</Badge>
           </li>
         ))}
       </ul>
@@ -263,6 +270,10 @@ export function TicketPanel({
   const state = row.state;
   const waiting = waitingOf(row);
   const stalled = stalledReason(ticket);
+  let progressTone: "held" | "warn" | "ok" = watcher?.stale === true ? "warn" : "ok";
+  if (row.held) {
+    progressTone = "held";
+  }
   // The panel is portaled into the dock once its host exists, after the page's own focus effect ran: it takes the
   // focus as it mounts (a row swapped in is a new mount, keyed by slug), so Escape and its actions answer at once.
   const focused = useFocusedRef(ref);
@@ -284,16 +295,16 @@ export function TicketPanel({
         actions={
           <>
             {chatLink === null ? (
-              <span>Not started yet</span>
+              <span>{ticketPanelText("notStarted")}</span>
             ) : (
               <a
-                aria-label={`Open chat with ${ticket.session}`}
+                aria-label={ticketPanelText("openChatWith", { session: ticket.session ?? "" })}
                 className={cn(buttonVariants({ size: "xs", variant: "outline" }))}
                 href={chatLink.href}
                 onClick={(event) => followInApp(event, chatLink.follow)}
               >
                 <MessageSquareIcon aria-hidden="true" />
-                Open chat
+                {ticketPanelText("openChat")}
               </a>
             )}
             <TaskMenu asks={asks} ticket={ticket} />
@@ -309,7 +320,7 @@ export function TicketPanel({
                 <TooltipTrigger
                   render={
                     <Badge data-slot="ticket-stalled" tabIndex={0} variant="secondary">
-                      Stalled
+                      {ticketPanelText("stalled")}
                     </Badge>
                   }
                 />
@@ -319,10 +330,10 @@ export function TicketPanel({
             {watcher?.stale === true ? (
               <span
                 className="inline-flex min-w-0 items-center gap-1 text-warn"
-                title="Watcher behind or failing"
+                title={ticketPanelText("watcherStale")}
               >
                 <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="truncate">Watcher behind or failing</span>
+                <span className="truncate">{ticketPanelText("watcherStale")}</span>
               </span>
             ) : null}
           </>
@@ -341,8 +352,10 @@ export function TicketPanel({
         {row.held ? (
           <p className="inline-flex items-center gap-1.5 text-muted-foreground text-xs">
             <PauseIcon aria-hidden="true" className="size-3.5 shrink-0" />
-            Last state, {heldMark(ticket, now)}: nothing updates it while nobody works the{" "}
-            {word(vocab, "ticket")}.
+            {ticketPanelText("held", {
+              mark: heldMark(ticket, now),
+              ticket: word(vocab, "ticket"),
+            })}
           </p>
         ) : null}
         {stalled === null ? null : (
@@ -350,13 +363,13 @@ export function TicketPanel({
             className="text-muted-foreground text-xs [overflow-wrap:anywhere]"
             data-slot="ticket-stalled-reason"
           >
-            Stalled: {stalled}
+            {ticketPanelText("stalledReason", { reason: stalled })}
           </p>
         )}
         {watcher?.error == null ? null : (
           <Alert className="max-h-40 shrink-0 overflow-y-auto" variant="destructive">
             <TriangleAlertIcon aria-hidden="true" />
-            <AlertTitle className="text-destructive">Last error</AlertTitle>
+            <AlertTitle className="text-destructive">{ticketPanelText("lastError")}</AlertTitle>
             <AlertDescription className="basis-full whitespace-pre-wrap [overflow-wrap:anywhere]">
               {watcher.error}
             </AlertDescription>
@@ -369,11 +382,11 @@ export function TicketPanel({
           {waiting === null ? null : waiting.note === undefined ? (
             <div className="flex min-w-0 flex-col gap-0.5" data-slot="ticket-waiting">
               <WaitingLine ticketLink={ticketLink} waiting={waiting} />
-              <span className="text-muted-foreground text-xs">{waiting.detail}</span>
+              <span className="text-muted-foreground text-xs">{waitingSentence(waiting)}</span>
             </div>
           ) : (
             <PinQuestion
-              detail={waiting.detail}
+              detail={waitingSentence(waiting)}
               note={waiting.note}
               noteBody={waiting.note_body}
               ticketLink={ticketLink}
@@ -382,15 +395,12 @@ export function TicketPanel({
           )}
           {!progress || state === null ? null : (
             <div data-slot="ticket-progress">
-              <ProgressLine
-                state={state}
-                tone={row.held ? "held" : watcher?.stale === true ? "warn" : "ok"}
-              />
+              <ProgressLine state={state} tone={progressTone} />
             </div>
           )}
           {state === null ? (
             <p className="min-w-0 text-sm" data-slot="ticket-summary">
-              No state yet.
+              {ticketPanelText("noState")}
             </p>
           ) : (
             <NowLine held={row.held} summary={state.summary} />

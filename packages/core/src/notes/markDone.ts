@@ -4,6 +4,7 @@ import type { RowMotion } from "../inbox/leaving";
 import { ROW_UNDO_MS } from "../inbox/marks";
 import { plainLine } from "../markdown/plainLine";
 import type { Act } from "../panel/actions";
+import { notesText } from "./notes.i18n";
 
 /**
  * A pin's check: the user ends it from the Notes page, as `overlord pin done` would. Its toast offers Undo for as long as a
@@ -18,9 +19,9 @@ export function markPinDone(
   const key = String(pin.id);
   const text = plainLine(pin.title);
   return {
-    failed: `mark “${text}” done`,
-    label: `Marked done: ${text}`,
-    pending: "Marking done…",
+    failed: notesText("markDoneFailed", { text }),
+    label: notesText("markedDone", { text }),
+    pending: notesText("marking"),
     run: async () => {
       motion?.leave(key);
       await writePinDone(project, pin.id).catch((thrown: unknown) => {
@@ -29,9 +30,9 @@ export function markPinDone(
       });
     },
     undo: {
-      failed: `bring “${text}” back`,
-      label: `Back: ${text}`,
-      pending: "Bringing it back…",
+      failed: notesText("backFailed", { text }),
+      label: notesText("back", { text }),
+      pending: notesText("bringingBack"),
       run: async () => {
         motion?.restore(key);
         await writePinUndone(project, pin.id);

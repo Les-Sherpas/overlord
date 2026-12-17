@@ -4,6 +4,7 @@
  * (`themeContrast.test.ts`). A built-in cannot be overwritten or removed; a custom theme can name one as its `base`.
  */
 import { blue } from "./blue";
+import { builtinsText } from "./builtins.i18n";
 import type { Theme } from "./themeTokens";
 
 /** Neutral greys with no hue: white on graphite in dark, ink on paper in light. Status tones keep a muted hue so a failure still reads. */
@@ -66,8 +67,6 @@ export const monochrome: Theme = {
     "purple-soft": "rgb(39 33 46)",
     "purple-border": "rgb(77 66 90)",
   },
-  description:
-    "Neutral greys with no hue: white on graphite in dark, ink on paper in light. Status tones keep a muted hue so a failure still reads.",
   id: "monochrome",
   light: {
     background: "rgb(230 230 230)",
@@ -127,6 +126,7 @@ export const monochrome: Theme = {
     "purple-soft": "rgb(238 232 245)",
     "purple-border": "rgb(201 191 215)",
   },
+  // i18n-ignore: identity of the theme file; shown through themeName
   name: "Monochrome",
 };
 
@@ -190,7 +190,6 @@ export const softGreen: Theme = {
     "purple-soft": "rgb(41 31 49)",
     "purple-border": "rgb(82 62 96)",
   },
-  description: "Sage-tinted greys with one soft green cursor colour, easy on the eyes.",
   id: "soft-green",
   light: {
     background: "rgb(223 233 226)",
@@ -250,6 +249,7 @@ export const softGreen: Theme = {
     "purple-soft": "rgb(240 231 248)",
     "purple-border": "rgb(206 188 221)",
   },
+  // i18n-ignore: identity of the theme file; shown through themeName
   name: "Soft green",
 };
 
@@ -309,8 +309,6 @@ export const warm: Theme = {
     "purple-soft": "rgb(46 32 48)",
     "purple-border": "rgb(88 62 92)",
   },
-  description:
-    "The calm console layout in warm hues: terracotta cursor colour on sand and cocoa neutrals, amber status tones.",
   id: "warm",
   light: {
     background: "rgb(237 231 224)",
@@ -366,6 +364,7 @@ export const warm: Theme = {
     "purple-soft": "rgb(240 229 240)",
     "purple-border": "rgb(212 190 214)",
   },
+  // i18n-ignore: identity of the theme file; shown through themeName
   name: "Warm",
 };
 
@@ -425,8 +424,6 @@ export const colors: Theme = {
     "purple-soft": "rgb(48 26 66)",
     "purple-border": "rgb(96 56 128)",
   },
-  description:
-    "Joyful: violet cursor colour, pink and lavender surfaces, and a distinct hue for every status tone.",
   id: "colors",
   light: {
     background: "rgb(241 238 250)",
@@ -482,6 +479,7 @@ export const colors: Theme = {
     "purple-soft": "rgb(244 224 252)",
     "purple-border": "rgb(216 170 238)",
   },
+  // i18n-ignore: identity of the theme file; shown through themeName
   name: "Colors",
 };
 
@@ -491,4 +489,29 @@ export const BUILTIN_THEMES: readonly Theme[] = [blue, monochrome, softGreen, co
 
 export function builtinTheme(id: string): Theme | undefined {
   return BUILTIN_THEMES.find((theme) => theme.id === id);
+}
+
+type BuiltinKey = Parameters<typeof builtinsText>[0];
+
+const BUILTIN_TEXTS: Readonly<Record<string, { nameKey: BuiltinKey; descriptionKey: BuiltinKey }>> =
+  {
+    blue: { descriptionKey: "descriptionBlue", nameKey: "nameBlue" },
+    colors: { descriptionKey: "descriptionColors", nameKey: "nameColors" },
+    monochrome: { descriptionKey: "descriptionMonochrome", nameKey: "nameMonochrome" },
+    "soft-green": { descriptionKey: "descriptionSoftGreen", nameKey: "nameSoftGreen" },
+    warm: { descriptionKey: "descriptionWarm", nameKey: "nameWarm" },
+  };
+
+/** The name a theme is shown by: a built-in's in the current language, a custom theme's own. */
+export function themeName(theme: Theme): string {
+  const texts = BUILTIN_TEXTS[theme.id];
+  return texts === undefined ? theme.name : builtinsText(texts.nameKey);
+}
+
+/** A custom theme's own description, or a built-in's in the current language. */
+export function themeDescription(theme: Theme): string | undefined {
+  const texts = BUILTIN_TEXTS[theme.id];
+  return (
+    theme.description ?? (texts === undefined ? undefined : builtinsText(texts.descriptionKey))
+  );
 }

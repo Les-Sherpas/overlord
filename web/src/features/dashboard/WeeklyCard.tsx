@@ -1,17 +1,17 @@
 import {
-  DOING_HEADING,
-  DONE_HEADING,
   type WeeklyChantier,
   weekLabel,
   weekly,
   weeklyMarkdown,
 } from "@overlord/core/chantiers/weekly";
+import { weeklyText } from "@overlord/core/chantiers/weekly.i18n";
 import type { DashboardCard } from "@overlord/core/dashboard/cards";
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useCopy } from "@/lib/copy";
 import { Card } from "./Card";
+import { dashboardText } from "./dashboard.i18n";
 
 function Block({
   chantiers,
@@ -56,7 +56,7 @@ export function WeeklyCard({
   readonly card: Extract<DashboardCard, { readonly kind: "weekly" }>;
 }) {
   const [offset, setOffset] = useState(0);
-  const { copied, copy } = useCopy("Couldn't copy the weekly");
+  const { copied, copy } = useCopy(dashboardText("copyFailed"));
   const report = weekly(card.chantiers, card.now, offset);
   const label = weekLabel(report.week);
   return (
@@ -64,32 +64,32 @@ export function WeeklyCard({
       actions={
         <>
           <Button
-            aria-label="Previous week"
+            aria-label={dashboardText("previousWeek")}
             onClick={() => setOffset(offset + 1)}
             className="border-transparent bg-transparent text-muted-foreground"
             size="icon-xs"
-            title="Previous week"
+            title={dashboardText("previousWeek")}
             variant="ghost"
           >
             <ChevronLeftIcon />
           </Button>
           <span className="text-2xs text-muted-foreground tabular-nums">{label}</span>
           <Button
-            aria-label="Next week"
+            aria-label={dashboardText("nextWeek")}
             disabled={offset === 0}
             onClick={() => setOffset(offset - 1)}
             className="border-transparent bg-transparent text-muted-foreground"
             size="icon-xs"
-            title="Next week"
+            title={dashboardText("nextWeek")}
             variant="ghost"
           >
             <ChevronRightIcon />
           </Button>
           <Button
-            aria-label="Copy as Markdown"
+            aria-label={dashboardText("copyMarkdown")}
             onClick={() => copy(weeklyMarkdown(report))}
             size="icon-xs"
-            title="Copy as Markdown"
+            title={dashboardText("copyMarkdown")}
             variant="outline"
           >
             {copied ? <CheckIcon /> : <CopyIcon />}
@@ -97,13 +97,21 @@ export function WeeklyCard({
         </>
       }
       card={card}
-      title="Weekly"
+      title={dashboardText("weekly")}
     >
       <div className="flex flex-col gap-3">
         {report.current ? (
-          <Block chantiers={report.doing} empty="Nothing in progress." heading={DOING_HEADING} />
+          <Block
+            chantiers={report.doing}
+            empty={weeklyText("nothingDoing")}
+            heading={weeklyText("doingHeading")}
+          />
         ) : null}
-        <Block chantiers={report.done} empty="Nothing done this week." heading={DONE_HEADING} />
+        <Block
+          chantiers={report.done}
+          empty={weeklyText("nothingDone")}
+          heading={weeklyText("doneHeading")}
+        />
       </div>
     </Card>
   );

@@ -2,6 +2,7 @@ import type { MemoryPage, MemoryRow } from "@overlord/api/client/types.gen";
 import { MEMORY_SOURCES, type MemorySource } from "@overlord/api/memory/query";
 import type { Vocab } from "@overlord/api/vocab";
 import { word } from "../vocab";
+import { rowsText } from "./rows.i18n";
 
 /** A source's label in the workspace's words: plural for the filter, `one` for a row's badge ("Task", "Note"). */
 export function sourceLabel(source: MemorySource, vocab: Vocab, one = false): string {
@@ -9,27 +10,39 @@ export function sourceLabel(source: MemorySource, vocab: Vocab, one = false): st
     case "subject":
       return word(vocab, "ticket", { many: !one, sentence: true });
     case "note":
-      return one ? "Note" : "Notes";
+      return rowsText(one ? "note" : "notes");
     case "pin":
-      return one ? "Pin" : "Pins";
+      return word(vocab, "pin", { many: !one, sentence: true });
     case "retain":
-      return "Retained";
+      return rowsText("retained");
     case "session":
-      return one ? "Session" : "Sessions";
+      return rowsText(one ? "session" : "sessions");
   }
 }
 
 export const SOURCE_ORDER: readonly MemorySource[] = MEMORY_SOURCES;
 
-/** How far back the time filter reaches: `label` in full, `short` where a phone has no room for it. */
+/** How far back the time filter reaches. */
 export const RANGES = [
-  { id: "any", label: "Any time", short: "Any time", seconds: null },
-  { id: "day", label: "Last 24 hours", short: "24 hours", seconds: 86_400 },
-  { id: "week", label: "Last 7 days", short: "7 days", seconds: 7 * 86_400 },
-  { id: "month", label: "Last 30 days", short: "30 days", seconds: 30 * 86_400 },
+  { id: "any", seconds: null },
+  { id: "day", seconds: 86_400 },
+  { id: "week", seconds: 7 * 86_400 },
+  { id: "month", seconds: 30 * 86_400 },
 ] as const;
 
 export type RangeId = (typeof RANGES)[number]["id"];
+
+/** A range's label: in full, or `short` where a phone has no room for it. */
+export function rangeLabel(range: RangeId, short = false): string {
+  return rowsText(short ? SHORT_RANGE[range] : range);
+}
+
+const SHORT_RANGE = {
+  any: "anyShort",
+  day: "dayShort",
+  month: "monthShort",
+  week: "weekShort",
+} as const satisfies Record<RangeId, string>;
 
 /** The lower bound (epoch seconds) of `range` counted back from `nowMs`; null for any time. */
 export function rangeSince(range: RangeId, nowMs: number): number | null {
@@ -64,10 +77,10 @@ export function scoreLine(row: MemoryRow): string | null {
     return null;
   }
   const parts = [
-    row.lexical === null ? null : `matched words #${row.lexical.rank}`,
-    row.vector === null ? null : `meaning #${row.vector.rank}`,
+    row.lexical === null ? null : rowsText("matchedWords", { rank: row.lexical.rank }),
+    row.vector === null ? null : rowsText("meaning", { rank: row.vector.rank }),
   ].filter((p) => p !== null);
-  return parts.length === 0 ? `best match #${row.rank}` : parts.join(" · ");
+  return parts.length === 0 ? rowsText("bestMatch", { rank: row.rank }) : parts.join(" · ");
 }
 
 /** The numbers behind `scoreLine`, as overlordd gives them: "bm25 -3.20 · cosine 0.81 · rerank 0.91 · score 0.0327". */
@@ -98,7 +111,7 @@ export function filterWords(
   const found = RANGES.find((r) => r.id === range);
   const parts = [
     kept.length === 0 ? null : kept.join(", "),
-    found === undefined || found.seconds === null ? null : found.label.toLowerCase(),
+    found === undefined || found.seconds === null ? null : rangeLabel(found.id).toLowerCase(),
   ].filter((p) => p !== null);
   return parts.length === 0 ? null : parts.join(" · ");
 }
@@ -109,8 +122,8 @@ function stageWords(stage: string | null, name: string): string | null {
     return null;
   }
   return stage.startsWith("skipped: ")
-    ? `${name} off: ${stage.slice("skipped: ".length)}`
-    : `${name}: ${stage}`;
+    ? rowsText("stageOff", { name, reason: stage.slice("skipped: ".length) })
+    : rowsText("stage", { name, stage });
 }
 
 /**
@@ -118,19 +131,17 @@ function stageWords(stage: string | null, name: string): string | null {
  * filters that narrow them (`filterWords`) and a stage the search went without.
  */
 export function countLine(page: MemoryPage, shown: number, filters: string | null = null): string {
-  const matching = page.total < page.docs ? "matching " : "";
-  const rows = page.total === 1 ? "row" : "rows";
+  const matching = page.total < page.docs;
   const listing =
     shown < page.total
-      ? `${shown} of ${page.total} ${matching}rows, newest first`
-      : `${page.total} ${matching}${rows}, newest first`;
-  const main =
-    page.query === "" ? listing : `${shown} ${shown === 1 ? "hit" : "hits"} for “${page.query}”`;
+      ? rowsText(matching ? "listedOfMatching" : "listedOf", { shown, total: page.total })
+      : rowsText(matching ? "listedMatching" : "listed", { n: page.total });
+  const main = page.query === "" ? listing : rowsText("hits", { n: shown, query: page.query });
   return [
     main,
     filters,
-    stageWords(page.vector, "meaning search"),
-    stageWords(page.rerank, "reranking"),
+    stageWords(page.vector, rowsText("meaningSearch")),
+    stageWords(page.rerank, rowsText("reranking")),
   ]
     .filter((p) => p !== null)
     .join(" · ");
@@ -138,7 +149,5 @@ export function countLine(page: MemoryPage, shown: number, filters: string | nul
 
 /** The plain sentence that leads the page when memory is not the local index; the server's reason waits behind Details. */
 export function unavailableSentence(backend: MemoryPage["backend"]): string {
-  return backend === "off"
-    ? "Memory is off. Turn it on in Settings › Sessions."
-    : "Memory lives in Hindsight, so its rows can't be browsed here. Choose the local index in Settings › Sessions to browse them.";
+  return rowsText(backend === "off" ? "off" : "remote");
 }

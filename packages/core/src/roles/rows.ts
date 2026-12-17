@@ -12,6 +12,7 @@ import type { Vocab } from "@overlord/api/vocab";
 import { type SessionStatusKey, sessionState } from "../sessions/status";
 import { clockTime, DAY_MS, instant, spanShort } from "../time";
 import { stateWord, word } from "../vocab";
+import { roleRowsText } from "./rows.i18n";
 
 /**
  * Which standing role a row is: the orchestrator and the review pool (sessions that stay up), a source's scans, the
@@ -36,7 +37,18 @@ const WATCHER_STATES: readonly WatcherState[] = ["failing", "stale", "held", "ne
 
 /** A watcher state as a line says it. */
 export function watcherStateText(state: WatcherState): string {
-  return state === "new" ? "not run yet" : state;
+  switch (state) {
+    case "new":
+      return roleRowsText("stateNew");
+    case "held":
+      return roleRowsText("stateHeld");
+    case "failing":
+      return roleRowsText("stateFailing");
+    case "stale":
+      return roleRowsText("stateStale");
+    case "ok":
+      return roleRowsText("stateOk");
+  }
 }
 
 /** The state overlordd's `watcher` block reads as; `held` wins, a run that failed is failing even when stale too. */
@@ -74,10 +86,12 @@ export type WatchersFacts = {
 function failingSince(lines: readonly WatcherLine[], now: number): string {
   const oks = lines.flatMap((l) => (l.lastOk === null ? [] : [l.lastOk]));
   if (oks.length === 0) {
-    return ", none has succeeded yet";
+    return roleRowsText("noneSucceeded");
   }
   const newest = Math.max(...oks);
-  return now - newest < DAY_MS ? ` since ${clockTime(newest)}` : ` for ${spanShort(now - newest)}`;
+  return now - newest < DAY_MS
+    ? roleRowsText("sinceClock", { time: clockTime(newest) })
+    : roleRowsText("sinceSpan", { span: spanShort(now - newest) });
 }
 
 /**
@@ -87,25 +101,23 @@ function failingSince(lines: readonly WatcherLine[], now: number): string {
 export function watchersSummary(facts: WatchersFacts, vocab: Vocab, now: number): string {
   const { enabled, lines } = facts;
   if (!enabled) {
-    return "off";
+    return roleRowsText("off");
   }
   if (lines.length === 0) {
-    return `no open ${word(vocab, "ticket", { many: true })} to watch`;
+    return roleRowsText("noOpen", { tickets: word(vocab, "ticket", { many: true }) });
   }
   const n = lines.length;
-  const count = `${n} watcher${n === 1 ? "" : "s"}`;
-  const all = n === 1 ? "" : "all ";
   if (lines.every((l) => l.state === "failing")) {
-    return `${count}, ${all}failing${failingSince(lines, now)}`;
+    return roleRowsText("allFailing", { n, since: failingSince(lines, now) });
   }
   if (lines.every((l) => l.state === "ok")) {
-    return `${count}, ${all}ok`;
+    return roleRowsText("allOk", { n });
   }
   const parts = WATCHER_STATES.flatMap((state) => {
     const k = lines.filter((l) => l.state === state).length;
     return k === 0 ? [] : [`${k} ${watcherStateText(state)}`];
   });
-  return `${count}: ${parts.join(", ")}`;
+  return roleRowsText("mixed", { n, parts: parts.join(", ") });
 }
 
 /** Each open ticket's watcher overlordd keeps a row for, worst state first, then by title. */
@@ -197,14 +209,14 @@ function orchestratorDoing(
   const assembling = trains.filter((t) => t.state === "assembling").length;
   const live = trains.filter((t) => t.state === "live").length;
   if (waiting + called + expired + assembling + live === 0) {
-    return `${idle}, no merge slots`;
+    return roleRowsText("noMergeSlots", { idle });
   }
   return [
-    waiting === 0 ? null : `${waiting} merge slot${waiting === 1 ? "" : "s"} waiting`,
-    called === 0 ? null : `${called} called`,
-    expired === 0 ? null : `${expired} expired`,
-    assembling === 0 ? null : `${assembling} train${assembling === 1 ? "" : "s"} assembling`,
-    live === 0 ? null : `${live} train${live === 1 ? "" : "s"} live`,
+    waiting === 0 ? null : roleRowsText("waiting", { n: waiting }),
+    called === 0 ? null : roleRowsText("called", { n: called }),
+    expired === 0 ? null : roleRowsText("expired", { n: expired }),
+    assembling === 0 ? null : roleRowsText("assembling", { n: assembling }),
+    live === 0 ? null : roleRowsText("live", { n: live }),
   ]
     .filter((x) => x !== null)
     .join(", ");
@@ -212,19 +224,28 @@ function orchestratorDoing(
 
 /** A train's line: `o/r#main train #20 live · Ann`, `o/r#main train (assembling) · Ann`, and `· driver gone`. */
 export function trainLine(t: TrainView): string {
-  const name = t.pr === null ? "train (assembling)" : `train #${t.pr} ${t.state}`;
-  const stale = t.stale ? " · driver gone" : "";
+  const state =
+    t.state === "live"
+      ? roleRowsText("trainStateLive")
+      : t.state === "assembling"
+        ? roleRowsText("trainStateAssembling")
+        : t.state;
+  const name =
+    t.pr === null
+      ? roleRowsText("trainAssembling")
+      : roleRowsText("trainNumbered", { pr: t.pr, state });
+  const stale = t.stale ? roleRowsText("driverGone") : "";
   return `${t.repo}#${t.base} ${name} · ${t.driver}${stale}`;
 }
 
 /** What a reviewer is doing: the request it reviews while it reviews one, else that it is idle. */
 function reviewerDoing(s: StandingSession | ReviewerSession, idle: string): string {
   if (!isReviewer(s) || s.state !== "reviewing" || (s.reviewing ?? "") === "") {
-    return `${idle}, no review`;
+    return roleRowsText("noReview", { idle });
   }
   return s.held_minutes === null
-    ? `reviewing ${s.reviewing}`
-    : `reviewing ${s.reviewing} for ${s.held_minutes} min`;
+    ? roleRowsText("reviewing", { request: s.reviewing ?? "" })
+    : roleRowsText("reviewingFor", { minutes: s.held_minutes, request: s.reviewing ?? "" });
 }
 
 /** The merge slots the board lists: every live one that rides no train and is not a train's own pull request. */

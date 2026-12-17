@@ -1,9 +1,12 @@
 //! The settings page's Vocabulary section and the `config set` writers of its terms.
 
+use std::collections::BTreeMap;
+
 use overlord_core::Error;
 use overlord_core::json::{js_trim, repr};
 use overlord_db::Db;
 
+use super::panel::PanelLanguage;
 use super::row::{Applies, Control, Section, Setting, config_set, config_unset};
 use crate::store::stored::{forget_value, store_value};
 use crate::store::workspaces::assert_workspace;
@@ -12,11 +15,11 @@ use crate::vocab::{TermId, VOCAB_PREFIX, Vocabulary, vocab_overrides};
 /// A term is a word or a short phrase: room for `bogged down on`, not for a sentence.
 const TERM_MAX: usize = 40;
 
-/// The Vocabulary section: one row per term, its effective words and their source.
-pub fn vocab_rows(db: &Db, key: &str) -> Result<Vec<Setting>, Error> {
+/// The Vocabulary section: one row per term, its effective words in the panel's `language` and their source.
+pub fn vocab_rows(db: &Db, key: &str, language: PanelLanguage) -> Result<Vec<Setting>, Error> {
     let own = vocab_overrides(db, key)?;
-    let v = Vocabulary::with(&own);
-    let base = Vocabulary::default();
+    let v = Vocabulary::in_language(&own, language);
+    let base = Vocabulary::in_language(&BTreeMap::new(), language);
     Ok(TermId::ALL
         .iter()
         .map(|&term| {

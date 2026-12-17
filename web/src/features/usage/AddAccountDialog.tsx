@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { usageText } from "./usage.i18n";
 
 /**
  * Adding a Mimic account: the sign-in page opens in a new tab; it ends on a code, pasted here with an optional name, and
@@ -34,11 +35,8 @@ export function AddAccountDialog({ accounts }: { readonly accounts: MimicAccount
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Add a Mimic account</DialogTitle>
-          <DialogDescription>
-            Sign in to the Anthropic account in a new tab. The page ends on a code: paste it here
-            and Mimic adds the account to its pool.
-          </DialogDescription>
+          <DialogTitle>{usageText("addMimicAccount")}</DialogTitle>
+          <DialogDescription>{usageText("addMimicAccountDescription")}</DialogDescription>
         </DialogHeader>
         {signIn.step === "code" ? (
           <form
@@ -50,18 +48,19 @@ export function AddAccountDialog({ accounts }: { readonly accounts: MimicAccount
             }}
           >
             <p className="text-muted-foreground text-sm">
-              The sign-in page opened in a new tab.{" "}
+              {usageText("signInOpened")}{" "}
               <a
                 className="text-primary underline-offset-4 hover:underline"
                 href={signIn.url}
+                // i18n-ignore: link relations
                 rel="noopener noreferrer"
                 target="_blank"
               >
-                Open it again
+                {usageText("openAgain")}
               </a>
             </p>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="mimic-sign-in-code">Code</Label>
+              <Label htmlFor="mimic-sign-in-code">{usageText("code")}</Label>
               <Input
                 autoComplete="off"
                 className="font-mono"
@@ -72,18 +71,17 @@ export function AddAccountDialog({ accounts }: { readonly accounts: MimicAccount
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="mimic-sign-in-label">Name</Label>
+              <Label htmlFor="mimic-sign-in-label">{usageText("name")}</Label>
               <Input
                 autoComplete="off"
                 id="mimic-sign-in-label"
                 maxLength={200}
                 onChange={(e) => setLabel(e.target.value)}
+                // i18n-ignore: a provider's name
                 placeholder="Anthropic"
                 value={label}
               />
-              <span className="text-muted-foreground text-xs">
-                How the account shows in this list. Optional.
-              </span>
+              <span className="text-muted-foreground text-xs">{usageText("labelHint")}</span>
             </div>
           </form>
         ) : null}
@@ -92,11 +90,11 @@ export function AddAccountDialog({ accounts }: { readonly accounts: MimicAccount
           {/* Keyed apart: one element reused would become the submit button before the start click's default action. */}
           {signIn.step === "code" ? (
             <Button disabled={accounts.finishing} form="mimic-sign-in" key="finish" type="submit">
-              {accounts.finishing ? "Adding…" : "Add account"}
+              {usageText(accounts.finishing ? "adding" : "addAccount")}
             </Button>
           ) : (
             <Button disabled={accounts.starting} key="start" onClick={accounts.startSignIn}>
-              {accounts.starting ? "Opening…" : "Open the sign-in page"}
+              {usageText(accounts.starting ? "opening" : "openSignIn")}
             </Button>
           )}
         </DialogFooter>

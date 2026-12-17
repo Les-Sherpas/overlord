@@ -1,14 +1,15 @@
 import {
-  DELIVERY_SAID,
-  DELIVERY_SHORT,
-  DELIVERY_WORDS,
   type Delivery,
+  deliverySaid,
+  deliveryShort,
+  deliveryWord,
 } from "@overlord/core/chat/delivery";
 import { cn } from "cn";
 import { InfoIcon, PlayIcon, TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { DELIVERY_ICONS } from "./ActionButton";
 import { HintKey } from "./ComposerHint";
+import { composerText } from "./composer.i18n";
 import { INVERT } from "./keys";
 
 const LINE = "flex min-w-0 items-center gap-2 px-1 pt-1.5 text-xs text-muted-foreground";
@@ -67,7 +68,7 @@ export function Underline({
           onClick={onDismiss}
           type="button"
         >
-          Dismiss
+          {composerText("dismiss")}
         </button>
       </div>
     );
@@ -92,21 +93,23 @@ export function Underline({
             <Icon aria-hidden="true" className="size-3.5 shrink-0" />
             {route === null ? (
               <span className="truncate">
-                Enter starts <b className="font-semibold text-foreground">a new turn</b>
+                {composerText.rich("enterStarts", {
+                  b: (inner) => <b className="font-semibold text-foreground">{inner}</b>,
+                })}
               </span>
             ) : (
               <span className="truncate pointer-coarse:whitespace-normal">
                 {/* Enter is a new line on touch: there the line says what the button's send does, in full, on as
                     many lines as it takes. */}
-                <span className="pointer-coarse:hidden">Enter </span>
-                <span className="hidden pointer-coarse:inline">Sending </span>
+                <span className="pointer-coarse:hidden">{composerText("enterThen")}</span>
+                <span className="hidden pointer-coarse:inline">{composerText("sendingThen")}</span>
                 <b className="font-semibold text-foreground">
-                  <span className="pointer-fine:@max-[540px]:hidden">{DELIVERY_SAID[route]}</span>
+                  <span className="pointer-fine:@max-[540px]:hidden">{deliverySaid(route)}</span>
                   <span className="hidden pointer-fine:@max-[540px]:inline">
-                    {DELIVERY_SHORT[route]}
+                    {deliveryShort(route)}
                   </span>
                 </b>
-                <span className="sr-only">{` (${DELIVERY_WORDS[route]})`}</span>
+                <span className="sr-only">{` (${deliveryWord(route)})`}</span>
               </span>
             )}
           </>
@@ -125,9 +128,13 @@ export function Underline({
             idleKeys
           ) : (
             <>
-              <HintKey>{INVERT}Enter</HintKey>{" "}
-              {route === "queue" ? "steers instead" : "queues instead"}
-              <span aria-hidden="true">·</span> <HintKey>Esc</HintKey> twice stops
+              <HintKey>
+                {INVERT}
+                {composerText("enterKey")}
+              </HintKey>{" "}
+              {composerText(route === "queue" ? "steersInstead" : "queuesInstead")}
+              <span aria-hidden="true">·</span>{" "}
+              {composerText.rich("escTwice", { key: <HintKey>{composerText("escKey")}</HintKey> })}
             </>
           )}
         </span>

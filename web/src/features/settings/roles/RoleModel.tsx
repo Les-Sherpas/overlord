@@ -19,6 +19,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ROW_LIST } from "../Row";
+import { roleModelText } from "./RoleModel.i18n";
 
 /** One picker's row, laid out as the settings rows are: its name, and its control in the fixed column beside it. */
 function PickerRow({
@@ -58,7 +59,7 @@ export function RoleModel({ project, role }: { readonly project: string; readonl
   return (
     <div className="flex flex-col gap-2">
       <ul className={ROW_LIST}>
-        <PickerRow label="Model" labelId={modelId}>
+        <PickerRow label={roleModelText("model")} labelId={modelId}>
           <Select
             items={modelItems}
             onValueChange={(next) => {
@@ -89,7 +90,7 @@ export function RoleModel({ project, role }: { readonly project: string; readonl
             </SelectContent>
           </Select>
         </PickerRow>
-        <PickerRow label="Effort" labelId={effortId}>
+        <PickerRow label={roleModelText("effort")} labelId={effortId}>
           <Select
             items={effortItems}
             onValueChange={(next) => {
@@ -114,9 +115,13 @@ export function RoleModel({ project, role }: { readonly project: string; readonl
       </ul>
       <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">{form.startsOn}</p>
       {form.modelsError === null ? null : (
-        <p className="text-muted-foreground text-sm">Models not read: {form.modelsError}</p>
+        <p className="text-muted-foreground text-sm">
+          {roleModelText("modelsNotRead", { error: form.modelsError })}
+        </p>
       )}
-      {form.error === null ? null : <ErrorLine muted>Not saved: {form.error}</ErrorLine>}
+      {form.error === null ? null : (
+        <ErrorLine muted>{roleModelText("notSaved", { error: form.error })}</ErrorLine>
+      )}
     </div>
   );
 }

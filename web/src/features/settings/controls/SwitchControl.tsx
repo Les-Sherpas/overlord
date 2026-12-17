@@ -1,6 +1,7 @@
 import type { ControlProps } from "@overlord/core/settings/control";
 import { switchOn } from "@overlord/core/settings/rows";
 import { Switch } from "@/components/ui/switch";
+import { controlsText } from "./controls.i18n";
 
 /**
  * On or off, said in words after the switch; the switch shows the stored state until the write lands. The switch comes
@@ -18,7 +19,7 @@ export function SwitchControl({ row, write, disabled, describedBy }: ControlProp
         onCheckedChange={(next) => write(next ? "on" : "off")}
       />
       <span aria-hidden="true" className="w-6 text-muted-foreground text-xs">
-        {on ? "On" : "Off"}
+        {controlsText(on ? "on" : "off")}
       </span>
     </span>
   );

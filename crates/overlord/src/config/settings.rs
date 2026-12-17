@@ -15,7 +15,7 @@ use overlord_db::Db;
 
 use super::daemon::{DaemonFile, DaemonRow, daemon_row, daemon_spec, write_daemon_row};
 use super::own_verb::OwnVerb;
-use super::panel::announce_section;
+use super::panel::{PANEL_LANGUAGE, PanelLanguage, announce_section, panel_language};
 use super::prompt_rows::prompt_rows;
 use super::row::{Applies, Control, PanelFlag, PromptInfo, Section, Setting, Toggle, VALUE};
 use super::secret_rows::secret_rows;
@@ -383,6 +383,7 @@ const UPGRADE_ROWS: &[ById] = &[
 
 /// The panel's rows after its section flags.
 const PANEL_ROWS: &[ById] = &[
+    Stored(super::panel::PANEL_LANGUAGE),
     Stored(PANEL_INTERVAL),
     // The timeout policy's Panel rows: how long a Keep in mind note, a document pin and a pull request note are
     // shown, and how long an ended lavish artifact and a capability link live.
@@ -408,8 +409,20 @@ fn daemon(env: &Env, key: &str, id: &str) -> Result<Setting, Error> {
 
 /// `overlord config get`: every setting, in slot order.
 pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
-    let v = vocabulary(db, key)?;
-    let stored = |id: &str| stored_row(db, key, id, &v);
+    let language = panel_language(db, key)?;
+    // A French panel translates each row's text by its English words (`@overlord/core/i18n/serverText`): those are
+    // written with the default terms, the same whatever the workspace's own, which the translation puts back.
+    let v = match language {
+        PanelLanguage::En => vocabulary(db, key)?,
+        PanelLanguage::Fr => Vocabulary::default(),
+    };
+    let stored = |id: &str| -> Result<Setting, Error> {
+        let mut row = stored_row(db, key, id, &v)?;
+        if id == PANEL_LANGUAGE {
+            row.value = Some(language.id().to_owned());
+        }
+        Ok(row)
+    };
     let mut rows = model_rows(db, key, &v)?;
     rows.push(Setting {
         part: Some(NAMES_PART.to_owned()),
@@ -443,7 +456,7 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     rows.push(google);
     rows.extend(secret_rows(db, env)?);
     by_id(&mut rows, SECRET_AND_OTEL_ROWS)?;
-    rows.extend(vocab_rows(db, key)?);
+    rows.extend(vocab_rows(db, key, language)?);
     by_id(&mut rows, UPGRADE_ROWS)?;
     for flag in PanelFlag::ALL {
         rows.push(flag_row(db, key, flag, &v)?);

@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ActionGroups, ActionMenuItems } from "./actionGroups";
 import { FollowupDialog, FollowupMenuItems } from "./followups";
+import { todoActionsMenuText } from "./TodoActions.i18n";
 
 /**
  * - `row`: the Inbox table's and the Brief's, one always-drawn `⋯` button at the row's end opening the actions menu,
@@ -46,7 +47,11 @@ export function TodoActions({
 
   if (variant === "panel") {
     return (
-      <section aria-label={`${word(vocab, "todo", { sentence: true })} actions`}>
+      <section
+        aria-label={todoActionsMenuText("actions", {
+          todo: word(vocab, "todo", { sentence: true }),
+        })}
+      >
         <ActionGroups actions={actions} handlers={handlers} marks={marks} primary stacked />
       </section>
     );
@@ -58,7 +63,7 @@ export function TodoActions({
         <DropdownMenuTrigger
           render={
             <Button
-              aria-label={`Actions for ${todo.title}`}
+              aria-label={todoActionsMenuText("actionsFor", { title: todo.title })}
               className="text-muted-foreground hover:text-foreground pointer-coarse:size-11"
               // The row opens its todo on a click: the menu's button keeps its own.
               onClick={(event) => event.stopPropagation()}

@@ -27,6 +27,7 @@ import {
 } from "@overlord/api/settings/mcpServers";
 import { useContext, useEffect, useState } from "react";
 import { Announce } from "./announce";
+import { mcpServersCoreText } from "./mcpServers.i18n";
 
 /** Whether `url` is a web page: an authorization server's answer goes nowhere else (no `javascript:`). */
 export function webPage(url: string): boolean {
@@ -61,25 +62,40 @@ export interface ServerStatus {
 export function serverStatus(server: McpServer): ServerStatus {
   switch (server.state) {
     case "mounted":
-      return { label: "Mounted", tone: "up", word: "Mounted" };
+      return {
+        label: mcpServersCoreText("mounted"),
+        tone: "up",
+        word: mcpServersCoreText("mounted"),
+      };
     case "disabled":
-      return { label: "Off: switched off, not mounted", tone: "off", word: "Off" };
+      return {
+        label: mcpServersCoreText("offLabel"),
+        tone: "off",
+        word: mcpServersCoreText("off"),
+      };
     case "needs-login":
       return {
         label:
           server.login?.state === "failed"
-            ? `Not mounted: login failed: ${server.login.error}`
-            : "Not mounted: login needed",
+            ? mcpServersCoreText("loginFailedLabel", { error: server.login.error })
+            : mcpServersCoreText("loginNeededLabel"),
         tone: "down",
-        word: server.login?.state === "failed" ? "Login failed" : "Login needed",
+        word: mcpServersCoreText(server.login?.state === "failed" ? "loginFailed" : "loginNeeded"),
       };
     case "checking":
-      return { label: "Checking…", tone: "pending", word: "Checking…" };
+      return {
+        label: mcpServersCoreText("checking"),
+        tone: "pending",
+        word: mcpServersCoreText("checking"),
+      };
     case "error":
       return {
-        label: server.error === undefined ? "Not mounted: error" : `Not mounted: ${server.error}`,
+        label:
+          server.error === undefined
+            ? mcpServersCoreText("notMountedError")
+            : mcpServersCoreText("notMountedWhy", { error: server.error }),
         tone: "down",
-        word: "Not mounted",
+        word: mcpServersCoreText("notMounted"),
       };
   }
 }
@@ -87,9 +103,9 @@ export function serverStatus(server: McpServer): ServerStatus {
 /** How many tools omp listed for the server, on every row: a dash until omp has connected it once. */
 export function toolsCount(server: McpServer): string {
   if (server.tools === undefined) {
-    return "— tools";
+    return mcpServersCoreText("toolsUnknown");
   }
-  return server.tools === 1 ? "1 tool" : `${server.tools} tools`;
+  return mcpServersCoreText("tools", { n: server.tools });
 }
 
 /**
@@ -156,7 +172,7 @@ export function useMcpServersPage(openTarget: () => LoginTarget) {
   useEffect(() => {
     if (back && waiting !== null) {
       setWaiting(null);
-      announce(`Logged in to ${waiting.name}: sessions reload it.`);
+      announce(mcpServersCoreText("loggedIn", { name: waiting.name }));
     } else if (failed) {
       setWaiting(null);
     }
@@ -174,7 +190,9 @@ export function useMcpServersPage(openTarget: () => LoginTarget) {
     onStarted: (started, was, target) => {
       if (!webPage(started.url)) {
         target.cancel();
-        setFailure(`${started.server}'s authorization page is no web address: ${started.url}`);
+        setFailure(
+          mcpServersCoreText("authPageNotWeb", { server: started.server, url: started.url }),
+        );
         return;
       }
       setFailure(null);
@@ -186,13 +204,13 @@ export function useMcpServersPage(openTarget: () => LoginTarget) {
     onFailed: (e, server) => rowFailed(server, e),
     onRelayed: ({ server }) => {
       rowCleared(server);
-      announce(`Sent to omp: finishing the ${server} login.`);
+      announce(mcpServersCoreText("sentToOmp", { server }));
     },
   });
   const add = useAddMcpServer({
     onAdded: (name) => {
       setFailure(null);
-      announce(`Added ${name}. Sessions started from now on mount it.`);
+      announce(mcpServersCoreText("added", { name }));
     },
     onFailed: pageFailed,
   });
@@ -200,14 +218,14 @@ export function useMcpServersPage(openTarget: () => LoginTarget) {
     onFailed: pageFailed,
     onRemoved: (name) => {
       setFailure(null);
-      announce(`Removed ${name}.`);
+      announce(mcpServersCoreText("removed", { name }));
     },
   });
   const enable = useSetMcpServerEnabled({
     onFailed: pageFailed,
     onSet: (name, enabled) => {
       setFailure(null);
-      announce(`${enabled ? "Enabled" : "Disabled"} ${name}.`);
+      announce(mcpServersCoreText(enabled ? "enabled" : "disabled", { name }));
     },
   });
   return {
@@ -294,15 +312,15 @@ export function mcpServerBody(
 ): { readonly body: McpServerAdd } | { readonly error: string } {
   const name = form.name.trim();
   if (name === "") {
-    return { error: "Name the server." };
+    return { error: mcpServersCoreText("nameIt") };
   }
   if (form.transport === "stdio") {
     if (form.command.trim() === "") {
-      return { error: "Give the command that starts the server." };
+      return { error: mcpServersCoreText("giveCommand") };
     }
     const env = pairsOf(form.env, "=");
     if ("bad" in env) {
-      return { error: `“${env.bad}” is not KEY=value.` };
+      return { error: mcpServersCoreText("badEnv", { line: env.bad }) };
     }
     const cwd = form.cwd.trim();
     return {
@@ -317,11 +335,11 @@ export function mcpServerBody(
     };
   }
   if (form.url.trim() === "") {
-    return { error: "Give the server's URL." };
+    return { error: mcpServersCoreText("giveUrl") };
   }
   const headers = pairsOf(form.headers, ":");
   if ("bad" in headers) {
-    return { error: `“${headers.bad}” is not Name: value.` };
+    return { error: mcpServersCoreText("badHeader", { line: headers.bad }) };
   }
   const token = form.token.trim();
   return {

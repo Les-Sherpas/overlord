@@ -56,8 +56,8 @@ import {
 } from "react";
 import { Markdown, NoImage } from "@/components/Markdown";
 import { useIsMobile } from "@/components/ui/use-mobile";
-import { plural } from "@/lib/plural";
 import { SplitHandle, SummaryPane, useSummarySplit } from "./SummarySplit";
+import { ticketHistoryText } from "./TicketHistory.i18n";
 import { useClamped } from "./useClamped";
 
 /** A reader scrolled no further than this from the top is at the newest entry: nothing is held back for them. */
@@ -111,6 +111,9 @@ function Marker({ entry }: { readonly entry: HistoryEntry }) {
   );
 }
 
+const delKey = (sentence: string) => `del:${sentence}`;
+const addKey = (sentence: string) => `add:${sentence}`;
+
 /** A summary revision's patch: dropped sentences struck through, added ones on the done tone, each labelled for a reader. */
 function Patch({ entry }: { readonly entry: HistoryEntry }) {
   const patch = summaryPatch(entry);
@@ -122,12 +125,12 @@ function Patch({ entry }: { readonly entry: HistoryEntry }) {
       {patch.del.map((sentence) => (
         <p
           className="flex min-w-0 gap-2 rounded-md bg-danger-soft px-2 py-0.5 text-muted-foreground"
-          key={`del:${sentence}`}
+          key={delKey(sentence)}
         >
           <span aria-hidden="true" className="shrink-0 font-mono text-subtle-foreground">
             −
           </span>
-          <span className="sr-only">removed: </span>
+          <span className="sr-only">{ticketHistoryText("removed")}</span>
           <span className="line-through [overflow-wrap:anywhere] [text-decoration-color:var(--danger-border)]">
             {sentence}
           </span>
@@ -136,12 +139,12 @@ function Patch({ entry }: { readonly entry: HistoryEntry }) {
       {patch.add.map((sentence) => (
         <div
           className="flex min-w-0 gap-2 rounded-md bg-ok-soft px-2 py-0.5 [overflow-wrap:anywhere]"
-          key={`add:${sentence}`}
+          key={addKey(sentence)}
         >
           <span aria-hidden="true" className="shrink-0 font-mono text-subtle-foreground">
             +
           </span>
-          <span className="sr-only">added: </span>
+          <span className="sr-only">{ticketHistoryText("added")}</span>
           <div className={cn("min-w-0", INLINE)}>
             <Markdown image={NoImage} text={sentence} />
           </div>
@@ -201,7 +204,7 @@ function Meta({
       {span === "" ? null : (
         <span className="inline-flex items-center gap-1 rounded-sm border border-warn-border bg-warn-soft px-1.5 font-medium text-(length:--text-2xs) text-warn">
           <PauseIcon aria-hidden="true" className="size-2.5" />
-          blocked {span}
+          {ticketHistoryText("blocked", { span })}
         </span>
       )}
       <PrChip entry={entry} />
@@ -212,7 +215,7 @@ function Meta({
           onClick={onToggle}
           type="button"
         >
-          {entry.kind === "summary" ? "What changed" : "More"}
+          {entry.kind === "summary" ? ticketHistoryText("whatChanged") : ticketHistoryText("more")}
           <ChevronDownIcon
             aria-hidden="true"
             className={cn("size-3 transition-transform", open && "rotate-180")}
@@ -316,7 +319,7 @@ function Run({
           className={cn("size-3 shrink-0 transition-transform", open && "rotate-180")}
         />
         <span className="min-w-0 [overflow-wrap:anywhere]">
-          {count} routine events ({kinds}), {span}
+          {ticketHistoryText("routine", { kinds, n: count, span })}
         </span>
       </button>
     </li>
@@ -421,7 +424,7 @@ function NewPill({ count, onGo }: { readonly count: number; readonly onGo: () =>
       type="button"
     >
       <ArrowUpIcon aria-hidden="true" className="size-3.5" />
-      {count} new {plural(count, "entry", "entries")}
+      {ticketHistoryText("newEntries", { n: count })}
     </button>
   );
 }
@@ -460,11 +463,9 @@ function HistoryHead({
         <span aria-hidden="true" className="text-primary">
           #
         </span>
-        History
+        {ticketHistoryText("history")}
         <span className="font-normal text-subtle-foreground">
-          {entries}
-          {plus} entries, {milestones}
-          {plus} milestones
+          {ticketHistoryText("counts", { entries, milestones, plus })}
         </span>
       </h3>
       <button
@@ -473,7 +474,7 @@ function HistoryHead({
         type="button"
       >
         <ArrowDownToLineIcon aria-hidden="true" className="size-3.5" />
-        Jump to start
+        {ticketHistoryText("jumpToStart")}
       </button>
     </div>
   );
@@ -503,18 +504,18 @@ function Foot({
   readonly loadingOlder: boolean;
 }) {
   if (loading) {
-    return <p className="py-4 text-muted-foreground text-xs">Reading the history…</p>;
+    return <p className="py-4 text-muted-foreground text-xs">{ticketHistoryText("reading")}</p>;
   }
   if (error) {
     return (
       <p className="flex flex-wrap items-center gap-2 py-4 text-muted-foreground text-xs">
-        {empty ? "Could not read the history." : "Could not read the older entries."}
+        {empty ? ticketHistoryText("readFailed") : ticketHistoryText("readOlderFailed")}
         <button
           className="rounded-sm px-0.5 font-medium text-primary focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
           onClick={onRetry}
           type="button"
         >
-          Retry
+          {ticketHistoryText("retry")}
         </button>
       </p>
     );
@@ -523,17 +524,20 @@ function Foot({
     <>
       {empty ? (
         <p className="py-4 text-muted-foreground text-xs [overflow-wrap:anywhere]">
-          Milestones and summary revisions appear here as the session works.
+          {ticketHistoryText("emptyHistory")}
         </p>
       ) : null}
       {atStart && first !== undefined ? (
         <p className="py-3 pl-[3.25rem] text-(length:--text-2xs) text-subtle-foreground @max-[380px]:pl-[2.125rem]">
-          Start of the story, {dayLabel(dayOf(first.at), now)}, {clockOf(first.at)}
+          {ticketHistoryText("start", {
+            clock: clockOf(first.at),
+            day: dayLabel(dayOf(first.at), now),
+          })}
         </p>
       ) : null}
       {loadingOlder ? (
         <p className="py-2 text-(length:--text-2xs) text-subtle-foreground">
-          Reading the older entries…
+          {ticketHistoryText("readingOlder")}
         </p>
       ) : null}
     </>

@@ -38,6 +38,7 @@ import { Button } from "@/components/ui/button";
 import { revokingUrl } from "@/lib/blobUrl";
 import { singleKey } from "@/lib/keys";
 import { postNotice } from "@/lib/notify";
+import { kitText } from "./kit.i18n";
 
 /** How long a double-click zoom (fit ↔ 100 %) takes to travel. */
 const ZOOM_ANIMATION_MS = 200;
@@ -78,7 +79,7 @@ async function blobUrl(
     }
     return { type: blob.type, url: revokingUrl(blob) };
   } catch {
-    postNotice({ area: "Files", kind: "error", title: "Couldn't read the image" });
+    postNotice({ area: kitText("filesArea"), kind: "error", title: kitText("imageReadFailed") });
     return null;
   }
 }
@@ -154,7 +155,7 @@ export function ViewableImage({
       open={open}
     >
       <DialogPrimitive.Trigger
-        aria-label={`Open ${name.toLowerCase()} full size`}
+        aria-label={kitText("openFullSize", { name: name.toLowerCase() })}
         className={cn(
           "rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
           className,
@@ -215,7 +216,7 @@ function Viewer({
   const swipe = useRef<Point | null>(null);
   const room = useSize(stage);
   const [natural, setNatural] = useState<Size | null>(null);
-  const [said, setSaid] = useState("Fit");
+  const [said, setSaid] = useState(() => kitText("fit"));
 
   // The fitted size: the whole image in the stage, scaled up or down, aspect kept.
   const ratio = fitRatio(natural, room);
@@ -224,7 +225,7 @@ function Viewer({
   useEffect(() => {
     if (ratio > 0) {
       void zoom.current?.centerView(1, 0);
-      setSaid("Fit");
+      setSaid(kitText("fit"));
     }
   }, [ratio]);
 
@@ -246,7 +247,7 @@ function Viewer({
     const { scale, positionX, positionY } = z.state;
     if (scale > 1.01) {
       void z.centerView(1, ZOOM_ANIMATION_MS);
-      setSaid("Fit");
+      setSaid(kitText("fit"));
       return;
     }
     const target = zoomTarget(ratio);
@@ -325,39 +326,46 @@ function Viewer({
             {said}
           </span>
           <Button
-            aria-label={`Download ${name}`}
+            aria-label={kitText("downloadName", { name })}
             className={action}
             onClick={() => void download(src, name)}
             size="icon-header"
-            title="Download"
+            title={kitText("download")}
             variant="ghost"
           >
             <DownloadIcon />
           </Button>
           <Button
-            aria-label={`Open ${name} in a new tab`}
+            aria-label={kitText("openInTab", { name })}
             className={action}
             onClick={() => void openOriginal(src)}
             size="icon-header"
-            title="Open original"
+            title={kitText("openOriginal")}
             variant="ghost"
           >
             <ExternalLinkIcon />
           </Button>
           <Button
-            aria-label={expanded ? "Exit full screen" : "Expand to full screen"}
+            aria-label={kitText(expanded ? "exitFullScreen" : "expand")}
             className={action}
             onClick={() => setExpanded(!expanded)}
             size="icon-header"
-            title={expanded ? "Exit full screen (F)" : "Expand (F)"}
+            title={kitText(expanded ? "exitFullScreenKey" : "expandKey")}
             variant="ghost"
           >
             {expanded ? <Minimize2Icon /> : <Maximize2Icon />}
           </Button>
           <DialogPrimitive.Close
-            aria-label="Close"
+            aria-label={kitText("close")}
             ref={close}
-            render={<Button className={action} size="icon-header" title="Close" variant="ghost" />}
+            render={
+              <Button
+                className={action}
+                size="icon-header"
+                title={kitText("close")}
+                variant="ghost"
+              />
+            }
           >
             <XIcon />
           </DialogPrimitive.Close>

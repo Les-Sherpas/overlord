@@ -1,4 +1,5 @@
 import { messageOf } from "@overlord/api/errors";
+import { panelActionsText } from "./actions.i18n";
 
 /**
  * One panel action: what its toast calls it once done, and the call that does it (it throws on a refusal).
@@ -28,7 +29,9 @@ export function pendingText(a: Act): string {
 /** The words a refusal shows: overlordd's reason, after what was refused when the action names it. */
 export function refusalText(a: Act, error: unknown): string {
   const reason = messageOf(error);
-  return a.failed === undefined ? reason : `Couldn't ${a.failed}: ${reason}`;
+  return a.failed === undefined
+    ? reason
+    : panelActionsText("refused", { action: a.failed, reason });
 }
 
 /**

@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NATIVE_SELECT } from "@/components/ui/native-select";
 import { Card } from "./Card";
+import { dashboardText } from "./dashboard.i18n";
 
 /** One open step: its check, its words (cut at three lines, a click opens them) and where it stands. */
 function Step({
@@ -37,11 +38,11 @@ function Step({
       itemKey={stepKey(chantier, step)}
     >
       <Button
-        aria-label={`Tick: ${step.text}`}
+        aria-label={dashboardText("tick", { text: step.text })}
         className="shrink-0 border-transparent bg-transparent text-subtle-foreground hover:text-ok"
         onClick={() => onTick(chantier, step)}
         size="icon-xs"
-        title="Tick: move it to the done file"
+        title={dashboardText("tickHint")}
         variant="ghost"
       >
         <CircleIcon aria-hidden="true" className="group-hover/step:hidden" />
@@ -61,7 +62,9 @@ function Step({
       </button>
       {step.state === "doing" ? (
         <span className="shrink-0 py-0.5 text-2xs text-muted-foreground tabular-nums">
-          {step.percent === undefined ? "doing" : `doing · ${step.percent}%`}
+          {step.percent === undefined
+            ? dashboardText("doing")
+            : dashboardText("doingPercent", { percent: step.percent })}
         </span>
       ) : null}
     </AnimatedItem>
@@ -126,14 +129,14 @@ function NewStep({
       }}
     >
       <Input
-        aria-label="New step"
+        aria-label={dashboardText("newStep")}
         className="min-w-40 flex-1 text-xs"
         onChange={(event) => setText(event.currentTarget.value)}
-        placeholder="New step, Enter to add"
+        placeholder={dashboardText("newStepPlaceholder")}
         value={text}
       />
       <select
-        aria-label="Chantier of the new step"
+        aria-label={dashboardText("chantierOfNewStep")}
         className={cn(NATIVE_SELECT, "w-auto max-w-40 text-xs")}
         onChange={(event) => setChantier(event.currentTarget.value)}
         value={chantier}
@@ -169,15 +172,17 @@ export function ChantiersCard({
   const tick = (chantier: string, step: ChantierStep) =>
     act(tickStep({ chantier, motion, project, refresh, step }));
   return (
-    <Card card={card} title="Chantiers">
+    <Card card={card} title={dashboardText("chantiers")}>
       {card.error === null ? null : (
-        <p className="text-muted-foreground text-xs">Can't read the chantiers file: {card.error}</p>
+        <p className="text-muted-foreground text-xs">
+          {dashboardText("cantReadChantiers", { error: card.error })}
+        </p>
       )}
       {card.chantiers.map((chantier) => (
         <ChantierSteps chantier={chantier} key={chantier.title} motion={motion} onTick={tick} />
       ))}
       {card.error === null && card.chantiers.length === 0 ? (
-        <p className="text-muted-foreground text-xs">Nothing left to do.</p>
+        <p className="text-muted-foreground text-xs">{dashboardText("nothingLeft")}</p>
       ) : null}
       {card.error === null ? (
         <NewStep

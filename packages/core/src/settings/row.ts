@@ -9,19 +9,21 @@ import { useContext, useEffect, useState } from "react";
 import { Announce } from "./announce";
 import type { ControlProps } from "./control";
 import { defaultLabel, worded } from "./rows";
+import { settingsFieldsText } from "./settingsRows.i18n";
 
 /** How long the confirmation of a landed write stays under the row. */
 const SAVED_MS = 4000;
 
-/** The key row's state when it keeps secrets from being read. */
-const KEY_TROUBLE: Readonly<Record<string, string>> = {
-  mismatch: "wrong key",
-  missing: "key missing",
-};
-
 /** What the key row says when the key cannot open secrets, in a word; undefined for any other row or a key in order. */
 export function keyTrouble(row: SettingRow): string | undefined {
-  return row.key ? KEY_TROUBLE[row.key.state] : undefined;
+  switch (row.key?.state) {
+    case "mismatch":
+      return settingsFieldsText("keyMismatch");
+    case "missing":
+      return settingsFieldsText("keyMissing");
+    default:
+      return undefined;
+  }
 }
 
 /** The question a `direct` row asks before `change` runs (its label is the dialog's title), and the button's verb. */
@@ -30,13 +32,22 @@ export function askOf(
   change: SettingChange,
 ): { readonly question: string; readonly verb: string } {
   if (change.unset) {
-    return { question: `Reset it to its default (${defaultLabel(row)})?`, verb: "Reset" };
+    return {
+      question: settingsFieldsText("askReset", { label: defaultLabel(row) }),
+      verb: settingsFieldsText("verbReset"),
+    };
   }
   if (row.control.k === "switch") {
     const on = change.value === "on";
-    return { question: `Turn this ${on ? "on" : "off"}?`, verb: on ? "Turn on" : "Turn off" };
+    return {
+      question: settingsFieldsText(on ? "askTurnOn" : "askTurnOff"),
+      verb: settingsFieldsText(on ? "turnOn" : "turnOff"),
+    };
   }
-  return { question: `Set it to ${worded(row, change.value)}?`, verb: "Set" };
+  return {
+    question: settingsFieldsText("askSet", { value: worded(row, change.value) }),
+    verb: settingsFieldsText("verbSet"),
+  };
 }
 
 /** The confirmation of a landed write: shown at once, gone after {@link SAVED_MS}. */
@@ -74,14 +85,14 @@ export function useSettingWrite({
   // Counts landed writes: a control starts again from the stored value on each (a secret field empties), in place,
   // so keyboard focus stays where it was.
   const [landed, setLanded] = useState(0);
-  const restart = row.applies === "restart" ? "applies at the next restart" : "applies now";
+  const restart = settingsFieldsText(row.applies === "restart" ? "appliesRestart" : "appliesNow");
   const write = useWriteSetting(project, row.id, {
     onMutate: () => setSaved(false),
     onRefreshed,
     onWritten: () => {
       setLanded((n) => n + 1);
       setSaved(true);
-      announce(`${row.label} saved, ${restart}.`);
+      announce(settingsFieldsText("savedNote", { label: row.label, when: restart }));
     },
   });
   const request = (change: SettingChange) => {
@@ -127,7 +138,9 @@ export function useSettingRow(options: {
   const [removing, setRemoving] = useState(false);
   // Why the scout's icon could not be changed: the row says it with its other errors.
   const [iconError, setIconError] = useState<string | null>(null);
-  const remove = useRemoveSetting(project, row.id, () => announce(`${row.label} removed.`));
+  const remove = useRemoveSetting(project, row.id, () =>
+    announce(settingsFieldsText("removedNote", { label: row.label })),
+  );
   const removeError = remove.isError ? messageOf(remove.error) : null;
   const error = write.error ?? removeError ?? iconError;
   const control: Omit<ControlProps, "describedBy"> = {

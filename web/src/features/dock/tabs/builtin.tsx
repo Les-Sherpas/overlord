@@ -8,13 +8,14 @@ import type {
 } from "@overlord/core/dock/state";
 import { BellIcon, type LucideIcon } from "lucide-react";
 import type { DockApi } from "../DockProvider";
+import { dockText } from "../dock.i18n";
 
 /** The tabs the dock always knows by name; every other tab kind is a prefixed key (item, terminal, browser, prompt, screen). */
 export type BuiltinTab = Exclude<Tab, ItemTab | TerminalTab | BrowserTab | PromptTab | ScreenTab>;
 
 /** What the strip draws and does for one built-in tab. */
 export type BuiltinTabStrip = {
-  readonly label: string;
+  readonly label: () => string;
   readonly Icon: LucideIcon | null;
   /** Closes the tab; null for the Dashboard, which stays. */
   readonly close: ((dock: DockApi) => void) | null;
@@ -25,14 +26,14 @@ export const BUILTIN_TABS: Readonly<Record<BuiltinTab, BuiltinTabStrip>> = {
   artifacts: {
     close: (dock) => dock.closeArtifacts(),
     Icon: null,
-    label: "Artifacts",
+    label: () => dockText("artifacts"),
   },
-  dashboard: { close: null, Icon: null, label: "Dashboard" },
-  files: { close: (dock) => dock.closeFiles(), Icon: null, label: "Files" },
+  dashboard: { close: null, Icon: null, label: () => dockText("dashboard") },
+  files: { close: (dock) => dock.closeFiles(), Icon: null, label: () => dockText("files") },
   notifications: {
     close: (dock) => dock.closeNotifications(),
     Icon: BellIcon,
-    label: "Notifications",
+    label: () => dockText("notifications"),
   },
 };
 

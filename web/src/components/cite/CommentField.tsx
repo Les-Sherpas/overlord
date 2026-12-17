@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { kitText } from "../kit.i18n";
 
 /**
  * A comment on a cited excerpt, being written: one line growing to a few, focused at once. Enter or Save keeps it,
@@ -13,7 +14,7 @@ export function CommentField({
   onCancel,
   onDraft,
   onSave,
-  placeholder = "Comment on this excerpt (optional)",
+  placeholder,
 }: {
   readonly initial?: string;
   readonly label: string;
@@ -43,16 +44,16 @@ export function CommentField({
             onSave(text.trim());
           }
         }}
-        placeholder={placeholder}
+        placeholder={placeholder ?? kitText("commentPlaceholder")}
         rows={1}
         value={text}
       />
       <div className="flex justify-end gap-1.5">
         <Button onClick={onCancel} size="xs" variant="ghost">
-          Cancel
+          {kitText("cancel")}
         </Button>
         <Button onClick={() => onSave(text.trim())} size="xs">
-          Save
+          {kitText("save")}
         </Button>
       </div>
     </div>

@@ -6,6 +6,7 @@
  */
 import type { TranscriptEntry } from "@overlord/api/events";
 import type { PendingAsk } from "../asks/reply";
+import { chatText } from "./chat.i18n";
 
 export type Answer =
   | { readonly kind: "answered"; readonly lines: readonly string[] }
@@ -32,7 +33,10 @@ function answerOf(text: string): Answer {
   const click = CARD_CLICK.exec(body);
   if (click !== null) {
     const [, label = "", note] = click;
-    return { kind: "answered", lines: [`Chose "${label}"`, ...(note ? [`Note: ${note}`] : [])] };
+    return {
+      kind: "answered",
+      lines: [chatText("chose", { label }), ...(note ? [chatText("answerNote", { note })] : [])],
+    };
   }
   const [words = ""] = body.split("\n```json");
   const lines = words
@@ -139,6 +143,6 @@ export function answerWords(text: string): string | null {
   }
   const answer = answerOf(text);
   return answer.kind === "dismissed"
-    ? "Dismissed your ask without answering it."
-    : ["Answered your ask:", ...answer.lines.map((line) => `- ${line}`)].join("\n");
+    ? chatText("dismissedAsk")
+    : [chatText("answeredAsk"), ...answer.lines.map((line) => `- ${line}`)].join("\n");
 }

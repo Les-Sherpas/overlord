@@ -10,6 +10,7 @@ import type { TableTicket } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
 import { capitalise } from "../text";
 import { stateWord, word } from "../vocab";
+import { activityText } from "./activity.i18n";
 import { isOpen, type TicketFacts } from "./status";
 
 /** Every activity, in the order the table ranks them: what needs the eye first. */
@@ -60,18 +61,18 @@ export function activityOf(s: TableTicket, facts: TicketFacts): Activity | null 
 export function activityWord(a: Activity, vocab: Vocab): string {
   switch (a) {
     case "stopped":
-      return "Stopped";
+      return activityText("stopped");
     case "incident":
-      return "Provider incident";
+      return activityText("incident");
     case "asking":
-      return "Asking";
+      return activityText("asking");
     case "working":
     case "idle":
       return capitalise(stateWord(vocab, "live", a));
     case "starting":
-      return "Starting";
+      return activityText("starting");
     case "none":
-      return "No session";
+      return activityText("none");
     default:
       return a satisfies never;
   }
@@ -81,21 +82,21 @@ export function activityWord(a: Activity, vocab: Vocab): string {
 export function activityDetail(a: Activity, vocab: Vocab, incident: string | null): string {
   switch (a) {
     case "stopped":
-      return "its session is not running";
+      return activityText("stoppedDetail");
     case "incident":
       return incident === null || incident === ""
-        ? "its model provider fails, omp retries"
-        : `omp retries: ${incident}`;
+        ? activityText("incidentDetail")
+        : activityText("incidentRetries", { incident });
     case "asking":
-      return "it waits for your answer to its form";
+      return activityText("askingDetail");
     case "working":
-      return "in a turn";
+      return activityText("workingDetail");
     case "idle":
-      return "between turns";
+      return activityText("idleDetail");
     case "starting":
-      return "its session is starting";
+      return activityText("startingDetail");
     case "none":
-      return `no session works this ${word(vocab, "ticket")} now`;
+      return activityText("noneDetail", { ticket: word(vocab, "ticket") });
     default:
       return a satisfies never;
   }

@@ -1,0 +1,36 @@
+import { messages } from "@overlord/core/i18n/messages";
+
+export const pluginsText = messages({
+  en: {
+    allow: "Allow",
+    allowTitle: "Allow {name}?",
+    cancel: "Cancel",
+    details: "Details",
+    didntStart: "{title} didn't start",
+    givesSessions: "What it gives your sessions",
+    needsReview: "Needs your review",
+    nothing: "It asks for nothing beyond its name.",
+    opening: "Opening {title}",
+    reload: "Reload",
+    review: "Review",
+    runsOnceReviewed: "{title} runs only once you have reviewed what it asks for.",
+    screens: "Screens",
+    version: "Version {version}",
+  },
+  fr: {
+    allow: "Autoriser",
+    allowTitle: "Autoriser {name}\u202f?",
+    cancel: "Annuler",
+    details: "Détails",
+    didntStart: "{title} n'a pas démarré",
+    givesSessions: "Ce qu'il apporte à vos sessions",
+    needsReview: "À examiner",
+    nothing: "Il ne demande rien d'autre que son nom.",
+    opening: "Ouverture de {title}",
+    reload: "Recharger",
+    review: "Examiner",
+    runsOnceReviewed: "{title} ne s'exécute qu'une fois que vous avez examiné ce qu'il demande.",
+    screens: "Écrans",
+    version: "Version {version}",
+  },
+});

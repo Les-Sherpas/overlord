@@ -1,6 +1,7 @@
 import type { PendingCitation } from "@overlord/core/chat/cite";
 import type { Dispatch, SetStateAction } from "react";
 import { Cited } from "./Cited";
+import { composerText } from "./composer.i18n";
 
 /** The excerpts the next message cites, each to comment on or take back out. */
 export function CitedList({
@@ -14,7 +15,7 @@ export function CitedList({
     return null;
   }
   return (
-    <ul aria-label="Cited in the next message" className="flex w-full flex-col gap-2 px-4 pt-3">
+    <ul aria-label={composerText("citedNext")} className="flex w-full flex-col gap-2 px-4 pt-3">
       {cited.map((citation) => (
         <li key={citation.id}>
           <Cited

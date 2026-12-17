@@ -7,6 +7,7 @@ import type { ChantierStep } from "@overlord/api/client/types.gen";
 import type { RowMotion } from "../inbox/leaving";
 import { ROW_UNDO_MS } from "../inbox/marks";
 import type { Act } from "../panel/actions";
+import { tickStepText } from "./tickStep.i18n";
 
 /** The key a step's row is animated under: its chantier and its line. */
 export function stepKey(chantier: string, step: Pick<ChantierStep, "line">): string {
@@ -33,9 +34,9 @@ export function tickStep({
 }): Act {
   const key = stepKey(chantier, step);
   return {
-    failed: `tick “${step.text}”`,
-    label: `Done: ${step.text}`,
-    pending: "Moving it to the done file…",
+    failed: tickStepText("tickFailed", { text: step.text }),
+    label: tickStepText("done", { text: step.text }),
+    pending: tickStepText("moving"),
     run: async () => {
       motion?.leave(key);
       try {
@@ -48,9 +49,9 @@ export function tickStep({
       }
     },
     undo: {
-      failed: `bring “${step.text}” back`,
-      label: `Back: ${step.text}`,
-      pending: "Bringing it back…",
+      failed: tickStepText("backFailed", { text: step.text }),
+      label: tickStepText("back", { text: step.text }),
+      pending: tickStepText("bringingBack"),
       run: async () => {
         motion?.restore(key);
         try {
@@ -77,9 +78,9 @@ export function addStep({
   readonly text: string;
 }): Act {
   return {
-    failed: `add “${text}”`,
-    label: `Added to ${chantier}: ${text}`,
-    pending: "Adding the step…",
+    failed: tickStepText("addFailed", { text }),
+    label: tickStepText("added", { chantier, text }),
+    pending: tickStepText("adding"),
     run: async () => {
       try {
         await writeChantierAdd(project, chantier, text);

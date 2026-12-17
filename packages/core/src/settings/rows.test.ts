@@ -7,8 +7,8 @@ import {
   loses,
   needed,
   partsOf,
-  REFS_UNKNOWN,
   readers,
+  refsUnknown,
   sectionGroup,
   warningIsCallout,
 } from "./rows";
@@ -136,7 +136,7 @@ describe("what a secret's readers are told", () => {
       "Argocd, gh at their next start (whole scope).",
     );
     expect(landing(sealed({}))).toBe("Nothing reads it yet.");
-    expect(landing(sealed({ refs: false }))).toBe(`Nothing reads it yet. ${REFS_UNKNOWN}`);
+    expect(landing(sealed({ refs: false }))).toBe(`Nothing reads it yet. ${refsUnknown()}`);
   });
 
   it("warns on delete who loses it and when: a header reader its header, the others the value", () => {
@@ -162,7 +162,7 @@ describe("what a secret's readers are told", () => {
 
   it("says on delete that nothing reads it, or that its readers are unknown", () => {
     expect(loses(sealed({}))).toBe("Nothing reads it.");
-    expect(loses(sealed({ refs: false }))).toBe(REFS_UNKNOWN);
+    expect(loses(sealed({ refs: false }))).toBe(refsUnknown());
   });
 });
 

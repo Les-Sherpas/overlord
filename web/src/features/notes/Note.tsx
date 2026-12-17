@@ -39,6 +39,7 @@ import { useAppLinkClick } from "@/lib/appLink";
 import { copyText, useCopy } from "@/lib/copy";
 import { postNotice } from "@/lib/notify";
 import { MarkDone, NOTE_FOCUS } from "./MarkDone";
+import { notesUiText } from "./notes.i18n";
 
 const UNTIL_ICONS: Readonly<Record<NonNullable<PinView["until"]>["kind"], LucideIcon>> = {
   pr: GitPullRequestIcon,
@@ -105,20 +106,20 @@ function Gauge({ level }: { readonly level: LevelView }) {
 
 /** A note's ID, the handle the owner cites in chat: one press copies it, and the chip says "Copied" for a moment. */
 function NoteId({ id, tone }: { readonly id: string; readonly tone: LevelView["tone"] }) {
-  const { copied, copy } = useCopy("The ID couldn't be copied");
+  const { copied, copy } = useCopy(notesUiText("copyIdFailed"));
   return (
     <button
-      aria-label={copied ? `Copied ${id}` : `Copy note ID ${id}`}
+      aria-label={notesUiText(copied ? "copiedId" : "copyNoteId", { id })}
       className={`inline-flex h-6 shrink-0 items-center rounded-md border bg-card px-1.5 ${ID_TONES[tone]} font-mono text-xs font-medium text-foreground hover:bg-muted pointer-coarse:h-11 ${NOTE_FOCUS}`}
       data-slot="note-id"
       onClick={() => copy(id)}
-      title="Copy ID"
+      title={notesUiText("copyId")}
       type="button"
     >
       {copied ? (
         <>
           <CheckIcon aria-hidden="true" className="mr-1 size-3" />
-          Copied
+          {notesUiText("copied")}
         </>
       ) : (
         id
@@ -136,10 +137,10 @@ function Ends({ pin, now }: { readonly pin: PinView; readonly now: number }) {
     return (
       <span
         className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
-        title={`Clears when ${label}`}
+        title={notesUiText("clearsWhenTitle", { label })}
       >
         <Icon aria-hidden="true" className="size-3 shrink-0" />
-        <span className="truncate">clears when {label}</span>
+        <span className="truncate">{notesUiText("clearsWhen", { label })}</span>
       </span>
     );
   }
@@ -150,12 +151,16 @@ function Ends({ pin, now }: { readonly pin: PinView; readonly now: number }) {
   return (
     <span
       className={`inline-flex items-center gap-1 text-xs tabular-nums ${EXPIRY_TONES[expiry.tone]}`}
-      title={expiry.tone === "expired" ? "Expired" : `Expires ${expiry.text}`}
+      title={
+        expiry.tone === "expired"
+          ? notesUiText("expired")
+          : notesUiText("expires", { when: expiry.text })
+      }
     >
       {expiry.tone === "soon" || expiry.tone === "plain" ? (
         <TimerIcon aria-hidden="true" className="size-3 shrink-0" />
       ) : null}
-      <span className="sr-only">{expiry.tone === "expired" ? "" : "Expires "}</span>
+      <span className="sr-only">{expiry.tone === "expired" ? "" : notesUiText("expiresSr")}</span>
       {expiry.text}
     </span>
   );
@@ -163,7 +168,7 @@ function Ends({ pin, now }: { readonly pin: PinView; readonly now: number }) {
 
 /** A pin's command in a block to select whole, with a labelled Copy that says "Copied". */
 function Command({ cmd }: { readonly cmd: string }) {
-  const { copied, copy } = useCopy("The command couldn't be copied");
+  const { copied, copy } = useCopy(notesUiText("copyCommandFailed"));
   return (
     <div className="flex max-w-full min-w-0 items-start gap-1.5">
       <code className="flex min-w-0 flex-1 items-start gap-1.5 rounded-md bg-muted px-2 py-1.5 font-mono text-xs leading-relaxed whitespace-pre-wrap select-all [overflow-wrap:anywhere]">
@@ -171,14 +176,14 @@ function Command({ cmd }: { readonly cmd: string }) {
         {cmd}
       </code>
       <Button
-        aria-label={copied ? "Copied" : `Copy command ${cmd}`}
+        aria-label={copied ? notesUiText("copied") : notesUiText("copyCommand", { cmd })}
         className="shrink-0"
         onClick={() => copy(cmd)}
         size="xs"
         variant="outline"
       >
         {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
-        {copied ? "Copied" : "Copy"}
+        {notesUiText(copied ? "copied" : "copy")}
       </Button>
     </div>
   );
@@ -199,14 +204,14 @@ function CiteNote({ pin }: { readonly pin: PinView }) {
   const cited = channel !== undefined && isNoteQueued(channel.queued, pin);
   const named = excerpt(plainLine(pin.title));
   const mainWord = word(vocab, "main-session");
-  const noMain = `There is no ${mainWord} yet`;
-  let hint = "Cite in the chat";
+  const noMain = notesUiText("noMain", { main: mainWord });
+  let hint = notesUiText("citeInChat");
   if (main === null) {
-    hint = `${noMain}: copies the note's ID to cite once there is one`;
+    hint = notesUiText("noMainHint", { main: mainWord });
   } else if (channel === undefined) {
-    hint = "Go to the chat and cite this note there";
+    hint = notesUiText("goCite");
   } else if (cited) {
-    hint = "Cited in the next message; remove it from the composer to undo";
+    hint = notesUiText("citedHint");
   }
   const cite = (): void => {
     if (cited) {
@@ -216,15 +221,15 @@ function CiteNote({ pin }: { readonly pin: PinView }) {
       void copyText(pin.id).then(
         () =>
           postNotice({
-            area: "Notes",
-            body: `Note ${pin.id}'s ID is copied: paste it in the ${mainWord}'s chat once there is one.`,
+            area: notesUiText("notes"),
+            body: notesUiText("idCopied", { id: pin.id, main: mainWord }),
             kind: "success",
             title: noMain,
           }),
         () =>
           postNotice({
-            area: "Notes",
-            body: `Cite note ${pin.id} in the ${mainWord}'s chat once there is one.`,
+            area: notesUiText("notes"),
+            body: notesUiText("citeLater", { id: pin.id, main: mainWord }),
             kind: "error",
             title: noMain,
           }),
@@ -238,7 +243,7 @@ function CiteNote({ pin }: { readonly pin: PinView }) {
   };
   return (
     <Button
-      aria-label={cited ? `Cited ${pin.id}: ${named}` : `Cite ${pin.id}: ${named}`}
+      aria-label={notesUiText(cited ? "citedLabel" : "citeLabel", { id: pin.id, title: named })}
       aria-pressed={cited}
       className="shrink-0 text-muted-foreground"
       data-slot="note-cite"
@@ -248,7 +253,7 @@ function CiteNote({ pin }: { readonly pin: PinView }) {
       variant="ghost"
     >
       {cited ? <CheckIcon aria-hidden="true" /> : <QuoteIcon aria-hidden="true" />}
-      {cited ? "Cited" : "Cite"}
+      {notesUiText(cited ? "cited" : "cite")}
     </Button>
   );
 }
@@ -262,7 +267,7 @@ function NoteLink({ link }: { readonly link: string }) {
     <a className={className} href={link} rel="noreferrer" target="_blank" title={link}>
       {words}
       <ExternalLinkIcon aria-hidden="true" className="size-3 shrink-0" />
-      <span className="sr-only">(opens in a new tab)</span>
+      <span className="sr-only">{notesUiText("opensNewTab")}</span>
     </a>
   ) : (
     <a className={className} href={link} onClick={inApp} title={link}>
@@ -294,7 +299,7 @@ function NoteDetails({ pin, now }: { readonly pin: PinView; readonly now: number
       )}
       {pin.created === null ? null : (
         <p className="text-2xs text-muted-foreground tabular-nums">
-          Pinned {agoPast(pin.created, now)}
+          {notesUiText("pinned", { ago: agoPast(pin.created, now) })}
         </p>
       )}
     </div>
@@ -323,7 +328,11 @@ export function NoteRow({ pin, now }: { readonly pin: PinView; readonly now: num
   const level = levelView(pin.level);
   return (
     <AnimatedItem
-      aria-label={level.bars === 0 ? `Note ${pin.id}` : `Note ${pin.id}, ${level.word}`}
+      aria-label={
+        level.bars === 0
+          ? notesUiText("noteLabel", { id: pin.id })
+          : notesUiText("noteLevelLabel", { id: pin.id, level: level.word })
+      }
       as="li"
       className="py-1"
       itemKey={String(pin.id)}
@@ -335,9 +344,9 @@ export function NoteRow({ pin, now }: { readonly pin: PinView; readonly now: num
           <div className="flex items-start gap-1.5 p-2">
             {openable ? (
               <CollapsibleTrigger
-                aria-label={`${expanded ? "Collapse" : "Expand"} note ${pin.id}`}
+                aria-label={notesUiText(expanded ? "collapseNote" : "expandNote", { id: pin.id })}
                 className={`flex size-6 shrink-0 items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground pointer-coarse:size-11 ${NOTE_FOCUS}`}
-                title={expanded ? "Collapse" : "Expand"}
+                title={notesUiText(expanded ? "collapse" : "expand")}
               >
                 <ChevronRightIcon
                   aria-hidden="true"

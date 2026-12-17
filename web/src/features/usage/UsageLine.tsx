@@ -5,6 +5,7 @@ import {
   type Status,
   type Tint,
 } from "@overlord/core/usage/mimic-status";
+import { usageCoreText } from "@overlord/core/usage/usageCore.i18n";
 import type { CSSProperties } from "react";
 import { clamp } from "@/lib/clamp";
 
@@ -18,13 +19,20 @@ const CLASS: Record<Exclude<Tint, Rgb>, string> = {
   muted: "text-muted-foreground",
   rainbow: "text-info animate-pulse",
   success: "text-ok",
+  // i18n-ignore: a class list
   text: "text-foreground",
   warning: "text-warn",
   wave: "text-muted-foreground animate-pulse",
 };
 
-/** The share-left part's words: `66% left`, or `≈66% left` while the figure is approximate. */
-const SHARE_LEFT = /^≈?(\d+)% left$/u;
+/** The share left a part says (`66% left`, `≈66% left` while approximate), or null for any other part. */
+function shareLeft(text: string): number | null {
+  const pct = /\d+/u.exec(text)?.[0];
+  return pct !== undefined &&
+    (text === usageCoreText("left", { pct }) || text === usageCoreText("leftApprox", { pct }))
+    ? Number(pct)
+    : null;
+}
 
 /**
  * The share-left colour on the panel's status tokens: ok while at most half the week is spent, easing to warn at three
@@ -50,11 +58,10 @@ export function gaugeTone(usedPct: number): CSSProperties {
  */
 function PartView({ part, index }: { readonly part: Part; readonly index: number }) {
   if (typeof part.color === "object") {
-    const share = SHARE_LEFT.exec(part.text);
-    if (share === null) {
+    const left = shareLeft(part.text);
+    if (left === null) {
       return <span className="font-semibold text-info">{part.text}</span>;
     }
-    const left = Number(share[1]);
     return (
       <span
         className="inline-flex items-center gap-1.5 font-semibold"
@@ -86,7 +93,7 @@ function kept(part: Part, index: number): boolean {
     index === 0 ||
     part.color === "warning" ||
     part.color === "error" ||
-    (typeof part.color === "object" && SHARE_LEFT.test(part.text))
+    (typeof part.color === "object" && shareLeft(part.text) !== null)
   );
 }
 

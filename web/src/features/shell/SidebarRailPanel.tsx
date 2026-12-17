@@ -46,6 +46,7 @@ import { NotifyBell } from "@/features/notify/Bell";
 import { BrandZone, RAIL_HEAD } from "./BrandZone";
 import { MainHome } from "./MainHome";
 import { RailLinkCounts } from "./railIndicators";
+import { shellText } from "./shell.i18n";
 
 /** The icon each rail page wears. */
 const RAIL_ICONS: Readonly<Record<RailLink["to"], LucideIcon>> = {
@@ -114,7 +115,7 @@ export function SidebarRailPanel({
         <BrandZone project={project} workspace={workspace} />
       </SidebarHeader>
       <SidebarContent>
-        <nav aria-label="Primary" className="contents">
+        <nav aria-label={shellText("primary")} className="contents">
           {/* The home is the rail's first item, above the workspace's pages. Its group and the pages' are separate so the
               label can sit between them; neither group pads or gaps, so the label is the only thing off the rhythm. */}
           <SidebarGroup>
@@ -135,6 +136,7 @@ export function SidebarRailPanel({
                   return (
                     <SidebarMenuItem key={link.to}>
                       <SidebarMenuButton
+                        // i18n-ignore: an ARIA token
                         aria-current={pathname === link.to ? "page" : undefined}
                         // A child page under this one holds the fill; folded, where no child is drawn, this item takes
                         // it back (`childCurrent`).
@@ -174,13 +176,14 @@ export function SidebarRailPanel({
                 </SidebarMenuItem>
                 <SidebarMenuItem>
                   <SidebarMenuButton
+                    // i18n-ignore: an ARIA token
                     aria-current={pathname === "/settings" ? "page" : undefined}
                     isActive={pathname === "/settings"}
                     render={<Link search={query} to="/settings" />}
-                    tooltip="Settings"
+                    tooltip={shellText("settings")}
                   >
                     <SettingsIcon />
-                    <span>Settings</span>
+                    <span>{shellText("settings")}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               </SidebarMenu>

@@ -2,8 +2,12 @@ import type { Settings } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { useRoles } from "@overlord/api/prompts/roles";
 import { settingsQuery } from "@overlord/api/settings/query";
+import { NO_VOCAB } from "@overlord/api/vocab";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useLanguage } from "../i18n/language";
+import { translateSettings } from "../i18n/serverText";
+import { vocabQuery } from "../vocab";
 import { rowsVocab } from "./rows";
 import { searchSettings } from "./search";
 import {
@@ -162,7 +166,14 @@ export function useSettingsPage({
   readonly reveal: (section: string, row: string) => void;
 }) {
   const settings = useQuery(settingsQuery(project));
-  const data = settings.data;
+  const language = useLanguage();
+  // Only a French page needs the words: it puts the workspace's terms back into overlordd's texts.
+  const vocab = useQuery({ ...vocabQuery(project), enabled: language === "fr" }).data ?? NO_VOCAB;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a text is read in the current language, so a change of it redoes the page's texts.
+  const data = useMemo(
+    () => (settings.data === undefined ? undefined : translateSettings(settings.data, vocab)),
+    [settings.data, vocab, language],
+  );
   const sections = useMemo(() => (data === undefined ? [] : settingsSections(data)), [data]);
   const changed = useMemo(() => (data === undefined ? [] : changedRows(data)), [data]);
   const ids = paneIds(sections, changed.length > 0 || section === CHANGED);

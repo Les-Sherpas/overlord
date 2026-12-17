@@ -32,6 +32,7 @@ export function PrimaryControl({
   return (
     <>
       <a
+        // i18n-ignore: an ARIA token
         aria-current={current ? "true" : undefined}
         aria-describedby={describedBy}
         className={PRIMARY}

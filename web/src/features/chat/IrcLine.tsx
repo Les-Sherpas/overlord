@@ -2,6 +2,7 @@ import { IrcNamesContext } from "@overlord/core/chat/ircNames";
 import { ArrowDownLeftIcon, ArrowUpRightIcon } from "lucide-react";
 import { type ReactNode, use } from "react";
 import { EVENT_PROSE, EventLine } from "./EventLine";
+import { transcriptText } from "./transcript.i18n";
 
 /** The longest excerpt kept, in characters; the line's width cuts it again with an ellipsis when it is narrower. */
 export const EXCERPT_MAX = 160;
@@ -54,8 +55,7 @@ export function IrcLine({
       lead={
         <>
           <span className="sr-only">
-            Message from {from} to {to}
-            {excerpt === "" ? "" : ":"}
+            {transcriptText(excerpt === "" ? "ircFrom" : "ircFromExcerpt", { from, to })}
           </span>
           <span aria-hidden="true">
             {from} → {to}

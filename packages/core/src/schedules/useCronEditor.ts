@@ -16,6 +16,7 @@ import {
   parseFields,
   presetOf,
 } from "./cronFields";
+import { cronEditorText } from "./useCronEditor.i18n";
 
 /** How many fire times the editor previews. */
 export const PREVIEW_RUNS = 5;
@@ -76,7 +77,7 @@ export function useScheduleEditor({
     onMutate: () => undefined,
     onRefreshed: () => undefined,
     onWritten: () => {
-      announce(`${row.label} schedule saved, applies now.`);
+      announce(cronEditorText("saved", { label: row.label }));
       onSaved();
     },
   });

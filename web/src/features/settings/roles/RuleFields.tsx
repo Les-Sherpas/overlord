@@ -6,11 +6,7 @@ import { Button } from "@/components/ui/button";
 import { NATIVE_SELECT } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { FIELD } from "./partFields";
-
-const KIND_LABEL: Readonly<Record<ExampleKindV1, string>> = {
-  fail: "Fail: the rule broken",
-  pass: "Pass: the rule followed",
-};
+import { ruleFieldsText } from "./RuleFields.i18n";
 
 /** A rule's text, examples and place as typed: the editor of a rule and of a new one. */
 export function RuleFields({
@@ -40,7 +36,7 @@ export function RuleFields({
     <div className="flex flex-col gap-2">
       <Textarea
         aria-describedby={describedBy}
-        aria-label={`${label}: text`}
+        aria-label={ruleFieldsText("text", { label })}
         className={FIELD}
         onChange={(e) => setDraft({ ...draft, text: e.target.value })}
         spellCheck={false}
@@ -48,7 +44,7 @@ export function RuleFields({
       />
       <div className="flex flex-col gap-1 text-xs">
         <label className="text-muted-foreground" htmlFor={placeId}>
-          Read in the part
+          {ruleFieldsText("readIn")}
         </label>
         <select
           className={cn(NATIVE_SELECT, "max-w-xs")}
@@ -69,19 +65,17 @@ export function RuleFields({
         </select>
       </div>
       <fieldset className="flex flex-col gap-2">
-        <legend className="mb-1 text-muted-foreground text-xs">
-          Examples, optional: one pass and one fail are recommended.
-        </legend>
+        <legend className="mb-1 text-muted-foreground text-xs">{ruleFieldsText("examples")}</legend>
         {draft.examples.map((example, i) => (
           // An example has no id of its own: its place in the list is its identity while it is typed.
           // biome-ignore lint/suspicious/noArrayIndexKey: see above
           <div className="flex items-start gap-2" key={i}>
             <div className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
               <span aria-hidden="true" className="text-muted-foreground">
-                {KIND_LABEL[example.kind]}
+                {ruleFieldsText(example.kind)}
               </span>
               <Textarea
-                aria-label={KIND_LABEL[example.kind]}
+                aria-label={ruleFieldsText(example.kind)}
                 className="field-sizing-content min-h-10 font-mono text-xs"
                 onChange={(e) => setExample(i, e.target.value)}
                 spellCheck={false}
@@ -89,7 +83,9 @@ export function RuleFields({
               />
             </div>
             <Button
-              aria-label={`Remove the ${example.kind} example ${i + 1}`}
+              aria-label={ruleFieldsText(example.kind === "pass" ? "removePass" : "removeFail", {
+                n: i + 1,
+              })}
               className="mt-5"
               onClick={() =>
                 setDraft({ ...draft, examples: draft.examples.filter((_, j) => j !== i) })
@@ -97,16 +93,16 @@ export function RuleFields({
               size="sm"
               variant="ghost"
             >
-              Remove
+              {ruleFieldsText("remove")}
             </Button>
           </div>
         ))}
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => add("pass")} size="sm" variant="outline">
-            Add a pass example
+            {ruleFieldsText("addPass")}
           </Button>
           <Button onClick={() => add("fail")} size="sm" variant="outline">
-            Add a fail example
+            {ruleFieldsText("addFail")}
           </Button>
         </div>
       </fieldset>

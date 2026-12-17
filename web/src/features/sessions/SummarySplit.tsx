@@ -26,6 +26,7 @@ import {
   useState,
 } from "react";
 import { useStoredSizes } from "@/lib/storage";
+import { sessionsText } from "./sessions.i18n";
 
 /** The split's state: the elements it measures, the height chosen (null: fit, capped at 45%) and what is drawn. */
 export type SummarySplit = {
@@ -178,12 +179,12 @@ export function SplitHandle({ split }: { readonly split: SummarySplit }) {
       {/* biome-ignore lint/a11y/useSemanticElements: a draggable split has no element of its own; `separator` is its ARIA role. */}
       <div
         aria-controls={split.paneId}
-        aria-label="Resize the summary"
+        aria-label={sessionsText("resizeSummary")}
         aria-orientation="horizontal"
         aria-valuemax={percentOfPanel(summaryMaxPx(split.total), split.total)}
         aria-valuemin={percentOfPanel(SUMMARY_MIN_PX, split.total)}
         aria-valuenow={percentOfPanel(split.current, split.total)}
-        aria-valuetext={`${split.current} pixels`}
+        aria-valuetext={sessionsText("pixels", { n: split.current })}
         className="group absolute inset-x-0 -top-1 z-float flex h-2 cursor-row-resize touch-none items-center justify-center outline-none focus-visible:bg-ring"
         data-testid="summary-handle"
         onKeyDown={onKeyDown}

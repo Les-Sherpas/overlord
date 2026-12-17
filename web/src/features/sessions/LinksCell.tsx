@@ -1,9 +1,10 @@
 import type { TaskLink } from "@overlord/api/client/types.gen";
-import { type LinkChip, type LinkCi, linkChip, NO_LINKS } from "@overlord/core/sessions/links";
+import { type LinkChip, type LinkCi, linkChip, noLinksText } from "@overlord/core/sessions/links";
 import { cn } from "cn";
 import { CircleDashedIcon } from "lucide-react";
 import { CopyText } from "@/components/CopyText";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { sessionsText } from "./sessions.i18n";
 
 /**
  * The CI verdict as a 6px dot, told apart by shape as well as colour: failed and passed filled, still running a hollow
@@ -43,10 +44,12 @@ function Chip({ chip }: { readonly chip: LinkChip }) {
                 target="_blank"
               >
                 {chip.label}
-                <span className="sr-only">(opens in a new tab)</span>
+                <span className="sr-only">{sessionsText("newTab")}</span>
               </a>
             )}
-            {chip.slot === null ? null : <CopyText label="merge slot" text={chip.slot} />}
+            {chip.slot === null ? null : (
+              <CopyText label={sessionsText("mergeSlot")} text={chip.slot} />
+            )}
             <span className="sr-only">{chip.words}</span>
           </span>
         }
@@ -71,11 +74,11 @@ export function LinksCell({ links }: { readonly links: readonly TaskLink[] }) {
                 aria-hidden="true"
                 className="size-3.5 shrink-0 text-subtle-foreground"
               />
-              <span className="sr-only">{NO_LINKS}</span>
+              <span className="sr-only">{noLinksText()}</span>
             </span>
           }
         />
-        <TooltipContent>{NO_LINKS}</TooltipContent>
+        <TooltipContent>{noLinksText()}</TooltipContent>
       </Tooltip>
     );
   }

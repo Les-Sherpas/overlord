@@ -1,20 +1,20 @@
 import { useSessionThinking, useSetThinking } from "@overlord/api/chat/writes";
 import { zThinkingBody } from "@overlord/api/client/zod.gen";
 import { messageOf } from "@overlord/api/errors";
+import { chatText } from "./chat.i18n";
 
 /** The agent's levels as the owner reads them; any other level shows as the agent names it. */
-const LEVEL_WORDS: Readonly<Record<string, string>> = {
-  auto: "auto",
-  high: "high",
-  low: "low",
-  medium: "medium",
-  minimal: "minimal",
-  off: "off",
-  xhigh: "extra high",
-};
-
 export function levelWord(level: string): string {
-  return LEVEL_WORDS[level] ?? level;
+  const key = {
+    auto: "thinkingAuto",
+    high: "thinkingHigh",
+    low: "thinkingLow",
+    medium: "thinkingMedium",
+    minimal: "thinkingMinimal",
+    off: "thinkingOff",
+    xhigh: "thinkingXhigh",
+  }[level];
+  return key === undefined ? level : chatText(key as "thinkingAuto");
 }
 
 /** The session's thinking level, the levels its live model offers, and `POST /thinking` to pick another. */

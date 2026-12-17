@@ -2,8 +2,10 @@ import type { AskJson } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
 import type { DashboardItem } from "../dashboard/items";
 import { quickChoices } from "../home/needs";
+import { inLanguage } from "../i18n/language";
 import { AGE_STEP_MS, useNowEvery } from "../now";
-import { agoPast } from "../time";
+import { instant, spanShort } from "../time";
+import { questionItemsText } from "./useQuestionItems.i18n";
 import { useQuestionsWaiting } from "./useQuestionsWaiting";
 import {
   askerName,
@@ -16,8 +18,10 @@ import {
 
 /** How long something has waited, as a fact says it: `waiting 2h`; empty for an unknown instant. */
 function waitingFor(at: string | null, now: number): string | null {
-  const age = agoPast(at, now);
-  return age === "" ? null : `waiting ${age.replace(/ ago$/u, "")}`;
+  const ms = instant(at);
+  return ms === null
+    ? null
+    : questionItemsText("waiting", { span: spanShort(Math.max(0, now - ms)) });
 }
 
 const facts = (...lines: readonly (string | null)[]) =>
@@ -31,13 +35,19 @@ export function askItem(
   now: number,
 ): DashboardItem {
   const choices = quickChoices(ask.html);
-  return {
+  const read = () => ({
     facts: facts(
-      `${askerName(ask.session, main, vocab)} asks`,
+      questionItemsText("asks", { asker: askerName(ask.session, main, vocab) }),
       waitingFor(ask.created, now),
-      choices === null ? null : `choices: ${choices.map((c) => c.label).join(" / ")}`,
+      choices === null
+        ? null
+        : questionItemsText("choices", { list: choices.map((c) => c.label).join(" / ") }),
     ),
+  });
+  return {
+    ...read(),
     kind: "question",
+    quoted: inLanguage("en", read).facts,
     ref: askRef(ask),
     title: askProse(ask.html),
   };
@@ -58,9 +68,17 @@ export function approvalItem(
     readonly now: number;
   },
 ): DashboardItem {
+  const read = () =>
+    facts(
+      questionItemsText("asks", { asker }),
+      waitingFor(requested, now),
+      approval.command,
+      approval.why,
+    );
   return {
-    facts: facts(`${asker} asks`, waitingFor(requested, now), approval.command, approval.why),
+    facts: read(),
     kind: "approval",
+    quoted: inLanguage("en", read),
     ref,
     title: approval.title,
   };

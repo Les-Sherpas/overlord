@@ -5,6 +5,8 @@
  * value that passes can be written into a custom property without opening a way out of the declaration.
  */
 
+import { colourText } from "./colour.i18n";
+
 const MAX_LENGTH = 64;
 const HEX = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/iu;
 const FUNCTION = /^(rgba?|hsla?|oklch)\(([0-9a-z.%\s,/+-]*)\)$/iu;
@@ -13,7 +15,7 @@ const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:%|deg)?$/iu;
 /** Why `value` is not a colour literal; null when it is one. */
 export function colourFault(value: string): string | null {
   if (value.length > MAX_LENGTH) {
-    return `longer than ${MAX_LENGTH} characters`;
+    return colourText("longerThan", { max: MAX_LENGTH });
   }
   const text = value.trim();
   if (HEX.test(text)) {
@@ -21,11 +23,11 @@ export function colourFault(value: string): string | null {
   }
   const call = FUNCTION.exec(text);
   if (call === null) {
-    return "not a hex colour or an rgb(), hsl() or oklch() literal";
+    return colourText("notLiteral");
   }
   const parts = (call[2] ?? "").trim().split(/[\s,/]+/u);
   if (parts.length < 3 || parts.length > 4 || !parts.every((part) => NUMBER.test(part))) {
-    return `${call[1]?.toLowerCase()}() takes 3 or 4 plain numbers`;
+    return colourText("takesNumbers", { name: call[1]?.toLowerCase() ?? "" });
   }
   return null;
 }

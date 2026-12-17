@@ -23,6 +23,7 @@ import { useMediaQuery } from "@/lib/media";
 import { panelColumns } from "./columns";
 import { Pulse } from "./Pulse";
 import { TicketPanel } from "./TicketPanel";
+import { ticketsPageText } from "./TicketsPage.i18n";
 
 /** The table's view with nothing in its URL: the open tickets, then the closed ones (folded), in order. */
 export const TICKETS_VIEW: View = {
@@ -108,14 +109,14 @@ export function TicketsPage({
             }
             variant="outline"
           >
-            Open the {word(vocab, "main-session")}'s chat
+            {ticketsPageText("openChat", { main: word(vocab, "main-session") })}
           </Button>
         ),
-      description: <>Ask the {word(vocab, "main-session")} in chat for what you want done.</>,
+      description: ticketsPageText("emptyDescription", { main: word(vocab, "main-session") }),
       icon: <ListTodoIcon />,
-      title: `No ${tickets} yet`,
+      title: ticketsPageText("emptyTitle", { tickets }),
     },
-    groups: [{ id: "band", label: "Open or closed" }],
+    groups: [{ id: "band", label: ticketsPageText("band") }],
     label: title,
     name: "tasks",
     noun: (n) => word(vocab, "ticket", { count: n }),
@@ -125,14 +126,14 @@ export function TicketsPage({
       current: shown,
       attention: attentionOf,
       flash: (r) => (r.from === undefined ? undefined : shapeTone(stateShape(r))),
-      hint: () => "Show its panel",
+      hint: () => ticketsPageText("showPanel"),
       link: (r) => ticketLink(r.subject.slug),
     },
     rows,
     toolbarOptions: {
       // On a phone the Filter button folds into View, so the title fits beside the toolbar, the bell and the dock's button.
       filterInView: true,
-      searchLabel: `/ search ${tickets}`,
+      searchLabel: ticketsPageText("search", { tickets }),
     },
     view,
   });

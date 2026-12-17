@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { artifactsText } from "./artifacts.i18n";
 
 /** How long the first press stays armed before the button goes back to "End review". */
 export const END_REVIEW_CONFIRM_MS = 4000;
@@ -24,12 +25,13 @@ export function EndReviewButton({
     const timer = window.setTimeout(() => setArmed(false), END_REVIEW_CONFIRM_MS);
     return () => window.clearTimeout(timer);
   }, [armed]);
-  let words = "End review";
+  let words = artifactsText("endReview");
   if (pending) {
-    words = "Ending…";
+    words = artifactsText("ending");
   } else if (armed) {
-    words = "End review?";
+    words = artifactsText("endReviewConfirm");
   }
+  const variant = armed ? "destructive" : "ghost";
   return (
     <Button
       disabled={pending}
@@ -43,7 +45,7 @@ export function EndReviewButton({
         }
       }}
       size="sm"
-      variant={armed ? "destructive" : "ghost"}
+      variant={variant}
     >
       {words}
     </Button>

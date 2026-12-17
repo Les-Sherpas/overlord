@@ -24,6 +24,7 @@ import { StateChip } from "./StateChip";
 import { Stopped } from "./Stopped";
 import { TaskLink } from "./TaskLink";
 import { Transcript } from "./Transcript";
+import { transcriptText } from "./transcript.i18n";
 import { transcriptDepths } from "./transcriptDepths";
 
 /**
@@ -125,7 +126,10 @@ export function SessionChat({
         {...(phone && task !== null
           ? {
               back: {
-                label: `Back to ${word(words, "ticket")} ${task.title}`,
+                label: transcriptText("backTo", {
+                  ticket: word(words, "ticket"),
+                  title: task.title,
+                }),
                 onBack: () => void router.navigate(ticketLink(task.slug, project)),
               },
             }
@@ -184,10 +188,10 @@ export function SessionChat({
       {chat.error === null || stopped ? null : (
         <Alert variant="destructive">
           <CircleAlertIcon />
-          <AlertTitle>The conversation didn't load</AlertTitle>
+          <AlertTitle>{transcriptText("loadFailed")}</AlertTitle>
           <AlertDescription>
             <p>{chat.error}</p>
-            <p>Trying again every few seconds.</p>
+            <p>{transcriptText("retrying")}</p>
           </AlertDescription>
         </Alert>
       )}
@@ -201,10 +205,10 @@ export function SessionChat({
           details={details}
           empty={
             stopped
-              ? `${session} isn't running, so it takes no message for now.`
+              ? transcriptText("stoppedEmpty", { session })
               : isMain
-                ? `Write to ${session} below to start the conversation.`
-                : `Its work comes from the ${word(words, "main-session")}; a message you write below goes straight to ${session}.`
+                ? transcriptText("writeTo", { session })
+                : transcriptText("fromMain", { main: word(words, "main-session"), session })
           }
           dismiss={dismiss}
           history={chat.history}

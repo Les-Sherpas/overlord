@@ -235,6 +235,7 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
     (
         Section::Panel,
         &[
+            id("panel.language"),
             id("navigator.titles"),
             id("panel.section.roles"),
             id("panel.section.pins"),

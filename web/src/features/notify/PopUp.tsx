@@ -1,4 +1,4 @@
-import { KIND_WORD, type NoticeEntry, popOf } from "@overlord/core/notify/notify";
+import { kindWord, type NoticeEntry, popOf } from "@overlord/core/notify/notify";
 import { cn } from "cn";
 import { XIcon } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
@@ -7,6 +7,7 @@ import { createListeners } from "@/lib/listeners";
 import { notifications, useNotifications } from "@/lib/notify";
 import { Details } from "./Details";
 import { KIND_BORDER, KIND_TONE, NoticeMark } from "./NoticeMark";
+import { notifyUiText } from "./notify.i18n";
 import { useSwipe } from "./useSwipe";
 
 /**
@@ -37,7 +38,7 @@ export function NoPopUpOverChat() {
 /** The pop-up's kind line: what it is, and whose ("FAILED · ACCOUNT", "NEEDS YOU · PUZZLEDCARSON"). */
 function kindLine(entry: NoticeEntry): string {
   const { notice } = entry;
-  return `${KIND_WORD[notice.kind]} · ${notice.kind === "decision" ? (notice.session ?? notice.area) : notice.area}`;
+  return `${kindWord(notice.kind)} · ${notice.kind === "decision" ? (notice.session ?? notice.area) : notice.area}`;
 }
 
 /** Its buttons, at most two: running one answers the pop-up (a decision is gone, a failure kept read in the centre). */
@@ -126,7 +127,7 @@ export function PopUp() {
           {kindLine(entry)}
         </span>
         <Button
-          aria-label={`Dismiss ${notice.title}, keep it in notifications`}
+          aria-label={notifyUiText("dismissKeep", { title: notice.title })}
           className="row-span-2 text-muted-foreground"
           onClick={() => notifications.dismiss(entry.id)}
           size="icon"
@@ -163,7 +164,7 @@ export function PopUp() {
             onClick={() => notifications.skip()}
             type="button"
           >
-            +{shown.more} more
+            {notifyUiText("more", { n: shown.more })}
           </button>
         )}
       </div>

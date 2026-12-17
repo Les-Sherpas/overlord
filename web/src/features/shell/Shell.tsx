@@ -23,6 +23,7 @@ import { NotifyShell } from "@/features/notify/NotifyShell";
 import { ProcessCount } from "@/features/processes/ProcessCount";
 import { QuestionsButton } from "@/features/questions/QuestionsButton";
 import { Usage } from "@/features/usage/Usage";
+import { useFollowPanelLanguage } from "@/lib/language";
 import { checkForNewBuild } from "@/pwa";
 import { asksWord } from "./asksWord";
 import { Footer } from "./Footer";
@@ -33,6 +34,7 @@ import { DOT } from "./railIndicators";
 import { RailIcon, SidebarRailPanel } from "./SidebarRailPanel";
 import { StatusStrip } from "./StatusStrip";
 import { useOpenSettings } from "./settingsUrl";
+import { shellText } from "./shell.i18n";
 import { installSteadyTaps } from "./steadyTaps";
 
 /** The rail's mobile sheet is modal: a page change would leave it covering what came. */
@@ -115,7 +117,7 @@ export function TabBar({
   );
   return (
     <nav
-      aria-label="Sections"
+      aria-label={shellText("sections")}
       // One equal column per tab, the Messages' only while the todos are on. Implicit columns, not a template: WebKit
       // kept a column's old width when the template's count changed in place. Gone on touch while the cursor is in the
       // chat's composer box (a button or chip taking focus raises no keyboard), and whenever a keyboard is up
@@ -123,6 +125,7 @@ export function TabBar({
       className="grid shrink-0 auto-cols-[minmax(0,1fr)] grid-flow-col border-t bg-sidebar pb-[env(safe-area-inset-bottom)] md:hidden pointer-coarse:[body:has([data-composer]_textarea:focus)_&]:hidden [:root[data-keyboard]_&]:hidden [&>*+*]:border-l [&>*+*]:border-border-faint"
     >
       <Link
+        // i18n-ignore: an ARIA token
         aria-current={home ? "page" : undefined}
         className={cn(TAB, home && "text-accent-foreground")}
         data-active={home || undefined}
@@ -160,6 +163,7 @@ export function TabBar({
           <Link
             // The page itself is `page`; a page under it (another session's chat under Sessions) is `true`, so the
             // lit tab says it holds where the user is.
+            // i18n-ignore: an ARIA token
             aria-current={pathname === link.to ? "page" : current ? "true" : undefined}
             className={cn(TAB, current && "text-accent-foreground")}
             // Lit on its page and the pages under it, as the rail marks its item.
@@ -207,8 +211,8 @@ export function TabBar({
             />
           ) : null}
         </span>
-        <span className="max-w-full truncate">More</span>
-        {silent ? <span className="sr-only">, overlord isn't answering</span> : null}
+        <span className="max-w-full truncate">{shellText("more")}</span>
+        {silent ? <span className="sr-only">{shellText("notAnsweringShort")}</span> : null}
       </button>
     </nav>
   );
@@ -248,6 +252,7 @@ export function Shell({
   // same key. No poll: the change stream re-reads it, the todos and the sessions when overlordd says they changed, and
   // its state drives the not-answering banner and the footer's dot.
   const stream = useChangeStream(project);
+  useFollowPanelLanguage(project);
   // A stream that comes back after a drop may be a restarted overlordd on a new build: ask for it at once.
   const dropped = useRef(false);
   useEffect(() => {
@@ -291,7 +296,7 @@ export function Shell({
               className="sr-only z-chrome rounded-lg bg-card px-3 py-2 text-sm font-medium shadow-md focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
               href="#page"
             >
-              Skip to the page
+              {shellText("skipToPage")}
             </a>
             <CloseRailOnNavigate />
             <NotifyShell project={project} />
@@ -345,7 +350,7 @@ export function Shell({
                     tabIndex={-1}
                   >
                     {/* A page's bad payload loses the page, not the rail; a new route clears the error. */}
-                    <ErrorBoundary key={pathname} label="page">
+                    <ErrorBoundary key={pathname} label={shellText("pageLabel")}>
                       <CatFloorClaim value={setCatFloor}>{page}</CatFloorClaim>
                     </ErrorBoundary>
                   </div>

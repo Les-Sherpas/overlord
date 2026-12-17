@@ -13,23 +13,24 @@ import {
 } from "@/components/ui/popover";
 import { NodeLine } from "@/features/sessions/NodeBadge";
 import { StatusBadge } from "@/features/sessions/StatusBadge";
-import { NOT_LIVE_WHY } from "./NotLive";
+import { notLiveWhy } from "./NotLive";
 import { TaskLink } from "./TaskLink";
+import { transcriptText } from "./transcript.i18n";
 
 /** What each state means for the owner, in a sentence. */
 function meaning(status: SessionState["status"], vocab: Vocab): string {
   const task = word(vocab, "ticket");
   switch (status) {
     case "working":
-      return "In a turn now.";
+      return transcriptText("meaningWorking");
     case "between":
-      return `Between turns: still assigned a ${task}, no turn running now.`;
+      return transcriptText("meaningBetween", { ticket: task });
     case "idle":
-      return `No ${task}, and no turn running.`;
+      return transcriptText("meaningIdle", { ticket: task });
     case "stalled":
-      return `Its ${task} has an open alert.`;
+      return transcriptText("meaningStalled", { ticket: task });
     case "stopped":
-      return "It takes no work and answers no messages.";
+      return transcriptText("meaningStopped");
     default:
       return status satisfies never;
   }
@@ -78,7 +79,7 @@ export function StateChip({
         {asking ? (
           <Badge className="h-6 gap-1.5 px-2.5 text-xs max-[374px]:px-2" variant="info">
             <MessageCircleQuestionIcon aria-hidden="true" />
-            <span className="max-[374px]:sr-only">Waits on you</span>
+            <span className="max-[374px]:sr-only">{transcriptText("waitsOnYou")}</span>
           </Badge>
         ) : (
           <StatusBadge explained narrow status={state.status} vocab={vocab} />
@@ -89,7 +90,7 @@ export function StateChip({
               aria-hidden="true"
               className="absolute top-1.5 right-0.5 size-2 rounded-full bg-warn-core ring-2 ring-card md:hidden"
             />
-            <span className="sr-only md:hidden">, not live</span>
+            <span className="sr-only md:hidden">{transcriptText("notLiveSr")}</span>
           </>
         ) : null}
       </PopoverTrigger>
@@ -101,13 +102,11 @@ export function StateChip({
           )}
         </p>
         <p>{meaning(state.status, vocab)}</p>
-        {asking ? (
-          <p>It asked you a question and waits for your answer, above the message box.</p>
-        ) : null}
+        {asking ? <p>{transcriptText("askedYou")}</p> : null}
         {why.map((line) => (
           <p key={line}>{line}</p>
         ))}
-        {notLive ? <p>{NOT_LIVE_WHY}</p> : null}
+        {notLive ? <p>{notLiveWhy()}</p> : null}
         {node === null ? null : <NodeLine node={node} now={now} />}
         {state.task === null ? null : (
           <TaskLink
