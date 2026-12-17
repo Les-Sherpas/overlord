@@ -29,7 +29,8 @@
 # OVERLORD_NODE_HUB_ROUTE, how the node reaches the hub: `socks` (the default) through the Mac's SOCKS5 proxy on
 # 127.0.0.1:<OVERLORD_NODE_SOCKS_PORT> (a userspace tailscaled), by compose's hub-forward; `direct` for a Mac on the
 # tailnet itself (Tailscale.app, a TUN tailscaled) with MagicDNS: the hub's name is resolved on the Mac at each `up`
-# (HUB_ADDR in node.env) and hub-forward is not started.
+# (HUB_ADDR in node.env) and hub-forward is not started. The address is read at `up` only: run `overlord-mac-node up`
+# again when the hub's tailnet address changes.
 #
 # OVERLORD_MAC_NODE_UPGRADE (tests only): the command `follow` runs instead of `overlord-mac-node upgrade`, given
 # v<X.Y.Z>.
@@ -176,10 +177,7 @@ write_env() {
     hub_port=$(sed -n 's/^HUB_PORT=//p' "$share/node.env")
   fi
   # socks: the hub's name is hub-forward, on 127.0.0.1 in the node's network namespace.
-  if [ -n "$hub_host" ] && [ "$route" = direct ]; then
-    hub_ip=$(hub_addr "$hub_host")
-    [ -n "$hub_ip" ] || die "$hub_host does not resolve on this Mac: OVERLORD_NODE_HUB_ROUTE=direct needs the Mac on the tailnet with MagicDNS"
-  fi
+  [ -n "$hub_host" ] && [ "$route" = direct ] && hub_ip=$(hub_addr "$hub_host")
   home=$HOME
   replicas=$(expand "$(setting OVERLORD_NODE_REPLICA_HOME)")
   replicas=${replicas:-$HOME/.overlord/home}
@@ -205,6 +203,8 @@ write_env() {
     echo "HUB_ADDR=$hub_ip"
   } >"$share/node.env.new"
   mv -f "$share/node.env.new" "$share/node.env"
+  # After the write: a join has used its code by now, and the hub it names must survive for the next `up`.
+  [ -n "$hub_ip" ] || die "$hub_host does not resolve on this Mac: OVERLORD_NODE_HUB_ROUTE=direct needs the Mac on the tailnet with MagicDNS; \`overlord-mac-node up\` once it does"
 }
 
 # The named volume, owned by the image's overlord user (an empty volume takes root's /var/lib/overlord).
@@ -235,6 +235,8 @@ up() {
   mkdir -p "$upgrade/queue"
   prepare_volume "$img"
   if [ "$(hub_route)" = direct ]; then
+    # An older release's compose.yml ignores HUB_ADDR and would leave the hub's name on a forwarder this starts at 0.
+    grep -q 'HUB_ADDR' "$share/compose.yml" || die "the installed compose.yml predates OVERLORD_NODE_HUB_ROUTE=direct: pull a release that has it"
     compose up -d --remove-orphans --scale hub-forward=0
   else
     compose up -d --remove-orphans
@@ -283,6 +285,7 @@ join() {
     || die "$central is not OVERLORD_NODE_CENTRAL in $conf/config"
   img=$(image)
   [ -n "$img" ] || die "no $share/images.env: \`overlord-mac-node pull <tag>\` first"
+  hub_route >/dev/null # a bad route stops here, before the code is used
   prepare_volume "$img"
   as_overlord "$img" /opt/overlord/bin/overlord node join "$central" "$code"
   hub=$(as_overlord "$img" python3 -c 'import json, sys, urllib.parse as u

@@ -166,6 +166,8 @@ describe("overlord-mac-node up", () => {
     mkdirSync(share(), { recursive: true });
     writeFileSync(join(share(), "images.env"), "OVERLORD_SERVER_IMAGE=r/overlord-server@sha256:00\n");
     writeFileSync(join(share(), "node.env"), "HUB_HOST=hub.tail.example\nHUB_PORT=8080\n");
+    // This release's compose.yml, which `pull` installs (the route tests run against the real file).
+    writeFileSync(join(share(), "compose.yml"), readFileSync(join(DIR, "compose.yml")));
     socket(secretive);
     socket(join(home, ".local/state/overlord-mac-helper/helper.sock"));
   }
@@ -203,6 +205,18 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
     const run = up();
     expect(run.status).toBe(1);
     expect(run.stderr.toString()).toContain("hub.tail.example does not resolve on this Mac");
+    expect(composeUps()).toHaveLength(0);
+    // The hub of the enrollment survives, for the `up` that follows once the Mac resolves it.
+    expect(nodeEnv()).toContain("HUB_HOST=hub.tail.example\nHUB_PORT=8080\nHUB_ADDR=\n");
+  });
+
+  it("direct: stops before compose when the installed compose.yml predates the route", () => {
+    joined("OVERLORD_NODE_HUB_ROUTE=direct\n");
+    writeFileSync(join(share(), "compose.yml"), "services: {}\n");
+    script("dscacheutil", "echo 'ip_address: 100.64.0.7'");
+    const run = up();
+    expect(run.status).toBe(1);
+    expect(run.stderr.toString()).toContain("predates OVERLORD_NODE_HUB_ROUTE=direct");
     expect(composeUps()).toHaveLength(0);
   });
 

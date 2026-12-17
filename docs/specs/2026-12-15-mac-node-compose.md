@@ -21,7 +21,7 @@ socket). Runbook: `docs/plans/2026-12-15-mac-node-compose-runbook.md`.
 | Sessions `--on <mac>`: omp, the user's files, Touch ID | Sessions run in the container; the user's home is bind-mounted at its own path, grants and confirms go through the helper |
 | Sesame step-up through Secretive's agent socket | The socket bind-mounted into the container (OrbStack forwards host Unix sockets); `SESAME_STEP_UP_AGENT=/run/secretive/socket.ssh` |
 | `ssh`/`git` with the Mac's agent | OrbStack's `/run/host-services/ssh-auth.sock` |
-| Mimic hub through the Mac's userspace tailscaled (SOCKS5 127.0.0.1:1057, socat forwarder on a lo0 alias) | A `hub-forward` service in the node's network namespace: socat 1.8 on 127.0.0.1:<hub port> → SOCKS5 `host.docker.internal:1057`. The Mac's tailscaled job stays; the lo0 alias and the Mac's socat go |
+| Mimic hub through the Mac's userspace tailscaled (SOCKS5 127.0.0.1:1057, socat forwarder on a lo0 alias) | A `hub-forward` service in the node's network namespace: socat 1.8 on 127.0.0.1:<hub port> → SOCKS5 `host.docker.internal:1057`. The Mac's tailscaled job stays; the lo0 alias and the Mac's socat go. A Mac on the tailnet itself (Tailscale.app, a TUN tailscaled): `OVERLORD_NODE_HUB_ROUTE=direct`, no forwarder (§3) |
 | Self-upgrade: `Install::Opt` darwin-arm64 tarball, the upgrade LaunchAgent, Overlord.app, the cask, first install (#181, #182) | The node still follows its central (§4): `Install::Container` hands the central's release to the Mac's follow job, which runs `overlord-mac-node upgrade v<X.Y.Z>` (ECR login through the broker, cosign verify, digest pin, `up -d`, as `overlord-stack` does on a server) |
 | `cfg(target_os = "macos")` in `doctor/host.rs`, `processes/loop_.rs` (host sampler), `terminal` (zsh default), `upgrade/release.rs` (Keychain token), `upgrade/source.rs`, `node/follow.rs`, `node/approval.rs`, `local_approval.rs`, `platform.rs` | Deleted with the macOS build (§6, second pull request) |
 | `crates/overlord-app` (Overlord.app's executable), `packaging/macos/`, `packaging/homebrew/`, `packaging/release/{developer-id-sign,notarize,vault-helper}.sh`, `scripts/ci/macos-*`, release jobs `macos` and `tap`, publish's macOS files, `scripts/gha-trust.test.ts`'s notarise checks, pr.yml's macOS type-check (#192) | Deleted (§6) |
@@ -142,8 +142,10 @@ lists the index digest. The chrome and ecluse images stay amd64.
   names `overlord-mac-helper` instead of `overlord-vault-helper`; the Keychain asks once (§5.3).
 - `node exec` runs Linux: `sw_vers` and macOS tools are gone from its read-only allowlist's reach; `ansible-playbook`
   runs as `uvx --from ansible-core ansible-playbook`.
-- Upgrades need OrbStack, the Mac's follow job and the broker (through the Mac's tailnet proxy); a Mac asleep when the
-  central upgrades catches up on its next connection.
+- Upgrades need OrbStack, the Mac's follow job and the broker (through the Mac's tailnet proxy, or the tailnet itself
+  on a direct Mac); a Mac asleep when the central upgrades catches up on its next connection.
+- A direct Mac reads the hub's address at each `up` (an upgrade is one): run `overlord-mac-node up` after the hub's
+  tailnet address changes.
 - The Secretive socket and the 1Password agent's live in app containers; OrbStack documents that the 1Password agent's
   socket does not forward. If Secretive's does not either, the fix is a second LaunchAgent bridging it with
   `nc -U` (macOS's own), on the same pattern as the helper.
