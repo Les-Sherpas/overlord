@@ -2,6 +2,36 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [13.4.0](https://github.com/Les-Sherpas/overlord/compare/v13.3.0...v13.4.0) (2026-12-17)
+
+
+### Features
+
+* **chat:** ask and card questions only in the Questions list ([#266](https://github.com/Les-Sherpas/overlord/issues/266)) ([e41af66](https://github.com/Les-Sherpas/overlord/commit/e41af667d6eda9159adca1c79d02664e27c4848f))
+* **chat:** Cite goes straight to the composer, and a Spin-off fork chat ([#284](https://github.com/Les-Sherpas/overlord/issues/284)) ([2cc6c29](https://github.com/Les-Sherpas/overlord/commit/2cc6c29358c8852c0fbb6ee8565764859eaf4e60))
+* **idleness:** slice E, the declaration eval ([#277](https://github.com/Les-Sherpas/overlord/issues/277)) ([04a640e](https://github.com/Les-Sherpas/overlord/commit/04a640e9855f39ea894f4a8358de85bad61da026))
+* **idleness:** slice F foundation (task_deps, blockers, cases, records) ([#263](https://github.com/Les-Sherpas/overlord/issues/263)) ([7b73afb](https://github.com/Les-Sherpas/overlord/commit/7b73afbe7a46cf532b34d7627bb6f7a755d2faa5))
+* **idleness:** slice G1 end-of-turn gate, 4b ladder, swarm-side cards ([#272](https://github.com/Les-Sherpas/overlord/issues/272)) ([6dd0879](https://github.com/Les-Sherpas/overlord/commit/6dd08795b86e005d6ea52c2c90e15ae64995232c))
+* **idleness:** slice G2 — supervisor, review rule, autoclose ([#276](https://github.com/Les-Sherpas/overlord/issues/276)) ([c7746a8](https://github.com/Les-Sherpas/overlord/commit/c7746a8e75e9fd2b0544f45d0538f090d51c2dd1))
+* **idleness:** slice Q, workers raise their own questions ([#271](https://github.com/Les-Sherpas/overlord/issues/271)) ([f0dbaa4](https://github.com/Les-Sherpas/overlord/commit/f0dbaa44f363ab9f24a679cd9a3e5a29d31fb205))
+* **idleness:** slice R1, retire subject_wait ([#279](https://github.com/Les-Sherpas/overlord/issues/279)) ([c72bf39](https://github.com/Les-Sherpas/overlord/commit/c72bf397181b5a2d54931546d0042823a302c27a))
+* **idleness:** slice R2, teach the verbs and harden the prompts ([#285](https://github.com/Les-Sherpas/overlord/issues/285)) ([60526c2](https://github.com/Les-Sherpas/overlord/commit/60526c25c0cc820fac42acd38130c7e88cee7f1e))
+* **idleness:** slice U, web ([#270](https://github.com/Les-Sherpas/overlord/issues/270)) ([38460af](https://github.com/Les-Sherpas/overlord/commit/38460af41d3d9baaac1f85b99aca0ffd5267dbed))
+* **idleness:** slice V, the verbs ([#275](https://github.com/Les-Sherpas/overlord/issues/275)) ([c264ca4](https://github.com/Les-Sherpas/overlord/commit/c264ca4721721dd83ad24f32a785616dedc1005b))
+* **idleness:** slice W engine (blockers pass, readers, probes) ([#274](https://github.com/Les-Sherpas/overlord/issues/274)) ([0ae1a00](https://github.com/Les-Sherpas/overlord/commit/0ae1a008d9cdf519366391546127652536e2f7a5))
+* **mac-node:** OVERLORD_NODE_HUB_ROUTE=direct for a Mac on the tailnet ([#273](https://github.com/Les-Sherpas/overlord/issues/273)) ([172dfcf](https://github.com/Les-Sherpas/overlord/commit/172dfcf824011d81dd2c07249b0c08e3382311c6))
+* **omp:** run the Les Sherpas omp 19.7.0-spare.2, mid-session MCP mounts apply at once ([#267](https://github.com/Les-Sherpas/overlord/issues/267)) ([b28903b](https://github.com/Les-Sherpas/overlord/commit/b28903b0b94255f36cc29d2e09ef7d3b6d4d2ca6))
+* **server:** aws CLI, Session Manager plugin, aws-admin-run and k3s-shell in the server image ([#282](https://github.com/Les-Sherpas/overlord/issues/282)) ([dd6445f](https://github.com/Les-Sherpas/overlord/commit/dd6445f3c62014d3b87300264d36432061f8bbbf))
+
+
+### Bug Fixes
+
+* **idleness:** watcher blocked from records, documentalist self-close respects records ([#286](https://github.com/Les-Sherpas/overlord/issues/286)) ([d1a2a96](https://github.com/Les-Sherpas/overlord/commit/d1a2a965613e9182cb99ca69e890285604a23a05))
+* **idleness:** wave-2 follow-ups (refusal card, autoclose, ticket asks) ([#283](https://github.com/Les-Sherpas/overlord/issues/283)) ([00adf37](https://github.com/Les-Sherpas/overlord/commit/00adf37e1facbd75b0a2af9bf43611b284fd13c1))
+* **merge:** a land refused with an unreadable reply names GitHub's status ([#278](https://github.com/Les-Sherpas/overlord/issues/278)) ([5c52289](https://github.com/Les-Sherpas/overlord/commit/5c52289940245ea49d8987baa92b1685f8c9d560))
+* **merge:** the land waits for the base's required checks before it merges ([#281](https://github.com/Les-Sherpas/overlord/issues/281)) ([9584ccd](https://github.com/Les-Sherpas/overlord/commit/9584ccdba2c304e8bdc26eff7ae15ecfc7180250))
+* **release:** keep a release a prerelease until its images are published ([#269](https://github.com/Les-Sherpas/overlord/issues/269)) ([1d122e0](https://github.com/Les-Sherpas/overlord/commit/1d122e08c9f097828cf81d066d4598c46211e48a))
+
 ## [13.3.0](https://github.com/Les-Sherpas/overlord/compare/v13.2.0...v13.3.0) (2026-12-17)
 
 
