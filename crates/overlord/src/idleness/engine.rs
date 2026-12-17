@@ -39,7 +39,7 @@ use crate::store::task_links::{LinkState, links_of, primary_pr};
 use crate::store::tickets::{self, Ticket, record_of};
 use crate::swarm::Swarm;
 use crate::swarm::pr_facts::PR_TTL_SECONDS;
-use crate::swarm::waiting_on::{WaitingKind, waiting_on, waiting_on_one};
+use crate::swarm::waiting_on::{WaitingKind, waiting_on};
 use crate::swarm::waits::Ship;
 
 /// Where a merge slot stands, for `wait-pr-merged`.
@@ -461,10 +461,11 @@ fn raise_derived(s: &Swarm, key: &str, all: &[Ticket], now: f64) -> Result<(), E
     Ok(())
 }
 
-/// The pull request number a `…/pull/<n>` URL names.
-fn pr_number(url: &str) -> Option<i64> {
-    let (_, n) = url.trim_end_matches('/').rsplit_once("/pull/")?;
-    n.parse().ok()
+/// `(o/r, n)` of `https://github.com/o/r/pull/<n>`, the repository lowercased as `task_links` stores it.
+fn pr_ref(url: &str) -> Option<(String, i64)> {
+    let rest = url.trim_end_matches('/').split_once("github.com/")?.1;
+    let (repo, n) = rest.rsplit_once("/pull/")?;
+    Some((repo.to_lowercase(), n.parse().ok()?))
 }
 
 /// `o/r` of `https://github.com/o/r/actions/runs/<id>`.
@@ -480,7 +481,6 @@ async fn read_facts(
     key: &str,
     card: &BlockerRow,
     case: &Case,
-    now: f64,
 ) -> Result<CaseFacts, Error> {
     let mut facts = CaseFacts {
         slug: card.slug.clone(),
@@ -491,14 +491,14 @@ async fn read_facts(
     match case {
         Case::PrChecksDone => {
             let db = s.db();
-            let number = match target.and_then(pr_number) {
-                Some(n) => Some(n),
-                None => primary_pr(&db, key, &card.slug)?.map(|(_, n)| n),
+            let pr = match target.and_then(pr_ref) {
+                Some(pr) => Some(pr),
+                None => primary_pr(&db, key, &card.slug)?,
             };
-            let link = match number {
-                Some(n) => links_of(&db, key, &card.slug)?
+            let link = match pr {
+                Some((repo, n)) => links_of(&db, key, &card.slug)?
                     .into_iter()
-                    .find(|l| l.pr == Some(n)),
+                    .find(|l| l.pr == Some(n) && l.repo.eq_ignore_ascii_case(&repo)),
                 None => None,
             };
             if let Some(link) = link {
@@ -524,10 +524,12 @@ async fn read_facts(
         Case::TrunkChecksDone => {
             let merged = {
                 let db = s.db();
-                let number = target.and_then(pr_number);
+                let Some((repo, n)) = target.and_then(pr_ref) else {
+                    return Ok(facts);
+                };
                 links_of(&db, key, &card.slug)?
                     .into_iter()
-                    .find(|l| l.pr.is_some() && l.pr == number)
+                    .find(|l| l.pr == Some(n) && l.repo.eq_ignore_ascii_case(&repo))
                     .and_then(|l| l.merge_sha.map(|sha| (l.repo, sha)))
             };
             if let Some((repo, sha)) = merged {
@@ -560,9 +562,13 @@ async fn read_facts(
                 && !links.iter().any(|l| l.state.is_left());
             facts.merge = Some(if all_merged {
                 MergeFact::Merged
-            } else if waiting_on_one(&db, key, &card.slug, now)?
-                .is_some_and(|w| w.kind == WaitingKind::MergeExpired)
+            } else if crate::merge::slots::live_slots(&db, key)?
+                .into_iter()
+                .filter(|slot| slot.slug == card.slug)
+                .max_by_key(|slot| slot.slot_no)
+                .is_some_and(|slot| slot.state == crate::merge::slots::SlotState::Expired)
             {
+                // Read off the slot itself: `waiting_on` would name this very card first, never the expiry.
                 MergeFact::Expired
             } else {
                 MergeFact::Pending
@@ -611,7 +617,7 @@ async fn settle_card(
         }
         memory.read.insert(card.id, now);
     }
-    let facts = read_facts(s, ops, key, card, &case, now).await?;
+    let facts = read_facts(s, ops, key, card, &case).await?;
     if let Settled::Ended(outcome, detail) = decide(&case, &facts, now) {
         let cleared = blockers::clear(&s.db(), key, card.id, "overlord", &outcome, now)?;
         if cleared {
@@ -1373,6 +1379,92 @@ mod tests {
             "{}",
             sent[0].1
         );
+    }
+
+    #[tokio::test]
+    async fn a_checks_card_reads_the_link_of_its_own_repository_when_another_shares_the_number() {
+        let fx = Fixture::new();
+        // `o/web#7`, older and green, would end the card if the number alone chose the link.
+        fx.db()
+            .conn()
+            .execute(
+                "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts)
+                 VALUES (?1, 'a', 'o/web', 7, 'open', 'branch', 0)",
+                params![KEY],
+            )
+            .unwrap();
+        let web = fx.db().conn().last_insert_rowid();
+        crate::store::task_link_checks::record(
+            &fx.db(),
+            KEY,
+            web,
+            "2222222222222222222222222222222222222222",
+            &[overlord_core::github::CheckRead {
+                check: overlord_core::github::CiCheck {
+                    name: "ci".to_owned(),
+                    url: String::new(),
+                },
+                state: overlord_core::github::CheckState::Pass,
+                queued: false,
+                started: None,
+                finished: None,
+            }],
+            T0,
+        )
+        .unwrap();
+        pending_checks_on_a(&fx);
+        let id = card(
+            &fx,
+            "a",
+            "pr-checks-done",
+            Some("https://github.com/o/r/pull/7"),
+        );
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        assert_eq!(row(&fx, id).cleared_ts, None, "o/r#7 is still pending");
+    }
+
+    #[tokio::test]
+    async fn a_merge_card_ends_expired_when_its_slots_call_runs_out() {
+        use crate::merge::slots::{NewOrder, Size, order};
+        let fx = Fixture::new();
+        order(
+            &fx.db(),
+            KEY,
+            &NewOrder {
+                repo: "o/r",
+                base: "main",
+                default_base: "main",
+                slug: "a",
+                session: "Ann",
+                branch: "feat/a",
+                areas: &[],
+                size: Size::Small,
+                eta_minutes: Some(30),
+                depends: &[],
+                note: None,
+            },
+            T0,
+        )
+        .unwrap();
+        let id = card(&fx, "a", "pr-merged", None);
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        assert_eq!(
+            row(&fx, id).cleared_ts,
+            None,
+            "an ordered slot holds the card"
+        );
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE merge_slot SET state='expired' WHERE workspace=?1 AND slug='a'",
+                params![KEY],
+            )
+            .unwrap();
+        round(&fx, &ops, &mut memory, T0 + 20.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("expired"));
+        assert_eq!(fx.sent().len(), 1);
     }
 
     #[tokio::test]
