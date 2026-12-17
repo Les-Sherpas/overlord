@@ -44,6 +44,48 @@ export function ActionCardBody({
   readonly title: string;
   readonly className?: string;
 }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [srcDoc, setSrcDoc] = useState<string | null>(null);
+  const [height, setHeight] = useState(FIRST_HEIGHT);
+  const sheet = useRef("");
+
+  useLayoutEffect(() => {
+    if (frame.current === null) {
+      return;
+    }
+    sheet.current = cardBaseSheet(themeAt(frame.current));
+    setSrcDoc(cardSrcDoc(html, sheet.current));
+  }, [html]);
+
+  useEffect(() => {
+    const restyle = () => {
+      const el = frame.current;
+      if (el === null) {
+        return;
+      }
+      const next = cardBaseSheet(themeAt(el));
+      if (next !== sheet.current) {
+        sheet.current = next;
+        el.contentWindow?.postMessage({ kind: CARD_THEME, sheet: next }, "*");
+      }
+    };
+    // The scheme is `<html>`'s class, a colour theme its inline style, the Reading settings its data attributes.
+    const watch = new MutationObserver(restyle);
+    watch.observe(document.documentElement, { attributes: true });
+    const heard = (event: MessageEvent) => {
+      const reported =
+        event.source === frame.current?.contentWindow ? cardHeightOf(event.data) : null;
+      if (reported !== null) {
+        setHeight(reported);
+      }
+    };
+    window.addEventListener("message", heard);
+    return () => {
+      watch.disconnect();
+      window.removeEventListener("message", heard);
+    };
+  }, []);
+
   return (
     <iframe
       className={cn("block max-h-[min(40rem,70svh)] w-full bg-transparent", className)}
