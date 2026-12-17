@@ -118,13 +118,14 @@ describe("the notification centre", () => {
     expect(screen.queryByText("Delete 14 stale worktrees?")).toBeNull();
   });
 
-  it("lists the open asks from the snapshot as the home does, answerable in one tap", async () => {
+  it("lists the open asks from the snapshot as the home does, each only pointing at its Questions row", async () => {
     serve({
       "GET /api/snapshot": () => fixture,
       "POST /api/asks/:id/answer": ({ params }) => ({ id: Number(params.id), state: "answered" }),
     });
     renderCentre();
     expect(await screen.findByRole("heading", { name: "Needs you" })).toBeTruthy();
-    expect(await screen.findByRole("button", { name: "Answer Ann: Yes" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Open Ann's ask" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Answer/u })).toBeNull();
   });
 });

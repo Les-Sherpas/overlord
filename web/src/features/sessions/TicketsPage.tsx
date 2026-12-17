@@ -142,7 +142,6 @@ export function TicketsPage({
       hrefOf={hrefOf}
       open={open}
       project={project}
-      queue={mainAsks}
       vocab={vocab}
     >
       <div className="flex flex-col gap-4 tabular-nums">

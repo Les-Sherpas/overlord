@@ -139,3 +139,48 @@ export const OpenOnAPhone: Story = {
   ...Open,
   globals: { viewport: { isRotated: false, value: "mobile1" } },
 };
+
+const CARD_ASK: AskJson = {
+  call: "toolu_panel",
+  card: {
+    actions: [
+      { danger: false, default: true, id: "install", label: "Install" },
+      { danger: false, default: false, id: "revise", label: "Revise" },
+      { danger: true, default: false, id: "drop", label: "Drop it" },
+    ],
+    body: "<h3>Tasks panel v2</h3><p>One row per open task: its title, its slot and what it waits on, the oldest first.</p><table><tr><th>Task</th><th>Waits on</th></tr><tr><td>apt-timeout</td><td>review</td></tr><tr><td>card-body-theme</td><td>CI</td></tr></table>",
+    id: "tasks-panel",
+    title: "Install the Tasks panel v2?",
+  },
+  created: ago(12),
+  html: "<form></form>",
+  id: 5,
+  session: "Lead",
+  slug: null,
+  urgent: null,
+};
+
+/** A card with buttons, answered in its row: the chat's card (title, themed body), then its buttons, a note and Decline. */
+export const OpenWithCard: Story = {
+  parameters: { api: api([CARD_ASK]) },
+  play: async ({ canvasElement }) => {
+    await openList(canvasElement);
+  },
+};
+
+/** The same card in the dark. */
+export const OpenWithCardDark: Story = { ...OpenWithCard, globals: { theme: "dark" } };
+
+/** The same card on a phone's sheet. */
+export const OpenWithCardOnAPhone: Story = {
+  ...OpenWithCard,
+  globals: { viewport: { isRotated: false, value: "mobile1" } },
+};
+
+/** A form that is no card, drawn in place with Send and Decline. */
+export const OpenWithForm: Story = {
+  parameters: { api: api([ASKS[1] as AskJson]) },
+  play: async ({ canvasElement }) => {
+    await openList(canvasElement);
+  },
+};

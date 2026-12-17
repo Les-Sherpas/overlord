@@ -5,16 +5,17 @@ import { askKey } from "@overlord/core/notify/centre";
 import { firstSentence } from "@overlord/core/notify/words";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { useDock } from "@/features/dock/DockProvider";
+import { openQuestionsAt as openAsk } from "@/features/questions/questionsMenu";
 import { notifications } from "@/lib/notify";
 import { toggleCentre } from "./Bell";
 import { useApprovalOutcomes } from "./useApprovalOutcomes";
 
 /**
- * A session's question as it arrives pops up as a decision: who asks and what; Answer opens the centre, whose Needs
- * you lists it as the home does. The asks open when the page loads only count on the bell; an ask answered anywhere
+ * A session's question as it arrives pops up as a decision: who asks and what; Open opens the Questions list at it, the one place it is
+ * answered. The asks open when the page loads only count on the bell; an ask answered anywhere
  * takes its pop-up away.
  */
-function useAsksPopUp(asks: readonly AskJson[] | null, openCentre: () => void): void {
+function useAsksPopUp(asks: readonly AskJson[] | null): void {
   const known = useRef<ReadonlySet<number> | null>(null);
   const ids = asks?.map((ask) => ask.id).join(",") ?? null;
   const arrived = useEffectEvent((now: readonly AskJson[]) => {
@@ -27,7 +28,7 @@ function useAsksPopUp(asks: readonly AskJson[] | null, openCentre: () => void): 
       if (!was.has(ask.id)) {
         notifications.notify({
           ...firstSentence(askSummary(ask.html)),
-          action: { label: "Answer", run: openCentre },
+          action: { label: "Open", run: () => openAsk(ask.id) },
           area: "Ask",
           cause: "agent",
           key: askKey(ask.id),
@@ -82,6 +83,6 @@ export function NotifyShell({ project }: { readonly project: string }) {
   }, []);
   useApprovalOutcomes();
   const read = useNeeds(project);
-  useAsksPopUp(read?.needs.asks ?? null, () => latest.current.openNotifications());
+  useAsksPopUp(read?.needs.asks ?? null);
   return null;
 }

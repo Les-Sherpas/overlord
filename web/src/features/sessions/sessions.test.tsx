@@ -10,12 +10,14 @@ import { createMemoryHistory, createRouter } from "@tanstack/react-router";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { setSingleKeys } from "@/lib/keys";
 import { routeTree } from "@/routeTree.gen";
 import { lastNotice } from "@/test/notices";
 import { TICKETS_VIEW, TicketsPage } from "./TicketsPage";
+
+afterEach(() => setQuestionsOpen(false));
 
 const PROJECT = "/test/workspace";
 /** The fixture's own clock (`T0 + 20` of the suite it was captured from), so every "ago" is stable. */
@@ -114,7 +116,7 @@ function Harness({
 function renderPanel(snapshot: Snapshot = SNAPSHOT) {
   const open = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The snapshot the shell keeps in the cache, where the ask dialog reads the task an asking session runs.
+  // The snapshot the shell keeps in the cache, as the shell keeps it.
   client.setQueryData(snapshotQuery(PROJECT).queryKey, snapshot);
   const page = (s: Snapshot) => (
     <QueryClientProvider client={client}>
@@ -816,24 +818,24 @@ describe("the Tasks page", () => {
     renderPanel(MAIN_ASKS);
     await userEvent.click(screen.getByRole("textbox", { name: "Search" }));
     await userEvent.keyboard("a");
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(getQuestionsMenu().open).toBe(false);
     await userEvent.keyboard("{Escape}{Escape}");
     await userEvent.keyboard("a");
-    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(getQuestionsMenu()).toMatchObject({ ask: expect.any(Number), open: true });
   });
 
   it("with the one-key shortcuts off, A opens nothing and no control names A or /", async () => {
     setSingleKeys(false);
     try {
       renderPanel(MAIN_ASKS);
-      const [answer] = await screen.findAllByRole("button", { name: /^Answer /u });
+      const [answer] = await screen.findAllByRole("button", { name: /^Open .*ask/u });
       expect(answer?.getAttribute("aria-keyshortcuts")).toBeNull();
       expect(answer?.getAttribute("title")).toBeNull();
       const search = screen.getByRole("textbox", { name: "Search" });
       expect(search.getAttribute("aria-keyshortcuts")).toBeNull();
       expect(search.getAttribute("placeholder")).not.toMatch(/^\//u);
       await userEvent.keyboard("a");
-      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(getQuestionsMenu().open).toBe(false);
     } finally {
       setSingleKeys(true);
     }
@@ -927,10 +929,9 @@ describe("the Tasks page", () => {
   it("answers a worker's leftover ask from its ticket's menu, though the page lists only the main session's", async () => {
     renderPanel();
     await userEvent.click(screen.getByRole("button", { name: "Actions for fix-login" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Answer Ann's ask" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Ship it?")).toBeTruthy();
-    expect(within(dialog).queryByText(/settled elsewhere/iu)).toBeNull();
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Open Ann's ask" }));
+    expect(getQuestionsMenu()).toMatchObject({ ask: 1, open: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("marks a working ticket whose session asks the owner, counts it, and opens that ask from its chip, naming the task", async () => {
@@ -944,11 +945,8 @@ describe("the Tasks page", () => {
       within(rowOf("Sweep the README")).queryByRole("button", { name: /^Asks you/u }),
     ).toBeNull();
     await userEvent.click(chip);
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Ship it?")).toBeTruthy();
-    expect(within(dialog).getByRole("heading").textContent).toBe(
-      "Answer Ann (Fix the login redirect)",
-    );
+    expect(getQuestionsMenu()).toMatchObject({ ask: 1, open: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("keeps three direct verbs in the ticket menu and the main session's in one submenu", async () => {
@@ -960,7 +958,7 @@ describe("the Tasks page", () => {
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
     ).toEqual([
-      "Answer Ann's ask",
+      "Open Ann's ask",
       "Open a terminal here",
       "Steer Ann directly",
       "Take off Ann…",
