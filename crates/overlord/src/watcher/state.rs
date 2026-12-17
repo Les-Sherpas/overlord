@@ -233,7 +233,8 @@ pub struct Fact {
 
 /// Settle a parsed state against overlord's facts, which beat the model's guess. A strong fact sets the status and its
 /// object; a weak one does so only when the model said `waiting` or `blocked`. Otherwise `blocked` is reserved: the
-/// model's stands only when the turns show it (`blocked_marked`: a `BLOCKED:` or `QUESTION:` line, a merge refused for want of a call) or
+/// model's stands only when the records or the turns show it (`blocked_marked`: an open ask, task link or parked card, a
+/// `BLOCKED:` or `QUESTION:` line, a merge refused for want of a call) or
 /// the previous state was already blocked; else it is reworded `waiting`, its object kept.
 pub fn settle(
     state: &mut TicketState,

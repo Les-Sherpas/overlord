@@ -554,6 +554,83 @@ async fn a_declared_wait_reads_waiting_on_its_fact_whatever_the_model_said() {
     );
 }
 
+/// A ticket whose records say only someone else moves it reads `blocked`, whatever the model said and with no
+/// `BLOCKED:` line in the turns: a parked card, then a link to another ticket.
+#[tokio::test]
+async fn a_parked_card_or_a_link_to_another_ticket_reads_blocked() {
+    let world = World::new();
+    world
+        .db
+        .conn()
+        .execute(
+            "INSERT INTO blockers (workspace, slug, kind, name, prose, owner, raised_by, raised_ts) VALUES (?, ?, 'parked', 'parked', 'the user picks the branch', 'user', ?, ?)",
+            rusqlite::params![KEY, SLUG, SESSION, T0],
+        )
+        .unwrap();
+    world.append(
+        "m1",
+        "assistant",
+        "Parked on the user.",
+        "2026-12-01T12:00:00Z",
+    );
+    let gateway = Arc::new(Gateway::default());
+    let deps = world.deps(&gateway);
+    gateway.answer(answer(&input("implementing", "x", "Wrote V6.", 0.6)));
+    world.tick(&deps, T0 + 10.0).await;
+    assert_eq!(world.state().unwrap()["current_status"], "blocked");
+    world
+        .db
+        .conn()
+        .execute_batch(&format!(
+            "UPDATE blockers SET cleared_ts = {T0} WHERE workspace = '{KEY}';
+             INSERT INTO subjects (workspace, slug, created_ts) VALUES ('{KEY}', 'other', {T0});
+             INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts)
+               VALUES ('{KEY}', '{SLUG}', 'other', 'needs its API', '{SESSION}', {T0});"
+        ))
+        .unwrap();
+    world.append(
+        "m2",
+        "assistant",
+        "Waiting on other.",
+        "2026-12-01T12:00:01Z",
+    );
+    gateway.answer(answer(&waiting_input("blocked", "other's API")));
+    world.tick(&deps, T0 + 45.0).await;
+    assert_eq!(world.state().unwrap()["current_status"], "blocked");
+}
+
+/// A wait card on an outside event reads `waiting` though a newer parked card sits beside it, and a parked card its own
+/// session owns is no one else's to end: neither reads `blocked`.
+#[tokio::test]
+async fn an_older_wait_card_or_a_self_owned_parked_card_reads_waiting() {
+    let world = World::new();
+    world
+        .db
+        .conn()
+        .execute_batch(&format!(
+            "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts)
+               VALUES ('{KEY}', '{SLUG}', 'wait', 'outside-pr-merged', 'https://github.com/o/vigie/pull/2',
+                       'Waits for o/vigie#2 to merge', '{SESSION}', {T0});
+             INSERT INTO blockers (workspace, slug, kind, name, prose, owner, raised_by, raised_ts)
+               VALUES ('{KEY}', '{SLUG}', 'parked', 'parked', 'my own hold', '{SESSION}', '{SESSION}', {T0} + 1);"
+        ))
+        .unwrap();
+    world.append(
+        "m1",
+        "assistant",
+        "Waiting on vigie#2.",
+        "2026-12-01T12:00:00Z",
+    );
+    let gateway = Arc::new(Gateway::default());
+    let deps = world.deps(&gateway);
+    gateway.answer(answer(&input("implementing", "x", "Wrote V6.", 0.6)));
+    world.tick(&deps, T0 + 10.0).await;
+    assert_eq!(
+        status_and_object(&world.state().unwrap()),
+        ("waiting", "wait-outside-pr-merged")
+    );
+}
+
 #[tokio::test]
 async fn a_ready_merge_slot_reads_waiting_on_its_call_not_blocked() {
     let world = World::new();

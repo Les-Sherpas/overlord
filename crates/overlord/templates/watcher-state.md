@@ -19,8 +19,8 @@ Answer with exactly these fields and no others:
 - current_status: what the ticket is doing now, one or two lowercase words, never a sentence: "researching", "analysing",
   "implementing", "testing", "reviewing", "in progress", "waiting", "blocked", or "not started" while nothing has begun.
   "waiting" is a session waiting on its own work (CI, a build, a merge call, a review, a sub-agent, a timer). "blocked"
-  is only a session that cannot progress without someone else: its own BLOCKED: message to the main session, a QUESTION:
-  it waits on, or a merge refused. Waiting on CI or a merge is never "blocked".
+  is only a session that cannot progress without someone else: a question to the user it waits on, another ticket it
+  waits on, a hold only another session or the user ends, or a merge refused. Waiting on CI or a merge is never "blocked".
 - waiting_on: for "waiting" or "blocked", what it waits on in at most 48 characters ("CI on vigie PRs", "merge call for
   #7", "the user's answer", "sub-agent V6"); otherwise "".
 - previous_status: the status before this update (overlord sets it).

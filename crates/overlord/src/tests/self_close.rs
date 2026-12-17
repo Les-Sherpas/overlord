@@ -372,6 +372,35 @@ async fn a_documentalist_ticket_with_no_pull_request_closes_once_its_session_was
     );
 }
 
+/// A documentalist ticket that records its stop (its session's open ask, a parked card) stays open, however idle.
+#[tokio::test]
+async fn a_documentalist_ticket_with_an_open_ask_or_parked_card_stays_open() {
+    let fx = Fx::new();
+    fx.documentalist();
+    fx.ticket("report", "Doc", T0);
+    let late = T0 + 2.0 * DOCUMENTALIST_IDLE;
+    fx.sql(
+        "INSERT INTO asks (session, pid, request, html, created_ts, kind, slug) VALUES ('Doc', 0, 'c1', '<p>q</p>', ?, 'tool', 'report')",
+        rusqlite::params![T0],
+    );
+    assert_eq!(fx.close(late).await, NONE);
+    fx.sql(
+        "UPDATE asks SET state='gone' WHERE session=?",
+        rusqlite::params!["Doc"],
+    );
+    fx.sql(
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, owner, raised_by, raised_ts)
+         VALUES (?, 'report', 'parked', 'parked', 'the user reads it', 'user', 'Doc', ?)",
+        rusqlite::params![KEY, T0],
+    );
+    assert_eq!(fx.close(late).await, NONE);
+    fx.sql(
+        "UPDATE blockers SET cleared_ts=? WHERE workspace=?",
+        rusqlite::params![T0 + 1.0, KEY],
+    );
+    assert_eq!(fx.close(late).await, ["report"]);
+}
+
 #[tokio::test]
 async fn a_documentalist_ticket_holding_a_live_merge_slot_stays_open() {
     let fx = Fx::new();
