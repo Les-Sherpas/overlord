@@ -33,6 +33,7 @@ mod restore_sync;
 mod review;
 mod reviewer;
 mod rule;
+mod schedule;
 pub mod secret;
 mod subject;
 mod supervisor;
@@ -943,6 +944,7 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
     subject::register(&mut registry)?;
     jobs::register(&mut registry)?;
     cron::register(&mut registry)?;
+    schedule::register(&mut registry)?;
     memory::register(&mut registry)?;
     backup::register(&mut registry)?;
     config::register(&mut registry)?;

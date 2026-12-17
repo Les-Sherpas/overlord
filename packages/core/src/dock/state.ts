@@ -9,7 +9,7 @@ import { type ScreenRegistry, screenRegistry } from "@overlord/core/plugins/regi
 import { z } from "zod";
 
 /** What a list page opens beside its table: one tab per opened item, keyed `<kind>:<id>`. */
-export type ItemKind = "todo" | "ticket";
+export type ItemKind = "todo" | "ticket" | "schedule";
 export type ItemTab = `${ItemKind}:${string}`;
 
 /** One opened item's tab. `channels` are the sources a todo cites (its tab's icons); empty, the kind's own icon shows. */

@@ -322,7 +322,9 @@ export function BodyRow<T extends RowData>({
                   {foldLabelOf(c.column, row.original) === undefined ? (
                     <span className="sr-only">{c.column.columnDef.meta?.label}: </span>
                   ) : (
-                    <span className="mr-1">{foldLabelOf(c.column, row.original)} </span>
+                    <span className="mr-1 shrink-0 whitespace-nowrap">
+                      {foldLabelOf(c.column, row.original)}{" "}
+                    </span>
                   )}
                   {drawn}
                 </span>

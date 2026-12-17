@@ -185,6 +185,16 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "cron enable"
         | "cron disable"
         | "cron rm"
+        // The user's schedules: an agent's add or edit waits paused for the user (`cron::user`), its resume and run of
+        // a proposal are refused in the verb.
+        | "schedule list"
+        | "schedule add"
+        | "schedule edit"
+        | "schedule pause"
+        | "schedule resume"
+        | "schedule rm"
+        | "schedule run"
+        | "schedule explain"
         | "config set"
         | "config unset"
         | "config models"
@@ -283,6 +293,10 @@ pub fn client_inputs(path: &str) -> ClientInputs {
             files: &["file"],
             ..none
         },
+        "schedule add" | "schedule edit" => ClientInputs {
+            files: &["promptFile"],
+            ..none
+        },
         "config set" | "prompt set" => ClientInputs {
             stdin_flag: Some("stdin"),
             ..none
@@ -374,6 +388,8 @@ mod tests {
             assert_eq!((path, access_of(path)), (path, Some(Access::Local)));
         }
         assert_eq!(access_of("dispatch"), Some(Access::Main));
+        assert_eq!(access_of("schedule add"), Some(Access::Main));
+        assert_eq!(access_of("schedule run"), Some(Access::Main));
         assert_eq!(access_of("secret set"), Some(Access::User));
         assert_eq!(access_of("restore"), Some(Access::User));
         assert_eq!(access_of("no such verb"), None);

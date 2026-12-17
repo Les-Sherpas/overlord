@@ -1,0 +1,578 @@
+//! The user's schedules (`cron::user`, `cron::explain`, `overlord schedule`): reading a schedule from words, the
+//! authorship rule (an agent's schedule waits, paused, for the user), and the wall between user and system rows. The
+//! run a schedule dispatches is `spawn_special/schedules.rs`; the HTTP routes are `api_schedules.rs`.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use crate::config::stored::SCHEDULES_MODEL;
+use crate::cron::explain::{CronSource, explain};
+use crate::cron::index::{CronRowInput, add as cron_add};
+use crate::cron::row::{find_row, format_row};
+use crate::cron::scheduler::FireDeps;
+use crate::cron::settings::cron_rows;
+use crate::cron::user::{
+    self, Author, SCHEDULE_ACTION, ScheduleChange, ScheduleDraft, ScheduleProfile,
+};
+use crate::model::{OneShot, model_failed};
+use crate::rpc::BoxFuture;
+use crate::store::stored::store_value;
+use crate::store::workspaces::{WorkspaceFields, init_workspace};
+use crate::tests::verb_support;
+use overlord_core::{Env, Error, FakeClock};
+use overlord_db::Db;
+use overlord_testkit::World;
+use serde_json::{Value, json};
+
+const KEY: &str = "/test/workspace";
+/// 2027-01-15T09:00:00+01:00, a Friday.
+const T0: f64 = 1_800_000_000.0;
+
+/// A model that records each `(model, prompt)` and answers `stdout`.
+#[derive(Debug, Default)]
+struct FakeModel {
+    asked: Mutex<Vec<(String, String)>>,
+    stdout: String,
+}
+
+impl FakeModel {
+    fn answering(stdout: &str) -> FakeModel {
+        FakeModel {
+            asked: Mutex::new(Vec::new()),
+            stdout: stdout.to_owned(),
+        }
+    }
+
+    fn asked(&self) -> Vec<(String, String)> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl OneShot for FakeModel {
+    fn complete<'a>(
+        &'a self,
+        model: &'a str,
+        prompt: &'a str,
+        _timeout: Duration,
+        _env: &'a Env,
+    ) -> BoxFuture<'a, String> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((model.to_owned(), prompt.to_owned()));
+        let answer = if self.stdout.is_empty() {
+            Err(model_failed("no answer".to_owned()))
+        } else {
+            Ok(self.stdout.clone())
+        };
+        Box::pin(async move { answer })
+    }
+}
+
+/// The workspace (main session Lead) on a db file in a throwaway state dir, with the system row `backup`.
+struct Fx {
+    db: Arc<Mutex<Db>>,
+    world: World,
+}
+
+impl Fx {
+    fn new() -> Fx {
+        let world = World::new();
+        std::fs::create_dir_all(world.state_dir()).unwrap();
+        let db = Db::open(&overlord_db::path_in(&world.state_dir()), &world.env).unwrap();
+        init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
+        cron_add(
+            &db,
+            KEY,
+            &CronRowInput {
+                name: "backup",
+                schedule: "0 3 * * *",
+                action: "backup.run",
+                args: &json!({}),
+            },
+            T0,
+        )
+        .unwrap();
+        Fx {
+            db: Arc::new(Mutex::new(db)),
+            world,
+        }
+    }
+
+    fn db(&self) -> MutexGuard<'_, Db> {
+        self.db.lock().unwrap()
+    }
+
+    fn add(&self, name: &str, who: &Author) -> user::UserSchedule {
+        user::add(&self.db(), KEY, &draft(name), who, T0).unwrap()
+    }
+
+    fn deps() -> FireDeps {
+        FireDeps {
+            clock: Arc::new(FakeClock::new(T0)),
+        }
+    }
+
+    /// `overlord <args>` run as `session` (none: the user), its stdout as JSON or its refusal.
+    fn cli(&self, session: Option<&str>, args: &[&str], stdin: &str) -> Result<Value, String> {
+        let mut cli = verb_support::Cli::new(&self.world);
+        cli.args(args).stdin(stdin).approved();
+        match session {
+            Some(session) => cli.env("OVERLORD_SESSION", session),
+            None => cli.env_remove("OVERLORD_SESSION"),
+        };
+        let out = cli.run();
+        if out.code == 0 {
+            Ok(serde_json::from_str(out.stdout.trim()).unwrap())
+        } else {
+            Err(format!("{}{}", out.stdout, out.stderr))
+        }
+    }
+}
+
+fn draft(name: &str) -> ScheduleDraft {
+    ScheduleDraft {
+        title: "Summarise yesterday's merged PRs".to_owned(),
+        name: Some(name.to_owned()),
+        schedule: "0 9 * * 1-5".to_owned(),
+        profile: ScheduleProfile::Documentalist,
+        model: None,
+        prompt: "Read yesterday's merged pull requests and write a one-page summary.".to_owned(),
+        enabled: true,
+    }
+}
+
+fn agent() -> Author {
+    Author::Agent("Lead".to_owned())
+}
+
+const WEEKDAYS_AT_NINE: [&str; 5] = [
+    "2027-01-15T09:00:00+01:00",
+    "2027-01-18T09:00:00+01:00",
+    "2027-01-19T09:00:00+01:00",
+    "2027-01-20T09:00:00+01:00",
+    "2027-01-21T09:00:00+01:00",
+];
+
+// explain
+
+#[tokio::test]
+async fn a_cron_expression_is_kept_as_is_and_no_model_is_asked() {
+    let fx = Fx::new();
+    let model = FakeModel::default();
+    let out = explain(&fx.db, KEY, " 0 9 * * 1-5 ", &model, &fx.world.env, T0)
+        .await
+        .unwrap();
+    assert_eq!(
+        (out.schedule.as_str(), out.source, out.words.as_str()),
+        ("0 9 * * 1-5", CronSource::Cron, "every weekday at 09:00")
+    );
+    assert_eq!(out.next, WEEKDAYS_AT_NINE);
+    assert_eq!(model.asked(), Vec::<(String, String)>::new());
+}
+
+#[tokio::test]
+async fn english_words_are_read_by_the_workspace_s_schedules_model_and_previewed_in_paris_time() {
+    let fx = Fx::new();
+    store_value(&fx.db(), KEY, SCHEDULES_MODEL, "mimic/test-model", T0).unwrap();
+    let model = FakeModel::answering("```json\n{\"cron\": \"0 9 * * 1-5\"}\n```");
+    let out = explain(
+        &fx.db,
+        KEY,
+        "every weekday at 9am",
+        &model,
+        &fx.world.env,
+        T0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (out.schedule.as_str(), out.source),
+        ("0 9 * * 1-5", CronSource::Model)
+    );
+    assert_eq!(out.next, WEEKDAYS_AT_NINE);
+    let asked = model.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].0, "mimic/test-model");
+    assert!(
+        asked[0].1.contains("every weekday at 9am"),
+        "{}",
+        asked[0].1
+    );
+    assert!(asked[0].1.contains("Europe/Paris"), "{}", asked[0].1);
+}
+
+#[tokio::test]
+async fn french_words_are_read_as_well() {
+    let fx = Fx::new();
+    let model = FakeModel::answering("{\"cron\": \"0 8 * * 1\"}");
+    let out = explain(
+        &fx.db,
+        KEY,
+        "tous les lundis à 8h",
+        &model,
+        &fx.world.env,
+        T0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.words, "every Monday at 08:00");
+    assert_eq!(
+        out.next.first().map(String::as_str),
+        Some("2027-01-18T08:00:00+01:00")
+    );
+    assert_eq!(out.next.len(), 5);
+    assert!(model.asked()[0].1.contains("tous les lundis à 8h"));
+}
+
+#[tokio::test]
+async fn a_model_answer_that_is_no_valid_cron_is_refused_and_nothing_is_saved() {
+    let fx = Fx::new();
+    for stdout in [
+        "{\"cron\": \"every day at nine\"}",
+        "{\"error\": \"no recurring time in that text\"}",
+        "I think it is 0 9 * * *",
+    ] {
+        let model = FakeModel::answering(stdout);
+        let err = explain(
+            &fx.db,
+            KEY,
+            "whenever I feel like it",
+            &model,
+            &fx.world.env,
+            T0,
+        )
+        .await
+        .unwrap_err();
+        assert!(!err.message().is_empty(), "{stdout}");
+    }
+    let err = explain(
+        &fx.db,
+        KEY,
+        "x",
+        &FakeModel::answering("{\"cron\": \"61 9 * * *\"}"),
+        &fx.world.env,
+        T0,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.message().contains("no valid schedule"),
+        "{}",
+        err.message()
+    );
+    assert_eq!(user::list(&fx.db(), KEY).unwrap(), []);
+}
+
+// authorship
+
+#[tokio::test]
+async fn an_agent_s_schedule_waits_paused_for_the_user_who_alone_enables_it() {
+    let fx = Fx::new();
+    let added = fx.add("digest", &agent());
+    assert_eq!(
+        (
+            added.enabled,
+            added.proposed_by.as_deref(),
+            added.next_run.as_deref()
+        ),
+        (false, Some("Lead"), None)
+    );
+    let refused = user::resume(&fx.db(), KEY, "digest", &agent(), T0).unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("waits for the user to enable it in Schedules"),
+        "{}",
+        refused.message()
+    );
+    let refused = user::run_now(&fx.db, KEY, "digest", &agent(), &Fx::deps())
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message().contains("waits for the user"),
+        "{}",
+        refused.message()
+    );
+
+    let enabled = user::resume(&fx.db(), KEY, "digest", &Author::User, T0 + 1.0).unwrap();
+    assert_eq!((enabled.enabled, enabled.proposed_by), (true, None));
+
+    let edited = user::edit(
+        &fx.db(),
+        KEY,
+        "digest",
+        &ScheduleChange {
+            schedule: Some("30 8 * * 1-5".to_owned()),
+            ..ScheduleChange::default()
+        },
+        &agent(),
+        T0 + 2.0,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            edited.enabled,
+            edited.proposed_by.as_deref(),
+            edited.schedule.as_str()
+        ),
+        (false, Some("Lead"), "30 8 * * 1-5")
+    );
+    assert_eq!(
+        edited.title, "Summarise yesterday's merged PRs",
+        "the rest stays"
+    );
+
+    assert!(
+        !user::pause(&fx.db(), KEY, "digest", T0 + 3.0)
+            .unwrap()
+            .enabled
+    );
+    assert_eq!(user::remove(&fx.db(), KEY, "digest").unwrap(), "digest");
+    assert!(find_row(&fx.db(), KEY, "digest").unwrap().is_none());
+}
+
+#[test]
+fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed() {
+    let fx = Fx::new();
+    let added = user::add(
+        &fx.db(),
+        KEY,
+        &ScheduleDraft {
+            name: None,
+            title: "Résumé des PR fusionnées".to_owned(),
+            ..draft("")
+        },
+        &Author::User,
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        (added.name.as_str(), added.enabled, added.proposed_by),
+        ("resume-des-pr-fusionnees", true, None)
+    );
+    let clash = user::add(
+        &fx.db(),
+        KEY,
+        &ScheduleDraft {
+            name: None,
+            title: "Résumé des PR fusionnées".to_owned(),
+            ..draft("")
+        },
+        &Author::User,
+        T0,
+    )
+    .unwrap_err();
+    assert!(
+        clash
+            .message()
+            .contains("resume-des-pr-fusionnees already exists"),
+        "{}",
+        clash.message()
+    );
+    let bad = user::add(
+        &fx.db(),
+        KEY,
+        &ScheduleDraft {
+            schedule: "every day".to_owned(),
+            ..draft("bad")
+        },
+        &Author::User,
+        T0,
+    )
+    .unwrap_err();
+    assert!(bad.message().contains("schedule"), "{}", bad.message());
+    let paused = user::add(
+        &fx.db(),
+        KEY,
+        &ScheduleDraft {
+            enabled: false,
+            ..draft("later")
+        },
+        &Author::User,
+        T0,
+    )
+    .unwrap();
+    assert_eq!((paused.enabled, paused.proposed_by), (false, None));
+}
+
+// system rows
+
+#[tokio::test]
+async fn the_schedule_verbs_refuse_a_system_row_and_leave_it_as_it_was() {
+    let fx = Fx::new();
+    let before = format_row(&find_row(&fx.db(), KEY, "backup").unwrap().unwrap()).unwrap();
+    fx.add("digest", &Author::User);
+    user::pause(&fx.db(), KEY, "digest", T0).unwrap();
+    user::resume(&fx.db(), KEY, "digest", &Author::User, T0).unwrap();
+    let system = "backup is a system schedule: change it in Settings → Schedules";
+    let mut refusals: Vec<Error> = Vec::new();
+    refusals.push(user::pause(&fx.db(), KEY, "backup", T0).unwrap_err());
+    refusals.push(user::resume(&fx.db(), KEY, "backup", &Author::User, T0).unwrap_err());
+    refusals.push(
+        user::edit(
+            &fx.db(),
+            KEY,
+            "backup",
+            &ScheduleChange::default(),
+            &Author::User,
+            T0,
+        )
+        .unwrap_err(),
+    );
+    refusals.push(user::remove(&fx.db(), KEY, "backup").unwrap_err());
+    refusals.push(user::show(&fx.db(), KEY, "backup").unwrap_err());
+    refusals.push(
+        user::run_now(&fx.db, KEY, "backup", &Author::User, &Fx::deps())
+            .await
+            .unwrap_err(),
+    );
+    for refused in refusals {
+        assert_eq!(refused, Error::refused(system));
+    }
+    let clash = user::add(&fx.db(), KEY, &draft("backup"), &Author::User, T0).unwrap_err();
+    assert!(
+        clash.message().contains("a system schedule named backup"),
+        "{}",
+        clash.message()
+    );
+    let after = format_row(&find_row(&fx.db(), KEY, "backup").unwrap().unwrap()).unwrap();
+    assert_eq!(before, after);
+    let listed: Vec<String> = user::list(&fx.db(), KEY)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(listed, ["digest"]);
+}
+
+#[test]
+fn settings_list_the_system_rows_only() {
+    let fx = Fx::new();
+    fx.add("digest", &Author::User);
+    let ids: Vec<String> = cron_rows(&fx.db(), KEY)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(ids, ["cron.backup", "cron.backup.enabled"]);
+}
+
+#[test]
+fn the_cron_verbs_refuse_a_user_schedule_and_its_action() {
+    let fx = Fx::new();
+    fx.add("digest", &Author::User);
+    for (verb, instead) in [
+        ("enable", "resume"),
+        ("disable", "pause"),
+        ("rm", "rm"),
+        ("run", "run"),
+    ] {
+        let refused = fx
+            .cli(
+                None,
+                &["cron", verb, "--project", KEY, "--name", "digest"],
+                "",
+            )
+            .unwrap_err();
+        assert!(
+            refused.contains(&format!(
+                "digest is a user schedule: overlord schedule {instead}"
+            )),
+            "{verb}: {refused}"
+        );
+    }
+    let refused = fx
+        .cli(
+            None,
+            &[
+                "cron",
+                "add",
+                "--project",
+                KEY,
+                "--name",
+                "sneaky",
+                "--schedule",
+                "0 9 * * *",
+                "--action",
+                SCHEDULE_ACTION,
+            ],
+            "",
+        )
+        .unwrap_err();
+    assert!(refused.contains("overlord schedule add"), "{refused}");
+    assert!(find_row(&fx.db(), KEY, "sneaky").unwrap().is_none());
+    assert!(find_row(&fx.db(), KEY, "digest").unwrap().unwrap().enabled);
+}
+
+#[test]
+fn the_main_session_s_schedule_add_through_the_cli_waits_for_the_user() {
+    let fx = Fx::new();
+    let added = fx
+        .cli(
+            Some("Lead"),
+            &[
+                "schedule",
+                "add",
+                "--project",
+                KEY,
+                "--title",
+                "Weekly audit",
+                "--schedule",
+                "0 8 * * 1",
+                "--prompt-file",
+                "-",
+            ],
+            "Audit the guard's refusals.",
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            &added["name"],
+            &added["enabled"],
+            &added["proposed_by"],
+            &added["profile"],
+            &added["prompt"]
+        ),
+        (
+            &json!("weekly-audit"),
+            &json!(false),
+            &json!("Lead"),
+            &json!("worker"),
+            &json!("Audit the guard's refusals.")
+        )
+    );
+    let refused = fx
+        .cli(
+            Some("Lead"),
+            &[
+                "schedule",
+                "resume",
+                "--project",
+                KEY,
+                "--name",
+                "weekly-audit",
+            ],
+            "",
+        )
+        .unwrap_err();
+    assert!(refused.contains("waits for the user"), "{refused}");
+    let resumed = fx
+        .cli(
+            None,
+            &[
+                "schedule",
+                "resume",
+                "--project",
+                KEY,
+                "--name",
+                "weekly-audit",
+            ],
+            "",
+        )
+        .unwrap();
+    assert_eq!(
+        (&resumed["enabled"], &resumed["proposed_by"]),
+        (&json!(true), &Value::Null)
+    );
+}

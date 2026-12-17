@@ -8,6 +8,7 @@ import type * as AuthModule from "@overlord/api/auth";
 import { zTodos } from "@overlord/api/client/zod.gen";
 import { notFound, serve, takeUnmatched } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { schedulesList } from "@overlord/api/testing/schedules";
 import { todosPage } from "@overlord/api/testing/todos";
 import { QueryClient, QueryClientProvider, queryOptions } from "@tanstack/react-query";
 import {
@@ -84,6 +85,7 @@ function serveWorkspace(todos: "on" | "vigie off" | "hidden" = "on") {
       ram: axis,
       source: "declared",
     }),
+    "GET /api/schedules": () => schedulesList([]),
     "GET /api/settings": notFound,
     "GET /api/snapshot": () =>
       todosOn
@@ -156,13 +158,13 @@ describe("the pages the rail's last two items open", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Schedules" })).toBeTruthy();
     const table = await screen.findByRole("table", { name: "Schedules" });
     expect(within(table).getByText("scout-scan:slack")).toBeTruthy();
-    expect(within(table).getByRole("button", { name: /^On\s*1$/u })).toBeTruthy();
+    expect(within(table).getByRole("button", { name: /^System\s*1$/u })).toBeTruthy();
   });
 
   it("draws the view its URL names: a search, and no grouping", async () => {
     await openAt(`${href("/schedules")}&q=slack&group=none`);
     const table = await screen.findByRole("table", { name: "Schedules" });
-    expect(within(table).queryByRole("button", { name: /^On\s/u })).toBeNull();
+    expect(within(table).queryByRole("button", { name: /^System\s/u })).toBeNull();
     expect(within(table).getByText("scout-scan:slack")).toBeTruthy();
     await waitFor(() =>
       expect((screen.getByRole("textbox", { name: "Search" }) as HTMLInputElement).value).toBe(

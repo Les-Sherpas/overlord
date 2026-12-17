@@ -32,7 +32,7 @@ pub struct CronRowInput<'a> {
 
 /// Tell the scheduler a row changed: appended to `cron_changes`, which names the cron by its own
 /// `(workspace, name)`.
-fn publish_change(db: &Db, key: &str, name: &str) -> Result<&'static str, Error> {
+pub(crate) fn publish_change(db: &Db, key: &str, name: &str) -> Result<&'static str, Error> {
     db.conn().execute(
         "INSERT INTO cron_changes (workspace, name) VALUES (?, ?)",
         [key, name],

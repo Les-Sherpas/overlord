@@ -118,6 +118,9 @@ pub const TITLES_ENABLED: &str = "navigator.titles";
 pub const TITLES_MODEL: &str = "navigator.model";
 /// A cheap model for a few words per message.
 pub const TITLES_MODEL_DEFAULT: &str = "mimic/claude-haiku-5-5";
+/// User schedules: the model that reads a schedule written in words as a crontab expression (`cron::explain`).
+pub const SCHEDULES_MODEL: &str = "schedules.model";
+pub const SCHEDULES_MODEL_DEFAULT: &str = "mimic/claude-haiku-5-5";
 /// The workspace's memory (`crate::memory`): `local` (the default) is the in-process hybrid index over the workspace's
 /// own records, `hindsight` the remote Hindsight bank of `<agent dir>/mcp.json`, `off` nothing at all.
 pub const MEMORY_BACKEND: &str = "memory.backend";
@@ -899,6 +902,17 @@ pub const STORED: &[StoredSpec] = &[
             "The model that writes the chat navigator's titles; empty uses the built-in cheap default. Changing it titles only new messages.".to_owned()
         },
         ..plain(TITLES_MODEL, Section::Models, text(TITLES_MODEL_DEFAULT))
+    },
+    StoredSpec {
+        label: |_| "Schedules: model".to_owned(),
+        note: |_| {
+            "The model that reads a schedule written in words (\"every weekday at 9am\") as a crontab expression; empty uses the built-in cheap default. A text that is already cron skips it.".to_owned()
+        },
+        ..plain(
+            SCHEDULES_MODEL,
+            Section::Models,
+            text(SCHEDULES_MODEL_DEFAULT),
+        )
     },
     StoredSpec {
         label: |_| "Workspace memory".to_owned(),

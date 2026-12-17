@@ -165,6 +165,17 @@ text = '''
 '''
 
 [[rule]]
+id = "schedules"
+text = '''
+A {{ t_ticket }} {{ USER }} wants on a timer (every weekday, each Monday) is a schedule: `cron_explain` turns their words
+into a cron and shows the next runs, then `schedule_add` (`title`, `schedule`, `profile`, optional `model`, `prompt`
+each run's {{ t_ticket }} asks); `schedule_list`, `schedule_edit`, `schedule_pause`, `schedule_remove`,
+`schedule_run_now` manage them. A schedule you add or edit stays paused until {{ USER }} enables it in the panel's
+Schedules page: tell them it waits there, and never try to resume or run it yourself. System schedules (the
+supervisor's pass, the backup) are not yours: Settings → Schedules holds them.
+'''
+
+[[rule]]
 id = "scale"
 text = '''
 One session per open {{ t_ticket }}, spawned by `dispatch`, ended by overlord when it closes. Hold a non-urgent dispatch

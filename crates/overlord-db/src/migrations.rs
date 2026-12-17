@@ -1354,7 +1354,27 @@ END;",
             "CREATE TABLE dashboard_layout (workspace TEXT NOT NULL PRIMARY KEY REFERENCES \"workspaces\"(key) ON DELETE CASCADE, cards TEXT NOT NULL, set_ts REAL NOT NULL) WITHOUT ROWID;",
         )
     },
+    // 112: user schedules (`overlord::cron::user`): a `crons` row whose action is `schedule.dispatch`. An agent's add or
+    // edit leaves it paused with `proposed_by` naming the session, until the user enables it. `schedule_runs` keeps what
+    // each run of one dispatched (its ticket and session) or why it failed, the last 50 per schedule.
+    &|c: &Connection| c.execute_batch(USER_SCHEDULES),
 ];
+
+/// Step 112's column and table.
+const USER_SCHEDULES: &str = "
+    ALTER TABLE crons ADD COLUMN proposed_by TEXT;
+    CREATE TABLE schedule_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace TEXT NOT NULL,
+      name TEXT NOT NULL,
+      ts REAL NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('dispatched','failed')),
+      ticket TEXT,
+      session TEXT,
+      error TEXT,
+      FOREIGN KEY (workspace, name) REFERENCES crons(workspace, name) ON DELETE CASCADE
+    );
+    CREATE INDEX schedule_runs_by_cron ON schedule_runs(workspace, name, ts);";
 
 /// Step 110's rows and columns.
 const SWEEPER_GONE: &str = "
