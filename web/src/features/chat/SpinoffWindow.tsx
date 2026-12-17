@@ -38,10 +38,7 @@ export function openingBox(frame: { readonly width: number; readonly height: num
 }
 
 /** `box` held inside the frame: the window never leaves the thread's area, so it never reaches the composer below it. */
-export function kept(
-  box: Box,
-  frame: { readonly width: number; readonly height: number },
-): Box {
+export function kept(box: Box, frame: { readonly width: number; readonly height: number }): Box {
   const w = clamp(box.w, Math.min(MIN_W, frame.width), Math.max(frame.width, 0));
   const h = clamp(box.h, Math.min(MIN_H, frame.height), Math.max(frame.height, 0));
   return {
@@ -50,6 +47,11 @@ export function kept(
     x: clamp(box.x, 0, Math.max(frame.width - w, 0)),
     y: clamp(box.y, 0, Math.max(frame.height - h, 0)),
   };
+}
+
+function frameSize(frame: RefObject<HTMLDivElement | null>) {
+  const at = frame.current?.getBoundingClientRect();
+  return { height: at?.height ?? 0, width: at?.width ?? 0 };
 }
 
 /**
@@ -84,31 +86,29 @@ export function SpinoffWindow({
   } | null>(null);
   const log = useRef<HTMLDivElement>(null);
 
-  const size = () => {
-    const at = frame.current?.getBoundingClientRect();
-    return { height: at?.height ?? 0, width: at?.width ?? 0 };
-  };
+  const size = () => frameSize(frame);
   useLayoutEffect(() => {
-    setBox(openingBox(size()));
-    // The frame's size at the first paint is all the opening box reads.
-    // biome-ignore lint/correctness/useExhaustiveDependencies: opens once.
-  }, []);
+    setBox(openingBox(frameSize(frame)));
+  }, [frame]);
   useEffect(() => {
     const el = frame.current;
     if (el === null) {
       return;
     }
-    const watch = new ResizeObserver(() => setBox((b) => (b === null ? b : kept(b, size()))));
+    const watch = new ResizeObserver(() =>
+      setBox((b) => (b === null ? b : kept(b, frameSize(frame)))),
+    );
     watch.observe(el);
     return () => watch.disconnect();
-    // biome-ignore lint/correctness/useExhaustiveDependencies: `size` reads the frame ref.
   }, [frame]);
   useEffect(() => {
+    // Follows the reply: runs on every change of the conversation.
+    void chat;
     const el = log.current;
     if (el !== null) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [chat.entries, chat.live, chat.tools]);
+  }, [chat]);
 
   if (box === null) {
     return null;
@@ -196,7 +196,10 @@ export function SpinoffWindow({
             onPointerUp={end}
             type="button"
           >
-            <GripHorizontalIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+            <GripHorizontalIcon
+              aria-hidden="true"
+              className="size-4 shrink-0 text-muted-foreground"
+            />
             <span className="font-medium">Spin-off</span>
             <span className="truncate text-muted-foreground text-xs">
               a copy of this session, discarded on close

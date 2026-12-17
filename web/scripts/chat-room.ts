@@ -278,8 +278,18 @@ async function spinoffHoldsRoom(page: Page): Promise<string[]> {
     out.push("the spin-off window reaches the composer");
   }
   await page.getByRole("button", { name: /^Close the spin-off/u }).click();
-  await page.getByRole("region", { name: "Spin-off" }).waitFor({ state: "detached", timeout: 5_000 });
+  await page
+    .getByRole("region", { name: "Spin-off" })
+    .waitFor({ state: "detached", timeout: 5_000 });
   return out;
+}
+
+/** What is measured last in a window: the spin-off over the thread at a desk, the iOS keyboard on a phone. */
+async function afterwards(page: Page, touch: boolean): Promise<string[]> {
+  if (touch) {
+    return await keyboardUp(page);
+  }
+  return (await spinoffHoldsRoom(page)).map((p) => `with a spin-off open: ${p}`);
 }
 
 async function main(dir: string): Promise<number> {
@@ -319,14 +329,7 @@ async function main(dir: string): Promise<number> {
         problems.push(
           ...failuresOf(after, size).map((p) => `after the Questions list was read: ${p}`),
         );
-        if (!touch) {
-          problems.push(
-            ...(await spinoffHoldsRoom(page)).map((p) => `with a spin-off open: ${p}`),
-          );
-        }
-        if (touch) {
-          problems.push(...(await keyboardUp(page)));
-        }
+        problems.push(...(await afterwards(page, touch)));
         console.log(
           `${problems.length === 0 ? "ok  " : "FAIL"} ${name}: thread ${Math.round(before.logHeight)}×${Math.round(before.logWidth)}px`,
         );

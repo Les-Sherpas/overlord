@@ -52,10 +52,7 @@ type SpinoffStreamHandlers = {
 };
 
 /** The spin-off's live events, from now on, each frame parsed; a frame that does not fit is dropped and logged. */
-export function joinSpinoffStream(
-  spinoff: string,
-  handlers: SpinoffStreamHandlers,
-): EventStream {
+export function joinSpinoffStream(spinoff: string, handlers: SpinoffStreamHandlers): EventStream {
   return openEventStream(`/api/spinoffs/${encodeURIComponent(spinoff)}/events`, FRAME_EVENTS, {
     onError: handlers.onError,
     onEvent: (event) => {
