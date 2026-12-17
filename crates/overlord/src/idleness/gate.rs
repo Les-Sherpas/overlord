@@ -145,11 +145,13 @@ fn pending_start(s: &Swarm, key: &str, slug: &str) -> Result<bool, Error> {
         .unwrap_or(false))
 }
 
-/// When the newest cleared `undeclared-stop` card of `slug` was cleared, if any: a stop no later than that is the one
-/// that card covered, and a clear by the main session or the user must not reopen it.
+/// When the main session or the user last cleared an `undeclared-stop` card of `slug`, if ever: a stop no later than
+/// that is the one that card covered, and their clear must not reopen it. Overlord's own clears (a declaration, a
+/// closed ticket) never count: a declaration that later lapses leaves the stop undeclared again.
 fn cleared_at(s: &Swarm, key: &str, slug: &str) -> Result<Option<f64>, Error> {
     Ok(s.db().conn().query_row(
-        "SELECT MAX(cleared_ts) FROM blockers WHERE workspace=?1 AND slug=?2 AND name=?3 AND cleared_ts IS NOT NULL",
+        "SELECT MAX(cleared_ts) FROM blockers WHERE workspace=?1 AND slug=?2 AND name=?3 AND cleared_ts IS NOT NULL
+         AND cleared_by <> 'overlord'",
         [key, slug, UNDECLARED_STOP],
         |r| r.get(0),
     )?)

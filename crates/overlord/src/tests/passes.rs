@@ -837,7 +837,7 @@ async fn a_ticket_just_taken_from_the_queue_is_not_gated_on_the_previous_tickets
     fx.ticket("b", "Ann", T0 + 10.0, None);
     tickets::close(&fx.db(), KEY, "a", "Lead", "closed by Lead", T0 + 150.0).unwrap();
     fx.sql(&format!(
-        "UPDATE subjects SET pending_brief='brief' WHERE workspace='{KEY}' AND slug='b'"
+        "UPDATE subjects SET pending_brief='brief', started_ts=NULL WHERE workspace='{KEY}' AND slug='b'"
     ));
     fx.gate(T0 + 400.0).await;
     none(&fx.cards("b"));
