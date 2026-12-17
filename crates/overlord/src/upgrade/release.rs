@@ -374,6 +374,9 @@ mod tests {
 
     #[test]
     fn latest_is_the_highest_semver_published_release_carrying_its_deb() {
+        // release.yml's cut leaves a stable release a prerelease until its images exist (promote).
+        let mut pending = full("v0.13.0");
+        pending["prerelease"] = Value::Bool(true);
         let list = serde_json::json!([
             full("v0.9.0"),
             full("v0.10.0"),
@@ -381,6 +384,7 @@ mod tests {
             release("v0.12.0", false, &["overlord_0.12.0_arm64.deb"]),
             full("mimic-v9.0.0"),
             full("v1.0.0-rc.1"),
+            pending,
         ]);
         let latest = latest_of(&list.to_string()).unwrap().unwrap();
         assert_eq!(latest.version, "0.10.0");
