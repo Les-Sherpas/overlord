@@ -1,8 +1,9 @@
-//! `overlord` as overlordd's client: every verb but the `local` ones (`cli::access`) runs on overlordd, through
-//! `POST /api/verb`, as the principal the client's token proves. The CLI parses argv against its own tree (help and
-//! usage stay offline), reads on its own side what the verb consumes (stdin, the files its options name, its working
-//! directory, its checkout's `origin`), sends them with the argv, and prints what overlordd answers, byte for byte,
-//! exiting with the verb's code. It never opens overlordd's state: [`StateDir::forbid`] makes any path that tries fail.
+//! `overlord` as overlordd's client: every verb but the `Local` and `LocalOrTool` ones (`cli::access`) runs on
+//! overlordd, through `POST /api/verb`, as the principal the client's token proves. The CLI parses argv against its own
+//! tree (help and usage stay offline), reads on its own side what the verb consumes (stdin, the files its options name,
+//! its working directory, its checkout's `origin`), sends them with the argv, and prints what overlordd answers, byte
+//! for byte, exiting with the verb's code. It never opens overlordd's state: [`StateDir::forbid`] makes any path that
+//! tries fail.
 //!
 //! Where overlordd is: `OVERLORD_URL` and `OVERLORD_TOKEN` (a session's spawn hands it both), else the client file
 //! `~/.config/overlord/client.json` (`{"url", "token"}`, written by `overlord client enroll`). The client file names

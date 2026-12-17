@@ -501,7 +501,7 @@ fn built(registry: &Registry, row: &Entry) -> Result<Tool, Error> {
         .leaf(row.path)
         .ok_or_else(|| bad("no such leaf".into()))?;
     match access_of(row.path) {
-        Some(Access::Any) => {}
+        Some(Access::Any | Access::LocalOrTool) => {}
         Some(Access::Main) if row.roles == MAIN => {}
         Some(Access::Main) => return Err(bad("a main-session verb given to another role".into())),
         other => return Err(bad(format!("access {other:?} is never a tool"))),

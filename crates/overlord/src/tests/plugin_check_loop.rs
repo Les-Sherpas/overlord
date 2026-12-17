@@ -14,7 +14,7 @@ use crate::cli::tools::{Role, catalogue};
 use crate::plugins::kit_theme::{kit_theme, nearest_token};
 use crate::plugins::lint::{OPERATION_PERMISSIONS, Severity, lint_folder};
 use crate::plugins::screenshot::{Rig, Scheme, capture, chrome_args, find_chrome};
-use crate::tests::verb_support::Cli;
+use crate::tests::verb_support::{Cli, run_client};
 
 // ── Fixtures ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -1004,6 +1004,7 @@ fn the_verbs_are_tools_of_the_main_session_that_take_a_dir() {
     }
 }
 
+/// A plugin repository's CI types the verbs with no overlordd and no `OVERLORD_*` variable: they run where they are typed.
 #[test]
 fn the_screenshot_verb_without_a_chrome_exits_non_zero_naming_the_setting() {
     let world = overlord_testkit::World::new();
