@@ -894,30 +894,6 @@ mod tests {
     const T0: f64 = 1_800_000_000.0;
     const NOW: f64 = T0 + 600.0;
 
-    /// `packages/core/src/i18n/saidShapes.json` lists every sentence this file can say, one template each:
-    /// `OVERLORD_SERVER_TEXTS_BLESS=1` (`just server-texts`) rewrites it; without it a drifted copy fails, and the web's
-    /// catalogue test fails on a shape with no French.
-    #[test]
-    fn committed_shapes_are_the_sources_own() {
-        let source = include_str!("waiting_on.rs");
-        let production = source.split("#[cfg(test)]").next().unwrap();
-        let mut templates = crate::swarm::said::templates_of(production);
-        templates.sort();
-        let mut text = serde_json::to_string_pretty(&templates).unwrap();
-        text.push('\n');
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/core/src/i18n/saidShapes.json");
-        if std::env::var("OVERLORD_SERVER_TEXTS_BLESS").as_deref() == Ok("1") {
-            std::fs::write(&path, &text).unwrap();
-        }
-        let committed = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(
-            committed == text,
-            "{} is not this file's shapes: run `just server-texts`",
-            path.display()
-        );
-    }
-
     fn fresh() -> Db {
         let db = testdb();
         init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();

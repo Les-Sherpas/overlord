@@ -163,6 +163,8 @@ pub fn templates_of(source: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::{Said, templates_of};
 
     #[test]
@@ -175,6 +177,36 @@ mod tests {
         assert_eq!(
             sentence.en(),
             "Ann waits (o/r#7 to merge, 2 to go live) {nope}"
+        );
+    }
+
+    /// `packages/core/src/i18n/saidShapes.json` lists every sentence of the panel's facts built with `said!` (a task's
+    /// waiting fact, a ticket alert's detail), one template each: `OVERLORD_SERVER_TEXTS_BLESS=1` (`just server-texts`)
+    /// rewrites it; without it a drifted copy fails, and the web's catalogue test fails on a shape with no French.
+    #[test]
+    fn committed_shapes_are_the_sources_own() {
+        let mut templates: Vec<String> = [
+            include_str!("waiting_on.rs"),
+            include_str!("reconcile.rs"),
+            include_str!("../supervisor/stagnation.rs"),
+        ]
+        .iter()
+        .flat_map(|source| templates_of(source.split("#[cfg(test)]").next().unwrap_or_default()))
+        .collect();
+        templates.sort();
+        templates.dedup();
+        let mut text = serde_json::to_string_pretty(&templates).unwrap();
+        text.push('\n');
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/core/src/i18n/saidShapes.json");
+        if std::env::var("OVERLORD_SERVER_TEXTS_BLESS").as_deref() == Ok("1") {
+            std::fs::write(&path, &text).unwrap();
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            committed == text,
+            "{} is not the sources' shapes: run `just server-texts`",
+            path.display()
         );
     }
 

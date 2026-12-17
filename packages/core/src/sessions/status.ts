@@ -5,6 +5,7 @@ import type {
   TableTicket,
 } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
+import { storedSaidText } from "../i18n/said";
 import { sessionNodes } from "../node/sessionNode";
 import { capitalise } from "../text";
 import { stateWord, word } from "../vocab";
@@ -184,7 +185,7 @@ function reasonOf(
   if (status === "stopped") {
     return capitalise(stopReason(paneGone ? "ended" : "not-running"));
   }
-  const alert = task?.alerts?.[0]?.detail ?? "";
+  const alert = storedSaidText(task?.alerts?.[0]?.detail ?? "");
   return status === "stalled" && alert !== "" ? capitalise(alert) : null;
 }
 

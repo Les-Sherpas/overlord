@@ -83,4 +83,20 @@ export const SAID_SHAPES_FR: Readonly<Record<string, string>> = {
   "{what} to go live": "la mise en ligne de {what}",
   "{what} to merge": "la fusion de {what}",
   "{who} reviews {pr} at {head}.": "{who} relit {pr} à {head}.",
+  "assigned {assigned}; pane {pane} {live}; {last}":
+    "assignée le {assigned}\u00a0; volet {pane} {live}\u00a0; {last}",
+  "last turn {at}": "dernier tour le {at}",
+  "no turn on record": "aucun tour enregistré",
+  "re-ran `{command}` after it ended unfinished ({n} earlier run)":
+    "a relancé `{command}` après une fin inachevée ({n} exécution précédente)",
+  "re-ran `{command}` after it ended unfinished ({n} earlier runs)":
+    "a relancé `{command}` après une fin inachevée ({n} exécutions précédentes)",
+  "run_process `{command}` idle and silent for {age}":
+    "run_process `{command}` inactif et muet depuis {age}",
+  "working {age} with nothing to show": "au travail depuis {age} sans rien à montrer",
+  "{session} idle since its wait was released at {released}":
+    "{session} inactive depuis la levée de son attente le {released}",
+  "{session} {state} since {since}": "{session} {state} depuis le {since}",
+  "{session}'s wait has been open since {since}":
+    "L'attente de {session} est ouverte depuis le {since}",
 };

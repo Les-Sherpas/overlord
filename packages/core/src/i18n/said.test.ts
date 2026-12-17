@@ -1,7 +1,7 @@
 import type { Said } from "@overlord/api/client/types.gen";
 import { afterEach, expect, it } from "vitest";
 import { setLanguage } from "./language";
-import { saidText } from "./said";
+import { saidText, storedSaidText } from "./said";
 
 afterEach(() => setLanguage("en"));
 
@@ -45,4 +45,17 @@ it("says a sentence's parameters, parts and terms in French", () => {
   expect(
     saidText(said("{pr}'s review waits for a free pool reviewer.", { pr: "its session" }), ""),
   ).toBe("La relecture de sa session attend un relecteur libre du pool.");
+});
+
+it("reads a stored English fact back through its shape, and leaves one no shape fits as stored", () => {
+  const stored = "Ann idle since 2027-01-15T08:00:00Z";
+  expect(storedSaidText(stored)).toBe(stored);
+  setLanguage("fr");
+  expect(storedSaidText(stored)).toBe("Ann inactive depuis le 2027-01-15T08:00:00Z");
+  expect(storedSaidText("working 12m with nothing to show")).toBe(
+    "au travail depuis 12m sans rien à montrer",
+  );
+  expect(storedSaidText("something a newer overlordd says")).toBe(
+    "something a newer overlordd says",
+  );
 });

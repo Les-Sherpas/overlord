@@ -17,6 +17,7 @@
 //! - Dropped with the state machine: `setLive`, `claimByTurn`, the contradictions (`blocked-active`, `done-open-pr`,
 //!   `ask-unanswered`, `queued-ready`) and their PR re-read, and `pruneQueue` (no queue table).
 
+use crate::swarm::said::said;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
@@ -392,10 +393,12 @@ async fn commit_ts(exec: &dyn Exec, worktree: Option<&str>) -> Option<f64> {
 fn held_stall(ticket: &Row, session: &str, now: f64, clocks: Clocks) -> Option<Fact> {
     let since = ticket.wait_since.filter(|_| ticket.waiting)?;
     (now - since >= clocks.wait_stall).then(|| Fact {
-        detail: format!(
-            "{session}'s wait has been open since {}",
-            iso(Some(since)).unwrap_or_default()
-        ),
+        detail: said!(
+            "{session}'s wait has been open since {since}",
+            session = session,
+            since = iso(Some(since)).unwrap_or_default()
+        )
+        .en(),
         since,
     })
 }
@@ -539,11 +542,13 @@ async fn claim(
     let idle = c.now - last.ts;
     let nudged = live != Live::Gone && maybe_nudge(c, ticket, session, idle, last.ts).await?;
     let stall = (idle >= c.clocks.stall).then(|| Fact {
-        detail: format!(
-            "{session} {} since {}",
-            state_word(&c.v, StateKind::Live, live.as_str(), None),
-            iso(Some(last.ts)).unwrap_or_default()
-        ),
+        detail: said!(
+            "{session} {state} since {since}",
+            session = session,
+            state = state_word(&c.v, StateKind::Live, live.as_str(), None),
+            since = iso(Some(last.ts)).unwrap_or_default()
+        )
+        .en(),
         since: last.ts,
     });
     Ok(StallClaim {
@@ -573,10 +578,12 @@ fn wait_released(
         return None;
     }
     Some(Fact {
-        detail: format!(
-            "{session} idle since its wait was released at {}",
-            iso(Some(released)).unwrap_or_default()
-        ),
+        detail: said!(
+            "{session} idle since its wait was released at {released}",
+            session = session,
+            released = iso(Some(released)).unwrap_or_default()
+        )
+        .en(),
         since: released,
     })
 }
@@ -609,16 +616,18 @@ fn no_turn(ticket: &Row, view: Option<&SessionView>, now: f64, clocks: Clocks) -
         return quiet("assignment");
     }
     let last = view.and_then(|v| v.active.as_ref()).map_or_else(
-        || "no turn on record".to_owned(),
-        |a| format!("last turn {}", iso(Some(a.ts)).unwrap_or_default()),
+        || said!("no turn on record"),
+        |a| said!("last turn {at}", at = iso(Some(a.ts)).unwrap_or_default()),
     );
     let fact = Fact {
-        detail: format!(
-            "assigned {}; pane {} {}; {last}",
-            iso(Some(ticket.created_ts)).unwrap_or_default(),
-            view.and_then(|v| v.pane_id.as_deref()).unwrap_or("none"),
-            view.map_or(Live::Gone, |v| v.live).as_str()
-        ),
+        detail: said!(
+            "assigned {assigned}; pane {pane} {live}; {last}",
+            assigned = iso(Some(ticket.created_ts)).unwrap_or_default(),
+            pane = view.and_then(|v| v.pane_id.as_deref()).unwrap_or("none"),
+            live = view.map_or(Live::Gone, |v| v.live).as_str()
+        )
+        .parts("last", vec![last])
+        .en(),
         since: ticket.created_ts,
     };
     if silent >= clocks.no_turn_red {

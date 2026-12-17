@@ -20,6 +20,7 @@
 //!
 //! Each run's CPU readings live beside its request (`<id>.sample`, `processes::files`), so they go with it.
 
+use crate::swarm::said::said;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -317,22 +318,37 @@ fn mins(seconds: f64) -> String {
 pub fn detail(verdict: &Verdict, now: f64) -> String {
     if let Some(run) = &verdict.hung {
         let quiet = run.quiet_since().unwrap_or(run.started);
-        return format!(
-            "run_process `{}` idle and silent for {}",
-            short(&run.command),
-            mins(now - quiet)
-        );
+        return said!(
+            "run_process `{command}` idle and silent for {age}",
+            command = short(&run.command),
+            age = mins(now - quiet)
+        )
+        .en();
     }
     if let Some(retry) = &verdict.retry {
-        return format!(
-            "re-ran `{}` after it ended unfinished ({} earlier run{})",
-            short(&retry.command),
-            retry.earlier.len(),
-            if retry.earlier.len() == 1 { "" } else { "s" }
-        );
+        let command = short(&retry.command);
+        let n = retry.earlier.len();
+        return if n == 1 {
+            said!(
+                "re-ran `{command}` after it ended unfinished ({n} earlier run)",
+                command = command,
+                n = n
+            )
+        } else {
+            said!(
+                "re-ran `{command}` after it ended unfinished ({n} earlier runs)",
+                command = command,
+                n = n
+            )
+        }
+        .en();
     }
     verdict.stale.as_ref().map_or_else(String::new, |s| {
-        format!("working {} with nothing to show", mins(now - s.since))
+        said!(
+            "working {age} with nothing to show",
+            age = mins(now - s.since)
+        )
+        .en()
     })
 }
 
