@@ -235,11 +235,12 @@ rollback() {
 # hub <args...>: `proxyd hub <args>` in the running mimic service, as the hub's user.
 hub() { compose exec -T -u mimic -e HOME=/var/lib/mimic -e MIMIC_HOME=/var/lib/mimic/state mimic /usr/bin/proxyd hub "$@"; }
 
-# write_key <file> <owner:group> <mode> <minted output>: the sk-hub- key of a mint's output, never printed.
+# write_key <file> <owner:group> <mode> <minted output>: the key of a mint's output, never printed. proxyd before 1.16 mints
+# `sk-hub-…`, from 1.16 `sk-ant-oat01-…` (an OAuth-shaped key).
 write_key() {
   local k
-  k=$(grep -o 'sk-hub-[^[:space:]]*' <<<"$4" | head -1)
-  [ -n "$k" ] || die "the hub printed no sk-hub- key for $1; nothing was written (its output is withheld)"
+  k=$(grep -oE '(sk-hub|sk-ant-oat01)-[^[:space:]]+' <<<"$4" | head -1)
+  [ -n "$k" ] || die "the hub printed no key for $1; nothing was written (its output is withheld)"
   install -o "${2%%:*}" -g "${2#*:}" -m "$3" /dev/null "$1.new"
   printf '%s' "$k" >"$1.new"
   mv -f "$1.new" "$1"
@@ -339,7 +340,7 @@ mimic_login() {
 # The Mimic keys overlord-ansible's roles mimic_hub and vigie minted. Each is minted again
 # only when its file is gone or the hub's entry has the wrong access level.
 keys() {
-  local owner levels instances state=/var/lib/overlord/.local/state/overlord
+  local owner levels instances
   owner=$(setting OVERLORD_OWNER)
   [ -n "$owner" ] || die "OVERLORD_OWNER is not set in $dir/host.env"
   levels=$(setting OVERLORD_MIMIC_ACCESS_LEVELS)

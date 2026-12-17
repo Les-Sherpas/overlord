@@ -305,3 +305,20 @@ it("`up` gives overlordd the Upgrade now queue and enables the host unit that fo
   expect((await stack(["up"])).code).toBe(0);
   expect(calls()).not.toContain("daemon-reload");
 });
+
+it("`keys` files the key proxyd 1.16 mints (`sk-ant-oat01-…`), as it filed `sk-hub-…`", async () => {
+  rmSync(join(home, "state/mimic-key"));
+  const minted = `sk-ant-oat01-${"A1b2_-".repeat(16).slice(0, 95)}`;
+  writeFileSync(
+    join(home, "bin/docker"),
+    `#!/bin/bash\ncase "$*" in *"instance list"*) ;; *"instance add"*) echo "${minted}" ;; esac\n`,
+  );
+  writeFileSync(join(home, "bin/install"), `#!/bin/bash\nfor a; do d=$a; done\n: >"$d"\n`);
+  for (const f of ["docker", "install"]) {
+    chmodSync(join(home, "bin", f), 0o755);
+  }
+  const run = await stack(["keys"]);
+  expect(run.code).toBe(0);
+  expect(readFileSync(join(home, "state/mimic-key"), "utf8")).toBe(minted);
+  expect(run.stdout + run.stderr).not.toContain(minted);
+});
