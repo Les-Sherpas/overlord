@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Overlord's daemon and web app in one Linux image, built from this checkout:
+#   docker/server/fetch-vendor omp      (once per omp pin: the Les Sherpas omp's private deb, into docker/server/vendor/)
 #   docker compose up -d --build        (docker-compose.yml)
 #
 # The image holds `bin/overlord`, `web/dist` and `version.json` under $OVERLORD_INSTALL_DIR, plus the tools
@@ -12,7 +13,9 @@ ARG RUST_VERSION=1.100.1
 ARG BUN_VERSION=1.4.4
 ARG GH_VERSION=2.106.0
 ARG JUST_VERSION=1.59.0
-ARG OMP_VERSION=19.4.5
+# omp, the Les Sherpas fork: docker/server/Dockerfile's OMP_VERSION (pinned_installs checks they agree), whose deb
+# docker/server/fetch-vendor downloads from the private Les-Sherpas/homebrew-tap release and checks against its sha256.
+ARG OMP_VERSION=19.7.0-spare.2
 ARG NODE_VERSION=26.13.1
 ARG SOPS_VERSION=3.13.3
 ARG YQ_VERSION=4.54.3
@@ -45,8 +48,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     case "$TARGETARCH" in \
-      amd64) gh=amd64 just=x86_64 omp=x64 bun=x64 node=x64 uv=x86_64 ;; \
-      arm64) gh=arm64 just=aarch64 omp=arm64 bun=aarch64 node=arm64 uv=aarch64 ;; \
+      amd64) gh=amd64 just=x86_64 bun=x64 node=x64 uv=x86_64 ;; \
+      arm64) gh=arm64 just=aarch64 bun=aarch64 node=arm64 uv=aarch64 ;; \
       *) echo "unsupported architecture $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     dl() { curl -fsSL --retry 3 -o "$1" "$2"; }; \
@@ -55,7 +58,6 @@ RUN set -eu; \
     tar -xzf gh.tgz --strip-components=2 -C /out/bin "gh_${GH_VERSION}_linux_${TARGETARCH}/bin/gh"; \
     dl just.tgz "https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-${just}-unknown-linux-musl.tar.gz"; \
     tar -xzf just.tgz -C /out/bin just; \
-    dl /out/bin/omp "https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/omp-linux-${omp}"; \
     dl bun.zip "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${bun}.zip"; \
     unzip -q bun.zip; install -m 0755 "bun-linux-${bun}/bun" /out/bin/bun; \
     case "$BUILDARCH" in amd64) bb=x64 ;; arm64) bb=aarch64 ;; *) echo "unsupported build architecture $BUILDARCH" >&2; exit 1 ;; esac; \
@@ -68,6 +70,13 @@ RUN set -eu; \
     dl node.txz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node}.tar.xz"; \
     mkdir -p /out/node; tar -xJf node.txz --strip-components=1 -C /out/node; \
     chmod 0755 /out/bin/*
+RUN --mount=type=bind,source=docker/server/vendor,target=/tmp/vendor \
+    set -eu; \
+    deb="/tmp/vendor/omp_${OMP_VERSION}_${TARGETARCH}.deb"; \
+    [ -f "$deb" ] || { echo "docker/server/vendor/ has no omp_${OMP_VERSION}_${TARGETARCH}.deb: run docker/server/fetch-vendor --arch ${TARGETARCH} omp" >&2; exit 1; }; \
+    dpkg-deb -x "$deb" /tmp/omp; \
+    install -m 0755 /tmp/omp/usr/bin/omp /out/bin/omp; \
+    rm -rf /tmp/omp
 RUN set -eu; \
     case "$TARGETARCH" in \
       amd64) ort=x64 sum="$ONNXRUNTIME_SHA256_AMD64" ;; \

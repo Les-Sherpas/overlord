@@ -188,6 +188,31 @@ fn the_cargo_pin_is_the_toolchain_file_and_omps_minimum_is_not_above_its_pin() {
     assert!(crate::doctor::host::at_least(&omp.version, omp.min()));
 }
 
+/// The doctor's pin (`packaging/pins.lock`), the release server image's (`docker/server/Dockerfile`: the deb
+/// `fetch-vendor` takes from Les-Sherpas/homebrew-tap) and the compose image's (the root `Dockerfile`, which installs that
+/// same deb) are one build of the Les Sherpas omp fork: a `-spare.N` pre-release.
+#[test]
+fn every_omp_pin_names_one_build_of_the_les_sherpas_fork() {
+    let omp = tool_pins::get(Kind::Binary, "omp").unwrap();
+    assert!(
+        semver::Version::parse(&omp.version).is_ok_and(|v| v.pre.as_str().starts_with("spare.")),
+        "packaging/pins.lock's omp {} is no build of the Les Sherpas fork (x.y.z-spare.N)",
+        omp.version
+    );
+    let arg = Regex::new(r"(?m)^ARG OMP_VERSION=(\S+)$").unwrap();
+    for file in ["Dockerfile", "docker/server/Dockerfile"] {
+        let text = std::fs::read_to_string(repo().join(file)).unwrap();
+        let pinned = arg
+            .captures(&text)
+            .unwrap_or_else(|| panic!("{file} has no `ARG OMP_VERSION=`"))[1]
+            .to_owned();
+        assert_eq!(
+            pinned, omp.version,
+            "{file}'s OMP_VERSION and packaging/pins.lock's omp row name different omp builds"
+        );
+    }
+}
+
 /// Every apt package list of a Dockerfile's `apt-get install -y --no-install-recommends` lines, in the file's order:
 /// the tools stage's, the build stage's and the runtime stage's.
 fn docker_apt_lists(dockerfile: &str) -> Vec<Vec<String>> {

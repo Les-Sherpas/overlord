@@ -1,6 +1,7 @@
-//! Overlord's omp: the harness every session runs on. It is the Mac's own omp (`omp` on PATH, installed and upgraded by
-//! omp itself: `omp update`), sharing omp's per-user root (`~/.omp`: the browser relay's registration and endpoints, the
-//! native addons, caches, logs) with every other omp of the user, since the Chrome extension's native host and the
+//! Overlord's omp: the harness every session runs on. It is the Mac's own omp (`omp` on PATH: the Les Sherpas fork,
+//! Les-Sherpas/oh-my-pi, installed and upgraded by the user; its `omp update` names the command that upgrades it), sharing
+//! omp's per-user root (`~/.omp`: the browser relay's registration and endpoints, the native addons, caches, logs) with
+//! every other omp of the user, since the Chrome extension's native host and the
 //! addon extraction are per user. What is Overlord's own is kept apart through omp's own knobs: its agent dir
 //! (`PI_CODING_AGENT_DIR`: models.yml, mcp.json, AGENTS.md, skills, sessions, blobs) and its daemon (`OMP_DAEMON_DIR`,
 //! [`daemon_dir`]), which holds the agent mesh its sessions share and no other omp joins. Its settings Overlord relies on
@@ -75,6 +76,10 @@ const EXTENSIONS: [(&str, &str); 8] = [
 /// servers inside the session rather than in omp's per-user daemon, which nothing would stop. Skills are omp's own
 /// loading, `~/.agents/skills` (where `npx skills add` installs) included; omp lists a name given twice once.
 ///
+/// A tool or MCP server mounted mid-session (`o2ctl mcp mount`, an MCP server turned on in Settings) reaches the model
+/// at once (`context.applyToolChangesImmediately`), at the cost of one prompt cache break: from omp 19.7 on, omp
+/// otherwise holds it out of the prompt while the cache is warm. An omp without the setting ignores it.
+///
 /// A subagent is bounded too (`task`), and a `reviewer` child ends within its parent's review hold
 /// (`reviewers.working-held-minutes`, 30 min by default):
 /// - Its request budget is the binding limit: omp sends the wrap-up notice at 24 requests and force-stops it at 1.5×
@@ -84,7 +89,7 @@ const EXTENSIONS: [(&str, &str); 8] = [
 ///   a hang, but omp hard-aborts there with no report (`Subagent runtime limit exceeded`), so it must never fire first.
 /// - It runs omp's `slow` role at `medium` thinking (`@slow:medium`, the level overriding the role's own), not the
 ///   role's `high`: thinking was 97 to 99 % of those children's output.
-pub const OVERLAY: &str = "compaction:\n  enabled: true\n  autoContinue: true\n  midTurnEnabled: true\ntools:\n  commands: true\nmcp:\n  shared: false\ntask:\n  maxRuntimeMs: 1500000\n  agentSoftRequestBudget:\n    reviewer: 24\n  agentModelOverrides:\n    reviewer: \"@slow:medium\"\n";
+pub const OVERLAY: &str = "compaction:\n  enabled: true\n  autoContinue: true\n  midTurnEnabled: true\ncontext:\n  applyToolChangesImmediately: true\ntools:\n  commands: true\nmcp:\n  shared: false\ntask:\n  maxRuntimeMs: 1500000\n  agentSoftRequestBudget:\n    reviewer: 24\n  agentModelOverrides:\n    reviewer: \"@slow:medium\"\n";
 
 /// Variables a named omp profile reads; a profile ignores `PI_CODING_AGENT_DIR`.
 const PROFILE_VARS: [&str; 3] = ["OMPCODE", "OMP_PROFILE", "PI_PROFILE"];
@@ -153,10 +158,10 @@ pub fn omp_plugins_min() -> &'static str {
         .unwrap_or("0.0.0")
 }
 
-/// How omp gets onto this Mac and stays current: omp installs and upgrades itself, Overlord never does
+/// How omp gets onto this Mac and stays current: the user installs and upgrades it, Overlord never does
 /// (`managed=user` in `packaging/pins.lock`).
-pub const OMP_INSTALL: &str =
-    "install omp (https://github.com/can1357/oh-my-pi), or upgrade it with `omp update`";
+pub const OMP_INSTALL: &str = "install the Les Sherpas omp (https://github.com/Les-Sherpas/oh-my-pi), or upgrade it as \
+     `omp update` says";
 
 /// What a run that found no omp at `program` says.
 pub fn omp_not_found(program: &str) -> String {
@@ -688,8 +693,17 @@ mod tests {
         };
         assert_eq!(
             keys(root),
-            ["compaction", "mcp", "task", "tools"],
+            ["compaction", "context", "mcp", "task", "tools"],
             "the overlay's top-level keys"
+        );
+        assert_eq!(
+            keys(&root["context"]),
+            ["applyToolChangesImmediately"],
+            "a mid-session MCP mount must reach the model at once"
+        );
+        assert_eq!(
+            root["context"]["applyToolChangesImmediately"].as_bool(),
+            Some(true)
         );
         let task = &root["task"];
         assert_eq!(

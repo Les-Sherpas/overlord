@@ -102,8 +102,8 @@ impl Pin {
         self.attr("managed") == Some("runtime")
     }
 
-    /// Installed and upgraded by the user and by the tool itself (`omp update`): the doctor checks it against `min=`
-    /// only, the row's version being the one it was tested with.
+    /// Installed and upgraded by the user (omp: the Les Sherpas fork, whose `omp update` names its upgrade command): the
+    /// doctor checks it against `min=` only, the row's version being the one it was tested with.
     pub fn user_managed(&self) -> bool {
         self.attr("managed") == Some("user")
     }
@@ -145,8 +145,8 @@ fn read_row(line: &str) -> Result<Pin, &'static str> {
         return Err("is not \"kind name version [key=value ...]\"");
     };
     let kind = Kind::parse(kind).ok_or("has an unknown kind")?;
-    if !is_version(version) {
-        return Err("has a version that is no x.y.z");
+    if !is_version(version) && semver::Version::parse(version).is_err() {
+        return Err("has a version that is neither x.y.z nor a semver x.y.z-pre (19.7.0-spare.2)");
     }
     let attrs = read_attrs(words)?;
     check_attrs(&attrs)?;
@@ -284,12 +284,19 @@ mod tests {
             "binary gh latest",
             "binary gh 2.1.0 stray",
             "binary omp 19.4.5 plugins=19.4",
+            "binary omp 19.7-spare.2",
         ] {
             let err = read(bad).unwrap_err().to_string();
             assert!(err.contains(bad), "{bad}: {err}");
         }
         let twice = "binary gh 2.1.0\nbinary gh 2.2.0\n";
         assert!(read(twice).unwrap_err().to_string().contains("repeats"));
+    }
+
+    #[test]
+    fn a_row_pins_a_fork_build_by_its_semver_pre_release() {
+        let pins = read("binary omp 19.7.0-spare.2 min=19.4.0").unwrap();
+        assert_eq!(pins[0].version, "19.7.0-spare.2");
     }
 
     #[test]
