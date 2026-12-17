@@ -55,6 +55,7 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
             id("footprint.model"),
             id("watchers.model"),
             id("navigator.model"),
+            id("schedules.model"),
             id("mimic.url"),
             id("mimic.node_url"),
             id("mimic.key"),

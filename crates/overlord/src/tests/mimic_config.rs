@@ -223,6 +223,7 @@ fn settings_list_mimics_address_its_address_for_nodes_and_key_after_the_model_ch
             "footprint.model",
             "watchers.model",
             "navigator.model",
+            "schedules.model",
             "mimic.url",
             "mimic.node_url",
             "mimic.key",

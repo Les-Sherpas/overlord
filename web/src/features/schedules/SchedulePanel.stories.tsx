@@ -79,7 +79,7 @@ function Panel({ row, editing }: Args) {
         ref={null}
         roles={[...SCHEDULE_ROLES]}
         row={row}
-        settings={{ search: { project: "/test/workspace", section: "schedules" }, to: "/settings" }}
+        settings={{ search: { project: "/test/workspace", section: "automation" }, to: "/settings" }}
         ticketLink={(slug) => ({ follow: fn(), href: `/tasks?task=${slug}` })}
       />
     </div>

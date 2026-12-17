@@ -213,7 +213,7 @@ export function SchedulesPage({
               ref={peek}
               roles={mine.roles}
               row={openRow}
-              settings={{ search: { project, section: "schedules" }, to: "/settings" }}
+              settings={{ search: { project, section: "automation" }, to: "/settings" }}
               ticketLink={ticket}
             />
           )}
