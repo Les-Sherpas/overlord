@@ -26,8 +26,11 @@ use crate::backup::backup_failing;
 use crate::backup::schedule::backup_schedule_problem;
 use crate::daemon::boot::Pass;
 use crate::future::BoxFuture;
+use crate::idleness::records::{clear_broken, open_broken};
 use crate::notice::{Notice, OVERLORD, tell_main};
+use crate::store::blockers::BlockerKind;
 use crate::store::sessions::{ListOptions, NoRecord, list_sessions, pane_gone, record_pane_read};
+use crate::store::tickets::open_of_session;
 use crate::store::workspaces::workspace_keys;
 use crate::vocab::{Say, TermId, Vocabulary, a_word, vocabulary, word};
 
@@ -633,6 +636,39 @@ pub async fn current_alerts(
     alerts_now(s, key, now, pane_read).await
 }
 
+/// The 4a `pane-gone` card on the ticket `session` holds (its head): open while its pane reads gone, cleared once it
+/// does not. A session retired (a stop the main session made) is never listed, so it never gets one; nor does a
+/// workspace that was stopped.
+fn pane_gone_card(db: &Db, key: &str, session: &str, gone: bool, now: f64) -> Result<(), Error> {
+    let stopped: Option<f64> = db
+        .conn()
+        .query_row(
+            "SELECT stopped_ts FROM workspaces WHERE key=?",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(head) = open_of_session(db, key, session)?.into_iter().next() else {
+        return Ok(());
+    };
+    if gone && stopped.is_none() {
+        open_broken(
+            db,
+            key,
+            &head.slug,
+            BlockerKind::BrokenInfra,
+            "pane-gone",
+            &format!("{session}'s pane is gone"),
+            None,
+            now,
+        )?;
+    } else {
+        clear_broken(db, key, &head.slug, "pane-gone", now)?;
+    }
+    Ok(())
+}
+
 /// The workspace's alerts now, each session's pane read handled as `pane_read` says.
 pub async fn alerts_now(
     s: &Swarm,
@@ -654,6 +690,11 @@ pub async fn alerts_now(
             PaneRead::Record => record_pane_read(&db, key, &w.name, pane.is_none(), now)?,
             PaneRead::ReadOnly => pane_gone(&db, key, &w.name, pane.is_none(), now)?,
         };
+        if pane_read == PaneRead::Record
+            && let Err(e) = pane_gone_card(&db, key, &w.name, gone, now)
+        {
+            tracing::info!("alerts: {key} {}: pane-gone card: {}", w.name, e.message());
+        }
         sessions.push(SessionFact {
             name: w.name,
             pane_gone: gone,

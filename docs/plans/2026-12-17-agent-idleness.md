@@ -661,22 +661,22 @@ fn compact<'a>(&'a self, pane: &'a str, instructions: Option<String>) -> BoxFutu
   "told the user".
 
 Steps:
-- [ ] `verdict` unit tests: every branch.
-- [ ] `rescue_model` tests:
+- [x] `verdict` unit tests: every branch.
+- [x] `rescue_model` tests:
   - patterns in order;
   - the newest id wins;
   - no match gives `None`.
-- [ ] Gate integration tests in `tests/passes.rs`:
+- [x] Gate integration tests in `tests/passes.rs`:
   - an undeclared settle opens one card after the grace and none before it;
   - a declared stop opens none;
   - the second undeclared settle steps to rung 2;
   - a declaration clears the card.
-- [ ] Gap "no compaction trigger": a test with a fake host that `step` at rung 0 calls `compact`, then the relaunch, in
+- [x] Gap "no compaction trigger": a test with a fake host that `step` at rung 0 calls `compact`, then the relaunch, in
   that order. A test that `RpcHost::compact` sends `AgentCommand::Compact` through a fake `backend`.
-- [ ] Adapt `tests/passes/pass_wiring.rs` to the gate, the 4b cards and the pane-gone card.
-- [ ] `hung`, `lost-wake`, `no-turn`, `host-failed` and `pane-gone` card tests (the existing reconcile and hung tests
+- [x] Adapt `tests/passes/pass_wiring.rs` to the gate, the 4b cards and the pane-gone card.
+- [x] `hung`, `lost-wake`, `no-turn`, `host-failed` and `pane-gone` card tests (the existing reconcile and hung tests
   adapted). Delete the `maybe_nudge` tests.
-- [ ] `just check`, `just test`. Commit and open the PR.
+- [x] `just check`, `just test`. Commit and open the PR.
 
 **Done when:**
 - an undeclared stop shows a red card at the first round after the grace, within about 80 s;
