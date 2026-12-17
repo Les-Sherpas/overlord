@@ -2,7 +2,7 @@
 // helper wrapper's wire (docs/specs/2026-12-15-mac-node-compose.md §2) end to end, through its stdin and stdout as
 // launchd's inetd mode hands it the connection, with fake `swiftc` and `codesign`; and `overlord-mac-node follow`'s
 // side of the upgrade queue (packaging/linux/overlord-upgrade.sh's contract), `upgrade` stubbed by
-// OVERLORD_MAC_NODE_UPGRADE.
+// OVERLORD_MAC_NODE_UPGRADE; and `overlord-mac-node up`'s route to the hub, with fake `docker` and `dscacheutil`.
 import { afterEach, beforeEach, describe, expect, test as it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const DIR = join(import.meta.dir, "../docker/server/mac-node");
 const WRAPPER = join(DIR, "overlord-mac-helper");
@@ -126,6 +126,92 @@ describe("overlord-mac-helper", () => {
   it("accepts 16 arguments", () => {
     const args = ["ask", ...Array.from({ length: 15 }, (_, i) => `a${i}`)];
     expect(JSON.parse(call(request(args)).stdout).args).toEqual(args);
+  });
+});
+
+describe("overlord-mac-node up", () => {
+  const share = (): string => join(home, ".local/share/overlord-mac-node");
+  const nodeEnv = (): string => readFileSync(join(share(), "node.env"), "utf8");
+  const composeUps = (): string[] =>
+    existsSync(join(home, "docker.log"))
+      ? readFileSync(join(home, "docker.log"), "utf8")
+          .split("\n")
+          .filter((l) => l.startsWith("compose ") && l.includes(" up "))
+      : [];
+
+  /** A unix socket file at path, as the helper's agent and Secretive leave them. */
+  function socket(path: string): void {
+    mkdirSync(join(path, ".."), { recursive: true });
+    // Bound by a relative name: a unix socket path is limited to about 104 bytes, which a temp dir's can pass.
+    const made = spawnSync("python3", ["-c", "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])", basename(path)], {
+      cwd: dirname(path),
+    });
+    expect(made.status).toBe(0);
+  }
+
+  /** A joined node: config, images.env and the node.env `join` wrote (no HUB_ADDR, as an earlier script's). */
+  function joined(config: string): void {
+    // In $HOME/.orbstack/bin, the first directory the script puts on its PATH, ahead of any docker on the host.
+    const orb = join(home, ".orbstack/bin");
+    mkdirSync(orb, { recursive: true });
+    writeFileSync(join(orb, "docker"), `#!/bin/bash\necho "$@" >>"$HOME/docker.log"\n`);
+    chmodSync(join(orb, "docker"), 0o755);
+    const conf = join(home, ".config/overlord-mac-node");
+    mkdirSync(conf, { recursive: true });
+    const secretive = join(home, "secretive.sock");
+    writeFileSync(
+      join(conf, "config"),
+      `OVERLORD_NODE_CENTRAL=https://c.example\nOVERLORD_NODE_SECRETIVE_SOCKET=${secretive}\n${config}`,
+    );
+    mkdirSync(share(), { recursive: true });
+    writeFileSync(join(share(), "images.env"), "OVERLORD_SERVER_IMAGE=r/overlord-server@sha256:00\n");
+    writeFileSync(join(share(), "node.env"), "HUB_HOST=hub.tail.example\nHUB_PORT=8080\n");
+    socket(secretive);
+    socket(join(home, ".local/state/overlord-mac-helper/helper.sock"));
+  }
+
+  const up = () => spawnSync("bash", [NODE, "up"], { env: env(), timeout: 20_000 });
+
+  it("keeps the hub on hub-forward by default, its address 127.0.0.1", () => {
+    joined("");
+    const run = up();
+    expect(run.stderr.toString()).toBe("");
+    expect(run.status).toBe(0);
+    expect(nodeEnv()).toContain("HUB_HOST=hub.tail.example\nHUB_PORT=8080\nHUB_ADDR=127.0.0.1\n");
+    expect(composeUps()).toHaveLength(1);
+    expect(composeUps()[0]).toEndWith("up -d --remove-orphans");
+  });
+
+  it("direct: the hub at the address the Mac resolves, hub-forward scaled to 0", () => {
+    joined("OVERLORD_NODE_HUB_ROUTE=direct\n");
+    script(
+      "dscacheutil",
+      `[ "$*" = "-q host -a name hub.tail.example" ] || exit 1
+printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\\n'`,
+    );
+    const run = up();
+    expect(run.stderr.toString()).toBe("");
+    expect(run.status).toBe(0);
+    expect(nodeEnv()).toContain("HUB_ADDR=100.64.0.7\n");
+    expect(composeUps()).toHaveLength(1);
+    expect(composeUps()[0]).toEndWith("up -d --remove-orphans --scale hub-forward=0");
+  });
+
+  it("direct: stops before compose when the Mac cannot resolve the hub", () => {
+    joined("OVERLORD_NODE_HUB_ROUTE=direct\n");
+    script("dscacheutil", "exit 0");
+    const run = up();
+    expect(run.status).toBe(1);
+    expect(run.stderr.toString()).toContain("hub.tail.example does not resolve on this Mac");
+    expect(composeUps()).toHaveLength(0);
+  });
+
+  it("refuses a route that is neither socks nor direct", () => {
+    joined("OVERLORD_NODE_HUB_ROUTE=tun\n");
+    const run = up();
+    expect(run.status).toBe(1);
+    expect(run.stderr.toString()).toContain("OVERLORD_NODE_HUB_ROUTE=tun");
+    expect(composeUps()).toHaveLength(0);
   });
 });
 

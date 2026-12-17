@@ -24,7 +24,12 @@
 # config (KEY=VALUE): OVERLORD_NODE_NAME (the broker workload is overlord-node-<it>), OVERLORD_NODE_CENTRAL,
 # SESAME_URL, SESAME_PROXY (HTTPS_PROXY for sesame alone, if set), OVERLORD_NODE_SOCKS_PORT (default 1057),
 # OVERLORD_NODE_REPLICA_HOME (default ~/.overlord/home); optional OVERLORD_NODE_SECRETIVE_SOCKET, SESAME_ECR_ROLE
-# (default ecr-pull-overlord), OVERLORD_NODE_HOSTNAME (default the Mac's LocalHostName).
+# (default ecr-pull-overlord), OVERLORD_NODE_HOSTNAME (default the Mac's LocalHostName), OVERLORD_NODE_HUB_ROUTE.
+#
+# OVERLORD_NODE_HUB_ROUTE, how the node reaches the hub: `socks` (the default) through the Mac's SOCKS5 proxy on
+# 127.0.0.1:<OVERLORD_NODE_SOCKS_PORT> (a userspace tailscaled), by compose's hub-forward; `direct` for a Mac on the
+# tailnet itself (Tailscale.app, a TUN tailscaled) with MagicDNS: the hub's name is resolved on the Mac at each `up`
+# (HUB_ADDR in node.env) and hub-forward is not started.
 #
 # OVERLORD_MAC_NODE_UPGRADE (tests only): the command `follow` runs instead of `overlord-mac-node upgrade`, given
 # v<X.Y.Z>.
@@ -63,6 +68,16 @@ required() {
 # ~/… against the Mac user's home.
 expand() { case $1 in "~") echo "$HOME" ;; "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
 image() { [ -f "$share/images.env" ] && sed -n 's/^OVERLORD_SERVER_IMAGE=//p' "$share/images.env" | tail -1 || true; }
+hub_route() {
+  local r
+  r=$(setting OVERLORD_NODE_HUB_ROUTE)
+  case ${r:-socks} in
+    socks | direct) echo "${r:-socks}" ;;
+    *) die "OVERLORD_NODE_HUB_ROUTE=$r in $conf/config: socks or direct" ;;
+  esac
+}
+# hub_addr <host>: the host's IPv4 address through the Mac's resolver, which answers MagicDNS names on the tailnet.
+hub_addr() { dscacheutil -q host -a name "$1" 2>/dev/null | sed -n 's/^ip_address: *//p' | head -1 || true; }
 compose() {
   docker compose --project-directory "$share" -f "$share/compose.yml" --env-file "$share/node.env" \
     --env-file "$share/images.env" "$@"
@@ -153,10 +168,17 @@ pull() {
 
 # write_env [<hub host> <hub port>]: node.env from config, the Mac and the hub (the one given, else the last written).
 write_env() {
-  local hub_host=${1:-} hub_port=${2:-} home replicas secretive hostname tz
+  local hub_host=${1:-} hub_port=${2:-} hub_ip=127.0.0.1 route home replicas secretive hostname tz
+  # An assignment, so a bad OVERLORD_NODE_HUB_ROUTE stops here (up and join test it after this, in a substitution).
+  route=$(hub_route)
   if [ -z "$hub_host" ] && [ -f "$share/node.env" ]; then
     hub_host=$(sed -n 's/^HUB_HOST=//p' "$share/node.env")
     hub_port=$(sed -n 's/^HUB_PORT=//p' "$share/node.env")
+  fi
+  # socks: the hub's name is hub-forward, on 127.0.0.1 in the node's network namespace.
+  if [ -n "$hub_host" ] && [ "$route" = direct ]; then
+    hub_ip=$(hub_addr "$hub_host")
+    [ -n "$hub_ip" ] || die "$hub_host does not resolve on this Mac: OVERLORD_NODE_HUB_ROUTE=direct needs the Mac on the tailnet with MagicDNS"
   fi
   home=$HOME
   replicas=$(expand "$(setting OVERLORD_NODE_REPLICA_HOME)")
@@ -180,6 +202,7 @@ write_env() {
     echo "TZ=${tz:-UTC}"
     echo "HUB_HOST=$hub_host"
     echo "HUB_PORT=$hub_port"
+    echo "HUB_ADDR=$hub_ip"
   } >"$share/node.env.new"
   mv -f "$share/node.env.new" "$share/node.env"
 }
@@ -211,7 +234,11 @@ up() {
   [ -S "$secretive" ] || die "no Secretive socket at $secretive (OVERLORD_NODE_SECRETIVE_SOCKET in $conf/config)"
   mkdir -p "$upgrade/queue"
   prepare_volume "$img"
-  compose up -d --remove-orphans
+  if [ "$(hub_route)" = direct ]; then
+    compose up -d --remove-orphans --scale hub-forward=0
+  else
+    compose up -d --remove-orphans
+  fi
 }
 
 # wait_version <vX.Y.Z|latest>: until the node container runs and its overlord reports that release.
@@ -263,7 +290,11 @@ p = u.urlsplit(json.load(open(sys.argv[1])).get("mimic_url") or "")
 if p.hostname: print(p.hostname, p.port or (443 if p.scheme == "https" else 80))' "$identity")
   [ -n "$hub" ] || die "the identity names no Mimic hub (mimic_url): the node cannot reach models"
   write_env "${hub% *}" "${hub#* }"
-  say "hub ${hub% *}:${hub#* } through the Mac's SOCKS5 proxy"
+  if [ "$(hub_route)" = direct ]; then
+    say "hub ${hub% *}:${hub#* } direct, at $(sed -n 's/^HUB_ADDR=//p' "$share/node.env")"
+  else
+    say "hub ${hub% *}:${hub#* } through the Mac's SOCKS5 proxy"
+  fi
   up
 }
 

@@ -55,13 +55,15 @@ services:
         target: /run/host-services/ssh-auth.sock
         bind: { create_host_path: false }
     extra_hosts:
-      # The hub's name points at hub-forward, which shares this network namespace.
-      - "${HUB_HOST:?HUB_HOST is unset in node.env: overlord-mac-node join first}:127.0.0.1"
+      # The hub's name: hub-forward, which shares this network namespace (127.0.0.1, also when an earlier
+      # overlord-mac-node wrote no HUB_ADDR); on a direct Mac, the hub's tailnet address as the Mac resolved it.
+      - "${HUB_HOST:?HUB_HOST is unset in node.env: overlord-mac-node join first}:${HUB_ADDR:-127.0.0.1}"
       - host.docker.internal:host-gateway
 
   # The Mimic hub through the Mac's userspace tailscaled: socat 1.8 on 127.0.0.1:<hub port> in the node's network
   # namespace, each connection opened through the SOCKS5 proxy on the Mac's 127.0.0.1:<socks port>, naming the hub
-  # (DOMAINNAME), so the proxy resolves it on the tailnet.
+  # (DOMAINNAME), so the proxy resolves it on the tailnet. Not started on a direct Mac (OVERLORD_NODE_HUB_ROUTE=direct:
+  # `overlord-mac-node up` scales it to 0).
   hub-forward:
     image: ${OVERLORD_SERVER_IMAGE}
     network_mode: service:node

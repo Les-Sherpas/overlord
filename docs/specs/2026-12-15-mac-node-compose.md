@@ -76,7 +76,10 @@ The node reaches the helper when `OVERLORD_NODE_HELPER_SOCKET` names the socket 
   `/run/host-services/ssh-auth.sock` as `SSH_AUTH_SOCK`.
 - `hub-forward`: `network_mode: service:node`, socat to the hub through the Mac's proxy; `extra_hosts` points the
   hub's name at 127.0.0.1. The hub's host and port come from the identity's `mimic_url`, written to `node.env` by
-  `overlord-mac-node join`.
+  `overlord-mac-node join`. A Mac on the tailnet itself (Tailscale.app, a TUN tailscaled) sets
+  `OVERLORD_NODE_HUB_ROUTE=direct`: `extra_hosts` points the hub's name at the address the Mac's resolver gives it
+  (MagicDNS, `HUB_ADDR` in `node.env`, resolved again at each `up`), and `up` scales `hub-forward` to 0. The default
+  `HUB_ADDR` is 127.0.0.1, so a `node.env` from an earlier `overlord-mac-node` keeps the proxy path through an upgrade.
 
 The image gains `socat` (trixie's 1.8, SOCKS5 with DOMAINNAME) and `/usr/local/share/overlord-mac-node/` (compose.yml,
 the host script, the helper's three files).
