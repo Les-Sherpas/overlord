@@ -1,12 +1,16 @@
-//! A ticket that closes itself (`swarm::self_close`): only a documentalist's ticket, which has no pull request, once its
-//! session was idle `tickets.documentalist_close_after_idle` minutes, through the close hooks (which retire its session).
-//! A worker's ticket never closes because a pull request of it merged, however long its session idles: its session
-//! closes it (`subject close`), as the main session may.
+//! A ticket that closes itself (`swarm::self_close`), through the close hooks (which retire its session):
+//! - a ticket whose every pull request merged, whose session is settled and that has no open ask, task link or card
+//!   (`idleness::autoclose`);
+//! - a documentalist's ticket, which has no pull request, once its session was idle
+//!   `tickets.documentalist_close_after_idle` minutes.
+//!
+//! A merged ticket with a card or link open, a pull request still open, or a session still working stays open.
 #![allow(clippy::assert_is_empty)]
 
 use crate::tests::notice_support::Told;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::cron::index::SetEnabled;
@@ -40,9 +44,11 @@ const NONE: [&str; 0] = [];
 const DOCUMENTALIST_IDLE: f64 =
     crate::config::stored::DOCUMENTALIST_CLOSE_AFTER_IDLE_MINUTES as f64 * 60.0;
 
-/// The session host: a self-close never asks it anything.
+/// The session host: a self-close asks it one thing, whether a session is settled; `working` flips the answer.
 #[derive(Debug, Default)]
-struct NoHost;
+struct NoHost {
+    working: Arc<AtomicBool>,
+}
 
 fn unused<'a, T: Send + 'a>() -> BoxFuture<'a, T> {
     Box::pin(async { panic!("the session host is asked nothing before a close") })
@@ -64,8 +70,15 @@ impl SessionHost for NoHost {
     fn prompt<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, ()> {
         unused()
     }
-    fn status<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<SessionPane>> {
-        unused()
+    fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>> {
+        let working = self.working.load(Ordering::SeqCst);
+        Box::pin(async move {
+            Ok(Some(SessionPane {
+                pane_id: pane.to_owned(),
+                status: Some(if working { "working" } else { "idle" }.to_owned()),
+                ..SessionPane::default()
+            }))
+        })
     }
     fn session_path(&self, _: Option<&SessionPane>) -> Option<String> {
         None
@@ -88,6 +101,7 @@ impl SessionHost for NoHost {
 }
 
 struct Fx {
+    working: Arc<AtomicBool>,
     _world: World,
     told: Arc<Told>,
     swarm: Swarm,
@@ -119,9 +133,11 @@ impl Fx {
         )
         .unwrap();
         let told = Arc::new(Told::default());
+        let host = NoHost::default();
+        let working = Arc::clone(&host.working);
         let swarm = Swarm {
             db: Arc::new(Mutex::new(db)),
-            host: Arc::new(NoHost),
+            host: Arc::new(host),
             models: Arc::new(CatalogModels {
                 env: world.env.clone(),
             }),
@@ -135,6 +151,7 @@ impl Fx {
             github: Arc::new(crate::github_app::daemon::DaemonGithub::none()),
         };
         Fx {
+            working,
             _world: world,
             told,
             swarm,
@@ -227,26 +244,84 @@ impl Fx {
 }
 
 #[tokio::test]
-async fn a_ticket_whose_pull_requests_all_merged_stays_open_however_long_its_session_idles() {
+async fn a_ticket_whose_pull_requests_all_merged_closes_once_its_session_settled_and_retires_the_session()
+ {
     let fx = Fx::new();
-    // A release ticket: its last pull request merged, its session waits on the release's CI run.
-    fx.merged("release", "Les-Sherpas/oh-my-pi", 24);
+    fx.merged("done", "Les-Sherpas/app", 9);
+    assert_eq!(fx.close(T0 + 60.0).await, ["done"]);
+    assert_eq!(fx.closed(&["done"]), [true]);
+    let (why, by): (String, String) = fx
+        .swarm
+        .db()
+        .conn()
+        .query_row(
+            "SELECT detail, 'x' FROM ticket_history WHERE workspace=? AND slug='done' AND kind='closed'",
+            [KEY],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((why.as_str(), by.as_str()), ("every PR merged", "x"));
+    assert!(fx.retired("Ann"), "the close hooks ran");
+    assert!(fx.told.sent().is_empty());
+}
+
+#[tokio::test]
+async fn a_merged_ticket_stays_open_while_its_session_works_or_anything_still_records_its_stop() {
+    let fx = Fx::new();
+    // Its session is still working.
+    fx.merged("busy", "Les-Sherpas/app", 9);
+    fx.working.store(true, Ordering::SeqCst);
+    assert_eq!(fx.close(T0 + 60.0).await, NONE);
+    fx.working.store(false, Ordering::SeqCst);
+    // A card open on it: a release to wait for.
     fx.sql(
-        "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES (?, 'release', 'Ann', 'merged', 'o/r#9', ?)",
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts)
+         VALUES (?, 'busy', 'wait', 'pr-merged', 'the release', 'Ann', ?)",
+        rusqlite::params![KEY, T0],
+    );
+    assert_eq!(fx.close(T0 + 3600.0).await, NONE);
+    fx.sql(
+        "UPDATE blockers SET cleared_ts=?, cleared_by='Lead', outcome='cleared' WHERE workspace=?",
+        rusqlite::params![T0 + 4000.0, KEY],
+    );
+    // A task link, an open ask, or a `subject_wait` open on it.
+    fx.ticket("other", "Ann", T0);
+    fx.sql(
+        "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts) VALUES (?, 'busy', 'other', 'r', 'Ann', ?)",
+        rusqlite::params![KEY, T0],
+    );
+    assert_eq!(fx.close(T0 + 7200.0).await, NONE);
+    fx.sql(
+        "DELETE FROM task_deps WHERE workspace=?",
+        rusqlite::params![KEY],
+    );
+    fx.sql(
+        "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES (?, 'busy', 'Ann', 'merged', 'o/r#9', ?)",
         rusqlite::params![KEY, T0 + 10.0],
     );
-    // A ticket whose one pull request merged and whose session went quiet with nothing declared.
-    fx.merged("quiet", "Les-Sherpas/app", 9);
-    for later in [300.0, 3600.0, 7.0 * 86_400.0] {
-        assert_eq!(
-            fx.close(T0 + later).await,
-            NONE,
-            "{later} s after the merge"
-        );
-    }
-    assert_eq!(fx.closed(&["release", "quiet"]), [false, false]);
-    assert!(fx.told.sent().is_empty());
+    assert_eq!(fx.close(T0 + 7200.0).await, NONE);
+    assert_eq!(fx.closed(&["busy"]), [false]);
     assert!(!fx.retired("Ann"));
+    // Nothing left: it closes.
+    fx.sql(
+        "DELETE FROM waits WHERE workspace=?",
+        rusqlite::params![KEY],
+    );
+    assert_eq!(fx.close(T0 + 7300.0).await, ["busy"]);
+}
+
+#[tokio::test]
+async fn a_ticket_with_a_pull_request_still_open_or_none_is_never_autoclosed() {
+    let fx = Fx::new();
+    fx.merged("two", "Les-Sherpas/app", 9);
+    fx.sql(
+        "INSERT INTO task_links (workspace, slug, repo, pr, state, branch, how, seen_ts)
+         VALUES (?, 'two', 'les-sherpas/app', 10, 'open', 'feat/y', 'branch', ?)",
+        rusqlite::params![KEY, T0],
+    );
+    fx.ticket("plain", "Ann", T0);
+    assert_eq!(fx.close(T0 + 7200.0).await, NONE);
+    assert_eq!(fx.closed(&["two", "plain"]), [false, false]);
 }
 
 #[tokio::test]
