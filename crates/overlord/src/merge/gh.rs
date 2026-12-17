@@ -565,6 +565,44 @@ pub(crate) fn parents(
         .collect())
 }
 
+/// The checks GitHub requires on a pull request into `repo`'s `base` before it merges, as a check run's `name` or a
+/// commit status's `context` reads: the `required_status_checks` rules of every active ruleset on that branch, and its
+/// classic branch protection's.
+pub(crate) fn required_checks(
+    exec: &dyn Exec,
+    env: &Env,
+    repo: &str,
+    base: &str,
+) -> Result<Vec<String>, Error> {
+    let reads = [
+        (
+            format!("repos/{repo}/rules/branches/{base}"),
+            r#".[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context"#,
+        ),
+        (
+            format!("repos/{repo}/branches/{base}"),
+            "(.protection.required_status_checks // {}) | (.contexts // [])[], (.checks // [])[].context",
+        ),
+    ];
+    let mut names = Vec::new();
+    for (path, jq) in &reads {
+        let read = exec.run(&call_with(&["gh", "api", path, "--jq", jq], env));
+        if read.code != 0 {
+            return Err(gh_failed(&format!("gh api {path}"), &read.err));
+        }
+        names.extend(
+            read.out
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
 /// What GitHub answered an update-branch or a merge the land asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Asked {
@@ -1113,6 +1151,30 @@ mod tests {
         assert!(
             exec.calls()[0].argv.iter().any(|a| a == "--include"),
             "without --include gh hides the status of a reply it cannot parse"
+        );
+    }
+
+    #[test]
+    fn required_checks_join_the_branchs_rulesets_and_its_classic_protection_once_each() {
+        let exec = FakeExec::new()
+            .on(
+                "repos/o/r/rules/branches/release/1",
+                Ran::ok("ci/woodpecker/pr/unit\nci/woodpecker/pr/lint\n"),
+            )
+            .on(
+                "repos/o/r/branches/release/1",
+                Ran::ok("rust\nci/woodpecker/pr/unit\n"),
+            );
+        assert_eq!(
+            required_checks(&exec, &[], "o/r", "release/1").unwrap(),
+            ["ci/woodpecker/pr/lint", "ci/woodpecker/pr/unit", "rust"]
+        );
+        let unread = FakeExec::new()
+            .on("rules/branches/main", Ran::ok(""))
+            .on("branches/main", exit1(String::new(), "HTTP 502\n"));
+        assert!(
+            required_checks(&unread, &[], "o/r", "main").is_err(),
+            "a base whose protection was not read is never taken for one that requires nothing"
         );
     }
 

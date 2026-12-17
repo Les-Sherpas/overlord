@@ -169,6 +169,20 @@ pub fn record_ci(
     }
 }
 
+/// The checks of `required` (its base's, `gh::required_checks`) that no check of `rollup` is named after, those
+/// `merge.ignored-checks` matches left out: GitHub blocks the merge until each reports on the head.
+pub fn missing_required(
+    required: &[String],
+    rollup: &[RollupItem],
+    ignored: &[String],
+) -> Vec<String> {
+    required
+        .iter()
+        .filter(|name| !is_ignored(ignored, name) && !rollup.iter().any(|c| c.label() == *name))
+        .cloned()
+        .collect()
+}
+
 /// The seconds a head read with no check at all waits before it counts as green: GitHub shows a fresh push's checks a
 /// few seconds after it, so a read in between must not let its review out before its checks run.
 pub const NO_CHECKS_SETTLE_SECONDS: f64 = 120.0;
@@ -326,6 +340,32 @@ mod tests {
 
     fn rollup(items: &serde_json::Value) -> Vec<RollupItem> {
         serde_json::from_value(items.clone()).unwrap()
+    }
+
+    #[test]
+    fn a_required_check_is_missing_until_a_status_or_a_check_run_of_its_name_reports_unless_ignored()
+     {
+        let required: Vec<String> = [
+            "ci/woodpecker/pr/unit",
+            "ci/woodpecker/pr/lint",
+            "rust",
+            "flaky",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let on_head = rollup(&json!([
+            { "context": "ci/woodpecker/pr/unit", "state": "PENDING" },
+            { "name": "rust", "status": "COMPLETED", "conclusion": "SUCCESS" },
+        ]));
+        assert_eq!(
+            missing_required(&required, &on_head, &["fla*".to_owned()]),
+            ["ci/woodpecker/pr/lint"]
+        );
+        assert_eq!(
+            missing_required(&required, &[], &[]),
+            required,
+            "a head nothing reported on misses them all"
+        );
     }
 
     #[test]
