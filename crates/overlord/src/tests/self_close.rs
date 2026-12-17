@@ -48,6 +48,8 @@ const DOCUMENTALIST_IDLE: f64 =
 #[derive(Debug, Default)]
 struct NoHost {
     working: Arc<AtomicBool>,
+    /// The host knows no home of that name: the session is gone.
+    gone: Arc<AtomicBool>,
 }
 
 fn unused<'a, T: Send + 'a>() -> BoxFuture<'a, T> {
@@ -72,7 +74,11 @@ impl SessionHost for NoHost {
     }
     fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>> {
         let working = self.working.load(Ordering::SeqCst);
+        let gone = self.gone.load(Ordering::SeqCst);
         Box::pin(async move {
+            if gone {
+                return Ok(None);
+            }
             Ok(Some(SessionPane {
                 pane_id: pane.to_owned(),
                 status: Some(if working { "working" } else { "idle" }.to_owned()),
@@ -102,6 +108,7 @@ impl SessionHost for NoHost {
 
 struct Fx {
     working: Arc<AtomicBool>,
+    gone: Arc<AtomicBool>,
     _world: World,
     told: Arc<Told>,
     swarm: Swarm,
@@ -135,6 +142,7 @@ impl Fx {
         let told = Arc::new(Told::default());
         let host = NoHost::default();
         let working = Arc::clone(&host.working);
+        let gone = Arc::clone(&host.gone);
         let swarm = Swarm {
             db: Arc::new(Mutex::new(db)),
             host: Arc::new(host),
@@ -152,6 +160,7 @@ impl Fx {
         };
         Fx {
             working,
+            gone,
             _world: world,
             told,
             swarm,
@@ -308,6 +317,15 @@ async fn a_merged_ticket_stays_open_while_its_session_works_or_anything_still_re
         rusqlite::params![KEY],
     );
     assert_eq!(fx.close(T0 + 7300.0).await, ["busy"]);
+}
+
+/// A merged ticket whose session is gone (the host knows no such home) has nobody left to settle: it closes.
+#[tokio::test]
+async fn a_merged_ticket_whose_session_is_gone_closes() {
+    let fx = Fx::new();
+    fx.merged("left", "Les-Sherpas/app", 9);
+    fx.gone.store(true, Ordering::SeqCst);
+    assert_eq!(fx.close(T0 + 60.0).await, ["left"]);
 }
 
 #[tokio::test]

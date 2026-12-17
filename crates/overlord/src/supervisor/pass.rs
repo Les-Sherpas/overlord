@@ -30,7 +30,7 @@ use super::incidents::{
 use super::push::{PushDeps, send_due};
 use super::stagnation::{StagnationDeps, check};
 use super::tickets::observe;
-use crate::idleness::records::{clear_broken, open_broken};
+use crate::idleness::records::{clear_broken, covered, open_broken};
 use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::processes::tree::ProcessTrees;
@@ -229,8 +229,8 @@ const INCIDENT_CAUSE: &str = "provider-incident";
 const REFUSAL_CAUSE: &str = "provider-refusal";
 
 /// Keep the cards of `session`'s head ticket in step with what its session file shows: a `provider-incident` 4a card
-/// while an incident stands, a `provider-refusal` 4b card while it ends on a refusal. A session holding no ticket has
-/// nowhere to put one.
+/// while an incident stands, a `provider-refusal` 4b card once it ends on a refusal, open until the session records its
+/// stop (the ticket's close clears it too). A session holding no ticket has nowhere to put one.
 fn sync_cards(d: &PassDeps<'_>, session: &Session, found: Option<&Found>) -> Result<(), Error> {
     let db = lock(d.db);
     let Some(head) = open_of_session(&db, d.key, &session.name)?
@@ -264,26 +264,25 @@ fn sync_cards(d: &PassDeps<'_>, session: &Session, found: Option<&Found>) -> Res
         .session_file
         .as_deref()
         .and_then(|f| refusal_at(std::path::Path::new(f), d.now));
-    match refusal {
-        Some(r) => {
-            let prose = format!(
-                "{} ended its turn on a provider refusal ({}): {}",
-                session.name, r.model, r.message
-            );
-            open_broken(
-                &db,
-                d.key,
-                &head.slug,
-                BlockerKind::BrokenAgent,
-                REFUSAL_CAUSE,
-                &prose,
-                Some(&r.message),
-                d.now,
-            )?;
-        }
-        None => {
-            clear_broken(&db, d.key, &head.slug, REFUSAL_CAUSE, d.now)?;
-        }
+    // A 4b card: open while the stop has no record, ended once the session records it (the ticket's close ends it too),
+    // not when the file stops ending on the refusal.
+    if covered(&db, d.key, &head.slug, Some(&session.name), d.now)?.declared() {
+        clear_broken(&db, d.key, &head.slug, REFUSAL_CAUSE, d.now)?;
+    } else if let Some(r) = refusal {
+        let prose = format!(
+            "{} ended its turn on a provider refusal ({}): {}",
+            session.name, r.model, r.message
+        );
+        open_broken(
+            &db,
+            d.key,
+            &head.slug,
+            BlockerKind::BrokenAgent,
+            REFUSAL_CAUSE,
+            &prose,
+            Some(&r.message),
+            d.now,
+        )?;
     }
     Ok(())
 }

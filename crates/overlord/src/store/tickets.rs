@@ -783,6 +783,7 @@ pub fn close(
             closed = closed.detail(why);
         }
         crate::store::history::append(db.conn(), key, slug, &closed)?;
+        crate::store::asks::gone_ticket_asks(db, key, slug)?;
         if let Some(session) = record.session.as_deref().filter(|_| was_head) {
             stamp_head(db, key, session, now)?;
         }

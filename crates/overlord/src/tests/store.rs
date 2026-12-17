@@ -549,6 +549,7 @@ fn a_mains_new_session_leaves_her_own_asks_gone() {
     set_session_file(&db, KEY, "Lead", Some("/s/one.jsonl")).unwrap();
     let id = raise_tool_ask(
         &db,
+        KEY,
         "Lead",
         "toolu_1",
         "<form><input name=\"a\"></form>",
