@@ -1,5 +1,6 @@
 import { client } from "@overlord/api/client/client.gen";
 import type { SettingRow, Settings } from "@overlord/api/client/types.gen";
+import { sectionMeta } from "@overlord/core/settings/story-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -33,10 +34,10 @@ const promptRow = (value: string, o: Partial<Prompt> = {}): SettingRow => ({
   label: "Agent brief",
   note: "The brief every agent starts with.",
   prompt: prompt({ overridden: value !== SHIPPED, ...o }),
-  section: "Task prompts",
+  part: "Task prompts",
+  section: "Roles",
   set: ["prompt", "set", "--id", "worker", "--text", "{value}"],
   source: "s",
-  tab: "sessions",
   unset: ["prompt", "unset", "--id", "worker"],
   value,
   visible: true,
@@ -51,7 +52,7 @@ async function fakeOverlordd(input: RequestInfo | URL, init?: RequestInit): Prom
   const request = new Request(input, init);
   const url = new URL(request.url);
   if (request.method === "GET" && url.pathname === "/api/settings") {
-    const served: Settings = { rows: [], sections: ["Task prompts"], tabs: [] };
+    const served: Settings = { rows: [], sections: sectionMeta("Roles") };
     return Response.json(served);
   }
   if (url.pathname === "/api/settings/prompt.worker") {

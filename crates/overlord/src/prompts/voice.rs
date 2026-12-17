@@ -1,5 +1,5 @@
 //! The Voice: what `overlord voice` (the `voice` tool) prints before a session speaks for the user. Two parts: the
-//! fixed rules for acting on someone's behalf, then the user's voice text, the `voice` prompt of Settings → Voice
+//! fixed rules for acting on someone's behalf, then the user's voice text, the `voice` prompt of Settings → Roles → Voice
 //! (their override, else [`DEFAULT`]). The text is read from the database on every call, so an edit shows on the next one.
 
 use overlord_core::{Env, Error};
@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::vigie::client::Caller;
 
-/// The id of the Voice, the prompt of Settings → Voice.
+/// The id of the Voice, the prompt of Settings → Roles → Voice.
 pub const PROMPT_ID: &str = "voice";
 
 /// Shown to a user who has not written their own: neutral, short, valid for anyone.
@@ -135,7 +135,7 @@ pub async fn carry_legacy(env: &Env, open_db: &OpenDb<'_>, now: f64) -> Result<C
         return Ok(Carry::Unreadable);
     }
     mark_carried(&db)?;
-    tracing::info!("overlordd: the Voice carried into Settings → Voice");
+    tracing::info!("overlordd: the Voice carried into Settings → Roles → Voice");
     Ok(Carry::Carried)
 }
 

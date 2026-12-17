@@ -13,6 +13,7 @@
 use std::collections::BTreeSet;
 
 use crate::api::openapi::document;
+use crate::config::row::LEGACY_SECTIONS;
 use crate::tests::vigie_verbs::with_user_access;
 use crate::vigie::forward::strip_tickets;
 use serde_json::{Map, Value, json};
@@ -339,9 +340,12 @@ fn every_forwarded_route_says_what_vigie_says() {
             let mut theirs = resolved(&vigie, theirs, todo, 0);
             let mut ours = resolved(overlord, ours, todo, 0);
             if overlord_path.starts_with("/api/settings") {
-                // `vigie::merge::place` redraws Vigie's rows: its `Scout` section is overlordd's `Scouts`, its `cloud` tab
-                // overlordd's `integrations`.
+                // `vigie::merge::place` redraws Vigie's rows: each of its section names reads as the group it went to,
+                // and the `tab` it writes is dropped (overlordd has none). The page placement overlordd gives its own
+                // rows (`advanced`, `part`) is optional: Vigie's rows go without it.
                 rename_to_overlord_placement(&mut theirs);
+                drop_properties(&mut theirs, &["tab"]);
+                drop_properties(&mut ours, &["advanced", "part"]);
                 // A row's schema is Setting's object allOf its page fields, and open to what Vigie's own may add; Vigie
                 // writes one closed object.
                 for side in [&mut theirs, &mut ours] {
@@ -426,22 +430,42 @@ fn drop_closed(value: &mut Value) {
     }
 }
 
-/// `value` with Vigie's `Scout` section, `Prompts` section, `cloud` tab and `prompts` tab named as overlordd answers
-/// them: `Scouts`, `Task prompts`, `integrations` and `sessions` (`config::row`'s Vigie names).
+/// `value` with each of Vigie's section names (`Scout`, `Prompts`, `Schedules`…) named as the group overlordd reads it
+/// as ([`LEGACY_SECTIONS`]).
 fn rename_to_overlord_placement(value: &mut Value) {
     match value {
-        Value::String(name) if name == "Scout" => *name = "Scouts".to_owned(),
-        Value::String(name) if name == "Prompts" => *name = "Task prompts".to_owned(),
-        Value::String(name) if name == "cloud" => *name = "integrations".to_owned(),
-        Value::String(name) if name == "prompts" => *name = "sessions".to_owned(),
+        Value::String(name) => {
+            if let Some((_, group)) = LEGACY_SECTIONS.iter().find(|(old, _)| old == name) {
+                *name = group.name().to_owned();
+            }
+        }
         Value::Array(items) => items.iter_mut().for_each(rename_to_overlord_placement),
         Value::Object(map) => map.values_mut().for_each(rename_to_overlord_placement),
         _ => {}
     }
 }
 
+/// Every object schema's `names` properties, and their `required` entries, taken off.
+fn drop_properties(value: &mut Value, names: &[&str]) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|v| drop_properties(v, names)),
+        Value::Object(map) => {
+            if let Some(Value::Object(props)) = map.get_mut("properties") {
+                for name in names {
+                    props.remove(*name);
+                }
+            }
+            if let Some(Value::Array(required)) = map.get_mut("required") {
+                required.retain(|r| !names.iter().any(|n| r == n));
+            }
+            map.values_mut().for_each(|v| drop_properties(v, names));
+        }
+        _ => {}
+    }
+}
+
 /// Vigie's answer schema `theirs` is overlordd's `ours`, but for an `enum` overlordd may list more values than Vigie:
-/// a settings section or tab only overlordd has (`Experimental`) is a value Vigie never answers, and every value it
+/// a settings section only overlordd has (`Host`) is a value Vigie never answers, and every value it
 /// does answer still fits. Likewise overlordd may draw a row's `control` in kinds Vigie's rows never use (`access`): each
 /// of Vigie's kinds still fits one of its own.
 fn answer_fits(theirs: &Value, ours: &Value) -> bool {

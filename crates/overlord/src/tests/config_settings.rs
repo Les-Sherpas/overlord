@@ -8,9 +8,10 @@ use std::sync::Mutex;
 use crate::tests::config_support;
 
 use crate::config::daemon::{DAEMON_SETTINGS, DaemonFile};
+use crate::config::layout::{Key, LAYOUT, slot_of};
 use crate::config::row::{
-    Applies, Control, PanelFlag, Section, Setting, TAB_META, USAGE_RESET_DEFAULT, USAGE_RESETS,
-    VALUE, When, WhenTest, is_changed, tab_of, visible_rows,
+    Applies, Control, LEGACY_SECTIONS, PanelFlag, Section, Setting, USAGE_RESET_DEFAULT,
+    USAGE_RESETS, VALUE, When, WhenTest, is_changed, visible_rows,
 };
 use crate::config::{
     OwnVerb, Writer, internal_notices, section_flags, set_setting, settings, unset_setting,
@@ -150,18 +151,24 @@ fn a_rows_condition_hides_it_while_it_fails_and_follows_a_value_in_flight() {
         Setting {
             set: Some(words(&["x"])),
             value: Some("off".to_owned()),
-            ..Setting::new("a", Section::Schedules, "a", Applies::Live, Control::Switch)
+            ..Setting::new(
+                "a",
+                Section::Automation,
+                "a",
+                Applies::Live,
+                Control::Switch,
+            )
         },
         Setting {
             when: Some(When::is("a", "on")),
-            ..plain_row("b", Section::Schedules)
+            ..plain_row("b", Section::Automation)
         },
         Setting {
             when: Some(When {
                 id: "b".to_owned(),
                 test: crate::config::row::WhenTest::IsNot(String::new()),
             }),
-            ..plain_row("c", Section::Schedules)
+            ..plain_row("c", Section::Automation)
         },
     ];
     let shown = |pending: &[(&str, &str)]| -> Vec<String> {
@@ -179,62 +186,133 @@ fn a_rows_condition_hides_it_while_it_fails_and_follows_a_value_in_flight() {
 }
 
 #[test]
-fn a_rows_tab_is_the_one_its_section_is_grouped_under_each_section_on_exactly_one() {
-    assert_eq!(
-        tab_of(Section::Schedules),
-        Some(crate::config::row::Tab::Automation)
-    );
-    assert_eq!(
-        tab_of(Section::Upgrade),
-        Some(crate::config::row::Tab::Automation)
-    );
+fn the_layout_lists_every_group_once_in_page_order_and_names_no_id_or_prefix_twice() {
+    let groups: Vec<Section> = LAYOUT.iter().map(|(section, _)| *section).collect();
+    assert_eq!(groups, Section::ALL);
+    let mut keys: Vec<Key> = LAYOUT
+        .iter()
+        .flat_map(|(_, slots)| slots.iter().map(|slot| slot.key))
+        .collect();
+    let count = keys.len();
+    keys.sort_by_key(|key| format!("{key:?}"));
+    keys.dedup();
+    assert_eq!(keys.len(), count, "a slot key is listed twice");
     for section in Section::ALL {
-        let on = TAB_META
-            .iter()
-            .filter(|m| m.groups.contains(&section))
-            .count();
-        assert_eq!((section, on), (section, 1));
+        assert!(
+            !section.title().is_empty() && !section.lead().is_empty(),
+            "{section:?}"
+        );
     }
-    let automation = &TAB_META[2];
-    assert_eq!(
-        automation.groups,
-        [Section::Schedules, Section::Upgrade, Section::Janitor]
+}
+
+#[test]
+fn every_registered_setting_maps_to_exactly_one_group_the_one_it_declares() {
+    let ws = Ws::new();
+    // A node's exec rule, a secret and a schedule are rows only while one exists: the test world holds none, so one of
+    // each stands in for them.
+    let dynamic = ["nodes.exec.mac", "secret.work.TOKEN", "cron.backup.enabled"];
+    let rows = ws.rows();
+    let misplaced: Vec<String> = rows
+        .iter()
+        .map(|r| (r.id.as_str(), r.section))
+        .chain(
+            dynamic
+                .iter()
+                .map(|id| (*id, slot_of(id).map_or(Section::Host, |s| s.0))),
+        )
+        .filter_map(|(id, declared)| match slot_of(id) {
+            None => Some(format!("{id}: in no group of config::layout")),
+            Some((group, _, _)) if group != declared => Some(format!(
+                "{id}: declares {declared:?}, the layout puts it in {group:?}"
+            )),
+            Some(_) => None,
+        })
+        .collect();
+    assert!(misplaced.is_empty(), "{misplaced:#?}");
+    // Every exact slot names a row the registry builds: a slot left behind by a removed setting fails here.
+    let ids = ids(&rows);
+    let stale: Vec<&str> = LAYOUT
+        .iter()
+        .flat_map(|(_, slots)| slots.iter())
+        .filter_map(|slot| match slot.key {
+            Key::Id(id) if !ids.contains(&id) => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert!(stale.is_empty(), "layout slots no row fills: {stale:?}");
+    // Rows come group by group in page order, each group's rows in its slots' order.
+    let order: Vec<(Section, usize)> = rows
+        .iter()
+        .map(|r| slot_of(&r.id).map(|(s, at, _)| (s, at)).unwrap())
+        .collect();
+    assert!(order.is_sorted(), "{ids:?}");
+}
+
+#[test]
+fn the_timers_and_limits_proposal_a_folds_are_the_rows_marked_advanced() {
+    let ws = Ws::new();
+    for id in [
+        "supervisor.stall.hung-minutes",
+        "merge.admin.window-minutes",
+        "anthropic429.cooldown_minutes",
+        "processes.run-max-seconds",
+    ] {
+        assert!(ws.row(id).advanced, "{id}");
+    }
+    for id in [
+        "merge.auto-merge",
+        "mimic.url",
+        "worktree.root",
+        "OVERLORD_AUTH_ALLOW",
+    ] {
+        assert!(!ws.row(id).advanced, "{id}");
+    }
+}
+
+#[test]
+fn a_section_name_of_the_page_before_the_regrouping_reads_as_the_group_it_went_to() {
+    for (old, group) in LEGACY_SECTIONS {
+        let read: Section = serde_json::from_value(json!(old)).unwrap();
+        assert_eq!((old, read), (old, group));
+    }
+    let read: Section = serde_json::from_value(json!("Supervision")).unwrap();
+    assert_eq!(read, Section::Supervision);
+    assert_eq!(serde_json::to_value(Section::Host).unwrap(), json!("Host"));
+}
+
+#[test]
+fn a_host_setting_no_config_set_reaches_shows_read_only_saying_where_it_changes() {
+    let ws = Ws::new();
+    DaemonFile::of(ws.env())
+        .write("OVERLORD_AUTH_ALLOW", "ada@example.com")
+        .unwrap();
+    let row = ws.row("OVERLORD_AUTH_ALLOW");
+    assert_eq!(row.section, Section::Security);
+    assert_eq!(row.value.as_deref(), Some("ada@example.com"));
+    assert!((row.set.is_none() && row.toggle.is_none() && row.stdin_set.is_none()));
+    assert!(
+        row.note
+            .contains("Set OVERLORD_AUTH_ALLOW in overlordd.json"),
+        "{}",
+        row.note
     );
-    assert_eq!(TAB_META.len(), 9);
-    assert_eq!(
-        TAB_META[0].groups,
-        [
-            Section::Roles,
-            Section::TaskPrompts,
-            Section::Voice,
-            Section::Models,
-            Section::Sessions,
-            Section::Capacity
-        ]
+    let refused = ws.set("OVERLORD_AUTH_ALLOW", "x").unwrap_err();
+    assert!(
+        refused.message().contains("read-only here"),
+        "{}",
+        refused.message()
     );
-    assert_eq!(
-        TAB_META[1].groups,
-        [
-            Section::McpServers,
-            Section::McpLogins,
-            Section::Skills,
-            Section::Plugins,
-            Section::Marketplaces
-        ]
-    );
-    assert_eq!(
-        tab_of(Section::Vigie),
-        Some(crate::config::row::Tab::Integrations)
-    );
-    assert_eq!(
-        tab_of(Section::Scouts),
-        Some(crate::config::row::Tab::Integrations)
-    );
-    assert_eq!(TAB_META[7].groups, [Section::Vigie, Section::Scouts]);
-    assert_eq!(TAB_META[6].groups, [Section::Panel, Section::Vocabulary]);
-    assert_eq!(TAB_META[8].groups, [Section::Experimental]);
-    assert_eq!(TAB_META[8].tab, crate::config::row::Tab::Experimental);
-    assert!(TAB_META.iter().all(|m| !m.lead.contains("sweep")));
+    let secret = ws.row(crate::api::auth::google::CLIENT_SECRET_SETTING);
+    assert_eq!(secret.value.as_deref(), Some("not set"));
+    DaemonFile::of(ws.env())
+        .write(
+            crate::api::auth::google::CLIENT_SECRET_SETTING,
+            "s3cr3t-value",
+        )
+        .unwrap();
+    let secret = ws.row(crate::api::auth::google::CLIENT_SECRET_SETTING);
+    assert_eq!(secret.value.as_deref(), Some("set"));
+    assert!(!format!("{secret:?}").contains("s3cr3t-value"));
 }
 
 #[test]
@@ -260,7 +338,7 @@ fn a_changed_row_is_one_whose_value_is_no_longer_its_default_and_a_secret_never_
         default: Some(String::new()),
         secret: true,
         value: None,
-        ..plain_row("backup.topic", Section::Schedules)
+        ..plain_row("backup.topic", Section::Automation)
     }));
 }
 
@@ -564,12 +642,16 @@ fn every_setting_has_an_editor() {
     let ws = editable_ws();
     let rows = ws.rows();
     assert!(rows.len() > 50, "{}", rows.len());
-    let none: Vec<&str> = rows
+    let mut read_only: Vec<&str> = crate::config::settings::read_only_ids().collect();
+    read_only.sort_unstable();
+    let mut none: Vec<&str> = rows
         .iter()
         .filter(|r| !has_editor(r))
         .map(|r| r.id.as_str())
         .collect();
-    assert!(none.is_empty(), "{none:?}");
+    none.sort_unstable();
+    // Only the host settings no `config set` reaches go without one: the page shows them read-only.
+    assert_eq!(none, read_only);
 }
 
 #[test]
@@ -702,17 +784,18 @@ fn every_rows_control_is_one_its_editor_can_drive() {
             _ => row.set.is_some() || row.stdin_set.is_some(),
         }
     };
+    let read_only: Vec<&str> = crate::config::settings::read_only_ids().collect();
     let bad: Vec<String> = ws
         .rows()
         .iter()
-        .filter(|r| !drivable(r))
+        .filter(|r| !read_only.contains(&r.id.as_str()) && !drivable(r))
         .map(|r| format!("{}:{:?}", r.id, r.control))
         .collect();
     assert!(bad.is_empty(), "{bad:?}");
 }
 
 #[test]
-fn every_row_with_a_default_has_an_unset_and_every_condition_names_a_row_and_sits_on_a_tab() {
+fn every_row_with_a_default_has_an_unset_and_every_condition_names_a_row() {
     let ws = editable_ws();
     let all = ws.rows();
     let no_unset: Vec<&str> = all
@@ -732,7 +815,6 @@ fn every_row_with_a_default_has_an_unset_and_every_condition_names_a_row_and_sit
         .map(|r| r.id.as_str())
         .collect();
     assert!(dangling.is_empty(), "{dangling:?}");
-    assert!(all.iter().all(|r| tab_of(r.section).is_some()));
 }
 
 #[test]
@@ -825,7 +907,7 @@ fn every_section_flag_has_its_own_default_a_toggle_and_only_on_off_is_taken() {
     assert!(rows.iter().all(|r| {
         let flag = PanelFlag::ALL.into_iter().find(|f| f.id() == r.id).unwrap();
         let on = flag.fallback() == "on";
-        r.section == flag.section()
+        r.section == Section::Panel
             && r.toggle.as_ref().is_some_and(|t| t.enabled == on)
             && r.value.as_deref() == Some(flag.fallback())
     }));
@@ -900,10 +982,14 @@ fn stored_settings_refuse_anything_but_a_whole_number_at_or_above_their_floor_an
 }
 
 #[test]
-fn roles_hold_each_role_s_access_models_the_one_shot_models_and_sessions_the_name_and_the_reviewer_pool()
- {
+fn roles_hold_each_role_s_access_and_the_names_models_the_one_shot_models_and_sessions_the_pool() {
     let ws = Ws::new();
-    for id in ["sessions.mcp.worker", "sessions.skills.lead"] {
+    for id in [
+        "sessions.mcp.worker",
+        "sessions.skills.lead",
+        "workspace.name",
+        "user.name",
+    ] {
         assert_eq!((id, ws.row(id).section), (id, Section::Roles));
     }
     for id in [
@@ -916,7 +1002,6 @@ fn roles_hold_each_role_s_access_models_the_one_shot_models_and_sessions_the_nam
         assert_eq!((id, ws.row(id).section), (id, Section::Models));
     }
     for id in [
-        "workspace.name",
         "reviewers.pool_size",
         "watchers.enabled",
         "watchers.interval",
@@ -1082,14 +1167,14 @@ fn the_admin_merge_ladder_is_a_submenu_of_five_levels_on_by_default_and_main_onl
 }
 
 #[test]
-fn node_placement_rows_sit_under_capacity_at_one_hour_and_five_gib() {
+fn node_placement_rows_sit_under_nodes_at_one_hour_and_five_gib() {
     let ws = Ws::new();
     for (id, default) in [
         ("nodes.placement.long-task-minutes", "60"),
         ("nodes.placement.min-disk-free-gib", "5"),
     ] {
         let row = ws.row(id);
-        assert_eq!(row.section, Section::Capacity, "{id}");
+        assert_eq!(row.section, Section::Nodes, "{id}");
         assert_eq!(row.value.as_deref(), Some(default), "{id}");
         assert_eq!(row.default.as_deref(), Some(default), "{id}");
     }
@@ -1119,12 +1204,11 @@ fn node_placement_rows_sit_under_capacity_at_one_hour_and_five_gib() {
 }
 
 #[test]
-fn the_replica_generated_list_sits_under_capacity_refuses_an_unusable_list_and_keeps_an_empty_one()
-{
+fn the_replica_generated_list_sits_under_nodes_refuses_an_unusable_list_and_keeps_an_empty_one() {
     let ws = Ws::new();
     let id = crate::node::replica::GENERATED_SETTING;
     let row = ws.row(id);
-    assert_eq!(row.section, Section::Capacity);
+    assert_eq!(row.section, Section::Nodes);
     assert_eq!(
         row.default.as_deref(),
         Some(crate::node::replica::GENERATED_DEFAULT)
@@ -1250,52 +1334,57 @@ fn the_rows_come_in_their_fixed_order_with_the_schedules_in_their_place() {
             .position(|x| *x == id)
             .unwrap_or_else(|| panic!("no {id}"))
     };
+    // Proposal A's order: the groups in page order, and in each the decisions, then free text, then the timers.
     let order = [
-        "sessions.mcp.lead",
-        "model.fallback",
         "anthropic429.mimic",
+        "model.fallback",
+        "mimic.url",
         "anthropic429.cooldown_minutes",
-        "footprint.model",
-        "watchers.model",
-        "navigator.model",
-        "workspace.name",
-        "reviewers.pool_size",
-        "watchers.enabled",
-        "watchers.interval",
-        "navigator.titles",
-        "cron.scan",
-        "vigie.enabled",
-        "vigie.url",
-        "vigie.home",
-        "vigie.token",
-        "vigie.webhook-key",
-        "capacity.scale-in",
-        "capacity.job-consumers",
-        "processes.enabled",
-        AUTO_MERGE,
-        "supervisor.stuck-minutes",
-        "backup.target",
-        "backup.recipient",
-        "backup.identity",
-        "secret.key",
-        "otel.enabled",
-        "otel.sample_ratio",
-        "vocab.workspace",
-        "vocab.time.now",
-        "panel.section.roles",
-        "panel.interval",
-        "chat.internal-notices",
+        "sessions.browser.lead",
+        "sessions.mcp.lead",
         "prompt.voice",
         "prompt.chat-titles",
+        "workspace.name",
+        "user.name",
+        "watchers.enabled",
+        "reviewers.pool_size",
+        "capacity.scale-in",
+        "watchers.interval",
+        "worktree.root",
+        "supervisor.stall.hung-minutes",
+        "merge.callable-pin-seconds",
+        AUTO_MERGE,
+        "github.token-source",
+        "supervisor.stuck-minutes",
+        "secret.key",
+        "secrets.cooldown-seconds",
+        "OVERLORD_AUTH_ALLOW",
+        "nodes.replica.generated",
+        "memory.sessions",
+        "otel.enabled",
+        "cron.scan",
+        "backup.target",
+        "upgrade.no-result-seconds",
+        "vigie.enabled",
+        "plugins.enabled",
+        "vigie.token",
+        "browser.socket",
+        "navigator.titles",
+        "panel.section.roles",
         "panel.section.progress",
+        "panel.interval",
+        "vocab.workspace",
+        "vocab.time.now",
+        "processes.enabled",
+        "processes.run-max-seconds",
+        "OVERLORD_WEB_DIST",
     ];
     let positions: Vec<usize> = order.iter().map(|id| at(id)).collect();
     assert!(
         positions.windows(2).all(|w| w[0] < w[1]),
         "{order:?} at {positions:?}"
     );
-    // The experimental flags are the last rows of all, on the Experimental tab, after the prompt rows.
-    assert_eq!(all.last(), Some(&"panel.section.progress"));
+    assert_eq!(all.last(), Some(&"OVERLORD_WEB_DIST"));
     // `merge.auto-merge` is `no` until set, takes yes, no or ask, and its unset gives `no` back.
     assert_eq!(ws.row(AUTO_MERGE).value.as_deref(), Some("no"));
     assert_eq!(
@@ -1310,28 +1399,7 @@ fn the_rows_come_in_their_fixed_order_with_the_schedules_in_their_place() {
             sections.push(row.section);
         }
     }
-    assert_eq!(
-        sections,
-        [
-            Section::Roles,
-            Section::Models,
-            Section::Sessions,
-            Section::McpLogins,
-            Section::Schedules,
-            Section::Vigie,
-            Section::Capacity,
-            Section::Merge,
-            Section::Backup,
-            Section::Secrets,
-            Section::Telemetry,
-            Section::Vocabulary,
-            Section::Upgrade,
-            Section::Panel,
-            Section::Voice,
-            Section::TaskPrompts,
-            Section::Experimental,
-        ]
-    );
+    assert_eq!(sections, Section::ALL);
 }
 
 // ── telemetry/config.test.ts ────────────────────────────────────────────────────────────────────────────────────────
@@ -1401,7 +1469,7 @@ fn the_headers_secret_parses_as_the_specs_k_v_list_percent_decoded() {
 }
 
 #[test]
-fn the_otel_rows_are_restart_rows_in_telemetry_checked_before_they_are_written_the_switch_toggles()
+fn the_otel_rows_are_restart_rows_in_automation_checked_before_they_are_written_the_switch_toggles()
 {
     let ws = Ws::new();
     let rows: Vec<Setting> = ws
@@ -1414,15 +1482,15 @@ fn the_otel_rows_are_restart_rows_in_telemetry_checked_before_they_are_written_t
         [
             "otel.enabled",
             "otel.logs",
-            "otel.endpoint",
             "otel.protocol",
+            "otel.endpoint",
             "otel.service.name",
             "otel.sample_ratio"
         ]
     );
     assert!(
         rows.iter()
-            .all(|r| r.applies == Applies::Restart && r.section == Section::Telemetry)
+            .all(|r| r.applies == Applies::Restart && r.section == Section::Automation)
     );
     assert_eq!(rows[0].value.as_deref(), Some("off"));
     assert_eq!(
@@ -1471,7 +1539,12 @@ fn vigie_enabled_is_a_live_daemon_switch_off_by_default_that_turns_the_to_dos_on
             row.value.as_deref(),
             row.default.as_deref()
         ),
-        (Section::Vigie, Applies::Live, Some("off"), Some("off"))
+        (
+            Section::Integrations,
+            Applies::Live,
+            Some("off"),
+            Some("off")
+        )
     );
     assert_eq!(row.control, Control::Switch);
     let toggle = row.toggle.as_ref().unwrap();
@@ -1488,10 +1561,6 @@ fn vigie_enabled_is_a_live_daemon_switch_off_by_default_that_turns_the_to_dos_on
             "--value",
             "on"
         ])
-    );
-    assert_eq!(
-        tab_of(row.section),
-        Some(crate::config::row::Tab::Integrations)
     );
     assert!(!crate::vigie::config::enabled(ws.env()).unwrap());
 
@@ -1524,16 +1593,16 @@ fn vigie_enabled_is_a_live_daemon_switch_off_by_default_that_turns_the_to_dos_on
 }
 
 #[test]
-fn while_vigie_is_off_the_integrations_tab_holds_only_overlords_own_vigie_rows() {
+fn while_vigie_is_off_integrations_holds_only_overlords_own_vigie_rows() {
     let ws = Ws::new();
     let rows = ws.rows();
-    let on_tab: Vec<&str> = rows
+    let vigie: Vec<&str> = rows
         .iter()
-        .filter(|r| tab_of(r.section) == Some(crate::config::row::Tab::Integrations))
+        .filter(|r| r.section == Section::Integrations && r.id.starts_with("vigie."))
         .map(|r| r.id.as_str())
         .collect();
     assert_eq!(
-        on_tab,
+        vigie,
         [
             "vigie.enabled",
             "vigie.url",
@@ -1543,7 +1612,7 @@ fn while_vigie_is_off_the_integrations_tab_holds_only_overlords_own_vigie_rows()
             "vigie.inbox-keep-days"
         ]
     );
-    assert!(rows.iter().all(|r| r.section != Section::Scouts));
+    assert!(rows.iter().all(|r| r.part.as_deref() != Some("Scouts")));
     let ids = ids(&rows);
     for gone in [
         "prompt.reply-draft",

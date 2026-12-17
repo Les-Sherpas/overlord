@@ -26,7 +26,6 @@ describe("a row as the owner reads it", () => {
     note: "",
     section: "Vocabulary",
     source: "s",
-    tab: "panel",
     value: "x",
     visible: true,
     ...o,

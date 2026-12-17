@@ -92,6 +92,9 @@ GET /api/sessions/{id}/events added `subschema #1, subschema #2` to the response
 GET /api/sessions/{id}/status added `#/components/schemas/Context, subschema #2` to the `context` response property `oneOf` list for the response status `200`
 GET /api/sessions/{id}/tree widened 'additionalProperties' of the response body from `schema` to `true` for the status `200`
 GET /api/settings removed the required property `rows/items/applies` from the response with the `200` status
+GET /api/settings removed the enum constraint from the `sections/items` response property for the response status `200`
+GET /api/settings the `sections/items` response's property `type` changed from `string` to `object` for status `200`
+GET /api/settings removed the required property `tabs` from the response with the `200` status
 GET /api/settings removed the required property `rows/items/changed` from the response with the `200` status
 GET /api/settings removed the required property `rows/items/control` from the response with the `200` status
 GET /api/settings removed the required property `rows/items/id` from the response with the `200` status

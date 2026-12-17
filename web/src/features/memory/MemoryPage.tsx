@@ -422,7 +422,7 @@ export function MemoryPage({
   const chips = useRef<HTMLDivElement>(null);
   const { page } = model;
   const unavailable = page !== undefined && page.backend !== "local";
-  const settings: PanelLink = { search: { project, section: "sessions" }, to: "/settings" };
+  const settings: PanelLink = { search: { project, section: "memory" }, to: "/settings" };
   const showClear = model.draft !== "" || model.searched !== "";
   const clearFilters = () => {
     model.clearFilters();

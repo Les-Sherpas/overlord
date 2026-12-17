@@ -1065,7 +1065,7 @@ fn the_schedules_rows_are_two_per_schedule_in_ts_order_and_write_through_the_cro
             "id": "cron.nightly",
             "label": "nightly",
             "note": "queues backup.run",
-            "section": "Schedules",
+            "section": "Automation",
             "set": ["cron", "add", "--project", KEY, "--name", "nightly", "--schedule", "{value}",
                     "--action", "backup.run", "--args", "{\"to\":[\"S\"]}"],
             "source": "crons.schedule",
@@ -1080,7 +1080,7 @@ fn the_schedules_rows_are_two_per_schedule_in_ts_order_and_write_through_the_cro
             "id": "cron.nightly.enabled",
             "label": "nightly enabled",
             "note": "off: overlordd skips it; on: it fires at its next slot",
-            "section": "Schedules",
+            "section": "Automation",
             "source": "crons.enabled",
             "toggle": {
                 "enabled": false,

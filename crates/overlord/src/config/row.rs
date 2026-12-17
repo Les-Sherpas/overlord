@@ -1,7 +1,5 @@
-//! One row of `overlord config get`, as the CLI prints it and the panel reads it, and the
-//! settings page's sections and tabs. A row serialises to TS's JSON keys (camelCase, absent fields left out).
-//!
-//! The reduced product has no `Janitor` section (the nightly sweep is gone).
+//! One row of `overlord config get`, as the CLI prints it and the panel reads it, and the settings page's sections (its
+//! groups). A row serialises to TS's JSON keys (camelCase, absent fields left out).
 
 use std::collections::BTreeMap;
 
@@ -13,115 +11,151 @@ use utoipa::{PartialSchema, ToSchema};
 use crate::secrets::Scope;
 use crate::secrets::inventory::KeyStanding;
 
-/// The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and
-/// the stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,
-/// `Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there
-/// (`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's
-/// marketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and
-/// `sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there
-/// (`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,
-/// while Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole
-/// (`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the watchers,
-/// memory).
+/// The page's groups, in the order it draws them (the settings inventory's Proposal A, art-bdeauktf); the CLI and the
+/// API group rows the same way. Where each row sits inside its group is [`super::layout::LAYOUT`]. The page draws more
+/// than rows in some: Roles each role's prompt stack and model (`/api/roles`, `/api/parts`), Integrations the agent
+/// dir's MCP servers and skills (`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins
+/// (`/api/plugins`) and marketplaces (`/api/plugins/marketplaces`). The 14th group, Personal, is the browser's own and
+/// never reaches the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, ToSchema)]
 pub enum Section {
-    Roles,
-    #[serde(rename = "Task prompts")]
-    TaskPrompts,
-    Voice,
     Models,
+    Roles,
     Sessions,
-    #[serde(rename = "MCP servers")]
-    McpServers,
-    Skills,
-    Plugins,
-    Marketplaces,
-    /// Vigie can send this section's rows; overlordd never does (the MCP logins are omp's).
-    #[serde(rename = "MCP logins")]
-    McpLogins,
-    Schedules,
-    Capacity,
+    Supervision,
     Merge,
-    Backup,
-    Secrets,
-    Telemetry,
-    Vocabulary,
-    Upgrade,
-    /// Vigie can send this section's rows; overlordd never does (the nightly sweep is gone).
-    Janitor,
+    Security,
+    Nodes,
+    Memory,
+    Automation,
+    Integrations,
     Panel,
-    Vigie,
-    Scouts,
-    /// The flags of features still being built, each off until it is ready; drawn last, on its own tab.
-    Experimental,
+    Vocabulary,
+    Host,
 }
 
 impl Section {
-    /// `SECTIONS`, in order.
-    pub const ALL: [Section; 23] = [
-        Section::Roles,
-        Section::TaskPrompts,
-        Section::Voice,
+    /// Every group, in page order.
+    pub const ALL: [Section; 13] = [
         Section::Models,
+        Section::Roles,
         Section::Sessions,
-        Section::McpServers,
-        Section::Skills,
-        Section::Plugins,
-        Section::Marketplaces,
-        Section::McpLogins,
-        Section::Schedules,
-        Section::Capacity,
+        Section::Supervision,
         Section::Merge,
-        Section::Backup,
-        Section::Secrets,
-        Section::Telemetry,
-        Section::Vocabulary,
-        Section::Upgrade,
-        Section::Janitor,
+        Section::Security,
+        Section::Nodes,
+        Section::Memory,
+        Section::Automation,
+        Section::Integrations,
         Section::Panel,
-        Section::Vigie,
-        Section::Scouts,
-        Section::Experimental,
+        Section::Vocabulary,
+        Section::Host,
     ];
 
+    /// Its JSON name and the page's entry for it.
     pub const fn name(self) -> &'static str {
         match self {
-            Section::Roles => "Roles",
-            Section::TaskPrompts => "Task prompts",
-            Section::Voice => "Voice",
             Section::Models => "Models",
+            Section::Roles => "Roles",
             Section::Sessions => "Sessions",
-            Section::McpServers => "MCP servers",
-            Section::Skills => "Skills",
-            Section::Plugins => "Plugins",
-            Section::Marketplaces => "Marketplaces",
-            Section::McpLogins => "MCP logins",
-            Section::Schedules => "Schedules",
-            Section::Capacity => "Capacity",
+            Section::Supervision => "Supervision",
             Section::Merge => "Merge",
-            Section::Backup => "Backup",
-            Section::Secrets => "Secrets",
-            Section::Telemetry => "Telemetry",
-            Section::Vocabulary => "Vocabulary",
-            Section::Upgrade => "Upgrade",
-            Section::Janitor => "Janitor",
+            Section::Security => "Security",
+            Section::Nodes => "Nodes",
+            Section::Memory => "Memory",
+            Section::Automation => "Automation",
+            Section::Integrations => "Integrations",
             Section::Panel => "Panel",
-            Section::Vigie => "Vigie",
-            Section::Scouts => "Scouts",
-            Section::Experimental => "Experimental",
+            Section::Vocabulary => "Vocabulary",
+            Section::Host => "Host",
+        }
+    }
+
+    /// The heading its pane draws.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Section::Models => "Models and providers",
+            Section::Roles => "Roles: what each session starts with",
+            Section::Sessions => "Session pool and lifecycle",
+            Section::Supervision => "Supervision: stalls and nudges",
+            Section::Merge => "Merging and GitHub",
+            Section::Security => "Security, sign-in and secrets",
+            Section::Nodes => "Nodes and hosts",
+            Section::Memory => "Memory",
+            Section::Automation => "Automation, upgrades, backup and telemetry",
+            Section::Integrations => "Integrations and plugins",
+            Section::Panel => "Panel and workspace display",
+            Section::Vocabulary => "Vocabulary",
+            Section::Host => "Host runtime and deployment",
+        }
+    }
+
+    /// Its one-line purpose, under the heading.
+    pub const fn lead(self) -> &'static str {
+        match self {
+            Section::Models => {
+                "Which model answers each kind of call, where Mimic lives, and what happens when a provider refuses."
+            }
+            Section::Roles => {
+                "What a session of each role may use (MCP servers, skills, browser), the model it starts on, and what it is told."
+            }
+            Section::Sessions => {
+                "How many sessions run, how long they idle, and how reviewers and watchers are scheduled."
+            }
+            Section::Supervision => {
+                "When Overlord decides a ticket or session is stuck, and when it nudges or tells the main session."
+            }
+            Section::Merge => {
+                "Who may merge and push, under what condition, as which GitHub account, and what CI counts."
+            }
+            Section::Security => {
+                "Who may sign in, how secrets are sealed and changed, and what a node may run unasked."
+            }
+            Section::Nodes => {
+                "Other machines that run sessions: where work goes, what they replicate, how they approve."
+            }
+            Section::Memory => "The workspace memory: backend, embeddings, what is indexed.",
+            Section::Automation => {
+                "What runs by itself, how Overlord upgrades, where backups and telemetry go."
+            }
+            Section::Integrations => {
+                "Vigie, plugins and marketplaces, MCP logins, the server browser, ecluse."
+            }
+            Section::Panel => "What the panel shows, how long notes live, the dashboard.",
+            Section::Vocabulary => "The words the whole workspace speaks.",
+            Section::Host => {
+                "Paths, ports, daemon limits and container variables an operator sets once."
+            }
         }
     }
 }
 
-/// Vigie 0.2.1 names the Scouts section `Scout` (`vigie-api` `settings/row.rs`); the rows it answers in it are read as
-/// `Scouts`, and overlordd always writes `Scouts`.
-const VIGIE_SCOUTS: &str = "Scout";
+/// The section names of the page before Proposal A, and Vigie's own (`Scout`, `Prompts`; its `OpenAPI` document
+/// `crates/overlord/tests/fixtures/vigie-openapi.json` lists them), each read as the group it went to. Vigie still
+/// answers them, and [`crate::vigie::merge::place`] redraws its rows anyway; an old name is never written.
+pub const LEGACY_SECTIONS: [(&str, Section); 19] = [
+    ("Task prompts", Section::Roles),
+    ("Prompts", Section::Roles),
+    ("Voice", Section::Roles),
+    ("MCP servers", Section::Integrations),
+    ("Skills", Section::Integrations),
+    ("Plugins", Section::Integrations),
+    ("Marketplaces", Section::Integrations),
+    ("MCP logins", Section::Integrations),
+    ("Vigie", Section::Integrations),
+    ("Scouts", Section::Integrations),
+    ("Scout", Section::Integrations),
+    ("Schedules", Section::Automation),
+    ("Backup", Section::Automation),
+    ("Telemetry", Section::Automation),
+    ("Upgrade", Section::Automation),
+    ("Janitor", Section::Automation),
+    ("Capacity", Section::Supervision),
+    ("Secrets", Section::Security),
+    ("Experimental", Section::Panel),
+];
 
-/// Vigie draws its prompt rows in a section of its own named `Prompts`; overlordd has none, and reads them as
-/// [`Section::TaskPrompts`], the section [`crate::vigie::merge`] draws them in.
-const VIGIE_PROMPTS: &str = "Prompts";
-
-/// Every section's name, as an unknown one's error lists them; Vigie's `Scout` and `Prompts` are left out.
+/// Every section's name, as an unknown one's error lists them; the legacy names are left out.
 #[expect(
     clippy::indexing_slicing,
     reason = "a const block cannot iterate; `i` stays below both arrays' length"
@@ -139,14 +173,15 @@ const SECTION_NAMES: [&str; Section::ALL.len()] = {
 impl<'de> Deserialize<'de> for Section {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Section, D::Error> {
         let name = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
-        match name.as_ref() {
-            VIGIE_SCOUTS => return Ok(Section::Scouts),
-            VIGIE_PROMPTS => return Ok(Section::TaskPrompts),
-            _ => {}
-        }
         Section::ALL
             .into_iter()
             .find(|section| section.name() == name)
+            .or_else(|| {
+                LEGACY_SECTIONS
+                    .iter()
+                    .find(|(legacy, _)| *legacy == name)
+                    .map(|(_, section)| *section)
+            })
             .ok_or_else(|| serde::de::Error::unknown_variant(&name, &SECTION_NAMES))
     }
 }
@@ -224,14 +259,6 @@ impl PanelFlag {
             PanelFlag::Pins => "panel.section.pins",
             PanelFlag::Todos => "panel.section.todos",
             PanelFlag::Progress => "panel.section.progress",
-        }
-    }
-
-    /// The section its row is drawn in: the preferences' `Panel`, the experimental flags' `Experimental`.
-    pub const fn section(self) -> Section {
-        match self {
-            PanelFlag::Roles | PanelFlag::Pins | PanelFlag::Todos => Section::Panel,
-            PanelFlag::Progress => Section::Experimental,
         }
     }
 
@@ -581,10 +608,15 @@ pub struct PromptPlaceholder {
     pub what: String,
 }
 
-/// One row of `config get`. Every row has an editor (`set`, `toggle`, `stdinSet` or `key`).
+/// One row of `config get`. Every row has an editor (`set`, `toggle`, `stdinSet` or `key`) but a read-only one, set
+/// outside the page: its `source` says where.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Setting {
+    /// A timer or limit the page folds under its section's Advanced ([`super::layout::Slot::advanced`]).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[schema(schema_with = only_true, nullable = false)]
+    pub advanced: bool,
     #[schema(inline)]
     pub applies: Applies,
     /// The message channel a row stands for (`slack`, `gmail-work`, …): a scout's row, whose icon the web app draws
@@ -615,6 +647,10 @@ pub struct Setting {
     pub key: Option<KeyInfo>,
     pub label: String,
     pub note: String,
+    /// The small heading the row sits under inside its section (`Voice`, `Task prompts`); none: the section's own list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub part: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(inline, nullable = false)]
     pub prompt: Option<PromptInfo>,
@@ -665,13 +701,11 @@ pub struct Setting {
     pub direct: bool,
 }
 
-/// A row as the API answers it: the row, its tab, whether it differs from its default, and whether its `when` shows it.
+/// A row as the API answers it: the row, whether it differs from its default, and whether its `when` shows it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct SettingRow {
     #[serde(flatten)]
     pub row: Setting,
-    #[schema(inline)]
-    pub tab: Tab,
     pub changed: bool,
     pub visible: bool,
 }
@@ -686,6 +720,7 @@ impl Setting {
         control: Control,
     ) -> Setting {
         Setting {
+            advanced: false,
             applies,
             channel: None,
             control,
@@ -698,6 +733,7 @@ impl Setting {
             key: None,
             label: label.to_owned(),
             note: String::new(),
+            part: None,
             prompt: None,
             remove: None,
             sealed: None,
@@ -751,112 +787,4 @@ pub fn is_changed(row: &Setting) -> bool {
         (Some(default), Some(value)) => value != default,
         _ => false,
     }
-}
-
-/// The page's tabs, in order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum Tab {
-    /// Vigie draws its prompt rows on a `prompts` tab of its own; overlordd draws them in Task prompts, on this one.
-    #[serde(alias = "prompts")]
-    Sessions,
-    Tools,
-    Automation,
-    Merge,
-    Security,
-    Data,
-    Panel,
-    /// Vigie 0.2.1 has a `cloud` tab of its own; overlordd draws its rows here.
-    #[serde(alias = "cloud")]
-    Integrations,
-    /// The flags of features still being built: drawn last, so they read as an appendix to the settings.
-    Experimental,
-}
-
-/// A tab's label, its one-sentence lead and its ordered groups.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TabMeta {
-    pub tab: Tab,
-    pub label: &'static str,
-    pub lead: &'static str,
-    pub groups: &'static [Section],
-}
-
-/// `TAB_META`, in tab order.
-pub const TAB_META: [TabMeta; 9] = [
-    TabMeta {
-        tab: Tab::Sessions,
-        label: "Sessions",
-        lead: "What each role's sessions read, start with and run on, the prompts that belong to no session, the other models, and how the workspace runs its sessions.",
-        groups: &[
-            Section::Roles,
-            Section::TaskPrompts,
-            Section::Voice,
-            Section::Models,
-            Section::Sessions,
-            Section::Capacity,
-        ],
-    },
-    TabMeta {
-        tab: Tab::Tools,
-        label: "MCP, skills & plugins",
-        lead: "The MCP servers, skills and plugins installed for the workspace's sessions and panel, and the marketplaces they come from. Which of them each role starts with is set under Roles.",
-        groups: &[
-            Section::McpServers,
-            Section::McpLogins,
-            Section::Skills,
-            Section::Plugins,
-            Section::Marketplaces,
-        ],
-    },
-    TabMeta {
-        tab: Tab::Automation,
-        label: "Automation",
-        lead: "What runs by itself: the schedules and self-upgrades.",
-        groups: &[Section::Schedules, Section::Upgrade, Section::Janitor],
-    },
-    TabMeta {
-        tab: Tab::Merge,
-        label: "Merge",
-        lead: "How pull requests merge.",
-        groups: &[Section::Merge],
-    },
-    TabMeta {
-        tab: Tab::Security,
-        label: "Security",
-        lead: "Who may sign in here, and the sealed secrets the workspace's sessions read.",
-        groups: &[Section::Secrets],
-    },
-    TabMeta {
-        tab: Tab::Data,
-        label: "Data",
-        lead: "Where backups go and where telemetry is sent.",
-        groups: &[Section::Backup, Section::Telemetry],
-    },
-    TabMeta {
-        tab: Tab::Panel,
-        label: "Panel",
-        lead: "What the panel shows, and the words the whole workspace speaks.",
-        groups: &[Section::Panel, Section::Vocabulary],
-    },
-    TabMeta {
-        tab: Tab::Integrations,
-        label: "Integrations",
-        lead: "The services overlord works with.",
-        groups: &[Section::Vigie, Section::Scouts],
-    },
-    TabMeta {
-        tab: Tab::Experimental,
-        label: "Experimental",
-        lead: "Features still being built. Each is off until it is ready; turn one on to try it.",
-        groups: &[Section::Experimental],
-    },
-];
-
-/// The tab a section's rows are drawn on.
-pub fn tab_of(section: Section) -> Option<Tab> {
-    TAB_META
-        .iter()
-        .find(|meta| meta.groups.contains(&section))
-        .map(|meta| meta.tab)
 }

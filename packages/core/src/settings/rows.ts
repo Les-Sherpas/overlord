@@ -2,7 +2,7 @@
  * The settings page's rows as text, with no state and no drawing: what a row shows, its description, the text search
  * reads, how a section splits into groups, and what a sealed secret says about who reads it.
  */
-import type { SettingRow, SettingsTab } from "@overlord/api/client/types.gen";
+import type { SettingRow } from "@overlord/api/client/types.gen";
 import { NO_VOCAB, type Vocab } from "@overlord/api/vocab";
 import { modelName } from "../models";
 import { capitalise } from "../text";
@@ -169,19 +169,6 @@ export function filterText(row: SettingRow): string {
     .trim();
 }
 
-/** A sealed row's rank in its section: the key first, then perso, then work. */
-function secretRank(row: SettingRow): number {
-  if (row.key) {
-    return 0;
-  }
-  return row.sealed?.scope === "work" ? 2 : 1;
-}
-
-/** The Secrets section's rows in the order drawn: the key, then perso, then work, each by name. */
-function secretOrder(rows: readonly SettingRow[]): SettingRow[] {
-  return [...rows].sort((a, b) => secretRank(a) - secretRank(b) || a.label.localeCompare(b.label));
-}
-
 /** A row as a group draws it: the row (its label the accessible name), and the shorter label shown inside the group. */
 export type Shown = { readonly row: SettingRow; readonly label?: string };
 
@@ -192,60 +179,48 @@ export type Part = {
   readonly fold: boolean;
 };
 
-/** The sections that hold no row: the page draws the agent dir's MCP servers and skills there. */
-export const MCP_SERVERS = "MCP servers";
-export const SKILLS = "Skills";
-/** The section of omp's plugins, which the page draws (`/api/plugins`). */
-export const PLUGINS = "Plugins";
-/** The section of omp's marketplaces, which the page draws (`/api/plugins/marketplaces`). */
-export const MARKETPLACES = "Marketplaces";
-
-/** The sections that hold no row: the page draws each of them itself. */
-const DRAWN_SECTIONS: ReadonlySet<string> = new Set([MCP_SERVERS, SKILLS, PLUGINS, MARKETPLACES]);
+/** A section's name: what its rows' `section` holds. */
+export type Section = SettingRow["section"];
 
 /** The section of what is set per role (its prompt stack, its access, its model): the page draws it role by role. */
 export const ROLES_SECTION = "Roles";
+/** The section where the page also draws the agent dir's MCP servers and skills, omp's plugins and marketplaces. */
+export const INTEGRATIONS = "Integrations";
+/** The Roles part of a role part's override the parser refuses: drawn above the roles, not as a list of its own. */
+export const OVERRIDES_PART = "Overrides to fix";
+/** The folded part of a section's timers and limits nobody needs to change to use the feature. */
+export const ADVANCED_PART = "Advanced";
 
 /**
- * A section of a tab: its heading, its parts, a note said once above it, and whether every editable row asks to be
- * confirmed (said in the note, so no row repeats it).
+ * A section: its name, its parts, a note said once above it, and whether every editable row asks to be confirmed
+ * (said in the note, so no row repeats it).
  */
 export type Group = {
-  readonly section: string;
+  readonly section: Section;
   readonly parts: readonly Part[];
   readonly note: string | null;
   readonly allAsk: boolean;
 };
 
-/** A tab's visible rows (only the changed ones when `changedOnly`), section by section in the tab's order. */
-export function tabGroups(
-  tab: SettingsTab,
+/** A section's visible rows (only the changed ones when `changedOnly`) as one group, in the order they come. */
+export function sectionGroup(
+  section: Section,
   rows: readonly SettingRow[],
   changedOnly = false,
-): Group[] {
-  const vocab = rowsVocab(rows);
-  return tab.groups.flatMap((section) => {
-    const inGroup = rows.filter(
-      (r) => r.visible && r.section === section && (!changedOnly || r.changed),
-    );
-    if (inGroup.length === 0) {
-      return DRAWN_SECTIONS.has(section) && !changedOnly
-        ? [{ allAsk: false, note: null, parts: [], section }]
-        : [];
-    }
-    const unknownRefs = inGroup.some((r) => r.sealed !== undefined && !r.sealed.refs);
-    const writable = inGroup.filter(editable);
-    const allAsk = writable.length > 1 && writable.every((r) => r.direct === true);
-    const notes = [unknownRefs ? REFS_UNKNOWN : "", allAsk ? ALL_ASK : ""].filter((n) => n !== "");
-    return [
-      {
-        allAsk,
-        note: notes.length === 0 ? null : notes.join(" "),
-        parts: partsOf(section, inGroup, vocab),
-        section,
-      },
-    ];
-  });
+): Group {
+  const inGroup = rows.filter(
+    (r) => r.visible && r.section === section && (!changedOnly || r.changed),
+  );
+  const unknownRefs = inGroup.some((r) => r.sealed !== undefined && !r.sealed.refs);
+  const writable = inGroup.filter(editable);
+  const allAsk = writable.length > 1 && writable.every((r) => r.direct === true);
+  const notes = [unknownRefs ? REFS_UNKNOWN : "", allAsk ? ALL_ASK : ""].filter((n) => n !== "");
+  return {
+    allAsk,
+    note: notes.length === 0 ? null : notes.join(" "),
+    parts: partsOf(section, inGroup),
+    section,
+  };
 }
 
 /** The workspace's words as its Vocabulary rows hold them (`one` or `one|many`); none when no term row is read. */
@@ -269,45 +244,12 @@ export function needed(sealed: Sealed): boolean {
 }
 
 /**
- * A section's rows split where they have a natural grouping: secrets by scope, merge rows by repo, terms by kind, and
- * the sessions' rows by what they set.
+ * A section's rows under their small headings: terms by kind in Vocabulary; elsewhere each row under its `part`, a
+ * secret under its scope, the untitled rows first and the titles where they first appear, then the timers and limits
+ * folded under Advanced.
  */
-export function partsOf(
-  section: string,
-  rows: readonly SettingRow[],
-  vocab: Vocab = NO_VOCAB,
-): Part[] {
-  if (section === "Secrets") {
-    return bucket(
-      secretOrder(rows),
-      (row) => ({ shown: { row }, title: row.sealed ? scopeName(row.sealed.scope) : null }),
-      false,
-      [null],
-    );
-  }
-  if (section === MODELS) {
-    return bucket(
-      rows,
-      (row) => ({ shown: { row }, title: PROVIDER_ROWS[row.id] === true ? PROVIDERS : null }),
-      false,
-      [null, PROVIDERS],
-    );
-  }
-  if (section === SESSIONS) {
-    const workspace = word(vocab, "workspace", { sentence: true });
-    const reviewers = word(vocab, "reviewer", { many: true, sentence: true });
-    return bucket(
-      rows,
-      (row) => ({
-        shown: { row },
-        title:
-          row.id === WORKSPACE_NAME ? workspace : row.id.startsWith(REVIEWERS) ? reviewers : null,
-      }),
-      false,
-      [workspace, reviewers],
-    );
-  }
-  if (rows.every(isVocab)) {
+export function partsOf(section: Section, rows: readonly SettingRow[]): Part[] {
+  if (section === VOCABULARY) {
     return bucket(
       rows,
       (row) => {
@@ -318,7 +260,21 @@ export function partsOf(
       [WORDS, ROLES, ...new Set(VOCAB_KINDS.map(([, title]) => title))],
     );
   }
-  return [{ fold: false, shown: rows.map((row) => ({ row })), title: null }];
+  const advanced = rows.filter((row) => row.advanced === true);
+  return [
+    ...bucket(
+      rows.filter((row) => row.advanced !== true),
+      (row) => ({
+        shown: { row },
+        title: row.part ?? (row.sealed ? scopeName(row.sealed.scope) : null),
+      }),
+      false,
+      [null],
+    ),
+    ...(advanced.length === 0
+      ? []
+      : [{ fold: true, shown: advanced.map((row) => ({ row })), title: ADVANCED_PART }]),
+  ];
 }
 
 /** Rows under titles, the titles of `order` first, then each other title where it first appears. */
@@ -363,24 +319,11 @@ const VOCAB_KINDS: readonly (readonly [prefix: string, title: string])[] = [
 ];
 const WORDS = "Words";
 const ROLES = "Roles";
-const SESSIONS = "Sessions";
-/** The workspace's own name: the first row of the Sessions section. */
+const VOCABULARY = "Vocabulary";
+/** The workspace's own name: the row whose empty value the page words as the project. */
 export const WORKSPACE_NAME = "workspace.name";
 /** The row the Mimic card follows: it shows beside Mimic's address. */
 export const MIMIC_URL = "mimic.url";
-const REVIEWERS = "reviewers.";
-const MODELS = "Models";
-const PROVIDERS = "Providers";
-
-/** The Models rows about the providers rather than who runs on what: Mimic, the fallback and the rate-limit watch. */
-const PROVIDER_ROWS: Readonly<Record<string, true>> = {
-  "anthropic429.cooldown_minutes": true,
-  "anthropic429.mimic": true,
-  "mimic.key": true,
-  "mimic.node_url": true,
-  "mimic.url": true,
-  "model.fallback": true,
-};
 
 /** A term id's last part as a label: `pane-gone` → `Pane gone`. */
 function termLabel(part: string): string {

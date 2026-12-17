@@ -83,7 +83,7 @@ const meta = {
         levels: ["off", "low", "high"],
         model: { name: "Default", ref: "mimic/default" },
       },
-      "GET /api/settings": { rows: [], sections: [], tabs: [] },
+      "GET /api/settings": { rows: [], sections: [] },
     },
   },
   title: "Features/Chat/Composer",

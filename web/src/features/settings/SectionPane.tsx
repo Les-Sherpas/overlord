@@ -6,13 +6,11 @@
 
 import {
   type Group,
-  MARKETPLACES,
-  MCP_SERVERS,
+  INTEGRATIONS,
   MIMIC_URL,
+  OVERRIDES_PART,
   type Part,
-  PLUGINS,
   ROLES_SECTION,
-  SKILLS,
 } from "@overlord/core/settings/rows";
 import { ChevronRightIcon } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
@@ -103,6 +101,16 @@ function holdsMimic(part: Part): boolean {
   return part.shown.some(({ row }) => row.id === MIMIC_URL);
 }
 
+/** A subsection the page draws itself inside a section, under a small heading like a part's. */
+function Drawn({ title, children }: { readonly title: string; readonly children: ReactNode }) {
+  return (
+    <section aria-label={title} className="flex flex-col gap-2">
+      <h3 className={`${PART_HEADING} before:text-primary before:content-['#_'_/_'']`}>{title}</h3>
+      {children}
+    </section>
+  );
+}
+
 export function SectionPane({
   group,
   project,
@@ -116,26 +124,41 @@ export function SectionPane({
   /** The last row a search opened, for a pane that draws rows behind its own tabs (Roles). */
   readonly reveal: Reveal | null;
 }) {
-  if (group.section === ROLES_SECTION) {
-    return <RolesPane group={group} onSection={onSection} project={project} reveal={reveal} />;
-  }
+  // The roles' own rows (access, overrides to fix) are RolesPane's; the other titled parts are plain lists.
+  const parts =
+    group.section === ROLES_SECTION
+      ? group.parts.filter((p) => p.title !== null && p.title !== OVERRIDES_PART)
+      : group.parts;
   return (
     <div className="flex flex-col gap-4">
+      {group.section === ROLES_SECTION ? (
+        <RolesPane group={group} onSection={onSection} project={project} reveal={reveal} />
+      ) : null}
       {group.note === null ? null : (
         <p className="max-w-[65ch] font-sans text-pretty text-muted-foreground text-sm">
           {group.note}
         </p>
       )}
-      {group.section === MCP_SERVERS ? <McpServers /> : null}
-      {group.section === SKILLS ? <Skills onSection={onSection} /> : null}
-      {group.section === PLUGINS ? <PluginsPane onSection={onSection} project={project} /> : null}
-      {group.section === MARKETPLACES ? <MarketplacesPane project={project} /> : null}
-      {group.parts.map((part) => (
+      {parts.map((part) => (
         <Fragment key={part.title ?? ""}>
           <PartView part={part} project={project} quietAsk={group.allAsk} />
           {holdsMimic(part) ? <MimicCard project={project} /> : null}
         </Fragment>
       ))}
+      {group.section === INTEGRATIONS ? (
+        <>
+          <Drawn title="MCP servers">
+            <McpServers />
+          </Drawn>
+          <Drawn title="Skills">
+            <Skills onSection={onSection} />
+          </Drawn>
+          <PluginsPane onSection={onSection} project={project} />
+          <Drawn title="Marketplaces">
+            <MarketplacesPane project={project} />
+          </Drawn>
+        </>
+      ) : null}
     </div>
   );
 }

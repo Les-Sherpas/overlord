@@ -44,7 +44,6 @@ export const Submenu: Story = {
       id: "agents.checkout",
       label: "Checkout",
       section: "Roles",
-      tab: "sessions",
       value: "worktree",
     }),
   },

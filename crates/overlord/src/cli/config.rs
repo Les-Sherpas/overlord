@@ -68,6 +68,7 @@ fn get(mut ctx: Ctx) -> Result<Output, Error> {
     let mut rows = settings(&lock(&db), &ctx.env, &key)?;
     if let Some(links) = ctx.rpc.as_ref().and_then(|rpc| rpc.links()) {
         rows.extend(crate::node::exec_setting::rows(&links, &lock(&db), &key)?);
+        crate::config::layout::arrange(&mut rows);
     }
     json(&rows)
 }

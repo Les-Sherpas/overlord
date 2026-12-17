@@ -27,10 +27,9 @@ function secretRow(
       stored,
       usedBy: [],
     },
-    section: "Secrets",
+    section: "Security",
     set: [],
     source: "s",
-    tab: "security",
     value: null,
     visible: true,
   };

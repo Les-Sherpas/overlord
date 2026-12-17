@@ -213,7 +213,7 @@ describe("the Messages page while Vigie is off", () => {
     expect(screen.queryByRole("button", { name: "New todo…" })).toBeNull();
     expect(screen.getByText("Vigie holds the todos, and it is switched off.")).toBeTruthy();
     const link = screen.getByRole("link", { name: "Turn on in Settings" });
-    expect(link.getAttribute("href")).toContain("section=vigie");
+    expect(link.getAttribute("href")).toContain("section=integrations");
     expect(calls.map((c) => c.path)).not.toContain("/api/todos");
     // The rail keeps its Messages item: only the page and the count go quiet.
     expect(

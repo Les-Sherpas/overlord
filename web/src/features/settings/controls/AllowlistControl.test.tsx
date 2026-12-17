@@ -14,10 +14,10 @@ const ROW: SettingRow = {
   id: "scout.whatsapp",
   label: "WhatsApp allowlist",
   note: "The chats its scout reads.",
-  section: "Scouts",
+  part: "Scouts",
+  section: "Integrations",
   set: ["config", "set"],
   source: "scout.json",
-  tab: "integrations",
   value: "1 chats",
   visible: true,
 };

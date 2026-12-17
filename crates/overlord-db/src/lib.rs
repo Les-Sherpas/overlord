@@ -110,7 +110,7 @@ pub fn path_in(dir: &Path) -> PathBuf {
     dir.join(DB_FILE)
 }
 
-/// The live db: what overlordd and the installed `overlord` open, wherever a caller's `$OVERLORD_DB` points.
+/// The live db: what overlordd and the installed `overlord` open, `state.db` in the live state dir.
 pub fn live_db_path(env: &Env) -> PathBuf {
     path_in(&live_state_dir(env))
 }
@@ -406,7 +406,7 @@ impl Db {
         })
     }
 
-    /// The file this handle opened: a backup beside it is the db's own, whatever `$OVERLORD_DB` says later.
+    /// The file this handle opened: a backup beside it is the db's own.
     pub fn path(&self) -> &Path {
         &self.path
     }

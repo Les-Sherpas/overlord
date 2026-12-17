@@ -240,7 +240,7 @@ fn secret_row(
         value: None,
         ..Setting::new(
             id,
-            Section::Vigie,
+            Section::Integrations,
             label,
             Applies::Live,
             Control::Text {

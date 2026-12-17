@@ -52,7 +52,7 @@ describe("Settings → Plugins' marketplaces", () => {
     expect(screen.getByText("From 1 marketplace")).toBeTruthy();
     onSection.mockClear();
     await userEvent.click(screen.getByRole("button", { name: "Manage marketplaces" }));
-    expect(onSection).toHaveBeenCalledWith("marketplaces");
+    expect(onSection).toHaveBeenCalledWith("integrations");
   });
 
   it("points to Marketplaces when no plugin is offered yet", async () => {

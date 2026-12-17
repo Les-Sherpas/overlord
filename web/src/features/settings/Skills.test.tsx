@@ -170,6 +170,6 @@ describe("Settings → Skills' marketplaces", () => {
     expect(await screen.findByText("From 1 marketplace")).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Marketplaces" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Manage marketplaces" }));
-    expect(onSection).toHaveBeenCalledWith("marketplaces");
+    expect(onSection).toHaveBeenCalledWith("integrations");
   });
 });
