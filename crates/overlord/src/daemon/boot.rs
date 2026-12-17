@@ -45,6 +45,7 @@ pub enum PassName {
     CiMain,
     Nodes,
     Waits,
+    Blockers,
     Todos,
     Pins,
     Chantiers,
@@ -61,7 +62,7 @@ pub enum PassName {
 
 /// The order a round runs them in: prs before reconcile, whose weighing reads the pull requests it records; nodes
 /// before waits, which releases the `node:<name>` facts the nodes pass holds.
-pub const PASS_ORDER: [PassName; 24] = [
+pub const PASS_ORDER: [PassName; 25] = [
     PassName::Snapshot,
     PassName::PromptOverrides,
     PassName::Prs,
@@ -74,6 +75,7 @@ pub const PASS_ORDER: [PassName; 24] = [
     PassName::CiMain,
     PassName::Nodes,
     PassName::Waits,
+    PassName::Blockers,
     PassName::Todos,
     PassName::Pins,
     PassName::Chantiers,
