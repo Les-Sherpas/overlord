@@ -269,6 +269,8 @@ pub enum WaitingKind {
     Starting,
     Ask,
     Question,
+    Dep,
+    Blocker,
     Wait,
     CiFailing,
     MergeAwaitsUser,

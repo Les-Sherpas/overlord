@@ -5,9 +5,12 @@
       "created": "2027-01-15T08:00:10Z",
       "html": "<form><p>Ship it?</p><label><input type=\"radio\" name=\"go\" value=\"yes\" checked> Yes</label><label><input type=\"radio\" name=\"go\" value=\"no\"> No</label></form>",
       "id": 1,
-      "call": null
+      "call": null,
+      "slug": null,
+      "urgent": null
     }
   ],
+  "blockers": [],
   "coordinators": false,
   "researchers": false,
   "sections": {

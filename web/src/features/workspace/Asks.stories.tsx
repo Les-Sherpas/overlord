@@ -12,6 +12,8 @@ const ask = (id: number, session: string, question: string, minutes: number): As
   created: ago(minutes),
   html: `<form><p>${question}</p><label><input type="radio" name="go" value="yes" checked> Yes</label><label><input type="radio" name="go" value="no"> No</label></form>`,
   id,
+  slug: null,
+  urgent: null,
 });
 
 const meta = {

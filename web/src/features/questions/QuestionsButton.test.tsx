@@ -31,8 +31,24 @@ const ASKING = {
   ...fixture,
   asks: [
     ...fixture.asks,
-    { call: null, created: iso(2 * HOUR), html: DEPLOY_FORM, id: 2, session: "Lead" },
-    { call: null, created: iso(48 * HOUR), html: KEY_FORM, id: 3, session: "Lead" },
+    {
+      call: null,
+      created: iso(2 * HOUR),
+      html: DEPLOY_FORM,
+      id: 2,
+      session: "Lead",
+      slug: null,
+      urgent: null,
+    },
+    {
+      call: null,
+      created: iso(48 * HOUR),
+      html: KEY_FORM,
+      id: 3,
+      session: "Lead",
+      slug: null,
+      urgent: null,
+    },
   ],
 };
 

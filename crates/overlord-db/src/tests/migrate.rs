@@ -5054,3 +5054,115 @@ fn step_107_deletes_the_empty_mcp_lists_of_every_profile_but_the_lead() {
         ]
     );
 }
+
+/// Two open tickets of one workspace, at `MIGRATIONS[..n]`: the subjects the idleness tables point at.
+fn two_tickets(n: usize) -> Connection {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..n]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/w', 'a', 0), ('/w', 'b', 0);",
+    )
+    .unwrap();
+    c
+}
+
+/// Step 113: a task waits on another; a link to itself is refused, and deleting either task drops the link.
+#[test]
+fn step_113_adds_task_deps_that_refuse_a_self_link_and_go_with_either_task() {
+    let c = two_tickets(112);
+    assert!(c.prepare("SELECT 1 FROM task_deps").is_err());
+    migrate(&c, &MIGRATIONS[..113]).unwrap();
+    assert_eq!(version(&c), 113);
+    c.execute_batch(
+        "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts)
+           VALUES ('/w', 'a', 'b', 'b ships the API a uses', 'Ada', 1);",
+    )
+    .unwrap();
+    assert!(
+        c.execute(
+            "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts)
+               VALUES ('/w', 'a', 'a', 'itself', 'Ada', 1)",
+            []
+        )
+        .is_err()
+    );
+    assert!(
+        c.execute(
+            "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts)
+               VALUES ('/w', 'a', 'nope', 'no such task', 'Ada', 1)",
+            []
+        )
+        .is_err()
+    );
+    c.execute("DELETE FROM subjects WHERE slug = 'b'", [])
+        .unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM task_deps"), 0);
+}
+
+/// Step 114: a card names one of five kinds and goes with its task; a probe is unique per workspace and name.
+#[test]
+fn step_114_adds_blockers_that_go_with_their_task_and_probes_unique_by_name() {
+    let c = two_tickets(113);
+    assert!(c.prepare("SELECT 1 FROM blockers").is_err());
+    migrate(&c, &MIGRATIONS[..114]).unwrap();
+    assert_eq!(version(&c), 114);
+    c.execute_batch(
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts)
+           VALUES ('/w', 'a', 'wait', 'pr-checks-done', 'Waits on the checks', 'Ada', 1);
+         INSERT INTO probes (workspace, name, description, script, created_by, created_ts)
+           VALUES ('/w', 'skill-published', 'The skill is out.', '#!/bin/sh\nexit 1', 'Ada', 1);",
+    )
+    .unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT kind || ' ' || checks || ' ' || rung || ' ' || nudges FROM blockers"
+        ),
+        ["wait 0 0 0"]
+    );
+    assert!(
+        c.execute(
+            "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts)
+               VALUES ('/w', 'a', 'stuck', 'x', 'x', 'Ada', 1)",
+            []
+        )
+        .is_err()
+    );
+    assert!(
+        c.execute(
+            "INSERT INTO probes (workspace, name, description, script, created_by, created_ts)
+               VALUES ('/w', 'skill-published', 'Again.', '#!/bin/sh\nexit 0', 'Bo', 2)",
+            []
+        )
+        .is_err()
+    );
+    c.execute("DELETE FROM subjects WHERE slug = 'a'", [])
+        .unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM blockers"), 0);
+    assert_eq!(count(&c, "SELECT count(*) FROM probes"), 1);
+}
+
+/// Step 115: an ask names its asker's ticket and why it is urgent; a row from before reads both as null.
+#[test]
+fn step_115_gives_asks_a_slug_and_an_urgent_reason() {
+    let c = two_tickets(114);
+    c.execute_batch(
+        "INSERT INTO asks (session, pid, request, html, created_ts) VALUES ('Lead', 1, 'r1', '<form></form>', 1);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..115]).unwrap();
+    assert_eq!(version(&c), 115);
+    c.execute_batch(
+        "INSERT INTO asks (session, pid, request, html, created_ts, slug, urgent)
+           VALUES ('Ada', 2, 'r2', '<form></form>', 2, 'a', 'prod is down');",
+    )
+    .unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT request || ' ' || ifnull(slug, '-') || ' ' || ifnull(urgent, '-') FROM asks ORDER BY id"
+        ),
+        ["r1 - -", "r2 a prod is down"]
+    );
+}

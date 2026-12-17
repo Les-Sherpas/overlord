@@ -339,6 +339,26 @@ pub const RESUME_SETTLE_SECONDS: i64 = 600;
 /// How often resuming the main session checks whether its turn has ended.
 pub const RESUME_SETTLE_POLL_SETTING: &str = "supervisor.resume-settle-poll-ms";
 pub const RESUME_SETTLE_POLL_MS: i64 = 250;
+// Agent idleness (docs/specs/2026-12-17-agent-idleness.md): every stop leaves a record, or opens a broken-agent card.
+/// A turn that ended with nothing declared opens its broken-agent card only after this long, so a wake in flight lands.
+pub const GATE_GRACE_SETTING: &str = "idleness.gate-grace-seconds";
+pub const GATE_GRACE_SECONDS: i64 = 20;
+/// A reviewer holding a `wait-agent-review-done` or `wait-pool-review-done` review is checked for staleness this often.
+pub const REVIEW_CHECK_SETTING: &str = "idleness.review-check-minutes";
+pub const REVIEW_CHECK_MINUTES: i64 = 15;
+/// Nudges a stale reviewer gets before its review becomes a broken-agent card.
+pub const REVIEW_NUDGES_SETTING: &str = "idleness.review-nudges";
+pub const REVIEW_NUDGES: i64 = 3;
+/// A probe script's run is killed, and counts as broken, past this long.
+pub const PROBE_TIMEOUT_SETTING: &str = "idleness.probe-timeout-seconds";
+pub const PROBE_TIMEOUT_SECONDS: i64 = 60;
+/// Consecutive broken runs after which a probe's card shows broken.
+pub const PROBE_BROKEN_RUNS_SETTING: &str = "idleness.probe-broken-runs";
+pub const PROBE_BROKEN_RUNS: i64 = 2;
+/// The model patterns a broken-agent ladder's second rung moves a session to, first available first: the newest live
+/// catalog model matching one. Empty skips the rung.
+pub const RESCUE_MODELS_SETTING: &str = "idleness.rescue-models";
+pub const RESCUE_MODELS: &str = "deepseek*flash, glm*flash";
 /// A reviewer slot whose spawn failed waits this long before the next try.
 pub const SPAWN_BACKOFF_SETTING: &str = "reviewers.spawn-backoff-seconds";
 pub const SPAWN_BACKOFF_SECONDS: i64 = 600;
@@ -1685,6 +1705,73 @@ pub const STORED: &[StoredSpec] = &[
             LAVISH_KEEP_SETTING,
             Section::Panel,
             int(LAVISH_KEEP_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Rescue models: what a session that keeps stopping silently moves to".to_owned(),
+        note: |_| {
+            "A session that stops twice without declaring what it waits on is moved, for its ticket only, to the newest model matching the first available pattern (`*` matches anything). Empty: never moved; the user is told instead.".to_owned()
+        },
+        ..plain(
+            RESCUE_MODELS_SETTING,
+            Section::Supervision,
+            list_text(RESCUE_MODELS),
+        )
+    },
+    StoredSpec {
+        label: |_| "Undeclared stop: seconds of grace before its card".to_owned(),
+        note: |_| {
+            "A turn that ends with no question, link or card opens a broken-agent card after this long, so a wake already on its way lands first. 20 s.".to_owned()
+        },
+        ..plain(
+            GATE_GRACE_SETTING,
+            Section::Supervision,
+            int(GATE_GRACE_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Held review: minutes between two staleness checks".to_owned(),
+        note: |_| {
+            "A reviewer holding a review is checked this often; one idle, or with no tool call since the last check, is nudged. 15 min.".to_owned()
+        },
+        ..plain(
+            REVIEW_CHECK_SETTING,
+            Section::Supervision,
+            int(REVIEW_CHECK_MINUTES, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Held review: nudges before a broken-agent card".to_owned(),
+        note: |_| {
+            "A stale reviewer is nudged this many times; then its review becomes a broken-agent card on its ticket, or a host alert when it holds none. 3.".to_owned()
+        },
+        ..plain(
+            REVIEW_NUDGES_SETTING,
+            Section::Supervision,
+            int(REVIEW_NUDGES, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Probe: seconds a run may take".to_owned(),
+        note: |_| {
+            "A probe script still running this long is killed, and the run counts as broken. 60 s."
+                .to_owned()
+        },
+        ..plain(
+            PROBE_TIMEOUT_SETTING,
+            Section::Supervision,
+            int(PROBE_TIMEOUT_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Probe: broken runs in a row before its card shows broken".to_owned(),
+        note: |_| {
+            "A probe whose script fails to run (exit other than 0 or 1, or a timeout) this many times in a row shows broken on its card. 2.".to_owned()
+        },
+        ..plain(
+            PROBE_BROKEN_RUNS_SETTING,
+            Section::Supervision,
+            int(PROBE_BROKEN_RUNS, 1),
         )
     },
     flag_spec!(PanelFlag::Roles),
