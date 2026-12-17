@@ -22,6 +22,8 @@ ARG NODE_ARCH_amd64=x64
 ARG NODE_ARCH_arm64=arm64
 ARG BUN_ARCH_amd64=x64
 ARG BUN_ARCH_arm64=aarch64
+ARG SSM_ARCH_amd64=64bit
+ARG SSM_ARCH_arm64=arm64
 
 # Public downloads.
 ARG GH_VERSION=2.106.0
@@ -51,6 +53,14 @@ ARG ONNXRUNTIME_SHA256_arm64=81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c0
 ARG RTK_VERSION=1.3.0
 ARG RTK_PROXY_SHA256_amd64=bbd7f923ae5f9b499c415a3e8c243eba6b628d9e57b2874298ff095510e16049
 ARG RTK_PROXY_SHA256_arm64=a35f59d9a3cfb20740f3c3845aa81001addce5cffe96d8c267e5ea9fdc67e05f
+# AWS CLI v2 (its installer's tree under /usr/local/aws-cli) and the Session Manager plugin (the binary alone, out of
+# AWS's ubuntu deb), for bin/aws-admin-run and bin/k3s-shell.
+ARG AWSCLI_VERSION=2.44.2
+ARG AWSCLI_SHA256_amd64=42d4fca8d3bbab5de734bab00318ddda03d61a7f7dac6dfda7b683b704c1001d
+ARG AWSCLI_SHA256_arm64=cdd0573ef9b806a0509739f8bf4a500c6b754bfcebe72e3fe96c504e4634d56e
+ARG SSM_PLUGIN_VERSION=1.2.936.0
+ARG SSM_PLUGIN_SHA256_amd64=f042771a760edf8397c05bcd163179b60016ef2c374cab8df3d9da91e5da6200
+ARG SSM_PLUGIN_SHA256_arm64=487b4480f4f15855f2fe92c83688e727adabd8eba13b89b7e919318cb3c6ca35
 # 1Password's .deb (pool/main/1/1password-cli/1password-cli-<version>.<arch>.deb of its apt repository).
 ARG OP_VERSION=2.43.0-1
 ARG OP_SHA256_amd64=97ae1eb3cae259f3c4b8306c9e1a5916ab2f06b0da106185531c4bdda2dceb89
@@ -108,6 +118,8 @@ ARG NODE_ARCH_amd64
 ARG NODE_ARCH_arm64
 ARG BUN_ARCH_amd64
 ARG BUN_ARCH_arm64
+ARG SSM_ARCH_amd64
+ARG SSM_ARCH_arm64
 ARG GH_VERSION
 ARG GH_SHA256_amd64
 ARG GH_SHA256_arm64
@@ -135,6 +147,12 @@ ARG ONNXRUNTIME_SHA256_arm64
 ARG RTK_VERSION
 ARG RTK_PROXY_SHA256_amd64
 ARG RTK_PROXY_SHA256_arm64
+ARG AWSCLI_VERSION
+ARG AWSCLI_SHA256_amd64
+ARG AWSCLI_SHA256_arm64
+ARG SSM_PLUGIN_VERSION
+ARG SSM_PLUGIN_SHA256_amd64
+ARG SSM_PLUGIN_SHA256_arm64
 ARG OP_VERSION
 ARG OP_SHA256_amd64
 ARG OP_SHA256_arm64
@@ -146,7 +164,7 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 RUN case ${TARGETARCH:-} in amd64 | arm64) ;; *) echo "no pins for TARGETARCH '${TARGETARCH:-}' (amd64, arm64)" >&2; exit 1 ;; esac; \
     pin() { local n="$1_$TARGETARCH"; [ -n "${!n:-}" ] || { echo "no $n" >&2; return 1; }; printf %s "${!n}"; }; \
     dl() { curl -fsSL --retry 3 -o "$1" "$2"; echo "$(pin "$3")  $1" | sha256sum -c - >/dev/null; }; \
-    GNU_ARCH=$(pin GNU_ARCH) NODE_ARCH=$(pin NODE_ARCH) BUN_ARCH=$(pin BUN_ARCH); \
+    GNU_ARCH=$(pin GNU_ARCH) NODE_ARCH=$(pin NODE_ARCH) BUN_ARCH=$(pin BUN_ARCH) SSM_ARCH=$(pin SSM_ARCH); \
     mkdir -p /out/usr/local/bin /out/usr/local/node /out/opt/overlord/lib /out/deb /t; cd /t; \
     dl gh.tgz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" GH_SHA256; \
     tar -xzf gh.tgz --strip-components=2 -C /out/usr/local/bin "gh_${GH_VERSION}_linux_${TARGETARCH}/bin/gh"; \
@@ -164,6 +182,14 @@ RUN case ${TARGETARCH:-} in amd64 | arm64) ;; *) echo "no pins for TARGETARCH '$
     tar -xzf ort.tgz -O "onnxruntime-linux-${BUN_ARCH}-${ONNXRUNTIME_VERSION}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}" > /out/opt/overlord/lib/libonnxruntime.so; \
     dl rtk.tgz "https://github.com/rtk-ai/rtk/releases/download/v${RTK_VERSION}/rtk-proxy-${GNU_ARCH}-unknown-linux-musl.tar.gz" RTK_PROXY_SHA256; \
     tar -xzf rtk.tgz -C /out/usr/local/bin rtk-proxy; \
+    dl awscli.zip "https://awscli.amazonaws.com/awscli-exe-linux-${GNU_ARCH}-${AWSCLI_VERSION}.zip" AWSCLI_SHA256; \
+    unzip -q awscli.zip; ./aws/install --install-dir /usr/local/aws-cli --bin-dir /out/usr/local/bin >/dev/null; \
+    cp -a /usr/local/aws-cli /out/usr/local/aws-cli; \
+    [[ $(/out/usr/local/bin/aws --version) == "aws-cli/${AWSCLI_VERSION} "* ]]; \
+    dl ssm.deb "https://s3.amazonaws.com/session-manager-downloads/plugin/${SSM_PLUGIN_VERSION}/ubuntu_${SSM_ARCH}/session-manager-plugin.deb" SSM_PLUGIN_SHA256; \
+    dpkg-deb -x ssm.deb ssm; \
+    install -m 0755 ssm/usr/local/sessionmanagerplugin/bin/session-manager-plugin /out/usr/local/bin/session-manager-plugin; \
+    [ "$(/out/usr/local/bin/session-manager-plugin --version)" = "$SSM_PLUGIN_VERSION" ]; \
     dl /out/deb/1password-cli.deb "https://downloads.1password.com/linux/debian/${TARGETARCH}/pool/main/1/1password-cli/1password-cli-${OP_VERSION}.${TARGETARCH}.deb" OP_SHA256; \
     chmod 0755 /out/usr/local/bin/*; rm -rf /t
 
@@ -243,9 +269,13 @@ COPY dist/ /opt/overlord/
 COPY setup entrypoint overlord-stack renumber-accounts daemon-settings.py vigie-pair.py vigie-seed.py \
      /usr/local/lib/overlord-server/
 COPY compose.yml Caddyfile shell/zshrc /usr/local/share/overlord-server/
+# AdminAccessRole for the sessions (aws, jq, session-manager-plugin; op only without AWS_ADMIN_* in the env).
+COPY bin/aws-admin-run bin/k3s-shell /usr/local/bin/
 # A Mac node's helper side (docs/specs/2026-12-15-mac-node-compose.md), which its host script takes out of the image.
 COPY mac-node/ /usr/local/share/overlord-mac-node/
-RUN chmod 0755 /usr/local/lib/overlord-server/* \
+RUN chmod 0755 /usr/local/lib/overlord-server/* /usr/local/bin/aws-admin-run /usr/local/bin/k3s-shell \
+ && bash -n /usr/local/bin/aws-admin-run && bash -n /usr/local/bin/k3s-shell \
+ && aws --version >/dev/null && session-manager-plugin --version >/dev/null \
  && test -x /opt/overlord/bin/overlord \
  && test -x /opt/overlord/bin/ecluse \
  && ln -s /opt/overlord/bin/overlord /usr/local/bin/overlord \
