@@ -49,6 +49,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(accounts::router())
         .merge(actions::router())
         .merge(artifacts::router())
+        .merge(blockers::router())
         .merge(commands::router())
         .merge(events::router())
         .merge(stream::router())

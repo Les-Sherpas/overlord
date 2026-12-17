@@ -57,6 +57,8 @@ pub enum DaemonEvent {
     CallSpent,
     /// The upgrade job reported a result.
     UpgradeMoved,
+    /// A task link (`task_deps`) or a Blockers card (`blockers`) was declared, raised, cleared or resolved.
+    BlockerMoved,
 }
 
 impl DaemonEvent {
@@ -72,6 +74,7 @@ impl DaemonEvent {
             DaemonEvent::NodeMoved => "node_moved",
             DaemonEvent::CallSpent => "call_spent",
             DaemonEvent::UpgradeMoved => "upgrade_moved",
+            DaemonEvent::BlockerMoved => "blocker_moved",
         }
     }
 
@@ -87,6 +90,7 @@ impl DaemonEvent {
             DaemonEvent::NodeMoved,
             DaemonEvent::CallSpent,
             DaemonEvent::UpgradeMoved,
+            DaemonEvent::BlockerMoved,
         ]
         .into_iter()
         .find(|e| e.name() == name)
@@ -104,7 +108,9 @@ impl DaemonEvent {
                 PassName::Tickets,
             ],
             DaemonEvent::ToolResult => &[PassName::Hung],
-            DaemonEvent::Progress => &[PassName::Reconcile, PassName::Tickets],
+            DaemonEvent::Progress | DaemonEvent::BlockerMoved => {
+                &[PassName::Reconcile, PassName::Tickets]
+            }
             DaemonEvent::SlotMoved => &[
                 PassName::Prs,
                 PassName::Reviewers,
@@ -130,6 +136,7 @@ impl DaemonEvent {
                 | DaemonEvent::WaitMoved
                 | DaemonEvent::ReviewMoved
                 | DaemonEvent::CallSpent
+                | DaemonEvent::BlockerMoved
         )
     }
 
@@ -365,6 +372,17 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_link_or_card_makes_reconcile_tickets_and_the_supervisor_due() {
+        let events = DaemonEvents::new();
+        events.publish(DaemonEvent::BlockerMoved);
+        assert_eq!(
+            events.take_passes(),
+            BTreeSet::from([PassName::Reconcile, PassName::Tickets])
+        );
+        assert_eq!(events.take_jobs(), (true, false));
+    }
+
+    #[test]
     fn a_due_set_is_kept_until_it_is_taken() {
         let events = DaemonEvents::new();
         events.publish(DaemonEvent::SlotMoved);
@@ -389,6 +407,7 @@ mod tests {
             DaemonEvent::NodeMoved,
             DaemonEvent::CallSpent,
             DaemonEvent::UpgradeMoved,
+            DaemonEvent::BlockerMoved,
         ] {
             assert_eq!(DaemonEvent::from_name(event.name()), Some(event));
         }

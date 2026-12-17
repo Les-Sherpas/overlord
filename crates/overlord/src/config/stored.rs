@@ -339,6 +339,26 @@ pub const RESUME_SETTLE_SECONDS: i64 = 600;
 /// How often resuming the main session checks whether its turn has ended.
 pub const RESUME_SETTLE_POLL_SETTING: &str = "supervisor.resume-settle-poll-ms";
 pub const RESUME_SETTLE_POLL_MS: i64 = 250;
+// Agent idleness (docs/specs/2026-12-17-agent-idleness.md): every stop leaves a record, or opens a broken-agent card.
+/// A turn that ended with nothing declared opens its broken-agent card only after this long, so a wake in flight lands.
+pub const GATE_GRACE_SETTING: &str = "idleness.gate-grace-seconds";
+pub const GATE_GRACE_SECONDS: i64 = 20;
+/// A reviewer holding a `wait-agent-review-done` or `wait-pool-review-done` review is checked for staleness this often.
+pub const REVIEW_CHECK_SETTING: &str = "idleness.review-check-minutes";
+pub const REVIEW_CHECK_MINUTES: i64 = 15;
+/// Nudges a stale reviewer gets before its review becomes a broken-agent card.
+pub const REVIEW_NUDGES_SETTING: &str = "idleness.review-nudges";
+pub const REVIEW_NUDGES: i64 = 3;
+/// A probe script's run is killed, and counts as broken, past this long.
+pub const PROBE_TIMEOUT_SETTING: &str = "idleness.probe-timeout-seconds";
+pub const PROBE_TIMEOUT_SECONDS: i64 = 60;
+/// Consecutive broken runs after which a probe's card shows broken.
+pub const PROBE_BROKEN_RUNS_SETTING: &str = "idleness.probe-broken-runs";
+pub const PROBE_BROKEN_RUNS: i64 = 2;
+/// The model patterns a broken-agent ladder's second rung moves a session to, first available first: the newest live
+/// catalog model matching one. Empty skips the rung.
+pub const RESCUE_MODELS_SETTING: &str = "idleness.rescue-models";
+pub const RESCUE_MODELS: &str = "deepseek*flash, glm*flash";
 /// A reviewer slot whose spawn failed waits this long before the next try.
 pub const SPAWN_BACKOFF_SETTING: &str = "reviewers.spawn-backoff-seconds";
 pub const SPAWN_BACKOFF_SECONDS: i64 = 600;

@@ -297,6 +297,12 @@ const VIGIE_ROWS: &[ById] = &[
 const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
     Daemon(super::daemon::INBOX_KEEP),
     Stored(CAPACITY_SCALE_IN),
+    Stored(super::stored::RESCUE_MODELS_SETTING),
+    Stored(super::stored::GATE_GRACE_SETTING),
+    Stored(super::stored::REVIEW_CHECK_SETTING),
+    Stored(super::stored::REVIEW_NUDGES_SETTING),
+    Stored(super::stored::PROBE_TIMEOUT_SETTING),
+    Stored(super::stored::PROBE_BROKEN_RUNS_SETTING),
     Stored(STALL_HUNG_SETTING),
     Stored(STALL_PROGRESS_SETTING),
     Stored(STALL_ESCALATE_SETTING),

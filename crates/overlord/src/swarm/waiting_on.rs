@@ -10,6 +10,7 @@ use overlord_db::Db;
 use serde::Serialize;
 
 use super::waits::waits_of;
+use crate::idleness::cases::Case;
 use crate::merge::ci::{link_verdict, names, slot_ci};
 use crate::merge::policy::{AutoMerge, auto_merge};
 use crate::merge::slots::{
@@ -40,6 +41,10 @@ pub enum WaitingKind {
     Ask,
     /// A main session pin ends with it: a question for the user.
     Question,
+    /// It waits on another task (`subject_depend`): a `task_deps` link is open.
+    Dep,
+    /// A Blockers card holds it: a named wait, a parked hold, a refusing rule or a broken fact.
+    Blocker,
     /// Its session declared a wait overlord has not released.
     Wait,
     /// Its pull request's checks fail.
@@ -125,6 +130,7 @@ pub fn waiting_on_one(
         return Ok(None);
     };
     let sessions: Vec<String> = t.session.iter().cloned().collect();
+    let (deps, cards) = open_records(db, key)?;
     let facts = Facts {
         tickets: &tickets,
         asking: pending_asks(db, &sessions)?
@@ -133,6 +139,8 @@ pub fn waiting_on_one(
             .collect(),
         questions: ticket_questions(db, key)?,
         live: live_and_carried(db, key)?,
+        deps,
+        cards,
     };
     waiting_fact_of_ticket(db, key, t, &row, &facts, now).map(Some)
 }
@@ -233,6 +241,10 @@ struct Facts<'t> {
     asking: HashSet<String>,
     questions: HashMap<String, Question>,
     live: Vec<Slot>,
+    /// Each ticket's oldest open task link.
+    deps: HashMap<String, DepRow>,
+    /// Each ticket's oldest open Blockers card.
+    cards: HashMap<String, BlockerRow>,
 }
 
 /// Every open ticket's waiting fact, by slug. `tickets` is the workspace's ticket list (`store::tickets::list`).
@@ -249,6 +261,7 @@ pub fn waiting_on(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
+    let (deps, cards) = open_records(db, key)?;
     let facts = Facts {
         tickets,
         asking: pending_asks(db, &sessions)?
@@ -257,6 +270,8 @@ pub fn waiting_on(
             .collect(),
         questions: ticket_questions(db, key)?,
         live: live_and_carried(db, key)?,
+        deps,
+        cards,
     };
     let rows = ticket_rows(db, key)?;
     let mut out = HashMap::new();
@@ -329,6 +344,29 @@ fn waiting_fact_of_ticket(
                 USER_ANSWER.to_owned(),
             )
         });
+    }
+    if let Some(dep) = facts.deps.get(&t.slug) {
+        return Ok(WaitingOn {
+            ticket: Some(dep.on_slug.clone()),
+            ..fact(
+                WaitingKind::Dep,
+                format!("Waits on {}", dep.on_slug),
+                dep.reason.clone(),
+                format!("{} to finish", dep.on_slug),
+            )
+        });
+    }
+    if let Some(card) = facts.cards.get(&t.slug) {
+        let text = match (card.kind, Case::parse(&card.name)) {
+            (BlockerKind::Wait, Ok(case)) => case.slug(),
+            _ => card.kind.as_str().to_owned(),
+        };
+        return Ok(fact(
+            WaitingKind::Blocker,
+            text.clone(),
+            card.prose.clone(),
+            text,
+        ));
     }
     let newest = facts
         .live

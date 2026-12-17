@@ -1360,6 +1360,63 @@ END;",
     &|c: &Connection| c.execute_batch(USER_SCHEDULES),
 ];
 
+/// Step 113's table.
+const TASK_DEPS: &str = "
+    CREATE TABLE task_deps (
+      workspace   TEXT NOT NULL,
+      slug        TEXT NOT NULL,
+      on_slug     TEXT NOT NULL,
+      reason      TEXT NOT NULL,
+      declared_by TEXT NOT NULL,
+      declared_ts REAL NOT NULL,
+      resolved_ts REAL,
+      resolved_by TEXT,
+      woken_ts    REAL,
+      PRIMARY KEY (workspace, slug, on_slug),
+      FOREIGN KEY (workspace, slug)    REFERENCES subjects(workspace, slug) ON DELETE CASCADE,
+      FOREIGN KEY (workspace, on_slug) REFERENCES subjects(workspace, slug) ON DELETE CASCADE,
+      CHECK (slug <> on_slug)
+    );
+    CREATE INDEX task_deps_on ON task_deps (workspace, on_slug) WHERE resolved_ts IS NULL;";
+
+/// Step 114's tables.
+const BLOCKERS: &str = "
+    CREATE TABLE blockers (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace   TEXT NOT NULL,
+      slug        TEXT NOT NULL,
+      kind        TEXT NOT NULL CHECK (kind IN ('wait','parked','rule','broken-infra','broken-agent')),
+      name        TEXT NOT NULL,
+      target      TEXT,
+      prose       TEXT NOT NULL,
+      detail      TEXT,
+      owner       TEXT,
+      raised_by   TEXT NOT NULL,
+      raised_ts   REAL NOT NULL,
+      next_ts     REAL,
+      every_s     REAL,
+      checks      INTEGER NOT NULL DEFAULT 0,
+      broken_runs INTEGER NOT NULL DEFAULT 0,
+      last_ts     REAL,
+      rung        INTEGER NOT NULL DEFAULT 0,
+      nudges      INTEGER NOT NULL DEFAULT 0,
+      cleared_ts  REAL,
+      cleared_by  TEXT,
+      outcome     TEXT,
+      woken_ts    REAL,
+      FOREIGN KEY (workspace, slug) REFERENCES subjects(workspace, slug) ON DELETE CASCADE
+    );
+    CREATE INDEX blockers_open ON blockers (workspace, slug) WHERE cleared_ts IS NULL;
+    CREATE TABLE probes (
+      workspace   TEXT NOT NULL,
+      name        TEXT NOT NULL,
+      description TEXT NOT NULL,
+      script      TEXT NOT NULL,
+      created_by  TEXT NOT NULL,
+      created_ts  REAL NOT NULL,
+      PRIMARY KEY (workspace, name)
+    );";
+
 /// Step 112's column and table.
 const USER_SCHEDULES: &str = "
     ALTER TABLE crons ADD COLUMN proposed_by TEXT;

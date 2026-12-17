@@ -18,6 +18,8 @@ const ask = (
   html,
   id,
   session,
+  slug: null,
+  urgent: null,
 });
 
 const NOW = Date.parse("2027-01-15T10:00:00Z");
