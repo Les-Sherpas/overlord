@@ -2708,7 +2708,7 @@ fn scratch_refuses_a_temp_path_git_rewrites_to_another_url() {
 
 #[test]
 fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
-    let long_pipeline = format!("echo a{}", " | cat".repeat(60));
+    let long_pipeline = format!("echo \"${{status:-<no output>}}\"{}", " | cat".repeat(60));
     for command in [
         "echo \"${status:-<no output>}\"",
         "echo \"${X:-<(gh pr merge 5) <}\"",
