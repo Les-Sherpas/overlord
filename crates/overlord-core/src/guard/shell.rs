@@ -1269,16 +1269,17 @@ impl Reader<'_> {
     }
 
     /// The word of `${X:-word}` and its kin, read as a command line so its words are fields; text that is no command
-    /// line (`<no output>`, a lone `<`) is one word, as bash reads it there. Unquoted, bash runs a process substitution
-    /// in that word, which only the command-line parse reads, so such a word stays refused (looked for once line
-    /// continuations are joined, as bash joins them).
+    /// line (`<no output>`, a lone `<`) is one word, as bash reads it there. Such a word stays refused when it holds
+    /// what one-word reading can miss: unquoted, a process substitution bash runs there; anywhere, a `$'…'`, which bash
+    /// reads as an ANSI-C quote or as text (and runs the `$(…)` in it) by context and version. Both are looked for once
+    /// line continuations are joined, as bash joins them.
     fn default_script(&mut self, text: &str, quoted: bool) -> Result<Script, ParseError> {
-        let runs_process = || {
+        let one_word = || {
             let joined = text.replace("\\\n", "");
-            joined.contains("<(") || joined.contains(">(")
+            !joined.contains("$'") && (quoted || !(joined.contains("<(") || joined.contains(">(")))
         };
         match parse_nested(text) {
-            Err(ParseError::Syntax(_)) if quoted || !runs_process() => {
+            Err(ParseError::Syntax(_)) if one_word() => {
                 let _nested = deeper()?;
                 let pieces = if quoted {
                     word::parse_double_quoted_text(
@@ -2043,7 +2044,7 @@ mod tests {
         };
         let nested = "echo ${a:-${b:-x} <}";
         assert_eq!(limit(nested, depth), Some(LimitKind::Depth));
-        assert_eq!(limit(nested, ParseLimits::default()), None);
+        assert!(parse(nested, ParseLimits::default()).is_ok());
     }
 
     /// Nesting brush-parser would recurse into past the stack is refused before it is handed over, however it

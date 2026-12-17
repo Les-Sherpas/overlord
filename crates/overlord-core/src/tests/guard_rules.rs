@@ -2743,6 +2743,8 @@ fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
         "cat ${X:-<(gh pr merge 5) <}",
         "cat ${X:->(gh pr merge 5) <}",
         "cat ${X:-<\\\n(gh pr merge 5) <}",
+        "echo \"${s:-<$'$(gh pr merge 5)'>}\"",
+        "cat <<EOF\n${s:-<$'$(gh pr merge 5)'>}\nEOF",
     ] {
         assert_eq!(
             check(command, &World::default(), &ann()),
@@ -2750,6 +2752,19 @@ fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
             "{command}"
         );
     }
+}
+
+#[test]
+fn runs_a_repository_script_whose_default_word_is_no_command_line() {
+    let script = "#!/usr/bin/env bash\nstatus=\"$(git status --porcelain)\"\necho \"${status:-<no output>}\"\n";
+    let world = World::with(&[("files", "/w/scripts/check.sh", script)]);
+    assert_eq!(check("./scripts/check.sh", &world, &ann()), None);
+    let merging = format!("{script}gh pr merge 5\n");
+    let world = World::with(&[("files", "/w/scripts/check.sh", merging.as_str())]);
+    assert_eq!(
+        check("./scripts/check.sh", &world, &ann()),
+        Some("gh-pr-merge")
+    );
 }
 
 #[test]
