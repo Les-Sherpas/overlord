@@ -2,16 +2,7 @@ import type { Pick } from "@overlord/core/artifacts/useCiting";
 import { cn } from "cn";
 import { TextQuoteIcon } from "lucide-react";
 import type { CSSProperties } from "react";
-import { CommentField } from "@/components/cite/CommentField";
-import {
-  BUTTON_ROOM,
-  CLIP,
-  clamp,
-  FIELD_ROOM,
-  FIELD_WIDTH,
-  FRAME_MARGIN,
-  fieldWidth,
-} from "@/components/cite/geometry";
+import { BUTTON_ROOM, CLIP, clamp, FRAME_MARGIN } from "@/components/cite/geometry";
 import { Button } from "@/components/ui/button";
 
 /** The button that offers the chat, centred on its width: wider than Cite. */
@@ -43,118 +34,61 @@ export function stand(top: number, bottom: number, height: number, room: number)
 }
 
 /**
- * What a pick in the artifact's page opens, over the frame (`CiteSelection`'s look, at `--z-pane-popover`, clipped to
- * the frame's box so it never draws past the panel): a Cite button under a selection, which becomes the comment field
- * when pressed, and the field itself for a cited element. Save puts the part in the composer with the comment (none when
- * left empty); Cancel, or Escape, drops it. With a `chat` to open (the session's chat is not mounted) the button, or the
- * field, is replaced by that offer, the pick kept: the dock keeps this panel across the page change. The popover follows
- * the text as the page scrolls and hides while the text is out of view, its draft kept. Its Escape stops here: the dock's
- * Escape (Full screen) is not this one.
+ * What a pick in the artifact's page offers, over the frame (`CiteSelection`'s look, at `--z-pane-popover`, clipped to
+ * the frame's box so it never draws past the panel): a Cite button under the selection or the cited element. Pressing
+ * it puts the part in the composer at once, which takes the focus; Escape drops the pick. With a `chat` to open (the
+ * session's chat is not mounted) the button is that offer instead, the pick kept: the dock keeps this panel across the
+ * page change. The buttons stand in one row (`actions`), so another can sit beside Cite. The button follows the text as
+ * the page scrolls and hides while the text is out of view. Its Escape stops here: the dock's Escape (Full screen) is not
+ * this one.
  */
 export function ArtifactCite({
   pick,
   chat,
-  onWrite,
   onCancel,
-  onDraft,
-  onSave,
+  onCite,
 }: {
   readonly pick: Pick;
   readonly chat: ChatToOpen | null;
-  readonly onWrite: () => void;
   readonly onCancel: () => void;
-  readonly onDraft: (text: string) => void;
-  readonly onSave: (comment: string) => void;
+  readonly onCite: () => void;
 }) {
   const { frame, picked } = pick;
-  const width = frame.width > 0 ? frame.width : FIELD_WIDTH + 2 * FRAME_MARGIN;
+  const width = frame.width > 0 ? frame.width : OFFER_BUTTON_WIDTH + 2 * FRAME_MARGIN;
   const top = picked.rect.y + pick.at.y - pick.now.y;
   const bottom = top + picked.rect.height;
   const centre = picked.rect.x + picked.rect.width / 2 + pick.at.x - pick.now.x;
   const away = frame.height > 0 && (bottom < 0 || top > frame.height);
-  if (pick.writing) {
-    return (
-      <div className={CLIP}>
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps Escape here, from the dock; the controls inside are the interactive ones. */}
-        <div
-          className={cn(
-            "pointer-events-auto absolute -translate-x-1/2 rounded-lg bg-popover p-2 text-popover-foreground shadow-md ring-1 ring-foreground/10",
-            away && "invisible",
-          )}
-          inert={away}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.stopPropagation();
-              if (chat !== null) {
-                onCancel();
-              }
-            }
-          }}
-          style={{
-            left: clamp(centre, FIELD_WIDTH, width),
-            width: fieldWidth(width),
-            ...stand(top, bottom, frame.height, FIELD_ROOM),
-          }}
-        >
-          {chat === null ? (
-            <CommentField
-              label="Comment on the cited part of the artifact"
-              onCancel={onCancel}
-              onDraft={onDraft}
-              onSave={onSave}
-              placeholder={
-                pick.kind === "element"
-                  ? "Comment on this element (optional)"
-                  : "Comment on this excerpt (optional)"
-              }
-            />
-          ) : (
-            <fieldset
-              aria-label={`${chat.session}'s chat`}
-              className="m-0 flex min-w-0 flex-col gap-2 p-0"
-            >
-              <p className="text-sm">
-                {chat.session}'s chat isn't open. Open it to cite this part.
-              </p>
-              <div className="flex justify-end gap-1.5">
-                <Button onClick={onCancel} size="xs" variant="ghost">
-                  Cancel
-                </Button>
-                <Button autoFocus onClick={chat.open} size="xs">
-                  Open {chat.session}'s chat
-                </Button>
-              </div>
-            </fieldset>
-          )}
-        </div>
-      </div>
-    );
-  }
   return (
     <div className={CLIP}>
-      <Button
+      <div
         className={cn(
-          "pointer-events-auto absolute -translate-x-1/2 shadow-md pointer-coarse:h-11",
+          "pointer-events-auto absolute flex -translate-x-1/2 gap-1.5",
           away && "invisible",
         )}
+        data-slot="cite-actions"
         inert={away}
-        onClick={chat === null ? onWrite : chat.open}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.stopPropagation();
-            onCancel();
-          }
-        }}
-        size="sm"
         style={{
           left: clamp(centre, chat === null ? 80 : OFFER_BUTTON_WIDTH, width),
           ...stand(top, bottom, frame.height, BUTTON_ROOM),
         }}
-        variant="outline"
       >
-        <TextQuoteIcon aria-hidden="true" />
-        {chat === null ? "Cite" : `Open ${chat.session}'s chat to cite`}
-      </Button>
+        <Button
+          className="shadow-md pointer-coarse:h-11"
+          onClick={chat === null ? onCite : chat.open}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              onCancel();
+            }
+          }}
+          size="sm"
+          variant="outline"
+        >
+          <TextQuoteIcon aria-hidden="true" />
+          {chat === null ? "Cite" : `Open ${chat.session}'s chat to cite`}
+        </Button>
+      </div>
     </div>
   );
 }

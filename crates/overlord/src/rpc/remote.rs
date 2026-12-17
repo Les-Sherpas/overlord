@@ -103,6 +103,7 @@ impl RemoteBackend {
             append_system_prompt: Vec::new(),
             config: Vec::new(),
             plugin_dirs: Vec::new(),
+            fork: None,
             ..spec.clone()
         })
     }

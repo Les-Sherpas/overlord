@@ -185,7 +185,6 @@ const PICKED = {
   tag: "p",
   text: "Two months free",
 };
-const FIELD = { name: "Comment on the cited part of the artifact" };
 const SOURCE = {
   file: "/w/.lavish/billing/index.html",
   id: ID,
@@ -451,7 +450,7 @@ describe("ArtifactPanel", () => {
 });
 
 describe("citing from the page", () => {
-  it("offers Cite under a selection, takes a comment and puts the cited part in the composer", async () => {
+  it("offers Cite under a selection and puts the cited part in the composer at once, no comment field", async () => {
     routes();
     await renderPanel();
     const frame = await pageEl();
@@ -459,17 +458,12 @@ describe("citing from the page", () => {
       expect(screen.getByRole("button", { name: "Cite" })).toBeTruthy(),
     );
     await userEvent.click(screen.getByRole("button", { name: "Cite" }));
-    await userEvent.type(screen.getByRole("textbox", FIELD), "Yearly is the draw");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(cite).toHaveBeenCalledExactlyOnceWith({
-      comment: "Yearly is the draw",
-      excerpt: "Two months free",
-      source: SOURCE,
-    });
+    expect(cite).toHaveBeenCalledExactlyOnceWith({ excerpt: "Two months free", source: SOURCE });
     expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cite" })).toBeNull();
   });
 
-  it("cites bare when the comment is left empty, and drops the Cite button when the page drops the selection", async () => {
+  it("drops the Cite button when the page drops the selection", async () => {
     routes();
     await renderPanel();
     const frame = await pageEl();
@@ -478,18 +472,10 @@ describe("citing from the page", () => {
     );
     fromFrame(frame, { artifact_load_token: "tok-1", type: "overlord:unselect" });
     await waitFor(() => expect(screen.queryByRole("button", { name: "Cite" })).toBeNull());
-    await say(frame, { ...PICKED, type: "overlord:selection" }, () =>
-      expect(screen.getByRole("button", { name: "Cite" })).toBeTruthy(),
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Cite" }));
-    fromFrame(frame, { artifact_load_token: "tok-1", type: "overlord:unselect" });
-    expect(screen.getByRole("textbox", FIELD)).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(cite).toHaveBeenCalledOnce();
-    expect(cite.mock.calls[0]?.[0]).not.toHaveProperty("comment");
+    expect(cite).not.toHaveBeenCalled();
   });
 
-  it("opens the comment field at once on a cited element, and keeps its Escape from the dock", async () => {
+  it("offers Cite on a cited element, and keeps its Escape from the dock", async () => {
     routes();
     const dock = vi.fn();
     await renderPanel((panel) => (
@@ -500,12 +486,13 @@ describe("citing from the page", () => {
     await say(
       frame,
       { ...PICKED, selector: "#plans > div:nth-of-type(2)", type: "overlord:element" },
-      () => expect(screen.getByRole("textbox", FIELD)).toBeTruthy(),
+      () => expect(screen.getByRole("button", { name: "Cite" })).toBeTruthy(),
     );
+    screen.getByRole("button", { name: "Cite" }).focus();
     await userEvent.keyboard("{Escape}");
     expect(cite).not.toHaveBeenCalled();
     expect(dock).not.toHaveBeenCalled();
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cite" })).toBeNull();
     expect(screen.getByRole("region", { name: "Artifact Billing options" })).toBe(
       document.activeElement,
     );
@@ -519,10 +506,9 @@ describe("citing from the page", () => {
     await say(
       frame,
       { ...PICKED, selector: "#plans > div:nth-of-type(2)", type: "overlord:element" },
-      () => expect(screen.getByRole("button", { name: "Open Ann's chat" })).toBeTruthy(),
+      () => expect(screen.getByRole("button", { name: "Open Ann's chat to cite" })).toBeTruthy(),
     );
-    expect(screen.queryByRole("textbox")).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Open Ann's chat" }));
+    await userEvent.click(screen.getByRole("button", { name: "Open Ann's chat to cite" }));
     expect(navigate).toHaveBeenCalledWith({
       params: { name: "Ann" },
       search: true,
@@ -544,35 +530,10 @@ describe("citing from the page", () => {
     expect(navigate).toHaveBeenCalledOnce();
     mountChat();
     await userEvent.click(screen.getByRole("button", { name: "Cite" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(cite).toHaveBeenCalledOnce();
   });
 
-  it("keeps a comment being written when the page reports another pick, and takes the new pick while the field is empty", async () => {
-    routes();
-    await renderPanel();
-    const frame = await pageEl();
-    const element = (selector: string) => ({
-      ...PICKED,
-      selector,
-      type: "overlord:element",
-    });
-    await say(frame, element("#a"), () => expect(screen.getByRole("textbox", FIELD)).toBeTruthy());
-    fromFrame(frame, { artifact_load_token: "tok-1", ...element("#b") });
-    await userEvent.click(screen.getByRole("textbox", FIELD));
-    await userEvent.keyboard("kept");
-    fromFrame(frame, { artifact_load_token: "tok-1", ...element("#c") });
-    fromFrame(frame, { ...PICKED, artifact_load_token: "tok-1", type: "overlord:selection" });
-    expect((screen.getByRole("textbox", FIELD) as HTMLTextAreaElement).value).toBe("kept");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(cite).toHaveBeenCalledExactlyOnceWith({
-      comment: "kept",
-      excerpt: "Two months free",
-      source: { ...SOURCE, selector: "#b" },
-    });
-  });
-
-  it("drops the page's selection with the pick, saved or cancelled", async () => {
+  it("drops the page's selection with the pick, cited or cancelled", async () => {
     routes();
     await renderPanel();
     const frame = await pageEl();
@@ -581,14 +542,13 @@ describe("citing from the page", () => {
       expect(screen.getByRole("button", { name: "Cite" })).toBeTruthy(),
     );
     await userEvent.click(screen.getByRole("button", { name: "Cite" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(post).toHaveBeenCalledWith({ type: "overlord:clearSelection" }, "*");
     post.mockClear();
     await say(frame, { ...PICKED, type: "overlord:selection" }, () =>
       expect(screen.getByRole("button", { name: "Cite" })).toBeTruthy(),
     );
-    await userEvent.click(screen.getByRole("button", { name: "Cite" }));
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    screen.getByRole("button", { name: "Cite" }).focus();
+    await userEvent.keyboard("{Escape}");
     expect(post).toHaveBeenCalledWith({ type: "overlord:clearSelection" }, "*");
   });
 
@@ -612,18 +572,18 @@ describe("citing from the page", () => {
     );
   });
 
-  it("closes a pick, and cites nothing, when the review ends while its comment is open", async () => {
+  it("closes a pick, and cites nothing, when the review ends while its Cite button is up", async () => {
     routes();
     await renderPanel();
     const frame = await pageEl();
     await say(frame, { ...PICKED, type: "overlord:element" }, () =>
-      expect(screen.getByRole("textbox", FIELD)).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Cite" })).toBeTruthy(),
     );
     const end = screen.getByRole("button", { name: "End review" });
     await userEvent.click(end);
     await userEvent.click(screen.getByRole("button", { name: "End review?" }));
     await screen.findByText(/This review has ended/u);
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cite" })).toBeNull();
     expect(cite).not.toHaveBeenCalled();
   });
 
@@ -632,9 +592,9 @@ describe("citing from the page", () => {
     await renderPanel();
     const frame = await pageEl();
     await say(frame, { ...PICKED, type: "overlord:element" }, () =>
-      expect(screen.getByRole("textbox", FIELD)).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Cite" })).toBeTruthy(),
     );
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cite" }));
     expect(screen.getByRole("status").textContent).toContain("Added to Ann's next message.");
     expect(screen.queryByRole("button", { name: "Show" })).toBeNull();
   });
@@ -652,9 +612,9 @@ describe("citing from the page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Go full" }));
     expect(screen.getByTestId("full").textContent).toBe("true");
     await say(frame, { ...PICKED, type: "overlord:element" }, () =>
-      expect(screen.getByRole("textbox", FIELD)).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Cite" })).toBeTruthy(),
     );
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cite" }));
     await userEvent.click(screen.getByRole("button", { name: "Show" }));
     expect(screen.getByTestId("full").textContent).toBe("false");
     await waitFor(() => expect(focusComposer).toHaveBeenCalledOnce());
@@ -699,18 +659,10 @@ describe("citing from the page", () => {
     expect(post).toHaveBeenLastCalledWith({ on: false, type: "overlord:citeElement" }, "*");
   });
 
-  it("keeps an open comment field across a reload of the page, and drops a Cite button the reload outdated", async () => {
+  it("drops a Cite button a reload of the page outdated", async () => {
     routes();
     await renderPanel();
     const frame = await pageEl();
-    await say(
-      frame,
-      { ...PICKED, selector: "#plans > div:nth-of-type(2)", type: "overlord:element" },
-      () => expect(screen.getByRole("textbox", FIELD)).toBeTruthy(),
-    );
-    fireEvent.load(frame);
-    expect(screen.getByRole("textbox", FIELD)).toBeTruthy();
-    await userEvent.keyboard("{Escape}");
     await say(frame, { ...PICKED, type: "overlord:selection" }, () =>
       expect(screen.getByRole("button", { name: "Cite" })).toBeTruthy(),
     );

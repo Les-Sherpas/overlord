@@ -33,6 +33,20 @@ pub struct SpawnSpec {
     /// in a store older than the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugin_dirs: Vec<String>,
+    /// Set on a spin-off: the child forks another session's transcript instead of resuming one, and the host keeps
+    /// it out of its store, never hibernates it and never restarts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<Fork>,
+}
+
+/// What a spin-off forks, and where its own session file lives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Fork {
+    /// The session file the fork copies; read only.
+    pub source: String,
+    /// The directory the fork's own session file is written in (`--session-dir`).
+    #[serde(rename = "sessionDir")]
+    pub session_dir: String,
 }
 
 impl SpawnSpec {
@@ -48,6 +62,7 @@ impl SpawnSpec {
             append_system_prompt: Vec::new(),
             config: Vec::new(),
             plugin_dirs: Vec::new(),
+            fork: None,
         }
     }
 }

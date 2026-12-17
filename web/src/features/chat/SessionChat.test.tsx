@@ -201,10 +201,11 @@ describe("SessionChat", () => {
       document.dispatchEvent(new Event("selectionchange"));
     });
     await userEvent.click(await screen.findByRole("button", { name: "Cite" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(screen.getByRole("list", { name: "Cited in the next message" }).textContent).toContain(
       "A reply",
     );
+    expect(screen.queryByRole("button", { name: "Cite" })).toBeNull();
+    await waitFor(async () => expect(document.activeElement).toBe(await messageBox()));
     await userEvent.click(screen.getByRole("button", { name: "Go to Bob" }));
     await waitFor(() =>
       expect(screen.queryByRole("list", { name: "Cited in the next message" })).toBeNull(),

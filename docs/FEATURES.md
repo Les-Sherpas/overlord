@@ -45,7 +45,8 @@ This file lists the Overlord features a builder sees and uses, for builder tutor
 | Queued messages: "Stop and send", remove (✕) | box "Queue N"; rows "after this turn" / "next step"; "Stop and send" (press twice), "Remove from the queue" | — | `web/src/features/chat/Queued.tsx` |
 | Stop the turn: press twice within 2 s | "Press Esc again to stop the turn" / "Press again to stop the turn" | — | `web/src/features/chat/useComposerRoute.ts:81` |
 | Folded thinking and tool calls, Details, jump to the latest message | "Working for…", "Details" (chat head), pill "Start of reply" | Details: per browser, off | `web/src/features/chat/Group.tsx`, `web/src/features/chat/ChatHead.tsx:114`, `web/src/features/chat/Transcript.tsx` |
-| Cite a message or a passage | "Cite", comment, "Save" | — | `web/src/features/chat/CiteSelection.tsx` |
+| Cite a message or a passage: the quote goes into the composer, focused | "Cite" | — | `web/src/features/chat/CiteSelection.tsx` |
+| Spin-off: a disposable fork of the session to discuss a passage in a floating window (desktop only) | "Spin-off", "Close the spin-off and discard it" | — | `web/src/features/chat/SpinoffWindow.tsx`, `crates/overlord/src/spinoff.rs` |
 | Rewind / Summarise | "Rewind to an earlier message…", "Summarise to make room for more conversation…" | — | `web/src/features/chat/ComposerMenus.tsx`, `web/src/features/chat/TreeDialog.tsx`, `web/src/features/usage/CompactDialog.tsx` |
 | Conversation navigator: outline or minimap | panel beside the chat | per browser, **off** | `web/src/features/chat/navigator/` |
 | Reading column, "Reading" setting | Settings › Reading | per browser | `web/src/features/reading/` |

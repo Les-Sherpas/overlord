@@ -1,0 +1,134 @@
+import {
+  abortSpinoff,
+  closeSpinoff,
+  joinSpinoffStream,
+  openSpinoff,
+  pingSpinoff,
+  promptSpinoff,
+} from "@overlord/api/chat/spinoff";
+import { messageOf } from "@overlord/api/errors";
+import type { SessionEventFrame } from "@overlord/api/events";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { type ChatState, fold, initial } from "./fold";
+
+/** How often the open spin-off tells overlordd the browser still shows it; overlordd destroys one silent for 90 s. */
+export const SPINOFF_PING_MS = 30_000;
+
+type Action =
+  | { readonly type: "frame"; readonly frame: SessionEventFrame; readonly at: number }
+  | { readonly type: "sent"; readonly text: string; readonly at: number };
+
+function reduce(state: ChatState, action: Action): ChatState {
+  if (action.type === "frame") {
+    return fold(state, action.frame, action.at);
+  }
+  return { ...state, busy: true, startedAt: action.at };
+}
+
+/** What `useSpinoff` hands the window. */
+export type SpinoffChat = {
+  /** The fork's conversation since it opened: only what was said in it, never the transcript it copied. */
+  readonly chat: ChatState;
+  /** The fork is running and listening: a message can be sent. */
+  readonly ready: boolean;
+  /** Why the fork could not open, or the last send failed; null otherwise. */
+  readonly error: string | null;
+  readonly send: (message: string) => Promise<boolean>;
+  readonly stop: () => void;
+  /** Destroys the fork for good; resolves once overlordd answered, failed or not. */
+  readonly close: () => Promise<void>;
+  /** Opens a fork again after a failure to open. */
+  readonly retry: () => void;
+};
+
+/**
+ * A spin-off of `session`: forked when the hook mounts, destroyed when it unmounts or `close` runs. Its events fold into
+ * a chat of their own (`fold` over `initial([])`), so nothing it says is ever drawn in, or written to, `session`'s.
+ */
+export function useSpinoff(project: string, session: string): SpinoffChat {
+  const [chat, dispatch] = useReducer(reduce, undefined, () => initial([]));
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const id = useRef<string | null>(null);
+  const closed = useRef(false);
+
+  useEffect(() => {
+    // One fork per run of this effect; `attempt` makes a retry a new run.
+    void attempt;
+    let live = true;
+    let stream: { readonly close: () => void } | null = null;
+    let stopPinging = (): void => undefined;
+    setError(null);
+    setReady(false);
+    openSpinoff(project, session).then(
+      (opened) => {
+        if (!live) {
+          void closeSpinoff(opened).catch(() => undefined);
+          return;
+        }
+        id.current = opened;
+        stream = joinSpinoffStream(opened, {
+          onError: () => undefined,
+          onFrame: (frame) => dispatch({ at: Date.now(), frame, type: "frame" }),
+          onOpen: () => setReady(true),
+        });
+        const timer = globalThis.setInterval(() => {
+          void pingSpinoff(opened).catch(() => undefined);
+        }, SPINOFF_PING_MS);
+        stopPinging = () => globalThis.clearInterval(timer);
+      },
+      (thrown) => {
+        if (live) {
+          setError(messageOf(thrown));
+        }
+      },
+    );
+    return () => {
+      live = false;
+      stream?.close();
+      stopPinging();
+      const opened = id.current;
+      id.current = null;
+      if (opened !== null && !closed.current) {
+        void closeSpinoff(opened).catch(() => undefined);
+      }
+    };
+  }, [attempt, project, session]);
+
+  const send = useCallback(async (message: string) => {
+    const opened = id.current;
+    if (opened === null) {
+      return false;
+    }
+    setError(null);
+    dispatch({ at: Date.now(), text: message, type: "sent" });
+    try {
+      await promptSpinoff(opened, message);
+      return true;
+    } catch (thrown) {
+      setError(messageOf(thrown));
+      return false;
+    }
+  }, []);
+
+  const stop = useCallback(() => {
+    const opened = id.current;
+    if (opened !== null) {
+      void abortSpinoff(opened).catch((thrown) => setError(messageOf(thrown)));
+    }
+  }, []);
+
+  const close = useCallback(async () => {
+    closed.current = true;
+    const opened = id.current;
+    id.current = null;
+    if (opened !== null) {
+      await closeSpinoff(opened).catch(() => undefined);
+    }
+  }, []);
+
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+
+  return { chat, close, error, ready, retry, send, stop };
+}

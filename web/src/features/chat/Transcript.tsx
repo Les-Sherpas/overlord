@@ -1,3 +1,4 @@
+import type { Citation } from "@overlord/core/chat/cite";
 import type { ChatState, Spoken, ToolGroup, Turn } from "@overlord/core/chat/fold";
 import { type IrcNames, IrcNamesContext, useIrcNames } from "@overlord/core/chat/ircNames";
 import { type OpenRows, OpenRowsContext, openRows } from "@overlord/core/chat/openRows";
@@ -27,6 +28,7 @@ import { Group } from "./Group";
 import { Message } from "./Message";
 import { NAV_KEY_ATTR } from "./navigator/measureLog";
 import { Navigator } from "./navigator/Navigator";
+import { SpinoffWindow } from "./SpinoffWindow";
 import { TicketCard } from "./TicketCard";
 import { Unsent } from "./Unsent";
 import { useLogScrollbar } from "./useLogScrollbar";
@@ -290,6 +292,7 @@ export function Transcript({
   const view = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
+  const [spinoff, setSpinoff] = useState<Citation | null>(null);
   // The floating buttons, while they show.
   const bar = useRef<HTMLDivElement>(null);
   // The jump button shows while the user reads above the end, the view no longer following it.
@@ -445,7 +448,17 @@ export function Transcript({
             ))}
           </div>
         </div>
-        <CiteSelection frame={frame} log={view} />
+        <CiteSelection frame={frame} log={view} onSpinoff={setSpinoff} />
+        {spinoff === null ? null : (
+          <SpinoffWindow
+            frame={frame}
+            key={spinoff.excerpt}
+            onClose={() => setSpinoff(null)}
+            project={project}
+            quote={spinoff}
+            session={session}
+          />
+        )}
         <AnimatePresence>
           {navigator === "off" ? null : (
             <Navigator

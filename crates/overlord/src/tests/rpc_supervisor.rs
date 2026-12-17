@@ -1849,3 +1849,114 @@ async fn a_running_child_whose_row_disappears_is_stopped_by_the_sweep() {
     sup.tick().await;
     assert_eq!(argvs(&fake).len(), 1);
 }
+
+// ── spin-offs: ephemeral children ─────────────────────────────────────────────────────────────────────────────────
+
+const SPINOFF: &str = "spinoff-a";
+
+/// The spec of a spin-off of the fake's session: no restore, no env that names a session.
+fn spinoff_spec(fake: &Fake) -> SpawnSpec {
+    let mut spec = spec(fake);
+    spec.session = SPINOFF.to_owned();
+    spec.fork = Some(overlord_node_proto::session::Fork {
+        source: fake.session_text(),
+        session_dir: fake.root().join("fork").to_string_lossy().into_owned(),
+    });
+    spec
+}
+
+#[tokio::test]
+async fn a_spinoff_is_never_written_to_the_store_and_never_loaded_from_it() {
+    let fake = Fake::new();
+    let store = fake.root().join("session-host.json");
+    let (sup, logs, _) = supervisor(&fake, &clock(), |o| o.store = Some(store.clone()));
+    sup.start(&spec(&fake)).await.unwrap();
+    sup.start(&spinoff_spec(&fake)).await.unwrap();
+    let stored = read_store(&store, &logs.log_fn());
+    assert_eq!(
+        stored.keys().map(String::as_str).collect::<Vec<_>>(),
+        [SESSION]
+    );
+
+    let mut stale = entry(&fake, SPINOFF, "/w");
+    stale.spec = spinoff_spec(&fake);
+    write_store(&store, &BTreeMap::from([(SPINOFF.to_owned(), stale)])).unwrap();
+    let (again, again_logs, _) = supervisor(&fake, &clock(), |o| o.store = Some(store.clone()));
+    assert_eq!(again.load_stored().await, Vec::<String>::new());
+    assert!(
+        again_logs.has(&format!(
+            "rpc: {SPINOFF} is not resumed: a spin-off lives for one overlordd run ({})",
+            fake.session_text()
+        )),
+        "{:?}",
+        again_logs.lines()
+    );
+    sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_spinoff_that_exits_is_dropped_never_restarted_and_its_tmpdir_goes() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, logs, mut exits) = supervisor(&fake, &clock, |_| {});
+    sup.start(&spinoff_spec(&fake)).await.unwrap();
+    let tmp = tmpdir_of(&fake, 0);
+    assert!(tmp.is_dir());
+    let pid = sup.foreground(SPINOFF).await.unwrap().unwrap().pid;
+    fake.kill(pid, Signal::KILL);
+    exits.next().await;
+    assert!(
+        logs.has(&format!(
+            "rpc: {SPINOFF} spin-off exited SIGKILL: not restarted"
+        )),
+        "{:?}",
+        logs.lines()
+    );
+    clock.advance(Duration::from_secs(600));
+    sup.tick().await;
+    assert_eq!(argvs(&fake).len(), 1);
+    assert_eq!(
+        sup.status(SPINOFF).await.unwrap(),
+        StatusReply {
+            known: false,
+            status: None
+        }
+    );
+    assert!(!tmp.exists());
+}
+
+#[tokio::test]
+async fn stopping_a_spinoff_removes_its_tmpdir_and_its_entry() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spinoff_spec(&fake)).await.unwrap();
+    let tmp = tmpdir_of(&fake, 0);
+    assert_eq!(sup.stop(SPINOFF).await.unwrap(), None);
+    assert!(!tmp.exists());
+    assert!(!sup.status(SPINOFF).await.unwrap().known);
+}
+
+#[tokio::test]
+async fn a_spinoff_runs_as_a_reviewer_with_nothing_that_names_a_session_or_opens_the_api() {
+    let fake = Fake::new()
+        .with("OVERLORD_TOKEN", "t0ken")
+        .with("OVERLORD_URL", "http://127.0.0.1:1")
+        .with("OVERLORD_KEY", "/w")
+        .with("OVERLORD_SESSION", "Main");
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    let mut fork = spinoff_spec(&fake);
+    fork.env = crate::spinoff::spinoff_env();
+    sup.start(&fork).await.unwrap();
+    let started = recorded(&fake)
+        .into_iter()
+        .find(|e| e["argv"].is_array())
+        .unwrap();
+    assert_eq!(started["overlordSession"], Value::Null);
+    let env = &started["env"];
+    for name in ["OVERLORD_TOKEN", "OVERLORD_URL", "OVERLORD_KEY"] {
+        assert_eq!(env[name], Value::Null, "{name}");
+    }
+    assert_eq!(env["OVERLORD_PROFILE"], "reviewer");
+    assert_eq!(env["OVERLORD_MAIN"], "0");
+    sup.stop(SPINOFF).await.unwrap();
+}

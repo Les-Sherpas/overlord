@@ -463,3 +463,38 @@ fn held(release: &Path) -> Script {
     script.every_ms = 0;
     script
 }
+
+#[tokio::test]
+async fn an_idle_spinoff_is_never_hibernated_while_an_idle_session_beside_it_is() {
+    let fake = Fake::new();
+    let clock = FakeClock::new(T0);
+    let (sup, _) = sleepy(&fake, &clock, |_| {});
+    started(&sup, &fake).await;
+    let mut fork = spec(&fake);
+    fork.session = "spinoff-a".to_owned();
+    fork.fork = Some(overlord_node_proto::session::Fork {
+        source: fake.session_text(),
+        session_dir: fake.root().join("fork").to_string_lossy().into_owned(),
+    });
+    sup.start(&fork).await.unwrap();
+    // The spin-off's handshake requests are answered before the clock moves: a request in flight is activity.
+    for _ in 0..200 {
+        let asked = recorded(&fake)
+            .iter()
+            .filter(|e| e["type"] == "get_available_commands")
+            .count();
+        if asked >= 2 {
+            break;
+        }
+        sup.status("spinoff-a").await.unwrap();
+        tokio::task::yield_now().await;
+    }
+    sup.status("spinoff-a").await.unwrap();
+    sup.status(SESSION).await.unwrap();
+
+    clock.advance(GRACE);
+    assert_eq!(sup.hibernate_idle().await, [SESSION]);
+    assert!(sup.status("spinoff-a").await.unwrap().known);
+    assert_eq!(argvs(&fake).len(), 2);
+    sup.shutdown().await;
+}

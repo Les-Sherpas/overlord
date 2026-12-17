@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { focusComposer, focusSend } from "./composerFocus";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { focusComposer, focusingCite, focusSend } from "./composerFocus";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -31,5 +31,19 @@ describe("focusComposer", () => {
       '<textarea role="combobox" aria-label="Message"></textarea><button data-composer-send="" type="button">Send</button>';
     focusComposer();
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Message");
+  });
+});
+
+describe("focusingCite", () => {
+  it("cites with its queue key, then focuses the box", async () => {
+    document.body.innerHTML =
+      '<textarea role="combobox" aria-label="Message"></textarea><button data-composer-send="" type="button">Send</button>';
+    const cite = vi.fn();
+    const citation = { excerpt: "this", source: { at: null, author: "Lead", key: null } };
+    focusingCite(cite)(citation, "key");
+    expect(cite).toHaveBeenCalledExactlyOnceWith(citation, "key");
+    await vi.waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Message"),
+    );
   });
 });

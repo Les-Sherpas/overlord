@@ -3,8 +3,8 @@
 //! `Unavailable`, as a session host that does not answer. Compiled for this crate's tests only: `overlord-testkit`
 //! cannot hold it, since it never depends on this crate.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -90,6 +90,8 @@ pub struct FakeRpc {
     pub prompt_error: Option<String>,
     /// Each watch of a session's child, by session: what a test sends on one, the watch yields.
     pub watchers: BTreeMap<String, Vec<tokio::sync::mpsc::UnboundedSender<WatchFrame>>>,
+    /// The sessions `node_of` reports on a node, as sessions placed there are.
+    pub placed: BTreeSet<String>,
     pids: u32,
 }
 
@@ -114,6 +116,7 @@ impl FakeRpc {
             hang_start: false,
             prompt_error: None,
             watchers: BTreeMap::new(),
+            placed: BTreeSet::new(),
             pids: 500,
         }
     }
@@ -327,6 +330,18 @@ impl FakeRpc {
         let child = self.running(session)?;
         let answer = match command {
             AgentCommand::GetComposerPrediction => json!({ "choices": child.prediction }),
+            AgentCommand::GetState => {
+                match child.model.as_deref().and_then(|m| m.split_once('/')) {
+                    Some((provider, rest)) => {
+                        let (id, level) = rest.split_once(':').unzip();
+                        json!({
+                            "model": { "provider": provider, "id": id.unwrap_or(rest) },
+                            "thinkingLevel": level,
+                        })
+                    }
+                    None => Value::Null,
+                }
+            }
             _ => Value::Null,
         };
         let wire = command.to_json();
@@ -399,6 +414,12 @@ impl Backend for FakeHost {
             r.home(session, cwd, label);
             Ok(())
         })
+    }
+    fn node_of(&self, session: &str) -> Option<String> {
+        self.rpc()
+            .placed
+            .contains(session)
+            .then(|| "node".to_owned())
     }
     fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>> {
         self.reply("homes", |r| {

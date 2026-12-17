@@ -361,50 +361,6 @@ describe("Composer", () => {
     expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", true);
   });
 
-  it("sends citations with no words of its own once every one carries a comment", async () => {
-    const bare = { excerpt: "this", source: { at: null, author: "Lead", key: null } };
-    const { input, prompt, user } = setup({
-      busy: false,
-      cited: [bare, { ...bare, excerpt: "that" }],
-    });
-    const [first, second] = screen.getAllByRole("button", { name: "Add a comment" });
-    await user.click(first ?? input);
-    await user.type(screen.getByRole("textbox", { name: /^Comment on/u }), "yes{Enter}");
-    await user.type(input, "{Enter}");
-    expect(prompt).not.toHaveBeenCalled();
-    await user.click(second ?? input);
-    await user.type(screen.getByRole("textbox", { name: /^Comment on/u }), "no{Enter}");
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    expect(prompt).toHaveBeenCalledWith({
-      message: formatCited(
-        [
-          { ...bare, comment: "yes" },
-          { ...bare, comment: "no", excerpt: "that" },
-        ],
-        "",
-      ),
-    });
-  });
-
-  it("edits a citation's comment in place; Esc keeps the old one", async () => {
-    const cited = {
-      comment: "old",
-      excerpt: "this",
-      source: { at: null, author: "Lead", key: null },
-    };
-    const { input, prompt, user } = setup({ busy: false, cited: [cited] });
-    await user.click(screen.getByRole("button", { name: "old" }));
-    await user.type(screen.getByRole("textbox", { name: /^Comment on/u }), " and more{Escape}");
-    await user.click(screen.getByRole("button", { name: "old" }));
-    const field = screen.getByRole("textbox", { name: /^Comment on/u });
-    await user.clear(field);
-    await user.type(field, "new{Enter}");
-    await user.type(input, "{Enter}");
-    expect(prompt).toHaveBeenCalledWith({
-      message: formatCited([{ ...cited, comment: "new" }], ""),
-    });
-  });
-
   it("keeps the citations for the next message across a local command and an agent one", async () => {
     const cited = { excerpt: "this", source: { at: null, author: "Lead", key: null } };
     const { input, prompt, user } = setup({ busy: false, cited: [cited] });

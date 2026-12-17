@@ -52,7 +52,7 @@ async fn on_runtime_returns_each_ops_answer_and_each_refusal_of_the_inner_backen
     assert_eq!(rpc.move_session("A", &dir_text).await.unwrap(), dir_text);
     assert_eq!(
         rpc.command("A", &AgentCommand::GetState).await.unwrap(),
-        Value::Null
+        serde_json::json!({ "model": { "provider": "p", "id": "m2" }, "thinkingLevel": "high" })
     );
     rpc.prompt("A", "hello", None, &[]).await.unwrap();
     rpc.notify("A", "[nudge]").await.unwrap();

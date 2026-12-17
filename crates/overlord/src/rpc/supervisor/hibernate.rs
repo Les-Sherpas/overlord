@@ -360,6 +360,9 @@ fn minutes(seconds: f64) -> u64 {
 
 /// The directories `entry` of `session` works in: its cwd, then the home the host recorded for it, each once.
 pub(super) fn home_paths(state: &State, session: &str, entry: &Entry) -> Vec<String> {
+    if entry.ephemeral() {
+        return Vec::new();
+    }
     let mut paths: Vec<String> = entry.spec.cwd.iter().cloned().collect();
     if let Some((home, _)) = state.known.get(session)
         && !paths.contains(home)

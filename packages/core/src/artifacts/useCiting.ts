@@ -10,7 +10,7 @@ export type FrameSize = { readonly height: number; readonly width: number };
 /** A page's scroll position, in CSS pixels. */
 export type ScrollPos = { readonly x: number; readonly y: number };
 
-/** What the user picked in the page and where the popover stands for it. */
+/** What the user picked in the page and where the Cite button stands for it. */
 export type Pick = {
   /** Tells one pick from the next, so a new one starts the popover afresh. */
   readonly seq: number;
@@ -21,8 +21,6 @@ export type Pick = {
   /** The page's scroll when it was picked, and now: the popover follows the text as the page scrolls. */
   readonly at: ScrollPos;
   readonly now: ScrollPos;
-  /** The comment field is open (a selection starts with a Cite button, an element with the field). */
-  readonly writing: boolean;
 };
 
 /** How long "Added to the next message" stays up. */
@@ -41,13 +39,12 @@ function give(sink: CiteSink, { citation, key }: Held): void {
 
 /**
  * Citing from an artifact's page (spec §4): the bridge's selection and element reports become a `Pick`, which
- * `ArtifactCite` draws as a popover; saving it hands the cited part to the authoring session's composer through the
+ * `ArtifactCite` draws as a Cite button; pressing it hands the cited part to the authoring session's composer through the
  * dock's `useCiteSink`. A form's answer (`lavish:queuePrompt`) goes the same way without a popover, and the page's
  * send request (`lavish:sendQueuedPrompts`) only moves the focus to Send. Only an open review takes any of it, and only
  * once its record is known (the marker names its file). `chatless` says the session's chat is not mounted, so there is
  * no composer to hand a pick to; a form's answer is then held (`waiting`) and handed over once that chat mounts. `added`
- * says something was just handed over, for a few seconds: the composer may be out of sight (a sheet, Full screen). A new
- * report from the page does not replace a pick whose comment is being written.
+ * says something was just handed over, for a few seconds: the composer may be out of sight (a sheet, Full screen).
  */
 export function useCiting({
   artifact,
@@ -75,7 +72,6 @@ export function useCiting({
   const [citing, setCiting] = useState(false);
   const [held, setHeld] = useState<readonly Held[]>([]);
   const [added, setAdded] = useState(0);
-  const drafted = useRef(false);
   const scroll = useRef<ScrollPos>({ x: 0, y: 0 });
   const seq = useRef(0);
   const sourceAt = useCallback(
@@ -114,15 +110,8 @@ export function useCiting({
         now: scroll.current,
         picked,
         seq: seq.current,
-        writing: kind === "element",
       };
-      setPick((now) => {
-        if (now?.writing === true && drafted.current) {
-          return now;
-        }
-        drafted.current = false;
-        return next;
-      });
+      setPick(next);
     },
     [frameSize],
   );
@@ -157,7 +146,7 @@ export function useCiting({
         scroll.current = { x: message.x, y: message.y };
         setPick((now) => (now === null ? now : { ...now, now: scroll.current }));
       } else if (message.type === UNSELECT) {
-        setPick((now) => (now === null || now.writing ? now : null));
+        setPick(null);
       } else if (!open || artifact === undefined) {
         return;
       } else if (message.type === QUEUE_PROMPT) {
@@ -173,31 +162,24 @@ export function useCiting({
   );
   // The page's selection goes with the pick it made.
   const drop = useCallback(() => {
-    drafted.current = false;
     setPick(null);
     clearPageSelection();
   }, [clearPageSelection]);
-  const save = (comment: string): void => {
+  const cite = (): void => {
     const source = pick === null ? undefined : sourceAt(pick.picked.selector);
     if (open && pick !== null && source !== undefined && sink !== null) {
-      sink({ excerpt: pick.picked.text, source, ...(comment === "" ? {} : { comment }) });
+      sink({ excerpt: pick.picked.text, source });
       setAdded((n) => n + 1);
     }
     drop();
   };
-  // A resize moves the page under a selection's button: the button goes; a comment being written stays, its place kept.
+  // A resize moves the page under the button: the button goes.
   const frameResized = useCallback(({ height, width }: FrameSize) => {
-    setPick((now) => {
-      if (now === null || (now.frame.height === height && now.frame.width === width)) {
-        return now;
-      }
-      return now.writing ? { ...now, frame: { height, width } } : null;
-    });
+    setPick((now) =>
+      now === null || (now.frame.height === height && now.frame.width === width) ? now : null,
+    );
   }, []);
-  const reloaded = useCallback(
-    () => setPick((now) => (now === null || now.writing ? now : null)),
-    [],
-  );
+  const reloaded = useCallback(() => setPick(null), []);
   return {
     added: added > 0,
     cancel: drop,
@@ -206,15 +188,11 @@ export function useCiting({
     frameResized,
     dismissAdded: () => setAdded(0),
     discardHeld: () => setHeld([]),
-    onDraft: (text: string) => {
-      drafted.current = text.trim() !== "";
-    },
     onMessage,
     pick: open ? pick : null,
     reloaded,
-    save,
+    cite,
     setCiting,
-    startWriting: () => setPick((now) => (now === null ? now : { ...now, writing: true })),
     waiting: held.length > 0 && sink === null,
   };
 }

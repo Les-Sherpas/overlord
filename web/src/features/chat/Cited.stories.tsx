@@ -2,7 +2,6 @@ import type { Citation } from "@overlord/core/chat/cite";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { expect, fn } from "storybook/test";
-import { CommentField } from "@/components/cite/CommentField";
 import { Cited } from "./Cited";
 
 const AT = Date.parse("2026-11-27T06:12:00.000Z");
@@ -56,22 +55,16 @@ export const Long: Story = {
   },
 };
 
-/** In the composer, before sending: removable, its comment editable in place. */
+/** In the composer, before sending: removable; the user's comment is typed in the composer's own box. */
 export const InComposer: Story = {
-  args: { edit: fn(), remove: fn() },
+  args: { citation: plan, remove: fn() },
   play: async ({ args, canvas, userEvent }) => {
-    await userEvent.click(canvas.getByRole("button", { name: /^Agreed/u }));
-    const field = canvas.getByRole("textbox", { name: /^Comment on the citation of Lead/u });
-    await userEvent.clear(field);
-    await userEvent.type(field, "Ship it.{Enter}");
-    await expect(args.edit).toHaveBeenCalledWith("Ship it.");
+    await userEvent.click(canvas.getByRole("button", { name: /^Remove the citation of Lead/u }));
+    await expect(args.remove).toHaveBeenCalledOnce();
   },
 };
 
-/** In the composer without a comment: "Add a comment" opens the field. */
-export const InComposerBare: Story = { args: { citation: plan, edit: fn(), remove: fn() } };
-
-/** Two commented citations stacked above the composer's box, each removable. */
+/** Two citations stacked above the composer's box, each removable. */
 export const Stacked: Story = {
   render: () => {
     const [cited, setCited] = useState<readonly Citation[]>([
@@ -88,30 +81,11 @@ export const Stacked: Story = {
           <li key={citation.excerpt}>
             <Cited
               citation={citation}
-              edit={(comment) =>
-                setCited((now) => now.map((c, i) => (i === index ? { ...c, comment } : c)))
-              }
               remove={() => setCited((now) => now.filter((_, i) => i !== index))}
             />
           </li>
         ))}
       </ul>
     );
-  },
-};
-
-/** The field the selection's Cite opens: Enter saves, Esc cancels, an empty comment saves as none. */
-export const Field: StoryObj<typeof CommentField> = {
-  render: (args) => (
-    <div className="w-80 rounded-lg bg-popover p-2 text-popover-foreground shadow-md ring-1 ring-foreground/10">
-      <CommentField {...args} />
-    </div>
-  ),
-  args: { label: "Comment on the cited excerpt", onCancel: fn(), onSave: fn() },
-  play: async ({ args, canvas, userEvent }) => {
-    await userEvent.type(canvas.getByRole("textbox"), "Why the fallback?{Enter}");
-    await expect(args.onSave).toHaveBeenCalledWith("Why the fallback?");
-    await userEvent.keyboard("{Escape}");
-    await expect(args.onCancel).toHaveBeenCalledOnce();
   },
 };

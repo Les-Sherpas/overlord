@@ -901,3 +901,44 @@ fn a_scan_overlordd_cannot_answer_refuses_a_worker_s_commit_and_lets_the_main_se
         );
     }
 }
+
+#[test]
+fn a_spinoff_s_guard_refuses_read_grep_and_glob_of_the_state_dir_s_secrets_and_lets_the_worktree_through()
+ {
+    let pairs: Vec<(String, String)> = crate::spinoff::spinoff_env().into_iter().collect();
+    let borrowed: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let env = env_with(&borrowed);
+    let id = identity(&env).expect("a reviewer profile names a guarded session");
+    assert_eq!(id.session, None);
+    assert_eq!(id.standing, Some(Standing::new(Some("reviewer"), false)));
+
+    let defs = RefCell::new(Defs::empty());
+    let memo = RefCell::new(None);
+    let exec = FakeExec::new();
+    let guard = Guard::new(&id, &env, &exec, &Fixed, &defs, &memo);
+    for (tool, input) in [
+        ("read", json!({ "path": "/state/api-token" })),
+        (
+            "grep",
+            json!({ "pattern": "a", "path": "/state/api-token" }),
+        ),
+        ("glob", json!({ "path": "/state/api-token" })),
+    ] {
+        let verdict = guard.check(tool, &input, "/w").unwrap();
+        assert_eq!(
+            verdict.map(|h| h.rule),
+            Some(Rule::SessionHostReach),
+            "{tool}"
+        );
+    }
+    for (tool, input) in [
+        ("read", json!({ "path": "/w/src/main.rs" })),
+        ("grep", json!({ "pattern": "a", "path": "/w/src" })),
+        ("glob", json!({ "path": "/w" })),
+    ] {
+        assert_eq!(guard.check(tool, &input, "/w").unwrap(), None, "{tool}");
+    }
+}

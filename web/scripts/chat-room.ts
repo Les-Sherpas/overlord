@@ -247,6 +247,56 @@ async function questionsHoldWhatWaits(page: Page, touch: boolean): Promise<strin
   return null;
 }
 
+/**
+ * A spin-off floating over the thread (desk only: the button hides on a phone) obeys rule one as everything else: select
+ * a message's words, press Spin-off, and the thread, its centre and the message box are measured again.
+ */
+async function spinoffHoldsRoom(page: Page): Promise<string[]> {
+  const picked = await page.evaluate(() => {
+    // The last message's words: the thread rests at its end, so they are in view.
+    const texts = document.querySelectorAll<HTMLElement>('[role="log"] [data-cite-text]');
+    const text = texts[texts.length - 1];
+    const words = text?.ownerDocument.createTreeWalker(text, NodeFilter.SHOW_TEXT).nextNode();
+    if (text === undefined || words === null || words === undefined) {
+      return false;
+    }
+    text.scrollIntoView({ block: "center" });
+    const range = document.createRange();
+    range.setStart(words, 0);
+    range.setEnd(words, Math.min(5, words.textContent?.length ?? 0));
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(range);
+    return true;
+  });
+  if (!picked) {
+    return ["no message text in the thread to select"];
+  }
+  const button = page.getByRole("button", { name: "Spin-off", exact: true });
+  await button.waitFor({ state: "visible", timeout: 5_000 });
+  await button.click();
+  await page.getByRole("region", { name: "Spin-off" }).waitFor({ timeout: 5_000 });
+  const size = page.viewportSize() ?? { height: 900, width: 1440 };
+  const out = failuresOf(await measure(page), { height: size.height, name: "", width: size.width });
+  const window = await page.getByRole("region", { name: "Spin-off" }).boundingBox();
+  const composer = await page.locator("[data-composer]").boundingBox();
+  if (window !== null && composer !== null && window.y + window.height > composer.y) {
+    out.push("the spin-off window reaches the composer");
+  }
+  await page.getByRole("button", { name: /^Close the spin-off/u }).click();
+  await page
+    .getByRole("region", { name: "Spin-off" })
+    .waitFor({ state: "detached", timeout: 5_000 });
+  return out;
+}
+
+/** What is measured last in a window: the spin-off over the thread at a desk, the iOS keyboard on a phone. */
+async function afterwards(page: Page, touch: boolean): Promise<string[]> {
+  if (touch) {
+    return await keyboardUp(page);
+  }
+  return (await spinoffHoldsRoom(page)).map((p) => `with a spin-off open: ${p}`);
+}
+
 async function main(dir: string): Promise<number> {
   const server = serveStorybook(dir);
   const browser = await chromium.launch();
@@ -284,9 +334,7 @@ async function main(dir: string): Promise<number> {
         problems.push(
           ...failuresOf(after, size).map((p) => `after the Questions list was read: ${p}`),
         );
-        if (touch) {
-          problems.push(...(await keyboardUp(page)));
-        }
+        problems.push(...(await afterwards(page, touch)));
         console.log(
           `${problems.length === 0 ? "ok  " : "FAIL"} ${name}: thread ${Math.round(before.logHeight)}×${Math.round(before.logWidth)}px`,
         );

@@ -1,34 +1,20 @@
-import { type CiteSource, useComposer } from "@overlord/core/chat/cite";
-import { cn } from "cn";
-import { TextQuoteIcon } from "lucide-react";
+import { type Citation, type CiteSource, useComposer } from "@overlord/core/chat/cite";
+import { GitForkIcon, TextQuoteIcon } from "lucide-react";
 import { type RefObject, useEffect, useState } from "react";
-import { CommentField } from "@/components/cite/CommentField";
-import {
-  BUTTON_ROOM,
-  CLIP,
-  clamp,
-  FIELD_ROOM,
-  FIELD_WIDTH,
-  fieldWidth,
-} from "@/components/cite/geometry";
+import { BUTTON_ROOM, CLIP, clamp } from "@/components/cite/geometry";
 import { Button } from "@/components/ui/button";
+import { useIsMobile } from "@/components/ui/use-mobile";
 
 type Picked = {
   readonly excerpt: string;
   readonly source: CiteSource;
-  /** The selection's centre and edges in the frame's own coordinates, and the frame's size. */
+  /** The selection's centre and edges in the frame's own coordinates, and the frame's width. */
   readonly centre: number;
   readonly top: number;
   readonly bottom: number;
   readonly width: number;
-  readonly height: number;
-  /** How far the log had scrolled when this was read: an open field follows the text as it scrolls. */
-  readonly scroll: number;
   /** Room under the selection, down to the foot of the view, in px. */
   readonly room: number;
-  /** The log's visible band in the frame's own coordinates: the field shows only while its text is inside it. */
-  readonly viewTop: number;
-  readonly viewBottom: number;
 };
 
 /** The message row a node sits in, when the node is inside that row's own text (never a quote it carries). */
@@ -70,35 +56,32 @@ function pick(log: HTMLElement, frame: HTMLElement): Picked | null {
     bottom: box.bottom - at.top,
     centre: box.left + box.width / 2 - at.left,
     excerpt,
-    height: at.height,
     room: view.bottom - box.bottom,
-    scroll: log.scrollTop,
     source: sourceOf(row),
     top: box.top - at.top,
-    viewBottom: view.bottom - at.top,
-    viewTop: view.top - at.top,
     width: at.width,
   };
 }
 
 /**
- * A Cite button under text the user selects in one message. Pressing it turns it into a comment field at the same place:
- * Save puts the excerpt in the composer with the comment (none when left empty), Cancel drops it. Below the selection,
- * so a touch screen's own menu above it stays clear; over it when the view's foot leaves no room. The field hides while
- * its text is scrolled out of view, and comes back with its draft when the text does.
+ * A Cite button under text the user selects in one message. Pressing it puts the excerpt in the composer at once and
+ * clears the selection; the composer's box takes the focus (the chat's `ComposerContext` does that), where the user
+ * writes about it. Below the selection, so a touch screen's own menu above it stays clear; over it when the view's foot
+ * leaves no room. The buttons stand in one row (`actions`), so another can sit beside Cite.
  */
 export function CiteSelection({
   frame,
   log,
+  onSpinoff,
 }: {
   readonly frame: RefObject<HTMLDivElement | null>;
   readonly log: RefObject<HTMLDivElement | null>;
+  /** Opens a spin-off on the selection; the button shows on the desktop app only (not below the phone breakpoint). */
+  readonly onSpinoff?: ((quote: Citation) => void) | undefined;
 }) {
+  const phone = useIsMobile();
   const { cite } = useComposer();
   const [picked, setPicked] = useState<Picked | null>(null);
-  /** The excerpt being commented on: the selection is gone once the field has focus, so it is kept here. */
-  const [writing, setWriting] = useState<Picked | null>(null);
-  const [scroll, setScroll] = useState(0);
   useEffect(() => {
     const update = () => {
       setPicked(
@@ -106,82 +89,59 @@ export function CiteSelection({
       );
     };
     const view = log.current;
-    const scrolled = () => {
-      setScroll(view?.scrollTop ?? 0);
-      update();
-    };
     document.addEventListener("selectionchange", update);
-    view?.addEventListener("scroll", scrolled, { passive: true });
+    view?.addEventListener("scroll", update, { passive: true });
     return () => {
       document.removeEventListener("selectionchange", update);
-      view?.removeEventListener("scroll", scrolled);
+      view?.removeEventListener("scroll", update);
     };
   }, [frame, log]);
-  if (writing !== null) {
-    const shift = writing.scroll - scroll;
-    const below = writing.room >= FIELD_ROOM;
-    const close = () => setWriting(null);
-    // The text scrolled out of the view takes the field with it: hidden, not closed, so the draft is kept.
-    const away =
-      writing.bottom + shift < writing.viewTop || writing.top + shift > writing.viewBottom;
-    return (
-      <div className={CLIP}>
-        <div
-          className={cn(
-            "pointer-events-auto absolute -translate-x-1/2 rounded-lg bg-popover p-2 text-popover-foreground shadow-md ring-1 ring-foreground/10",
-            away && "invisible",
-          )}
-          inert={away}
-          style={{
-            left: clamp(writing.centre, FIELD_WIDTH, writing.width),
-            width: fieldWidth(writing.width),
-            ...(below
-              ? { top: writing.bottom + shift + 6 }
-              : { bottom: writing.height - writing.top - shift + 6 }),
-          }}
-        >
-          <CommentField
-            label="Comment on the cited excerpt"
-            onCancel={close}
-            onSave={(comment) => {
-              cite({
-                excerpt: writing.excerpt,
-                source: writing.source,
-                ...(comment === "" ? {} : { comment }),
-              });
-              close();
-            }}
-          />
-        </div>
-      </div>
-    );
-  }
   if (picked === null) {
     return null;
   }
   const below = picked.room >= BUTTON_ROOM;
   return (
     <div className={CLIP}>
-      <Button
-        className="pointer-events-auto absolute -translate-x-1/2 shadow-md pointer-coarse:h-11"
-        onClick={() => {
-          setScroll(log.current?.scrollTop ?? 0);
-          setWriting(picked);
-          document.getSelection()?.removeAllRanges();
-          setPicked(null);
-        }}
-        // Pressing it must not drop the selection before the click reads it.
-        onPointerDown={(event) => event.preventDefault()}
-        size="sm"
+      <div
+        className="pointer-events-auto absolute flex -translate-x-1/2 gap-1.5"
+        data-slot="cite-actions"
         style={{
           left: clamp(picked.centre, 80, picked.width),
           top: below ? picked.bottom + 6 : picked.top - 38,
         }}
-        variant="outline"
       >
-        <TextQuoteIcon aria-hidden="true" />
-        Cite
-      </Button>
+        <Button
+          className="shadow-md pointer-coarse:h-11"
+          onClick={() => {
+            cite({ excerpt: picked.excerpt, source: picked.source });
+            document.getSelection()?.removeAllRanges();
+            setPicked(null);
+          }}
+          // Pressing it must not drop the selection before the click reads it.
+          onPointerDown={(event) => event.preventDefault()}
+          size="sm"
+          variant="outline"
+        >
+          <TextQuoteIcon aria-hidden="true" />
+          Cite
+        </Button>
+        {onSpinoff === undefined || phone ? null : (
+          <Button
+            className="shadow-md"
+            onClick={() => {
+              onSpinoff({ excerpt: picked.excerpt, source: picked.source });
+              document.getSelection()?.removeAllRanges();
+              setPicked(null);
+            }}
+            onPointerDown={(event) => event.preventDefault()}
+            size="sm"
+            variant="outline"
+          >
+            <GitForkIcon aria-hidden="true" />
+            Spin-off
+          </Button>
+        )}
+      </div>
     </div>
   );
 }

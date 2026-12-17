@@ -297,7 +297,7 @@ pub(crate) fn api_router(
     footprint_running: Option<crate::api::routes::panel::FootprintRunning>,
     lavish: Arc<crate::lavish::Lavish>,
     mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>,
-) -> Result<(axum::Router, Arc<crate::terminal::Terminals>), Error> {
+) -> Result<crate::api::DaemonApp, Error> {
     (rt.open_swarm)()
         .and_then(|swarm| {
             crate::api::daemon_app(
@@ -567,7 +567,11 @@ async fn serve(
         let tables = JobTables::compose(tables)?;
         let listener = listen(&env).await?;
         let lavish = Arc::new(crate::lavish::Lavish::new(&env, Arc::clone(&clock)));
-        let (router, terminals) = api_router(
+        let crate::api::DaemonApp {
+            router,
+            terminals,
+            spinoffs,
+        } = api_router(
             &rt,
             commit.as_deref(),
             parts.footprint_running.clone(),
@@ -590,11 +594,13 @@ async fn serve(
             hosting.close().await;
             // Before the server stops: each terminal's socket is told overlord stopped, and no shell outlives it.
             terminals.close_all().await;
+            spinoffs.close_all().await;
         };
         let ran = daemon.run(Some(listener), router, stop).await;
         mesh_relaying.abort();
         // A fault ended the run without the stop above.
         terminals.close_all().await;
+        spinoffs.close_all().await;
         lavish.shutdown().await;
         drop(db);
         ran

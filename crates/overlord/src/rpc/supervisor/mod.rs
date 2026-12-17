@@ -314,6 +314,12 @@ impl Entry {
         self.spec.env.get("OVERLORD_MAIN").is_some_and(|m| m == "1")
     }
 
+    /// A spin-off (a fork of another session's transcript): kept out of the store, never hibernated, never started
+    /// again once it ended; its owner closes it.
+    fn ephemeral(&self) -> bool {
+        self.spec.fork.is_some()
+    }
+
     /// Something to start it on again: a session file, a restore, or a brief.
     fn resumable(&self) -> bool {
         self.session_file.is_some()
@@ -334,6 +340,7 @@ impl Entry {
             && self.watchers.is_empty()
             && self.tail.is_none()
             && !self.main()
+            && !self.ephemeral()
             && self.resumable()
     }
 
@@ -646,6 +653,9 @@ impl Supervisor {
         stored: &StoredEntry,
         claimed: &mut BTreeSet<(String, String)>,
     ) -> Load {
+        if stored.spec.fork.is_some() {
+            return Load::Drop("a spin-off lives for one overlordd run".to_owned());
+        }
         let Some(identity) = crate::bind::stored_identity(&stored.spec.env) else {
             // A home the host keeps before its first start names no session: nothing to resume, and not a ghost.
             return Load::Keep;
@@ -784,6 +794,7 @@ impl Supervisor {
         let sessions: BTreeMap<String, StoredEntry> = state
             .entries
             .iter()
+            .filter(|(_, e)| !e.ephemeral())
             .map(|(session, e)| {
                 (
                     session.clone(),
