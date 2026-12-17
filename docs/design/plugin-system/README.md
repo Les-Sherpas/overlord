@@ -760,7 +760,9 @@ consent rule and how to show the result. It names the workspace by its absolute 
 
 **The check loop.** `overlord plugin check <dir>` (section 8), `overlord plugin lint <dir>` (the page against the
 sandbox and the theme) and `overlord plugin screenshot <dir>` (each screen rendered as the dock draws it, to PNG), also
-the tools `plugin_check`, `plugin_lint` and `plugin_screenshot`.
+the tools `plugin_check`, `plugin_lint` and `plugin_screenshot`. Typed, the three verbs run where they are typed and need
+no overlordd (a plugin repository's CI has none; `screenshot` needs a Chrome there); the tools run on overlordd
+(`Access::LocalOrTool`, `cli/access.rs`).
 
 **Cards.** The `card` tool shows the user a title, an HTML body drawn in a sandboxed frame (`allow-scripts` only, CSP
 `default-src 'none'`, no network) and, from the main session only, 2 or 3 buttons the host draws outside the frame.

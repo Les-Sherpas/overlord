@@ -162,7 +162,10 @@ fn every_leaf_that_is_not_local_reaches_overlordd_without_opening_any_state() {
     leaves(registry.root(), &[], &mut all);
     let remote: Vec<_> = all
         .into_iter()
-        .filter(|(path, _)| access_of(path).is_some_and(|access| access != Access::Local))
+        .filter(|(path, _)| {
+            access_of(path)
+                .is_some_and(|access| !matches!(access, Access::Local | Access::LocalOrTool))
+        })
         .collect();
     assert!(remote.len() > 100, "{} leaves", remote.len());
     let recorder = Recorder::start();
