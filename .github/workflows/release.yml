@@ -12,15 +12,15 @@
 # release.yml --ref vX.Y.Z`): the oracle signs for the commit the run's token names.
 #
 # Every secret lives in the `release` environment, never in the repository: it deploys from main and v* tags only
-# (no reviewer: merging the release pull request is the approval), so a branch's own workflow gets none. Only cut
-# (the release GitHub App's credentials), servers, server-arm64 and server-index (no secret: their OIDC token's subject
+# (no reviewer: merging the release pull request is the approval), so a branch's own workflow gets none. Only cut and
+# release-pr (the release GitHub App's credentials), servers, server-arm64 and server-index (no secret: their OIDC token's subject
 # names the environment, which is what the credential broker trusts) run in it: a release asks nothing once its pull
-# request is merged. A secret sits in the `env` of the one step that spends it, never a job's (gha-trust.ts). Only cut's mint step holds
-# the `gh_app_id` and `gh_app_pem` secrets (the release GitHub App, AGENTS.md "CI"): the token cut tags with (the tag
-# ruleset lets only the App create v* tags). The workflow's own token does everything else, with each job's
-# `permissions`: release-pr opens the release pull request with it, release-gates dispatches the pull request gates on
-# it (a pull request that token opens starts no workflow), and publish and images attach with it. Every third-party action is
-# pinned to the commit its name comments; every binary a step downloads is checksummed.
+# request is merged. A secret sits in the `env` of the one step that spends it, never a job's (gha-trust.ts). Only the
+# mint steps of cut and release-pr hold the `gh_app_id` and `gh_app_pem` secrets (the release GitHub App, AGENTS.md
+# "CI"): cut tags with the App's token (the tag ruleset lets only the App create v* tags), and release-pr opens the
+# release pull request with it, so its pushes start the pull request gates (`pr.yml`) like any other. The workflow's
+# own token does everything else, with each job's `permissions`: publish and images attach with it. Every third-party
+# action is pinned to the commit its name comments; every binary a step downloads is checksummed.
 name: release
 on:
   push:
@@ -139,20 +139,19 @@ jobs:
           if [ -n "$after" ] && [ "$after" != "$before" ]; then tag=${after##* }; fi
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
 
-  # Opens or updates the next release pull request once cut is done or had nothing to do, with the workflow's token:
-  # the repository setting "Allow GitHub Actions to create and approve pull requests" must stay on (main needs no
-  # approval, so an approval by the token grants nothing). A failed release-pr ships nothing less: no build needs it.
+  # Opens or updates the next release pull request once cut is done or had nothing to do, as the release GitHub App:
+  # a pull request the App opens or pushes to starts the pull request gates, which the workflow's token would not. A
+  # failed release-pr ships nothing less: no build needs it.
   release-pr:
     name: release-pr
     needs: [please, cut]
     if: ${{ !cancelled() && github.event_name == 'push' && needs.please.result == 'success' && needs.cut.result != 'failure' }}
+    environment: release
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      issues: write
-      pull-requests: write
     env:
+      CI_PIPELINE_EVENT: ${{ github.event_name }}
       CI_REPO: ${{ github.repository }}
+      CI_WORKSPACE: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -162,37 +161,27 @@ jobs:
           node-version: 24
       - name: install release-please
         run: npm ci --ignore-scripts --prefix scripts/ci/release-please
-      - name: open or update the next release pull request
+      # bun, pinned and checked here, runs the checked copy of the minting script with nothing else in its
+      # environment.
+      - name: mint the token
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/linux-release-please.sh release-pr
-
-  # A pull request the workflow's token opens or pushes to starts no workflow: the pull request gates are dispatched on
-  # the release branch whenever its head has none yet, so their check runs (`pr / rust`, ...) land on that head. A
-  # job of its own, running no repository code, is the only one that may dispatch workflows. Its `if` names release-pr
-  # alone: without one, the implicit success() is false whenever cut was skipped, as on every push that cuts nothing.
-  release-gates:
-    name: release-gates
-    needs: release-pr
-    if: ${{ !cancelled() && needs.release-pr.result == 'success' }}
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: write
-      checks: read
-      pull-requests: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-      CI_REPO: ${{ github.repository }}
-    steps:
-      - name: run the pull request gates on the release branch
+          GH_APP_ID: ${{ secrets.gh_app_id }}
+          GH_APP_PEM: ${{ secrets.gh_app_pem }}
         run: |
-          branch=$(gh pr list --repo "$CI_REPO" --base main --state open --label "autorelease: pending" --json headRefName --jq '.[0].headRefName // empty')
-          if [ -z "$branch" ]; then echo "no open release pull request"; exit 0; fi
-          # The branch's head as git has it now, not the pull request's copy, which follows a push with a delay.
-          sha=$(gh api "repos/$CI_REPO/git/ref/heads/$branch" --jq .object.sha)
-          gated=$(gh api "repos/$CI_REPO/commits/$sha/check-runs?check_name=changes" --jq .total_count)
-          if [ "$gated" -gt 0 ]; then echo "$branch at $sha already has its gates"; exit 0; fi
-          gh workflow run pr.yml --repo "$CI_REPO" --ref "$branch"
+          set -eu
+          t=$(mktemp -d)
+          curl -q -fsSLo "$t/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  $t/bun.zip" | sha256sum -c -
+          unzip -q "$t/bun.zip" -d "$t"
+          cp scripts/gh-app-token.ts "$t/"
+          echo "f3e20c8485d7d380d9c570afba00bb84db2786a65926f633a94fe197d76d88e6  $t/gh-app-token.ts" | sha256sum -c -
+          cd "$t"
+          env -i HOME="$t" PATH=/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" \
+            "$t/bun-linux-x64/bun" gh-app-token.ts --repo "$CI_REPO" --permission contents=write \
+            --permission pull_requests=write --permission issues=write \
+            --out "$CI_WORKSPACE/.ci-tokens/release-please-release-pr"
+      - name: open or update the next release pull request
+        run: bash scripts/ci/linux-release-please.sh release-pr
 
   # The deb builds look at the release with the workflow's read-only token and hold no secret.
   # One deb per architecture, each built natively: amd64 for the servers and apt.sherpas.com, arm64 for the linux/arm64

@@ -6,10 +6,6 @@
 # `paths` filters cannot express "skip only when EVERY changed file matches": an empty diff runs every gate. `leaks`
 # runs whatever the diff is (AGENTS.md "Test data, screenshots and fixtures are synthetic").
 #
-# The release pull request is opened with the workflow token, whose pushes start no workflow: release.yml's release-pr
-# job dispatches these gates on its branch instead, against main. Their check runs land on the branch's head, which is
-# what the pull request's statusCheckRollup reads.
-#
 # No job holds a secret: a fork pull request gets none, and none of the gates needs one. Every third-party action is
 # pinned to the commit its name comments; every binary a step downloads is checksummed (scripts/ci/linux-tools.sh).
 name: pr
@@ -20,7 +16,6 @@ on:
   push:
     branches:
       - "mq/**"
-  workflow_dispatch:
 
 concurrency:
   group: pr-${{ github.event.pull_request.number || github.ref }}
