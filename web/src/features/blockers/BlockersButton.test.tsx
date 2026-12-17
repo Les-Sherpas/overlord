@@ -67,12 +67,20 @@ describe("the Blockers button", () => {
     expect(button.getAttribute("data-tone")).toBe("danger");
   });
 
-  it("draws the info tone for waits alone and the warn tone with a rule", async () => {
+  it("draws the info tone for waits alone", async () => {
     blockers = BLOCKERS.slice(0, 2);
     renderButton();
     expect(
       (await screen.findByRole("button", { name: "2 blockers" })).getAttribute("data-tone"),
     ).toBe("info");
+  });
+
+  it("draws the warn tone when a rule is the worst", async () => {
+    blockers = BLOCKERS.slice(0, 3);
+    renderButton();
+    expect(
+      (await screen.findByRole("button", { name: "3 blockers" })).getAttribute("data-tone"),
+    ).toBe("warn");
   });
 
   it("is hidden while nothing holds a task", async () => {
@@ -84,7 +92,8 @@ describe("the Blockers button", () => {
 });
 
 describe("the Blockers list", () => {
-  it("lists every entry oldest first with its kind chip, and shows the probe, the detail and the ladder's last rung", async () => {
+  it("lists every entry oldest first, whatever order they arrive in, with its kind chip, and shows the probe, the detail and the ladder's last rung", async () => {
+    blockers = BLOCKERS.toReversed();
     renderButton();
     const list = await openList();
     const rows = within(list).getAllByRole("listitem");
