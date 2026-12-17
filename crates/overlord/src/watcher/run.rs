@@ -25,7 +25,7 @@ use crate::session_files::cursor::{Cursor, ReadEntry, read_session};
 use crate::session_files::entry::entry_ts;
 use crate::session_files::transcript::{Role, blob_dir, entries_of};
 use crate::store::asks::pending_asks;
-use crate::store::blockers::{self, BlockerKind};
+use crate::store::blockers::{self, BlockerKind, BlockerRow};
 use crate::store::{sessions, task_deps, tickets};
 use crate::swarm::waiting_on::{WaitingKind, WaitingOn, waiting_on_one};
 
@@ -132,11 +132,11 @@ pub async fn tick(
         Ok(held) => held,
         Err(err) => {
             tracing::warn!("watchers: {key}/{slug}: idleness records unread: {err}");
-            false
+            Held::default()
         }
     };
     let fact = match waiting_on_one(&db, key, slug, now) {
-        Ok(fact) => fact.as_ref().and_then(|on| fact_of(on, held)),
+        Ok(fact) => fact.as_ref().and_then(|on| fact_of(on, held.first_card)),
         Err(err) => {
             tracing::warn!("watchers: {key}/{slug}: waiting fact unread: {err}");
             None
@@ -145,7 +145,7 @@ pub async fn tick(
     state::settle(
         &mut value,
         fact.as_ref(),
-        held || blocked_marked(&lines),
+        held.any || blocked_marked(&lines),
         previous.as_ref(),
     );
     // Overlord's own milestones set the band the number may live in, whatever the model claimed: a ticket with no pull
@@ -331,33 +331,46 @@ fn infer<'a>(
     }
 }
 
-/// Whether the ticket's idleness records say only someone else moves it (docs/specs/2026-12-17-agent-idleness.md): its
-/// session's open ask to the user, an open link to another ticket (`subject_depend`), or an open `parked` card.
-fn held_by_someone_else(db: &Db, key: &str, slug: &str, session: &str) -> Result<bool, Error> {
-    Ok(!pending_asks(db, &[session.to_owned()])?.is_empty()
+/// What the ticket's idleness records say of who moves it (docs/specs/2026-12-17-agent-idleness.md).
+#[derive(Debug, Default, Clone, Copy)]
+struct Held {
+    /// Only someone else moves it: its session's open ask to the user, an open link to another ticket
+    /// (`subject_depend`), or an open `parked` card another session or the user owns.
+    any: bool,
+    /// Its oldest open card, the one its Blockers fact names, is such a `parked` card.
+    first_card: bool,
+}
+
+fn held_by_someone_else(db: &Db, key: &str, slug: &str, session: &str) -> Result<Held, Error> {
+    let cards = blockers::open_of(db, key, slug)?;
+    let others =
+        |c: &&BlockerRow| c.kind == BlockerKind::Parked && c.owner.as_deref() != Some(session);
+    let first_card = cards.first().as_ref().is_some_and(others);
+    let any = first_card
+        || cards.iter().any(|c| others(&c))
         || !task_deps::open_of(db, key, slug)?.is_empty()
-        || blockers::open_of(db, key, slug)?
-            .iter()
-            .any(|c| c.kind == BlockerKind::Parked))
+        || !pending_asks(db, &[session.to_owned()])?.is_empty();
+    Ok(Held { any, first_card })
 }
 
 /// The state a waiting fact sets (`state::Fact`). Strong: the session stopped for it (queued behind its head, a dependency or
 /// Blockers card, the user's ask, `merge.auto-merge` keeping a ready slot, a ready merge slot waiting for its call). Weak: it only names a wait the model
 /// saw (checks running). None where the session works on (a failing check, a called or expired
 /// slot, an attached slot whose gate runs, review changes) or nothing explains it. A wait on the user is `blocked`, and so
-/// is a dependency or Blockers card when `held` (the records say someone else moves it); a wait on the session's own work
-/// or an outside event is `waiting`.
-fn fact_of(on: &WaitingOn, held: bool) -> Option<state::Fact> {
+/// are a link to another ticket and a `parked` card someone else owns (`parked`: the fact's card is one); a wait on the
+/// session's own work or an outside event is `waiting`.
+fn fact_of(on: &WaitingOn, parked: bool) -> Option<state::Fact> {
     let (status, strong) = match on.kind {
-        WaitingKind::Dep | WaitingKind::Blocker if held => (state::BLOCKED, true),
+        WaitingKind::Blocker if parked => (state::BLOCKED, true),
         WaitingKind::Queued
-        | WaitingKind::Dep
         | WaitingKind::Blocker
         | WaitingKind::ReviewWaiting
         | WaitingKind::InReview
         | WaitingKind::BaseBusy
         | WaitingKind::MergeCall => (state::WAITING, true),
-        WaitingKind::Ask | WaitingKind::MergeAwaitsUser => (state::BLOCKED, true),
+        WaitingKind::Ask | WaitingKind::MergeAwaitsUser | WaitingKind::Dep => {
+            (state::BLOCKED, true)
+        }
         WaitingKind::CiRunning => (state::WAITING, false),
         WaitingKind::Unassigned
         | WaitingKind::SessionGone
