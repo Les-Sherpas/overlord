@@ -8,8 +8,11 @@
 //! reviewer holds none, and the review goes back to the queue. A `wait-agent-review-done` reviewer is a named session
 //! with its own ticket, which the end-of-turn gate covers: only pool requests are checked here.
 //!
-//! The check time is the card's `next_ts`, so a restart neither skips a check nor repeats one.
+//! The check is per review card: a ticket with several pull requests under review has one card, its requests are
+//! checked together, and the card counts the nudges while any of their reviewers is stale. The check time is the card's
+//! `next_ts`, so a restart neither skips a check nor repeats one; a nudge that reached nobody is retried the next pass.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use overlord_core::Error;
@@ -138,102 +141,167 @@ pub async fn review_rule(
             held,
         )
     };
-    let mut out = Vec::new();
+    // One card per reviewed ticket: its requests (one per pull request) are checked together, on its cadence and its
+    // count.
+    let mut by_card: BTreeMap<i64, (BlockerRow, Vec<Held>)> = BTreeMap::new();
     for (request, reviewer, pane, card) in requests {
         // Nothing counts nudges without the card the review opened on its ticket.
         let Some(card) = card else { continue };
-        let since = request
-            .assigned_ts
-            .unwrap_or(card.raised_ts)
-            .max(card.raised_ts);
-        let due = card.next_ts.unwrap_or(since + interval);
+        by_card
+            .entry(card.id)
+            .or_insert_with(|| (card, Vec::new()))
+            .1
+            .push(Held {
+                request,
+                reviewer,
+                pane,
+            });
+    }
+    let mut out = Vec::new();
+    for (card, held) in by_card.into_values() {
+        let since_of =
+            |r: &ReviewRequest| r.assigned_ts.unwrap_or(card.raised_ts).max(card.raised_ts);
+        let first = held
+            .iter()
+            .map(|h| since_of(&h.request))
+            .reduce(f64::min)
+            .unwrap_or(card.raised_ts);
+        let due = card.next_ts.unwrap_or(first + interval);
         if now < due {
             continue;
         }
-        let Some(pane) = pane else { continue };
-        let Some(reading) = read_pane(ops, &pane).await else {
+        let mut read_any = false;
+        let mut stale = Vec::new();
+        for h in held {
+            let Some(pane) = h.pane.as_deref() else {
+                continue;
+            };
+            let Some(reading) = read_pane(ops, pane).await else {
+                continue;
+            };
+            read_any = true;
+            let previous = (due - interval).max(since_of(&h.request));
+            let quiet = match reading.status.as_str() {
+                "idle" => true,
+                "working" => reading
+                    .session_file
+                    .as_deref()
+                    .is_some_and(|path| last_tool_call(path).is_none_or(|t| t <= previous)),
+                _ => false,
+            };
+            if quiet {
+                stale.push(h);
+            }
+        }
+        // Nothing known of any reviewer: the next pass looks again.
+        if !read_any {
             continue;
-        };
-        let previous = (due - interval).max(since);
-        let stale = match reading.status.as_str() {
-            "idle" => true,
-            "working" => match reading.session_file.as_deref() {
-                Some(path) => last_tool_call(path).is_none_or(|t| t <= previous),
-                None => false,
-            },
-            _ => false,
-        };
-        blockers::set_next(&lock(db), key, card.id, Some(now + interval))?;
-        let what = describe_request(&request);
-        match review_step(stale, card.nudges, max_nudges) {
+        }
+        match review_step(!stale.is_empty(), card.nudges, max_nudges) {
             ReviewStep::Fine => {
+                let db = lock(db);
+                blockers::set_next(&db, key, card.id, Some(now + interval))?;
                 if card.nudges > 0 {
-                    blockers::set_nudges(&lock(db), key, card.id, 0)?;
+                    blockers::set_nudges(&db, key, card.id, 0)?;
                 }
             }
             ReviewStep::Nudge => {
-                let notice = Notice {
-                    tag: &request.slug,
-                    subject: &format!("review held: {what}"),
-                    from: OVERLORD,
-                    body: &nudge_body(&request),
-                };
-                match tell(notify, &reviewer, &notice).await {
-                    Ok(()) => {
-                        let db = lock(db);
-                        mark_nudged(&db, request.id, &reviewer, now)?;
-                        blockers::set_nudges(&db, key, card.id, card.nudges + 1)?;
-                        out.push(format!("{reviewer}: nudged for {what}"));
+                let mut sent = false;
+                for h in &stale {
+                    let what = describe_request(&h.request);
+                    let notice = Notice {
+                        tag: &h.request.slug,
+                        subject: &format!("review held: {what}"),
+                        from: OVERLORD,
+                        body: &nudge_body(&h.request),
+                    };
+                    match tell(notify, &h.reviewer, &notice).await {
+                        Ok(()) => {
+                            mark_nudged(&lock(db), h.request.id, &h.reviewer, now)?;
+                            out.push(format!("{}: nudged for {what}", h.reviewer));
+                            sent = true;
+                        }
+                        Err(e) => tracing::info!(
+                            "reviewers {key}: nudge {} for {what}: {}",
+                            h.reviewer,
+                            e.message()
+                        ),
                     }
-                    Err(e) => tracing::info!(
-                        "reviewers {key}: nudge {reviewer} for {what}: {}",
-                        e.message()
-                    ),
+                }
+                // A nudge that reached nobody counts for nothing: the next pass tries again.
+                if sent {
+                    let db = lock(db);
+                    blockers::set_nudges(&db, key, card.id, card.nudges + 1)?;
+                    blockers::set_next(&db, key, card.id, Some(now + interval))?;
                 }
             }
             ReviewStep::Broken => {
-                let why = format!(
-                    "{reviewer} stayed stale on it with no verdict after {} nudges",
-                    card.nudges
-                );
-                let taken = {
-                    let db = lock(db);
-                    let head = open_of_session(&db, key, &reviewer)?.into_iter().next();
-                    if let Some(head) = &head {
-                        open_broken(
-                            &db,
-                            key,
-                            &head.slug,
-                            BlockerKind::BrokenAgent,
-                            STALE_CAUSE,
-                            &format!(
-                                "{reviewer} holds the review of {what} and records no verdict"
-                            ),
-                            Some(&why),
-                            now,
-                        )?;
-                    }
-                    let taken = take_back_silent(&db, key, &request, now, &why)?;
-                    blockers::set_nudges(&db, key, card.id, 0)?;
-                    blockers::set_next(&db, key, card.id, None)?;
-                    (taken, head.is_some())
-                };
-                if taken.0 != SilentTakeBack::Moved {
-                    out.push(format!("{reviewer}: {what} taken back, no verdict"));
+                for h in stale {
+                    out.extend(break_review(db, key, now, notify, memory, &h, card.nudges).await?);
                 }
-                if taken.0 == SilentTakeBack::First && !taken.1 {
-                    memory.untold.push(UntoldTakeBack {
-                        key: key.to_owned(),
-                        what,
-                        reviewer,
-                        why,
-                    });
-                    crate::reviewer::held::flush_untold(db, key, notify, memory).await;
-                }
+                let db = lock(db);
+                blockers::set_nudges(&db, key, card.id, 0)?;
+                blockers::set_next(&db, key, card.id, None)?;
             }
         }
     }
     Ok(out)
+}
+
+/// One assigned request as the rule reads it: the request, its reviewer and the reviewer's pane.
+struct Held {
+    request: ReviewRequest,
+    reviewer: String,
+    pane: Option<String>,
+}
+
+/// Take `h`'s review back from its reviewer, stale after `nudges` nudges; only once it was taken back, a broken-agent
+/// card on the reviewer's head ticket, or the main session told when it holds none. Its line, unless the request had
+/// moved on (a verdict, another reviewer) since it was read.
+async fn break_review(
+    db: &Mutex<Db>,
+    key: &str,
+    now: f64,
+    notify: &dyn Notify,
+    memory: &mut PoolMemory,
+    h: &Held,
+    nudges: i64,
+) -> Result<Option<String>, Error> {
+    let reviewer = &h.reviewer;
+    let what = describe_request(&h.request);
+    let why = format!("{reviewer} stayed stale on it with no verdict after {nudges} nudges");
+    let (taken, carded) = {
+        let db = lock(db);
+        let taken = take_back_silent(&db, key, &h.request, now, &why)?;
+        if taken == SilentTakeBack::Moved {
+            return Ok(None);
+        }
+        let head = open_of_session(&db, key, reviewer)?.into_iter().next();
+        if let Some(head) = &head {
+            open_broken(
+                &db,
+                key,
+                &head.slug,
+                BlockerKind::BrokenAgent,
+                STALE_CAUSE,
+                &format!("{reviewer} held the review of {what} and recorded no verdict"),
+                Some(&why),
+                now,
+            )?;
+        }
+        (taken, head.is_some())
+    };
+    let line = format!("{reviewer}: {what} taken back, no verdict");
+    if taken == SilentTakeBack::First && !carded {
+        memory.untold.push(UntoldTakeBack {
+            key: key.to_owned(),
+            what,
+            reviewer: reviewer.clone(),
+            why,
+        });
+        crate::reviewer::held::flush_untold(db, key, notify, memory).await;
+    }
+    Ok(Some(line))
 }
 
 #[cfg(test)]

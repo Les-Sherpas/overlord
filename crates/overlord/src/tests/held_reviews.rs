@@ -399,7 +399,7 @@ async fn a_working_reviewer_is_fine_while_it_makes_tool_calls_and_stale_once_it_
 }
 
 #[tokio::test]
-async fn a_nudge_whose_send_failed_is_retried_at_the_next_check_and_counts_only_once_sent() {
+async fn a_nudge_whose_send_failed_is_retried_on_the_next_pass_and_counts_only_once_sent() {
     let fx = Fx::new();
     let mut memory = PoolMemory::default();
     fx.told.refuse(Some("no agent"));
@@ -407,7 +407,7 @@ async fn a_nudge_whose_send_failed_is_retried_at_the_next_check_and_counts_only_
     assert_eq!(fx.review_card().nudges, 0);
     fx.told.refuse(None);
     assert_eq!(
-        fx.tick(T0 + 2.0 * CHECK, &mut memory).await,
+        fx.tick(T0 + CHECK + MIN, &mut memory).await,
         [format!("Sam: nudged for {STORED}#1 h1")]
     );
     assert_eq!(fx.review_card().nudges, 1);
@@ -497,4 +497,77 @@ async fn a_stopped_workspace_a_missing_card_or_an_unanswering_host_leaves_the_re
 
 fn stamp(ts: f64) -> String {
     overlord_core::state::iso_millis(ts).unwrap()
+}
+
+#[tokio::test]
+async fn two_reviews_of_one_ticket_share_its_card_and_a_busy_reviewer_never_resets_a_stale_ones_count()
+ {
+    let fx = Fx::new();
+    {
+        let db = fx.db.lock().unwrap();
+        ready_slot(
+            &db,
+            KEY,
+            &ReadySlot {
+                repo: "Les-Sherpas/other",
+                base: "main",
+                pr: 2,
+                slug: "s1",
+                session: "Ann",
+                head: "h2",
+            },
+            T0,
+        );
+        request_merge(
+            &db,
+            KEY,
+            MergeAsk {
+                slug: "s1",
+                repo: "Les-Sherpas/other",
+                pr: 2,
+                sha: "h2",
+                author: Some("Ann"),
+                pinned: Some("Rex"),
+                delta_from: None,
+            },
+            &Ask {
+                subject: "[s1] review 2".to_owned(),
+                body: "review 2".to_owned(),
+            },
+            T0,
+        )
+        .unwrap();
+        assign(&db, KEY, T0).unwrap();
+    }
+    // Rex keeps calling tools; Sam stays idle.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rex.jsonl");
+    fx.panes.set("Rex", "working");
+    fx.panes.file("Rex", file.to_str().unwrap());
+    let mut memory = PoolMemory::default();
+    for n in 1..=3 {
+        let at = T0 + f64::from(n) * CHECK;
+        let call = json!({"type": "message", "timestamp": stamp(at - MIN),
+            "message": {"role": "assistant", "stopReason": "toolUse", "content": [
+                {"type": "toolCall", "id": "c", "name": "read", "arguments": {}}]}});
+        std::fs::write(&file, format!("{call}\n")).unwrap();
+        assert_eq!(
+            fx.tick(at, &mut memory).await,
+            [format!("Sam: nudged for {STORED}#1 h1")]
+        );
+        assert_eq!(fx.review_card().nudges, i64::from(n));
+    }
+    let at = T0 + 4.0 * CHECK;
+    let call = json!({"type": "message", "timestamp": stamp(at - MIN),
+        "message": {"role": "assistant", "stopReason": "toolUse", "content": [
+            {"type": "toolCall", "id": "c", "name": "read", "arguments": {}}]}});
+    std::fs::write(&file, format!("{call}\n")).unwrap();
+    assert_eq!(
+        fx.tick(at, &mut memory).await,
+        [format!("Sam: {STORED}#1 h1 taken back, no verdict")]
+    );
+    assert!(
+        fx.told_to("Rex").is_empty(),
+        "the busy reviewer is never nudged"
+    );
 }
