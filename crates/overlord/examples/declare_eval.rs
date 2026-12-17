@@ -43,6 +43,9 @@ fn number<T: std::str::FromStr>(
         .map(|n| n.unwrap_or(default))
 }
 
+/// The options the example takes, each written `--flag value` (a switch alone).
+const FLAGS: [&str; 5] = ["--offline", "--json", "--model", "--sample", "--max-drop"];
+
 fn run(argv: &[String]) -> Result<ExitCode, overlord_core::Error> {
     // A positional is an argument that is not a flag or a flag's value.
     let values: Vec<&String> = ["--model", "--sample", "--max-drop"]
@@ -57,7 +60,13 @@ fn run(argv: &[String]) -> Result<ExitCode, overlord_core::Error> {
         .iter()
         .filter(|a| !a.starts_with("--") && !values.contains(a))
         .collect();
-    let Some(fixtures_path) = positional.first() else {
+    let unknown = argv
+        .iter()
+        .find(|a| a.starts_with("--") && !FLAGS.contains(&a.as_str()));
+    let Some(fixtures_path) = positional.first().filter(|_| unknown.is_none()) else {
+        if let Some(unknown) = unknown {
+            eprintln!("declare_eval: unknown option {unknown} (write `--flag value`)");
+        }
         eprintln!(
             "usage: declare_eval <fixtures.json> [--offline] [--model mimic/…] [--sample N] [--json] [--max-drop D]"
         );
@@ -81,6 +90,13 @@ fn run(argv: &[String]) -> Result<ExitCode, overlord_core::Error> {
                 fixtures.len()
             );
             return Ok(ExitCode::SUCCESS);
+        }
+        let missing = eval::unanswered(&fixtures, &baseline.answers);
+        if !missing.is_empty() {
+            return Err(overlord_core::Error::refused(format!(
+                "the baseline holds no answer for {}: record a baseline over the whole set",
+                missing.join(", ")
+            )));
         }
         eval::score_recorded(&fixtures, &baseline.answers)
     } else {

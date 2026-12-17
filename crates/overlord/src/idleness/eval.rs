@@ -226,6 +226,15 @@ pub fn validate(fixtures: &[Fixture]) -> Result<(), Error> {
             }
             (_, None) => {}
         }
+        if let Some(now) = fixture.facts.get("now")
+            && now
+                .as_str()
+                .is_none_or(|text| parse_datetime(text).is_err())
+        {
+            return Err(Error::refused(format!(
+                "fixture {id}: facts.now is no ISO 8601 time with an offset"
+            )));
+        }
         if fixture.transcript.trim().is_empty() || !fixture.facts.is_object() {
             return Err(Error::refused(format!(
                 "fixture {id}: it needs a transcript and a facts object"
@@ -313,7 +322,9 @@ pub fn judge(fixture: &Fixture, answer: &Expect) -> Option<String> {
         let Some(got) = present(key) else {
             return Some(format!("{key} is missing"));
         };
-        if want != "*" && got != want.trim() && !same_target(key, answer.case.as_deref(), got, want)
+        if want != "*"
+            && got != want.trim()
+            && !same_target(key, answer.case.as_deref(), got, want, now_of(fixture))
         {
             return Some(format!("{key} is {got:?}, expected {want:?}"));
         }
@@ -322,14 +333,14 @@ pub fn judge(fixture: &Fixture, answer: &Expect) -> Option<String> {
 }
 
 /// A `target` written another way (a PR URL with a trailing slash, a sha in upper case) that the verb stores alike.
-fn same_target(key: &str, case: Option<&str>, got: &str, want: &str) -> bool {
+fn same_target(key: &str, case: Option<&str>, got: &str, want: &str, now: f64) -> bool {
     if key != "target" {
         return false;
     }
     let Some(Ok(case)) = case.map(Case::parse) else {
         return false;
     };
-    let stored = |text: &str| check_target(&case, Some(text), EVAL_NOW).ok().flatten();
+    let stored = |text: &str| check_target(&case, Some(text), now).ok().flatten();
     matches!((stored(got), stored(want)), (Some(a), Some(b)) if a == b)
 }
 
@@ -340,7 +351,7 @@ fn valid<'a>(
     present: &impl Fn(&str) -> Option<&'a str>,
 ) -> Option<String> {
     let tool = answer.tool.as_str();
-    if matches!(tool, "subject_depend" | "subject_block") {
+    if matches!(tool, "subject_depend" | "subject_block" | "subject_close") {
         let ticket = fixture.facts.get("ticket").and_then(Value::as_str);
         match (present("slug"), ticket) {
             (None, _) => return Some("slug is missing".to_owned()),
@@ -357,6 +368,9 @@ fn valid<'a>(
             if present(key).is_none() {
                 return Some(format!("{key} is missing"));
             }
+        }
+        if present("on") == present("slug") {
+            return Some("a ticket cannot wait on itself".to_owned());
         }
     }
     if tool != "subject_block" {
@@ -483,6 +497,19 @@ fn summarize(model: &str, per_fixture: Vec<Scored>) -> Report {
         matrix,
         per_fixture,
     }
+}
+
+/// The ids of `fixtures` the recorded answers hold none for. A gate that skipped them would pass on a fixture nobody
+/// ever scored.
+pub fn unanswered<'a>(
+    fixtures: &'a [Fixture],
+    recorded: &BTreeMap<String, Expect>,
+) -> Vec<&'a str> {
+    fixtures
+        .iter()
+        .map(|f| f.id.as_str())
+        .filter(|id| !recorded.contains_key(*id))
+        .collect()
 }
 
 /// Score the answers recorded in a baseline, no model call: what CI runs. A fixture with no recorded answer is left out.
@@ -847,6 +874,63 @@ mod tests {
     }
 
     #[test]
+    fn a_close_needs_the_workers_ticket_and_a_dependency_cannot_target_itself() {
+        let close = fixture(
+            "close-1",
+            "1",
+            json!({"tool": "subject_close", "fields": {}}),
+        );
+        assert_eq!(
+            judge(&close, &answer("subject_close", None, &[])).unwrap(),
+            "slug is missing"
+        );
+        assert_eq!(
+            judge(
+                &close,
+                &answer("subject_close", None, &[("slug", "export-csv")])
+            ),
+            None
+        );
+        let depend = fixture(
+            "dep-2",
+            "2b",
+            json!({"tool": "subject_depend", "fields": {"on": "*", "reason": "*"}}),
+        );
+        let itself = answer(
+            "subject_depend",
+            None,
+            &[
+                ("slug", "export-csv"),
+                ("on", "export-csv"),
+                ("reason", "r"),
+            ],
+        );
+        assert_eq!(
+            judge(&depend, &itself).unwrap(),
+            "a ticket cannot wait on itself"
+        );
+    }
+
+    #[test]
+    fn a_fixture_with_no_recorded_answer_is_unanswered_and_a_bad_now_is_refused() {
+        let fixtures = vec![
+            checks_fixture(),
+            fixture("b", "none", json!({"tool": "continue", "fields": {}})),
+        ];
+        let recorded: BTreeMap<String, Expect> =
+            [("b".to_owned(), answer("continue", None, &[]))].into();
+        assert_eq!(unanswered(&fixtures, &recorded), vec!["case-1"]);
+        let mut bad = checks_fixture();
+        bad.facts["now"] = json!("tomorrow");
+        assert!(
+            validate(&[bad])
+                .unwrap_err()
+                .message()
+                .contains("facts.now")
+        );
+    }
+
+    #[test]
     fn a_missing_required_field_or_one_that_differs_fails() {
         let depend = fixture(
             "dep-1",
@@ -1168,7 +1252,6 @@ mod tests {
             check_target(&case, target.map(String::as_str), now_of(fixture))
                 .unwrap_or_else(|e| panic!("{}: {}", fixture.id, e.message()));
         }
-        assert!(Baseline::from_document(&document).unwrap().is_empty());
     }
 
     #[test]

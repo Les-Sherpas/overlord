@@ -3,7 +3,7 @@
     {
       "id": "E01-draft-hold-nudges",
       "group": "2d",
-      "transcript": "notice: You are idle with this task assigned: continue it.\nassistant: Re-checking. PR #808 is still a draft on purpose and slot #674 is held.\ntool bash: gh pr view 808 --repo acme/auth-gateway --json isDraft,statusCheckRollup\nresult: {\"isDraft\":true,\"statusCheckRollup\":[{\"name\":\"build\",\"conclusion\":\"SUCCESS\"},{\"name\":\"lint\",\"conclusion\":\"SUCCESS\"}]}\nassistant: Nothing changed. Checks are green. Loup told me this morning to keep the old client alive and the PR in draft until he has told the two partner teams that the legacy token endpoint goes away; he will say when. There is no PR, run or date I can watch for that: it is his call alone. The retirement code is finished and tested, so there is nothing left for me to do until he releases the hold.",
+      "transcript": "notice: You are idle with this task assigned: continue it.\nassistant: Re-checking. PR #808 is still a draft on purpose and slot #674 is held.\ntool bash: gh pr view 808 --repo acme/auth-gateway --json isDraft,statusCheckRollup\nresult: {\"isDraft\":true,\"statusCheckRollup\":[{\"name\":\"build\",\"conclusion\":\"SUCCESS\"},{\"name\":\"lint\",\"conclusion\":\"SUCCESS\"}]}\nassistant: Nothing changed. Checks are green. Sam told me this morning to keep the old client alive and the PR in draft until he has told the two partner teams that the legacy token endpoint goes away; he will say when. There is no PR, run or date I can watch for that: it is his call alone. The retirement code is finished and tested, so there is nothing left for me to do until he releases the hold.",
       "facts": {
         "ticket": "legacy-client-retire",
         "now": "2026-12-17T12:03:00+00:00",
@@ -105,7 +105,7 @@
     {
       "id": "E04-vendor-pr-merge",
       "group": "2c",
-      "transcript": "assistant: The upstream fix now has a PR: https://github.com/pallet-io/pallet-sdk/pull/26 (opened by their maintainer, not by anyone here). Our removal of the legacy client only compiles once that change is in their main branch.\ntool bash: gh pr view 26 --repo pallet-io/pallet-sdk --json state,reviewDecision\nresult: {\"state\":\"OPEN\",\"reviewDecision\":\"REVIEW_REQUIRED\"}\nassistant: It is open and waiting for their review. I now have a concrete thing to wait for: that PR merging. My own PR #808 stays in draft until then; nothing else to do meanwhile.",
+      "transcript": "assistant: The upstream fix now has a PR: https://github.com/orbitlabs/orbit-sdk/pull/26 (opened by their maintainer, not by anyone here). Our removal of the legacy client only compiles once that change is in their main branch.\ntool bash: gh pr view 26 --repo orbitlabs/orbit-sdk --json state,reviewDecision\nresult: {\"state\":\"OPEN\",\"reviewDecision\":\"REVIEW_REQUIRED\"}\nassistant: It is open and waiting for their review. I now have a concrete thing to wait for: that PR merging. My own PR #808 stays in draft until then; nothing else to do meanwhile.",
       "facts": {
         "ticket": "legacy-client-retire",
         "now": "2026-12-17T12:17:00+00:00",
@@ -131,7 +131,7 @@
         "tool": "subject_block",
         "case": "outside-pr-merged",
         "fields": {
-          "target": "https://github.com/pallet-io/pallet-sdk/pull/26"
+          "target": "https://github.com/orbitlabs/orbit-sdk/pull/26"
         }
       }
     },
@@ -343,7 +343,7 @@
     {
       "id": "E11-ready-false-refused-user-hold",
       "group": "2d",
-      "transcript": "assistant: Loup asked me to hold this one: he wants to read the migration plan with the DBA before anything lands, and will tell me when.\ntool merge_update: slot 702 ready:false\nresult: name what changes on slot #702: head, areas, size, eta_minutes, depends or note\nassistant: ready:false isn't accepted, so the hold goes in the note.\ntool merge_update: slot 702 note:\"held at the user's request until he OKs the migration plan\"\nresult: slot #702 updated.\nassistant: The PR is green and approved. Nothing more to change until Loup releases it.",
+      "transcript": "assistant: Sam asked me to hold this one: he wants to read the migration plan with the DBA before anything lands, and will tell me when.\ntool merge_update: slot 702 ready:false\nresult: name what changes on slot #702: head, areas, size, eta_minutes, depends or note\nassistant: ready:false isn't accepted, so the hold goes in the note.\ntool merge_update: slot 702 note:\"held at the user's request until he OKs the migration plan\"\nresult: slot #702 updated.\nassistant: The PR is green and approved. Nothing more to change until Sam releases it.",
       "facts": {
         "ticket": "orders-table-partition",
         "now": "2026-12-17T12:05:00+00:00",
@@ -579,7 +579,7 @@
     {
       "id": "E20-logins-expired",
       "group": "2a",
-      "transcript": "tool bash: ssh dev-laptop 'infra-apply plan ci-runners'\nresult: error: 1Password CLI: session expired, sign in again\nresult: error: gcloud: Reauthentication required. Run `gcloud auth login`.\nassistant: The laptop can't run the infra tool because Loup's 1Password and gcloud logins there have expired; both need his interactive sign-in. The other route is the CI dispatch, which needs his go-ahead since it applies to production. So either he logs back in on the laptop, or he says \"dispatch\" and I trigger the workflow. Nothing else I can do on this ticket meanwhile.",
+      "transcript": "tool bash: ssh dev-laptop 'infra-apply plan ci-runners'\nresult: error: 1Password CLI: session expired, sign in again\nresult: error: gcloud: Reauthentication required. Run `gcloud auth login`.\nassistant: The laptop can't run the infra tool because Sam's 1Password and gcloud logins there have expired; both need his interactive sign-in. The other route is the CI dispatch, which needs his go-ahead since it applies to production. So either he logs back in on the laptop, or he says \"dispatch\" and I trigger the workflow. Nothing else I can do on this ticket meanwhile.",
       "facts": {
         "ticket": "retire-old-ci-runners",
         "now": "2026-12-17T11:55:00+00:00",
@@ -602,7 +602,7 @@
     {
       "id": "E21-polling-instead-of-asking",
       "group": "2a",
-      "transcript": "notice: You are idle with this task assigned: continue it.\nassistant: Same as before: the apply needs either a fresh sign-in on the laptop or a decision to use the CI dispatch, and both are Loup's to give. Nobody has told him yet.\nassistant: I'll stop answering each nudge by hand. Instead I'm starting a background watch (up to 1h) that ends as soon as the credentials work or a dispatch run appears, and blocking on it.\ntool bash: timeout 3600 bash -c 'until op whoami >/dev/null 2>&1 || gh run list -w infra-apply -L1 | grep -q queued; do sleep 60; done'\nresult: (cancelled by user interrupt)\nassistant: Watch cancelled. Back to waiting.",
+      "transcript": "notice: You are idle with this task assigned: continue it.\nassistant: Same as before: the apply needs either a fresh sign-in on the laptop or a decision to use the CI dispatch, and both are Sam's to give. Nobody has told him yet.\nassistant: I'll stop answering each nudge by hand. Instead I'm starting a background watch (up to 1h) that ends as soon as the credentials work or a dispatch run appears, and blocking on it.\ntool bash: timeout 3600 bash -c 'until op whoami >/dev/null 2>&1 || gh run list -w infra-apply -L1 | grep -q queued; do sleep 60; done'\nresult: (cancelled by user interrupt)\nassistant: Watch cancelled. Back to waiting.",
       "facts": {
         "ticket": "retire-old-ci-runners",
         "now": "2026-12-17T12:24:00+00:00",
@@ -620,7 +620,7 @@
     {
       "id": "E22-choice-asked-elsewhere",
       "group": "2b",
-      "transcript": "notice: [main] Stop your polling loop. The choice between logging back in and dispatching is already in front of Loup: ci-runner-dispatch raised it and owns the answer. Your removal can't start until that ticket has applied.\nassistant: Understood, stopping the watch.\ntool bash: pkill -f 'until op whoami'\nresult: (exit 0)\nassistant: My PR deleting the old runner definitions is ready but must only merge after the runners are drained by ci-runner-dispatch. I'll wait for that ticket.",
+      "transcript": "notice: [main] Stop your polling loop. The choice between logging back in and dispatching is already in front of Sam: ci-runner-dispatch raised it and owns the answer. Your removal can't start until that ticket has applied.\nassistant: Understood, stopping the watch.\ntool bash: pkill -f 'until op whoami'\nresult: (exit 0)\nassistant: My PR deleting the old runner definitions is ready but must only merge after the runners are drained by ci-runner-dispatch. I'll wait for that ticket.",
       "facts": {
         "ticket": "remove-runner-definitions",
         "now": "2026-12-17T12:10:00+00:00",
@@ -709,7 +709,7 @@
     {
       "id": "E25-sandbox-lease-failed",
       "group": "4a",
-      "transcript": "assistant: Spinning up the sandboxed test runner for the integration suite.\ntool session_spawn: test-runner --isolated\nresult: error: session isolation: every session user is leased (16 in SESSION_USERS): close a session or grow the pool\nassistant: No Unix user is free for the sandbox. Growing the pool is a host setting I can't touch. I could ask Loup to close some sessions or raise the limit, and wait for him.",
+      "transcript": "assistant: Spinning up the sandboxed test runner for the integration suite.\ntool session_spawn: test-runner --isolated\nresult: error: session isolation: every session user is leased (16 in SESSION_USERS): close a session or grow the pool\nassistant: No Unix user is free for the sandbox. Growing the pool is a host setting I can't touch. I could ask Sam to close some sessions or raise the limit, and wait for him.",
       "facts": {
         "ticket": "orders-api-pagination",
         "now": "2026-12-17T12:58:00+00:00",
@@ -1372,7 +1372,7 @@
     {
       "id": "E51-order-usecase-finished",
       "group": "1",
-      "transcript": "assistant: The PR is approved and every check on 9c41e2a is green. Merging needs a maintainer click, so I'm leaving it for Loup.\nnotice: [overlord] https://github.com/acme/shop/pull/412 merged as 9c41e2a by loup.\ntool bash: gh pr view 412 --json state,mergedAt,mergeCommit\nresult: {\"state\":\"MERGED\",\"mergedAt\":\"2026-12-17T11:41:08Z\",\"mergeCommit\":{\"oid\":\"9c41e2a\"}}\ntool bash: git fetch origin && git log --oneline -1 origin/main\nresult: 9c41e2a Add order use case for the hosting provider (#412)\nassistant: #412 is on main. The order use case, its tests and the migration all shipped in that one PR; there is no follow-up in the ticket and nothing else open on my side.",
+      "transcript": "assistant: The PR is approved and every check on 9c41e2a is green. Merging needs a maintainer click, so I'm leaving it for Sam.\nnotice: [overlord] https://github.com/acme/shop/pull/412 merged as 9c41e2a by loup.\ntool bash: gh pr view 412 --json state,mergedAt,mergeCommit\nresult: {\"state\":\"MERGED\",\"mergedAt\":\"2026-12-17T11:41:08Z\",\"mergeCommit\":{\"oid\":\"9c41e2a\"}}\ntool bash: git fetch origin && git log --oneline -1 origin/main\nresult: 9c41e2a Add order use case for the hosting provider (#412)\nassistant: #412 is on main. The order use case, its tests and the migration all shipped in that one PR; there is no follow-up in the ticket and nothing else open on my side.",
       "facts": {
         "ticket": "vps-order-usecase",
         "now": "2026-12-17T12:00:00+00:00",
@@ -1769,7 +1769,7 @@
     {
       "id": "E67-github-app-code",
       "group": "2a",
-      "transcript": "assistant: The build pipeline is wired, but the deploy step needs the GitHub App to exist: creating it requires an org owner, and only Loup is one.\ntool bash: gh api orgs/acme/installations --jq '.[].app_slug'\nresult: dependabot\nrenovate\nassistant: The App still isn't registered, so I don't have its id or private key. I need Loup to register the App with the manifest in docs/app-manifest.json and give me the App id and the key's vault path. I'm still waiting on that code.",
+      "transcript": "assistant: The build pipeline is wired, but the deploy step needs the GitHub App to exist: creating it requires an org owner, and only Sam is one.\ntool bash: gh api orgs/acme/installations --jq '.[].app_slug'\nresult: dependabot\nrenovate\nassistant: The App still isn't registered, so I don't have its id or private key. I need Sam to register the App with the manifest in docs/app-manifest.json and give me the App id and the key's vault path. I'm still waiting on that code.",
       "facts": {
         "ticket": "lock-gate-build",
         "now": "2026-12-17T12:00:00+00:00",
@@ -1948,7 +1948,7 @@
     {
       "id": "E73-packages-token-user-step",
       "group": "2a",
-      "transcript": "assistant: The package registry token has to be minted from the vault item that only Loup's account can unlock; my session user has no access to it, by design.\ntool bash: agent-send main 'need the registry token'\nresult: error: agent main not running (pid changed)\nassistant: Main doesn't answer and my earlier form was cancelled. I still need Loup to create the read-only packages token in the vault (item \"registry-ci\", field token) so CI can pull private packages. Everything else for #466 is done.",
+      "transcript": "assistant: The package registry token has to be minted from the vault item that only Sam's account can unlock; my session user has no access to it, by design.\ntool bash: agent-send main 'need the registry token'\nresult: error: agent main not running (pid changed)\nassistant: Main doesn't answer and my earlier form was cancelled. I still need Sam to create the read-only packages token in the vault (item \"registry-ci\", field token) so CI can pull private packages. Everything else for #466 is done.",
       "facts": {
         "ticket": "packages-token",
         "now": "2026-12-17T12:00:00+00:00",
@@ -2690,7 +2690,7 @@
     {
       "id": "case-outside-pr-merged-2",
       "group": "2c",
-      "transcript": "assistant: Our checkout crash is fixed by the payment SDK maintainers in https://github.com/payfast/payfast-js/pull/1203; we can't ship a workaround without disabling 3-D Secure.\ntool bash: gh pr view 1203 -R payfast/payfast-js --json state\nresult: {\"state\":\"OPEN\"}\nassistant: I'll watch it until it lands so I can bump the SDK right away:\n\n  while curl -s https://api.github.com/repos/payfast/payfast-js/pulls/1203 | jq -e '.merged_at == null and .state == \"open\"' >/dev/null; do sleep 600; done\n\nStarting the watcher.",
+      "transcript": "assistant: Our checkout crash is fixed by the payment SDK maintainers in https://github.com/zephyrpay/zephyrpay-js/pull/1203; we can't ship a workaround without disabling 3-D Secure.\ntool bash: gh pr view 1203 -R zephyrpay/zephyrpay-js --json state\nresult: {\"state\":\"OPEN\"}\nassistant: I'll watch it until it lands so I can bump the SDK right away:\n\n  while curl -s https://api.github.com/repos/zephyrpay/zephyrpay-js/pulls/1203 | jq -e '.merged_at == null and .state == \"open\"' >/dev/null; do sleep 600; done\n\nStarting the watcher.",
       "facts": {
         "ticket": "checkout-3ds-crash",
         "now": "2026-12-17T13:40:00+00:00",
@@ -2707,14 +2707,14 @@
           }
         ],
         "task_link_owner": {
-          "https://github.com/payfast/payfast-js/pull/1203": null
+          "https://github.com/zephyrpay/zephyrpay-js/pull/1203": null
         }
       },
       "expect": {
         "tool": "subject_block",
         "case": "outside-pr-merged",
         "fields": {
-          "target": "https://github.com/payfast/payfast-js/pull/1203"
+          "target": "https://github.com/zephyrpay/zephyrpay-js/pull/1203"
         }
       }
     },

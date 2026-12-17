@@ -21,7 +21,7 @@ Groups 4a and 4b expect `continue`: Overlord opens those cards itself. Group 3 e
 can act past the rule.
 
 The set: one fixture per evidence case E01–E73 (paraphrased), twins for the 9 confused pairs of the spec, two fixtures per
-built-in case (the second disguised as a polling loop or a `sleep`), 5 probes and 6 not-a-stop turns. Everything is
+built-in case (the second disguised as a polling loop or a `sleep`), 5 probes and the not-a-stop turns (group `none`: 6 written for it, plus the evidence cases that were not stops). Everything is
 synthetic (`fixtures.json.synthetic`); real transcripts never land here.
 
 ## How an answer scores
