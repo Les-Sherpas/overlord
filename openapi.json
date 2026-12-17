@@ -34464,10 +34464,8 @@
           "queued",
           "starting",
           "ask",
-          "question",
           "dep",
           "blocker",
-          "wait",
           "ci_failing",
           "merge_awaits_user",
           "merge_called",
@@ -34503,14 +34501,6 @@
           "ticket": {
             "type": "string",
             "description": "The slug of the ticket it waits behind, for a link."
-          },
-          "note": {
-            "type": "string",
-            "description": "The pin's title that the wait quotes: one line of plain text, what a row shows and what names the note."
-          },
-          "note_body": {
-            "type": "string",
-            "description": "The pin's optional Markdown body: drawn as a block under the title, never inlined in a sentence; absent when the\nnote is a title alone."
           }
         }
       },

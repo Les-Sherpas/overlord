@@ -34,9 +34,7 @@ use crate::swarm::restore::{
 use crate::swarm::snapshot::snapshot;
 use crate::swarm::start::{pending, start_prompt};
 use crate::swarm::tickets::TicketHooks;
-use crate::swarm::waits::{clear_wait, declare_wait, parse_fact};
 use overlord_core::clock::Clock;
-use overlord_core::github::GithubRepo;
 use overlord_core::{Error, FixedClock};
 use overlord_db::{Db, testdb};
 use overlord_testkit::World;
@@ -1159,120 +1157,6 @@ async fn reassign_refuses_when_the_holders_agent_outlives_the_timeout() {
     assert_eq!(holder(&f).as_deref(), Some("Ann"));
 }
 
-// ---- waits ----
-
-#[test]
-fn parse_fact_reads_each_form_and_refuses_the_rest() {
-    let own = GithubRepo {
-        owner: "o".into(),
-        repo: "r".into(),
-    };
-    let main = parse_fact(" main ", None).unwrap();
-    assert_eq!((main.kind, main.target.as_str()), ("main", ""));
-    assert_eq!(
-        parse_fact("merged:o/r#07", None).unwrap().target,
-        "https://github.com/o/r/pull/7"
-    );
-    assert_eq!(
-        parse_fact("live:https://github.com/a/b/pull/3/files", None)
-            .unwrap()
-            .target,
-        "https://github.com/a/b/pull/3"
-    );
-    assert_eq!(
-        parse_fact("merged:#4", Some(&own)).unwrap().target,
-        "https://github.com/o/r/pull/4"
-    );
-    assert_eq!(parse_fact("live:ABCDEF1", None).unwrap().target, "abcdef1");
-    assert_eq!(
-        parse_fact("merged:#4", None).unwrap_err().message(),
-        "no repository for `#4`: write <owner/repo>#4"
-    );
-    assert_eq!(
-        parse_fact("merged:abcdef1", None).unwrap_err().message(),
-        "`merged:abcdef1`: a sha is never merged; wait on live:<sha> or merged:<owner/repo>#<n>"
-    );
-    assert!(
-        parse_fact("soon", None)
-            .unwrap_err()
-            .message()
-            .starts_with("`soon` is no fact overlord can wait on: ")
-    );
-}
-
-#[test]
-fn a_wait_is_its_holders_alone_deduplicated_and_cleared() {
-    let db = testdb();
-    init_workspace(
-        &db,
-        KEY,
-        "Lead",
-        T0,
-        &WorkspaceFields {
-            ..WorkspaceFields::default()
-        },
-    )
-    .unwrap();
-    session(&db, "Ann", None);
-    ticket(&db, "s1", Some("Ann"));
-    let merged = parse_fact("merged:o/r#1", None).unwrap();
-    let sha = parse_fact("live:abcdef1", None).unwrap();
-    let e = declare_wait(
-        &db,
-        KEY,
-        "s1",
-        "Bob",
-        std::slice::from_ref(&merged),
-        T0,
-        &|_| true,
-    )
-    .unwrap_err();
-    assert_eq!(e.message(), "s1 is assigned to Ann, not Bob");
-    assert!(
-        declare_wait(&db, KEY, "s1", "Ann", &[sha], T0, &|_| false)
-            .unwrap_err()
-            .message()
-            .starts_with("`live:abcdef1`: Les-Sherpas/overlord has no such commit on GitHub")
-    );
-    let waits = declare_wait(
-        &db,
-        KEY,
-        "s1",
-        "Ann",
-        &[merged.clone(), merged],
-        T0,
-        &|_| true,
-    )
-    .unwrap();
-    assert_eq!(waits.len(), 1);
-    assert_eq!(clear_wait(&db, KEY, "s1", "Ann", 9.0).unwrap(), 1);
-}
-
-#[test]
-fn a_closed_ticket_takes_no_wait_even_from_its_holder() {
-    let db = testdb();
-    init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
-    session(&db, "Ann", None);
-    ticket(&db, "s1", Some("Ann"));
-    db.conn()
-        .execute(
-            "UPDATE subjects SET closed_ts=? WHERE workspace=? AND slug='s1'",
-            rusqlite::params![T0 + 1.0, KEY],
-        )
-        .unwrap();
-    let merged = parse_fact("merged:o/r#1", None).unwrap();
-    let e = declare_wait(&db, KEY, "s1", "Ann", &[merged], T0 + 2.0, &|_| true).unwrap_err();
-    assert_eq!(
-        e.message(),
-        "s1 is closed: a closed ticket never reopens; dispatch a new one"
-    );
-    let waits: i64 = db
-        .conn()
-        .query_row("SELECT COUNT(*) FROM waits", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(waits, 0);
-}
-
 // ---- the CLI ----
 
 /// `overlord <args>` as the user in `world`: its exit code and stdout as JSON.
@@ -1287,7 +1171,7 @@ fn cli(world: &World, args: &[&str]) -> (i32, Value) {
 }
 
 #[test]
-fn subject_assign_wait_and_aside_run_through_the_client() {
+fn subject_assign_and_aside_run_through_the_client() {
     let world = World::new();
     std::fs::create_dir_all(world.state_dir()).unwrap();
     {
@@ -1320,60 +1204,6 @@ fn subject_assign_wait_and_aside_run_through_the_client() {
     );
     assert_eq!(code, 0, "{out}");
     assert_eq!(out["session"], json!("Ann"));
-    let (code, out) = cli(
-        &world,
-        &[
-            "subject",
-            "wait",
-            "--project",
-            KEY,
-            "--slug",
-            "s1",
-            "--session",
-            "Ann",
-            "--on",
-            "soon",
-        ],
-    );
-    assert_eq!(code, 1, "{out}");
-    assert!(
-        out["error"].as_str().unwrap().starts_with(
-            "`soon` is no fact overlord can wait on: main (the main session's answer)"
-        ),
-        "{out}"
-    );
-    let (code, out) = cli(
-        &world,
-        &[
-            "subject",
-            "wait",
-            "--project",
-            KEY,
-            "--slug",
-            "s1",
-            "--session",
-            "Ann",
-            "--on",
-            "merged:o/r#1",
-        ],
-    );
-    assert_eq!(code, 0, "{out}");
-    assert_eq!(out["waits"][0]["kind"], json!("merged"));
-    let (code, out) = cli(
-        &world,
-        &[
-            "subject",
-            "wait",
-            "--project",
-            KEY,
-            "--slug",
-            "s1",
-            "--session",
-            "Ann",
-            "--clear",
-        ],
-    );
-    assert_eq!((code, out), (0, json!({"cleared": 1})));
     let (code, out) = cli(
         &world,
         &[

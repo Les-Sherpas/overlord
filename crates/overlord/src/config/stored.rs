@@ -95,14 +95,6 @@ pub const POOL_SIZE: &str = "reviewers.pool_size";
 /// Minutes a review request may wait for a reviewer before the main session is told.
 pub const QUEUE_SETTING: &str = "reviewers.queue-minutes";
 pub const QUEUE_MINUTES: i64 = 5;
-/// Minutes an idle reviewer may hold a review without a verdict before it is nudged, and again before the review is
-/// taken back and handed to another reviewer.
-pub const IDLE_HELD_SETTING: &str = "reviewers.idle-held-minutes";
-pub const IDLE_HELD_MINUTES: i64 = 3;
-/// Minutes a reviewer may keep working on one review before the pool nudges it to record its verdict (and the main
-/// session is told), and again before the review is taken back and handed to another reviewer.
-pub const WORKING_HELD_SETTING: &str = "reviewers.working-held-minutes";
-pub const WORKING_HELD_MINUTES: i64 = 30;
 pub const FOOTPRINT_MODEL: &str = "footprint.model";
 /// The ticket watchers: one structured call every ~30 s per open ticket a session is on.
 pub const WATCHERS_ENABLED: &str = "watchers.enabled";
@@ -295,35 +287,17 @@ pub const FALLBACK_OFF: &str = "off";
 
 // ── The timeout policy ──────────────────────────────────────────────────────────────────────────────
 //
-// The timeouts page's 44 rows, each a real setting: the code default is what the page would set, the row's note is
+// The timeouts page's rows, each a real setting: the code default is what the page would set, the row's note is
 // the reason it gives, and the constant below is what a reader falls back to. A reader holding the workspace's `Db`
 // and key takes its own with `stored_int(&db, key, <ID>, <DEFAULT>)`; one holding neither (the node daemon, the bare
 // CLI, `doctor`, the guard's runner, the secrets self-service, the Vigie inbox, the backup pruner, a lavish
 // capability, the RPC compaction) reads the host-wide daemon row of the same name (`config/daemon.rs`).
-/// A declared wait (`subject_wait`) may stay open this long before the ticket reads stalled again.
-pub const WAIT_STALL_SETTING: &str = "supervisor.wait-stall-seconds";
-pub const WAIT_STALL_SECONDS: i64 = 7200;
-/// A held ticket with no activity (session write, commit, working session) this long is a stall.
-pub const STALL_HELD_SETTING: &str = "supervisor.stall.held-ticket-seconds";
-pub const STALL_HELD_SECONDS: i64 = 900;
-/// A session idle this long on a held ticket is mailed its thread once, before any alert.
-pub const TICKET_NUDGE_SETTING: &str = "supervisor.ticket-nudge-seconds";
-pub const TICKET_NUDGE_SECONDS: i64 = 180;
 /// A ticket opened this long with nothing from its session reads assigned-no-turn.
 pub const NO_TURN_SETTING: &str = "supervisor.no-turn-seconds";
 pub const NO_TURN_SECONDS: i64 = 600;
 /// The same no-turn ticket turns red, and the main session is told, at this age.
 pub const NO_TURN_RED_SETTING: &str = "supervisor.no-turn-red-seconds";
 pub const NO_TURN_RED_SECONDS: i64 = 900;
-/// An idle session on an open ticket is nudged once its last turn or claim is this old.
-pub const IDLE_NUDGE_SETTING: &str = "supervisor.idle-nudge-minutes";
-pub const IDLE_NUDGE_MINUTES: i64 = 10;
-/// At most one idle nudge per session within this window, whatever the ticket.
-pub const NUDGE_WINDOW_SETTING: &str = "supervisor.nudge-window-minutes";
-pub const NUDGE_WINDOW_MINUTES: i64 = 15;
-/// A ticket waiting on the main session's answer reminds the main session after this long, once per wait.
-pub const MAIN_WAIT_REMIND_SETTING: &str = "supervisor.main-wait-remind-minutes";
-pub const MAIN_WAIT_REMIND_MINUTES: i64 = 15;
 /// A provider error older than this no longer counts as live for its session.
 pub const INCIDENT_WINDOW_SETTING: &str = "supervisor.incident-window-seconds";
 pub const INCIDENT_WINDOW_SECONDS: i64 = 900;
@@ -723,47 +697,6 @@ pub const STORED: &[StoredSpec] = &[
             )
         },
         ..plain(QUEUE_SETTING, Section::Sessions, int(QUEUE_MINUTES, 1))
-    },
-    StoredSpec {
-        label: |v| {
-            format!(
-                "{} idle on a review: minutes before the nudge",
-                word(v, TermId::Reviewer, Say::case(WordCase::Title))
-            )
-        },
-        note: |v| {
-            format!(
-                "{} idle on a review with no verdict this long is told to record it. After the same time again, the review returns to the queue and the {} is told once.",
-                a_word(v, TermId::Reviewer, true),
-                word(v, TermId::MainSession, Say::ONE)
-            )
-        },
-        ..plain(
-            IDLE_HELD_SETTING,
-            Section::Sessions,
-            int(IDLE_HELD_MINUTES, 1),
-        )
-    },
-    StoredSpec {
-        label: |v| {
-            format!(
-                "{} working on one review: minutes before the nudge",
-                word(v, TermId::Reviewer, Say::case(WordCase::Title))
-            )
-        },
-        note: |v| {
-            format!(
-                "{} still on one review this long is told to record its verdict, and reported to the {} once, and again after the delay of \"Stalled: minutes before the one reminder\". After the same time again with still no verdict, the review returns to the queue and the {} is told once.",
-                a_word(v, TermId::Reviewer, true),
-                word(v, TermId::MainSession, Say::ONE),
-                word(v, TermId::MainSession, Say::ONE)
-            )
-        },
-        ..plain(
-            WORKING_HELD_SETTING,
-            Section::Sessions,
-            int(WORKING_HELD_MINUTES, 1),
-        )
     },
     StoredSpec {
         label: |_| "Model that orders build and test commands".to_owned(),
@@ -1460,39 +1393,6 @@ pub const STORED: &[StoredSpec] = &[
     },
     // The timeout policy's rows: their section draws each among the rows of its tab.
     StoredSpec {
-        label: |_| "Stalled wait: seconds a declared wait may stay open".to_owned(),
-        note: |_| {
-            "A declared wait (subject_wait) may stay open this long before the ticket reads stalled again. 2 h: a declared wait can honestly take hours".to_owned()
-        },
-        ..plain(
-            WAIT_STALL_SETTING,
-            Section::Supervision,
-            int(WAIT_STALL_SECONDS, 1),
-        )
-    },
-    StoredSpec {
-        label: |_| "Stalled ticket: seconds with no activity before it is a stall".to_owned(),
-        note: |_| {
-            "A held ticket with no activity (session write, commit, working session) this long is a stall. 10 min: the shortest that does not fire on slow network reads".to_owned()
-        },
-        ..plain(
-            STALL_HELD_SETTING,
-            Section::Supervision,
-            int(STALL_HELD_SECONDS, 1),
-        )
-    },
-    StoredSpec {
-        label: |_| "Nudged ticket: seconds idle before its session is mailed once".to_owned(),
-        note: |_| {
-            "A session idle this long on a held ticket is mailed its thread once, before any alert. 3 min (keep): the cheap first rung".to_owned()
-        },
-        ..plain(
-            TICKET_NUDGE_SETTING,
-            Section::Supervision,
-            int(TICKET_NUDGE_SECONDS, 1),
-        )
-    },
-    StoredSpec {
         label: |_| "No turn: seconds before a ticket reads assigned-no-turn".to_owned(),
         note: |_| {
             "A ticket opened this long with nothing from its session reads assigned-no-turn. 10 min. The timeouts review recommends 5 min: past any dispatch latency".to_owned()
@@ -1512,42 +1412,6 @@ pub const STORED: &[StoredSpec] = &[
             NO_TURN_RED_SETTING,
             Section::Supervision,
             int(NO_TURN_RED_SECONDS, 1),
-        )
-    },
-    StoredSpec {
-        label: |_| "Idle nudge: minutes before an idle session is nudged".to_owned(),
-        note: |_| {
-            "An idle session on an open ticket is nudged once its last turn or claim is this old. 10 min. The timeouts review recommends 5 min: worth one nudge; 10 wastes it on a lunch break".to_owned()
-        },
-        ..plain(
-            IDLE_NUDGE_SETTING,
-            Section::Supervision,
-            int(IDLE_NUDGE_MINUTES, 1),
-        )
-    },
-    StoredSpec {
-        label: |_| "Nudge window: minutes between two nudges of one session".to_owned(),
-        note: |_| {
-            "At most one idle nudge per session within this window, whatever the ticket. 10 min: at most one nudge per session per 10 min".to_owned()
-        },
-        ..plain(
-            NUDGE_WINDOW_SETTING,
-            Section::Supervision,
-            int(NUDGE_WINDOW_MINUTES, 1),
-        )
-    },
-    StoredSpec {
-        label: |_| {
-            "Wait reminder: minutes before the main session hears of a wait on its answer"
-                .to_owned()
-        },
-        note: |_| {
-            "A ticket waiting on the main session's answer reminds the main session after this long, once per wait. 1 h: one reminder per wait; an hour of main being busy is worth a nudge".to_owned()
-        },
-        ..plain(
-            MAIN_WAIT_REMIND_SETTING,
-            Section::Supervision,
-            int(MAIN_WAIT_REMIND_MINUTES, 1),
         )
     },
     StoredSpec {

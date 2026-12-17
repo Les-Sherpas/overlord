@@ -47,8 +47,6 @@ pub enum DaemonEvent {
     Progress,
     /// A merge slot's pull request moved: a merge, a push, a check run read, or a close.
     SlotMoved,
-    /// A declared wait was declared, held, released or answered.
-    WaitMoved,
     /// A review request was assigned, settled or taken back.
     ReviewMoved,
     /// A node linked, unlinked or was seen silent.
@@ -69,7 +67,6 @@ impl DaemonEvent {
             DaemonEvent::ToolResult => "tool_result",
             DaemonEvent::Progress => "progress",
             DaemonEvent::SlotMoved => "slot_moved",
-            DaemonEvent::WaitMoved => "wait_moved",
             DaemonEvent::ReviewMoved => "review_moved",
             DaemonEvent::NodeMoved => "node_moved",
             DaemonEvent::CallSpent => "call_spent",
@@ -85,7 +82,6 @@ impl DaemonEvent {
             DaemonEvent::ToolResult,
             DaemonEvent::Progress,
             DaemonEvent::SlotMoved,
-            DaemonEvent::WaitMoved,
             DaemonEvent::ReviewMoved,
             DaemonEvent::NodeMoved,
             DaemonEvent::CallSpent,
@@ -118,9 +114,8 @@ impl DaemonEvent {
                 PassName::Orchestrator,
                 PassName::Tickets,
             ],
-            DaemonEvent::WaitMoved => &[PassName::Waits, PassName::Reconcile, PassName::Tickets],
             DaemonEvent::ReviewMoved => &[PassName::Reviewers, PassName::Tickets],
-            DaemonEvent::NodeMoved => &[PassName::Nodes, PassName::Waits, PassName::Blockers],
+            DaemonEvent::NodeMoved => &[PassName::Nodes, PassName::Blockers],
             DaemonEvent::CallSpent => &[PassName::Orchestrator, PassName::Tickets],
             DaemonEvent::UpgradeMoved => &[],
         }
@@ -134,7 +129,6 @@ impl DaemonEvent {
             DaemonEvent::TurnEnded
                 | DaemonEvent::Progress
                 | DaemonEvent::SlotMoved
-                | DaemonEvent::WaitMoved
                 | DaemonEvent::ReviewMoved
                 | DaemonEvent::CallSpent
                 | DaemonEvent::BlockerMoved
@@ -347,15 +341,12 @@ mod tests {
         let events = DaemonEvents::new();
         events.publish(DaemonEvent::ToolResult);
         events.publish(DaemonEvent::SlotMoved);
-        events.publish(DaemonEvent::WaitMoved);
-        // The union of the three: the tool result's `hung`, the slot's five, the wait's three.
+        // The union of the two: the tool result's `hung`, the slot's four.
         assert_eq!(
             events.take_passes(),
             BTreeSet::from([
                 PassName::Prs,
-                PassName::Reconcile,
                 PassName::Hung,
-                PassName::Waits,
                 PassName::Reviewers,
                 PassName::Orchestrator,
                 PassName::Tickets,
@@ -403,7 +394,6 @@ mod tests {
             DaemonEvent::ToolResult,
             DaemonEvent::Progress,
             DaemonEvent::SlotMoved,
-            DaemonEvent::WaitMoved,
             DaemonEvent::ReviewMoved,
             DaemonEvent::NodeMoved,
             DaemonEvent::CallSpent,

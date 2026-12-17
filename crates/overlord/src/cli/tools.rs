@@ -153,7 +153,7 @@ const fn shaped(
 /// The options a call fills with the caller's own name: a session speaks and reads as itself.
 const CALLER: [&str; 2] = ["from", "session"];
 /// The verbs whose `CALLER` option is the caller's own.
-const CALLER_FILLED: [&str; 3] = ["subject wait", "subject depend", "subject block"];
+const CALLER_FILLED: [&str; 2] = ["subject depend", "subject block"];
 /// How a file option's help ends: the CLI reads a path or stdin, the tool takes the text itself, so the schema drops it.
 pub const FILE_HELP_SUFFIX: &str = " (the CLI reads it from a file path, or - for stdin)";
 
@@ -164,7 +164,6 @@ const TABLE: &[Entry] = &[
     entry("subject show", ALL),
     entry("subject note", TICKET_SESSIONS),
     entry("subject close", TICKET_SESSIONS),
-    entry("subject wait", TICKET_SESSIONS),
     entry("subject depend", TICKET_SESSIONS),
     entry("subject block", TICKET_SESSIONS),
     entry("subject list", MAIN),
@@ -1178,7 +1177,6 @@ mod tests {
         for kept in [
             "subject_note",
             "subject_close",
-            "subject_wait",
             "subject_depend",
             "subject_block",
             "subject_set_title",
@@ -1246,19 +1244,6 @@ mod tests {
             ]
         );
         assert_eq!(built.stdin.as_deref(), Some(&b"hi"[..]));
-        let wait = tool("subject_wait")
-            .build(&args(&json!({"slug": "s", "on": ["merged:o/r#1"]})), "Ann")
-            .unwrap();
-        assert_eq!(
-            wait.argv,
-            [
-                "subject",
-                "wait",
-                "--session=Ann",
-                "--slug=s",
-                "--on=merged:o/r#1"
-            ]
-        );
         let depend = tool("subject_depend")
             .build(
                 &args(&json!({"slug": "s", "on": "t", "reason": "needs its api"})),
@@ -1327,14 +1312,6 @@ mod tests {
                 && !set.argv.contains(&"--depends=".to_owned()),
             "{:?}",
             set.argv
-        );
-        let wait = tool("subject_wait")
-            .build(&args(&json!({"slug": "s", "on": []})), "Ann")
-            .unwrap();
-        assert!(
-            !wait.argv.iter().any(|w| w.starts_with("--on")),
-            "{:?}",
-            wait.argv
         );
     }
 

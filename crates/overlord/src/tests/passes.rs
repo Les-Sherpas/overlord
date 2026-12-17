@@ -1,6 +1,6 @@
 //! The daemon's boot-loop passes over the light ticket model, ported from the TS swarm suites (reconcile, idle,
-//! waits, alerts, checkout guard, PR facts) and the link reconcile pass: `reconcile` (nudge, stall, never started,
-//! waits), `wake` (the idle session's nudge), `waits` (the release), `alert` (the main session told once per episode),
+//! alerts, checkout guard, PR facts) and the link reconcile pass: `reconcile` (the broken-stop cards and the gate),
+//! `wake` (the idle session's nudge), `alert` (the main session told once per episode),
 //! `guard` (the shared checkout), `prs` (a ticket's pull request) and `todos` (Vigie is told of the tickets its linked todos wait on that closed).
 
 use crate::tests::notice_support::{Told, body, head};
@@ -36,7 +36,6 @@ use crate::swarm::models::CatalogModels;
 use crate::swarm::pr_facts::{PR_TTL_SECONDS, PrMemory, refresh_due_prs};
 use crate::swarm::reconcile::{ReconcileOutcome, ReconcilePass, reconcile_all};
 use crate::swarm::tickets::TicketHooks;
-use crate::swarm::waits::{Released, WAIT_TTL_SECONDS, release_all};
 use crate::vigie::config as vigie_config;
 use crate::vigie::reconcile::LinksPass;
 use overlord_core::exec::{Call, CallEnv, Exec, Ran};
@@ -52,7 +51,6 @@ mod land;
 mod pass_wiring;
 mod sequenced;
 mod train_edge;
-mod waits_declare;
 
 const KEY: &str = "/test/passes";
 const T0: f64 = 1_800_000_000.0;
@@ -913,7 +911,7 @@ async fn a_session_the_host_stopped_restarting_is_told_to_the_main_session_once(
     fx.session("Bob");
     let why = "exited 1, 8 times in a row, never ready for 60 s";
     fx.host.failed("Ann", Some(why));
-    let mut pass = ReconcilePass::new(fx.exec());
+    let mut pass = ReconcilePass::default();
     for t in [100.0, 160.0, 220.0] {
         fx.at(T0 + t);
         pass.run(&fx.swarm).await.unwrap();
@@ -947,7 +945,7 @@ async fn a_failed_main_session_is_tried_once_and_shown_on_the_panel_until_it_run
     let why = "exited 1, 8 times in a row, never ready for 60 s";
     fx.host.failed("Lead", Some(why));
     fx.told.refuse(Some("Lead is not running"));
-    let mut pass = ReconcilePass::new(fx.exec());
+    let mut pass = ReconcilePass::default();
     for t in [100.0, 160.0, 220.0] {
         fx.at(T0 + t);
         pass.run(&fx.swarm).await.unwrap();
@@ -1159,26 +1157,6 @@ async fn a_queued_ticket_never_gets_a_no_turn_card() {
 }
 
 #[tokio::test]
-async fn a_session_idle_since_its_wake_has_a_lost_wake_card_and_its_turn_clears_it() {
-    let fx = Fx::new();
-    fx.session("Ann");
-    fx.ticket("a", "Ann", T0, None);
-    fx.sql(&format!(
-        "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts, held_ts, released_ts, woken_ts)
-         VALUES ('{KEY}','a','Ann','merged','{PR}',{T0},{r},{r},{r})",
-        r = T0 + 100.0
-    ));
-    // The wake restarts the idle clock: a fresh wake is not a lost one at once.
-    none(&fx.reconcile(T0 + 200.0).await.opened);
-    let out = fx.reconcile(T0 + 280.0).await;
-    assert_eq!(out.opened, strings(&["a:lost-wake"]));
-    assert_eq!(fx.cards("a"), ["broken-agent/lost-wake"]);
-    fx.host.set_status("Ann", "working");
-    let out = fx.reconcile(T0 + 300.0).await;
-    assert_eq!(out.cleared, strings(&["a:lost-wake"]));
-}
-
-#[tokio::test]
 async fn a_card_or_link_that_woke_its_holder_who_took_no_turn_is_a_lost_wake_too() {
     let fx = Fx::new();
     fx.session("Ann");
@@ -1345,10 +1323,9 @@ async fn a_session_between_tickets_is_rolled_onto_a_fresh_session_once_per_episo
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// waits
+// pull requests
 
 const PR: &str = "https://github.com/o/r/pull/7";
-const PR_8: &str = "https://github.com/o/r/pull/8";
 const MERGE: &str = "67516a8e0af64fcc0a1a78a409b75494e8ee1abc";
 
 fn pr_json(state: &str) -> String {
@@ -1361,264 +1338,6 @@ fn pr_json(state: &str) -> String {
         "statusCheckRollup": [],
     })
     .to_string()
-}
-
-fn wait_on(fx: &Fx, slug: &str, kind: &str, target: &str) {
-    fx.db()
-        .conn()
-        .execute(
-            "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES (?,?,'Ann',?,?,?)",
-            rusqlite::params![KEY, slug, kind, target, T0],
-        )
-        .unwrap();
-}
-
-async fn release(fx: &Fx, t: f64) -> Released {
-    fx.at(t);
-    release_all(&fx.swarm, &fx.exec()).await.unwrap()
-}
-
-fn waits_fx() -> Fx {
-    let fx = Fx::new();
-    fx.session("Ann");
-    fx.ticket("a", "Ann", T0, None);
-    fx
-}
-
-#[tokio::test]
-async fn a_merged_pull_request_releases_the_wait_naming_its_merge_commit_and_never_twice() {
-    let fx = waits_fx();
-    wait_on(&fx, "a", "merged", PR);
-    fx.exec.on("gh pr view", Ran::ok(pr_json("MERGED")));
-    let out = release(&fx, T0 + 10.0).await;
-    assert_eq!(out.released, strings(&["a"]));
-    assert_eq!(out.woken, strings(&["a"]));
-    let sent = fx.told.sent();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(head(&sent[0]), "[a] title a");
-    assert!(body(&sent[0]).contains("- o/r#7 merged (67516a8)"));
-    assert_eq!(release(&fx, T0 + 100.0).await, Released::default());
-    assert_eq!(fx.exec.calls("gh pr view").len(), 1);
-}
-
-#[tokio::test]
-async fn a_pull_request_closed_without_merge_releases_saying_so() {
-    let fx = waits_fx();
-    wait_on(&fx, "a", "merged", PR);
-    fx.exec.on("gh pr view", Ran::ok(pr_json("CLOSED")));
-    assert_eq!(release(&fx, T0 + 10.0).await.released, strings(&["a"]));
-    assert!(body(&fx.told.sent()[0]).contains("- o/r#7 closed without merge"));
-}
-
-#[tokio::test]
-async fn every_fact_must_hold_then_one_notice_lists_them_all() {
-    let fx = waits_fx();
-    wait_on(&fx, "a", "merged", PR);
-    wait_on(&fx, "a", "merged", PR_8);
-    fx.exec.on("gh pr view", Ran::ok(pr_json("MERGED")));
-    fx.exec.on("pull/8", Ran::ok(pr_json("OPEN")));
-    assert_eq!(release(&fx, T0 + 10.0).await, Released::default());
-    fx.exec.on("pull/8", Ran::ok(pr_json("MERGED")));
-    let out = release(&fx, T0 + 10.0 + WAIT_TTL_SECONDS).await;
-    assert_eq!(out.woken, strings(&["a"]));
-    let sent = fx.told.sent();
-    assert_eq!(sent.len(), 1);
-    let text = body(&sent[0]);
-    assert!(text.contains("- o/r#7 merged (67516a8)"));
-    assert!(text.contains("- o/r#8 merged (67516a8)"));
-}
-
-#[tokio::test]
-async fn a_wait_on_the_main_session_is_never_probed_and_holds_its_set_until_answered() {
-    let fx = waits_fx();
-    wait_on(&fx, "a", "main", "");
-    wait_on(&fx, "a", "merged", PR);
-    fx.exec.on("gh pr view", Ran::ok(pr_json("MERGED")));
-    assert_eq!(release(&fx, T0 + 10.0).await, Released::default());
-    assert_eq!(fx.exec.calls("gh pr view").len(), 1);
-    fx.db()
-        .conn()
-        .execute(
-            "UPDATE waits SET held_ts=?, evidence='Lead answered' WHERE kind='main'",
-            [T0 + 20.0],
-        )
-        .unwrap();
-    let out = release(&fx, T0 + 30.0).await;
-    assert_eq!(out.woken, strings(&["a"]));
-    let sent = fx.told.sent();
-    let text = body(&sent[0]);
-    assert!(text.contains("- Lead answered"), "{text}");
-    assert!(text.contains("- o/r#7 merged (67516a8)"), "{text}");
-}
-
-#[tokio::test]
-async fn a_wait_on_a_node_is_never_probed_and_releases_once_the_nodes_pass_holds_it() {
-    let fx = waits_fx();
-    wait_on(&fx, "a", "node", "laptop-work-fpwffdbk");
-    assert_eq!(release(&fx, T0 + 10.0).await, Released::default());
-    assert_eq!(fx.exec.calls("gh").len(), 0, "a node fact is never probed");
-    let held = crate::node::offline::hold_node_waits(&fx.db(), T0 + 20.0, |node, session| {
-        node == "laptop-work-fpwffdbk" && session == "Ann"
-    })
-    .unwrap();
-    assert_eq!(held, strings(&["a"]));
-    let out = release(&fx, T0 + 30.0).await;
-    assert_eq!(out.woken, strings(&["a"]));
-    let sent = fx.told.sent();
-    let text = body(&sent[0]);
-    assert!(
-        text.contains("- node laptop-work-fpwffdbk is back"),
-        "{text}"
-    );
-}
-
-#[tokio::test]
-async fn a_pull_request_is_read_at_most_once_per_ttl() {
-    let fx = waits_fx();
-    wait_on(&fx, "a", "merged", PR);
-    fx.exec.on("gh pr view", Ran::ok(pr_json("OPEN")));
-    release(&fx, T0).await;
-    release(&fx, T0 + 30.0).await;
-    assert_eq!(fx.exec.calls("gh pr view").len(), 1);
-    release(&fx, T0 + WAIT_TTL_SECONDS + 1.0).await;
-    assert_eq!(fx.exec.calls("gh pr view").len(), 2);
-}
-
-#[tokio::test]
-async fn a_release_whose_notice_failed_is_told_on_the_next_pass() {
-    let fx = waits_fx();
-    wait_on(&fx, "a", "merged", PR);
-    fx.exec.on("gh pr view", Ran::ok(pr_json("MERGED")));
-    fx.told.fail_next("HTTP 502");
-    let out = release(&fx, T0 + 10.0).await;
-    assert_eq!(out.released, strings(&["a"]));
-    none(&out.woken);
-    let out = release(&fx, T0 + 20.0).await;
-    none(&out.released);
-    assert_eq!(out.woken, strings(&["a"]));
-    assert_eq!(fx.told.sent().len(), 1);
-}
-
-#[tokio::test]
-async fn the_waits_of_a_ticket_another_session_holds_or_closed_are_dropped() {
-    let fx = waits_fx();
-    fx.session("Bob");
-    fx.ticket("b", "Ann", T0, None);
-    wait_on(&fx, "a", "merged", PR);
-    wait_on(&fx, "b", "merged", PR);
-    tickets::assign(&fx.db(), KEY, "a", "Bob", T0 + 1.0).unwrap();
-    tickets::close(&fx.db(), KEY, "b", "Lead", "closed by Lead", T0 + 1.0).unwrap();
-    release(&fx, T0 + 10.0).await;
-    let left: i64 = fx
-        .db()
-        .conn()
-        .query_row("SELECT COUNT(*) FROM waits", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(left, 0);
-}
-
-#[tokio::test]
-async fn a_sha_is_released_once_the_installed_release_holds_it() {
-    let mut fx = waits_fx();
-    let pin = fx.world.root().join("version.json");
-    std::fs::write(
-        &pin,
-        json!({ "version": "0.4.0", "tag": "v0.4.0", "commit": MERGE }).to_string(),
-    )
-    .unwrap();
-    fx.swarm.env = fx
-        .world
-        .env
-        .clone()
-        .with("OVERLORD_VERSION_FILE", pin.to_string_lossy());
-    wait_on(&fx, "a", "live", "abcdef1234");
-    // GitHub is read as gh's one working account; it says what the commit changes, then whether the install holds it.
-    fx.exec.on(
-        "gh auth status",
-        Ran::ok(r#"{"hosts":{"github.com":[{"login":"t","active":true,"state":"success"}]}}"#),
-    );
-    fx.exec.on("gh auth token", Ran::ok("tok\n"));
-    fx.exec.on(
-        "commits/abcdef1234 --jq [.files[].filename]",
-        Ran::ok(r#"["src/a.ts"]"#),
-    );
-    fx.exec.on("compare/abcdef1234...", Ran::ok("behind\n"));
-    assert_eq!(release(&fx, T0 + 10.0).await, Released::default());
-    fx.exec.on("compare/abcdef1234...", Ran::ok("ahead\n"));
-    release(&fx, T0 + 30.0).await;
-    assert_eq!(
-        fx.exec.calls("commits/abcdef1234").len(),
-        1,
-        "a sha is read once per ttl too"
-    );
-    let out = release(&fx, T0 + 10.0 + WAIT_TTL_SECONDS).await;
-    assert_eq!(out.woken, strings(&["a"]));
-    assert!(body(&fx.told.sent()[0]).contains("- abcdef1 runs where it ships"));
-}
-
-/// `pr_json` for the pull request `url`, merged at [`MERGE`].
-fn merged_json(url: &str) -> String {
-    json!({
-        "number": 9,
-        "url": url,
-        "state": "MERGED",
-        "mergeCommit": { "oid": MERGE },
-        "headRefOid": "4b3097f0",
-        "statusCheckRollup": [],
-    })
-    .to_string()
-}
-
-#[tokio::test]
-async fn a_live_wait_on_another_repositorys_pull_request_is_released_at_its_merge() {
-    let fx = waits_fx();
-    wait_on(&fx, "a", "live", PR);
-    fx.exec.on("gh pr view", Ran::ok(pr_json("OPEN")));
-    assert_eq!(release(&fx, T0 + 10.0).await, Released::default());
-    fx.exec.on("gh pr view", Ran::ok(pr_json("MERGED")));
-    let out = release(&fx, T0 + 10.0 + WAIT_TTL_SECONDS).await;
-    assert_eq!(out.woken, strings(&["a"]));
-    assert!(body(&fx.told.sent()[0]).contains("- o/r#7 (67516a8) runs where it ships"));
-    none(&fx.exec.calls("commits/"));
-}
-
-#[tokio::test]
-async fn a_live_wait_on_an_overlord_pull_request_holds_until_the_installed_release_has_its_merge_commit()
- {
-    let mut fx = waits_fx();
-    let pin = fx.world.root().join("version.json");
-    std::fs::write(
-        &pin,
-        json!({ "version": "0.4.0", "tag": "v0.4.0", "commit": "f00dfeed" }).to_string(),
-    )
-    .unwrap();
-    fx.swarm.env = fx
-        .world
-        .env
-        .clone()
-        .with("OVERLORD_VERSION_FILE", pin.to_string_lossy());
-    let own = "https://github.com/LES-Sherpas/Overlord/pull/9";
-    wait_on(&fx, "a", "live", own);
-    fx.exec.on(
-        "gh auth status",
-        Ran::ok(r#"{"hosts":{"github.com":[{"login":"t","active":true,"state":"success"}]}}"#),
-    );
-    fx.exec.on("gh auth token", Ran::ok("tok\n"));
-    fx.exec.on("gh pr view", Ran::ok(merged_json(own)));
-    fx.exec.on(
-        &format!("commits/{MERGE} --jq [.files[].filename]"),
-        Ran::ok(r#"["src/a.ts"]"#),
-    );
-    fx.exec
-        .on(&format!("compare/{MERGE}..."), Ran::ok("behind\n"));
-    assert_eq!(release(&fx, T0 + 10.0).await, Released::default());
-    fx.exec
-        .on(&format!("compare/{MERGE}..."), Ran::ok("ahead\n"));
-    let out = release(&fx, T0 + 10.0 + WAIT_TTL_SECONDS).await;
-    assert_eq!(out.woken, strings(&["a"]));
-    assert!(
-        body(&fx.told.sent()[0]).contains("- LES-Sherpas/Overlord#9 (67516a8) runs where it ships")
-    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -3929,19 +3648,4 @@ async fn a_train_closed_unmerged_returns_its_pull_requests_to_the_queue_and_tell
         "{sent:?}"
     );
     none(&fx.exec.calls("gh pr close"));
-}
-
-#[tokio::test]
-async fn a_wait_on_a_pull_request_merged_in_a_train_is_released_though_github_shows_it_closed() {
-    let fx = waits_fx();
-    wait_on(&fx, "a", "merged", PR);
-    fx.sql(&format!(
-        "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
-         VALUES ('{KEY}', 1, 'o/r', 'main', 7, 'a', 'Ann', 'h', 'merged', {T0}, {T0});
-         INSERT INTO merge_event (workspace, slot_no, ts, kind, detail)
-         VALUES ('{KEY}', 1, {T0}, 'merged-in-train', 'o/r#30 {MERGE}')"
-    ));
-    fx.exec.on("gh pr view", Ran::ok(pr_json("CLOSED")));
-    assert_eq!(release(&fx, T0 + 10.0).await.released, strings(&["a"]));
-    assert!(body(&fx.told.sent()[0]).contains("- o/r#7 merged (67516a8)"));
 }

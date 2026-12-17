@@ -11,7 +11,6 @@ use crate::store::sessions::main_name;
 use crate::store::task_deps;
 use crate::store::task_links::{LinkRow, LinkState, links_of};
 use crate::swarm::waiting_on::{WaitingKind, waiting_on_one};
-use crate::swarm::waits::waits_of;
 
 /// Who ends a card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,19 +37,12 @@ pub struct Covered {
     pub derived: bool,
     /// Every pull request link merged, with at least one.
     pub all_merged: bool,
-    /// A `subject_wait` still open (read from the `waits` table; the retirement of that verb removes this field).
-    pub legacy_wait: bool,
 }
 
 impl Covered {
-    /// Any source records it: `ask || deps > 0 || cards > 0 || derived || all_merged || legacy_wait`.
+    /// Any source records it: `ask || deps > 0 || cards > 0 || derived || all_merged`.
     pub fn declared(&self) -> bool {
-        self.ask
-            || self.deps > 0
-            || self.cards > 0
-            || self.derived
-            || self.all_merged
-            || self.legacy_wait
+        self.ask || self.deps > 0 || self.cards > 0 || self.derived || self.all_merged
     }
 }
 
@@ -85,16 +77,12 @@ pub fn covered(
     let links = links_of(db, key, slug)?;
     let all_merged =
         links.iter().any(|l| l.state == LinkState::Merged) && !links.iter().any(LinkRow::left);
-    let legacy_wait = waits_of(db, key, slug)?
-        .iter()
-        .any(|w| w.released.is_none());
     Ok(Covered {
         ask,
         deps: task_deps::open_of(db, key, slug)?.len(),
         cards,
         derived,
         all_merged,
-        legacy_wait,
     })
 }
 

@@ -322,22 +322,20 @@ fn infer<'a>(
     }
 }
 
-/// The state a waiting fact sets (`state::Fact`). Strong: the session stopped for it (queued behind its head, a declared
-/// wait, the user's ask, `merge.auto-merge` keeping a ready slot, a ready merge slot waiting for its call). Weak: it only names a wait the model
-/// saw (checks running, a pin tied to the ticket). None where the session works on (a failing check, a called or expired
+/// The state a waiting fact sets (`state::Fact`). Strong: the session stopped for it (queued behind its head, a dependency or
+/// Blockers card, the user's ask, `merge.auto-merge` keeping a ready slot, a ready merge slot waiting for its call). Weak: it only names a wait the model
+/// saw (checks running). None where the session works on (a failing check, a called or expired
 /// slot, an attached slot whose gate runs, review changes) or nothing explains it. A wait on the user is `blocked`; a wait on the session's own work is `waiting`.
 fn fact_of(on: &WaitingOn) -> Option<state::Fact> {
     let (status, strong) = match on.kind {
         WaitingKind::Queued
         | WaitingKind::Dep
         | WaitingKind::Blocker
-        | WaitingKind::Wait
         | WaitingKind::ReviewWaiting
         | WaitingKind::InReview
         | WaitingKind::BaseBusy
         | WaitingKind::MergeCall => (state::WAITING, true),
         WaitingKind::Ask | WaitingKind::MergeAwaitsUser => (state::BLOCKED, true),
-        WaitingKind::Question => (state::BLOCKED, false),
         WaitingKind::CiRunning => (state::WAITING, false),
         WaitingKind::Unassigned
         | WaitingKind::SessionGone

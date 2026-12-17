@@ -1,13 +1,11 @@
 //! The per-minute pass overlordd runs for the supervisor job
-//! (`supervisor.pass`, the `supervisor-pass` cron row). Four steps in one pass, and none costs a model call:
+//! (`supervisor.pass`, the `supervisor-pass` cron row). Three steps in one pass, and none costs a model call:
 //!  1. provider incidents: every session file's tail is read; a new error is stored and told to the main session
 //!     once, and nothing in between. A recovery is a quiet kind: recorded and logged, never sent. The main session
 //!     decides what to do about an incident.
-//!  2. answered waits: a wait on the main session's answer is held once its session's file shows the main session's
-//!     message or the user's notice ([`crate::swarm::waits::release_main_waits`]).
-//!  3. stagnation: a working session whose run hung, whose command is retried unchanged or that shows no progress
+//!  2. stagnation: a working session whose run hung, whose command is retried unchanged or that shows no progress
 //!     is told to the main session once, as is a reviewer working too long on one review ([`super::stagnation`]).
-//!  4. the pushes: every nudge and tell [`super::tickets`] has due goes out now, worded from its template
+//!  3. the pushes: every nudge and tell [`super::tickets`] has due goes out now, worded from its template
 //!     ([`super::push`]).
 //!
 //! Not ported (light ticket model): the progress notes (`note.ts`: no `progress_note` or claim on the row) and the
@@ -48,7 +46,6 @@ use crate::store::sessions::{
 };
 use crate::store::tickets::open_of_session;
 use crate::swarm::fallback::refusal_at;
-use crate::swarm::waits::release_main_waits;
 use crate::vocab::{Say, TermId, Vocabulary, vocabulary, word};
 
 /// `supervisor.incident-window-seconds`'s code default in seconds: how long a provider error stays live with a
@@ -382,16 +379,11 @@ async fn alert_incidents(
     Ok(changes)
 }
 
-/// One pass for one workspace: incidents, answered waits, stagnation, then the due pushes.
+/// One pass for one workspace: incidents, stagnation, then the due pushes.
 pub async fn pass_workspace(d: &PassDeps<'_>) -> Result<PassOutcome, Error> {
     let observed = observe(d.db, d.key, d.rpc).await?;
     let live = &observed.sessions;
     let incidents = alert_incidents(d, live).await?;
-    // A failed read costs this minute's releases, never the pushes: the wait holds the nudges one pass longer.
-    let answered = release_main_waits(&lock(d.db), d.key, live).unwrap_or_else(|e| {
-        tracing::info!("supervisor pass {}: answered waits: {}", d.key, e.message());
-        Vec::new()
-    });
     // A failed read costs this minute's check: a stall is told the next pass, and nothing else depends on it.
     let stalled = check(&StagnationDeps {
         db: d.db,
@@ -427,7 +419,6 @@ pub async fn pass_workspace(d: &PassDeps<'_>) -> Result<PassOutcome, Error> {
     .collect();
     mark_end(&lock(d.db), d.key, JobName::Supervisor, d.now)?;
     let parts: Vec<String> = [
-        (!answered.is_empty()).then(|| format!("answered: {}", answered.join(", "))),
         (!stalled.is_empty()).then(|| format!("stalled: {}", stalled.join(", "))),
         (!pushed.is_empty()).then(|| format!("pushed: {}", pushed.join(", "))),
     ]

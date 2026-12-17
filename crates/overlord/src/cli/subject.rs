@@ -1,5 +1,5 @@
 //! `overlord subject add|note|close|set-title|
-//! set-level|deallocate|rm|list|show|assign|reassign|aside|wait`. `close` is new: the main session or the ticket's holder
+//! set-level|deallocate|rm|list|show|assign|reassign|aside`. `close` is new: the main session or the ticket's holder
 //! closes it for good and the close hooks run (`Swarm.tickets`).
 //!
 //! Not ported: `start`, `finish`, `set-state`, `ship`, `step`, `evidence`, `validate`, `waive`, `rewind`,
@@ -19,7 +19,7 @@ use super::{Ctx, Handler, Output, Registry, json};
 use crate::caller::{Caller, Gate, proven_spawned, require_main, require_main_or_user, sender_of};
 use crate::locks::lock;
 use crate::merge::slots::{tell_moved_holders, tell_slots_moved};
-use crate::rpc::supervisor::{LogFn, STOP_TIMEOUT};
+use crate::rpc::supervisor::STOP_TIMEOUT;
 use crate::store::notes::{add_note, notes_of};
 use crate::store::sessions::main_name;
 use crate::store::tickets::{self, NewTicket, record_of};
@@ -27,11 +27,6 @@ use crate::swarm::Swarm;
 use crate::swarm::aside::AsideRequest;
 use crate::swarm::reassign::{ReassignTo, reassign_ticket};
 use crate::swarm::set_model::sigterm;
-use crate::swarm::waits::waits_of;
-use crate::swarm::waits::{
-    clear_wait, declare_wait, parse_fact, require_main_question, sha_in_overlord,
-};
-use overlord_core::github::origin_repo_of;
 
 /// The keyed verb's db moved into the swarm a hook needs.
 fn swarm_of(ctx: &mut Ctx) -> Result<(Swarm, String), Error> {
@@ -100,7 +95,7 @@ fn list(ctx: &Ctx) -> Result<Output, Error> {
     json(tickets::list(ctx.db()?, ctx.key()?)?)
 }
 
-/// One ticket with its waits and its notes.
+/// One ticket with its notes.
 fn show(ctx: &Ctx) -> Result<Output, Error> {
     let (db, key, slug) = (ctx.db()?, ctx.key()?, ctx.required("slug")?);
     let Value::Object(mut out) =
@@ -108,10 +103,6 @@ fn show(ctx: &Ctx) -> Result<Output, Error> {
     else {
         return Err(Error::internal("a ticket prints as an object"));
     };
-    out.insert(
-        "waits".to_owned(),
-        serde_json::to_value(waits_of(db, key, slug)?).map_err(Error::internal)?,
-    );
     out.insert(
         "notes".to_owned(),
         serde_json::to_value(notes_of(db, key, slug)?).map_err(Error::internal)?,
@@ -194,114 +185,6 @@ async fn close(mut ctx: Ctx) -> Result<Output, Error> {
     };
     swarm.tickets.closed(&swarm, &key, &closed).await;
     json(&closed.ticket)
-}
-
-/// The session's wait: declared on every `--on` fact, or dropped with `--clear`. The session defaults to the caller's;
-/// a session names another only as the main session.
-async fn wait(ctx: Ctx) -> Result<Output, Error> {
-    // Before the db is borrowed for the turn: the check below awaits the session host, and only a `main` fact reads
-    // it.
-    let asks_main = ctx
-        .args
-        .strs("on")
-        .unwrap_or_default()
-        .iter()
-        .any(|on| on.trim() == "main");
-    let rpc = ctx.rpc().ok();
-    let live = if asks_main {
-        live_files(rpc.as_deref()).await
-    } else {
-        std::collections::BTreeMap::new()
-    };
-    let asks_sha = ctx
-        .args
-        .strs("on")
-        .unwrap_or_default()
-        .iter()
-        .any(|on| on.trim().starts_with("live:"));
-    let app = if asks_sha {
-        crate::github_app::daemon::DaemonGithub::shared(&ctx.env)
-            .app_auth(overlord_core::version::RELEASE_REPO)
-            .await?
-    } else {
-        None
-    };
-    let (db, key, slug) = (ctx.db()?, ctx.key()?, ctx.required("slug")?);
-    let session = wait_session(db, key, ctx.args.str("session"), &ctx.caller())?;
-    if ctx.args.flag("clear") {
-        return Ok(Output::Json(
-            serde_json::json!({ "cleared": clear_wait(db, key, slug, &session, ctx.now)? }),
-        ));
-    }
-    declare(&ctx, db, key, slug, &session, &live, app.as_ref())
-}
-
-/// The session → session-file map the live panes hold, empty where the host cannot say
-/// ([`crate::rpc::live::live_sessions`]): what tells a session's current file from the one its row recorded.
-async fn live_files(
-    rpc: Option<&dyn crate::rpc::backend::Backend>,
-) -> std::collections::BTreeMap<String, String> {
-    let Some(rpc) = rpc else {
-        return std::collections::BTreeMap::new();
-    };
-    let say: LogFn = std::sync::Arc::new(|line: &str| tracing::info!("{line}"));
-    crate::rpc::live::live_sessions(rpc, &say)
-        .await
-        .unwrap_or_default()
-}
-
-/// `session`'s wait on `slug`, declared on every `--on` fact; a PR named without its repo is the worktree's own repo's.
-fn declare(
-    ctx: &Ctx,
-    db: &Db,
-    key: &str,
-    slug: &str,
-    session: &str,
-    live: &std::collections::BTreeMap<String, String>,
-    app: Option<&crate::github_app::daemon::GhAuth>,
-) -> Result<Output, Error> {
-    let worktree = record_of(db, key, slug)?.worktree;
-    let own = worktree
-        .as_deref()
-        .and_then(|w| origin_repo_of(ctx.exec.as_ref(), std::path::Path::new(w)));
-    let mut facts = ctx
-        .args
-        .strs("on")
-        .unwrap_or_default()
-        .iter()
-        .map(|text| parse_fact(text, own.as_ref()))
-        .collect::<Result<Vec<_>, _>>()?;
-    // The main session or the user setting a session's wait on main owe it the answer themselves; a session's own
-    // wait on main names the question it waits on.
-    let own_wait = proven_spawned(&ctx.caller()).as_deref() == Some(session);
-    if own_wait && facts.iter().any(|f| f.kind == "main") {
-        let question = require_main_question(db, key, session, live)?;
-        for f in facts.iter_mut().filter(|f| f.kind == "main") {
-            f.target.clone_from(&question.target);
-        }
-    }
-    let sha = |commit: &str| sha_in_overlord(ctx.exec.as_ref(), app, commit);
-    let waits = declare_wait(db, key, slug, session, &facts, ctx.now, &sha)?;
-    Ok(Output::Json(
-        serde_json::json!({ "waits": serde_json::to_value(waits).map_err(Error::internal)? }),
-    ))
-}
-
-/// Whose wait `subject wait` sets: `--session`, else the caller's own. A spawned session names another only as the main
-/// session.
-fn wait_session(db: &Db, key: &str, given: Option<&str>, caller: &Caller) -> Result<String, Error> {
-    let Some(given) = given else {
-        return Ok(sender_of(caller)?.session);
-    };
-    if let Some(proven) = proven_spawned(caller)
-        && given != proven
-        && proven != main_name(db, key)?
-    {
-        return Err(Error::refused(format!(
-            "{proven} sets only its own wait: only the main session or the user sets {given}'s"
-        )));
-    }
-    Ok(given.to_owned())
 }
 
 /// Give a ticket to a session. `--force` is the main session's alone; the light ticket has no
@@ -401,7 +284,6 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("subject show", Handler::sync(|ctx| show(&ctx)))?;
     registry.set("subject assign", Handler::async_fn(assign))?;
     registry.set("subject reassign", Handler::async_fn(reassign))?;
-    registry.set("subject wait", Handler::async_fn(wait))?;
     registry.set("subject aside", Handler::async_fn(aside))?;
     Ok(())
 }

@@ -10,7 +10,7 @@ import { heldMark, type PanelRow, type SubjectRow } from "@overlord/core/session
 import { stalledReason } from "@overlord/core/sessions/stagnation";
 import { isOpen } from "@overlord/core/sessions/status";
 import { waitReason } from "@overlord/core/sessions/tag";
-import { waitingLine, waitingOf } from "@overlord/core/sessions/waiting";
+import { waitingOf } from "@overlord/core/sessions/waiting";
 import { agoPast, instant, spanShort } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
@@ -188,7 +188,7 @@ function reasonWords(row: PanelRow): string | null {
   const waiting = waitingOf(row);
   const told = plainLine(tag === undefined ? "" : waitReason(tag, row.state?.waiting_on));
   if (waiting !== null && (waiting.kind !== "unknown" || told === "")) {
-    return waitingLine(waiting);
+    return waiting.text;
   }
   return told === "" ? null : told;
 }
@@ -513,7 +513,7 @@ export function panelColumns({
       // Drawn under the Status chip; searched, never a column.
       accessorFn: (r) => {
         const waiting = waitingOf(r);
-        return `${waiting === null ? "" : waitingLine(waiting)} ${r.state?.waiting_on ?? ""}`.trim();
+        return `${waiting === null ? "" : waiting.text} ${r.state?.waiting_on ?? ""}`.trim();
       },
       id: "waiting",
       meta: { groupOnly: true, label: "Waiting on", search: true },

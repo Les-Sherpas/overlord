@@ -324,61 +324,6 @@ describe("the ticket panel's stalled chip", () => {
     expect(quiet.querySelector("[data-slot=ticket-stalled]")).toBeNull();
     expect(quiet.querySelector("[data-slot=ticket-stalled-reason]")).toBeNull();
   });
-
-  it("draws a pin's title, then its Markdown body as a block under the fact alone", async () => {
-    // jsdom lays nothing out: every note measures as taller than its clamp, so the toggle draws.
-    const scrollHeight = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(200);
-    const clientHeight = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(80);
-    const panel = openPanel({
-      alerts: [{ kind: "stall", since: null, detail: "idle since 09:00" }],
-      waiting: {
-        detail: "A pin tied to it waits on you.",
-        kind: "question",
-        note: "Mac VM pool: nearly done",
-        note_body: "The pool is **nearly done**\n- ✅ PR #9 merged\n- run `just check`",
-        text: "Waiting on you",
-      },
-    });
-    const block = panel.querySelector("[data-slot=ticket-waiting]") as HTMLElement;
-    expect(
-      (block.querySelector("[data-slot=ticket-waiting-title]") as HTMLElement).textContent,
-    ).toBe("Mac VM pool: nearly done");
-    const row = within(block).getByText("✅ PR #9 merged").closest("li");
-    expect(row?.closest("ul")?.querySelectorAll("li")).toHaveLength(2);
-    expect(within(block).getByText("nearly done").tagName).toBe("STRONG");
-    expect(within(block).getByText("just check").tagName).toBe("CODE");
-    // The panel draws the note itself, so its headline is the fact alone: no word of the note twice.
-    expect(block.textContent?.match(/Mac VM pool: nearly done/gu)).toHaveLength(1);
-    expect(within(block).getByText("Waiting on you")).toBeTruthy();
-    expect(block.textContent).not.toContain("**");
-    expect(block.textContent).not.toContain("`");
-    const note = block.querySelector("[data-slot=ticket-waiting-note]") as HTMLElement;
-    const toggle = within(block).getByRole("button", { name: "The whole note" });
-    expect(note.className).toContain("line-clamp-4");
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    await userEvent.click(toggle);
-    expect(note.className).not.toContain("line-clamp-4");
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(toggle.textContent).toContain("Less");
-    scrollHeight.mockRestore();
-    clientHeight.mockRestore();
-  });
-
-  it("stops at the title for a note that is a title alone", () => {
-    const panel = openPanel({
-      alerts: [{ kind: "stall", since: null, detail: "idle since 09:00" }],
-      waiting: {
-        detail: "A pin tied to it waits on you.",
-        kind: "question",
-        note: "Pick the queue library",
-        text: "Waiting on you",
-      },
-    });
-    const block = panel.querySelector("[data-slot=ticket-waiting]") as HTMLElement;
-    expect(within(block).getByText("Pick the queue library")).toBeTruthy();
-    expect(block.querySelector("[data-slot=ticket-waiting-note]")).toBeNull();
-    expect(within(block).queryByRole("button", { name: "The whole note" })).toBeNull();
-  });
 });
 
 describe("the ticket panel's node line", () => {

@@ -195,12 +195,6 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::string("title").default_str(""),
                 Opt::string("session"),
             ])),
-            ("wait", keyed_verb("Declare what your ticket waits on before it can go on, then end your turn: overlord sends you a notice once every fact in `on` holds, and no idle nudge meanwhile.\n\nUse it for a wait overlord can see (the main session's answer, another pull request merged or live, a node back online), never for your own pull request's merge. A new wait replaces the ticket's previous one; `clear` drops it. Facts: `main` (the main session's next message, or the user's notice; only on a message you sent the main session it has not answered), `merged:<owner/repo>#<n>` (that pull request merged), `live:<owner/repo>#<n>` (its merge commit runs where it ships), `live:<sha>` (a acme/app commit runs) or `node:<name>` (that node online again; overlord adds it itself to the tickets of a session whose node went silent). A pull request URL or a bare `#<n>` of your own repository works too. Refused: no fact given, a `merged:<sha>` (a sha is never merged: wait on `live:<sha>`), a sha GitHub does not have, a node not enrolled, your own `main` wait with no message to the main session since its last answer, or a ticket you do not hold or that is closed. Returns the ticket's waits.", vec![
-                Opt::string("session").help("whose wait: default the session this caller runs as; another only as the main session or the user"),
-                Opt::string("slug").required().help(TICKET_SLUG),
-                Opt::strings("on").help("one fact per value, every one must hold: main, merged:<owner/repo>#<n>, live:<owner/repo>#<n>, live:<sha> or node:<name>; e.g. [\"merged:acme/app#971\"]"),
-                Opt::flag("clear").help("drop the ticket's wait instead of declaring one"),
-            ])),
             ("depend", keyed_verb("Record that your ticket waits on another ticket: overlord wakes you when that ticket closes. Run by the ticket's holder, or the main session for any ticket.
 
 Refused: itself, a closed ticket, an open duplicate, a cycle. `clear` drops a link: main session only. Returns {dep} or {resolved}.", vec![
@@ -259,8 +253,8 @@ A built-in case beats a probe. Another ticket's pull request is `subject_depend`
             ("rm", keyed_verb("delete a ticket; refused while its session holds it open", vec![
                 Opt::string("slug").required(),
             ])),
-            ("list", keyed_verb("List the workspace's tickets: open ones first, oldest first, then closed ones.\n\nEach row has the slug, title, holding session, level, repository, branch, pull request and open/close times. `subject_show` gives one ticket's waits and notes.", vec![])),
-            ("show", keyed_verb("Read one ticket: its record (title, body, session, repository, branch, pull request, times), its waits and its notes, and its watcher summary when there is one.\n\nUse it before acting on a ticket you did not open, or to read what another session noted.", vec![
+            ("list", keyed_verb("List the workspace's tickets: open ones first, oldest first, then closed ones.\n\nEach row has the slug, title, holding session, level, repository, branch, pull request and open/close times. `subject_show` gives one ticket's notes.", vec![])),
+            ("show", keyed_verb("Read one ticket: its record (title, body, session, repository, branch, pull request, times), its notes, and its watcher summary when there is one.\n\nUse it before acting on a ticket you did not open, or to read what another session noted.", vec![
                 Opt::string("slug").required().help(TICKET_SLUG),
             ])),
             ("aside", keyed_verb("the panel's ticket menu: steer goes into the session's turn, rename asks it by notice to retitle its ticket; close, pause, delete send the main session a notice opening with one fixed line to act on", vec![
@@ -771,7 +765,7 @@ A built-in case beats a probe. Another ticket's pull request is `subject_depend`
             ("stop", keyed_verb("Stop a session on a node at its quiet point (its turn ended; killed after 60 s) and retire it: its session token stops proving it. Main session only. Prints {stopped, node}.", vec![
                 Opt::positional("session").help("the session's name, as `node sessions` lists it"),
             ])),
-            ("choose", db_verb("The user's choice for a session parked on a node: its node went silent (no load for 45 s) or was revoked. Main session only, on the user's word. Prints {session, node, choice, reason, waits_dropped}.\n\n`wait` (the default) keeps it parked until its node is back, where it resumes; refused for a revoked node. `fail` gives it up: it is no longer placed, the waits of its tickets are dropped, and its child is stopped on its node once that node is back.", vec![
+            ("choose", db_verb("The user's choice for a session parked on a node: its node went silent (no load for 45 s) or was revoked. Main session only, on the user's word. Prints {session, node, choice, reason, waits_dropped}.\n\n`wait` (the default) keeps it parked until its node is back, where it resumes; refused for a revoked node. `fail` gives it up: it is no longer placed, the `node-online` cards of its tickets are cleared, and its child is stopped on its node once that node is back.", vec![
                 Opt::positional("session").help("the session's name, as `node sessions` lists it (parked: non-null)"),
                 Opt::string("choice").required().help("wait or fail"),
             ])),

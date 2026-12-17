@@ -533,7 +533,7 @@ async fn a_declared_wait_reads_waiting_on_its_fact_whatever_the_model_said() {
         .db
         .conn()
         .execute(
-            "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES (?, ?, ?, 'merged', 'https://github.com/o/vigie/pull/2', ?)",
+            "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts) VALUES (?, ?, 'wait', 'outside-pr-merged', 'https://github.com/o/vigie/pull/2', 'Waits for o/vigie#2 to merge', ?, ?)",
             rusqlite::params![KEY, SLUG, SESSION, T0],
         )
         .unwrap();
@@ -548,7 +548,10 @@ async fn a_declared_wait_reads_waiting_on_its_fact_whatever_the_model_said() {
     gateway.answer(answer(&input("implementing", "x", "Wrote V6.", 0.6)));
     world.tick(&deps, T0 + 10.0).await;
     let state = world.state().unwrap();
-    assert_eq!(status_and_object(&state), ("waiting", "o/vigie#2 to merge"));
+    assert_eq!(
+        status_and_object(&state),
+        ("waiting", "wait-outside-pr-merged")
+    );
 }
 
 #[tokio::test]

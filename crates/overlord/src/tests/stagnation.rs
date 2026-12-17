@@ -539,7 +539,7 @@ async fn an_idle_a_waiting_or_a_between_turns_session_is_never_stalled() {
         .unwrap()
         .conn()
         .execute(
-            "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES (?, 'a', 'AgentA', 'main', '', ?)",
+            "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts) VALUES (?, 'a', 'parked', 'parked', 'parked on the main session', 'AgentA', ?)",
             rusqlite::params![KEY, t0],
         )
         .unwrap();

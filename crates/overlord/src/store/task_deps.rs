@@ -1,6 +1,6 @@
 //! A task that waits on another task (spec 2b, `docs/specs/2026-12-17-agent-idleness.md`): one `task_deps` row per
 //! (waiter, target) pair, open while `resolved_ts` is null. The open rows are the dependency graph. Every write
-//! publishes [`DaemonEvent::BlockerMoved`], the way a declared wait publishes `WaitMoved`.
+//! publishes [`DaemonEvent::BlockerMoved`].
 
 use std::collections::{HashMap, VecDeque};
 

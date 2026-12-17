@@ -4,19 +4,19 @@
 //! A node is silent once its last `load` (or the central's start, for a node not heard from since) is older than
 //! [`LOAD_STALE`] (three heartbeats missed), connected or not:
 //! [`settle`] parks every session placed on it ([`PlacedSessions::park_node`]) and sets each open ticket those sessions
-//! hold to wait on `node:<name>`, one more fact of the ticket's wait set (`swarm::waits`, the set `subject wait`
-//! declares): the Tasks page says it, and the waits pass tells the session once every fact of its set holds. Nothing
+//! hold to wait on that node: a `node-online` card on each ticket (`store::blockers`), which the Tasks page says and the
+//! engine (`idleness::engine`) ends, telling the session, once the node is back. Nothing
 //! moves on its own: the user chooses ([`OfflineChoice`], `overlord node choose`) wait (the default), move (refused
 //! while the node is away: a move reads the transcript off its holder, so the session moves with `overlord node move`
 //! once its node is back) or fail.
 //!
 //! Once the node is online again (linked, with a fresh `load`), its parked sessions resume where they stood: its
 //! outbox replays its frames after the central's last ack, and a session's events after the last `seq` the central took
-//! ([`PlacedSessions::event`] drops the others). [`settle`] then holds the `node:<name>` facts of its sessions'
-//! tickets. A session failed while its node slept is stopped there (`stop`, kill) once the node is back.
+//! ([`PlacedSessions::event`] drops the others). [`settle`] then leaves the engine to end the `node-online` cards of its
+//! sessions' tickets. A session failed while its node slept is stopped there (`stop`, kill) once the node is back.
 //!
 //! A revoked node ([`Links::unlink`]) parks its sessions for good: its id never links again, so they never resume and
-//! their tickets' `node:<name>` facts never hold; the user fails them.
+//! their tickets' `node-online` cards never end; the user fails them.
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -30,9 +30,10 @@ use serde::{Deserialize, Serialize};
 use super::link::{LOAD_STALE, Links, LiveNode};
 use super::placed::{PlacedSessions, PlacedView};
 use crate::notice::OVERLORD;
+use crate::store::blockers::{self, BlockerKind, NewBlocker};
 
-/// The wait fact's kind in the `waits` table: `node:<name>` holds once that node is back.
-pub const WAIT_KIND: &str = "node";
+/// The name of the card a ticket on a parked session holds: `wait-node-online`, ended once that node is back.
+pub const WAIT_NAME: &str = "node-online";
 
 /// Why a placed session is parked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -164,15 +165,13 @@ fn open_tickets(db: &Db, session: &str) -> Result<Vec<(String, String)>, Error> 
     Ok(rows)
 }
 
-/// Every open ticket `session` holds waits on `node:<node>`: the fact joins its wait set, unheld. Rows of a session that
-/// no longer holds the ticket go first, as the waits pass drops them (the primary key has no session: such a row would
-/// refuse the fact). A set released and told is done and replaced; one released but not told yet is left for the
-/// waits pass to tell. A ticket whose write fails is logged and skipped, so one ticket never stops the pass. The slugs
-/// whose set gained the fact.
+/// Every open ticket `session` holds waits on node `node`: a `node-online` card joins its Blockers (the engine,
+/// `idleness::engine`, ends it once the node is back). A ticket whose write fails is logged and skipped, so one ticket
+/// never stops the pass. The slugs that gained the card.
 pub fn wait_on_node(db: &Db, session: &str, node: &str, now: f64) -> Result<Vec<String>, Error> {
     let mut declared = Vec::new();
     for (key, slug) in open_tickets(db, session)? {
-        match db.tx(|conn| wait_one_on_node(conn, &key, &slug, session, node, now)) {
+        match wait_one_on_node(db, &key, &slug, session, node, now) {
             Ok(true) => declared.push(slug),
             Ok(false) => {}
             Err(e) => tracing::warn!(
@@ -184,127 +183,84 @@ pub fn wait_on_node(db: &Db, session: &str, node: &str, now: f64) -> Result<Vec<
     Ok(declared)
 }
 
-/// One ticket of [`wait_on_node`]: whether its set gained `node:<node>`. Nothing when `session` is no longer parked as
-/// its row reads inside this transaction: a choice of fail made since the pass read the placements dropped its waits
-/// (`drop_waits`, after the row went), and must not see one come back.
+/// One ticket of [`wait_on_node`]: whether it gained a card. Nothing when `session` is no longer parked as its row
+/// reads now: a choice of fail made since the pass read the placements dropped its cards ([`drop_waits`], after the
+/// row went), and must not see one come back. The caller holds the db's lock, so no choice lands in between.
 fn wait_one_on_node(
-    conn: &rusqlite::Connection,
+    db: &Db,
     key: &str,
     slug: &str,
     session: &str,
     node: &str,
     now: f64,
 ) -> Result<bool, Error> {
-    if !super::placed::store::is_parked(conn, session)? {
+    if !super::placed::store::is_parked(db.conn(), session)? {
         return Ok(false);
     }
-    conn.execute(
-        "DELETE FROM waits WHERE workspace=? AND slug=? AND session<>?",
-        rusqlite::params![key, slug, session],
-    )?;
-    let (released, untold): (bool, bool) = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM waits WHERE workspace=?1 AND slug=?2 AND released_ts IS NOT NULL),
-                EXISTS (SELECT 1 FROM waits WHERE workspace=?1 AND slug=?2 AND released_ts IS NOT NULL
-                        AND woken_ts IS NULL)",
-        rusqlite::params![key, slug],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if untold {
-        return Ok(false);
-    }
-    if released {
-        conn.execute(
-            "DELETE FROM waits WHERE workspace=? AND slug=?",
-            rusqlite::params![key, slug],
-        )?;
-    }
-    let kept = conn.execute(
-        "UPDATE waits SET held_ts=NULL, evidence=NULL, checked_ts=NULL
-          WHERE workspace=? AND slug=? AND kind=? AND target=?",
-        rusqlite::params![key, slug, WAIT_KIND, node],
-    )?;
-    if kept > 0 {
-        return Ok(false);
-    }
-    conn.execute(
-        "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES (?,?,?,?,?,?)",
-        rusqlite::params![key, slug, session, WAIT_KIND, node, now],
-    )?;
-    crate::store::history::append(
-        conn,
+    let (_, fresh) = blockers::raise(
+        db,
         key,
-        slug,
-        &wait_declared_entry(
-            now,
-            WAIT_KIND,
-            node,
-            OVERLORD,
-            format!("wait:{WAIT_KIND}:{node}:{now}"),
-        ),
+        &NewBlocker {
+            slug,
+            kind: BlockerKind::Wait,
+            name: WAIT_NAME,
+            target: Some(node),
+            prose: &format!("Waits for node {node} to come back online"),
+            detail: None,
+            owner: None,
+            raised_by: OVERLORD,
+            next_ts: None,
+            every_s: None,
+        },
+        now,
     )?;
-    Ok(true)
-}
-
-/// Hold every unheld `node:<name>` fact of an open ticket for which `back(name, session)` says the node is back for
-/// that session: the waits pass releases the set, and tells its session, once all its facts hold. The slugs held.
-pub fn hold_node_waits(
-    db: &Db,
-    now: f64,
-    back: impl Fn(&str, &str) -> bool,
-) -> Result<Vec<String>, Error> {
-    let rows: Vec<(String, String, String, String)> = {
-        let mut stmt = db.conn().prepare(
-            "SELECT w.workspace, w.slug, w.session, w.target FROM waits w
-               JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
-              WHERE w.kind=? AND w.held_ts IS NULL AND w.released_ts IS NULL AND s.closed_ts IS NULL
-              ORDER BY w.workspace, w.slug",
+    if fresh {
+        crate::store::history::append(
+            db.conn(),
+            key,
+            slug,
+            &wait_declared_entry(
+                now,
+                WAIT_NAME,
+                node,
+                OVERLORD,
+                format!("wait:{WAIT_NAME}:{node}:{now}"),
+            ),
         )?;
-        stmt.query_map([WAIT_KIND], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    let mut held = Vec::new();
-    for (key, slug, session, node) in rows {
-        if !back(&node, &session) {
-            continue;
-        }
-        db.conn().execute(
-            "UPDATE waits SET held_ts=?, evidence=? WHERE workspace=? AND slug=? AND session=? AND kind=? AND target=?",
-            rusqlite::params![now, format!("node {node} is back"), key, slug, session, WAIT_KIND, node],
-        )?;
-        held.push(slug);
     }
-    Ok(held)
+    Ok(fresh)
 }
 
-/// Drop the wait sets of every open ticket `session` holds: the user failed it. How many waits went.
+/// End the `node-online` cards of every open ticket `session` holds: the user failed it. How many cards went.
 pub fn drop_waits(db: &Db, session: &str, node: &str, now: f64) -> Result<usize, Error> {
     let mut dropped = 0;
     for (key, slug) in open_tickets(db, session)? {
-        dropped += db.tx(|conn| -> Result<usize, Error> {
-            let gone = conn.execute(
-                "DELETE FROM waits WHERE workspace=? AND slug=? AND session=?",
-                rusqlite::params![key, slug, session],
-            )?;
-            if gone > 0 {
-                crate::store::history::append(
-                    conn,
-                    &key,
-                    &slug,
-                    &NewEntry::new(
-                        now,
-                        Kind::Unblocked,
-                        Tier::Routine,
-                        &format!(
-                            "The user failed {session}, parked on node {node}: its wait is dropped."
-                        ),
-                        format!("wait-fail:{session}:{now}"),
-                    ),
-                )?;
+        let mut gone = 0;
+        for card in blockers::open_of(db, &key, &slug)? {
+            if card.kind == BlockerKind::Wait
+                && card.name == WAIT_NAME
+                && blockers::clear(db, &key, card.id, "user", "dropped", now)?
+            {
+                gone += 1;
             }
-            Ok(gone)
-        })?;
+        }
+        if gone > 0 {
+            crate::store::history::append(
+                db.conn(),
+                &key,
+                &slug,
+                &NewEntry::new(
+                    now,
+                    Kind::Unblocked,
+                    Tier::Routine,
+                    &format!(
+                        "The user failed {session}, parked on node {node}: its wait is dropped."
+                    ),
+                    format!("wait-fail:{session}:{now}"),
+                ),
+            )?;
+        }
+        dropped += gone;
     }
     Ok(dropped)
 }
@@ -318,15 +274,13 @@ pub struct Settled {
     pub resumed: Vec<String>,
     /// Sessions failed while their node slept, stopped on it now.
     pub stopped: Vec<String>,
-    /// Tickets whose wait set gained `node:<name>`.
+    /// Tickets that gained a `node-online` card.
     pub waiting: Vec<String>,
-    /// Tickets whose `node:<name>` fact holds now.
-    pub held: Vec<String>,
 }
 
 /// One look at the nodes: save the frames and events taken, park the sessions of the silent ones, resume those of the
-/// nodes back, stop on them what the user failed meanwhile, keep each parked session's tickets waiting on its node, and
-/// hold the `node:<name>` facts of the nodes back. A failed stop is tried again at the next look. The placements and
+/// nodes back, stop on them what the user failed meanwhile, and keep each parked session's tickets waiting on its node
+/// (a `node-online` card). A failed stop is tried again at the next look. The placements and
 /// the uplinks are read before `db` is locked: their own writes take their locks before the db's.
 pub async fn settle(links: &Links, db: &Mutex<Db>, now: f64) -> Result<Settled, Error> {
     let placed: &PlacedSessions = &links.placed;
@@ -373,25 +327,11 @@ pub async fn settle(links: &Links, db: &Mutex<Db>, now: f64) -> Result<Settled, 
         }
     }
     let views = placed.all();
-    let online: BTreeSet<String> = links
-        .live()
-        .into_iter()
-        .filter(|n| n.online)
-        .map(|n| n.name)
-        .collect();
-    let parked: BTreeSet<&str> = views
-        .iter()
-        .filter(|p| p.parked.is_some())
-        .map(|p| p.session.as_str())
-        .collect();
     let db = crate::locks::lock(db);
     for view in views.iter().filter(|p| p.parked.is_some()) {
         out.waiting
             .extend(wait_on_node(&db, &view.session, &view.node_name, now)?);
     }
-    out.held = hold_node_waits(&db, now, |node, session| {
-        online.contains(node) && !parked.contains(session)
-    })?;
     Ok(out)
 }
 
@@ -421,7 +361,8 @@ fn unlink_revoked(links: &Links, db: &Mutex<Db>) -> Result<(), Error> {
     Ok(())
 }
 
-/// The boot loop's `nodes` pass: [`settle`] on the daemon's uplinks, before the waits pass releases what it held.
+/// The boot loop's `nodes` pass: [`settle`] on the daemon's uplinks, before the blockers pass ends the cards of the nodes
+/// back.
 #[derive(Debug)]
 pub struct NodesPass {
     links: std::sync::Arc<Links>,

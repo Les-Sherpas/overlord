@@ -17,13 +17,13 @@ use crate::caller::{Caller, Gate, proven_spawned, require_session, sender_of};
 use crate::idleness::cases::{
     Case, TargetRule, check_probe, check_target, parse_datetime, parse_window,
 };
+use crate::idleness::readers::sha_in_overlord;
 use crate::idleness::records::{Clearer, may_clear};
 use crate::store::blockers::{self, BlockerKind, NewBlocker};
 use crate::store::sessions::{find_session, main_name};
 use crate::store::task_deps;
 use crate::store::task_links;
 use crate::store::tickets::{open_of_session, record_of};
-use crate::swarm::waits::sha_in_overlord;
 
 /// Who is calling, and whether that caller may declare for any slug.
 struct Actor {

@@ -5,11 +5,14 @@
 use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::json::js_trim;
+use overlord_core::version::RELEASE_REPO;
 use overlord_db::Db;
 use serde::Deserialize;
 
+use crate::github_app::daemon::{DaemonGithub, GhAuth};
 use crate::merge::gh::{Env, call_with};
 use crate::store::tickets::open_of_session;
+use crate::upgrade::release;
 
 /// Where the checks on a commit stand.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +166,84 @@ pub fn reviewer_head(db: &Db, key: &str, session: &str) -> Result<Option<String>
         .into_iter()
         .next()
         .map(|t| t.slug))
+}
+
+/// Whether Les-Sherpas/overlord has `sha` as a commit (GitHub's commits API), read as `app` first when given: the only
+/// shas an `overlord-live` card can ever see.
+pub fn sha_in_overlord(exec: &dyn Exec, app: Option<&GhAuth>, sha: &str) -> bool {
+    release::commit_exists(exec, app, sha)
+}
+
+/// A 7 to 40 hex digit commit sha (any case).
+pub fn is_sha(text: &str) -> bool {
+    (7..=40).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "TS's `^[^/]+\\.md$` is case-sensitive"
+)]
+/// Files no deploy carries: tests, docs, CI and lint config.
+fn runs_nowhere(file: &str) -> bool {
+    ["test/", "tests/", "docs/", ".github/"]
+        .iter()
+        .any(|dir| file.starts_with(dir))
+        || (file.ends_with(".md") && !file.contains('/'))
+        || file.ends_with(".test.ts")
+        || file.ends_with(".test.tsx")
+        || file == ".gitignore"
+        || file == "biome.jsonc"
+}
+
+/// Where an overlord commit runs once merged (`ship.ts`'s `classify`): `none` when it only changes files no deploy
+/// carries, else the installed image.
+fn ships_in_image(files: &[String]) -> bool {
+    !files.iter().all(|file| runs_nowhere(file))
+}
+
+/// Where a commit runs: the commit the installed release was built from (`ShipDeps`), read once per pass; GitHub
+/// answers what a commit changes and whether that commit is in it, read as overlordd's GitHub App when it is installed
+/// on overlord's repository, else with the tokens `env` gives.
+#[derive(Debug, Clone)]
+pub(crate) struct Ship {
+    pin: Option<String>,
+    app: Option<GhAuth>,
+}
+
+impl Ship {
+    pub(crate) async fn of(env: &overlord_core::Env, github: &DaemonGithub) -> Ship {
+        let app = match github.app_auth(RELEASE_REPO).await {
+            Ok(app) => app,
+            Err(e) => {
+                tracing::info!("idleness: GitHub App: {}", e.message());
+                None
+            }
+        };
+        Ship {
+            pin: overlord_core::version::read_pin(&overlord_core::version::version_file(env))
+                .commit,
+            app,
+        }
+    }
+
+    /// Whether `sha` runs where it ships: an image commit once the installed release contains it (GitHub's compare
+    /// of `sha` with the installed commit), anything else at once.
+    fn runs_at(&self, exec: &dyn Exec, image: bool, sha: &str) -> bool {
+        if !image {
+            return true;
+        }
+        let Some(pin) = &self.pin else {
+            return false;
+        };
+        release::contains(exec, self.app.as_ref(), pin, sha) == Some(true)
+    }
+
+    /// Whether an overlord commit runs where it ships; none when GitHub cannot say what it changes. Blocking: GitHub
+    /// is asked through `exec`.
+    pub(crate) fn sha_live(&self, exec: &dyn Exec, sha: &str) -> Option<bool> {
+        let files = release::files_of(exec, self.app.as_ref(), sha)?;
+        Some(self.runs_at(exec, ships_in_image(&files), sha))
+    }
 }
 
 #[cfg(test)]

@@ -59,7 +59,6 @@ pub fn access_of(path: &str) -> Option<Access> {
 
         "subject note"
         | "subject close"
-        | "subject wait"
         | "subject depend"
         | "subject block"
         | "subject block-rule"

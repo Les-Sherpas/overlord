@@ -99,7 +99,7 @@ const COLUMNS_W: &str = "w.slug, w.state, w.session_file, w.cursor, w.model, w.e
 
 /// Whether a session is on the ticket `s` (a `subjects` row under that alias), as 0 or 1: open, held, started (no
 /// start prompt still waiting in `pending_brief`), the oldest open ticket of its session (the one it runs, the rest
-/// wait behind it: `store::capacity`), and not parked on a wait its session declared and overlord has not released.
+/// wait behind it: `store::capacity`), and not stopped on an open task link or `wait`/`parked` Blockers card.
 const ON_SQL: &str = concat!(
     "CASE WHEN ",
     held_open_ticket_sql!(),
@@ -107,9 +107,11 @@ const ON_SQL: &str = concat!(
        ",
     head_ticket_sql!(),
     "
-       AND NOT EXISTS (SELECT 1 FROM waits p
-                        WHERE p.workspace = s.workspace AND p.slug = s.slug AND p.session = s.session
-                          AND p.released_ts IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM blockers p
+                        WHERE p.workspace = s.workspace AND p.slug = s.slug AND p.kind IN ('wait', 'parked')
+                          AND p.cleared_ts IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM task_deps d
+                        WHERE d.workspace = s.workspace AND d.slug = s.slug AND d.resolved_ts IS NULL)
      ELSE 0 END"
 );
 
@@ -738,8 +740,8 @@ mod tests {
     fn park(db: &Db, slug: &str, name: &str) {
         db.conn()
             .execute(
-                "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts)
-                 VALUES (?, ?, ?, 'merged', 'o/r#1', ?)",
+                "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts)
+                 VALUES (?, ?, 'wait', 'outside-pr-merged', 'o/r#1', 'Waits for o/r#1 to merge', ?, ?)",
                 rusqlite::params![KEY, slug, name, T0],
             )
             .unwrap();
@@ -748,7 +750,7 @@ mod tests {
     fn release(db: &Db, slug: &str) {
         db.conn()
             .execute(
-                "UPDATE waits SET released_ts=? WHERE workspace=? AND slug=?",
+                "UPDATE blockers SET cleared_ts=? WHERE workspace=? AND slug=?",
                 rusqlite::params![T0, KEY, slug],
             )
             .unwrap();

@@ -344,7 +344,7 @@ Invariants:
 | Replay of a frame | `id` and `seq` per node; duplicates dropped; a sealed message replayed or reordered on the wire closes the connection |
 | Two machines write one worktree | Single-writer lease with epoch; stale epoch refused |
 | A prompt in a node's target content asks the central to do something | Content is data: no free-text parsing, approvals gate every machine change |
-| Node offline mid-task | The session is parked at its last `event` seq; the ticket waits (`subject_wait` on `node:<name>`); no automatic move of a live session. The user chooses: wait, move to the server (replica move), or fail. Default: wait |
+| Node offline mid-task | The session is parked at its last `event` seq; the ticket waits (a `node-online` Blockers card); no automatic move of a live session. The user chooses: wait, move to the server (replica move), or fail. Default: wait |
 | Central unreachable | Nodes keep their sessions running (their omp is local). Events go to a local outbox (`nodes.outbox.max_bytes`, 256 MiB); on reconnect the node replays from the central's last ack. Merge slots and board update wait for the central; a node session can only write to its replica, never merge |
 | Clock skew | Ordering uses `seq`, not time. Times are display only |
 | Disk full on a node | `load` reports free disk; placement skips a node under 5 GiB free |

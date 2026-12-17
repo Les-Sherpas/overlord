@@ -121,7 +121,7 @@ pub const NUDGE_KIND: &str = "nudge";
 pub enum DueKind {
     #[serde(rename = "stuck")]
     Stuck,
-    /// Its pull request's head has been red past `supervisor.ci-red-minutes` with its session idle or waiting: the
+    /// Its pull request's head has been red past `supervisor.ci-red-minutes` with its session idle: the
     /// session is nudged once, naming the failed checks.
     #[serde(rename = "ci-red-nudge")]
     CiRedNudge,
@@ -212,10 +212,6 @@ pub struct Ticket {
     pub id: Option<String>,
     pub slug: String,
     pub title: String,
-    /// A wait its session declared, still open: nothing is due on it.
-    pub waiting: bool,
-    /// Seconds its session has waited on the main session's answer (an open `main` wait); null otherwise.
-    pub main_wait_s: Option<i64>,
     pub session: String,
     /// Its head's failed checks once no check still runs; never on the wire.
     #[serde(skip)]
@@ -256,9 +252,6 @@ struct Row {
     created_ts: f64,
     /// Its newest link's pull request number.
     pr: Option<i64>,
-    waiting: bool,
-    wait_released_ts: Option<f64>,
-    main_wait_ts: Option<f64>,
     /// The newest live slot's (`ready` or `called`) state and note.
     merge_state: Option<String>,
     merge_note: Option<String>,
@@ -341,7 +334,7 @@ fn derive(row: &Row, reading: &Reading<'_>) -> Derived {
         idle: if reading.live == Some(LiveState::Idle) {
             age(
                 reading.now,
-                latest(&[reading.activity, Some(row.created_ts), row.wait_released_ts]),
+                latest(&[reading.activity, Some(row.created_ts)]),
             )
         } else {
             None
@@ -391,14 +384,14 @@ fn stuck_due(row: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due>
         })
 }
 
-/// The ci-red nudge, then its one escalation. Due only while the session is idle or waiting: a session that works on a
+/// The ci-red nudge, then its one escalation. Due only while the session is idle: a session that works on a
 /// red head is left alone.
 fn ci_red_due(row: &Row, reading: &Reading<'_>) -> Option<Due> {
     if row.covered {
         return None;
     }
     let ci = row.ci_red.as_ref()?;
-    let unattended = row.waiting || reading.live == Some(LiveState::Idle);
+    let unattended = reading.live == Some(LiveState::Idle);
     if row.merged != Merged::No || !unattended || reading.now - ci.since < reading.ci_red {
         return None;
     }
@@ -453,8 +446,6 @@ fn ticket(row: Row, reading: &Reading<'_>) -> Ticket {
         id: row.id,
         slug: row.slug,
         title: row.title,
-        waiting: row.waiting,
-        main_wait_s: age(reading.now, row.main_wait_ts),
         session: row.session,
         ci_red: row.ci_red.map(|c| CiRedFact {
             red_s: js_round(reading.now - c.since),
@@ -475,12 +466,6 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
          SELECT s.id AS id, s.slug AS slug, s.title AS title, s.session AS session, s.created_ts AS created_ts,
                 (SELECT l.pr FROM task_links l WHERE l.workspace=s.workspace AND l.slug=s.slug AND l.pr IS NOT NULL
                   ORDER BY l.link_id DESC LIMIT 1) AS pr,
-                EXISTS (SELECT 1 FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug AND w.session=s.session
-                        AND w.released_ts IS NULL) AS waiting,
-                (SELECT MAX(w.released_ts) FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug
-                        AND w.session=s.session) AS wait_released_ts,
-                (SELECT w.declared_ts FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug
-                        AND w.session=s.session AND w.kind='main' AND w.held_ts IS NULL) AS main_wait_ts,
                 q.state AS merge_state, q.note AS merge_note, q.head_sha AS ready_sha, q.progress_ts AS ready_ts,
                 {NEWEST_LINK_MERGED_BY_SLOT_SQL} AS pr_merged,
                 {MERGED_TS_SQL} IS NOT NULL AND NOT {HAS_OPEN_PR_SQL} AND NOT {live_slot} AS every_merged,
@@ -500,9 +485,6 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                 session: r.get("session")?,
                 created_ts: r.get("created_ts")?,
                 pr: r.get("pr")?,
-                waiting: r.get("waiting")?,
-                wait_released_ts: r.get("wait_released_ts")?,
-                main_wait_ts: r.get("main_wait_ts")?,
                 merge_state: r.get("merge_state")?,
                 merge_note: r.get("merge_note")?,
                 ready_sha: r.get("ready_sha")?,

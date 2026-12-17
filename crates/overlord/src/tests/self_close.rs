@@ -284,7 +284,7 @@ async fn a_merged_ticket_stays_open_while_its_session_works_or_anything_still_re
         "UPDATE blockers SET cleared_ts=?, cleared_by='Lead', outcome='cleared' WHERE workspace=?",
         rusqlite::params![T0 + 4000.0, KEY],
     );
-    // A task link, an open ask, or a `subject_wait` open on it.
+    // A task link, an open ask, or an open blocker card on it.
     fx.ticket("other", "Ann", T0);
     fx.sql(
         "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts) VALUES (?, 'busy', 'other', 'r', 'Ann', ?)",
@@ -296,7 +296,7 @@ async fn a_merged_ticket_stays_open_while_its_session_works_or_anything_still_re
         rusqlite::params![KEY],
     );
     fx.sql(
-        "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES (?, 'busy', 'Ann', 'merged', 'o/r#9', ?)",
+        "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts) VALUES (?, 'busy', 'wait', 'outside-pr-merged', 'o/r#9', 'Waits for o/r#9 to merge', 'Ann', ?)",
         rusqlite::params![KEY, T0 + 10.0],
     );
     assert_eq!(fx.close(T0 + 7200.0).await, NONE);
@@ -304,7 +304,7 @@ async fn a_merged_ticket_stays_open_while_its_session_works_or_anything_still_re
     assert!(!fx.retired("Ann"));
     // Nothing left: it closes.
     fx.sql(
-        "DELETE FROM waits WHERE workspace=?",
+        "DELETE FROM blockers WHERE workspace=?",
         rusqlite::params![KEY],
     );
     assert_eq!(fx.close(T0 + 7300.0).await, ["busy"]);

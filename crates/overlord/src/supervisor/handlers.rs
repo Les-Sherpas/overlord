@@ -20,7 +20,7 @@ use crate::rpc::Backend;
 use crate::session_host::RpcHost;
 use crate::swarm::start::settle_sessions;
 
-/// `supervisor.pass`: one set of session tails read for the whole workspace: incidents, answered waits and the due pushes;
+/// `supervisor.pass`: one set of session tails read for the whole workspace: incidents, stagnation and the due pushes;
 /// then each idle session settled (`swarm::start::settle_sessions`): a waiting ticket started, a session between
 /// tickets moved home. Payload `{key}`; the pass's outcome, with `settled` the steps taken.
 pub async fn supervisor_pass(

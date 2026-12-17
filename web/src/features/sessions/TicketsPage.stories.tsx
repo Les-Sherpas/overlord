@@ -246,8 +246,8 @@ const HELD_SNAPSHOT: Snapshot = snapshotOf({
     subjects: fixture.table.subjects.flatMap((s): Record<string, unknown>[] => {
       if (s.slug === "docs-sweep") {
         const waiting = {
-          detail: "Its session declared a wait on #887 merging.",
-          kind: "wait",
+          detail: "A card holds it for #887 to merge.",
+          kind: "blocker",
           text: "Waiting on #887 to merge",
         };
         return [{ ...s, waiting, watcher: held(0.95) }];
@@ -881,40 +881,6 @@ function panelWith(state: Record<string, unknown> | null): Story {
     },
   };
 }
-
-/** A ticket waiting on a pin that asks the user: the fact, the note's title, then its Markdown body as a block. */
-export const TicketPanelWaitingOnAPinNote: Story = {
-  args: {
-    initial: "fix-login",
-    snapshot: snapshotOf({
-      ...fixture,
-      table: {
-        ...fixture.table,
-        subjects: fixture.table.subjects.map((s) =>
-          s.slug === "fix-login"
-            ? {
-                ...s,
-                alerts: [{ detail: "idle since 09:00", kind: "stall", since: null }],
-                waiting: {
-                  detail: "A pin tied to it waits on you.",
-                  kind: "question",
-                  note: "Mac VM pool: nearly done (FloppySagan, DappledFeynman)",
-                  note_body:
-                    "- ✅ PR #9 merged\n- Run `just check` on the pool, then pick the image\n  - nested: [the plan](https://example.com/plan)",
-                  text: "Waiting on you",
-                },
-              }
-            : s,
-        ),
-      },
-    }),
-  },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByText("✅ PR #9 merged")).toBeVisible();
-    await expect(canvas.getByText("Waiting on you")).toBeVisible();
-  },
-};
 
 /** A waiting state: before → now, then what it waits on, after the colon. */
 export const TicketPanelWaiting: Story = panelWith({

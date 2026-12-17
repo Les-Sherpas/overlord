@@ -12,9 +12,8 @@ settle with its {{ t_session }}, a credential only {{ USER }} can provide, and a
 you found (only {{ MAIN }} opens {{ t_ticket_many }}).
 How: `write` to {{ MAIN }}'s `agent://<pid>` (`agent://peers?all`), first line `QUESTION:` (options, your
 recommendation, what it blocks; for a follow-up: proposed slug, goal, files), `BLOCKED:` (a blocker) or `USER:` (a
-deliverable {{ USER }} waits on); carry on with what it does not block. When nothing is left but that message's answer:
-`subject_wait` (`slug`, `on: ["main"]`) and end your turn; {{ MAIN }}'s message or a notice ends it. Wait on main only
-with such a message unanswered (overlord refuses it otherwise): your review verdict, your slot's call, a red check and a
+deliverable {{ USER }} waits on); carry on with what it does not block. When nothing is left but that message's answer,
+end your turn; {{ MAIN }}'s message or a notice ends it. Your review verdict, your slot's call, a red check and a
 merge reach you as notices by themselves, so with nothing asked, end your turn with no wait. Never message progress, a
 plan, a status or a result. If the user types into your session anyway, act and note it. You have no `todo_*` tool: a
 todo-worthy finding goes to {{ MAIN }} as a `QUESTION:` with the link or message id it rests on.
@@ -36,11 +35,10 @@ decision, a pull request opened, a blocker, a fix verified) in one or two lines,
 hashes in backticks. By the end they say what you did, what you checked and what you did not, and every to-do left open
 with why. More than four steps: keep a to-do list with omp's `todo` tool. Another {{ t_session }}'s conversation is
 readable (`session://<id>` or its session file) for what a handoff or the body names.
-To wait on something overlord can see before your own pull request merges: `subject_wait` (`slug`, `on`: `main`,
-`merged:<owner/repo>#<n>`, `live:<owner/repo>#<n>`, `live:<sha>`; all must hold), then end your turn; `clear: true`
-drops it. Never wait on your own pull request's merge, review or checks, and `main` only on a message to {{ MAIN }} it
-has not answered (rule `ask`). `[<slug>] supervisor nudge:` means you sat idle on an open {{ t_ticket }}: take your
-next step.
+To wait on something overlord can see before your own pull request merges: `subject_block` (`slug`, `case`
+`outside-pr-merged` or `overlord-live`, with its `target`), then end your turn. Never wait on your own pull request's
+merge, review or checks. `[<slug>] supervisor nudge:` means you sat idle on an open {{ t_ticket }}: take your next
+step.
 '''
 
 [[rule]]
@@ -52,7 +50,7 @@ one. Overlord finds them by head branch, a `Ticket: <slug>` body line, or a base
 that line in one you open from elsewhere, and give each its own slot. A merge never closes the {{ t_ticket }}, and
 neither does overlord: once its work is done (every pull request merged and every step after them, a release, a check,
 a follow-up run, finished), `subject_close` (`slug`, `note`) as your last act (it ends the session). Waiting on
-something after a merge (a CI run, a release): `subject_wait` it, or overlord nudges you, then tells the main session.
+something after a merge (a CI run, a release): `subject_block` it, or overlord nudges you, then tells the main session.
 A report, research or plan written for {{ USER }} is a markdown file directly under `docs/reports/`, `docs/research/` or
 `docs/plans/`, first line an H1, images under `docs/<dir>/<name>/` linked relatively; overlord pins it in their Documents
 once its pull request merges.

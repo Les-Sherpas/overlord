@@ -21,8 +21,7 @@ use overlord_node_proto::{
 };
 
 use super::{
-    OfflineChoice, ParkReason, Parked, Sweep, drop_waits, hold_node_waits, settle, sweep,
-    wait_on_node,
+    OfflineChoice, ParkReason, Parked, Sweep, WAIT_NAME, drop_waits, settle, sweep, wait_on_node,
 };
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
@@ -32,7 +31,7 @@ use crate::node::registry::revoke;
 use crate::node::wire::Wire;
 use crate::rpc::backend::Backend;
 use crate::rpc::remote::RemoteBackend;
-use crate::swarm::waits::{declare_wait, parse_fact, waits_of};
+use crate::store::blockers::{self, BlockerKind};
 
 const LAPTOP: &str = "laptop-work-fpwffdbk";
 const KEY: &str = "/w";
@@ -82,17 +81,23 @@ fn parked_row(db: &Db, session: &str) {
         .unwrap();
 }
 
-/// `(kind, target, held)` of `slug`'s waits.
-fn waits(db: &Mutex<Db>, slug: &str) -> Vec<(String, String, bool)> {
-    waits_of(&db.lock().unwrap(), KEY, slug)
+/// `(name, target)` of `slug`'s open `wait` cards.
+fn waits(db: &Mutex<Db>, slug: &str) -> Vec<(String, String)> {
+    open_waits(&db.lock().unwrap(), slug)
+}
+
+fn open_waits(db: &Db, slug: &str) -> Vec<(String, String)> {
+    blockers::open_of(db, KEY, slug)
         .unwrap()
         .into_iter()
-        .map(|w| (w.kind, w.target, w.held.is_some()))
+        .filter(|c| c.kind == BlockerKind::Wait)
+        .map(|c| (c.name, c.target.unwrap_or_default()))
         .collect()
 }
 
-fn node_wait(held: bool) -> (String, String, bool) {
-    ("node".to_owned(), LAPTOP.to_owned(), held)
+/// The `node-online` card on the laptop; the engine (`idleness::engine`), not the nodes pass, ends it.
+fn node_wait() -> (String, String) {
+    (WAIT_NAME.to_owned(), LAPTOP.to_owned())
 }
 
 fn status(running: bool) -> SessionStatus {
@@ -369,7 +374,7 @@ async fn a_silent_node_parks_its_sessions_and_its_tickets_wait_then_it_resumes_f
         (parked.reason, parked.choice, parked.events_through),
         (ParkReason::Silent, OfflineChoice::Wait, 2)
     );
-    assert_eq!(waits(&central.db, "t"), [node_wait(false)]);
+    assert_eq!(waits(&central.db, "t"), [node_wait()]);
     // Parked: no frame leaves for it, and the refusal names the choice.
     let remote = RemoteBackend::new(Arc::clone(&central.links));
     let refused = remote.notify("S", "hi").await.unwrap_err();
@@ -380,7 +385,7 @@ async fn a_silent_node_parks_its_sessions_and_its_tickets_wait_then_it_resumes_f
     assert_eq!(remote.parked("S"), Some(parked));
     // Another look changes nothing, and declares nothing twice.
     let again = central.settle().await;
-    assert!(again.parked.is_empty() && again.waiting.is_empty() && again.held.is_empty());
+    assert!(again.parked.is_empty() && again.waiting.is_empty());
 
     // It wakes: the central's ack names the last frame it took, so the node replays only what came after.
     let (mut node, through) = central.connect(identity).await;
@@ -405,16 +410,13 @@ async fn a_silent_node_parks_its_sessions_and_its_tickets_wait_then_it_resumes_f
     node.take(8, load()).await;
     let out = central.settle().await;
     assert_eq!(out.resumed, ["S"]);
-    assert_eq!(out.held, ["t"]);
     let view = central.links.placed.get("S").unwrap();
     assert_eq!(view.parked, None);
-    assert_eq!(waits(&central.db, "t"), [node_wait(true)]);
-    let evidence = waits_of(&central.db.lock().unwrap(), KEY, "t").unwrap()[0]
-        .evidence
-        .clone();
-    assert_eq!(
-        evidence.as_deref(),
-        Some("node laptop-work-fpwffdbk is back")
+    // Resumed: the card stays for the engine, which ends it once it reads the node online.
+    assert_eq!(waits(&central.db, "t"), [node_wait()]);
+    assert!(
+        central.settle().await.waiting.is_empty(),
+        "no card raised for a resumed session"
     );
 }
 
@@ -445,8 +447,8 @@ async fn a_revoked_node_s_sessions_are_parked_and_never_resume_until_the_user_fa
     let (mut fresh, _) = central.connect(&again).await;
     fresh.online(1).await;
     let out = central.settle().await;
-    assert!(out.resumed.is_empty() && out.held.is_empty(), "{out:?}");
-    assert_eq!(waits(&central.db, "t"), [node_wait(false)]);
+    assert!(out.resumed.is_empty() && out.waiting.is_empty(), "{out:?}");
+    assert_eq!(waits(&central.db, "t"), [node_wait()]);
 
     let refused = central
         .links
@@ -537,77 +539,36 @@ async fn a_session_failed_while_its_node_sleeps_is_stopped_there_once_it_is_back
 }
 
 #[test]
-fn the_node_fact_joins_an_open_wait_set_and_replaces_a_released_one_once_told() {
+fn a_parked_session_s_open_tickets_each_gain_one_card_raised_again_once_it_ended() {
     let db = testdb();
     ticket(&db, "open", "S");
-    ticket(&db, "done", "S");
-    ticket(&db, "untold", "S");
+    ticket(&db, "other", "S");
     ticket(&db, "closed", "S");
-    parked_row(&db, "S");
     db.conn()
         .execute("UPDATE subjects SET closed_ts=2 WHERE slug='closed'", [])
         .unwrap();
-    let merged = |slug: &str, released: Option<f64>, woken: Option<f64>| {
-        db.conn()
-            .execute(
-                "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts, held_ts, released_ts, woken_ts)
-                 VALUES (?1, ?2, 'S', 'merged', 'https://github.com/o/r/pull/7', 1, ?3, ?3, ?4)",
-                rusqlite::params![KEY, slug, released, woken],
-            )
-            .unwrap();
-    };
-    merged("open", None, None);
-    merged("done", Some(5.0), Some(5.0));
-    // Released, its notice not delivered yet: the waits pass tells it again, so it stays as it is.
-    merged("untold", Some(5.0), None);
-    let mut declared = wait_on_node(&db, "S", LAPTOP, 10.0).unwrap();
-    declared.sort();
-    assert_eq!(declared, ["done", "open"]);
-    let kinds = |slug: &str| -> Vec<String> {
-        waits_of(&db, KEY, slug)
-            .unwrap()
-            .into_iter()
-            .map(|w| w.kind)
-            .collect()
-    };
-    assert_eq!(kinds("open"), ["merged", "node"]);
-    assert_eq!(kinds("done"), ["node"]);
-    assert_eq!(kinds("untold"), ["merged"]);
-    assert_eq!(kinds("closed"), Vec::<String>::new());
-    // Held once, then the node goes silent again: the fact is unheld, not declared twice.
-    assert_eq!(hold_node_waits(&db, 11.0, |_, _| true).unwrap().len(), 2);
+    // Not parked: nothing.
     assert_eq!(
-        wait_on_node(&db, "S", LAPTOP, 12.0).unwrap(),
+        wait_on_node(&db, "S", LAPTOP, 5.0).unwrap(),
         Vec::<String>::new()
     );
-    assert!(
-        waits_of(&db, KEY, "done").unwrap()[0].held.is_none(),
-        "unheld while its node is silent again"
-    );
-    // A node that is not back holds nothing.
+    parked_row(&db, "S");
     assert_eq!(
-        hold_node_waits(&db, 13.0, |_, _| false).unwrap(),
+        wait_on_node(&db, "S", LAPTOP, 10.0).unwrap(),
+        ["open", "other"]
+    );
+    assert_eq!(open_waits(&db, "open"), [node_wait()]);
+    assert_eq!(open_waits(&db, "closed"), Vec::<(String, String)>::new());
+    // Another look raises nothing twice.
+    assert_eq!(
+        wait_on_node(&db, "S", LAPTOP, 11.0).unwrap(),
         Vec::<String>::new()
     );
-}
-
-#[test]
-fn a_session_may_wait_on_an_enrolled_node_only() {
-    let db = testdb();
-    enrolled(&db);
-    ticket(&db, "t", "S");
-    let fact = parse_fact(&format!("node:{LAPTOP}"), None).unwrap();
-    assert_eq!((fact.kind, fact.target.as_str()), ("node", LAPTOP));
-    assert!(parse_fact("node:Not A Host", None).is_err());
-    let no_sha = |_: &str| false;
-    let waits = declare_wait(&db, KEY, "t", "S", &[fact], 5.0, &no_sha).unwrap();
-    assert_eq!(waits[0].kind, "node");
-    let unknown = parse_fact("node:build-box", None).unwrap();
-    let refused = declare_wait(&db, KEY, "t", "S", &[unknown], 6.0, &no_sha).unwrap_err();
-    assert!(
-        refused.message().contains("no node of that name"),
-        "{refused:?}"
-    );
+    // Ended (the node came back), then silent again: a new card.
+    let card = blockers::open_of(&db, KEY, "open").unwrap()[0].id;
+    blockers::clear(&db, KEY, card, "overlord", "online", 12.0).unwrap();
+    assert_eq!(wait_on_node(&db, "S", LAPTOP, 13.0).unwrap(), ["open"]);
+    assert_eq!(open_waits(&db, "open"), [node_wait()]);
 }
 
 #[test]
@@ -643,25 +604,8 @@ fn worker(db: &Db, name: &str) {
     .unwrap();
 }
 
-/// `(session, kind, target)` of `slug`'s waits.
-fn wait_holders(db: &Mutex<Db>, slug: &str) -> Vec<(String, String, String)> {
-    let db = db.lock().unwrap();
-    let mut stmt = db
-        .conn()
-        .prepare(
-            "SELECT session, kind, target FROM waits WHERE workspace=? AND slug=? ORDER BY kind",
-        )
-        .unwrap();
-    stmt.query_map(rusqlite::params![KEY, slug], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-    })
-    .unwrap()
-    .collect::<rusqlite::Result<_>>()
-    .unwrap()
-}
-
-/// A ticket that changes hands keeps the nodes pass running: a wait row its earlier holder left on the same node fact
-/// (a parked session's, or a local holder's own `node:<name>`) gives way to the new holder's.
+/// A ticket that changes hands keeps the nodes pass running: the `node-online` card its earlier holder's park raised
+/// (or one a holder raised itself) is the ticket's, so the new parked holder keeps it rather than raising a second.
 #[tokio::test]
 async fn a_ticket_handed_to_another_parked_session_waits_for_its_new_holder_and_the_pass_goes_on() {
     let central = Central::new();
@@ -672,12 +616,24 @@ async fn a_ticket_handed_to_another_parked_session_waits_for_its_new_holder_and_
         worker(&db, "A");
         worker(&db, "B");
         crate::store::tickets::assign(&db, KEY, "t", "A", 2.0).unwrap();
-        db.conn()
-            .execute(
-                "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES (?, 'u', 'Lead', 'node', ?, 2)",
-                rusqlite::params![KEY, LAPTOP],
-            )
-            .unwrap();
+        blockers::raise(
+            &db,
+            KEY,
+            &blockers::NewBlocker {
+                slug: "u",
+                kind: BlockerKind::Wait,
+                name: WAIT_NAME,
+                target: Some(LAPTOP),
+                prose: "Waits for the laptop",
+                detail: None,
+                owner: None,
+                raised_by: "Lead",
+                next_ts: None,
+                every_s: None,
+            },
+            2.0,
+        )
+        .unwrap();
     }
     let identity = &central.identity;
     let (mut node, _) = central.connect(identity).await;
@@ -708,11 +664,10 @@ async fn a_ticket_handed_to_another_parked_session_waits_for_its_new_holder_and_
     let out = settle(&central.links, &central.db, central.now())
         .await
         .expect("a row an earlier holder left never fails the pass");
-    assert_eq!(out.waiting, ["t", "u"]);
-    let laptop_wait =
-        |session: &str| vec![(session.to_owned(), "node".to_owned(), LAPTOP.to_owned())];
-    assert_eq!(wait_holders(&central.db, "t"), laptop_wait("B"));
-    assert_eq!(wait_holders(&central.db, "u"), laptop_wait("B"));
+    // A card names no session: the new holder's tickets keep the one they hold.
+    assert!(out.waiting.is_empty(), "{out:?}");
+    assert_eq!(waits(&central.db, "t"), [node_wait()]);
+    assert_eq!(waits(&central.db, "u"), [node_wait()]);
 }
 
 /// `node revoke` run where overlordd's session host is not at hand, while the node is away: the uplink that would cut it
@@ -781,7 +736,7 @@ async fn a_restarted_central_still_holds_its_node_s_session_parked_and_takes_its
     assert_eq!(view.status.unwrap().pid, Some(4242));
     assert_eq!(view.node, *central.identity.node());
     assert_eq!(central.settle().await, super::Settled::default());
-    assert_eq!(waits(&central.db, "t"), [node_wait(false)]);
+    assert_eq!(waits(&central.db, "t"), [node_wait()]);
 
     let (mut node, through) = central.connect(&central.identity).await;
     assert_eq!(
@@ -808,15 +763,12 @@ async fn a_restarted_central_still_holds_its_node_s_session_parked_and_takes_its
     assert!(!running(&central), "event 3 is new: taken");
     node.take(8, load()).await;
     let out = central.settle().await;
-    assert_eq!(
-        (out.resumed, out.held),
-        (vec!["S".to_owned()], vec!["t".to_owned()])
-    );
+    assert_eq!(out.resumed, ["S"]);
     assert_eq!(central.links.placed.get("S").unwrap().parked, None);
 }
 
-/// The user fails a parked session after a nodes pass read the placements and before it wrote the waits: the pass
-/// reads the session's row again inside its write and gives the ticket no wait back.
+/// The user fails a parked session after a nodes pass read the placements and before it raised the cards: the pass
+/// reads the session's row again and gives the ticket no card back.
 #[tokio::test]
 async fn a_fail_made_while_the_nodes_pass_runs_never_gets_its_wait_back() {
     let central = Central::new();

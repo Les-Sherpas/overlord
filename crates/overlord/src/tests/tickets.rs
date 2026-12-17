@@ -21,7 +21,6 @@ use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::swarm::Swarm;
 use crate::swarm::table::render_table;
 use crate::swarm::tickets::{CloseHook, TicketHooks};
-use crate::swarm::waits::waits_of;
 use overlord_core::levels::Level;
 use overlord_core::{Env, Error, FixedClock};
 use overlord_db::{Db, testdb};
@@ -288,7 +287,7 @@ fn a_deleted_ticket_takes_the_rows_that_name_its_slug_with_it() {
             "INSERT INTO subject_notes (workspace, slug, session, text, ts) VALUES ('/test/workspace', 'reused', 'Ann', 'old note', 1);
              INSERT INTO subject_alerts (workspace, slug, kind, since_ts, detail, opened_ts) VALUES ('/test/workspace', 'reused', 'stall', 1, '', 1);
              INSERT INTO idle_watches (workspace, session, slug) VALUES ('/test/workspace', 'Ann', 'reused');
-             INSERT INTO waits (workspace, slug, session, kind, declared_ts) VALUES ('/test/workspace', 'reused', 'Ann', 'main', 1);
+             INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts) VALUES ('/test/workspace', 'reused', 'parked', 'parked', 'x', 'Ann', 1);
              INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts) VALUES ('/test/workspace', 'reused', 'o/r', 1, 'open', 'branch', 1);
              INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
                VALUES ('/test/workspace', 1, 'o/r', 'main', 'reused', 'Ann', 'ordered', 1, 1);",
@@ -307,7 +306,7 @@ fn a_deleted_ticket_takes_the_rows_that_name_its_slug_with_it() {
         "subject_notes",
         "subject_alerts",
         "idle_watches",
-        "waits",
+        "blockers",
         "task_links",
         "merge_slot",
     ] {
@@ -318,7 +317,7 @@ fn a_deleted_ticket_takes_the_rows_that_name_its_slug_with_it() {
         "subject_notes",
         "subject_alerts",
         "idle_watches",
-        "waits",
+        "blockers",
         "task_links",
         "merge_slot",
     ] {
@@ -520,33 +519,6 @@ fn the_table_shows_open_tickets_and_idle_sessions() {
     assert_eq!(
         render_table(&empty, KEY, false, T0).unwrap(),
         "Workspace `/test/workspace`, main Lead\n\nNo open subjects.\n\nIdle: Ann (p1), Bob (p2)"
-    );
-}
-
-#[test]
-fn waits_are_read_by_kind_then_target_with_iso_times() {
-    let db = base_db();
-    add(&db, "s1", Some("Ann"), T0);
-    for (kind, target, held) in [
-        ("merged", "https://github.com/o/r/pull/2", None),
-        ("live", "https://github.com/o/r/pull/1", Some(T0 + 5.0)),
-    ] {
-        db.conn()
-            .execute(
-                "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts, held_ts) VALUES (?,?,?,?,?,?,?)",
-                rusqlite::params![KEY, "s1", "Ann", kind, target, T0, held],
-            )
-            .unwrap();
-    }
-    let waits = serde_json::to_value(waits_of(&db, KEY, "s1").unwrap()).unwrap();
-    assert_eq!(
-        waits,
-        json!([
-            { "declared": "2027-01-15T08:00:00Z", "evidence": null, "held": "2027-01-15T08:00:05Z", "kind": "live",
-              "released": null, "target": "https://github.com/o/r/pull/1", "woken": null },
-            { "declared": "2027-01-15T08:00:00Z", "evidence": null, "held": null, "kind": "merged",
-              "released": null, "target": "https://github.com/o/r/pull/2", "woken": null },
-        ])
     );
 }
 

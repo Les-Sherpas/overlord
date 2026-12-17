@@ -113,8 +113,8 @@ Dependency legend: `after T1` means the ticket needs T1's types or tables.
 
 ## T10. Offline and reconcile
 
-- Files: `crates/overlord/src/node/offline.rs`; the ticket wait on `node:<name>` in `crates/overlord/src/vigie/`-style
-  wait facts (reuse the existing `subject_wait` mechanism; no new wait kind).
+- Files: `crates/overlord/src/node/offline.rs`; the ticket wait on `node:<name>` is a `node-online` Blockers card
+  (`store::blockers`).
 - Acceptance: a node going silent parks its sessions and sets the ticket to wait; the user's choice (wait, move,
   fail) is typed; reconnect resumes from the last `seq`; a node that was revoked is parked and never resumes.
 
