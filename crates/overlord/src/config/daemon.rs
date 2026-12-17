@@ -422,7 +422,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: JOB_CONSUMERS,
         name: "OVERLORD_JOB_CONSUMERS",
-        section: Section::Capacity,
+        section: Section::Host,
         label: "Background job workers",
         note: || {
             "For every workspace on this Mac: how many queued jobs (scans, backups, syncs) run at once.".to_owned()
@@ -445,7 +445,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: PROCESSES_ENABLED,
         name: "OVERLORD_PROCESSES",
-        section: Section::Capacity,
+        section: Section::Host,
         label: "Processing queue",
         note: || {
             "For every workspace on this Mac. On: sessions' builds, tests and linters wait for room in CPU and memory. Off: they run at once.".to_owned()
@@ -462,7 +462,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: crate::plugins::dev::DEV_DIRS_ID,
         name: crate::plugins::dev::DEV_DIRS_ENV,
-        section: Section::Panel,
+        section: Section::Integrations,
         label: "Plugin dev folders",
         note: || {
             "For every workspace on this Mac: plugin folders under development, comma separated, each an absolute path or one under ~/. Each shows its dock screens as `<name>@dev` without an install, reloads when a file under its web/ is saved, and loads its skills and MCP servers into the sessions started after the change. `overlord plugin check <folder>` says what is wrong with one.".to_owned()
@@ -479,7 +479,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: crate::plugins::screenshot::CHROME_ID,
         name: crate::plugins::screenshot::CHROME_ENV,
-        section: Section::Panel,
+        section: Section::Integrations,
         label: "Chrome for plugin screenshots",
         note: || {
             "For every workspace on this Mac: the Chrome or Chromium `overlord plugin screenshot` renders a plugin's screens with, an absolute path or a program on PATH. Empty: the Chrome omp downloaded (~/.omp/puppeteer), else google-chrome or chromium on PATH.".to_owned()
@@ -496,10 +496,10 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: crate::plugins::marketplace::MARKETPLACE_ID,
         name: crate::plugins::marketplace::MARKETPLACE_ENV,
-        section: Section::Panel,
+        section: Section::Integrations,
         label: "Plugin marketplace",
         note: || {
-            "For every workspace on this Mac: the omp marketplace Settings → Marketplaces offers to add, as owner/repo, a git URL or a local path. Overlord's own plugins are in Les-Sherpas/overlord-plugins.".to_owned()
+            "For every workspace on this Mac: the omp marketplace Settings → Integrations → Marketplaces offers to add, as owner/repo, a git URL or a local path. Overlord's own plugins are in Les-Sherpas/overlord-plugins.".to_owned()
         },
         applies: Applies::Live,
         current: |env| crate::plugins::marketplace::marketplace(env),
@@ -513,7 +513,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "client.verb-timeout-seconds",
         name: VERB_TIMEOUT,
-        section: Section::Capacity,
+        section: Section::Host,
         label: "CLI verb timeout: seconds a verb may run on overlordd",
         note: || {
             "A CLI verb may run this long on overlordd (dispatch, wait-joined hold the request). 10 min default; a caller that really waits passes --timeout".to_owned()
@@ -528,7 +528,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "nodes.approval-request-ttl-seconds",
         name: APPROVAL_REQUEST_TTL,
-        section: Section::Capacity,
+        section: Section::Nodes,
         label: "Approval request TTL: seconds a node keeps an unanswered request",
         note: || {
             "A node keeps an unanswered approval request this long, then forgets it. 1 h: an approval is a security grant. Read when the node daemon starts: restart it to change this".to_owned()
@@ -545,7 +545,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "nodes.approval-run-seconds",
         name: APPROVAL_RUN,
-        section: Section::Capacity,
+        section: Section::Nodes,
         label: "Approval run: seconds an approved command may run on a node",
         note: || {
             "An approved command may run on a node this long. 1 h (keep): an approved command on a node. Read when the node daemon starts: restart it to change this".to_owned()
@@ -560,7 +560,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "processes.queue-wait-seconds",
         name: QUEUE_WAIT,
-        section: Section::Capacity,
+        section: Section::Host,
         label: "Queue wait: seconds a run waits for room before it runs at once",
         note: || {
             "Default wait of a run_process request for its admit. 15 min waiting for room"
@@ -576,7 +576,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "processes.run-seconds",
         name: RUN,
-        section: Section::Capacity,
+        section: Section::Host,
         label: "Run time: seconds a run_process command may take",
         note: || {
             "Default run time of a run_process command. 30 min (keep): exempt under the rule"
@@ -592,7 +592,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "processes.run-max-seconds",
         name: RUN_MAX,
-        section: Section::Capacity,
+        section: Section::Host,
         label: "Run ceiling: seconds the longest run_process run may take",
         note: || "Ceiling on either of the two above. 2 h (keep): the ceiling".to_owned(),
         applies: Applies::Live,
@@ -606,7 +606,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "mcp-auth.check-every-seconds",
         name: MCP_CHECK_EVERY,
-        section: Section::McpLogins,
+        section: Section::Integrations,
         label: "MCP auth check: seconds between two checks of every server's auth",
         note: || {
             "How often every MCP server's auth is checked. 15 min. The timeouts review recommends 5 min: cheap and notices a dead token sooner".to_owned()
@@ -623,7 +623,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "mcp-auth.reload-limit-seconds",
         name: MCP_RELOAD_LIMIT,
-        section: Section::McpLogins,
+        section: Section::Integrations,
         label: "MCP reload limit: seconds to wait on one busy session's turn",
         note: || {
             "Longest an MCP reload waits on one busy session's turn. 15 min, then retry later"
@@ -641,7 +641,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "worktree.command",
         name: "OVERLORD_WORKTREE_COMMAND",
-        section: Section::Capacity,
+        section: Section::Sessions,
         label: "Ticket worktree command",
         note: || {
             "For every workspace on this Mac: the command a dispatch runs in the ticket's repository to make its worktree (words split on spaces, no shell), with {branch} (required), {base}, {repo}, {slug} and {path} filled in. Its last stdout line is the worktree's path. Empty uses `git worktree add` under the worktree root; example: wt --no-cd {branch} {base}.".to_owned()
@@ -656,7 +656,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "worktree.root",
         name: "OVERLORD_WORKTREES",
-        section: Section::Capacity,
+        section: Section::Sessions,
         label: "Ticket worktree root",
         note: || {
             "For every workspace on this Mac: where the built-in puts a ticket's worktree, as <root>/<repository>/<slug>. Unused while a worktree command is set.".to_owned()
@@ -759,7 +759,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: crate::browser::SOCKET_ROW,
         name: crate::browser::SOCKET_SETTING,
-        section: Section::Capacity,
+        section: Section::Integrations,
         label: "Server browser socket",
         note: || {
             "For every workspace on this host: the Unix socket of the server's Chrome (`overlord __browser-host`), such as /run/overlord-chrome/cdp.sock. Set: the roles allowed it drive that Chrome and the Browser page shows its tabs. Empty: there is no server browser.".to_owned()
@@ -774,7 +774,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: crate::browser::PORT_ROW,
         name: crate::browser::PORT_SETTING,
-        section: Section::Capacity,
+        section: Section::Integrations,
         label: "Server browser port",
         note: || {
             "The loopback port sessions' omp attaches to for the server browser; nothing outside this host reaches it.".to_owned()
@@ -789,7 +789,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: crate::vigie::config::ENABLED_ROW,
         name: crate::vigie::config::ENABLED_SETTING,
-        section: Section::Vigie,
+        section: Section::Integrations,
         label: "Todos from Vigie",
         note: || {
             "For every workspace on this Mac. On: the Inbox, the todo tools and the Scouts settings appear (Panel → Show Todos must be on too). Off: they are hidden and sessions cannot use them; the todos stay in Vigie."
@@ -808,7 +808,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: crate::vigie::config::URL_ROW,
         name: crate::vigie::config::URL_SETTING,
-        section: Section::Vigie,
+        section: Section::Integrations,
         label: "Vigie address",
         note: || {
             "For every workspace on this Mac: where Vigie, the service that holds the todos, answers: http://localhost:7381 on this Mac, https://<server> for a remote one."
@@ -824,7 +824,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: crate::vigie::config::HOME_ROW,
         name: crate::vigie::config::HOME_SETTING,
-        section: Section::Vigie,
+        section: Section::Integrations,
         label: "Vigie home workspace",
         note: || {
             "For every workspace on this Mac: the workspace whose main session Vigie's notices go to (a scan report), and whose stop and `panel.section.todos` pause the scouts.".to_owned()
@@ -839,7 +839,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: BACKUP_TARGET,
         name: "OVERLORD_BACKUP_TARGET",
-        section: Section::Backup,
+        section: Section::Automation,
         label: "Backup target",
         note: || {
             "For every workspace on this Mac: where the next backup goes, as host:path.".to_owned()
@@ -862,7 +862,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: BACKUP_WORKSPACE,
         name: BACKUP_WORKSPACE,
-        section: Section::Backup,
+        section: Section::Automation,
         label: "Backup workspace",
         note: || {
             "For every workspace on this Mac: the workspace that holds the hourly `backup` schedule row, as its key. Unset, no backup is scheduled. A second host must not name the same target and workspace: its pruning would delete the other's backups.".to_owned()
@@ -885,7 +885,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: BACKUP_RECIPIENT,
         name: "OVERLORD_BACKUP_RECIPIENT",
-        section: Section::Backup,
+        section: Section::Automation,
         label: "Backup age recipient",
         note: || {
             "For every workspace on this Mac: the next backup and the next stored secret are sealed to it. Empty: the public half of the backup identity file's key.".to_owned()
@@ -910,7 +910,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: BACKUP_IDENTITY,
         name: "SOPS_AGE_KEY_FILE",
-        section: Section::Backup,
+        section: Section::Automation,
         label: "Backup age identity file",
         note: || {
             "For every workspace on this Mac: the next secret read and backup restore open with it."
@@ -931,7 +931,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "otel.enabled",
         name: "OVERLORD_OTEL_ENABLED",
-        section: Section::Telemetry,
+        section: Section::Automation,
         label: "OpenTelemetry export",
         note: || {
             "For every workspace on this Mac. On: traces and metrics are sent to your OpenTelemetry collector.".to_owned()
@@ -948,7 +948,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "otel.logs",
         name: "OVERLORD_OTEL_LOGS",
-        section: Section::Telemetry,
+        section: Section::Automation,
         label: "Export log lines",
         note: || {
             "With OpenTelemetry export on, overlord's log lines are sent too, as they are."
@@ -968,7 +968,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "otel.endpoint",
         name: "OTEL_EXPORTER_OTLP_ENDPOINT",
-        section: Section::Telemetry,
+        section: Section::Automation,
         label: "OTLP endpoint",
         note: || {
             format!(
@@ -992,7 +992,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "otel.protocol",
         name: "OTEL_EXPORTER_OTLP_PROTOCOL",
-        section: Section::Telemetry,
+        section: Section::Automation,
         label: "OTLP protocol",
         note: || "How workspace talks to the collector.".to_owned(),
         applies: Applies::Restart,
@@ -1010,7 +1010,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "otel.service.name",
         name: "OTEL_SERVICE_NAME",
-        section: Section::Telemetry,
+        section: Section::Automation,
         label: "Service name",
         note: || "The service name on everything sent.".to_owned(),
         applies: Applies::Restart,
@@ -1029,7 +1029,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "otel.sample_ratio",
         name: "OTEL_TRACES_SAMPLER_ARG",
-        section: Section::Telemetry,
+        section: Section::Automation,
         label: "Trace sample ratio",
         note: || "The share of traces kept, from 0 to 1.".to_owned(),
         applies: Applies::Restart,
@@ -1047,7 +1047,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "upgrade.release-poll-seconds",
         name: RELEASE_POLL,
-        section: Section::Upgrade,
+        section: Section::Automation,
         label: "Release poll: seconds the cached newest release may grow old",
         note: || {
             "The cached newest release is re-read from GitHub only when older than this: a new release can go unnoticed this long. 1 h: a release noticed an hour late costs nothing".to_owned()
@@ -1062,7 +1062,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "upgrade.no-result-seconds",
         name: UPGRADE_NO_RESULT,
-        section: Section::Upgrade,
+        section: Section::Automation,
         label: "Upgrade no result: seconds before a silent handoff reads failed",
         note: || {
             "An upgrade handoff with no install and no result by then is reported failed. 1.5 h. The timeouts review recommends 30 min: past that the upgrade has failed".to_owned()
@@ -1079,7 +1079,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: crate::api::auth::google::CLIENT_ID_ROW,
         name: crate::api::auth::google::CLIENT_ID_SETTING,
-        section: Section::Secrets,
+        section: Section::Security,
         label: "Google sign-in client id",
         note: || {
             "For every workspace on this Mac: the client id of this install's own Google OAuth client, which the web app's \"Sign in with Google\" uses. Create it in Google Cloud Console → APIs & Services → Clients, of type Desktop app (no redirect URI to register: Google accepts http://localhost and http://127.0.0.1 on any port for it), and set its client secret as the perso secret GOOGLE_CLIENT_SECRET. Unset: Google sign-in is off, and everything else works.".to_owned()
@@ -1094,7 +1094,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "secrets.cooldown-seconds",
         name: SECRET_COOLDOWN,
-        section: Section::Secrets,
+        section: Section::Security,
         label: "Secret cooldown: seconds between two applied secret changes",
         note: || {
             "After an applied secret change, the next one is refused for this long.".to_owned()
@@ -1111,7 +1111,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "secrets.authorization-ttl-seconds",
         name: SECRET_AUTHORIZATION_TTL,
-        section: Section::Secrets,
+        section: Section::Security,
         label: "Authorization TTL: seconds a secret-change grant stays good",
         note: || "A secret-change grant stays good this long if no change spends it.".to_owned(),
         applies: Applies::Live,
@@ -1131,7 +1131,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "vigie.inbox-keep-days",
         name: INBOX_KEEP,
-        section: Section::Vigie,
+        section: Section::Integrations,
         label: "Inbox retention: days of Vigie deliveries kept",
         note: || "Vigie inbox rows are kept this long.".to_owned(),
         applies: Applies::Live,
@@ -1144,7 +1144,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
         id: "backup.keep",
         name: BACKUP_KEEP,
-        section: Section::Backup,
+        section: Section::Automation,
         label: "Backup retention: seconds of backups kept",
         note: || "Backups kept: 48 hourly, 30 daily.".to_owned(),
         applies: Applies::Live,

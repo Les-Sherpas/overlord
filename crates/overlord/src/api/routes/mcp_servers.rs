@@ -147,7 +147,9 @@ async fn mcp_server_add(
     call: Call,
     Json(body): Json<schema::McpServerAdd>,
 ) -> Result<Reply, ApiError> {
-    call.user_only("only the user's signed-in panel adds an MCP server: Settings → MCP servers")?;
+    call.user_only(
+        "only the user's signed-in panel adds an MCP server: Settings → Integrations → MCP servers",
+    )?;
     let server = match body.transport {
         schema::McpServerAddTransport::Stdio => NewServer::Stdio {
             command: body.command.unwrap_or_default(),
@@ -192,7 +194,7 @@ async fn mcp_server_remove(
     Json(body): Json<schema::McpServerName>,
 ) -> Result<Reply, ApiError> {
     call.user_only(
-        "only the user's signed-in panel removes an MCP server: Settings → MCP servers",
+        "only the user's signed-in panel removes an MCP server: Settings → Integrations → MCP servers",
     )?;
     let env = call.deps.env.clone();
     let name = body.name;
@@ -225,7 +227,7 @@ async fn mcp_server_enabled(
     Json(body): Json<schema::McpServerEnabled>,
 ) -> Result<Reply, ApiError> {
     call.user_only(
-        "only the user's signed-in panel turns an MCP server on or off: Settings → MCP servers",
+        "only the user's signed-in panel turns an MCP server on or off: Settings → Integrations → MCP servers",
     )?;
     let env = call.deps.env.clone();
     let name = body.name;

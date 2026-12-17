@@ -2,6 +2,21 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [13.1.0](https://github.com/Les-Sherpas/overlord/compare/v13.0.0...v13.1.0) (2026-12-17)
+
+
+### Features
+
+* **plugins:** écluse's queues for plugins (ecluse.read, contract 1.7) ([#250](https://github.com/Les-Sherpas/overlord/issues/250)) ([ec2001f](https://github.com/Les-Sherpas/overlord/commit/ec2001f535115db1e224041ef34065f2d39c6951))
+* **schedules:** user schedules, agent schedule tools and a reworked Schedules page ([#252](https://github.com/Les-Sherpas/overlord/issues/252)) ([f3c0b14](https://github.com/Les-Sherpas/overlord/commit/f3c0b141f35c55dba2e2998717d9ba2cd595637a))
+
+
+### Bug Fixes
+
+* **dashboard:** grid keeps drag and resize in a narrow dock ([#247](https://github.com/Les-Sherpas/overlord/issues/247)) ([b8bf9ea](https://github.com/Les-Sherpas/overlord/commit/b8bf9eae94b67a93d6eb1bbd02624b86ebf9e990))
+* **ecluse:** a PR rebased onto main is no longer ejected for a conflict main doesn't have ([#253](https://github.com/Les-Sherpas/overlord/issues/253)) ([84e888f](https://github.com/Les-Sherpas/overlord/commit/84e888f74276c1403fdf62f3fe029d312c960a95))
+* **nodes:** tell a failed node move once per target and detail, not per reconnect ([#254](https://github.com/Les-Sherpas/overlord/issues/254)) ([774f904](https://github.com/Les-Sherpas/overlord/commit/774f9046afd9cb20ebff1fc741056f956345e624))
+
 ## [13.0.0](https://github.com/Les-Sherpas/overlord/compare/v12.3.0...v13.0.0) (2026-12-16)
 
 

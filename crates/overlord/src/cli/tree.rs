@@ -862,7 +862,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::string("id").required().help(RULE_ID),
             ])),
         ])),
-        ("prompt", group("db: the default system prompts overlord ships, and the user's overrides of them (Settings → Roles for the prompts a role reads, Settings → Task prompts and Settings → Voice for the others)", vec![
+        ("prompt", group("db: the default system prompts overlord ships, and the user's overrides of them (Settings → Roles for the prompts a role reads, its Task prompts and Voice for the others)", vec![
             ("list", keyed_verb("every prompt: whether it runs its shipped default or an override, whether the default changed under an override, and where a change reaches", vec![])),
             ("show", keyed_verb("the text that runs for one prompt, as written (placeholders kept): the user's override, else the shipped default", vec![
                 Opt::string("id").required().help("the prompt (`overlord prompt list`)"),
@@ -880,7 +880,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
         ("brief", keyed_verb("your prompt as overlordd last wrote it (the common prompt, the merge procedure when you read it, then your brief): re-read it when a notice says it changed", vec![
             Opt::string("session").help("User only: the session whose brief to print (a session prints its own)"),
         ])),
-        ("voice", keyed_verb("How to speak for the user: fixed rules for acting on someone's behalf, then the user's own voice text. The text is Settings → Voice, a neutral default until they write one, read again on every call.\n\nCall it before any message to the outside world in the user's name (chat, e-mail, a comment or review posted as them, a reply draft) and follow its output. Not for messages to other sessions, notes, commits or pull request text.", vec![])),
+        ("voice", keyed_verb("How to speak for the user: fixed rules for acting on someone's behalf, then the user's own voice text. The text is Settings → Roles → Voice, a neutral default until they write one, read again on every call.\n\nCall it before any message to the outside world in the user's name (chat, e-mail, a comment or review posted as them, a reply draft) and follow its output. Not for messages to other sessions, notes, commits or pull request text.", vec![])),
         ("whoami", keyed_verb("the session this caller runs as, its profile and whether it is the main session (what the merge guard asks)", vec![])),
         ("notify", db_verb("send one ntfy push to the user (scout.json ntfy); exit 1 unless sent", vec![
             Opt::string("title").required().help("the push notification's title, one short line"),

@@ -69,7 +69,7 @@ pub fn secret_rows(db: &Db, env: &Env) -> Result<Vec<Setting>, Error> {
                 source: "unreadable".to_owned(),
                 ..Setting::new(
                     "secret.key",
-                    Section::Secrets,
+                    Section::Security,
                     "Key",
                     Applies::Live,
                     Control::text(),
@@ -91,7 +91,7 @@ pub fn secret_rows(db: &Db, env: &Env) -> Result<Vec<Setting>, Error> {
         value: Some(key.path.clone()),
         ..Setting::new(
             "secret.key",
-            Section::Secrets,
+            Section::Security,
             "Key",
             Applies::Live,
             Control::Action {
@@ -136,7 +136,7 @@ pub fn secret_rows(db: &Db, env: &Env) -> Result<Vec<Setting>, Error> {
             value: None,
             ..Setting::new(
                 &format!("secret.{scope}.{}", s.name),
-                Section::Secrets,
+                Section::Security,
                 &s.name,
                 applies,
                 Control::Secret,

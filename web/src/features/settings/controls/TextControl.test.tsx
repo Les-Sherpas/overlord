@@ -12,10 +12,9 @@ const AGENTS: SettingRow = {
   id: "capacity.agents",
   label: "Agents",
   note: "",
-  section: "Capacity",
+  section: "Host",
   set: ["overlord", "settings", "set"],
   source: "s",
-  tab: "automation",
   value: "6",
   visible: true,
 };

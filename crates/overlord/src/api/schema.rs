@@ -20,7 +20,7 @@ use utoipa::openapi::{RefOr, Type as OasType};
 use utoipa::{IntoParams, PartialSchema, ToSchema};
 
 use super::extract::{self, ANY};
-use crate::config::row::{Section, SettingRow, Tab};
+use crate::config::row::{Section, SettingRow};
 use crate::footprint::status::FootprintStatus;
 use crate::processes::load::Load;
 use crate::processes::measure::LoadSource;
@@ -1573,20 +1573,18 @@ pub struct ProcessEntry {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Settings {
-    pub tabs: Vec<SettingsTab>,
-    #[schema(inline)]
-    pub sections: Vec<Section>,
+    /// Every group, in page order.
+    pub sections: Vec<SettingsSection>,
     pub rows: Vec<SettingRow>,
 }
 
+/// A group of the page: its name (the rows' `section`), its heading and its one-line purpose.
 #[derive(Debug, Serialize, ToSchema)]
-pub struct SettingsTab {
+pub struct SettingsSection {
     #[schema(inline)]
-    pub id: Tab,
-    pub label: String,
+    pub id: Section,
+    pub title: String,
     pub lead: String,
-    #[schema(inline)]
-    pub groups: Vec<Section>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

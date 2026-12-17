@@ -1,4 +1,4 @@
-import type { SettingRow, SettingsTab } from "@overlord/api/client/types.gen";
+import type { SettingRow } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
 import {
   description,
@@ -9,7 +9,7 @@ import {
   partsOf,
   REFS_UNKNOWN,
   readers,
-  tabGroups,
+  sectionGroup,
   warningIsCallout,
 } from "./rows";
 
@@ -63,7 +63,6 @@ describe("a row's description", () => {
       note: text,
       section: "Panel",
       source: "s",
-      tab: "panel",
       value: "",
       visible: true,
     });
@@ -167,7 +166,7 @@ describe("what a secret's readers are told", () => {
   });
 });
 
-describe("the Models and Roles sections", () => {
+describe("a section's parts", () => {
   const row = (
     id: string,
     section: SettingRow["section"],
@@ -181,65 +180,54 @@ describe("the Models and Roles sections", () => {
     note: "",
     section,
     source: "s",
-    tab: "sessions",
     value: "on",
     visible: true,
     ...o,
   });
-  const rows = [
-    row("model.fallback", "Models", { control: { k: "text" } }),
-    row("anthropic429.mimic", "Models"),
-    row("mimic.url", "Models"),
-    row("mimic.key", "Models"),
-    row("mimic.node_url", "Models"),
-    row("workspace.name", "Sessions", { control: { k: "text" } }),
-    row("model.agent.Ann", "Models", { control: { k: "model" } }),
-    row("reviewers.pool_size", "Sessions", { control: { k: "number", min: 1 } }),
-  ];
-  const inSection = (section: SettingRow["section"]) => rows.filter((r) => r.section === section);
 
-  it("draws the models, then the providers' rows apart", () => {
-    const parts = partsOf("Models", inSection("Models"));
-    expect(parts.map((p) => [p.title, p.shown.map((s) => s.row.id)])).toEqual([
-      [null, ["model.agent.Ann"]],
-      [
-        "Providers",
-        ["model.fallback", "anthropic429.mimic", "mimic.url", "mimic.key", "mimic.node_url"],
-      ],
+  it("splits Roles by the part the server names, the untitled rows first", () => {
+    const rows = [
+      row("prompt.voice", "Roles", { part: "Voice" }),
+      row("sessions.mcp.lead", "Roles"),
+      row("prompt.chat-titles", "Roles", { part: "Task prompts" }),
+      row("user.name", "Roles", { part: "Names" }),
+      row("workspace.name", "Roles", { part: "Names" }),
+    ];
+    expect(partsOf("Roles", rows).map((p) => [p.title, p.shown.map((s) => s.row.id)])).toEqual([
+      [null, ["sessions.mcp.lead"]],
+      ["Voice", ["prompt.voice"]],
+      ["Task prompts", ["prompt.chat-titles"]],
+      ["Names", ["user.name", "workspace.name"]],
     ]);
   });
 
-  it("splits the sessions' rows into the workspace and the reviewers", () => {
-    const parts = partsOf("Sessions", inSection("Sessions"));
-    expect(parts.map((p) => [p.title, p.shown.map((s) => s.row.id)])).toEqual([
-      ["Workspace", ["workspace.name"]],
-      ["Reviewers", ["reviewers.pool_size"]],
+  it("names a term's kind in Vocabulary, folded, in the workspace's order", () => {
+    const rows = [
+      row("vocab.state.ticket.queued", "Vocabulary", { control: { k: "text" } }),
+      row("vocab.ticket", "Vocabulary", { control: { k: "text" } }),
+    ];
+    expect(
+      partsOf("Vocabulary", rows).map((p) => [p.title, p.fold, p.shown.map((s) => s.row.id)]),
+    ).toEqual([
+      ["Words", true, ["vocab.ticket"]],
+      ["Task states", true, ["vocab.state.ticket.queued"]],
     ]);
   });
 
-  it("names the workspace part in the workspace's own word, read from its Vocabulary rows", () => {
-    const term = row("vocab.workspace", "Vocabulary", {
-      control: { k: "text" },
-      tab: "panel",
-      value: "colony|colonies",
-    });
-    const [, roles] = tabGroups(
-      { groups: ["Models", "Sessions"], id: "sessions", label: "Agents", lead: "" },
-      [...rows, term],
-    );
-    const [first] = roles?.parts ?? [];
-    expect(first?.title).toBe("Colony");
+  it("keeps the Roles and Integrations sections, which draw more than rows, when no row is visible", () => {
+    expect(sectionGroup("Integrations", []).parts).toEqual([]);
+    expect(sectionGroup("Roles", [row("x", "Roles", { visible: false })]).parts).toEqual([]);
   });
 
-  it("keeps the MCP servers and Skills sections, which hold no row, out of Changed only", () => {
-    const tab: SettingsTab = {
-      groups: ["MCP servers", "Skills"],
-      id: "tools",
-      label: "MCP & skills",
-      lead: "",
-    };
-    expect(tabGroups(tab, []).map((g) => g.section)).toEqual(["MCP servers", "Skills"]);
-    expect(tabGroups(tab, [], true)).toEqual([]);
+  it("gathers only the changed rows when asked, as one group of the section", () => {
+    const rows = [
+      row("a", "Merge", { changed: true }),
+      row("b", "Merge"),
+      row("c", "Panel", { changed: true }),
+    ];
+    const group = sectionGroup("Merge", rows, true);
+    expect(group.section).toBe("Merge");
+    expect(group.parts.flatMap((p) => p.shown.map((s) => s.row.id))).toEqual(["a"]);
   });
 });
 
@@ -253,7 +241,6 @@ describe("a row's warning", () => {
     note: "",
     section: "S",
     source: "s",
-    tab: "t",
     value: "",
     visible: true,
     warning: "w",

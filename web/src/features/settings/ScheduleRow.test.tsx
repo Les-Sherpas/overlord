@@ -1,5 +1,6 @@
 import { client } from "@overlord/api/client/client.gen";
 import type { SettingRow, Settings } from "@overlord/api/client/types.gen";
+import { sectionMeta } from "@overlord/core/settings/story-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -13,10 +14,9 @@ const schedule = (name: string, value: string, queues: string): SettingRow => ({
   id: `cron.${name}`,
   label: name,
   note: `queues ${queues}`,
-  section: "Schedules",
+  section: "Automation",
   set: ["cron", "add"],
   source: "crons.schedule",
-  tab: "automation",
   value,
   visible: true,
 });
@@ -28,9 +28,8 @@ const switchRow = (name: string, on: boolean): SettingRow => ({
   id: `cron.${name}.enabled`,
   label: `${name} enabled`,
   note: "off: overlordd skips it; on: it fires at its next slot",
-  section: "Schedules",
+  section: "Automation",
   source: "crons.enabled",
-  tab: "automation",
   toggle: { enabled: on, off: ["cron", "disable"], on: ["cron", "enable"] },
   value: on ? "on" : "off",
   visible: true,
@@ -47,8 +46,7 @@ const ROWS: SettingRow[] = [
 
 const SETTINGS: Settings = {
   rows: ROWS,
-  sections: ["Schedules"],
-  tabs: [{ groups: ["Schedules"], id: "automation", label: "Automation", lead: "l" }],
+  sections: sectionMeta("Automation"),
 };
 
 type Call = { readonly method: string; readonly path: string; readonly body: unknown };

@@ -7904,7 +7904,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The tabs, the sections in drawing order, and every row of `overlord config get`; while Vigie is on, Vigie's rows (the Scouts section, its models and prompts), or none of them while Vigie does not answer, and `vigie.url` carrying Vigie's health: its note the scheduler, the outbox and the last scans, its warning the events stuck, a clock off by more than 60 s, or Vigie not answering",
+            "description": "The sections (groups) in drawing order, and every row of `overlord config get`; while Vigie is on, Vigie's rows (its scouts, models and prompts), or none of them while Vigie does not answer, and `vigie.url` carrying Vigie's health: its note the scheduler, the outbox and the last scans, its warning the events stuck, a clock off by more than 60 s, or Vigie not answering",
             "content": {
               "application/json": {
                 "schema": {
@@ -29176,7 +29176,7 @@
       },
       "Setting": {
         "type": "object",
-        "description": "One row of `config get`. Every row has an editor (`set`, `toggle`, `stdinSet` or `key`).",
+        "description": "One row of `config get`. Every row has an editor (`set`, `toggle`, `stdinSet` or `key`) but a read-only one, set\noutside the page: its `source` says where.",
         "required": [
           "applies",
           "control",
@@ -29188,6 +29188,12 @@
           "value"
         ],
         "properties": {
+          "advanced": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
           "applies": {
             "type": "string",
             "description": "`live`: the next read sees it. `restart`: something must start again first; the note says what.",
@@ -29487,6 +29493,10 @@
           "note": {
             "type": "string"
           },
+          "part": {
+            "type": "string",
+            "description": "The small heading the row sits under inside its section (`Voice`, `Task prompts`); none: the section's own list."
+          },
           "prompt": {
             "type": "object",
             "description": "A default system prompt's row (`prompt.<id>`): what the page's editor needs besides the row's `value` (the text that\nruns) and `default` (the shipped text).",
@@ -29686,31 +29696,21 @@
           },
           "section": {
             "type": "string",
-            "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,\nwhile Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole\n(`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the watchers,\nmemory).",
+            "description": "The page's groups, in the order it draws them (the settings inventory's Proposal A, art-bdeauktf); the CLI and the\nAPI group rows the same way. Where each row sits inside its group is [`super::layout::LAYOUT`]. The page draws more\nthan rows in some: Roles each role's prompt stack and model (`/api/roles`, `/api/parts`), Integrations the agent\ndir's MCP servers and skills (`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins\n(`/api/plugins`) and marketplaces (`/api/plugins/marketplaces`). The 14th group, Personal, is the browser's own and\nnever reaches the server.",
             "enum": [
-              "Roles",
-              "Task prompts",
-              "Voice",
               "Models",
+              "Roles",
               "Sessions",
-              "MCP servers",
-              "Skills",
-              "Plugins",
-              "Marketplaces",
-              "MCP logins",
-              "Schedules",
-              "Capacity",
+              "Supervision",
               "Merge",
-              "Backup",
-              "Secrets",
-              "Telemetry",
-              "Vocabulary",
-              "Upgrade",
-              "Janitor",
+              "Security",
+              "Nodes",
+              "Memory",
+              "Automation",
+              "Integrations",
               "Panel",
-              "Vigie",
-              "Scouts",
-              "Experimental"
+              "Vocabulary",
+              "Host"
             ]
           },
           "set": {
@@ -30007,26 +30007,10 @@
           {
             "type": "object",
             "required": [
-              "tab",
               "changed",
               "visible"
             ],
             "properties": {
-              "tab": {
-                "type": "string",
-                "description": "The page's tabs, in order.",
-                "enum": [
-                  "sessions",
-                  "tools",
-                  "automation",
-                  "merge",
-                  "security",
-                  "data",
-                  "panel",
-                  "integrations",
-                  "experimental"
-                ]
-              },
               "changed": {
                 "type": "boolean"
               },
@@ -30036,53 +30020,21 @@
             }
           }
         ],
-        "description": "A row as the API answers it: the row, its tab, whether it differs from its default, and whether its `when` shows it."
+        "description": "A row as the API answers it: the row, whether it differs from its default, and whether its `when` shows it."
       },
       "Settings": {
         "type": "object",
         "required": [
-          "tabs",
           "sections",
           "rows"
         ],
         "properties": {
-          "tabs": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SettingsTab"
-            }
-          },
           "sections": {
             "type": "array",
             "items": {
-              "type": "string",
-              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,\nwhile Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole\n(`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the watchers,\nmemory).",
-              "enum": [
-                "Roles",
-                "Task prompts",
-                "Voice",
-                "Models",
-                "Sessions",
-                "MCP servers",
-                "Skills",
-                "Plugins",
-                "Marketplaces",
-                "MCP logins",
-                "Schedules",
-                "Capacity",
-                "Merge",
-                "Backup",
-                "Secrets",
-                "Telemetry",
-                "Vocabulary",
-                "Upgrade",
-                "Janitor",
-                "Panel",
-                "Vigie",
-                "Scouts",
-                "Experimental"
-              ]
-            }
+              "$ref": "#/components/schemas/SettingsSection"
+            },
+            "description": "Every group, in page order."
           },
           "rows": {
             "type": "array",
@@ -30092,67 +30044,39 @@
           }
         }
       },
-      "SettingsTab": {
+      "SettingsSection": {
         "type": "object",
+        "description": "A group of the page: its name (the rows' `section`), its heading and its one-line purpose.",
         "required": [
           "id",
-          "label",
-          "lead",
-          "groups"
+          "title",
+          "lead"
         ],
         "properties": {
           "id": {
             "type": "string",
-            "description": "The page's tabs, in order.",
+            "description": "The page's groups, in the order it draws them (the settings inventory's Proposal A, art-bdeauktf); the CLI and the\nAPI group rows the same way. Where each row sits inside its group is [`super::layout::LAYOUT`]. The page draws more\nthan rows in some: Roles each role's prompt stack and model (`/api/roles`, `/api/parts`), Integrations the agent\ndir's MCP servers and skills (`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins\n(`/api/plugins`) and marketplaces (`/api/plugins/marketplaces`). The 14th group, Personal, is the browser's own and\nnever reaches the server.",
             "enum": [
-              "sessions",
-              "tools",
-              "automation",
-              "merge",
-              "security",
-              "data",
-              "panel",
-              "integrations",
-              "experimental"
+              "Models",
+              "Roles",
+              "Sessions",
+              "Supervision",
+              "Merge",
+              "Security",
+              "Nodes",
+              "Memory",
+              "Automation",
+              "Integrations",
+              "Panel",
+              "Vocabulary",
+              "Host"
             ]
           },
-          "label": {
+          "title": {
             "type": "string"
           },
           "lead": {
             "type": "string"
-          },
-          "groups": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,\nwhile Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole\n(`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the watchers,\nmemory).",
-              "enum": [
-                "Roles",
-                "Task prompts",
-                "Voice",
-                "Models",
-                "Sessions",
-                "MCP servers",
-                "Skills",
-                "Plugins",
-                "Marketplaces",
-                "MCP logins",
-                "Schedules",
-                "Capacity",
-                "Merge",
-                "Backup",
-                "Secrets",
-                "Telemetry",
-                "Vocabulary",
-                "Upgrade",
-                "Janitor",
-                "Panel",
-                "Vigie",
-                "Scouts",
-                "Experimental"
-              ]
-            }
           }
         }
       },

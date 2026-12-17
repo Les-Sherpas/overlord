@@ -293,7 +293,6 @@ describe("the Roles section's settings rows", () => {
     note: "",
     section: "Roles",
     source: "s",
-    tab: "sessions",
     value: "",
     visible: true,
   });
@@ -332,8 +331,22 @@ describe("the Roles section's settings rows", () => {
   });
 
   it("keeps a part's override the parser refuses apart: it belongs to no one role", () => {
-    const broken = { ...row("prompt.common"), control: { k: "prompt" } } satisfies SettingRow;
-    const rows = [row("sessions.mcp.lead"), broken, row("sessions.skills.worker")];
+    const broken = {
+      ...row("prompt.common"),
+      control: { k: "prompt" },
+      part: "Overrides to fix",
+    } satisfies SettingRow;
+    const voice = {
+      ...row("prompt.voice"),
+      control: { k: "prompt" },
+      part: "Voice",
+    } satisfies SettingRow;
+    const name = {
+      ...row("user.name"),
+      control: { k: "text" },
+      part: "Names",
+    } satisfies SettingRow;
+    const rows = [row("sessions.mcp.lead"), broken, voice, name, row("sessions.skills.worker")];
     expect(roleOverridesToFix(rows).map((s) => s.row.id)).toEqual(["prompt.common"]);
     expect(roleSettings(rows, "lead").map((s) => s.row.id)).toEqual(["sessions.mcp.lead"]);
     expect(roleOverridesToFix(rows.filter((r) => r !== broken))).toEqual([]);

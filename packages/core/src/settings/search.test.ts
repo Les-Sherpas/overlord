@@ -1,20 +1,16 @@
 /**
- * The settings page's search across every tab: headings per tab, counts, the first match per tab, hidden rows.
+ * The settings page's search across every section: headings per section, counts, the first match per section, hidden rows.
  */
 
-import type { SettingRow, SettingsTab } from "@overlord/api/client/types.gen";
+import type { SettingRow } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
 import { searchSettings } from "./search";
+import { sectionMeta } from "./story-fixture";
 
-const TABS: SettingsTab[] = [
-  { groups: ["Models", "Roles", "Capacity"], id: "sessions", label: "Agents", lead: "l" },
-  { groups: ["Schedules"], id: "automation", label: "Automation", lead: "l" },
-  { groups: ["Vigie", "Scouts"], id: "integrations", label: "Integrations", lead: "l" },
-  { groups: ["Panel"], id: "panel", label: "Panel", lead: "l" },
-];
+const SECTIONS = sectionMeta("Supervision", "Integrations", "Panel");
 
 const row = (
-  o: Partial<SettingRow> & Pick<SettingRow, "id" | "section" | "label" | "tab">,
+  o: Partial<SettingRow> & Pick<SettingRow, "id" | "section" | "label">,
 ): SettingRow => ({
   applies: "live",
   changed: false,
@@ -31,33 +27,31 @@ const ROWS = [
   row({
     id: "capacity.running",
     label: "Running tickets per agent",
-    section: "Capacity",
-    tab: "sessions",
+    section: "Supervision",
   }),
-  row({ id: "panel.interval", label: "Refresh interval (ms)", section: "Panel", tab: "panel" }),
+  row({ id: "panel.interval", label: "Refresh interval (ms)", section: "Panel" }),
   row({
     id: "scout.fetch-limit",
     label: "Messages per fetch",
-    section: "Scouts",
-    tab: "integrations",
+    section: "Integrations",
   }),
 ];
 
 describe("settings search", () => {
-  it("finds a row on its own tab, under that tab's heading", () => {
-    const r = searchSettings(TABS, ROWS, "interval");
+  it("finds a row in its own section, under that section's title", () => {
+    const r = searchSettings(SECTIONS, ROWS, "interval");
     expect(r.total).toBe(1);
     expect(r.groups[0]?.label).toBe("Panel");
-    expect(r.firstMatch.get("panel")).toBe("panel.interval");
-    expect(r.order).toEqual(["panel"]);
+    expect(r.firstMatch.get("Panel")).toBe("panel.interval");
+    expect(r.order).toEqual(["Panel"]);
   });
 
-  it("gathers matches from several tabs, one heading each", () => {
-    const r = searchSettings(TABS, ROWS, "per");
+  it("gathers matches from several sections, one heading each", () => {
+    const r = searchSettings(SECTIONS, ROWS, "per");
     expect(r.total).toBe(2);
     expect(r.groups).toHaveLength(2);
-    expect([...r.order].sort()).toEqual(["integrations", "sessions"]);
-    expect(r.counts.get("sessions")).toBe(1);
+    expect([...r.order].sort()).toEqual(["Integrations", "Supervision"]);
+    expect(r.counts.get("Supervision")).toBe(1);
   });
 
   it("never matches a row its condition hides", () => {
@@ -66,31 +60,27 @@ describe("settings search", () => {
         control: { k: "switch" },
         id: "a",
         label: "Slack scout",
-        section: "Scouts",
-        tab: "integrations",
+        section: "Integrations",
         value: "off",
       }),
       row({
         id: "b",
         label: "Slack calls",
-        section: "Scouts",
-        tab: "integrations",
+        section: "Integrations",
         visible: false,
         when: { id: "a", is: "on" },
       }),
     ];
-    expect(searchSettings(TABS, rows, "calls").total).toBe(0);
+    expect(searchSettings(SECTIONS, rows, "calls").total).toBe(0);
   });
 });
 
 describe("settings search ranking", () => {
-  /** One row per label on the panel tab, its note the rest of what it says. */
+  /** One row per label in the panel section, its note the rest of what it says. */
   const rowsOf = (...rows: readonly (readonly [string, string])[]) =>
-    rows.map(([label, note], i) =>
-      row({ id: `r${i}`, label, note, section: "Panel", tab: "panel" }),
-    );
+    rows.map(([label, note], i) => row({ id: `r${i}`, label, note, section: "Panel" }));
   const labels = (rows: readonly SettingRow[], query: string) =>
-    searchSettings(TABS, rows, query).groups.flatMap((g) => g.rows.map((r) => r.label));
+    searchSettings(SECTIONS, rows, query).groups.flatMap((g) => g.rows.map((r) => r.label));
 
   it("never matches a long word by its letters strewn across unrelated words", () => {
     const rows = rowsOf(

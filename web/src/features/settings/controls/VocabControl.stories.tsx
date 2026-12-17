@@ -13,7 +13,6 @@ const meta = {
       id: "vocab.ticket",
       label: "Ticket",
       section: "Vocabulary",
-      tab: "panel",
       value: "story|stories",
     }),
     write: fn(),

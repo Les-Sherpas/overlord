@@ -23,9 +23,8 @@ use crate::api::http::{Params, param};
 use crate::api::schema::{self, Project};
 use crate::api::setup::{CatalogFn, model_keys, no_tool_choice, read_catalog};
 use crate::api::{ApiError, BODY_MAX, Call, Principal, Reply, Shared, Target, Verbs, ok};
-use crate::config::row::{
-    AllowlistSource, Section, SettingRow, TAB_META, is_changed, tab_of, visible_rows,
-};
+use crate::config::layout::arrange;
+use crate::config::row::{AllowlistSource, Section, SettingRow, is_changed, visible_rows};
 use crate::config::{
     OwnVerb, Planned, Setting, Writer, control_kind, overlord_writes, plan_set, plan_unset, reread,
     settings, user_decides, written_detail,
@@ -76,21 +75,18 @@ impl OwnVerb for OwnVerbs<'_> {
     }
 }
 
-/// A row as the API answers it: its tab, changed, visible (its id among `shown`); a sealed secret reads set or unset.
-fn api_row(row: &Setting, shown: &HashSet<String>) -> Result<SettingRow, Error> {
-    let tab = tab_of(row.section)
-        .ok_or_else(|| Error::internal(format!("section {} is on no tab", row.section.name())))?;
+/// A row as the API answers it: changed, visible (its id among `shown`); a sealed secret reads set or unset.
+fn api_row(row: &Setting, shown: &HashSet<String>) -> SettingRow {
     let mut shown_row = row.clone();
     if let Some(sealed) = &row.sealed {
         let word = if sealed.stored { "set" } else { "unset" };
         shown_row.value = Some(word.to_owned());
     }
-    Ok(SettingRow {
+    SettingRow {
         row: shown_row,
         changed: is_changed(row),
-        tab,
         visible: shown.contains(&row.id),
-    })
+    }
 }
 
 /// The ids `when` keeps among `rows`: the API holds no edit in flight.
@@ -108,7 +104,7 @@ fn written(db: &Db, env: &Env, key: &str, row: &Setting) -> Result<SettingRow, E
         .filter(|r| r.id != row.id)
         .collect();
     rows.push(row.clone());
-    api_row(row, &shown_ids(&rows))
+    Ok(api_row(row, &shown_ids(&rows)))
 }
 
 /// A setting only the user's own hand changes ([`user_decides`]) is written by the user's signed-in panel alone: the
@@ -226,8 +222,7 @@ async fn write_node_exec(
             Some(value) => crate::node::exec_setting::set(&deps.nodes, &db, &key, &id, value)?,
             None => crate::node::exec_setting::unset(&deps.nodes, &db, &key, &id)?,
         };
-        row.map(|row| api_row(&row, &shown_ids(std::slice::from_ref(&row))))
-            .transpose()
+        Ok(row.map(|row| api_row(&row, &shown_ids(std::slice::from_ref(&row)))))
     })
     .await
     .map_err(Error::internal)?
@@ -294,7 +289,7 @@ pub fn router() -> OpenApiRouter<Shared> {
     tag = "settings",
     params(Project),
     responses(
-        (status = 200, description = "The tabs, the sections in drawing order, and every row of `overlord config get`; while Vigie is on, Vigie's rows (the Scouts section, its models and prompts), or none of them while Vigie does not answer, and `vigie.url` carrying Vigie's health: its note the scheduler, the outbox and the last scans, its warning the events stuck, a clock off by more than 60 s, or Vigie not answering", body = schema::Settings),
+        (status = 200, description = "The sections (groups) in drawing order, and every row of `overlord config get`; while Vigie is on, Vigie's rows (its scouts, models and prompts), or none of them while Vigie does not answer, and `vigie.url` carrying Vigie's health: its note the scheduler, the outbox and the last scans, its warning the events stuck, a clock off by more than 60 s, or Vigie not answering", body = schema::Settings),
         (status = 400, description = "The query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 409, description = "No such workspace", body = schema::Error)
@@ -311,8 +306,9 @@ async fn settings_read(
         assert_workspace(&db, &key)?;
         let mut rows = settings(&db, &deps.env, &key)?;
         rows.extend(crate::node::exec_setting::rows(&deps.nodes, &db, &key)?);
+        arrange(&mut rows);
         let shown = shown_ids(&rows);
-        rows.iter().map(|row| api_row(row, &shown)).collect()
+        Ok(rows.iter().map(|row| api_row(row, &shown)).collect())
     })
     .await
     .map_err(Error::internal)??;
@@ -338,20 +334,15 @@ async fn settings_read(
     } else {
         rows
     };
-    let tabs = TAB_META
+    let sections = Section::ALL
         .iter()
-        .map(|meta| schema::SettingsTab {
-            id: meta.tab,
-            groups: meta.groups.to_vec(),
-            label: meta.label.to_owned(),
-            lead: meta.lead.to_owned(),
+        .map(|section| schema::SettingsSection {
+            id: *section,
+            title: section.title().to_owned(),
+            lead: section.lead().to_owned(),
         })
         .collect();
-    ok(schema::Settings {
-        rows,
-        sections: Section::ALL.to_vec(),
-        tabs,
-    })
+    ok(schema::Settings { sections, rows })
 }
 
 #[utoipa::path(

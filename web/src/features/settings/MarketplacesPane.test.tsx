@@ -41,7 +41,7 @@ const posted = (calls: readonly Call[], suffix: string) =>
 
 afterEach(() => cleanup());
 
-describe("Settings → Marketplaces", () => {
+describe("Settings → Integrations → Marketplaces", () => {
   it("lists each marketplace omp knows with what it provides, Overlord's marked and not offered again", async () => {
     renderPane({
       ...MARKETPLACES_VIEW,
@@ -132,10 +132,9 @@ function secretsSettings(): Settings {
       stored,
       usedBy: [],
     },
-    section: "Secrets",
+    section: "Security",
     set: [],
     source: "s",
-    tab: "security" as const,
     value: null,
     visible: true,
   });
@@ -149,7 +148,7 @@ function secretsSettings(): Settings {
   };
 }
 
-describe("Settings → Marketplaces' tokens", () => {
+describe("Settings → Integrations → Marketplaces' tokens", () => {
   it("offers the stored secrets by scope, name and last 4 characters, and names the chosen one", async () => {
     const calls = renderPane(MARKETPLACES_VIEW, {
       "GET /api/settings": () => secretsSettings(),

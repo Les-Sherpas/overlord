@@ -608,7 +608,12 @@ fn secret_rows(env: &Env, db: &Db) -> Vec<Setting> {
     settings(db, env, KEY)
         .unwrap()
         .into_iter()
-        .filter(|r| r.section == crate::config::Section::Secrets)
+        .filter(|r| {
+            r.section == crate::config::Section::Security
+                && (r.id.starts_with("secret.")
+                    || r.id.starts_with("secrets.")
+                    || r.id == crate::api::auth::google::CLIENT_ID_ROW)
+        })
         .collect()
 }
 
@@ -861,16 +866,12 @@ fn the_secret_rows_sit_after_backup_and_carry_no_value_anywhere() {
         &json!([{"name": "WHATSAPP_MCP_TOKEN", "scope": "perso", "server": "whatsapp", "via": "header"}]),
     );
     let all = settings(&db, keys.env(), KEY).unwrap();
-    let mut sections = Vec::new();
-    for row in &all {
-        if !sections.contains(&row.section) {
-            sections.push(row.section);
-        }
-    }
-    let at = |s| sections.iter().position(|x| *x == s).unwrap();
-    assert_eq!(
-        at(crate::config::Section::Secrets),
-        at(crate::config::Section::Backup) + 1
+    let sealed: Vec<&Setting> = all.iter().filter(|r| r.id.starts_with("secret.")).collect();
+    assert!(sealed.len() > 1);
+    assert!(
+        sealed
+            .iter()
+            .all(|r| r.section == crate::config::Section::Security)
     );
     let text = serde_json::to_string(&all).unwrap();
     assert!(!text.contains(WHATSAPP) && !text.contains(ANTHROPIC));

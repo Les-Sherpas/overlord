@@ -1,5 +1,5 @@
 /**
- * Settings → Marketplaces: omp's marketplaces, each with what it provides, its token and its refresh, Overlord's own
+ * Settings → Integrations → Marketplaces: omp's marketplaces, each with what it provides, its token and its refresh, Overlord's own
  * offered while omp has none from its source, then the add form. Skills and Plugins link here with
  * {@link ManageMarketplaces}. The rules are `@overlord/core/settings/marketplaces`'.
  */

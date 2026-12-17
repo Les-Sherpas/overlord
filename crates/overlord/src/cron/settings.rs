@@ -43,7 +43,7 @@ pub fn cron_rows(db: &Db, key: &str) -> Result<Vec<Setting>, Error> {
             value: Some(row.schedule.clone()),
             ..Setting::new(
                 &format!("cron.{name}"),
-                Section::Schedules,
+                Section::Automation,
                 name,
                 Applies::Live,
                 Control::Text {
@@ -63,7 +63,7 @@ pub fn cron_rows(db: &Db, key: &str) -> Result<Vec<Setting>, Error> {
             value: Some(if row.enabled { "on" } else { "off" }.to_owned()),
             ..Setting::new(
                 &format!("cron.{name}.enabled"),
-                Section::Schedules,
+                Section::Automation,
                 &format!("{name} enabled"),
                 Applies::Live,
                 Control::Switch,

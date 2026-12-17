@@ -1,9 +1,5 @@
 import { settingsQuery } from "@overlord/api/settings/query";
-import {
-  legacyTarget,
-  type SettingsSection,
-  settingsSections,
-} from "@overlord/core/settings/sections";
+import { legacyTarget } from "@overlord/core/settings/sections";
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { z } from "zod";
 import { SettingsPage } from "@/features/settings/SettingsPage";
@@ -20,21 +16,13 @@ export const Route = createFileRoute("/_authed/settings")({
     section: z.string().optional().catch(undefined),
     tab: z.string().optional().catch(undefined),
   }),
-  beforeLoad: async ({ context, search }) => {
+  beforeLoad: ({ search }) => {
     if (search.tab === undefined && search.changed === undefined) {
       return;
     }
-    let sections: SettingsSection[] = [];
-    if (search.tab !== undefined) {
-      // A failed read resolves no section: the page opens at its start.
-      sections = await context.queryClient
-        .ensureQueryData(settingsQuery(search.project))
-        .then(settingsSections)
-        .catch(() => []);
-    }
     throw redirect({
       replace: true,
-      search: { project: search.project, ...legacyTarget(search, sections) },
+      search: { project: search.project, ...legacyTarget(search) },
       to: "/settings",
     });
   },

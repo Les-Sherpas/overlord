@@ -18,7 +18,6 @@ const mcpRow = (value: string): SettingRow => ({
   section: "Roles",
   set: ["config", "set"],
   source: "s",
-  tab: "sessions",
   value,
   visible: true,
 });
