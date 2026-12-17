@@ -94,6 +94,8 @@ mod tests {
             ("github_pat_abcdefgh123", "***"),
             ("xoxb-1234-abcdefgh", "***"),
             ("sk-abcdefghijklmnop12", "***"),
+            // A hub key proxyd 1.16 mints: OAuth-shaped.
+            ("key sk-ant-oat01-Ab_-0123456789abcdefghij", "key ***"),
             ("AKIAABCDEFGHIJKLMNOP", "***"),
             ("x ovl_a_abcdefgh12345678-_", "x ***"),
             (
