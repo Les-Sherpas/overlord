@@ -8,7 +8,7 @@ import { listed } from "../workspace/alerts";
 
 /** What waits on the owner, as the home's strip lists it. */
 export type Needs = {
-  /** Every open ask, the main session's first, then oldest first: the order the ask dialog steps through them. */
+  /** Every open ask, the main session's first, then oldest first: the order the Questions list shows them. */
   readonly asks: readonly AskJson[];
   /** The sessions stopped or stalled, stopped first; the main session is left out, its chat and banner already say so. */
   readonly sessions: readonly SessionState[];

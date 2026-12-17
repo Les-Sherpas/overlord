@@ -268,7 +268,7 @@ describe("the ticket panel's header zone", () => {
   it("leads its facts with the chip that answers the session's ask, as the row does", () => {
     const panel = openPanel();
     const facts = panel.querySelector("[data-slot=dock-row] > div") as HTMLElement;
-    const chip = within(facts).getByRole("button", { name: "Asks you: answer Ann's ask" });
+    const chip = within(facts).getByRole("button", { name: "Asks you: open Ann's ask" });
     expect(facts.firstElementChild).toBe(chip);
   });
 
@@ -282,7 +282,7 @@ describe("the ticket panel's header zone", () => {
   it("carries the row's task menu, so the owner acts on the task without closing its panel", async () => {
     const panel = openPanel();
     await userEvent.click(within(panel).getByRole("button", { name: "Actions for fix-login" }));
-    expect(await screen.findByRole("menuitem", { name: /^Answer Ann/u })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: /^Open Ann/u })).toBeTruthy();
   });
 
   it("draws no Updated when the watcher never read the ticket", () => {

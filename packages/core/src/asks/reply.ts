@@ -16,16 +16,6 @@ export type PendingAsk = {
   readonly card?: ActionCard | undefined;
 };
 
-/**
- * The asks to offer after the one with `id`, in the snapshot's order (oldest first): those after it, then those
- * before it, so "next" steps through every ask in turn. An ask settled elsewhere is no longer listed: every listed
- * ask then follows it.
- */
-export function waitingAfter<A extends PendingAsk>(asks: readonly A[], id: number): A[] {
-  const at = asks.findIndex((a) => a.id === id);
-  return [...asks.slice(at + 1), ...asks.slice(0, Math.max(at, 0))];
-}
-
 /** True when `part` holds an answer the owner gave or kept: a preset select left untouched is no answer yet. */
 export function answered(part: AskPart): boolean {
   switch (part.kind) {
@@ -51,18 +41,6 @@ export function answered(part: AskPart): boolean {
 export function replyOf(ask: PendingAsk, parts: readonly AskPart[]): AskAnswerBody {
   const data = formData(parts.filter((part) => part.kind !== "prose"));
   return ask.call == null ? { data } : { data, lines: answerLines(parts) };
-}
-
-/** What the dialog says once the ask no longer waits, from what is known of the last reply. */
-export function closedMessage(trouble: ReplyTrouble | null, session: string): string {
-  switch (trouble?.sent) {
-    case "undelivered":
-      return `${session}'s ask closed without your reply reaching it.`;
-    case "unknown":
-      return `${session}'s ask is no longer waiting; check ${session}'s chat to see whether your reply arrived.`;
-    default:
-      return `${session}'s ask was settled elsewhere, so there is nothing left to send.`;
-  }
 }
 
 type ReplyKind = "answer" | "decline";

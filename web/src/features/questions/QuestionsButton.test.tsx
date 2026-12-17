@@ -7,12 +7,13 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DockProvider } from "@/features/dock/DockProvider";
 import { lastNotice } from "@/test/notices";
 import { QuestionsButton } from "./QuestionsButton";
+import { openQuestionsAt, setQuestionsOpen } from "./questionsMenu";
 
 const PROJECT = "/test/workspace";
 
@@ -68,6 +69,8 @@ const approval = (id: number, requester: string) => ({
 let snapshot: unknown = ASKING;
 let approvals: unknown[] = [];
 let calls: Call[] = [];
+
+afterEach(() => act(() => setQuestionsOpen(false)));
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -224,12 +227,32 @@ describe("the Questions list", () => {
     expect(lastNotice()?.kind).not.toBe("error");
   });
 
-  it("opens the ask dialog from Answer when the ask has no one-tap answer, closing the list behind it", async () => {
+  it("answers a form in its row, with Send and Decline, and opens no dialog and no second Answer", async () => {
     renderButton();
     const list = await openList();
-    await userEvent.click(within(list).getByRole("button", { name: /^Answer: Stripe/u }));
-    expect(await screen.findByRole("dialog", { name: /^Answer/u })).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "Questions" })).toBeNull();
+    const row = within(list).getAllByRole("listitem")[0] as HTMLElement;
+    expect(within(row).queryByRole("button", { name: /^Answer/u })).toBeNull();
+    expect(within(row).getByRole("button", { name: "Decline to answer…" })).toBeTruthy();
+    await userEvent.type(within(row).getByRole("textbox", { name: /key/iu }), "sk_test_1");
+    await userEvent.click(within(row).getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        body: { data: { key: "sk_test_1" } },
+        path: "/api/asks/3/answer",
+      }),
+    );
+    expect(screen.queryByRole("dialog", { name: /^Answer/u })).toBeNull();
+  });
+
+  it("opens at the ask a pop-up, the centre or a task points at, its row scrolled to and focused", async () => {
+    renderButton();
+    await screen.findByRole("button", { name: /waiting on you$/u });
+    act(() => openQuestionsAt(3));
+    const list = await screen.findByRole("dialog", { name: "Questions" });
+    const row = within(list).getAllByRole("listitem")[0] as HTMLElement;
+    expect(row.hasAttribute("data-pointed")).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(within(row).getByRole("textbox")));
+    act(() => setQuestionsOpen(false));
   });
 
   it("approves an approval from its row", async () => {
@@ -281,8 +304,10 @@ describe("the Questions list", () => {
     renderButton();
     const list = await openList();
     const row = within(list).getByRole("listitem");
-    expect(row.querySelector("p")?.textContent).toBe("Tasks panel v2");
+    expect(within(row).getByRole("heading", { name: "Tasks panel v2" })).toBeTruthy();
     expect(row.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(row.querySelector("iframe")?.getAttribute("title")).toBe("Tasks panel v2");
+    expect(row.querySelector("section")?.getAttribute("aria-label")).toBe("Card: Tasks panel v2");
     expect(within(row).queryByText("Fake install")).toBeNull();
     expect(within(row).getByRole("button", { name: /^Install: /u }).className).toMatch(
       /\bbg-primary\b/u,
@@ -290,17 +315,53 @@ describe("the Questions list", () => {
     expect(within(row).getByRole("button", { name: /^Drop it: /u }).className).toMatch(
       /\btext-destructive\b/u,
     );
-    expect(within(row).getByRole("button", { name: /^Answer with a note: /u })).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: /^Answer/u })).toBeNull();
+    await userEvent.type(within(row).getByRole("textbox", { name: /^Note/u }), "  soon ");
     await userEvent.click(within(row).getByRole("button", { name: /^Revise: /u }));
     await waitFor(() =>
       expect(calls.find((c) => c.method === "POST")).toMatchObject({
-        body: { data: { action: "revise" }, lines: "Revise" },
+        body: { data: { action: "revise", note: "soon" }, lines: "Revise" },
         path: "/api/asks/9/answer",
       }),
     );
   });
 
-  it("has no ×: a question is dismissed only inside its dialog", async () => {
+  it("declines a card from its row, ending the ask", async () => {
+    snapshot = {
+      ...fixture,
+      asks: [
+        {
+          slug: null,
+          urgent: null,
+          call: "toolu_9",
+          card: {
+            actions: [
+              { danger: false, default: true, id: "go", label: "Go" },
+              { danger: false, default: false, id: "no", label: "No" },
+            ],
+            id: "c",
+            title: "Go?",
+          },
+          created: iso(HOUR),
+          html: "<form></form>",
+          id: 9,
+          session: "Lead",
+        },
+      ],
+    };
+    renderButton();
+    const list = await openList();
+    await userEvent.click(within(list).getByRole("button", { name: "Decline to answer…" }));
+    await userEvent.click(within(list).getByRole("button", { name: "Decline" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        body: { cancelled: true },
+        path: "/api/asks/9/answer",
+      }),
+    );
+  });
+
+  it("has no ×: a question is dismissed only by Decline", async () => {
     renderButton();
     const list = await openList();
     expect(within(list).queryByRole("button", { name: /^Dismiss/u })).toBeNull();

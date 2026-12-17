@@ -8,7 +8,7 @@ import { Alerts } from "./Alerts";
 
 const CTX: PanelContext = {
   act: () => undefined,
-  answer: () => undefined,
+  openAsk: () => undefined,
   hrefOf: () => "#",
   open: () => undefined,
   project: "/test/workspace",
