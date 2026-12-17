@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, test as it } from "bun:test";
 import { join } from "node:path";
 import process from "node:process";
+import { type Verb } from "./lib/overlord.ts";
 import register from "./overlord-merge-guard.ts";
 
 type Event = { toolName: string; input: unknown };
@@ -23,7 +24,7 @@ type Loaded = {
 };
 
 /** Load the extension as the session `env` names, its checker `check`. */
-function load(env: Record<string, string>, check: Check): Loaded {
+function load(env: Record<string, string>, check: Check, verb: Verb | null = null): Loaded {
   process.env = { HOME: "/nonexistent", ...env };
   const loaded: Loaded = { commands: [], handler: undefined, status: undefined };
   register(
@@ -39,6 +40,7 @@ function load(env: Record<string, string>, check: Check): Loaded {
       },
     } as never,
     check,
+    verb,
   );
   return loaded;
 }
@@ -58,8 +60,8 @@ const notices = () => {
 };
 
 /** The handler a session of `env` registered; its tests fail when it registered none. */
-function handlerOf(env: Record<string, string>, check: Check): Handler {
-  const { handler } = load(env, check);
+function handlerOf(env: Record<string, string>, check: Check, verb: Verb | null = null): Handler {
+  const { handler } = load(env, check, verb);
   if (!handler) {
     throw new Error("no tool_call handler registered");
   }
@@ -126,6 +128,41 @@ describe("overlord-merge-guard", () => {
       },
     ]);
     expect(said).toEqual([{ level: "warning", text: "guard note" }]);
+  });
+
+  it("records a refusal once as `subject block-rule`, with its rule, its call and its reason, and a pass records nothing", async () => {
+    const posted: { argv: readonly string[]; stdin: unknown }[] = [];
+    const verb: Verb = (argv, stdin) => {
+      posted.push({ argv, stdin });
+      return Promise.resolve({});
+    };
+    const replies: Record<string, unknown>[] = [
+      { block: false },
+      { block: true, call: "gh pr merge 5", reason: "refused", rule: "gh-pr-merge" },
+    ];
+    const handler = handlerOf(WORKER, () => Promise.resolve(replies.shift() ?? {}), verb);
+    const { ctx } = notices();
+    await handler(bash("gh pr view 5"), ctx);
+    expect(posted).toEqual([]);
+    expect(await handler(bash("gh pr merge 5"), ctx)).toEqual({ block: true, reason: "refused" });
+    expect(posted).toEqual([
+      {
+        argv: ["subject", "block-rule"],
+        stdin: JSON.stringify({ call: "gh pr merge 5", reason: "refused", rule: "gh-pr-merge" }),
+      },
+    ]);
+  });
+
+  it("still refuses the call when recording the refusal fails, and says so", async () => {
+    const verb: Verb = () => Promise.reject(new Error("overlordd down"));
+    const handler = handlerOf(
+      WORKER,
+      () => Promise.resolve({ block: true, call: "c", reason: "refused", rule: "r" }),
+      verb,
+    );
+    const { ctx, said } = notices();
+    expect(await handler(bash("x"), ctx)).toEqual({ block: true, reason: "refused" });
+    expect(said[0]?.text).toContain("not recorded (overlordd down)");
   });
 
   it("two gates fired together run one after the other: the second sees the first's state", async () => {

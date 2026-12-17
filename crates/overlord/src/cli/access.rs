@@ -60,6 +60,9 @@ pub fn access_of(path: &str) -> Option<Access> {
         "subject note"
         | "subject close"
         | "subject wait"
+        | "subject depend"
+        | "subject block"
+        | "subject block-rule"
         | "subject show"
         | "subject list"
         // The ticket's own session retitles it when the panel asks (`swarm/aside.rs`); its handler refuses any other.
@@ -305,7 +308,7 @@ pub fn client_inputs(path: &str) -> ClientInputs {
             secret: true,
             ..none
         },
-        "ask raise" | "ask card" => ClientInputs {
+        "ask raise" | "ask card" | "subject block-rule" => ClientInputs {
             stdin: true,
             ..none
         },

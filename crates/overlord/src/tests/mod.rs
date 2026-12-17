@@ -22,7 +22,7 @@ mod fake_agent;
 mod guard_check;
 mod guard_run_process;
 mod history;
-mod in_process;
+pub(crate) mod in_process;
 mod jobs;
 mod lavish_support;
 pub(crate) mod log_support;
@@ -45,7 +45,7 @@ mod rule_cli;
 pub(crate) mod slot_support;
 mod subject_cli;
 mod vault_verbs;
-mod verb_support;
+pub(crate) mod verb_support;
 
 mod api_approvals;
 mod api_artifacts;
