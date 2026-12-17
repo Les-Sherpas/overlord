@@ -222,7 +222,7 @@ pub fn check_target(case: &Case, target: Option<&str>, now: f64) -> Result<Optio
             .ok_or_else(|| refuse("got a target that is no Actions run URL"))?,
         Case::AgentReviewDone | Case::NodeOnline => target.to_owned(),
         Case::OverlordLive => {
-            if !crate::swarm::waits::is_sha(target) {
+            if !super::readers::is_sha(target) {
                 return Err(refuse("got a target that is no commit sha"));
             }
             target.to_ascii_lowercase()

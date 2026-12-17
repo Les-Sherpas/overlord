@@ -183,7 +183,6 @@ const verb = (name: string, summary: string) => ({ name, summary });
 const TICKET_VERBS = [
   verb("subject_note", "Add a milestone note to your ticket's record."),
   verb("subject_set_title", "Rename a ticket: the short title the panel shows for it."),
-  verb("subject_wait", "Declare what your ticket waits on before it can go on."),
   verb("subject_close", "Close a ticket for good once its work is done."),
 ];
 const MERGE_READS = [

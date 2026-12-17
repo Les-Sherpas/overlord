@@ -18,7 +18,7 @@ const WHY: &str = "every PR merged";
 /// records a stop (an ask, a task link, a card, a derived wait) left open.
 fn done(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Result<bool, Error> {
     let c = covered(db, key, slug, Some(session), now)?;
-    Ok(c.all_merged && !c.ask && c.deps == 0 && c.cards == 0 && !c.derived && !c.legacy_wait)
+    Ok(c.all_merged && !c.ask && c.deps == 0 && c.cards == 0 && !c.derived)
 }
 
 /// The open tickets of `key` with a session and a pull request link, as `(slug, session)`, whose work is done

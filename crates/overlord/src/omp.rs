@@ -80,12 +80,11 @@ const EXTENSIONS: [(&str, &str); 8] = [
 /// at once (`context.applyToolChangesImmediately`), at the cost of one prompt cache break: from omp 19.7 on, omp
 /// otherwise holds it out of the prompt while the cache is warm. An omp without the setting ignores it.
 ///
-/// A subagent is bounded too (`task`), and a `reviewer` child ends within its parent's review hold
-/// (`reviewers.working-held-minutes`, 30 min by default):
+/// A subagent is bounded too (`task`), and a `reviewer` child ends with a report:
 /// - Its request budget is the binding limit: omp sends the wrap-up notice at 24 requests and force-stops it at 1.5×
 ///   (36) with one forced final report, so the parent gets its findings. Review children ran 25 to 33 s a request on
 ///   Opus `high` and ignored the wrap-up notice, so only the force-stop ends them: 36 requests is about 20 min.
-/// - The wall clock (`maxRuntimeMs`, 25 min, every subagent) stays below the hold and above the budget's stop: it ends
+/// - The wall clock (`maxRuntimeMs`, 25 min, every subagent) stays above the budget's stop: it ends
 ///   a hang, but omp hard-aborts there with no report (`Subagent runtime limit exceeded`), so it must never fire first.
 /// - It runs omp's `slow` role at `medium` thinking (`@slow:medium`, the level overriding the role's own), not the
 ///   role's `high`: thinking was 97 to 99 % of those children's output.
@@ -721,21 +720,15 @@ mod tests {
         );
     }
 
-    /// A review child must end with a report inside its parent's review hold: omp's budget force-stop (1.5× the
-    /// budget, with a forced report) at the slowest pace seen (33 s a request) lands before the wall clock, which
-    /// hard-aborts with no report, and the wall clock lands before the hold.
+    /// A review child must end with a report: omp's budget force-stop (1.5× the budget, with a forced report) at the
+    /// slowest pace seen (33 s a request) lands before the wall clock, which hard-aborts with no report.
     #[test]
-    fn a_review_child_is_force_stopped_with_a_report_before_the_cap_inside_the_hold() {
+    fn a_review_child_is_force_stopped_with_a_report_before_the_cap() {
         use yaml_rust2::YamlLoader;
         let docs = YamlLoader::load_from_str(OVERLAY).unwrap();
         let task = &docs[0]["task"];
         let cap_ms = task["maxRuntimeMs"].as_i64().unwrap();
         let budget = task["agentSoftRequestBudget"]["reviewer"].as_i64().unwrap();
-        let hold_ms = crate::config::stored::WORKING_HELD_MINUTES * 60_000;
-        assert!(
-            cap_ms < hold_ms,
-            "task.maxRuntimeMs {cap_ms} ms must be below reviewers.working-held-minutes ({hold_ms} ms)"
-        );
         let force_stop_ms = budget * 3 / 2 * 33_000;
         assert!(
             force_stop_ms + 3 * 60_000 <= cap_ms,

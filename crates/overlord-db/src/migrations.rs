@@ -1370,7 +1370,40 @@ END;",
             "ALTER TABLE asks ADD COLUMN slug TEXT; ALTER TABLE asks ADD COLUMN urgent TEXT;",
         )
     },
+    // 116: `subject_wait` goes (docs/specs/2026-12-17-agent-idleness.md, "`subject_wait` goes"): the open waits of an open
+    // ticket become Blockers cards, then `waits` is dropped.
+    &|c: &Connection| c.execute_batch(RETIRE_WAITS),
 ];
+
+/// Step 116: a wait of an open ticket that was not released becomes a card (`merged` and a `live` pull request:
+/// `outside-pr-merged`; `node`: `node-online`; `live` sha: `overlord-live`; `main`: a `parked` card the workspace's main
+/// session owns). A `live` pull request URL loses its "and live" half: no case reads it. Then `waits` is dropped.
+const RETIRE_WAITS: &str = "
+    INSERT INTO blockers (workspace, slug, kind, name, target, prose, owner, raised_by, raised_ts)
+    SELECT w.workspace, w.slug,
+           CASE WHEN w.kind = 'main' THEN 'parked' ELSE 'wait' END,
+           CASE WHEN w.kind = 'main' THEN 'parked'
+                WHEN w.kind = 'node' THEN 'node-online'
+                WHEN w.kind = 'live' AND w.target NOT LIKE 'https://%' THEN 'overlord-live'
+                ELSE 'outside-pr-merged' END,
+           CASE WHEN w.kind = 'main' THEN NULL ELSE w.target END,
+           CASE WHEN w.kind = 'main' THEN 'waited on the main session (migrated)'
+                WHEN w.kind = 'node' THEN 'Waits for node ' || w.target || ' to come back online (migrated)'
+                WHEN w.kind = 'live' AND w.target NOT LIKE 'https://%'
+                     THEN 'Waits for Overlord commit ' || w.target || ' to be live (migrated)'
+                ELSE 'Waits for ' || w.target || ' to merge (migrated)' END,
+           CASE WHEN w.kind = 'main'
+                THEN coalesce((SELECT name FROM sessions m WHERE m.workspace = w.workspace AND m.main = 1), 'main')
+                END,
+           min(w.session), min(w.declared_ts)
+      FROM waits w
+      JOIN subjects s ON s.workspace = w.workspace AND s.slug = w.slug
+     WHERE w.released_ts IS NULL AND w.held_ts IS NULL AND s.closed_ts IS NULL AND s.session = w.session
+     GROUP BY w.workspace, w.slug, 3, 4, 5;
+    DELETE FROM settings WHERE id IN ('supervisor.wait-stall-seconds', 'supervisor.stall.held-ticket-seconds',
+  'supervisor.ticket-nudge-seconds', 'supervisor.idle-nudge-minutes', 'supervisor.nudge-window-minutes',
+  'supervisor.main-wait-remind-minutes', 'reviewers.idle-held-minutes', 'reviewers.working-held-minutes');
+DROP TABLE waits;";
 
 /// Step 113's table.
 const TASK_DEPS: &str = "

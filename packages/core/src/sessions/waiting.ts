@@ -6,7 +6,6 @@
  */
 
 import type { WaitingOn } from "@overlord/api/client/types.gen";
-import { LINE_JOIN, plainLine } from "../markdown/plainLine";
 import type { SubjectRow } from "./rows";
 import type { StatusKey } from "./status";
 
@@ -32,13 +31,4 @@ export function waitingOf(r: SubjectRow): WaitingOn | null {
       text: "Waiting on: unknown",
     }
   );
-}
-
-/**
- * The fact on one line: its words, then the title of the note it quotes (a pin asking the user), its own plain text. The
- * body is never folded in: a row reads the title, and only a full view draws the Markdown body.
- */
-export function waitingLine(w: WaitingOn): string {
-  const title = w.note === undefined ? "" : plainLine(w.note);
-  return title === "" ? w.text : `${w.text}${LINE_JOIN}${title}`;
 }

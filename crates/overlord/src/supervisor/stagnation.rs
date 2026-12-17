@@ -98,18 +98,12 @@ struct Row {
     session: String,
     worktree: Option<String>,
     created_ts: f64,
-    waiting: bool,
-    wait_released_ts: Option<f64>,
 }
 
 /// Each session's head ticket (its oldest open one, the one it runs).
 fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
     let mut stmt = db.conn().prepare(concat!(
-        "SELECT s.slug, s.id, s.session, s.worktree, s.created_ts,
-                EXISTS (SELECT 1 FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug AND w.session=s.session
-                        AND w.released_ts IS NULL),
-                (SELECT MAX(w.released_ts) FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug
-                        AND w.session=s.session)
+        "SELECT s.slug, s.id, s.session, s.worktree, s.created_ts
            FROM subjects s
           WHERE s.workspace=?1 AND ",
         crate::store::tickets::held_open_ticket_sql!(),
@@ -127,8 +121,6 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                 session: r.get(2)?,
                 worktree: r.get(3)?,
                 created_ts: r.get(4)?,
-                waiting: r.get(5)?,
-                wait_released_ts: r.get(6)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -657,7 +649,6 @@ async fn newest_artifact(
     };
     let facts = [
         (Some(row.created_ts), "its opening"),
-        (row.wait_released_ts, "its wait's release"),
         (commit, "a commit"),
         (change, "a file change"),
         (note, "a note"),
@@ -809,10 +800,7 @@ pub async fn check(deps: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
             deps.now,
         )?
         .declared();
-        if declared
-            || row.waiting
-            || deps.observed.states.get(&row.session) != Some(&LiveState::Working)
-        {
+        if declared || deps.observed.states.get(&row.session) != Some(&LiveState::Working) {
             continue;
         }
         let Some(session_file) = live_session_file_of(

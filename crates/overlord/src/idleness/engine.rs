@@ -18,6 +18,7 @@ use overlord_core::exec::Exec;
 use overlord_core::github::{PrChecks, PrState};
 use overlord_core::state::iso;
 
+use super::readers::Ship;
 use crate::ci_main::github::RunRef;
 use crate::config::stored::{
     PROBE_BROKEN_RUNS, PROBE_BROKEN_RUNS_SETTING, PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING,
@@ -29,6 +30,7 @@ use crate::idleness::readers::{self, ChecksVerdict, RunStatus};
 use crate::idleness::records::open_broken;
 use crate::merge::attach::repo_auth;
 use crate::node::link::Links;
+use crate::node::offline::ParkReason;
 use crate::notice::{Notice, OVERLORD, UNTRUSTED_NOTE, tell, untrusted};
 use crate::rpc::backend::BoxFuture;
 use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker, ProbeRow};
@@ -40,7 +42,6 @@ use crate::store::tickets::{self, Ticket, record_of};
 use crate::swarm::Swarm;
 use crate::swarm::pr_facts::PR_TTL_SECONDS;
 use crate::swarm::waiting_on::{WaitingKind, waiting_on};
-use crate::swarm::waits::Ship;
 
 /// Where a merge slot stands, for `wait-pr-merged`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,7 +299,11 @@ impl EngineOps for RealOps {
     }
 
     fn node_online(&self, node: &str) -> bool {
-        self.links.live().iter().any(|n| n.name == node && n.online)
+        // A name a revoked node held may enroll again: the sessions the old one parked for good never resume on it.
+        let revoked = self.links.placed.all().into_iter().any(|p| {
+            p.node_name == node && p.parked.is_some_and(|k| k.reason == ParkReason::Revoked)
+        });
+        !revoked && self.links.live().iter().any(|n| n.name == node && n.online)
     }
 
     fn probe<'a>(

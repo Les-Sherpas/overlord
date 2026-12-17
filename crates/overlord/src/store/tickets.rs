@@ -814,18 +814,18 @@ pub fn remove(db: &Db, key: &str, slug: &str) -> Result<Value, Error> {
 }
 
 /// Every row a deleted ticket leaves: its `subjects` row, its history, its watcher, and the six tables that name its
-/// slug (`subject_notes`, `subject_alerts`, `idle_watches`, `waits`, `merge_slot`, `task_links`; each carries
+/// slug (`subject_notes`, `subject_alerts`, `idle_watches`, `blockers`, `merge_slot`, `task_links`; each carries
 /// `FOREIGN KEY (workspace, slug) REFERENCES subjects(workspace, slug) ON DELETE CASCADE`, and this deletes them
 /// explicitly so the behaviour does not depend on `PRAGMA foreign_keys`). A slug is free again once its row is gone,
 /// so a history that outlived it would read as the next ticket of that slug's own (and its fixed-source "created" and
-/// "closed" entries would shadow the new ones), and a note, a wait or a slot that outlived it would read as the next
+/// "closed" entries would shadow the new ones), and a note, a card or a slot that outlived it would read as the next
 /// ticket's. Every delete of a ticket goes through here.
 fn delete_ticket_rows(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
     for table in [
         "subject_notes",
         "subject_alerts",
         "idle_watches",
-        "waits",
+        "blockers",
         "merge_slot",
         "task_links",
         "subjects",

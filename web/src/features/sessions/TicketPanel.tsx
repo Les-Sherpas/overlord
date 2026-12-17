@@ -45,7 +45,7 @@ import { TaskMenu } from "./TaskMenu";
 import { TicketHistory } from "./TicketHistory";
 import { TicketLinks } from "./TicketLinks";
 import { StateTag } from "./tag";
-import { PinQuestion, WaitingLine } from "./waiting";
+import { WaitingLine } from "./waiting";
 
 /**
  * The state as one line: the tag before, an arrow, the tag now, then a colon and the reason, cut to the line with the
@@ -366,19 +366,11 @@ export function TicketPanel({
           <div className="min-w-0 text-pretty [overflow-wrap:anywhere]" data-slot="ticket-state">
             {state === null ? "—" : <StateLine from={from} held={row.held} state={state} />}
           </div>
-          {waiting === null ? null : waiting.note === undefined ? (
+          {waiting === null ? null : (
             <div className="flex min-w-0 flex-col gap-0.5" data-slot="ticket-waiting">
               <WaitingLine ticketLink={ticketLink} waiting={waiting} />
               <span className="text-muted-foreground text-xs">{waiting.detail}</span>
             </div>
-          ) : (
-            <PinQuestion
-              detail={waiting.detail}
-              note={waiting.note}
-              noteBody={waiting.note_body}
-              ticketLink={ticketLink}
-              waiting={waiting}
-            />
           )}
           {!progress || state === null ? null : (
             <div data-slot="ticket-progress">

@@ -515,8 +515,8 @@ describe("the Tasks page", () => {
           subjects: fixture.table.subjects.flatMap((s): Record<string, unknown>[] => {
             if (s.slug === "docs-sweep") {
               const waiting = {
-                detail: "Its session declared a wait on #887 merging.",
-                kind: "wait",
+                detail: "A card holds it for #887 to merge.",
+                kind: "blocker",
                 text: "Waiting on #887 to merge",
               };
               return [{ ...s, waiting, watcher: watcher(0.98) }];
@@ -569,7 +569,7 @@ describe("the Tasks page", () => {
     // The parked ticket's panel says the state is its last, and what stopped it.
     await userEvent.click(within(rowOf("Sweep the README")).getByText("Sweep the README"));
     const parked = screen.getByRole("region", { name: "Sweep the README" });
-    expect(parked.textContent).toMatch(/Last state, as of .+, before it parked/u);
+    expect(parked.textContent).toMatch(/Last state, as of .+, before it was held/u);
     expect(parked.querySelector("[data-slot=ticket-progress]")?.textContent).toMatch(/^98%/u);
     expect(parked.querySelector("[data-slot=ticket-summary]")?.textContent).toBe(
       "Opened PR #889; waits for #887 to merge.",

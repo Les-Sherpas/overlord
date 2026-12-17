@@ -257,7 +257,7 @@ pub struct SignedIn {}
 pub use overlord_core::levels::Level;
 
 /// Why an open ticket waits, first match wins: no session, its session gone, queued behind its session's head, its
-/// start prompt pending, an ask or a pin for the user, a declared wait, failing checks, its merge slot (held for the user, called, call
+/// start prompt pending, an ask for the user, a task link or Blockers card, failing checks, its merge slot (held for the user, called, call
 /// expired, changes asked, waiting for a reviewer, under review, gate running, behind its base's call, waiting for its
 /// call), running checks; `unknown` when nothing overlord holds explains it.
 #[derive(Debug, Serialize, ToSchema)]
@@ -268,10 +268,8 @@ pub enum WaitingKind {
     Queued,
     Starting,
     Ask,
-    Question,
     Dep,
     Blocker,
-    Wait,
     CiFailing,
     MergeAwaitsUser,
     MergeCalled,
@@ -287,8 +285,7 @@ pub enum WaitingKind {
 }
 
 /// What an open ticket waits on: the few words under its status, its tooltip's sentence, the ticket it waits
-/// behind (its slug), when one does, and the pin that asks the user: its title, one line of plain text, and its optional
-/// Markdown body, drawn as a block rather than inlined in a sentence.
+/// behind (its slug), when one does.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TicketWaiting {
     pub kind: WaitingKind,
@@ -296,10 +293,6 @@ pub struct TicketWaiting {
     pub detail: String,
     #[schema(nullable = false)]
     pub ticket: Option<String>,
-    #[schema(nullable = false)]
-    pub note: Option<String>,
-    #[schema(nullable = false)]
-    pub note_body: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]

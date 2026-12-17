@@ -5,7 +5,7 @@
 //!   `restore`, `restart`, `stop`, `snapshot`, `set_model`, `models`, `legacy`.
 //! - Ticket life: `dispatch`, `start`, `fresh`, `handoff`, `reassign`, `aside`, `self_close`, `tickets` (the close
 //!   hooks), `retire_on_close`, `build_cache`.
-//! - Waits and what a ticket waits on: `waits`, `waiting_on`, `idle` (the nudge).
+//! - Waits and what a ticket waits on: `waiting_on`, `idle` (the nudge).
 //! - Briefs, prompts and rules: `brief`, `brief_notice`, `rebrief`, `assembly`, `stack`, `parts`, `part_edit`,
 //!   `rules`, `rule_store`, `rules_pass`, `peers`, `hooks` (the hindsight seam).
 //! - Repository and worktrees: `repo`, `worktree`, `checkout_guard`.
@@ -62,7 +62,6 @@ pub mod stop;
 pub mod table;
 pub mod tickets;
 pub mod waiting_on;
-pub mod waits;
 pub mod which_id;
 pub mod worktree;
 

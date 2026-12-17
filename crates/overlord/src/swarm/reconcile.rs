@@ -9,8 +9,8 @@
 //! once, from the same pane reads.
 //!
 //! Light model mapping (no state, claim, `live` column, PR state or coordinator):
-//! - TS's claim is [`started_sql`]: the ticket has a fact of its session's work (a pull request, a wait, a
-//!   live merge slot) or its session has been active since it was opened. TS's assignment time is the
+//! - TS's claim is [`started_sql`]: the ticket has a fact of its session's work (a pull request, an open wait or parked card or
+//!   task link, or a live merge slot) or its session has been active since it was opened. TS's assignment time is the
 //!   ticket's `created_ts`.
 //! - A ticket is held (TS `owned`) when it is its session's head (the oldest open one, `store::capacity`) and started,
 //!   or when its session's current turn is on it (`turns_on`).
@@ -19,10 +19,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::Arc;
 
 use overlord_core::Error;
-use overlord_core::exec::Exec;
 use overlord_core::state::iso;
 use overlord_db::Db;
 
@@ -30,9 +28,7 @@ use super::Swarm;
 use super::alerts::{Fact, SubjectAlertKind, record_alert};
 use super::snapshot::pane_own;
 use crate::config::stored::{
-    NO_TURN_RED_SECONDS, NO_TURN_RED_SETTING, NO_TURN_SECONDS, NO_TURN_SETTING, STALL_HELD_SECONDS,
-    STALL_HELD_SETTING, TICKET_NUDGE_SECONDS, TICKET_NUDGE_SETTING, WAIT_STALL_SECONDS,
-    WAIT_STALL_SETTING,
+    NO_TURN_RED_SECONDS, NO_TURN_RED_SETTING, NO_TURN_SECONDS, NO_TURN_SETTING,
 };
 use crate::daemon::boot::Pass;
 use crate::future::BoxFuture;
@@ -47,26 +43,14 @@ use crate::store::stored::stored_seconds;
 use crate::store::tickets::{HEAD_TICKET_SQL, HELD_OPEN_TICKET_SQL};
 use crate::store::workspaces::workspace_keys;
 
-/// The five clocks the supervisor settings carry, read from the workspace once per pass
-/// (`supervisor.stall.held-ticket-seconds`, `supervisor.wait-stall-seconds`, `supervisor.ticket-nudge-seconds`,
-/// `supervisor.no-turn-seconds`, `supervisor.no-turn-red-seconds`). The gate retired the first two's readers; they
-/// stay for the settings table until slice R1 retires the settings.
+/// A woken holder that took no turn this long after its wake is a `lost-wake` card (spec: "wait-released, no turn after
+/// 180 s").
+pub(crate) const LOST_WAKE_SECONDS: f64 = 180.0;
+
+/// The two clocks the supervisor settings carry, read from the workspace once per pass (`supervisor.no-turn-seconds`,
+/// `supervisor.no-turn-red-seconds`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Clocks {
-    /// Retired: the stall clock the gate replaced.
-    #[allow(
-        dead_code,
-        reason = "read by the settings table until R1 retires its setting"
-    )]
-    pub(crate) stall: f64,
-    /// Retired: the wait ceiling the gate replaced.
-    #[allow(
-        dead_code,
-        reason = "read by the settings table until R1 retires its setting"
-    )]
-    pub(crate) wait_stall: f64,
-    /// A woken holder that took no turn this long after its wake is a `lost-wake` card.
-    pub(crate) nudge: f64,
     /// A ticket opened this long with nothing from its session since is `assigned-no-turn`.
     pub(crate) no_turn: f64,
     /// The `no-turn` card's second clock, kept for the settings table.
@@ -75,12 +59,9 @@ pub(crate) struct Clocks {
 }
 
 impl Clocks {
-    /// The workspace's five values, each falling back to its code default.
+    /// The workspace's two values, each falling back to its code default.
     pub(crate) fn read(db: &Db, key: &str) -> Result<Clocks, Error> {
         Ok(Clocks {
-            stall: stored_seconds(db, key, STALL_HELD_SETTING, STALL_HELD_SECONDS)?,
-            wait_stall: stored_seconds(db, key, WAIT_STALL_SETTING, WAIT_STALL_SECONDS)?,
-            nudge: stored_seconds(db, key, TICKET_NUDGE_SETTING, TICKET_NUDGE_SECONDS)?,
             no_turn: stored_seconds(db, key, NO_TURN_SETTING, NO_TURN_SECONDS)?,
             no_turn_red: stored_seconds(db, key, NO_TURN_RED_SETTING, NO_TURN_RED_SECONDS)?,
         })
@@ -92,7 +73,9 @@ impl Clocks {
 pub fn started_sql() -> String {
     format!(
         "(EXISTS (SELECT 1 FROM task_links p WHERE p.workspace=s.workspace AND p.slug=s.slug AND p.pr IS NOT NULL)
-  OR EXISTS (SELECT 1 FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug AND w.session=s.session)
+  OR EXISTS (SELECT 1 FROM blockers b WHERE b.workspace=s.workspace AND b.slug=s.slug
+              AND b.kind IN ('wait', 'parked') AND b.cleared_ts IS NULL)
+  OR EXISTS (SELECT 1 FROM task_deps d WHERE d.workspace=s.workspace AND d.slug=s.slug AND d.resolved_ts IS NULL)
   OR {live_slot}
   OR EXISTS (SELECT 1 FROM sessions a WHERE a.workspace=s.workspace AND a.name=s.session
              AND a.last_activity_ts >= s.created_ts))",
@@ -277,7 +260,7 @@ struct Row {
     worktree: Option<String>,
     closed: bool,
     started: bool,
-    /// When its holder was last woken by an ended wait, card or link; its turn is due after it.
+    /// When its holder was last woken by an ended card or link; its turn is due after it.
     wake_ts: Option<f64>,
     /// The oldest open ticket of its agent: the one it runs.
     head: bool,
@@ -298,8 +281,6 @@ fn tickets_of(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
         "SELECT s.slug, s.session, s.created_ts, s.worktree,
            s.closed_ts IS NOT NULL, {started},
            MAX(
-             COALESCE((SELECT MAX(w.released_ts) FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug
-                         AND w.session=s.session), 0),
              COALESCE((SELECT MAX(b.woken_ts) FROM blockers b WHERE b.workspace=s.workspace AND b.slug=s.slug), 0),
              COALESCE((SELECT MAX(d.woken_ts) FROM task_deps d WHERE d.workspace=s.workspace AND d.slug=s.slug), 0)
            ),
@@ -364,7 +345,7 @@ struct Ctx<'a> {
     s: &'a Swarm,
     key: &'a str,
     now: f64,
-    /// The workspace's stall-and-nudge clocks, read once per pass.
+    /// The workspace's no-turn clocks, read once per pass.
     clocks: Clocks,
     /// Each session the session host stopped restarting, with its reason.
     failed: HashMap<String, String>,
@@ -372,13 +353,7 @@ struct Ctx<'a> {
 
 /// A card or link ended and woke its holder (`woken_ts`), but the session sits idle and took no turn since: the wake
 /// was lost. The fact behind the `lost-wake` card.
-fn lost_wake(
-    ticket: &Row,
-    held: bool,
-    view: Option<&SessionView>,
-    now: f64,
-    clocks: Clocks,
-) -> Option<Fact> {
+fn lost_wake(ticket: &Row, held: bool, view: Option<&SessionView>, now: f64) -> Option<Fact> {
     let session = ticket.session.as_deref()?;
     let woken = ticket.wake_ts?;
     let view = view?;
@@ -386,7 +361,7 @@ fn lost_wake(
         || !held
         || view.live != Live::Idle
         || view.active.as_ref().map_or(0.0, |a| a.ts) >= woken
-        || now - woken < clocks.nudge
+        || now - woken < LOST_WAKE_SECONDS
     {
         return None;
     }
@@ -481,7 +456,7 @@ fn reconcile_ticket(
         return clear_closed(c, &ticket.slug, out);
     }
     let session = ticket.session.as_deref().unwrap_or_default();
-    let lost = lost_wake(ticket, held, view, c.now, c.clocks);
+    let lost = lost_wake(ticket, held, view, c.now);
     keep_card(
         c,
         &ticket.slug,
@@ -695,23 +670,9 @@ fn show_main_failed(s: &Swarm, f: &FailedSession) -> Result<(), Error> {
 /// session is tried once and counted told whatever the outcome, its failure on the panel's banner (a host alert renewed
 /// each pass, cleared once it runs again) rather than retried and logged every pass. `told` lives as long as overlordd,
 /// as the session host's failed mark does.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ReconcilePass {
-    #[allow(
-        dead_code,
-        reason = "the boot wiring still hands it; slice R1 drops it with daemon/compose.rs"
-    )]
-    exec: Arc<dyn Exec>,
     told: BTreeSet<FailedSession>,
-}
-
-impl ReconcilePass {
-    pub fn new(exec: Arc<dyn Exec>) -> ReconcilePass {
-        ReconcilePass {
-            exec,
-            told: BTreeSet::new(),
-        }
-    }
 }
 
 impl Pass for ReconcilePass {

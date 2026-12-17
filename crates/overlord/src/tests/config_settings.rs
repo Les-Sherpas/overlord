@@ -1822,18 +1822,12 @@ fn the_idleness_rows_show_their_defaults_take_a_value_and_reset() {
     }
 }
 
-/// The 23 timeout-policy rows stored per workspace, each with its code default in the unit its id names.
-pub(crate) const TIMEOUT_STORED: [(&str, i64); 23] = {
+/// The 17 timeout-policy rows stored per workspace, each with its code default in the unit its id names.
+pub(crate) const TIMEOUT_STORED: [(&str, i64); 17] = {
     use crate::config::stored::*;
     [
-        (WAIT_STALL_SETTING, WAIT_STALL_SECONDS),
-        (STALL_HELD_SETTING, STALL_HELD_SECONDS),
-        (TICKET_NUDGE_SETTING, TICKET_NUDGE_SECONDS),
         (NO_TURN_SETTING, NO_TURN_SECONDS),
         (NO_TURN_RED_SETTING, NO_TURN_RED_SECONDS),
-        (IDLE_NUDGE_SETTING, IDLE_NUDGE_MINUTES),
-        (NUDGE_WINDOW_SETTING, NUDGE_WINDOW_MINUTES),
-        (MAIN_WAIT_REMIND_SETTING, MAIN_WAIT_REMIND_MINUTES),
         (INCIDENT_WINDOW_SETTING, INCIDENT_WINDOW_SECONDS),
         (STALL_HUNG_SESSION_SETTING, STALL_HUNG_SESSION_SECONDS),
         (TOOL_CALL_GRACE_SETTING, TOOL_CALL_GRACE_SECONDS),
@@ -2007,9 +2001,6 @@ fn stored_timeout_readings(ws: &Ws) -> Vec<(&'static str, f64)> {
     let settle = crate::swarm::restart::Settle::read(&ws.db, KEY).unwrap();
     let pins = crate::pins::Lifetimes::read(&ws.db, KEY).unwrap();
     vec![
-        (STALL_HELD_SETTING, clocks.stall),
-        (WAIT_STALL_SETTING, clocks.wait_stall),
-        (TICKET_NUDGE_SETTING, clocks.nudge),
         (NO_TURN_SETTING, clocks.no_turn),
         (NO_TURN_RED_SETTING, clocks.no_turn_red),
         (TOOL_CALL_GRACE_SETTING, hung.tool_call_grace),

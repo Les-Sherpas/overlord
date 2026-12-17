@@ -4,27 +4,6 @@
 use super::*;
 use crate::swarm::pr_facts::PrsPass;
 use crate::swarm::reconcile::ReconcilePass;
-use crate::swarm::waits::WaitsPass;
-
-#[tokio::test]
-async fn the_waits_pass_releases_a_wait_on_a_merged_pull_request_and_wakes_its_session_once() {
-    let fx = waits_fx();
-    wait_on(&fx, "a", "merged", PR);
-    fx.exec.on("gh pr view", Ran::ok(pr_json("MERGED")));
-    fx.at(T0 + 10.0);
-    let mut pass = WaitsPass::new(fx.exec());
-    pass.run(&fx.swarm).await.unwrap();
-    let sent = fx.told.sent();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0].0, "Ann");
-    assert!(body(&sent[0]).contains("- o/r#7 merged (67516a8)"));
-    pass.run(&fx.swarm).await.unwrap();
-    assert_eq!(
-        fx.told.sent().len(),
-        1,
-        "a released wait is not released again"
-    );
-}
 
 /// The reconcile pass runs the end-of-turn gate: an idle session with nothing declared gets its red card after the
 /// grace, and the first rung's notice ("You stopped without a record") through the swarm's own notifier; no 180 s
@@ -32,7 +11,7 @@ async fn the_waits_pass_releases_a_wait_on_a_merged_pull_request_and_wakes_its_s
 #[tokio::test]
 async fn the_reconcile_pass_opens_the_undeclared_stop_card_through_the_gate() {
     let (fx, _file) = gate_fx(T0 + 100.0);
-    let mut pass = ReconcilePass::new(fx.exec());
+    let mut pass = ReconcilePass::default();
     fx.at(T0 + 110.0);
     pass.run(&fx.swarm).await.unwrap();
     none(&fx.cards("a"));

@@ -29,7 +29,6 @@ use crate::supervisor::pass::{
 use crate::supervisor::push::{PushDeps, send_due};
 use crate::supervisor::show::show;
 use crate::supervisor::tickets::{LiveState, Observed, Ticket, tickets};
-use crate::swarm::waits::{declare_wait, parse_fact, waits_of};
 use overlord_core::exec::{FakeExec, Ran};
 use overlord_core::state::{iso, iso_millis, parse_ts};
 use overlord_db::{Db, testdb};
@@ -77,19 +76,6 @@ fn error_entry(ts: f64, message: &str) -> Value {
 fn write_session(path: &Path, entries: &[Value]) {
     let lines: Vec<String> = entries.iter().map(Value::to_string).collect();
     std::fs::write(path, format!("{}\n", lines.join("\n"))).unwrap();
-}
-
-/// Another agent's IRC message as the session records it: `from_label` is the sender's session name, or `overlord`
-/// for overlordd's notices.
-fn irc(ts: f64, from_label: &str, message: &str) -> Value {
-    json!({
-        "type": "custom_message",
-        "customType": "irc:incoming",
-        "display": true,
-        "content": "<irc>\nIncoming IRC message from agent `87701`: …",
-        "details": { "id": "x", "from": "87701", "fromLabel": from_label, "message": message },
-        "timestamp": stamp(ts),
-    })
 }
 
 // ── the fixture ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -578,8 +564,6 @@ fn the_facts_are_ages_and_a_ready_stops_counting_once_merged() {
             "id": a.id,
             "slug": "a",
             "title": "A",
-            "waiting": false,
-            "main_wait_s": null,
             "session": "AgentA",
         })
     );
@@ -596,83 +580,6 @@ fn the_facts_are_ages_and_a_ready_stops_counting_once_merged() {
             .due
             .is_empty()
     );
-}
-
-/// `AgentA` declares a wait on the main session's answer on ticket `a` at `at`.
-fn wait_on_main(fx: &Fixture, at: f64) {
-    let main = parse_fact("main", None).unwrap();
-    declare_wait(
-        &fx.db.lock().unwrap(),
-        KEY,
-        "a",
-        "AgentA",
-        &[main],
-        at,
-        &|_| true,
-    )
-    .unwrap();
-}
-
-#[tokio::test]
-async fn a_wait_on_the_main_session_holds_off_idle_nudges_until_the_main_session_messages() {
-    let fx = Fixture::new().idle_host();
-    let t0 = t0();
-    write_session(&fx.session, &[turn(t0)]);
-    wait_on_main(&fx, t0 + 1.0);
-    // Idle on that wait: nothing is sent, and neither another session's message nor the main session's
-    // progress note (`?progress`: the answer is still to come) ends it.
-    let late = t0 + 15.0 * 60.0 - 60.0;
-    let mut progress = irc(t0 + 650.0, "Lead", "on it");
-    progress["details"]["progress"] = json!(true);
-    let mut entries = vec![
-        turn(t0),
-        irc(t0 + 600.0, "Bob", "hi"),
-        progress,
-        turn(t0 + 651.0),
-    ];
-    write_session(&fx.session, &entries);
-    for now in [t0 + 11.0 * 60.0, late] {
-        assert!(fx.pass(now).await.pushed.is_empty(), "at {now}");
-    }
-    assert!(ticket_a(&fx, late, Some(LiveState::Idle)).waiting);
-    // The main session answers: its message ends the wait, and starts the session's turn by itself.
-    let answer = late + 60.0;
-    entries.extend([irc(answer, "Lead", "go ahead"), turn(answer + 30.0)]);
-    write_session(&fx.session, &entries);
-    assert!(fx.pass(answer + 60.0).await.pushed.is_empty());
-    let waits = waits_of(&fx.db.lock().unwrap(), KEY, "a").unwrap();
-    assert_eq!(waits.len(), 1);
-    assert_eq!(waits[0].kind, "main");
-    assert_eq!(waits[0].released, iso(Some(answer)));
-    assert_eq!(waits[0].woken, iso(Some(answer)));
-    assert_eq!(waits[0].evidence.as_deref(), Some("Lead answered"));
-    assert!(!ticket_a(&fx, answer + 60.0, Some(LiveState::Idle)).waiting);
-    // Nothing told the session its wait ended, nor the main session of it.
-    assert!(fx.told.sent().is_empty());
-}
-
-#[tokio::test]
-async fn the_users_notice_ends_a_wait_on_the_main_session_and_overlords_own_notices_do_not() {
-    let fx = Fixture::new().idle_host();
-    let t0 = t0();
-    wait_on_main(&fx, t0);
-    let mut entries = vec![
-        turn(t0),
-        irc(t0 + 60.0, "overlord", "[merge] s\nfrom overlord\n\ncalled"),
-    ];
-    write_session(&fx.session, &entries);
-    fx.pass(t0 + 120.0).await;
-    assert!(ticket_a(&fx, t0 + 120.0, Some(LiveState::Idle)).waiting);
-    entries.push(irc(
-        t0 + 180.0,
-        "overlord",
-        "[a] design\nfrom the user\n\nthe second one",
-    ));
-    write_session(&fx.session, &entries);
-    fx.pass(t0 + 240.0).await;
-    let waits = waits_of(&fx.db.lock().unwrap(), KEY, "a").unwrap();
-    assert_eq!(waits[0].released, iso(Some(t0 + 180.0)));
-    assert_eq!(waits[0].evidence.as_deref(), Some("the user answered"));
 }
 
 #[test]
@@ -958,7 +865,7 @@ fn a_red_check_an_override_covers_nudges_nobody_but_another_red_one_does() {
 }
 
 #[test]
-fn a_declared_wait_counts_as_waiting_and_a_check_still_running_holds_the_nudge_back() {
+fn a_check_still_running_holds_the_nudge_back_and_a_working_session_is_left_alone() {
     let fx = Fixture::new();
     let t0 = t0();
     set_turn(&fx, t0);
@@ -973,11 +880,13 @@ fn a_declared_wait_counts_as_waiting_and_a_check_still_running_holds_the_nudge_b
         "DELETE FROM task_link_checks WHERE workspace=? AND state='pending'",
         &[&KEY],
     );
-    wait_on_main(&fx, t0 + 60.0);
     assert_eq!(
-        ci_red_kinds(&ticket_a(&fx, late, Some(LiveState::Working))),
-        ["ci-red-nudge"],
-        "a session waiting on an answer is not working on the red head"
+        ci_red_kinds(&ticket_a(&fx, late, Some(LiveState::Idle))),
+        ["ci-red-nudge"]
+    );
+    assert!(
+        ci_red_kinds(&ticket_a(&fx, late, Some(LiveState::Working))).is_empty(),
+        "a working session is on the red head"
     );
 }
 

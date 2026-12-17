@@ -1,6 +1,6 @@
 //! What an open ticket waits on, as the Tasks page says it under its status: the first fact overlord holds that keeps
-//! it from moving, read from the stores that own each fact (the session's queue, its start prompt, its asks, the main
-//! session's pins tied to it, its declared waits, its pull request's checks, its merge slot, review and base). A ticket
+//! it from moving, read from the stores that own each fact (the session's queue, its start prompt, its asks, its
+//! dependency links and Blockers cards, its pull request's checks, its merge slot, review and base). A ticket
 //! none of them explains reads `unknown`, so a stale one stands out. Read only: nothing here queues, merges or reviews.
 
 use std::collections::{HashMap, HashSet};
@@ -9,7 +9,6 @@ use overlord_core::Error;
 use overlord_db::Db;
 use serde::Serialize;
 
-use super::waits::waits_of;
 use crate::idleness::cases::Case;
 use crate::merge::ci::{link_verdict, names, slot_ci};
 use crate::merge::policy::{AutoMerge, auto_merge};
@@ -17,7 +16,6 @@ use crate::merge::slots::{
     ReviewState, Slot, SlotState, live_slots, minutes, review_gate, review_state,
 };
 use crate::merge::train::{carrying_slot, landed_member, landed_slot_rows};
-use crate::pins::{PinKind, Store as Pins, UntilKind};
 use crate::reviewer::requests::{RequestState, open_merge_request};
 use crate::sha::short;
 use crate::store::asks::pending_asks;
@@ -41,14 +39,10 @@ pub enum WaitingKind {
     Starting,
     /// Its session asked the user a form.
     Ask,
-    /// A main session pin ends with it: a question for the user.
-    Question,
     /// It waits on another task (`subject_depend`): a `task_deps` link is open.
     Dep,
     /// A Blockers card holds it: a named wait, a parked hold, a refusing rule or a broken fact.
     Blocker,
-    /// Its session declared a wait overlord has not released.
-    Wait,
     /// Its pull request's checks fail.
     CiFailing,
     /// `merge.auto-merge` keeps its merge for the user: `no`, or `ask` with the slot not yet approved.
@@ -87,15 +81,6 @@ pub struct WaitingOn {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub ticket: Option<String>,
-    /// The pin's title that the wait quotes: one line of plain text, what a row shows and what names the note.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub note: Option<String>,
-    /// The pin's optional Markdown body: drawn as a block under the title, never inlined in a sentence; absent when the
-    /// note is a title alone.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub note_body: Option<String>,
     /// What it waits on in a few words, for the watcher's `waiting_on` (`CI on #7`, `o/r#7 to merge`); empty where the
     /// kind names no object of its own. Never on the wire.
     #[serde(skip)]
@@ -108,8 +93,6 @@ fn fact(kind: WaitingKind, text: String, detail: String, object: String) -> Wait
         text,
         detail,
         ticket: None,
-        note: None,
-        note_body: None,
         object,
     }
 }
@@ -139,7 +122,6 @@ pub fn waiting_on_one(
             .into_iter()
             .map(|a| a.session)
             .collect(),
-        questions: ticket_questions(db, key)?,
         live: live_and_carried(db, key)?,
         deps,
         cards,
@@ -193,55 +175,14 @@ fn ticket_rows(db: &Db, key: &str) -> Result<HashMap<String, Row>, Error> {
     Ok(rows)
 }
 
-/// `merged:https://github.com/o/r/pull/7` reads `o/r#7 to merge`; `live:<sha>` reads `abc1234 to go live`;
-/// `node:laptop` reads `node laptop to come back`.
-fn wait_words(kind: &str, target: &str) -> String {
-    if kind == crate::node::offline::WAIT_KIND {
-        return format!("node {target} to come back");
-    }
-    let what = target
-        .strip_prefix("https://github.com/")
-        .and_then(|rest| {
-            let (repo, n) = rest.split_once("/pull/")?;
-            Some(format!("{repo}#{n}"))
-        })
-        .unwrap_or_else(|| short(target).to_owned());
-    match kind {
-        "merged" => format!("{what} to merge"),
-        "live" => format!("{what} to go live"),
-        _ => "the main session's answer".to_owned(),
-    }
-}
-
-/// The object of a wait on the user (an ask, a pin tied to the ticket).
+/// The object of a wait on the user (an ask).
 const USER_ANSWER: &str = "the user's answer";
-
-/// A pin asking the user about a ticket: its title and its optional Markdown body.
-type Question = (String, Option<String>);
-
-/// The main session's open notes tied to a ticket, by its slug: a question for the user. A document tied to one is
-/// read for the user, never a question.
-fn ticket_questions(db: &Db, key: &str) -> Result<HashMap<String, Question>, Error> {
-    let mut questions = HashMap::new();
-    for pin in Pins::new(db, key).list(false)? {
-        if let Some(until) = pin.until.filter(|u| {
-            u.kind == UntilKind::Ticket && pin.source.is_none() && pin.kind == PinKind::Note
-        }) {
-            let body = (!pin.text.is_empty()).then_some(pin.text);
-            questions
-                .entry(until.reference)
-                .or_insert((pin.title, body));
-        }
-    }
-    Ok(questions)
-}
 
 /// What the workspace's facts say once per read, shared by every ticket.
 struct Facts<'t> {
     /// The workspace's ticket list (`store::tickets::list`): a ticket waited behind is named from it.
     tickets: &'t [Ticket],
     asking: HashSet<String>,
-    questions: HashMap<String, Question>,
     live: Vec<Slot>,
     /// Each ticket's oldest open task link.
     deps: HashMap<String, DepRow>,
@@ -286,7 +227,6 @@ pub fn waiting_on(
             .into_iter()
             .map(|a| a.session)
             .collect(),
-        questions: ticket_questions(db, key)?,
         live: live_and_carried(db, key)?,
         deps,
         cards,
@@ -351,18 +291,6 @@ fn waiting_fact_of_ticket(
             USER_ANSWER.to_owned(),
         ));
     }
-    if let Some((title, body)) = facts.questions.get(&t.slug) {
-        return Ok(WaitingOn {
-            note: Some(title.clone()),
-            note_body: body.clone(),
-            ..fact(
-                WaitingKind::Question,
-                "Waiting on you".to_owned(),
-                "A pin tied to it waits on you.".to_owned(),
-                USER_ANSWER.to_owned(),
-            )
-        });
-    }
     if let Some(dep) = facts.deps.get(&t.slug) {
         return Ok(WaitingOn {
             ticket: Some(dep.on_slug.clone()),
@@ -391,9 +319,6 @@ fn waiting_fact_of_ticket(
         .iter()
         .filter(|m| m.slug == t.slug)
         .max_by(|a, b| a.ordered_ts.total_cmp(&b.ordered_ts));
-    if let Some(wait) = wait_fact(db, key, t, session, newest)? {
-        return Ok(wait);
-    }
     if let Some(red) = slot_red_fact(db, key, session, newest)? {
         return Ok(red);
     }
@@ -459,52 +384,8 @@ fn queued_fact(
         text: format!("Queued behind {head_name} · {}", head.title),
         detail: format!("{session} runs {head_name} first: this one starts once it closes{place}."),
         ticket: Some(head.slug.clone()),
-        note: None,
-        note_body: None,
         object: format!("{head_name} to close"),
     }))
-}
-
-/// The waits `session` declared for ticket `t` that overlord has not released, if any. A wait on the merge of the pull
-/// request of `newest`, its newest live slot, says less than that slot does, so it is left out.
-fn wait_fact(
-    db: &Db,
-    key: &str,
-    t: &Ticket,
-    session: &str,
-    newest: Option<&Slot>,
-) -> Result<Option<WaitingOn>, Error> {
-    let own = newest.and_then(|m| {
-        m.pr.map(|pr| format!("https://github.com/{}/pull/{pr}", m.repo))
-    });
-    let waits: Vec<String> = waits_of(db, key, &t.slug)?
-        .into_iter()
-        .filter(|w| w.released.is_none())
-        .filter(|w| {
-            !(w.kind == "merged"
-                && own
-                    .as_ref()
-                    .is_some_and(|o| o.eq_ignore_ascii_case(&w.target)))
-        })
-        .map(|w| wait_words(&w.kind, &w.target))
-        .collect();
-    let Some(first) = waits.first() else {
-        return Ok(None);
-    };
-    let more = if waits.len() > 1 {
-        format!(" +{}", waits.len() - 1)
-    } else {
-        String::new()
-    };
-    Ok(Some(fact(
-        WaitingKind::Wait,
-        format!("Waiting for {first}{more}"),
-        format!(
-            "{session} declared a wait: overlord wakes it once every fact holds ({}).",
-            waits.join(", ")
-        ),
-        format!("{first}{more}"),
-    )))
 }
 
 /// The checks that failed on the own head of `newest`, the ticket's newest live slot, while it prepares, is ready or
@@ -792,8 +673,6 @@ fn turn_fact(slot: &Slot, pr: &str, session: &str, facts: &Facts) -> WaitingOn {
                 slot.base
             ),
             ticket: Some(o.slug.clone()),
-            note: None,
-            note_body: None,
             object: format!("merge base of {pr}"),
         };
     }
@@ -827,14 +706,13 @@ mod tests {
         Call, NewOrder, NewVerdict, Size, Slot, Verdict, ask_review, call, order,
         reassign_reviewer_of_pr, record_verdict, slot_of_pr,
     };
-    use crate::pins::PinInput;
     use crate::reviewer::requests::assign;
+    use crate::store::blockers::NewBlocker;
     use crate::store::stored::store_value;
     use crate::store::task_links::link_of_task_pr;
     use crate::store::tickets::list;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
     use crate::tests::slot_support::{ReadySlot, ready_slot};
-    use overlord_core::levels::Level;
 
     const KEY: &str = "/test/waiting";
     const REPO: &str = "acme/app";
@@ -1041,117 +919,6 @@ mod tests {
     }
 
     #[test]
-    fn a_main_pin_ending_on_the_ticket_is_a_question_for_the_user() {
-        let db = fresh();
-        ticket(&db, "t", "A", Some("Ann"), 0.0);
-        Pins::new(&db, KEY)
-            .add(
-                T0,
-                &PinInput {
-                    title: "Pick the queue library".to_owned(),
-                    text: String::new(),
-                    links: Vec::new(),
-                    cmd: None,
-                    level: Level::None,
-                    until: Some(crate::pins::Until::Ticket("t".to_owned())),
-                    expires_in: None,
-                    doc: None,
-                },
-            )
-            .unwrap();
-        let q = of(&db, "t");
-        assert_eq!(
-            (
-                q.kind,
-                q.text.as_str(),
-                q.note.as_deref(),
-                q.note_body.as_deref()
-            ),
-            (
-                WaitingKind::Question,
-                "Waiting on you",
-                Some("Pick the queue library"),
-                None
-            )
-        );
-        assert!(!q.detail.contains("Pick the queue library"));
-    }
-
-    #[test]
-    fn a_pin_with_a_body_waits_with_its_title_and_its_markdown_apart_from_every_sentence() {
-        let db = fresh();
-        ticket(&db, "t", "A", Some("Ann"), 0.0);
-        Pins::new(&db, KEY)
-            .add(
-                T0,
-                &PinInput {
-                    title: "Mac VM pool: nearly done".to_owned(),
-                    text: "**Left**\n- ✅ PR merged\n- run `just check`".to_owned(),
-                    links: Vec::new(),
-                    cmd: None,
-                    level: Level::None,
-                    until: Some(crate::pins::Until::Ticket("t".to_owned())),
-                    expires_in: None,
-                    doc: None,
-                },
-            )
-            .unwrap();
-        let q = of(&db, "t");
-        assert_eq!(q.note.as_deref(), Some("Mac VM pool: nearly done"));
-        assert_eq!(
-            q.note_body.as_deref(),
-            Some("**Left**\n- ✅ PR merged\n- run `just check`")
-        );
-        assert!(!q.text.contains("Mac VM") && !q.detail.contains("Mac VM"));
-    }
-
-    #[test]
-    fn an_unreleased_wait_names_its_facts_and_a_released_one_does_not_hold() {
-        let db = fresh();
-        ticket(&db, "t", "A", Some("Ann"), 0.0);
-        db.conn()
-            .execute(
-                "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts)
-                 VALUES (?, 't', 'Ann', 'merged', 'https://github.com/o/r/pull/7', ?)",
-                params![KEY, T0],
-            )
-            .unwrap();
-        let w = of(&db, "t");
-        assert_eq!(
-            (w.kind, w.text.as_str()),
-            (WaitingKind::Wait, "Waiting for o/r#7 to merge")
-        );
-        db.conn()
-            .execute(
-                "UPDATE waits SET released_ts=? WHERE workspace=?",
-                params![T0, KEY],
-            )
-            .unwrap();
-        assert_eq!(of(&db, "t").kind, WaitingKind::Unknown);
-    }
-
-    #[test]
-    fn a_wait_on_a_node_reads_as_the_node_coming_back() {
-        let db = fresh();
-        ticket(&db, "t", "A", Some("Ann"), 0.0);
-        db.conn()
-            .execute(
-                "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts)
-                 VALUES (?, 't', 'Ann', 'node', 'laptop-work-fpwffdbk', ?)",
-                params![KEY, T0],
-            )
-            .unwrap();
-        let w = of(&db, "t");
-        assert_eq!(
-            (w.kind, w.text.as_str()),
-            (
-                WaitingKind::Wait,
-                "Waiting for node laptop-work-fpwffdbk to come back"
-            )
-        );
-    }
-
-    #[test]
     fn a_ticket_whose_pull_request_rides_a_train_says_which_and_one_that_landed_with_it_says_so() {
         let db = fresh();
         let slot = requested(&db, "i");
@@ -1191,46 +958,31 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_on_its_own_pr_gives_way_to_its_live_merge_slot() {
-        let db = fresh();
-        requested(&db, "i");
-        db.conn()
-            .execute(
-                "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts)
-                 VALUES (?, 'i', 'Ann', 'merged', 'https://github.com/acme/app/pull/10', ?)",
-                params![KEY, T0],
-            )
-            .unwrap();
-        assert_eq!(of(&db, "i").kind, WaitingKind::ReviewWaiting);
-        db.conn()
-            .execute(
-                "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts)
-                 VALUES (?, 'i', 'Ann', 'merged', 'https://github.com/o/r/pull/7', ?)",
-                params![KEY, T0],
-            )
-            .unwrap();
-        assert_eq!(
-            of(&db, "i").text,
-            "Waiting for o/r#7 to merge",
-            "another PR's wait still holds"
-        );
-    }
-
-    #[test]
     fn the_watchers_object_names_the_wait_the_call_and_the_ci_run() {
         let db = fresh();
         ticket(&db, "w", "W", Some("Bob"), 0.0);
-        db.conn()
-            .execute(
-                "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts)
-                 VALUES (?, 'w', 'Bob', 'merged', 'https://github.com/o/vigie/pull/2', ?)",
-                params![KEY, T0],
-            )
-            .unwrap();
+        crate::store::blockers::raise(
+            &db,
+            KEY,
+            &NewBlocker {
+                slug: "w",
+                kind: BlockerKind::Wait,
+                name: "outside-pr-merged",
+                target: Some("https://github.com/o/vigie/pull/2"),
+                prose: "Waits for o/vigie#2 to merge",
+                detail: None,
+                owner: None,
+                raised_by: "Bob",
+                next_ts: None,
+                every_s: None,
+            },
+            T0,
+        )
+        .unwrap();
         let one = waiting_on_one(&db, KEY, "w", NOW).unwrap().unwrap();
         assert_eq!(
             (one.kind, one.object.as_str()),
-            (WaitingKind::Wait, "o/vigie#2 to merge")
+            (WaitingKind::Blocker, "wait-outside-pr-merged")
         );
         assert_eq!(one, of(&db, "w"), "the one ticket's read is the table's");
 

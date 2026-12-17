@@ -81,7 +81,6 @@ const HELD_BY: Partial<Record<WaitingOn["kind"], string>> = {
   queued: "it was queued",
   session_gone: "its session left",
   unassigned: "its session let it go",
-  wait: "it parked",
 };
 
 /** A held state's mark: when it was last read true, and what stopped it ("as of 2 hours ago, before it parked"). */
