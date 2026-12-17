@@ -77,7 +77,11 @@ export function cardChoices(card: ActionCard): readonly QuickChoice[] {
     data: { action: action.id },
     label: action.label,
     lines: action.label,
-    ...(action.danger ? { emphasis: "danger" as const } : action.default ? { emphasis: "default" as const } : {}),
+    ...(action.danger
+      ? { emphasis: "danger" as const }
+      : action.default
+        ? { emphasis: "default" as const }
+        : {}),
   }));
 }
 

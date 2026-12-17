@@ -131,24 +131,23 @@ describe("useSessionChat's state of the session", () => {
 });
 
 describe("useSessionChat's asks waiting on the owner", () => {
-  it("are the session's asks its transcript draws no card for, once the transcript is read", async () => {
+  it("are every ask of the session's, one its transcript holds too: no chat draws an ask", async () => {
     routes(running, [FORM, DRAWN, LOST, { ...FORM, id: 4, session: "Bob" }]);
     const { result } = renderChat();
-    await waitFor(() => expect(result.current.ownerAsks.map((a) => a.id)).toEqual([1, 3]));
-    expect(result.current.asks.map((a) => a.id)).toEqual([1, 2, 3]);
+    await waitFor(() => expect(result.current.ownerAsks.map((a) => a.id)).toEqual([1, 2, 3]));
   });
 
   it("are none for the main session, whose asks the home draws, nor for a stopped one", async () => {
     routes({ ...running, main: true, session: "Lead" }, [{ ...FORM, session: "Lead" }]);
     const main = renderChat("Lead");
-    await waitFor(() => expect(main.result.current.asks).toHaveLength(1));
+    await waitFor(() => expect(main.result.current.state).not.toBeNull());
     await waitFor(() => expect(main.result.current.chat.loaded).toBe(true));
     expect(main.result.current.ownerAsks).toEqual([]);
     main.unmount();
     routes({ ...running, running: false }, [FORM]);
     const stopped = renderChat();
     await waitFor(() => expect(stopped.result.current.stopped).toBe(true));
-    await waitFor(() => expect(stopped.result.current.asks).toHaveLength(1));
+    await waitFor(() => expect(stopped.result.current.state).not.toBeNull());
     expect(stopped.result.current.ownerAsks).toEqual([]);
   });
 });

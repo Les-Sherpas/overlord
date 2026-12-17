@@ -78,9 +78,7 @@ const RUNNING: TranscriptEntry[] = [
 
 const meta = {
   args: {
-    act: fn(),
     session: "SpongyTesla",
-    asks: [],
     details: false,
     dismiss: fn(),
     empty: "Write below to start the conversation.",

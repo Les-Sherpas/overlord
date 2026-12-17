@@ -1,5 +1,6 @@
 import type { AskJson } from "@overlord/api/client/types.gen";
 import type { DashboardItem } from "@overlord/core/dashboard/items";
+import type { QuickChoice } from "@overlord/core/home/needs";
 import { useQuickAnswer } from "@overlord/core/home/useQuickAnswer";
 import { askIsStale, excerpt } from "@overlord/core/notes/lists";
 import { usePanel } from "@overlord/core/panel/context";
@@ -7,6 +8,7 @@ import { agoPast } from "@overlord/core/time";
 import type { ReactNode } from "react";
 import { ErrorLine } from "@/components/ErrorLine";
 import { Button } from "@/components/ui/button";
+import { ActionCardBody } from "@/features/chat/ActionCardBody";
 import { CiteItem } from "@/features/dashboard/CiteItem";
 
 /** Past a day an age turns warn and semibold: the question has waited long. */
@@ -34,6 +36,7 @@ export function QuestionRowShell({
   age,
   summary,
   detail,
+  body,
   failure,
   children,
 }: {
@@ -42,6 +45,8 @@ export function QuestionRowShell({
   readonly summary: string;
   /** The exact call an approval asks to run, in mono under the question. */
   readonly detail?: string;
+  /** A card's own body, drawn between the question and its answers. */
+  readonly body?: ReactNode;
   readonly failure?: string | null | undefined;
   readonly children: ReactNode;
 }) {
@@ -59,6 +64,7 @@ export function QuestionRowShell({
           {detail}
         </code>
       )}
+      {body}
       <div className="flex flex-wrap items-center gap-1.5">{children}</div>
       {failure == null ? null : (
         <ErrorLine className="text-pretty" size="xs">
@@ -69,7 +75,19 @@ export function QuestionRowShell({
   );
 }
 
-/** An open ask: its one-tap answers when it has them, else Answer, which opens the ask dialog; and Cite. */
+/** A card's recommended action is the primary button, one that cannot be undone the destructive one. */
+function variantOf(choice: QuickChoice): "default" | "destructive" | "outline" {
+  if (choice.emphasis === "danger") {
+    return "destructive";
+  }
+  return choice.emphasis === "default" ? "default" : "outline";
+}
+
+/**
+ * An open ask: its one-tap answers when it has them, else Answer, which opens the ask dialog; and Cite. A card with
+ * buttons shows its body and answers in a tap with its buttons, as it would in a chat; Note… opens the dialog for a
+ * choice with a note, or to dismiss it.
+ */
 export function AskRow({
   ask,
   asker,
@@ -86,10 +104,16 @@ export function AskRow({
   const { choices, failure, send } = useQuickAnswer(ask);
   const { answer } = usePanel();
   const short = excerpt(item.title);
+  const body = ask.card?.body;
   return (
     <QuestionRowShell
       age={<Age at={ask.created} now={now} stale={askIsStale(ask, now)} />}
       asker={asker}
+      body={
+        body === undefined ? undefined : (
+          <ActionCardBody className="max-h-64" html={body} title={item.title} />
+        )
+      }
       failure={failure}
       summary={item.title}
     >
@@ -112,11 +136,25 @@ export function AskRow({
             key={choice.label}
             onClick={() => send(choice)}
             size="xs"
-            variant="outline"
+            variant={variantOf(choice)}
           >
             {choice.label}
           </Button>
         ))
+      )}
+      {ask.card === undefined ? null : (
+        // The card's note and its dismissal live in the ask dialog, which draws its buttons as a form.
+        <Button
+          aria-label={`Answer with a note: ${short}`}
+          onClick={() => {
+            onAnswer();
+            answer(ask);
+          }}
+          size="xs"
+          variant="ghost"
+        >
+          Note…
+        </Button>
       )}
       <CiteItem item={item} />
     </QuestionRowShell>

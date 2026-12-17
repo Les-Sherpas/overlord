@@ -26,8 +26,6 @@ function Landing() {
   const [history, setHistory] = useState<History>({ ...HELD_WHOLE, more: true });
   return (
     <Transcript
-      act={() => undefined}
-      asks={[]}
       details={false}
       dismiss={() => undefined}
       empty=""
@@ -99,9 +97,7 @@ async function renderTranscript(
   const page = createRoute({
     component: () => (
       <Transcript
-        act={() => undefined}
         session={SESSION}
-        asks={[]}
         details={false}
         dismiss={() => undefined}
         history={history}
@@ -179,9 +175,7 @@ function Details() {
         Details
       </button>
       <Transcript
-        act={() => undefined}
         session={SESSION}
-        asks={[]}
         details={details}
         dismiss={() => undefined}
         history={HELD_WHOLE}

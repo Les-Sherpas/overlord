@@ -1,4 +1,3 @@
-import type { TranscriptEntry } from "@overlord/api/events";
 import type { Turn } from "@overlord/core/chat/fold";
 import { type NavLine, outlineOf, titleRefs } from "@overlord/core/chat/navigator/entries";
 import { currentIndex } from "@overlord/core/chat/navigator/layout";
@@ -166,7 +165,6 @@ export function Navigator({
   log,
   frame,
   turns,
-  hidden,
   streaming,
   mode,
   look,
@@ -180,8 +178,6 @@ export function Navigator({
   /** The element the navigator is positioned in: the panel it sits in runs on below it, and the navigator with it. */
   readonly frame?: RefObject<HTMLElement | null>;
   readonly turns: readonly Turn[];
-  /** The user's messages the conversation draws nothing for. */
-  readonly hidden: (entry: TranscriptEntry) => boolean;
   /** The entry keys of the messages still streaming: their titles are asked for once persisted. */
   readonly streaming: ReadonlySet<string>;
   readonly mode: "contents" | "minimap";
@@ -197,7 +193,7 @@ export function Navigator({
    */
   readonly loadEarlier?: (() => void) | undefined;
 }) {
-  const outline = useMemo(() => outlineOf(turns, hidden), [turns, hidden]);
+  const outline = useMemo(() => outlineOf(turns), [turns]);
   // A streamed token rebuilds the turns but adds no row: the log is measured again when a row comes or goes, and its
   // ResizeObserver catches a row that grows.
   const rows = useMemo(

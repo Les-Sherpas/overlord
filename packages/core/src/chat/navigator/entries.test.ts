@@ -1,7 +1,7 @@
 import type { TranscriptEntry } from "@overlord/api/events";
 import { describe, expect, it } from "vitest";
 import { navKind, outlineOf, plainText, shortTitle, TITLE_MAX, titleRefs } from "./entries";
-import { outlineOfEntries, sampleEntries, turnsOfEntries } from "./sample";
+import { outlineOfEntries, sampleEntries } from "./sample";
 
 function said(role: TranscriptEntry["role"], text: string): TranscriptEntry {
   return { at: 1, id: "e", key: `${role}:1`, role, text, ts: null };
@@ -37,10 +37,9 @@ describe("what a message is", () => {
   it("calls another agent's IRC message an update, a minor row that opens no section and no line", () => {
     expect(navKind(said("irc", "QUESTION: which one?"))).toBe("update");
     const irc = said("irc", "QUESTION: which one?");
-    const outline = outlineOf(
-      [{ kind: "one", row: { entry: irc, key: "irc:1", kind: "message" } }],
-      () => false,
-    );
+    const outline = outlineOf([
+      { kind: "one", row: { entry: irc, key: "irc:1", kind: "message" } },
+    ]);
     expect(outline.sections.map((s) => s.title)).toEqual(["Start"]);
     expect(outline.lines.map((l) => l.level)).toEqual([0]);
     expect(outline.marks.map((m) => m.kind)).toEqual(["update"]);
@@ -145,16 +144,5 @@ describe("the outline of a session", () => {
     const refs = titleRefs(outline.lines, new Set([last?.key ?? ""]));
     expect(refs.map((r) => r.key)).not.toContain(last?.key);
     expect(refs.length).toBe(outline.lines.length - 2);
-  });
-
-  it("leaves out a message of the user's the conversation draws nothing for", () => {
-    const entries = sampleEntries();
-    const turns = turnsOfEntries(entries);
-    const answer = entries[4];
-    const hidden = outlineOf(turns, (e) => e === answer);
-    expect(hidden.sections.map((s) => s.title)).not.toContain("A model");
-    // What followed it belongs to the section before it.
-    const decision = hidden.lines.find((l) => l.kind === "decision");
-    expect(decision?.section).toBe(1);
   });
 });

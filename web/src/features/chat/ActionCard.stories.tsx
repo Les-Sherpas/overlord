@@ -1,5 +1,4 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { fn } from "storybook/test";
 import { ActionCard } from "./ActionCard";
 
 /** A body with no style of its own: every element the base sheet styles, as an agent writes a report card. */
@@ -21,11 +20,7 @@ const STYLED = `<style>.hero{padding:16px;border-radius:8px;background:#5b21b6;c
 
 const meta = {
   args: {
-    act: fn(),
-    answer: undefined,
     card: { actions: [], body: UNSTYLED, id: "tasks-panel", title: "Tasks panel v2" },
-    followed: false,
-    pending: undefined,
     revised: false,
   },
   component: ActionCard,
