@@ -1373,6 +1373,11 @@ END;",
     // 116: `subject_wait` goes (docs/specs/2026-12-17-agent-idleness.md, "`subject_wait` goes"): the open waits of an open
     // ticket become Blockers cards, then `waits` is dropped.
     &|c: &Connection| c.execute_batch(RETIRE_WAITS),
+    // 117: a called slot keeps the TTL its call or last extension named (`merge_slot.call_ttl_minutes`), so a land step
+    // that restarts the deadline restarts it for that long, not for the workspace default. Null on a slot called before.
+    &|c: &Connection| {
+        c.execute_batch("ALTER TABLE merge_slot ADD COLUMN call_ttl_minutes INTEGER;")
+    },
 ];
 
 /// Step 116: a wait of an open ticket that was not released becomes a card (`merged` and a `live` pull request:
