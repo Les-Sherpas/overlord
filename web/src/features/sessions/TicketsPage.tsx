@@ -137,13 +137,7 @@ export function TicketsPage({
     view,
   });
   return (
-    <WorkspacePage
-      asks={asks}
-      hrefOf={hrefOf}
-      open={open}
-      project={project}
-      vocab={vocab}
-    >
+    <WorkspacePage asks={asks} hrefOf={hrefOf} open={open} project={project} vocab={vocab}>
       <div className="flex flex-col gap-4 tabular-nums">
         <ItemSlot
           close={() => show(null)}

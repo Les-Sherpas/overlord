@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { getQuestionsMenu, setQuestionsOpen } from "@/features/questions/questionsMenu";
 import { setSingleKeys } from "@/lib/keys";
 import { routeTree } from "@/routeTree.gen";
 import { lastNotice } from "@/test/notices";

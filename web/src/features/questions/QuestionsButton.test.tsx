@@ -326,7 +326,29 @@ describe("the Questions list", () => {
     );
   });
 
-  it("has no ×: a question is dismissed only inside its dialog", async () => {
+  it("declines a card from its row, ending the ask", async () => {
+    snapshot = {
+      ...fixture,
+      asks: [
+        {
+          slug: null,
+          urgent: null,
+          call: "toolu_9",
+          card: {
+            actions: [
+              { danger: false, default: true, id: "go", label: "Go" },
+              { danger: false, default: false, id: "no", label: "No" },
+            ],
+            id: "c",
+            title: "Go?",
+          },
+          created: iso(HOUR),
+          html: "<form></form>",
+          id: 9,
+          session: "Lead",
+        },
+      ],
+    };
     renderButton();
     const list = await openList();
     await userEvent.click(within(list).getByRole("button", { name: "Decline to answer…" }));

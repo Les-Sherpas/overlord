@@ -40,7 +40,7 @@ describe("a workspace page's openAsk", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <WorkspacePage
-          asks={queue}
+          asks={[ANN]}
           hrefOf={() => "#"}
           open={() => undefined}
           project="/p"

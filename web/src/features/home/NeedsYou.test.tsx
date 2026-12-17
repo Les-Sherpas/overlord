@@ -10,8 +10,8 @@ import {
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
-import { stubMatchMedia } from "@/test/matchMedia";
 import { getQuestionsMenu } from "@/features/questions/questionsMenu";
+import { stubMatchMedia } from "@/test/matchMedia";
 import { NeedsYou } from "./NeedsYou";
 
 const PROJECT = "/test/workspace";
