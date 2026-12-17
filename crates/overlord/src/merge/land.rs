@@ -6,7 +6,11 @@
 //!    behind, and again whenever GitHub's branch protection says it must be (`BEHIND`). The merge commit GitHub makes
 //!    is adopted as the slot's head ([`adopt_update`]): its first parent is the head the land updated, so it is the
 //!    reviewed patch on a newer base, never a push. Each update restarts the call's deadline.
-//! 2. It waits for every check on that head that gates it (`merge.ignored-checks` left out) to finish green.
+//! 2. It waits for every check on that head that gates it (`merge.ignored-checks` left out) to finish green, and for
+//!    every check the base requires (`gh::required_checks`) to report on it: a CI that never builds the head (one that
+//!    missed GitHub's event for the update's merge commit) would leave GitHub blocking the merge. One still missing
+//!    [`REQUIRED_CHECKS_MISSING_SECONDS`] after the land took the head sends the slot back to its session, to start
+//!    its CI with a new commit.
 //! 3. It merges through the GitHub API with the repository's method, pinned to that head: a squash's subject and body
 //!    are the Conventional Commit message `merge call` checked, read again now. The mass-deletion gate runs again on
 //!    that head first.
@@ -40,11 +44,13 @@ use super::attach::{
     not_conventional, policy_bypass_auth, read_now, read_repo_now, repo_auth,
     squash_subject_required,
 };
-use super::ci::{ci_gating, slot_ci, uncovered};
+use super::ci::{ci_gating, missing_required, slot_ci, uncovered};
 use super::facts::head_facts;
 use super::gh::LandView;
-use super::gh::{Asked, behind_by, merge_pr, parents, read_land_view, update_branch};
-use super::renumber::{ask_renumber, renumber_asked_on, renumbered_head};
+use super::gh::{
+    Asked, behind_by, merge_pr, parents, read_land_view, required_checks, update_branch,
+};
+use super::renumber::{RENUMBERED, ask_renumber, renumber_asked_on, renumbered_head};
 use super::sequenced::{Collision, Sequenced};
 use super::slots::{
     CalledChange, ReviewState, Settled, Slot, SlotState, change_called, event, event_since,
@@ -73,12 +79,23 @@ pub const REFUSED: &str = "land-refused";
 /// none: GitHub registers the checks of a new commit a few seconds after it, CI hooks later still.
 pub const CHECKS_GRACE_SECONDS: f64 = 120.0;
 
+/// How long a check the base requires may be missing from a head the land took (called, updated, renumbered) before
+/// the land takes it for a CI that will never build that head: Woodpecker posts its pending statuses within a minute
+/// of the event, so ten minutes without one is an event it never got or dropped.
+pub const REQUIRED_CHECKS_MISSING_SECONDS: f64 = 600.0;
+
 /// What the land knows of a called slot this round, the input of [`decide`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LandFacts<'a> {
     pub view: &'a LandView,
     /// The gating checks on the head, the red ones an override on that head covers left out.
     pub ci: &'a Ci,
+    /// The checks the base requires that never reported on the head (`ci::missing_required`); read only once `ci` is
+    /// neither red nor running.
+    pub missing_required: &'a [String],
+    /// Seconds since the land took this head: its adoption from the land's update or the orchestrator's renumber,
+    /// else the call.
+    pub watched_for: f64,
     /// How many commits the base has that the head lacks; `None` when not read (an update already ran this call).
     pub behind_by: Option<i64>,
     /// The land already brought the branch up to date during this call.
@@ -109,6 +126,8 @@ pub enum SendBack {
     NotConventional(String),
     /// The review of the orchestrator's renumber fix-up asked for changes.
     RenumberChanges,
+    /// The checks the base requires that never reported on the head within [`REQUIRED_CHECKS_MISSING_SECONDS`].
+    ChecksNeverRan(Vec<String>),
 }
 
 impl SendBack {
@@ -123,6 +142,9 @@ impl SendBack {
             }
             SendBack::RenumberChanges => {
                 "the review of the orchestrator's renumber asked for changes".to_owned()
+            }
+            SendBack::ChecksNeverRan(_) => {
+                format!("the checks {base} requires never started on its head")
             }
         }
     }
@@ -154,6 +176,17 @@ impl SendBack {
                  ready again once every check on it is green.",
                 base = slot.base,
                 head = short(&slot.head_sha)
+            ),
+            SendBack::ChecksNeverRan(missing) => format!(
+                "the checks {base} requires never reported on its head {head} in {minutes} minutes ({names}): its CI \
+                 never built that commit, so GitHub blocks the merge. Start the CI with a new commit on that head: \
+                 `git pull --ff-only` on your branch (it fetches {head}), `git commit --allow-empty -m \"ci: run the \
+                 required checks\"`, `git push`, give the slot its new `head` (`merge_update`) and mark it ready again \
+                 once every check on it is green.",
+                base = slot.base,
+                head = short(&slot.head_sha),
+                minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
+                names = missing.join(", ")
             ),
         };
         format!("slot {label} came back from its land: {fix}")
@@ -222,6 +255,17 @@ pub fn decide(f: &LandFacts<'_>) -> LandStep {
         return LandStep::Wait(format!(
             "waiting for {} on {}",
             plural(f.ci.pending.len(), "check"),
+            short(&v.head)
+        ));
+    }
+    if !f.missing_required.is_empty() {
+        if f.watched_for >= REQUIRED_CHECKS_MISSING_SECONDS {
+            return LandStep::SendBack(SendBack::ChecksNeverRan(f.missing_required.to_vec()));
+        }
+        return LandStep::Wait(format!(
+            "waiting for {} {} requires to start on {}",
+            plural(f.missing_required.len(), "check"),
+            v.base,
             short(&v.head)
         ));
     }
@@ -398,6 +442,8 @@ struct LandInputs {
     updated_this_call: bool,
     /// Seconds since a renumber fix-up was adopted as the head during this call.
     adopted_ago: Option<f64>,
+    /// When the land took the head: its adoption from an update or a renumber during this call, else the call.
+    head_since: f64,
 }
 
 /// The inputs of `land` for called slot `slot_no`; `None` when it is no longer called or has no pull request.
@@ -416,8 +462,10 @@ fn read_land_inputs(
     };
     let since = slot.called_ts.unwrap_or(f64::MAX);
     let updated_this_call = event_since(&db, key, slot_no, UPDATED, None, since)?.is_some();
-    let adopted_ago =
-        event_since(&db, key, slot_no, ADOPTED, Some(&slot.head_sha), since)?.map(|ts| now - ts);
+    let adopted = event_since(&db, key, slot_no, ADOPTED, Some(&slot.head_sha), since)?;
+    let renumbered = event_since(&db, key, slot_no, RENUMBERED, Some(&slot.head_sha), since)?;
+    let adopted_ago = adopted.map(|ts| now - ts);
+    let head_since = adopted.into_iter().chain(renumbered).fold(since, f64::max);
     let covered =
         slot_ci(&db, key, slot_no)?.map_or_default(|c| c.covered_on(&slot.head_sha).to_vec());
     let ignored = super::gh::ignored_checks(&db, key)?;
@@ -428,7 +476,28 @@ fn read_land_inputs(
         covered,
         updated_this_call,
         adopted_ago,
+        head_since,
     }))
+}
+
+/// The checks `repo`'s `base` requires ([`required_checks`]), read as `auth`.
+async fn read_required_checks(
+    exec: &Arc<dyn Exec>,
+    auth: &GhAuth,
+    repo: &str,
+    base: &str,
+) -> Result<Vec<String>, Error> {
+    let (reader, repo, base, read_auth) = (
+        Arc::clone(exec),
+        repo.to_owned(),
+        base.to_owned(),
+        auth.clone(),
+    );
+    tokio::task::spawn_blocking(move || {
+        required_checks(reader.as_ref(), read_auth.env(), &repo, &base)
+    })
+    .await
+    .map_err(Error::internal)?
 }
 
 /// Called `slot`'s pull request off GitHub, and how far its head is behind its base: not read once an update already
@@ -511,6 +580,7 @@ async fn land(
         covered,
         updated_this_call,
         adopted_ago,
+        head_since,
     }) = read_land_inputs(s, key, slot_no, now)?
     else {
         return Ok(());
@@ -535,10 +605,19 @@ async fn land(
         red: uncovered(&gating.red, &covered),
         ..gating
     };
+    // Only a head whose own checks are green gets this far in `decide`: before that the land waits on them anyway.
+    let missing = if ci.is_red() || !ci.pending.is_empty() {
+        Vec::new()
+    } else {
+        let required = read_required_checks(exec, &auth, &t.repo, &view.base).await?;
+        missing_required(&required, &view.rollup, &ignored)
+    };
     let recorded = read_recorded(&s.db(), key, &t, pr, now)?;
     let step = decide(&LandFacts {
         view: &view,
         ci: &ci,
+        missing_required: &missing,
+        watched_for: now - head_since,
         behind_by: behind,
         updated_this_call,
         head_facts_read: recorded.head_facts_read,
@@ -910,6 +989,8 @@ mod tests {
         LandFacts {
             view,
             ci,
+            missing_required: &[],
+            watched_for: 0.0,
             behind_by: Some(0),
             updated_this_call: false,
             head_facts_read: true,
@@ -1136,6 +1217,32 @@ mod tests {
         assert_eq!(
             decide(&unread),
             LandStep::Wait("reading which sequenced paths aaaaaaa changes".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_check_the_base_requires_that_never_reported_holds_the_land_then_sends_it_back_to_start_its_ci()
+     {
+        let (v, ci) = (view("MERGEABLE", "BLOCKED"), green());
+        let missing = ["ci/woodpecker/pr/unit".to_owned()];
+        let fresh = LandFacts {
+            missing_required: &missing,
+            watched_for: CHECKS_GRACE_SECONDS + 1.0,
+            admin_allowed: true,
+            ..facts(&v, &ci)
+        };
+        assert_eq!(
+            decide(&fresh),
+            LandStep::Wait("waiting for 1 check main requires to start on aaaaaaa".to_owned()),
+            "never merged, nor taken for a policy block, while a required check has not reported"
+        );
+        let never = LandFacts {
+            watched_for: REQUIRED_CHECKS_MISSING_SECONDS,
+            ..fresh
+        };
+        assert_eq!(
+            decide(&never),
+            LandStep::SendBack(SendBack::ChecksNeverRan(missing.to_vec()))
         );
     }
 

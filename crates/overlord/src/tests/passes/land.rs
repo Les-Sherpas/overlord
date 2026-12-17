@@ -3,7 +3,10 @@
 //! on the head GitHub made are green; a conflict and a red check send the slot back to its session, which never merges.
 
 use super::*;
-use crate::merge::land::{ADOPTED, MERGED, SENT_BACK, UPDATED};
+use crate::merge::land::{
+    ADOPTED, BLOCKED, CHECKS_GRACE_SECONDS, MERGED, REQUIRED_CHECKS_MISSING_SECONDS, SENT_BACK,
+    UPDATED,
+};
 
 const MERGE_SHA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const BASE_TIP: &str = "cccccccccccccccccccccccccccccccccccccccc";
@@ -51,6 +54,8 @@ fn called(fx: &Fx) {
         );
     }
     behind(fx, 0);
+    // `main` requires no check: neither a ruleset nor its classic protection names one.
+    fx.exec.on("branches/main --jq", Ran::ok(String::new()));
     fx.exec.on(
         &format!("repos/{MERGE_REPO}/pulls/5/merge"),
         Ran::ok(format!(
@@ -274,6 +279,71 @@ async fn a_branch_behind_its_base_is_updated_then_lands_once_the_new_heads_check
         [format!(
             "gh api --include -X PUT repos/{MERGE_REPO}/pulls/5/merge -f merge_method=squash -f sha={HEAD_B}"
         )]
+    );
+}
+
+/// Les-Sherpas/sherpas-api#6324, 17/12: the land's update made `b7bf244`, Woodpecker never built it, and the land took a
+/// head with no check at all past its grace for one with none, merged into `dev`'s required checks and came back
+/// BLOCKED. A check the base requires holds the land until it reports, and one that never does goes back to the session.
+#[tokio::test]
+async fn an_update_the_ci_never_builds_waits_for_the_required_checks_then_goes_back_to_its_session()
+{
+    let fx = Fx::new();
+    called(&fx);
+    fx.exec.on(
+        &format!("repos/{MERGE_REPO}/rules/branches/main"),
+        Ran::ok("ci/woodpecker/pr/unit\n".to_owned()),
+    );
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("ci/woodpecker/pr/unit", Some("SUCCESS"))],
+    );
+    behind(&fx, 2);
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+    assert_eq!(fx.exec.calls("update-branch").len(), 1);
+
+    fx.exec.on(
+        &format!("commits/{HEAD_B}"),
+        Ran::ok(format!("{HEAD_A} {BASE_TIP}")),
+    );
+    open(&fx, HEAD_B, "MERGEABLE", "BLOCKED", &[]);
+    round(&fx, &mut pass, T0 + 60.0).await;
+    round(&fx, &mut pass, T0 + 60.0 + CHECKS_GRACE_SECONDS + 1.0).await;
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Called, HEAD_B)
+    );
+    assert_eq!(
+        slot.note.as_deref(),
+        Some("landing: waiting for 1 check main requires to start on bbbbbbb")
+    );
+    assert_eq!(merges(&fx), Vec::<String>::new());
+    assert_eq!(
+        count_events(&fx.db(), KEY, 1, BLOCKED).unwrap(),
+        0,
+        "a head its CI has not built yet is no policy block"
+    );
+
+    round(&fx, &mut pass, T0 + 60.0 + REQUIRED_CHECKS_MISSING_SECONDS).await;
+    let slot = merge_slot_now(&fx);
+    assert_eq!(slot.state, SlotState::Preparing);
+    assert_eq!(
+        slot.note.as_deref(),
+        Some("sent back from its land: the checks main requires never started on its head")
+    );
+    assert_eq!(merges(&fx), Vec::<String>::new());
+    let ann = told(&fx, "Ann");
+    assert_eq!(ann.len(), 1, "{ann:?}");
+    assert!(
+        ann[0].contains("never reported on its head bbbbbbb in 10 minutes (ci/woodpecker/pr/unit)")
+            && ann[0].contains("`git pull --ff-only`")
+            && ann[0].contains("`git commit --allow-empty"),
+        "{ann:?}"
     );
 }
 

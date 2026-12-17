@@ -65,6 +65,7 @@ fn open_green(fx: &Fx, head: &str, mergeable: &str) {
         ),
     );
     fx.exec.on("--jq .behind_by", Ran::ok("0"));
+    fx.exec.on("branches/main --jq", Ran::ok(""));
 }
 
 /// `#5` approved on `head` by its reviewer `Rev`.
