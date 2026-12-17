@@ -108,8 +108,9 @@ impl DaemonEvent {
                 PassName::Tickets,
             ],
             DaemonEvent::ToolResult => &[PassName::Hung],
-            DaemonEvent::Progress | DaemonEvent::BlockerMoved => {
-                &[PassName::Reconcile, PassName::Tickets]
+            DaemonEvent::Progress => &[PassName::Reconcile, PassName::Tickets],
+            DaemonEvent::BlockerMoved => {
+                &[PassName::Blockers, PassName::Reconcile, PassName::Tickets]
             }
             DaemonEvent::SlotMoved => &[
                 PassName::Prs,

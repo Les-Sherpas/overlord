@@ -271,6 +271,13 @@ fn boot_passes(rt: &Runtime) -> BootPasses {
             Box::new(crate::swarm::waits::WaitsPass::new(ex())),
         ),
         (
+            P::Blockers,
+            Box::new(crate::idleness::engine::BlockersPass::new(
+                ex(),
+                Arc::clone(&rt.nodes),
+            )),
+        ),
+        (
             P::Todos,
             Box::new(crate::vigie::reconcile::LinksPass::default()),
         ),

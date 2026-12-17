@@ -579,7 +579,12 @@ impl Ship {
 
     /// Whether a merged pull request's merge commit runs where it ships: another repository's at its merge (overlord
     /// cannot see where it runs); an overlord one as [`Ship::sha_live`].
-    fn merge_live(&self, exec: &dyn Exec, pr_url: &str, merge_sha: &str) -> Option<bool> {
+    pub(crate) fn merge_live(
+        &self,
+        exec: &dyn Exec,
+        pr_url: &str,
+        merge_sha: &str,
+    ) -> Option<bool> {
         let base = pr_url
             .trim_end_matches('/')
             .rsplit_once("/pull/")
