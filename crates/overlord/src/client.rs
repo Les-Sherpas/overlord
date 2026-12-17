@@ -174,7 +174,7 @@ pub fn run(
         return registry.run(argv, env, out, err);
     };
     let shown = path.get(1..).unwrap_or_default().join(" ");
-    if access_of(&shown) == Some(Access::Local) {
+    if matches!(access_of(&shown), Some(Access::Local | Access::LocalOrTool)) {
         return registry.run(argv, env, out, err);
     }
     if own_process {

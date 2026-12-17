@@ -1006,6 +1006,35 @@ fn the_verbs_are_tools_of_the_main_session_that_take_a_dir() {
 
 /// A plugin repository's CI types the verbs with no overlordd and no `OVERLORD_*` variable: they run where they are typed.
 #[test]
+fn the_verbs_typed_with_no_overlordd_run_where_they_are_typed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = plugin(
+        tmp.path(),
+        &json!([]),
+        &[("index.html", CLEAN_HTML), ("main.js", CLEAN_JS)],
+    );
+    let dir = root.to_str().unwrap();
+    let home = tmp.path().join("home");
+    let env = Env::empty()
+        .with("HOME", home.to_str().unwrap())
+        .with("PATH", "");
+    for verb in ["check", "lint"] {
+        let said = run_client(&env, &["plugin", verb, dir]);
+        assert_eq!(said.code, 0, "{verb}: {}{}", said.stdout, said.stderr);
+        let report: Value = serde_json::from_str(&said.stdout).unwrap();
+        assert_eq!(report["ok"], true, "{verb}: {report}");
+    }
+    let said = run_client(&env, &["plugin", "screenshot", dir]);
+    let all = format!("{}{}", said.stdout, said.stderr);
+    assert_ne!(said.code, 0, "{all}");
+    assert!(
+        all.contains("no Chrome to take the screenshot with"),
+        "{all}"
+    );
+    assert!(!all.contains("overlordd"), "{all}");
+}
+
+#[test]
 fn the_screenshot_verb_without_a_chrome_exits_non_zero_naming_the_setting() {
     let world = overlord_testkit::World::new();
     let tmp = tempfile::tempdir().unwrap();
