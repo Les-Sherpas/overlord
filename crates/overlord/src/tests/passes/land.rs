@@ -53,11 +53,17 @@ fn called(fx: &Fx) {
     behind(fx, 0);
     fx.exec.on(
         &format!("repos/{MERGE_REPO}/pulls/5/merge"),
-        Ran::ok(json!({ "sha": MERGE_SHA, "merged": true }).to_string()),
+        Ran::ok(format!(
+            "HTTP/2.0 200 OK\nContent-Type: application/json; charset=utf-8\r\n\r\n{}",
+            json!({ "sha": MERGE_SHA, "merged": true })
+        )),
     );
     fx.exec.on(
         &format!("repos/{MERGE_REPO}/pulls/5/update-branch"),
-        Ran::ok(json!({ "message": "Updating pull request branch." }).to_string()),
+        Ran::ok(format!(
+            "HTTP/2.0 202 Accepted\nContent-Type: application/json; charset=utf-8\r\n\r\n{}",
+            json!({ "message": "Updating pull request branch." })
+        )),
     );
 }
 
@@ -127,7 +133,7 @@ async fn a_green_up_to_date_called_slot_is_merged_by_overlord_pinned_to_its_head
     assert_eq!(
         merges(&fx),
         [format!(
-            "gh api -X PUT repos/{MERGE_REPO}/pulls/5/merge -f merge_method=squash -f sha={HEAD_A}"
+            "gh api --include -X PUT repos/{MERGE_REPO}/pulls/5/merge -f merge_method=squash -f sha={HEAD_A}"
         )]
     );
     assert_eq!(count_events(&fx.db(), KEY, 1, MERGED).unwrap(), 1);
@@ -192,7 +198,7 @@ async fn a_squash_under_conventional_owners_lands_its_title_and_changelog_lines_
     assert_eq!(
         merges(&fx),
         [format!(
-            "gh api -X PUT repos/{MERGE_REPO}/pulls/5/merge -f merge_method=squash -f sha={HEAD_A} \
+            "gh api --include -X PUT repos/{MERGE_REPO}/pulls/5/merge -f merge_method=squash -f sha={HEAD_A} \
              -f commit_title=feat(merge): land (#5) \
              -f commit_message=BEGIN_NESTED_COMMIT\nfix(db): step 99 (#5)\nEND_NESTED_COMMIT"
         )]
@@ -217,7 +223,7 @@ async fn a_branch_behind_its_base_is_updated_then_lands_once_the_new_heads_check
     assert_eq!(
         fx.exec.calls("update-branch"),
         [format!(
-            "gh api -X PUT repos/{MERGE_REPO}/pulls/5/update-branch -f expected_head_sha={HEAD_A}"
+            "gh api --include -X PUT repos/{MERGE_REPO}/pulls/5/update-branch -f expected_head_sha={HEAD_A}"
         )]
     );
     assert!(merges(&fx).is_empty(), "never merged behind its base");
@@ -266,7 +272,7 @@ async fn a_branch_behind_its_base_is_updated_then_lands_once_the_new_heads_check
     assert_eq!(
         merges(&fx),
         [format!(
-            "gh api -X PUT repos/{MERGE_REPO}/pulls/5/merge -f merge_method=squash -f sha={HEAD_B}"
+            "gh api --include -X PUT repos/{MERGE_REPO}/pulls/5/merge -f merge_method=squash -f sha={HEAD_B}"
         )]
     );
 }

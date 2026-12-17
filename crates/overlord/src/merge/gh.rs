@@ -5,7 +5,7 @@
 
 use overlord_core::Error;
 use overlord_core::conventional::SquashMessage;
-use overlord_core::exec::{Call, Exec};
+use overlord_core::exec::{Call, Exec, Ran};
 use overlord_core::github::{PrChecks, PrState, RollupItem, checks_of};
 use overlord_core::json::js_trim;
 use overlord_db::Db;
@@ -590,13 +590,83 @@ pub(crate) fn update_branch(exec: &dyn Exec, env: &Env, repo: &str, pr: i64, hea
     let path = format!("repos/{repo}/pulls/{pr}/update-branch");
     let expected = format!("expected_head_sha={head}");
     let ran = exec.run(&call_with(
-        &["gh", "api", "-X", "PUT", &path, "-f", &expected],
+        &[
+            "gh",
+            "api",
+            "--include",
+            "-X",
+            "PUT",
+            &path,
+            "-f",
+            &expected,
+        ],
         env,
     ));
-    if ran.code == 0 {
-        return Asked::Done(String::new());
+    match written(&ran) {
+        Ok(_) => Asked::Done(String::new()),
+        Err(not) => not,
     }
-    not_done(&ran.err)
+}
+
+/// A `gh api --include` reply as gh prints it on stdout: the status line (`HTTP/2.0 405 Method Not Allowed`), each
+/// header ending `\r\n`, an empty `\r\n` line, then the body. gh prints the status line and headers before it reads
+/// the body, so they survive a body gh cannot parse.
+#[derive(Debug, PartialEq, Eq)]
+struct HttpReply<'a> {
+    status: u16,
+    reason: &'a str,
+    body: &'a str,
+}
+
+/// `out` read as a [`HttpReply`]; `None` when gh printed no status line (it never reached GitHub).
+fn http_reply(out: &str) -> Option<HttpReply<'_>> {
+    let (status_line, rest) = out.split_once('\n')?;
+    let mut words = status_line.trim_end().splitn(3, ' ');
+    if !words.next()?.starts_with("HTTP/") {
+        return None;
+    }
+    let status = words.next()?.parse().ok()?;
+    let reason = words.next().unwrap_or_default();
+    let body = match rest.strip_prefix("\r\n") {
+        Some(body) => body,
+        None => rest.split_once("\r\n\r\n")?.1,
+    };
+    Some(HttpReply {
+        status,
+        reason,
+        body,
+    })
+}
+
+/// What a `gh api --include` write answered: the body of a 2xx reply, else why it was not done. GitHub's own words
+/// when gh read them (gh then names the status, `… (HTTP 405)`); else the status and body gh could not read: for a
+/// JSON-typed error reply whose body is empty or no JSON, gh's only words are its parser's (`unexpected end of JSON
+/// input`), which name neither.
+fn written(ran: &Ran) -> Result<&str, Asked> {
+    match http_reply(&ran.out) {
+        Some(reply) if ran.code == 0 && (200..300).contains(&reply.status) => Ok(reply.body),
+        Some(reply) if !js_trim(&ran.err).contains(&format!("HTTP {}", reply.status)) => {
+            Err(Asked::Refused(unread_refusal(&reply, &ran.err)))
+        }
+        _ => Err(not_done(&ran.err)),
+    }
+}
+
+/// The refusal of a reply whose words gh did not read: its status, its body clipped, and what gh said.
+fn unread_refusal(reply: &HttpReply<'_>, err: &str) -> String {
+    let body = js_trim(reply.body);
+    let body = if body.is_empty() {
+        "an empty body".to_owned()
+    } else {
+        format!("the body {:?}", crate::clip::clip_chars(body, 300))
+    };
+    let status = format!("HTTP {} {}", reply.status, reply.reason);
+    let gh_said = js_trim(err);
+    if gh_said.is_empty() {
+        format!("{} with {body}", status.trim_end())
+    } else {
+        format!("{} with {body} (gh: {gh_said})", status.trim_end())
+    }
 }
 
 /// A refused update-branch or merge: a conflict when GitHub's words say so.
@@ -635,16 +705,17 @@ pub(crate) fn merge_pr(
             fields.push(format!("commit_message={}", m.body));
         }
     }
-    let mut argv: Vec<&str> = vec!["gh", "api", "-X", "PUT", &path];
+    let mut argv: Vec<&str> = vec!["gh", "api", "--include", "-X", "PUT", &path];
     for f in &fields {
         argv.push("-f");
         argv.push(f);
     }
     let ran = exec.run(&call_with(&argv, env));
-    if ran.code != 0 {
-        return not_done(&ran.err);
-    }
-    match serde_json::from_str::<MergeReply>(&ran.out) {
+    let body = match written(&ran) {
+        Ok(body) => body,
+        Err(not) => return not,
+    };
+    match serde_json::from_str::<MergeReply>(body) {
         Ok(reply) => Asked::Done(reply.sha),
         Err(e) => Asked::Refused(format!("merged, but its reply is malformed: {e}")),
     }
@@ -943,5 +1014,128 @@ mod tests {
             "allow_merge_commit": false, "allow_rebase_merge": false, "allow_squash_merge": false,
         });
         assert!(refusal(&none, "acme/n").contains("allows no merge method"));
+    }
+
+    /// `gh api --include` stdout as gh 2.106.0 prints it: the status line ends `\n`, each header and the blank line
+    /// after them `\r\n`.
+    fn included(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/2.0 {status}\nContent-Length: {}\r\nContent-Type: application/json; charset=utf-8\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// gh exiting 1 with this stdout and stderr.
+    fn exit1(out: String, err: &str) -> Ran {
+        Ran {
+            code: 1,
+            out,
+            ..Ran::default()
+        }
+        .with_err(err)
+    }
+
+    fn merge(ran: Ran) -> (Asked, FakeExec) {
+        let exec = FakeExec::new().on("pulls/7/merge", ran);
+        let asked = merge_pr(&exec, &[], "o/r", 7, "h1", MergeMethod::Squash, None);
+        (asked, exec)
+    }
+
+    #[test]
+    fn a_merge_refused_with_an_empty_json_body_names_githubs_status_not_ghs_parser() {
+        // gh exits 1 with only its JSON parser's words when GitHub answers >= 400, JSON-typed, with an empty body.
+        let (asked, _) = merge(exit1(
+            included("405 Method Not Allowed", ""),
+            "unexpected end of JSON input\n",
+        ));
+        assert_eq!(
+            asked,
+            Asked::Refused(
+                "HTTP 405 Method Not Allowed with an empty body (gh: unexpected end of JSON input)"
+                    .to_owned()
+            )
+        );
+        let (asked, _) = merge(exit1(
+            included("409 Conflict", "<html>busy</html>"),
+            "invalid character '<' looking for beginning of value\n",
+        ));
+        assert_eq!(
+            asked,
+            Asked::Refused(
+                "HTTP 409 Conflict with the body \"<html>busy</html>\" (gh: invalid character '<' looking for \
+                 beginning of value)"
+                    .to_owned()
+            ),
+            "a status gh could not explain is no conflict with the base"
+        );
+    }
+
+    #[test]
+    fn a_merge_refused_in_githubs_words_keeps_them() {
+        let message = "Repository rule violations found\n\nAt least 1 approving review is required by reviewers \
+                       with write access.\n\n";
+        let body = json!({ "message": message, "status": "405" }).to_string();
+        let (asked, _) = merge(exit1(
+            included("405 Method Not Allowed", &body),
+            &format!("gh: {message} (HTTP 405)\n"),
+        ));
+        assert_eq!(
+            asked,
+            Asked::Refused(format!("gh: {message} (HTTP 405)").trim().to_owned())
+        );
+        let body = json!({ "message": "Merge conflict" }).to_string();
+        let (asked, _) = merge(exit1(
+            included("409 Conflict", &body),
+            "gh: Merge conflict (HTTP 409)\n",
+        ));
+        assert_eq!(
+            asked,
+            Asked::Conflict("gh: Merge conflict (HTTP 409)".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_merge_that_never_reached_github_is_refused_in_ghs_words() {
+        let (asked, _) =
+            merge(Ran::code(1).with_err("dial tcp: lookup api.github.com: no such host\n"));
+        assert_eq!(
+            asked,
+            Asked::Refused("dial tcp: lookup api.github.com: no such host".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_merge_done_reads_its_commit_past_the_status_and_headers() {
+        let body =
+            json!({ "sha": "m1", "merged": true, "message": "Pull Request successfully merged" });
+        let (asked, exec) = merge(Ran::ok(included("200 OK", &body.to_string())));
+        assert_eq!(asked, Asked::Done("m1".to_owned()));
+        assert!(
+            exec.calls()[0].argv.iter().any(|a| a == "--include"),
+            "without --include gh hides the status of a reply it cannot parse"
+        );
+    }
+
+    #[test]
+    fn an_update_branch_accepted_is_done_and_one_refused_bare_names_its_status() {
+        let update = |ran: Ran| {
+            let exec = FakeExec::new().on("update-branch", ran);
+            update_branch(&exec, &[], "o/r", 7, "h1")
+        };
+        let accepted = json!({ "message": "Updating pull request branch." }).to_string();
+        assert_eq!(
+            update(Ran::ok(included("202 Accepted", &accepted))),
+            Asked::Done(String::new())
+        );
+        assert_eq!(
+            update(exit1(
+                included("502 Bad Gateway", ""),
+                "unexpected end of JSON input\n"
+            )),
+            Asked::Refused(
+                "HTTP 502 Bad Gateway with an empty body (gh: unexpected end of JSON input)"
+                    .to_owned()
+            )
+        );
     }
 }
