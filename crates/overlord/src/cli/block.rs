@@ -37,7 +37,13 @@ struct Actor {
 /// session.
 fn wait_session(db: &Db, key: &str, given: Option<&str>, caller: &Caller) -> Result<String, Error> {
     let Some(given) = given else {
-        return Ok(sender_of(caller)?.session);
+        return Ok(sender_of(caller)
+            .map_err(|_| {
+                Error::refused(
+                    "this call is not proven to be a session: run it through overlordd with the session's own token, or as the user pass `--session <name>`",
+                )
+            })?
+            .session);
     };
     if let Some(proven) = proven_spawned(caller)
         && given != proven
@@ -203,9 +209,17 @@ fn check_case(
             if let Some((repo, pr)) = pr_of(url)
                 && let Some(owner) = task_links::owner(db, key, &repo, pr)?
             {
-                return Err(Error::refused(format!(
-                    "that PR belongs to {owner}: `subject_depend --on {owner}`"
-                )));
+                if owner == slug {
+                    return Err(Error::refused(format!(
+                        "that PR is {slug}'s own: wait for its checks with `--case pr-checks-done`, or for its merge with `--case pr-merged`"
+                    )));
+                }
+                // A closed ticket never closes the link: waiting on it never resolves, so the PR is outside.
+                if record_of(db, key, &owner)?.is_open() {
+                    return Err(Error::refused(format!(
+                        "that PR belongs to {owner}: `subject_depend --on {owner}`"
+                    )));
+                }
             }
             Ok(target)
         }
@@ -220,6 +234,11 @@ fn check_case(
                     "{slug} has {} open pull requests: pass `--target` with one of {}",
                     open.len(),
                     open.join(", ")
+                )));
+            }
+            if open.is_empty() {
+                return Err(Error::refused(format!(
+                    "{slug} has no open pull request to watch: pass `--target` with the pull request's URL, or open it first"
                 )));
             }
             Ok(open.into_iter().next())
@@ -275,6 +294,19 @@ fn parked(ctx: &Ctx, who: &Actor, slug: &str) -> Result<Output, Error> {
     if owner != "user" && find_session(db, owner, Some(key))?.is_none() {
         return Err(Error::refused(format!(
             "--owner `{owner}` is no session of this workspace: name the session that ends the wait, or `user`"
+        )));
+    }
+    // A card is one per ticket: another owner or condition is another wait, and merging it into the open card would
+    // drop the new owner.
+    if let Some(open) = blockers::open_of(db, key, slug)?.into_iter().find(|c| {
+        c.kind == BlockerKind::Parked && (c.owner.as_deref() != Some(owner) || c.prose != condition)
+    }) {
+        return Err(Error::refused(format!(
+            "{slug} is already parked by B{} (owner {}, \"{}\"): end it with `--clear B{}` before parking it again",
+            open.id,
+            open.owner.as_deref().unwrap_or("nobody"),
+            open.prose,
+            open.id
         )));
     }
     let (id, fresh) = blockers::raise(
@@ -357,7 +389,17 @@ fn named(
             "a probe wait is `--case probe` with `--name`, `--description`, `--script` and `--every`",
         ));
     }
-    let target = check_target(&case, ctx.args.str("target"), ctx.now)?;
+    // A pull request URL is stored lowercase, as `task_links` records its repository: one pull request, one card.
+    let target = check_target(&case, ctx.args.str("target"), ctx.now)?.map(|t| {
+        if matches!(
+            case,
+            Case::PrChecksDone | Case::TrunkChecksDone | Case::OutsidePrMerged
+        ) {
+            t.to_lowercase()
+        } else {
+            t
+        }
+    });
     let target = check_case(db, key, slug, &case, target, sha_known)?;
     let next_ts = match (&case, target.as_deref()) {
         (Case::DatetimeReached, Some(t)) => Some(parse_datetime(t)?),
@@ -612,6 +654,12 @@ mod tests {
         }
     }
 
+    fn stored_cards(s: &Suite, slug: &str) -> Vec<crate::store::blockers::BlockerRow> {
+        let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
+            .unwrap();
+        crate::store::blockers::open_of(&db, KEY, slug).unwrap()
+    }
+
     #[test]
     fn a_holder_declares_a_link_and_another_worker_is_refused() {
         let s = Suite::new();
@@ -750,6 +798,110 @@ mod tests {
         );
         assert_eq!(r.code, 0, "{}{}", r.out, r.err);
         assert_eq!(r.json()["new"], true);
+        let card = &stored_cards(&s, "ann-work")[0];
+        assert_eq!(
+            card.target.as_deref(),
+            Some("https://github.com/acme/app/pull/5")
+        );
+        // The same pull request named by hand in another case is the same card.
+        let again = s.verb(
+            "Ann",
+            "block",
+            &[
+                "--slug",
+                "ann-work",
+                "--case",
+                "pr-checks-done",
+                "--target",
+                "https://github.com/Acme/App/pull/5",
+            ],
+        );
+        assert_eq!(again.json()["id"], r.json()["id"], "{}", again.out);
+    }
+
+    #[test]
+    fn checks_with_no_target_and_no_open_pr_are_refused() {
+        let s = Suite::new();
+        let r = s.verb(
+            "Ann",
+            "block",
+            &["--slug", "ann-work", "--case", "pr-checks-done"],
+        );
+        assert!(r.error().contains("no open pull request"), "{}", r.out);
+    }
+
+    #[test]
+    fn a_tickets_own_pr_is_not_outside_and_a_closed_owners_pr_is() {
+        let s = Suite::new();
+        s.link("ann-work", "open", 7);
+        let own = s.verb(
+            "Ann",
+            "block",
+            &[
+                "--slug",
+                "ann-work",
+                "--case",
+                "outside-pr-merged",
+                "--target",
+                PR,
+            ],
+        );
+        assert!(own.error().contains("ann-work's own"), "{}", own.out);
+        let c = s.run(
+            "Q",
+            &["subject", "close", "--project", KEY, "--slug", "ann-work"],
+        );
+        assert_eq!(c.code, 0, "{}{}", c.out, c.err);
+        let outside = s.verb(
+            "Bob",
+            "block",
+            &[
+                "--slug",
+                "bob-work",
+                "--case",
+                "outside-pr-merged",
+                "--target",
+                PR,
+            ],
+        );
+        assert_eq!(outside.code, 0, "{}{}", outside.out, outside.err);
+    }
+
+    #[test]
+    fn a_second_parked_card_with_another_owner_is_refused_and_the_same_one_is_idempotent() {
+        let s = Suite::new();
+        let first = [
+            "--slug",
+            "ann-work",
+            "--case",
+            "parked",
+            "--owner",
+            "Bob",
+            "--condition",
+            "when Bob says",
+        ];
+        let a = s.verb("Ann", "block", &first);
+        let b = s.verb("Ann", "block", &first);
+        assert_eq!(a.json()["id"], b.json()["id"]);
+        let other = s.verb(
+            "Ann",
+            "block",
+            &[
+                "--slug",
+                "ann-work",
+                "--case",
+                "parked",
+                "--owner",
+                "user",
+                "--condition",
+                "when Loup says",
+            ],
+        );
+        assert!(
+            other.error().contains("already parked by B"),
+            "{}",
+            other.out
+        );
     }
 
     #[test]
@@ -950,11 +1102,7 @@ mod tests {
         assert_eq!(second.json()["new"], false);
         let id = first.json()["id"].as_str().unwrap().to_owned();
         let other = s.verb("Bob", "block", &["--slug", "ann-work", "--clear", &id]);
-        assert!(
-            other.code != 0 || other.json().get("error").is_some(),
-            "{}",
-            other.out
-        );
+        assert!(other.error().contains("cannot clear B"), "{}", other.out);
         let mine = s.verb("Ann", "block", &["--slug", "ann-work", "--clear", &id]);
         assert_eq!(mine.json()["cleared"], true, "{}", mine.out);
     }
