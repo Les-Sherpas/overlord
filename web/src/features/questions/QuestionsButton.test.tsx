@@ -235,6 +235,8 @@ describe("the Questions list", () => {
       ...fixture,
       asks: [
         {
+          slug: null,
+          urgent: null,
           call: "toolu_9",
           card,
           created: iso(HOUR),

@@ -458,6 +458,8 @@ const PANEL_ASK: AskJson = {
   html: '<form><fieldset><legend>Install the Tasks panel v2?</legend><label><input type="radio" name="action" value="install" checked> Install</label><label><input type="radio" name="action" value="revise"> Revise</label><label><input type="radio" name="action" value="drop"> Drop it</label></fieldset><label>Note (optional) <textarea name="note"></textarea></label></form>',
   id: 5,
   session: "Lead",
+  slug: null,
+  urgent: null,
 };
 
 const CARD_ENTRIES = [
