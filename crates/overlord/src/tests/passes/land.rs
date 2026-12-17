@@ -282,6 +282,48 @@ async fn a_branch_behind_its_base_is_updated_then_lands_once_the_new_heads_check
     );
 }
 
+/// Les-Sherpas/overlord #778 and #780, 17/12: called with `ttl_minutes: 60`, the land's update restarted the deadline for
+/// the workspace's 20 minutes and the call lapsed while `rust` still ran. The update and the adoption of the head it made
+/// each restart the call for the 60 minutes it was called for, measured from that step.
+#[tokio::test]
+async fn an_update_restarts_the_call_for_the_ttl_it_was_called_for_not_the_workspace_default() {
+    let fx = Fx::new();
+    called(&fx);
+    fx.sql(&format!(
+        "UPDATE merge_slot SET call_ttl_minutes=60 WHERE workspace='{KEY}' AND slot_no=1"
+    ));
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    behind(&fx, 2);
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+    assert_eq!(count_events(&fx.db(), KEY, 1, UPDATED).unwrap(), 1);
+    assert_eq!(
+        merge_slot_now(&fx).expires_ts,
+        Some(T0 + 1.0 + 60.0 * 60.0),
+        "the update restarts the call for its own 60 minutes"
+    );
+
+    fx.exec.on(
+        &format!("commits/{HEAD_B}"),
+        Ran::ok(format!("{HEAD_A} {BASE_TIP}")),
+    );
+    open(&fx, HEAD_B, "MERGEABLE", "UNSTABLE", &[("pr / rust", None)]);
+    round(&fx, &mut pass, T0 + 60.0).await;
+    let slot = merge_slot_now(&fx);
+    assert_eq!(count_events(&fx.db(), KEY, 1, ADOPTED).unwrap(), 1);
+    assert_eq!(
+        (slot.head_sha.as_str(), slot.expires_ts),
+        (HEAD_B, Some(T0 + 60.0 + 60.0 * 60.0)),
+        "adopting the update's head restarts the call for its own 60 minutes"
+    );
+}
+
 /// Les-Sherpas/sherpas-api#6324, 17/12: the land's update made `b7bf244`, Woodpecker never built it, and the land took a
 /// head with no check at all past its grace for one with none, merged into `dev`'s required checks and came back
 /// BLOCKED. A check the base requires holds the land until it reports, and one that never does goes back to the session.

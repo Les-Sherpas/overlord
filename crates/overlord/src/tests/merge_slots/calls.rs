@@ -383,6 +383,17 @@ fn only_the_orchestrator_calls_a_ready_slot_on_an_approved_current_head_once() {
         t["expires_ts"].as_f64().unwrap() - t["called_ts"].as_f64().unwrap(),
         1800.0
     );
+    let stored_ttl = || {
+        crate::merge::slots::slot_of_no(&s.db(), KEY, slot)
+            .unwrap()
+            .unwrap()
+            .call_ttl_minutes
+    };
+    assert_eq!(
+        stored_ttl(),
+        Some(30),
+        "the land restarts the call for the TTL it named"
+    );
     let twice = s.call(slot);
     assert!(twice.error().contains("is already called"), "{}", twice.out);
     for ttl in ["1", "1441"] {
@@ -401,6 +412,11 @@ fn only_the_orchestrator_calls_a_ready_slot_on_an_approved_current_head_once() {
     let extended = s.merge(Some(ORCH), "extend", &at);
     assert_eq!(extended.code, 0, "{}", extended.err);
     assert_eq!(extended.json()["state"], "called");
+    assert_eq!(
+        stored_ttl(),
+        Some(20),
+        "an extension with no --ttl-minutes names the workspace's, which the land then keeps"
+    );
 }
 
 #[test]

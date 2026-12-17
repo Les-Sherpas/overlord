@@ -54,8 +54,8 @@ use super::renumber::{RENUMBERED, ask_renumber, renumber_asked_on, renumbered_he
 use super::sequenced::{Collision, Sequenced};
 use super::slots::{
     CalledChange, ReviewState, Settled, Slot, SlotState, change_called, event, event_since,
-    minutes_to_seconds, review_gate, review_state, settle, slot_of_no, tell_orchestrator,
-    tell_worker, ttl_minutes,
+    restarted_deadline, review_gate, review_state, settle, slot_of_no, tell_orchestrator,
+    tell_worker,
 };
 use super::train::carried_prs;
 use crate::github_app::daemon::GhAuth;
@@ -345,8 +345,7 @@ pub async fn adopt_update(
         return Ok(false);
     }
     let db = s.db();
-    let ttl = ttl_minutes(&db, &slot.workspace)?;
-    let expires = now + minutes_to_seconds(ttl)?;
+    let expires = restarted_deadline(&db, slot, now)?;
     let note = format!(
         "landing: {} is up to date with {}",
         short(github_head),
@@ -667,8 +666,7 @@ async fn update(
     match asked {
         Asked::Done(_) => {
             let db = s.db();
-            let ttl = ttl_minutes(&db, &slot.workspace)?;
-            let expires = now + minutes_to_seconds(ttl)?;
+            let expires = restarted_deadline(&db, slot, now)?;
             let note = format!(
                 "landing: bringing {} up to date with {}",
                 short(&slot.head_sha),

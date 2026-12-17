@@ -76,7 +76,7 @@ fn record_call(
     let expires = now + minutes_to_seconds(ttl_minutes)?;
     db.conn().execute(
         "UPDATE merge_slot SET state=?6, called_ts=?1, expires_ts=?2, note=NULL, phase_ts=?1, updated_ts=?1,
-                async_review=?5, async_settled_ts=NULL
+                async_review=?5, async_settled_ts=NULL, call_ttl_minutes=?7
          WHERE workspace=?3 AND slot_no=?4",
         params![
             now,
@@ -84,7 +84,8 @@ fn record_call(
             key,
             s.slot_no,
             async_review,
-            SlotState::Called.as_str()
+            SlotState::Called.as_str(),
+            ttl_minutes
         ],
     )?;
     event(db, key, s.slot_no, now, event_kind::CALLED, &s.head_sha)?;
@@ -104,6 +105,7 @@ fn record_call(
         state: SlotState::Called,
         called_ts: Some(now),
         expires_ts: Some(expires),
+        call_ttl_minutes: Some(ttl_minutes),
         note: None,
         updated_ts: now,
         ..s

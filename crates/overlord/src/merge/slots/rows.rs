@@ -148,6 +148,8 @@ pub struct Slot {
     pub reviewer: Option<String>,
     pub called_ts: Option<f64>,
     pub expires_ts: Option<f64>,
+    /// The minutes its call or last extension named; `None` for a slot never called since the column exists.
+    pub call_ttl_minutes: Option<i64>,
     pub ordered_ts: f64,
     pub updated_ts: f64,
     /// Called while its review was still pending, on a head the low-risk rule lets merge first: its verdict follows
@@ -211,7 +213,7 @@ impl Slot {
 
 const COLUMNS: &str = "workspace, slot_no, repo, base, slug, session, pr, head_sha, state, areas, size, eta_minutes, \
                        depends, note, reviewer, called_ts, expires_ts, ordered_ts, updated_ts, \
-                       async_review, async_settled_ts, default_base";
+                       async_review, async_settled_ts, default_base, call_ttl_minutes";
 
 pub(super) fn json_list<T: Serialize>(items: &[T]) -> String {
     serde_json::to_string(items).unwrap_or_else(|_| "[]".to_owned())
@@ -257,6 +259,7 @@ fn slot_row(r: &Row<'_>) -> rusqlite::Result<Slot> {
         reviewer: r.get("reviewer")?,
         called_ts: r.get("called_ts")?,
         expires_ts: r.get("expires_ts")?,
+        call_ttl_minutes: r.get("call_ttl_minutes")?,
         ordered_ts: r.get("ordered_ts")?,
         updated_ts: r.get("updated_ts")?,
         async_review: r.get("async_review")?,
