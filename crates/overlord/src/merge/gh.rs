@@ -5,7 +5,7 @@
 
 use overlord_core::Error;
 use overlord_core::conventional::SquashMessage;
-use overlord_core::exec::{Call, Exec};
+use overlord_core::exec::{Call, Exec, Ran};
 use overlord_core::github::{PrChecks, PrState, RollupItem, checks_of};
 use overlord_core::json::js_trim;
 use overlord_db::Db;
@@ -593,10 +593,71 @@ pub(crate) fn update_branch(exec: &dyn Exec, env: &Env, repo: &str, pr: i64, hea
         &["gh", "api", "-X", "PUT", &path, "-f", &expected],
         env,
     ));
-    if ran.code == 0 {
-        return Asked::Done(String::new());
+    match written(&ran) {
+        Ok(_) => Asked::Done(String::new()),
+        Err(not) => not,
     }
-    not_done(&ran.err)
+}
+
+/// A `gh api --include` reply as gh prints it on stdout: the status line (`HTTP/2.0 405 Method Not Allowed`), each
+/// header ending `\r\n`, an empty `\r\n` line, then the body. gh prints the status line and headers before it reads
+/// the body, so they survive a body gh cannot parse.
+#[derive(Debug, PartialEq, Eq)]
+struct HttpReply<'a> {
+    status: u16,
+    reason: &'a str,
+    body: &'a str,
+}
+
+/// `out` read as a [`HttpReply`]; `None` when gh printed no status line (it never reached GitHub).
+fn http_reply(out: &str) -> Option<HttpReply<'_>> {
+    let (status_line, rest) = out.split_once('\n')?;
+    let mut words = status_line.trim_end().splitn(3, ' ');
+    if !words.next()?.starts_with("HTTP/") {
+        return None;
+    }
+    let status = words.next()?.parse().ok()?;
+    let reason = words.next().unwrap_or_default();
+    let body = match rest.strip_prefix("\r\n") {
+        Some(body) => body,
+        None => rest.split_once("\r\n\r\n")?.1,
+    };
+    Some(HttpReply {
+        status,
+        reason,
+        body,
+    })
+}
+
+/// What a `gh api --include` write answered: the body of a 2xx reply, else why it was not done. GitHub's own words
+/// when gh read them (gh then names the status, `… (HTTP 405)`); else the status and body gh could not read: for a
+/// JSON-typed error reply whose body is empty or no JSON, gh's only words are its parser's (`unexpected end of JSON
+/// input`), which name neither.
+fn written(ran: &Ran) -> Result<&str, Asked> {
+    match http_reply(&ran.out) {
+        Some(reply) if ran.code == 0 && (200..300).contains(&reply.status) => Ok(reply.body),
+        Some(reply) if !js_trim(&ran.err).contains(&format!("HTTP {}", reply.status)) => {
+            Err(Asked::Refused(unread_refusal(&reply, &ran.err)))
+        }
+        _ => Err(not_done(&ran.err)),
+    }
+}
+
+/// The refusal of a reply whose words gh did not read: its status, its body clipped, and what gh said.
+fn unread_refusal(reply: &HttpReply<'_>, err: &str) -> String {
+    let body = js_trim(reply.body);
+    let body = if body.is_empty() {
+        "an empty body".to_owned()
+    } else {
+        format!("the body {:?}", crate::clip::clip_chars(body, 300))
+    };
+    let status = format!("HTTP {} {}", reply.status, reply.reason);
+    let gh_said = js_trim(err);
+    if gh_said.is_empty() {
+        format!("{} with {body}", status.trim_end())
+    } else {
+        format!("{} with {body} (gh: {gh_said})", status.trim_end())
+    }
 }
 
 /// A refused update-branch or merge: a conflict when GitHub's words say so.
@@ -635,16 +696,17 @@ pub(crate) fn merge_pr(
             fields.push(format!("commit_message={}", m.body));
         }
     }
-    let mut argv: Vec<&str> = vec!["gh", "api", "-X", "PUT", &path];
+    let mut argv: Vec<&str> = vec!["gh", "api", "--include", "-X", "PUT", &path];
     for f in &fields {
         argv.push("-f");
         argv.push(f);
     }
     let ran = exec.run(&call_with(&argv, env));
-    if ran.code != 0 {
-        return not_done(&ran.err);
-    }
-    match serde_json::from_str::<MergeReply>(&ran.out) {
+    let body = match written(&ran) {
+        Ok(body) => body,
+        Err(not) => return not,
+    };
+    match serde_json::from_str::<MergeReply>(body) {
         Ok(reply) => Asked::Done(reply.sha),
         Err(e) => Asked::Refused(format!("merged, but its reply is malformed: {e}")),
     }

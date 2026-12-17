@@ -235,10 +235,10 @@ async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchest
     );
     fx.exec.on(
         &format!("repos/{MERGE_REPO}/pulls/5/merge"),
-        Ran::ok(
+        Ran::ok(format!(
+            "HTTP/2.0 200 OK\nContent-Type: application/json; charset=utf-8\r\n\r\n{}",
             json!({ "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "merged": true })
-                .to_string(),
-        ),
+        )),
     );
     // The step the head adds conflicts with the one main took meanwhile.
     open_green(&fx, HEAD_A, "CONFLICTING");
@@ -335,7 +335,7 @@ async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchest
     assert_eq!(
         fx.exec.calls(&format!("repos/{MERGE_REPO}/pulls/5/merge")),
         [format!(
-            "gh api -X PUT repos/{MERGE_REPO}/pulls/5/merge -f merge_method=squash -f sha={HEAD_B}"
+            "gh api --include -X PUT repos/{MERGE_REPO}/pulls/5/merge -f merge_method=squash -f sha={HEAD_B}"
         )]
     );
     assert_eq!(count_events(&fx.db(), KEY, 1, MERGED).unwrap(), 1);
