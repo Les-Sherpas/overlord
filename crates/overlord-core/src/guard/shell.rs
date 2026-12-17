@@ -1279,6 +1279,7 @@ impl Reader<'_> {
         };
         match parse_nested(text) {
             Err(ParseError::Syntax(_)) if quoted || !runs_process() => {
+                let _nested = deeper()?;
                 let pieces = if quoted {
                     word::parse_double_quoted_text(
                         text,
@@ -2029,6 +2030,18 @@ mod tests {
             ..ParseLimits::default()
         };
         let nested = "echo $(echo $(echo $(echo x)))";
+        assert_eq!(limit(nested, depth), Some(LimitKind::Depth));
+        assert_eq!(limit(nested, ParseLimits::default()), None);
+    }
+
+    /// A parameter default read as one word, once its command-line parse fails, still counts as a nesting level.
+    #[test]
+    fn a_default_read_as_one_word_counts_toward_depth() {
+        let depth = ParseLimits {
+            depth: Some(1),
+            ..ParseLimits::default()
+        };
+        let nested = "echo ${a:-${b:-x} <}";
         assert_eq!(limit(nested, depth), Some(LimitKind::Depth));
         assert_eq!(limit(nested, ParseLimits::default()), None);
     }
