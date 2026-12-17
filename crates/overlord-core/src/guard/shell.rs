@@ -1282,18 +1282,21 @@ impl Reader<'_> {
     /// The word of `${X:-word}` and its kin, read as a command line so its words are fields; text that is no command
     /// line (`<no output>`, a lone `<`) is one word, as bash reads it there. Such a word stays refused when it holds
     /// what one-word reading can miss: unquoted, a process substitution bash runs there; anywhere, a `$'…'`, which bash
-    /// reads as an ANSI-C quote or as text (and runs the `$(…)` in it) by context and version. Both are looked for once
-    /// line continuations are joined, as bash joins them.
+    /// reads as an ANSI-C quote or as text (and runs the `$(…)` in it) by context and version, and an unescaped `${`,
+    /// which brush-parser reads as text when it cannot read the expansion (`${1foo}`, bash 5.3's `${ cmd; }`). All are
+    /// looked for once line continuations are joined, as bash joins them.
     fn default_script(&mut self, text: &str, quoted: bool) -> Result<Script, ParseError> {
         let one_word = || {
             let joined = text.replace("\\\n", "");
-            !joined.contains("$'") && (quoted || !(joined.contains("<(") || joined.contains(">(")))
+            !joined.contains("$'")
+                && !opens_braced_expansion(&joined)
+                && (quoted || !(joined.contains("<(") || joined.contains(">(")))
         };
         let _nested = deeper()?;
         // Only the default's own syntax is retried as one word: an error from a substitution inside it would recur.
         match program(text) {
             Ok(program) => read_program(&program),
-            Err(ParseError::Syntax(error)) if one_word() => {
+            Err(ParseError::Syntax(_)) if one_word() => {
                 let pieces = if quoted {
                     word::parse_double_quoted_text(
                         text,
@@ -1304,9 +1307,6 @@ impl Reader<'_> {
                     word::parse(text, self.options)
                 }
                 .map_err(syntax)?;
-                if opens_unread_expansion(&pieces) {
-                    return Err(ParseError::Syntax(error));
-                }
                 let mut words = Vec::new();
                 self.pieces(&pieces, quoted, &mut words)?;
                 Ok(one_word_script(words))
@@ -1521,32 +1521,18 @@ fn param_form(expr: &ParameterExpr) -> ParamForm<'_> {
     }
 }
 
-/// Whether `pieces` keep as text a `${` brush-parser cannot read, which bash expands or refuses (`${1foo}`, bash 5.3's
-/// `${ cmd; }`), split over two text pieces (`$`, `{…`); an escaped or single-quoted `${` is no such text.
-fn opens_unread_expansion(pieces: &[WordPieceWithSource]) -> bool {
-    let mut dollar = false;
-    for piece in pieces {
-        let opens = match &piece.piece {
-            WordPiece::Text(text) => {
-                let opens = text.contains("${") || (dollar && text.starts_with('{'));
-                dollar = text.ends_with('$');
-                opens
-            }
-            WordPiece::DoubleQuotedSequence(inner)
-            | WordPiece::GettextDoubleQuotedSequence(inner) => {
-                dollar = false;
-                opens_unread_expansion(inner)
-            }
-            _ => {
-                dollar = false;
-                false
-            }
-        };
-        if opens {
-            return true;
-        }
-    }
-    false
+/// Whether `text` holds a `${` no backslash escapes.
+fn opens_braced_expansion(text: &str) -> bool {
+    text.match_indices("${").any(|(at, _)| {
+        text.get(..at)
+            .unwrap_or_default()
+            .bytes()
+            .rev()
+            .take_while(|byte| *byte == b'\\')
+            .count()
+            % 2
+            == 0
+    })
 }
 
 /// A script of one command that is `word` alone.
@@ -2086,7 +2072,7 @@ mod tests {
             depth: Some(1),
             ..ParseLimits::default()
         };
-        let nested = "echo ${a:-${b:-x} <}";
+        let nested = "echo ${a:-$(echo x) <}";
         assert_eq!(limit(nested, depth), Some(LimitKind::Depth));
         assert!(parse(nested, ParseLimits::default()).is_ok());
     }
