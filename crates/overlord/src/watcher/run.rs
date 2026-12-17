@@ -24,7 +24,9 @@ use crate::prompts;
 use crate::session_files::cursor::{Cursor, ReadEntry, read_session};
 use crate::session_files::entry::entry_ts;
 use crate::session_files::transcript::{Role, blob_dir, entries_of};
-use crate::store::{sessions, tickets};
+use crate::store::asks::pending_asks;
+use crate::store::blockers::{self, BlockerKind};
+use crate::store::{sessions, task_deps, tickets};
 use crate::swarm::waiting_on::{WaitingKind, WaitingOn, waiting_on_one};
 
 /// How long one structured call may take.
@@ -126,8 +128,15 @@ pub async fn tick(
         Err(err) => return run.fail(&db, &err),
     };
     // Overlord's own facts beat the model's guess; a store that fails to read leaves the model's state as it is.
+    let held = match held_by_someone_else(&db, key, slug, &session) {
+        Ok(held) => held,
+        Err(err) => {
+            tracing::warn!("watchers: {key}/{slug}: idleness records unread: {err}");
+            false
+        }
+    };
     let fact = match waiting_on_one(&db, key, slug, now) {
-        Ok(fact) => fact.as_ref().and_then(fact_of),
+        Ok(fact) => fact.as_ref().and_then(|on| fact_of(on, held)),
         Err(err) => {
             tracing::warn!("watchers: {key}/{slug}: waiting fact unread: {err}");
             None
@@ -136,7 +145,7 @@ pub async fn tick(
     state::settle(
         &mut value,
         fact.as_ref(),
-        blocked_marked(&lines),
+        held || blocked_marked(&lines),
         previous.as_ref(),
     );
     // Overlord's own milestones set the band the number may live in, whatever the model claimed: a ticket with no pull
@@ -322,12 +331,25 @@ fn infer<'a>(
     }
 }
 
+/// Whether the ticket's idleness records say only someone else moves it (docs/specs/2026-12-17-agent-idleness.md): its
+/// session's open ask to the user, an open link to another ticket (`subject_depend`), or an open `parked` card.
+fn held_by_someone_else(db: &Db, key: &str, slug: &str, session: &str) -> Result<bool, Error> {
+    Ok(!pending_asks(db, &[session.to_owned()])?.is_empty()
+        || !task_deps::open_of(db, key, slug)?.is_empty()
+        || blockers::open_of(db, key, slug)?
+            .iter()
+            .any(|c| c.kind == BlockerKind::Parked))
+}
+
 /// The state a waiting fact sets (`state::Fact`). Strong: the session stopped for it (queued behind its head, a dependency or
 /// Blockers card, the user's ask, `merge.auto-merge` keeping a ready slot, a ready merge slot waiting for its call). Weak: it only names a wait the model
 /// saw (checks running). None where the session works on (a failing check, a called or expired
-/// slot, an attached slot whose gate runs, review changes) or nothing explains it. A wait on the user is `blocked`; a wait on the session's own work is `waiting`.
-fn fact_of(on: &WaitingOn) -> Option<state::Fact> {
+/// slot, an attached slot whose gate runs, review changes) or nothing explains it. A wait on the user is `blocked`, and so
+/// is a dependency or Blockers card when `held` (the records say someone else moves it); a wait on the session's own work
+/// or an outside event is `waiting`.
+fn fact_of(on: &WaitingOn, held: bool) -> Option<state::Fact> {
     let (status, strong) = match on.kind {
+        WaitingKind::Dep | WaitingKind::Blocker if held => (state::BLOCKED, true),
         WaitingKind::Queued
         | WaitingKind::Dep
         | WaitingKind::Blocker
@@ -354,8 +376,9 @@ fn fact_of(on: &WaitingOn) -> Option<state::Fact> {
     })
 }
 
-/// Whether the turns show a real block: the session's own `BLOCKED:` or `QUESTION:` (the brief's markers for a message
-/// the main session must act on), or a merge refused for want of a called slot. A prompt or message the session received never counts: the
+/// Whether the turns show a real block (the records' is [`held_by_someone_else`]): the session's own `BLOCKED:` or
+/// `QUESTION:` (older briefs' markers for a message the main session must act on), or a merge refused for want of a
+/// called slot. A prompt or message the session received never counts: the
 /// markers are read only from its own text, tool calls and their results.
 fn blocked_marked(lines: &[String]) -> bool {
     lines.iter().any(|line| {

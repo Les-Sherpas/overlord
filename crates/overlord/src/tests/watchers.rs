@@ -554,6 +554,51 @@ async fn a_declared_wait_reads_waiting_on_its_fact_whatever_the_model_said() {
     );
 }
 
+/// A ticket whose records say only someone else moves it reads `blocked`, whatever the model said and with no
+/// `BLOCKED:` line in the turns: a parked card, then a link to another ticket.
+#[tokio::test]
+async fn a_parked_card_or_a_link_to_another_ticket_reads_blocked() {
+    let world = World::new();
+    world
+        .db
+        .conn()
+        .execute(
+            "INSERT INTO blockers (workspace, slug, kind, name, prose, owner, raised_by, raised_ts) VALUES (?, ?, 'parked', 'parked', 'the user picks the branch', 'user', ?, ?)",
+            rusqlite::params![KEY, SLUG, SESSION, T0],
+        )
+        .unwrap();
+    world.append(
+        "m1",
+        "assistant",
+        "Parked on the user.",
+        "2026-12-01T12:00:00Z",
+    );
+    let gateway = Arc::new(Gateway::default());
+    let deps = world.deps(&gateway);
+    gateway.answer(answer(&input("implementing", "x", "Wrote V6.", 0.6)));
+    world.tick(&deps, T0 + 10.0).await;
+    assert_eq!(world.state().unwrap()["current_status"], "blocked");
+    world
+        .db
+        .conn()
+        .execute_batch(&format!(
+            "UPDATE blockers SET cleared_ts = {T0} WHERE workspace = '{KEY}';
+             INSERT INTO subjects (workspace, slug, created_ts) VALUES ('{KEY}', 'other', {T0});
+             INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts)
+               VALUES ('{KEY}', '{SLUG}', 'other', 'needs its API', '{SESSION}', {T0});"
+        ))
+        .unwrap();
+    world.append(
+        "m2",
+        "assistant",
+        "Waiting on other.",
+        "2026-12-01T12:00:01Z",
+    );
+    gateway.answer(answer(&waiting_input("blocked", "other's API")));
+    world.tick(&deps, T0 + 45.0).await;
+    assert_eq!(world.state().unwrap()["current_status"], "blocked");
+}
+
 #[tokio::test]
 async fn a_ready_merge_slot_reads_waiting_on_its_call_not_blocked() {
     let world = World::new();

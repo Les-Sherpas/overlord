@@ -34,8 +34,9 @@ pub const SELF_CLOSE_TICK_SECONDS: u64 = 30;
 /// Who a self-close is by, in the close's `why`.
 const CLOSER: &str = "overlord";
 
-/// The open tickets of `key` held by a documentalist session, which opened no pull request and no merge slot, and whose
-/// session was idle for `idle` seconds (it never acted: since its ticket opened).
+/// The open tickets of `key` held by a documentalist session, which opened no pull request and no merge slot, whose
+/// session was idle for `idle` seconds (it never acted: since its ticket opened), and which records no stop: no open ask
+/// of its session, no open wait or parked card, no open task link.
 fn closable_documentalist(db: &Db, key: &str, now: f64, idle: f64) -> Result<Vec<String>, Error> {
     let mut stmt = db.conn().prepare(&format!(
         "SELECT s.slug
@@ -44,6 +45,11 @@ fn closable_documentalist(db: &Db, key: &str, now: f64, idle: f64) -> Result<Vec
             AND NOT EXISTS (SELECT 1 FROM task_links p WHERE p.workspace=s.workspace AND p.slug=s.slug AND p.pr IS NOT NULL)
             AND ?2 - MAX(s.created_ts, COALESCE(a.last_activity_ts, 0)) >= ?3
             AND NOT {live_slot}
+            AND NOT EXISTS (SELECT 1 FROM asks q WHERE q.session=s.session AND q.state='pending')
+            AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace=s.workspace AND b.slug=s.slug
+                              AND b.kind IN ('wait', 'parked') AND b.cleared_ts IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM task_deps d WHERE d.workspace=s.workspace AND d.slug=s.slug
+                              AND d.resolved_ts IS NULL)
           ORDER BY s.slug",
         live_slot = ticket_live_slot_sql()
     ))?;
