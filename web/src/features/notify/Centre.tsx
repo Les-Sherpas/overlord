@@ -120,7 +120,7 @@ function Group({ group, now }: { readonly group: CentreGroup; readonly now: numb
   );
 }
 
-/** The decisions first: the open asks as the home lists them (one tap, or the ask dialog), then the others waiting. */
+/** The decisions first: the open asks as the home lists them (each opens its Questions row), then the others waiting. */
 function NeedsYouSection({
   asks,
   decisions,
@@ -163,7 +163,6 @@ export function Centre({ project }: { readonly project: string }) {
   const read = useNeeds(project);
   const asks = read?.needs.asks ?? [];
   const centre = centreOf(state.entries, filter, now);
-  // The open asks answer through the ask dialog the other pages use, which lives in the page frame wrapped round them.
   const askRows =
     read === null || asks.length === 0 ? null : (
       <WorkspacePage
@@ -171,7 +170,6 @@ export function Centre({ project }: { readonly project: string }) {
         hrefOf={(link: PanelLink) => router.buildLocation(link).href}
         open={(link: PanelLink) => void router.navigate(link)}
         project={project}
-        queue={asks}
         vocab={read.panel.vocab}
       >
         <ul className="divide-y divide-border-faint px-2.5 text-sm">

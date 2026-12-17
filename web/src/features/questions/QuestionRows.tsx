@@ -3,12 +3,13 @@ import type { DashboardItem } from "@overlord/core/dashboard/items";
 import type { QuickChoice } from "@overlord/core/home/needs";
 import { useQuickAnswer } from "@overlord/core/home/useQuickAnswer";
 import { askIsStale, excerpt } from "@overlord/core/notes/lists";
-import { usePanel } from "@overlord/core/panel/context";
 import { agoPast } from "@overlord/core/time";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ErrorLine } from "@/components/ErrorLine";
 import { Button } from "@/components/ui/button";
-import { ActionCardBody } from "@/features/chat/ActionCardBody";
+import { Textarea } from "@/components/ui/textarea";
+import { AskForm, DeclineAsk } from "@/features/asks/AskForm";
+import { ActionCard } from "@/features/chat/ActionCard";
 import { CiteItem } from "@/features/dashboard/CiteItem";
 
 /** Past a day an age turns warn and semibold: the question has waited long. */
@@ -52,11 +53,13 @@ export function QuestionRowShell({
   bar,
   chip,
   note,
+  pointed = false,
   children,
 }: {
   readonly asker: string;
   readonly age: ReactNode;
-  readonly summary: string;
+  /** The question in prose; none when `body` is a card, which carries its own title. */
+  readonly summary?: string | undefined;
   /** The colour of the bar down the row's left edge; none draws none. */
   readonly bar?: RowBar | undefined;
   /** A chip before the asker's name. */
@@ -68,11 +71,21 @@ export function QuestionRowShell({
   /** A card's own body, drawn between the question and its answers. */
   readonly body?: ReactNode;
   readonly failure?: string | null | undefined;
-  readonly children: ReactNode;
+  /** The list was opened at this row: it scrolls into view. */
+  readonly pointed?: boolean;
+  readonly children?: ReactNode;
 }) {
+  const row = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (pointed) {
+      row.current?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [pointed]);
   return (
     <li
-      className="relative flex flex-col gap-1.5 border-b border-border-faint px-3 py-2.5 last:border-b-0 pointer-coarse:py-3"
+      data-pointed={pointed ? "" : undefined}
+      ref={row}
+      className="relative flex shrink-0 flex-col gap-1.5 border-b border-border-faint px-3 py-2.5 last:border-b-0 pointer-coarse:py-3"
       data-bar={bar}
     >
       {bar === undefined ? null : (
@@ -85,9 +98,11 @@ export function QuestionRowShell({
         </span>
         {age}
       </div>
-      <p className="line-clamp-3 text-pretty text-sm break-words" title={summary}>
-        {summary}
-      </p>
+      {summary === undefined ? null : (
+        <p className="line-clamp-3 text-pretty text-sm break-words" title={summary}>
+          {summary}
+        </p>
+      )}
       {note === undefined ? null : (
         <div className="text-pretty text-xs text-muted-foreground">{note}</div>
       )}
@@ -97,7 +112,9 @@ export function QuestionRowShell({
         </code>
       )}
       {body}
-      <div className="flex flex-wrap items-center gap-1.5">{children}</div>
+      {children === undefined ? null : (
+        <div className="flex flex-wrap items-center gap-1.5">{children}</div>
+      )}
       {failure == null ? null : (
         <ErrorLine className="text-pretty" size="xs">
           {failure}
@@ -116,82 +133,84 @@ function variantOf(choice: QuickChoice): "default" | "destructive" | "outline" {
 }
 
 /**
- * An open ask: its one-tap answers when it has them, else Answer, which opens the ask dialog; and Cite. A card with
- * buttons shows its body and answers in a tap with its buttons, as it would in a chat; Note… opens the dialog for a
- * choice with a note, or to dismiss it.
+ * An open ask, answered in its row and nowhere else. A card is drawn as the chat draws one (`ActionCard`: title and themed
+ * body) with its buttons under it, a note and Decline. A plain choice of two or three short options is its one-tap
+ * buttons; any other form is drawn in place (`AskForm`) with Send and Decline. Cite sits with the answers.
  */
 export function AskRow({
   ask,
   asker,
   item,
   now,
-  onAnswer,
+  pointed,
 }: {
   readonly ask: AskJson;
   readonly asker: string;
   readonly item: DashboardItem;
   readonly now: number;
-  readonly onAnswer: () => void;
+  /** The list was opened at this ask: its row scrolls into view and its first control takes the focus. */
+  readonly pointed: boolean;
 }) {
-  const { choices, failure, send } = useQuickAnswer(ask);
-  const { answer } = usePanel();
+  const { choices, decline, failure, send } = useQuickAnswer(ask);
+  const [note, setNote] = useState("");
   const short = excerpt(item.title);
-  const body = ask.card?.body;
   const stale = askIsStale(ask, now);
+  const answers =
+    choices === null ? null : (
+      <div className="flex flex-col gap-1.5">
+        {ask.card === undefined ? null : (
+          <Textarea
+            aria-label={`Note (optional): ${short}`}
+            className="min-h-14 text-sm"
+            onChange={(event) => setNote(event.target.value)}
+            placeholder="Note (optional)"
+            value={note}
+          />
+        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {choices.map((choice) => (
+            <Button
+              aria-label={`${choice.label}: ${short}`}
+              key={choice.label}
+              onClick={() => send(choice, note)}
+              size="xs"
+              variant={variantOf(choice)}
+            >
+              {choice.label}
+            </Button>
+          ))}
+          <CiteItem item={item} />
+          <span className="ml-auto">
+            <DeclineAsk busy={false} declining={false} onDecline={decline} session={ask.session} />
+          </span>
+        </div>
+      </div>
+    );
   return (
     <QuestionRowShell
       age={<Age at={ask.created} now={now} stale={stale} />}
       asker={asker}
       bar={ask.urgent === null ? (stale ? "warn" : undefined) : "danger"}
       body={
-        body === undefined ? undefined : (
-          <ActionCardBody className="max-h-64" html={body} title={item.title} />
+        ask.card === undefined ? undefined : (
+          <ActionCard card={ask.card} revised={false}>
+            {answers}
+          </ActionCard>
         )
       }
       failure={failure}
       note={ask.urgent === null ? undefined : <>Urgent: {ask.urgent}</>}
-      summary={item.title}
+      pointed={pointed}
+      summary={ask.card === undefined && choices !== null ? item.title : undefined}
     >
-      {choices === null ? (
-        <Button
-          aria-label={`Answer: ${short}`}
-          onClick={() => {
-            onAnswer();
-            answer(ask);
-          }}
-          size="xs"
-          variant="outline"
-        >
-          Answer
-        </Button>
+      {ask.card !== undefined ? null : choices === null ? (
+        <>
+          <AskForm ask={ask} />
+          <CiteItem item={item} />
+        </>
       ) : (
-        choices.map((choice) => (
-          <Button
-            aria-label={`${choice.label}: ${short}`}
-            key={choice.label}
-            onClick={() => send(choice)}
-            size="xs"
-            variant={variantOf(choice)}
-          >
-            {choice.label}
-          </Button>
-        ))
+        answers
       )}
-      {ask.card === undefined ? null : (
-        // The card's note and its dismissal live in the ask dialog, which draws its buttons as a form.
-        <Button
-          aria-label={`Answer with a note: ${short}`}
-          onClick={() => {
-            onAnswer();
-            answer(ask);
-          }}
-          size="xs"
-          variant="ghost"
-        >
-          Note…
-        </Button>
-      )}
-      <CiteItem item={item} />
     </QuestionRowShell>
   );
 }

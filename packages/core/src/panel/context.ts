@@ -60,7 +60,8 @@ export type PanelContext = {
   readonly open: (link: PanelLink) => void;
   /** That page's real href, from the route tree, so a modified or middle click is the browser's own. */
   readonly hrefOf: (link: PanelLink) => string;
-  readonly answer: (ask: AskJson) => void;
+  /** Points at an ask: opens the Questions list at it, the one place an ask is answered. */
+  readonly openAsk: (ask: AskJson) => void;
   readonly prompt: (p: Prompt) => void;
 };
 

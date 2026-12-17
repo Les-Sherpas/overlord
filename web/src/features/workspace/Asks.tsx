@@ -12,8 +12,8 @@ import { usePageKeys, useSingleKeys } from "@/lib/keys";
 const ANSWER_KEY = "a";
 
 /**
- * The `ask` forms waiting on the user, oldest first, each answered in the ask dialog: their own queue, so the section sits on
- * the accent fill and the oldest ask's Answer is the page's one filled button; A opens it from anywhere on the page
+ * The `ask` forms waiting on the user, oldest first, each opened in the Questions list, where it is answered: their own queue, so the section sits on
+ * the accent fill and the oldest ask's Open is the page's one filled button; A opens it from anywhere on the page
  * while the owner keeps one-key shortcuts on. `shortcut` says whether that button names the key (a phone has no use
  * for it); it never does once the shortcuts are off. `taskOf` names the task an asking session runs, set beside its
  * name ("Ann (Fix the login redirect)"), since the Tasks table names tasks, never sessions: cut to its line beside a
@@ -29,7 +29,7 @@ export function Asks({
   readonly shortcut: boolean;
   readonly taskOf?: (session: string) => string | null;
 }) {
-  const { answer } = usePanel();
+  const { openAsk } = usePanel();
   const keysOn = useSingleKeys();
   const shortcut = named && keysOn;
   const now = useNowEvery(AGE_STEP_MS);
@@ -37,7 +37,7 @@ export function Asks({
     const oldest = asks[0];
     if (oldest !== undefined) {
       event.preventDefault();
-      answer(oldest);
+      openAsk(oldest);
     }
   });
   if (asks.length === 0) {
@@ -74,14 +74,14 @@ export function Asks({
               <Button
                 aria-describedby={oldest && shortcut ? "panel-answer-key" : undefined}
                 aria-keyshortcuts={oldest && shortcut ? ANSWER_KEY.toUpperCase() : undefined}
-                aria-label={`Answer ${ask.session}${task === null ? "" : ` (${task})`}`}
+                aria-label={`Open ${ask.session}'s ask${task === null ? "" : ` (${task})`}`}
                 className="pointer-coarse:h-11"
-                onClick={() => answer(ask)}
+                onClick={() => openAsk(ask)}
                 size="sm"
-                title={oldest && shortcut ? "Answer the oldest ask (A)" : undefined}
+                title={oldest && shortcut ? "Open the oldest ask (A)" : undefined}
                 variant={oldest ? "default" : "outline"}
               >
-                Answer
+                Open
               </Button>
             </li>
           );

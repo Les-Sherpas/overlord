@@ -18,11 +18,11 @@ const ASK: AskJson = {
 afterEach(cleanup);
 
 describe("Asks", () => {
-  it("names the task an asking session runs after it, in parentheses, and answers that ask from its button", async () => {
-    const answer = vi.fn();
+  it("names the task an asking session runs after it, in parentheses, and opens that ask in the Questions list from its button", async () => {
+    const openAsk = vi.fn();
     const ctx: PanelContext = {
       act: () => undefined,
-      answer,
+      openAsk,
       hrefOf: () => "#",
       open: () => undefined,
       project: "/test/workspace",
@@ -42,8 +42,8 @@ describe("Asks", () => {
     const row = within(band).getByRole("listitem");
     expect(within(row).getByText("(Fix the login redirect)")).toBeTruthy();
     await userEvent.click(
-      within(row).getByRole("button", { name: "Answer Ann (Fix the login redirect)" }),
+      within(row).getByRole("button", { name: "Open Ann's ask (Fix the login redirect)" }),
     );
-    expect(answer).toHaveBeenCalledWith(ASK);
+    expect(openAsk).toHaveBeenCalledWith(ASK);
   });
 });

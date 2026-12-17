@@ -216,7 +216,7 @@ export function TaskMenu({
   readonly ticket: TableTicket;
   readonly asks: readonly AskJson[];
 }) {
-  const { vocab, prompt, project, answer } = usePanel();
+  const { vocab, prompt, project, openAsk } = usePanel();
   const { slug, session } = ticket;
   const pending = asks.filter((a) => a.session === session);
   const oldest = pending[0];
@@ -240,8 +240,8 @@ export function TaskMenu({
       <DropdownMenuContent align="end" className="min-w-56">
         {oldest === undefined ? null : (
           <>
-            <DropdownMenuItem onClick={() => answer(oldest)}>
-              Answer {session}'s {pending.length === 1 ? "ask" : `oldest ask (${pending.length})`}
+            <DropdownMenuItem onClick={() => openAsk(oldest)}>
+              Open {session}'s {pending.length === 1 ? "ask" : `oldest ask (${pending.length})`}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
           </>

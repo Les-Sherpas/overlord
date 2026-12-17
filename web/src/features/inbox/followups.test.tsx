@@ -32,7 +32,7 @@ const posted = (action: string) =>
 function Panel({ children }: { readonly children: ReactNode }) {
   const ctx: PanelContext = {
     act: (a: Act) => void a.run().catch(() => undefined),
-    answer: () => undefined,
+    openAsk: () => undefined,
     hrefOf: () => "#",
     open: () => undefined,
     project: PROJECT,

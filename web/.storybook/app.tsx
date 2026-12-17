@@ -142,7 +142,7 @@ export const withPanel: Decorator = (Story) => (
   <Ctx
     value={{
       act: fn(),
-      answer: fn(),
+      openAsk: fn(),
       hrefOf: () => "#",
       open: fn(),
       project: "/test/workspace",

@@ -96,7 +96,7 @@ const LOST_SINCE = Date.now() - 10 * 60_000;
 function Notices() {
   useEffect(() => {
     postNotice({
-      action: { label: "Answer", run: () => undefined },
+      action: { label: "Open", run: () => undefined },
       area: "Ask",
       cause: "agent",
       kind: "decision",

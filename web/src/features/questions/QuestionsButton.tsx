@@ -8,7 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
 import { CircleQuestionMarkIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
 import { SHEET_BACKDROP, SHEET_POPUP, SHEET_POSITION } from "@/components/ui/phone-sheet";
@@ -16,6 +16,7 @@ import { useIsMobile } from "@/components/ui/use-mobile";
 import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { QuestionsList } from "./QuestionsList";
+import { setQuestionsOpen, useQuestionsMenu } from "./questionsMenu";
 
 /** The list's popup at the desk: elevation 2, its own scroll under a height cap. */
 const DESK_POPUP =
@@ -25,8 +26,18 @@ const DESK_POPUP =
  * The page head's Questions button, drawn by `PageHeader` at its outer edge on every page: a question mark and the
  * count of what waits on the owner (every open ask, every approval still waiting), on the warn triplet while any waits,
  * quiet and without a count at none. It opens the list the asks and approvals are answered from, a dropdown under it, a
- * sheet from the bottom edge on a phone. Nothing outside the shell has a dock, so nothing is drawn there.
+ * sheet from the bottom edge on a phone: the one place an ask is answered, every other place opens it at its ask
+ * (`openQuestionsAt`). Nothing outside the shell has a dock, so nothing is drawn there.
  */
+/** The first control of the row the list was opened at, for the popup's first focus; none: the popup's own default. */
+function pointedControl(popup: HTMLElement | null): HTMLElement | null {
+  return (
+    popup?.querySelector<HTMLElement>(
+      "[data-pointed] :is(button, input, select, textarea):not(:disabled)",
+    ) ?? null
+  );
+}
+
 export function QuestionsButton() {
   const dock = useDockOrNull();
   return dock === null ? null : <QuestionsMenu main={dock.main} project={dock.project} />;
@@ -44,13 +55,14 @@ function QuestionsMenu({
   const now = useNowEvery(AGE_STEP_MS);
   const waiting = useQuestionsWaiting(project, main);
   const panel = useQuery(snapshotQuery(project)).data;
-  const [open, setOpen] = useState(false);
+  const { open, ask: pointed } = useQuestionsMenu();
+  const popup = useRef<HTMLDivElement>(null);
   const had = useRef(0);
   const count = waiting?.count ?? 0;
   // The list closes as the last item resolves: nothing is left in it to act on.
   useEffect(() => {
     if (open && had.current > 0 && count === 0) {
-      setOpen(false);
+      setQuestionsOpen(false);
     }
     had.current = count;
   }, [count, open]);
@@ -64,10 +76,9 @@ function QuestionsMenu({
       hrefOf={(link: PanelLink) => router.buildLocation(link).href}
       open={(link: PanelLink) => void router.navigate(link)}
       project={project}
-      queue={waiting.asks}
       vocab={waiting.vocab}
     >
-      <Popover.Root onOpenChange={setOpen} open={open}>
+      <Popover.Root onOpenChange={setQuestionsOpen} open={open}>
         <Popover.Trigger
           render={
             <Button
@@ -95,6 +106,8 @@ function QuestionsMenu({
           >
             <Popover.Popup
               aria-label="Questions"
+              initialFocus={() => pointedControl(popup.current) ?? true}
+              ref={popup}
               className={cn(DESK_POPUP, phone && SHEET_POPUP, phone && "overflow-y-auto")}
             >
               {phone ? (
@@ -105,7 +118,7 @@ function QuestionsMenu({
               <QuestionsList
                 main={main}
                 now={now}
-                onAnswer={() => setOpen(false)}
+                pointed={pointed}
                 project={project}
                 sessions={workspaceSessions(panel)}
                 vocab={waiting.vocab}

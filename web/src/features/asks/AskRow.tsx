@@ -1,6 +1,5 @@
 import type { AskJson } from "@overlord/api/client/types.gen";
 import { askSummary } from "@overlord/core/asks/parseForm";
-import { useQuickAnswer } from "@overlord/core/home/useQuickAnswer";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { usePanel } from "@overlord/core/panel/context";
 import { agoPast } from "@overlord/core/time";
@@ -11,61 +10,29 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BAND_ROW } from "./NeedsBand";
 
-function focusHeading(): void {
-  document.querySelector<HTMLElement>("#page h1")?.focus();
-}
-
 /**
- * An ask's row: who asks, its first question, how long it waits, and its answers when one tap can send them. `named` false:
- * the page is the asking session's own, so its name is no link and says nothing new, and the question, which wraps over a
- * few lines under a finger, is itself the button that opens the ask in its dialog. `onAnswered` moves the focus once a
- * one-tap answer went: the row it was on leaves with the next snapshot; by default to the page's heading.
+ * An ask's row in a strip that only points at it (the home's Needs you, the notification centre): who asks, its first
+ * question, how long it waits, and Open, which opens the Questions list at it. It never answers: the list's row is the
+ * one place an ask is answered. `named` false: the page is the asking session's own, so its name is no link and says
+ * nothing new, and the question, which wraps over a few lines under a finger, is itself the button that opens it.
  */
 export function AskRow({
   ask,
   first,
   named = true,
-  onAnswered = focusHeading,
 }: {
   readonly ask: AskJson;
   readonly first: boolean;
   readonly named?: boolean;
-  readonly onAnswered?: () => void;
 }) {
-  const { answer, vocab } = usePanel();
+  const { openAsk, vocab } = usePanel();
   const now = useNowEvery(AGE_STEP_MS);
-  const { choices, failure, send } = useQuickAnswer(ask, onAnswered);
-  const answers = (
-    <>
-      {choices?.map((choice) => (
-        <Button
-          aria-label={`Answer ${ask.session}: ${choice.label}`}
-          key={choice.label}
-          className="pointer-coarse:min-w-11"
-          onClick={() => send(choice)}
-          size="sm"
-          variant="outline"
-        >
-          {choice.label}
-        </Button>
-      ))}
-    </>
-  );
-  const problem =
-    failure === null ? null : (
-      // Under the buttons the thumb just pressed, in the band's own tone: a toast at the top centre is out of sight.
-      <p className="basis-full text-xs font-medium text-pretty" role="alert">
-        {failure}
-      </p>
-    );
   if (!named) {
     return (
       <li className="flex flex-col gap-1 py-1">
-        {/* The question in full the owner needs before a tap sends an answer: a few lines, then the dialog. */}
         <button
-          aria-haspopup="dialog"
           className="-mx-1.5 flex min-h-11 items-center gap-2 rounded-md px-1.5 py-1 text-left hover:bg-warn/10 focus-visible:outline-2 focus-visible:outline-ring"
-          onClick={() => answer(ask)}
+          onClick={() => openAsk(ask)}
           type="button"
         >
           <span className="line-clamp-4 min-w-0 flex-1 text-pretty [overflow-wrap:anywhere]">
@@ -73,21 +40,7 @@ export function AskRow({
           </span>
           <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0" />
         </button>
-        <span className="flex flex-wrap items-center gap-1">
-          {answers}
-          {choices === null ? (
-            <Button
-              aria-label={`Answer ${ask.session}`}
-              onClick={() => answer(ask)}
-              size="sm"
-              variant={first ? "default" : "ghost"}
-            >
-              Answer
-            </Button>
-          ) : null}
-          <span className="ml-auto text-2xs tabular-nums">{agoPast(ask.created, now)}</span>
-        </span>
-        {problem}
+        <span className="text-2xs tabular-nums">{agoPast(ask.created, now)}</span>
       </li>
     );
   }
@@ -111,18 +64,14 @@ export function AskRow({
         {askSummary(ask.html)}
       </span>
       <span className="text-2xs tabular-nums">{agoPast(ask.created, now)}</span>
-      <span className="flex flex-wrap items-center gap-1">
-        {answers}
-        <Button
-          aria-label={choices === null ? `Answer ${ask.session}` : `Open ${ask.session}'s ask`}
-          onClick={() => answer(ask)}
-          size="sm"
-          variant={choices === null && first ? "default" : "ghost"}
-        >
-          {choices === null ? "Answer" : "Open"}
-        </Button>
-      </span>
-      {problem}
+      <Button
+        aria-label={`Open ${ask.session}'s ask`}
+        onClick={() => openAsk(ask)}
+        size="sm"
+        variant={first ? "default" : "ghost"}
+      >
+        Open
+      </Button>
     </li>
   );
 }

@@ -12,12 +12,12 @@ import { ApprovalRow, AskRow } from "./QuestionRows";
 
 /**
  * What waits on the owner, as the Questions button's list: the asks (the main session's first), then the approvals,
- * each oldest first, one row each. `onAnswer` runs as an ask's dialog opens, for the list to close behind it.
+ * each oldest first, one row each, every ask answered in its row. `pointed` is the ask the list was opened at.
  */
 export function QuestionsList({
   main,
   now,
-  onAnswer,
+  pointed,
   project,
   sessions,
   vocab,
@@ -25,7 +25,7 @@ export function QuestionsList({
 }: {
   readonly main: string | null;
   readonly now: number;
-  readonly onAnswer: () => void;
+  readonly pointed: number | null;
   readonly project: string;
   readonly sessions: readonly string[];
   readonly vocab: Vocab;
@@ -37,7 +37,7 @@ export function QuestionsList({
     return <p className="px-3 py-4 text-sm text-muted-foreground">Nothing waits on you.</p>;
   }
   return (
-    <ul className="flex min-w-0 flex-col">
+    <ul className="flex min-w-0 shrink-0 flex-col">
       {waiting.asks.map((ask) => (
         <AskRow
           ask={ask}
@@ -45,7 +45,7 @@ export function QuestionsList({
           item={askItem(ask, main, vocab, now)}
           key={`ask:${ask.id}`}
           now={now}
-          onAnswer={onAnswer}
+          pointed={ask.id === pointed}
         />
       ))}
       {users.cards.map((card) => {

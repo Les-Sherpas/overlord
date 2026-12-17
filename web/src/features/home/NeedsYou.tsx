@@ -95,8 +95,8 @@ function Strip({
 }
 
 /**
- * The "Needs you" strip: the sessions stopped (with the restart the Sessions panel's banner offers), every open ask (a
- * plain choice answered in one tap, any other in the ask dialog) and the sessions stalled, read from the snapshot the
+ * The "Needs you" strip: the sessions stopped (with the restart the Sessions panel's banner offers), every open ask (Open
+ * points at its row in the Questions list, where it is answered) and the sessions stalled, read from the snapshot the
  * shell polls. With nothing waiting it draws nothing; new todos are left to the rail's Messages count. A home no session
  * leads yet heads with it; with a main session it is in the Brief, never over the chat's composer (DESIGN.md rule one).
  */
@@ -121,14 +121,12 @@ export function NeedsYou({
     withoutAsksOf === null
       ? read.needs
       : { ...read.needs, asks: read.needs.asks.filter((a) => a.session !== withoutAsksOf) };
-  // The panel context stays while the strip is empty, so an ask dialog open on the last ask outlives its row.
   return (
     <WorkspacePage
       asks={panel.asks}
       hrefOf={(link: PanelLink) => router.buildLocation(link).href}
       open={(link: PanelLink) => void router.navigate(link)}
       project={project}
-      queue={needs.asks}
       vocab={panel.vocab}
     >
       {needsCount(needs) === 0 ? null : (
