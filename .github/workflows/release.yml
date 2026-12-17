@@ -4,7 +4,9 @@
 # packages (amd64 and arm64, each on a runner of its architecture), handing its files over as a run artifact and
 # attaching nothing. Only when every build passed does publish attach them to the release, then servers publishes the
 # amd64 deb to apt.sherpas.com and, with server-arm64 and server-index, builds, pushes and signs the server images,
-# whose digests images attaches as IMAGES: a failed build releases nothing anywhere. publish and images attest every
+# whose digests images attaches as IMAGES: a failed build releases nothing anywhere. cut leaves the release a GitHub
+# prerelease, which no overlordd installs, until promote makes it a full release once images attached IMAGES: an
+# Upgrade now never sees a release whose images are not pushed yet. publish and images attest every
 # file's build provenance before attaching it. No apt or AWS key is a GitHub secret: servers, server-arm64 and
 # server-index reach the credential broker, whose signing oracle holds the apt key, with their OIDC token. A
 # workflow_dispatch names a `tag` to (re)build and an optional `dry_run`, and checks the tag out itself, so no
@@ -125,19 +127,11 @@ jobs:
             "$t/bun-linux-x64/bun" gh-app-token.ts --repo "$CI_REPO" --permission contents=write \
             --permission pull_requests=write --permission issues=write \
             --out "$CI_WORKSPACE/.ci-tokens/release-please-github-release"
+      # The script writes `tag`, the prerelease this run cut: empty when it cut none (the release existed already),
+      # and then no downstream job runs.
       - id: release
         name: release the merged release pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          before=$(gh api "repos/$CI_REPO/releases/latest" --jq '[.created_at, .tag_name] | join(" ")' 2>/dev/null || true)
-          bash scripts/ci/linux-release-please.sh github-release
-          # The tag this run cut: the latest release moved. A run that cut none (the release existed already) leaves
-          # it empty, and no downstream job runs.
-          after=$(gh api "repos/$CI_REPO/releases/latest" --jq '[.created_at, .tag_name] | join(" ")' 2>/dev/null || true)
-          tag=""
-          if [ -n "$after" ] && [ "$after" != "$before" ]; then tag=${after##* }; fi
-          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+        run: bash scripts/ci/linux-release-please.sh github-release
 
   # Opens or updates the next release pull request once cut is done or had nothing to do, as the release GitHub App:
   # a pull request the App opens or pushes to starts the pull request gates, which the workflow's token would not. A
@@ -495,3 +489,42 @@ jobs:
           cd "$t"
           env -i HOME="$t" PATH=/usr/bin:/bin "$t/bun-linux-x64/bun" gh-release-asset.ts --repo "$CI_REPO" \
             --tag "$CI_COMMIT_TAG" --file "$images" --token-file "$t/token"
+
+  # Makes the release installable. cut leaves it a GitHub prerelease, which no overlordd offers or installs: an
+  # Upgrade now that ran before images landed would pull an image tag that does not exist yet. Once images attached
+  # IMAGES (every deb, apt package and image published), this turns it into a full release, and GitHub's latest unless a
+  # full release with a higher version exists (a workflow_dispatch rebuilding an older tag). A failed or skipped build
+  # leaves the prerelease nobody installs; a workflow_dispatch of the tag finishes it. A release already full is left
+  # as it is. On a dry run (no images, so no IMAGES) it says what it would do and changes nothing.
+  promote:
+    name: promote
+    needs: [please, cut, server-index, images]
+    if: ${{ !cancelled() && (needs.images.result == 'success' || (inputs.dry_run == true && needs.server-index.result == 'success')) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      CI_COMMIT_TAG: ${{ needs.cut.outputs.tag || needs.please.outputs.tag }}
+      CI_REPO: ${{ github.repository }}
+      DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
+    steps:
+      - name: promote the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$CI_COMMIT_TAG
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FATAL: '$tag' is not a vX.Y.Z tag" >&2; exit 1; }
+          release=$(gh api "repos/$CI_REPO/releases/tags/$tag")
+          if [ "$(jq -r .prerelease <<<"$release")" != true ]; then echo "$tag is a full release already"; exit 0; fi
+          highest=$({
+            gh api --paginate "repos/$CI_REPO/releases?per_page=100" \
+              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
+            echo "$tag"
+          } | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          latest=false
+          if [ "$highest" = "$tag" ]; then latest=true; fi
+          if [ -n "$DRY_RUN" ]; then echo "dry run: would make $tag a full release (latest: $latest)"; exit 0; fi
+          gh api -X PATCH "repos/$CI_REPO/releases/$(jq -r .id <<<"$release")" -F prerelease=false -f make_latest="$latest" \
+            --jq '"\(.tag_name): prerelease \(.prerelease)"'
+          echo "$tag is a full release (latest: $latest)"
