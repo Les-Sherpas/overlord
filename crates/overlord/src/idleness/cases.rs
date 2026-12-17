@@ -309,6 +309,23 @@ fn parse_days(text: &str) -> Option<[bool; 7]> {
     Some(days)
 }
 
+/// `text` split at its first `/` outside `[...]`.
+fn split_outside_brackets(text: &str) -> Option<(&str, &str)> {
+    let mut depth = 0_u32;
+    for (i, c) in text.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            '/' if depth == 0 => {
+                let (a, b) = text.split_at(i);
+                return Some((a, b.strip_prefix('/')?));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// A one-time window `<time>/<time>`, or a weekly one: `Mon-Thu 09:00-17:00 Europe/Paris`.
 pub fn parse_window(text: &str) -> Result<Window, Error> {
     let text = text.trim();
@@ -317,10 +334,11 @@ pub fn parse_window(text: &str) -> Result<Window, Error> {
             "`{text}` is no window ({why}): write 2026-12-20T02:00+01:00/2026-12-20T04:00+01:00, or Mon-Thu 09:00-17:00 Europe/Paris"
         ))
     };
-    // A one-time window starts with a date; a weekly one with day names, and its zone holds a `/` too.
+    // A one-time window starts with a date; a weekly one with day names, and its zone holds a `/` too. The split is
+    // the first `/` outside a `[Zone/Name]` suffix.
     let once = text
         .starts_with(|c: char| c.is_ascii_digit())
-        .then(|| text.split_once('/'))
+        .then(|| split_outside_brackets(text))
         .flatten();
     if let Some((a, b)) = once {
         let (open, close) = (parse_datetime(a)?, parse_datetime(b)?);
@@ -634,6 +652,14 @@ mod tests {
         assert_eq!(w.next(evening), Some((monday("09:00"), monday("17:00"))));
         let once = parse_window("2026-12-01T02:00+01:00/2026-12-01T04:00+01:00").unwrap();
         assert_eq!(once.next(friday()), None);
+    }
+
+    #[test]
+    fn a_one_time_window_in_the_zone_form_splits_outside_its_brackets() {
+        let zoned =
+            parse_window("2026-12-20T02:00[Europe/Paris]/2026-12-20T04:00[Europe/Paris]").unwrap();
+        let plain = parse_window("2026-12-20T02:00+01:00/2026-12-20T04:00+01:00").unwrap();
+        assert_eq!(zoned, plain);
     }
 
     #[test]

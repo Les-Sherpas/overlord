@@ -90,27 +90,29 @@ pub fn declare(
             "a link needs a --reason: one sentence saying why the wait holds".to_owned(),
         ));
     }
-    for s in [slug, on_slug] {
-        if !record_of(db, key, s)?.is_open() {
+    // The checks read inside the write transaction: another process cannot commit a duplicate or the opposite link
+    // between them and the insert.
+    db.tx(|conn| -> Result<(), Error> {
+        for s in [slug, on_slug] {
+            if !record_of(db, key, s)?.is_open() {
+                return Err(Error::refused(format!(
+                    "{s} is closed: a closed task never reopens, so a link to it never resolves. Wait on an open task, or on nothing"
+                )));
+            }
+        }
+        if open_of(db, key, slug)?.iter().any(|d| d.on_slug == on_slug) {
             return Err(Error::refused(format!(
-                "{s} is closed: a closed task never reopens, so a link to it never resolves. Wait on an open task, or on nothing"
+                "{slug} already waits on {on_slug}: clear that link first to change its reason"
             )));
         }
-    }
-    if open_of(db, key, slug)?.iter().any(|d| d.on_slug == on_slug) {
-        return Err(Error::refused(format!(
-            "{slug} already waits on {on_slug}: clear that link first to change its reason"
-        )));
-    }
-    if let Some(back) = path(db, key, on_slug, slug)? {
-        let mut cycle = back;
-        cycle.push(on_slug.to_owned());
-        return Err(Error::refused(format!(
-            "that link closes a cycle, {}: two tasks cannot wait on each other. Clear one of those links, or wait on another task",
-            cycle.join(" → ")
-        )));
-    }
-    db.tx(|conn| {
+        if let Some(back) = path(db, key, on_slug, slug)? {
+            let mut cycle = back;
+            cycle.push(on_slug.to_owned());
+            return Err(Error::refused(format!(
+                "that link closes a cycle, {}: two tasks cannot wait on each other. Clear one of those links, or wait on another task",
+                cycle.join(" → ")
+            )));
+        }
         conn.execute(
             "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -118,7 +120,8 @@ pub fn declare(
                reason=?4, declared_by=?5, declared_ts=?6,
                resolved_ts=NULL, resolved_by=NULL, woken_ts=NULL",
             params![key, slug, on_slug, reason, by, now],
-        )
+        )?;
+        Ok(())
     })?;
     publish(db, DaemonEvent::BlockerMoved);
     Ok(DepRow {
@@ -181,15 +184,18 @@ pub fn open_all(db: &Db, key: &str) -> Result<Vec<DepRow>, Error> {
     select(db, "", &[&key])
 }
 
-/// Note that the waiter was told its link resolved.
+/// Note that the waiter was told its link resolved. A no-op on an open link.
 pub fn mark_woken(db: &Db, key: &str, slug: &str, on_slug: &str, now: f64) -> Result<(), Error> {
-    db.tx(|conn| {
+    let n = db.tx(|conn| {
         conn.execute(
-            "UPDATE task_deps SET woken_ts=?4 WHERE workspace=?1 AND slug=?2 AND on_slug=?3",
+            "UPDATE task_deps SET woken_ts=?4
+             WHERE workspace=?1 AND slug=?2 AND on_slug=?3 AND resolved_ts IS NOT NULL",
             params![key, slug, on_slug, now],
         )
     })?;
-    publish(db, DaemonEvent::BlockerMoved);
+    if n > 0 {
+        publish(db, DaemonEvent::BlockerMoved);
+    }
     Ok(())
 }
 
@@ -272,6 +278,12 @@ mod tests {
     fn resolving_closes_the_link_and_declaring_it_again_reopens_it_cleared() {
         let db = world(&["a", "b"]);
         declare(&db, KEY, "a", "b", "x", "Ada", T0).unwrap();
+        mark_woken(&db, KEY, "a", "b", T0 + 1.0).unwrap();
+        assert_eq!(
+            open_of(&db, KEY, "a").unwrap()[0].woken_ts,
+            None,
+            "an open link is never woken"
+        );
         assert!(resolve(&db, KEY, "a", "b", "done:b", T0 + 5.0).unwrap());
         assert!(!resolve(&db, KEY, "a", "b", "user", T0 + 6.0).unwrap());
         assert_eq!(open_all(&db, KEY).unwrap().len(), 0);

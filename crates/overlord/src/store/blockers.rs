@@ -214,9 +214,11 @@ pub fn open_all(db: &Db, key: &str) -> Result<Vec<BlockerRow>, Error> {
     open(db, "", &[&key])
 }
 
+/// Run one UPDATE; publish only when it changed a row.
 fn update(db: &Db, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<(), Error> {
-    db.tx(|conn| conn.execute(sql, args))?;
-    publish(db, DaemonEvent::BlockerMoved);
+    if db.tx(|conn| conn.execute(sql, args))? > 0 {
+        publish(db, DaemonEvent::BlockerMoved);
+    }
     Ok(())
 }
 
@@ -267,11 +269,11 @@ pub fn set_nudges(db: &Db, key: &str, id: i64, nudges: i64) -> Result<(), Error>
     )
 }
 
-/// The holder was told the card ended.
+/// The holder was told the card ended. A no-op on an open card.
 pub fn mark_woken(db: &Db, key: &str, id: i64, now: f64) -> Result<(), Error> {
     update(
         db,
-        "UPDATE blockers SET woken_ts=?3 WHERE workspace=?1 AND id=?2",
+        "UPDATE blockers SET woken_ts=?3 WHERE workspace=?1 AND id=?2 AND cleared_ts IS NOT NULL",
         &[&key, &id, &now],
     )
 }
@@ -288,23 +290,24 @@ pub struct ProbeRow {
 /// Store a probe. The same name with the same script is a no-op; the same name with another script is refused, naming
 /// what the stored one is for.
 pub fn put_probe(db: &Db, key: &str, spec: &ProbeSpec, by: &str, now: f64) -> Result<(), Error> {
-    if let Some(stored) = probe(db, key, &spec.name)? {
-        if stored.script == spec.script {
-            return Ok(());
+    // Read and insert in one write transaction: two agents storing the same name cannot both see none.
+    db.tx(|conn| -> Result<(), Error> {
+        if let Some(stored) = probe(db, key, &spec.name)? {
+            if stored.script == spec.script {
+                return Ok(());
+            }
+            return Err(Error::refused(format!(
+                "a probe named {} exists (\"{}\") with another script: wait on it by that name without --script, or pick a different name",
+                spec.name, stored.description
+            )));
         }
-        return Err(Error::refused(format!(
-            "a probe named {} exists (\"{}\") with another script: wait on it by that name without --script, or pick a different name",
-            spec.name, stored.description
-        )));
-    }
-    db.tx(|conn| {
         conn.execute(
             "INSERT INTO probes (workspace, name, description, script, created_by, created_ts)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![key, spec.name, spec.description, spec.script, by, now],
-        )
-    })?;
-    Ok(())
+        )?;
+        Ok(())
+    })
 }
 
 /// The probe named `name`.
@@ -428,6 +431,13 @@ mod tests {
         set_rung(&db, KEY, id, 2).unwrap();
         set_nudges(&db, KEY, id, 1).unwrap();
         set_next(&db, KEY, id, None).unwrap();
+        mark_woken(&db, KEY, id, T0 + 6.0).unwrap();
+        assert_eq!(
+            get(&db, KEY, id).unwrap().unwrap().woken_ts,
+            None,
+            "an open card is never woken"
+        );
+        clear(&db, KEY, id, "overlord", "passed", T0 + 6.0).unwrap();
         mark_woken(&db, KEY, id, T0 + 6.0).unwrap();
         let row = get(&db, KEY, id).unwrap().unwrap();
         assert_eq!(
