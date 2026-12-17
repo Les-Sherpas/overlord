@@ -617,7 +617,7 @@ pub fn rescue_model(patterns: &str, catalog: &[String]) -> Option<String>;
 
 // session_host.rs: trait SessionHost gains a method with a default, so no test implementor has to change
 // (tests/self_close.rs:51, tests/mcp_logins.rs:300, tests/restore_sync_cli.rs:166, tests/spawn_special.rs:125):
-fn compact<'a>(&'a self, pane: &'a str, instructions: Option<String>) -> BoxFuture<'a, Result<(), Error>> {
+fn compact<'a>(&'a self, pane: &'a str, instructions: Option<String>) -> BoxFuture<'a, ()> { // crate::future::BoxFuture already yields Result<T, Error>
     // default: refuse, as `move_session` does (session_host.rs:176)
 }
 // RpcHost overrides it: self.backend.command(pane, &AgentCommand::Compact { custom_instructions: instructions }),
