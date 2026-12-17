@@ -6,8 +6,9 @@ beside it under the name `loup-laptop-docker`. Nothing here has run on a real Ma
 the points most likely to need a change are marked **UNPROVEN** where they come.
 
 `$CENTRAL` is Loup's central URL (`https://<overlord_fqdn of host loup>`), `$S` is
-`ssh -i ~/.ssh/overlord-ansible/loup root@78.46.139.47`, `TAG=vX.Y.Z` is a release whose `release / servers` job
-published the multi-arch `overlord-server` image (linux/amd64 + linux/arm64) and whose version the central runs.
+`ssh -i ~/.ssh/overlord-ansible/loup root@78.46.139.47`, `TAG=vX.Y.Z` is a release whose `release / server-index` job
+published the multi-arch `overlord-server` image (linux/amd64 + linux/arm64; its index digest is the `overlord-server@`
+line of the release's IMAGES asset) and whose version the central runs.
 
 ## (a) Preconditions
 

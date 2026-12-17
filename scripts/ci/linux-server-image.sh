@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# The server images of one release (.github/workflows/release.yml, job `servers`;
-# docs/specs/2026-12-15-server-compose-stack.md): overlord-server, overlord-chrome and overlord-ecluse (the merge queue,
-# for the shared GKE cluster: crates/ecluse/README.md), linux/amd64, in private ECR
-# (eu-west-3), each under the vX.Y.Z tag and `latest`, its pushed digest signed with the KMS key
-# alias/overlord-release-signing (no transparency log) and attested with its SLSA provenance. Servers pull and verify
-# them with `overlord-stack upgrade` against the key overlord-ansible installs (roles/stack/files/cosign.pub). The
-# phases also build and push this runner's architecture on arm64 (overlord-server alone), for the linux/arm64 image Mac
-# nodes will run (docs/specs/2026-12-15-mac-node-compose.md), which the release does not run yet.
-#   sesame        copies the sesame client out of its pinned image to $RUNNER_TEMP/sesame
+# The server images of one release (.github/workflows/release.yml, jobs `servers`, `server-arm64` and `server-index`;
+# docs/specs/2026-12-15-server-compose-stack.md), in private ECR (eu-west-3), each under the vX.Y.Z tag and `latest`:
+#   overlord-server  one multi-arch index of linux/amd64 (the servers) and linux/arm64 (Mac nodes,
+#                    docs/specs/2026-12-15-mac-node-compose.md), each built natively on a runner of its architecture
+#   overlord-chrome  linux/amd64 alone (Chrome ships no linux arm64 deb)
+#   overlord-ecluse  linux/amd64 alone (the merge queue, for the shared GKE cluster: crates/ecluse/README.md)
+# Each published digest (overlord-server's index, and its two per-architecture manifests too) is signed with the KMS key
+# alias/overlord-release-signing (no transparency log) and attested with its SLSA provenance. Servers and Mac nodes pull
+# a tag and verify the digest docker records for it (an index's own digest; the engine picks its platform's manifest)
+# with `overlord-stack upgrade` / `overlord-mac-node pull` against the key overlord-ansible installs
+# (roles/stack/files/cosign.pub). The release's IMAGES asset lists the published digests, one `<image>@sha256:…` line
+# per image (overlord-server's is the index), without the registry (whose account number lives in no public file).
+#   sesame        copies the sesame client out of its pinned image (multi-arch) to $RUNNER_TEMP/sesame
 #   dist          unpacks this runner's architecture's release deb's /opt/overlord into docker/server/dist/ (the image's
 #                 overlordd is the apt release's); no credential but the workflow's read token
 #   vendor        fetches the releases docker/server/Dockerfile pins for this runner's architecture into
@@ -18,13 +22,16 @@
 #                 tarballs dist-images/<image>-<arch>.tar; holds no credential
 #   push          pushes every tarball in dist-images/ under <image>:vX.Y.Z-<arch> (role image-push-overlord), and writes
 #                 each digest to $GITHUB_OUTPUT as <server|chrome|ecluse>_<arch>; nothing is signed or tagged vX.Y.Z yet
-#   publish       pushes every tarball in dist-images/ under <image>:vX.Y.Z, signs each pushed digest with the KMS key
-#                 and attests its SLSA provenance (role overlord-signer), then tags it latest
+#   publish       (any one runner, after both architectures pushed) takes the digests the push jobs handed over
+#                 (SERVER_AMD64, SERVER_ARM64, CHROME_AMD64, ECLUSE_AMD64), checks each is what its vX.Y.Z-<arch> tag
+#                 holds, pushes overlord-server's index of both under vX.Y.Z and tags the others vX.Y.Z, signs and
+#                 attests each (role overlord-signer), tags each latest, and writes dist-images/IMAGES, also handed on
+#                 as the step output `images` (the `images` job attaches it to the release)
 #   A dry run (DRY_RUN=1) builds, and stops before push and publish.
 # Credentials come from the credential broker's public listener (SESAME_URL, SESAME_AUTH=github-actions): the job's
 # GitHub OIDC token proves the sesame workload overlord-release, whose registry entry federates exactly the subject
-# repo:Les-Sherpas@80389571/overlord@1494274056:environment:release, so only a job Loup approved in the `release`
-# environment gets them. No fetched credential is printed or written to the workspace (the registry login lives in a
+# repo:Les-Sherpas@80389571/overlord@1494274056:environment:release, so only a job in the `release` environment gets
+# them. No fetched credential is printed or written to the workspace (the registry login lives in a
 # DOCKER_CONFIG under RUNNER_TEMP). Nothing private leaves a job but the pushed images: no vendor file or image is ever a
 # run artifact (this repository is public).
 set -euo pipefail
@@ -35,8 +42,9 @@ version=${tag#v}
 [[ $tag == v* && $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FATAL: $tag is not a vX.Y.Z tag" >&2; exit 1; }
 repo=${CI_REPO:?}
 sesame=${RUNNER_TEMP:?}/sesame
-# The sesame client of release v0.1.12 (scripts/verify-release.sh in Les-Sherpas/sesame checks a new pin).
-sesame_image=public.ecr.aws/q8n4g4f2/sesame@sha256:dcb75f506b1a6751540265a6800f3d6deb8cf222e20f9a5b3e2043a7f9210954
+# The sesame client of release v0.1.13, its linux/amd64 + linux/arm64 index (scripts/verify-release.sh in
+# Les-Sherpas/sesame checks a new pin).
+sesame_image=public.ecr.aws/q8n4g4f2/sesame@sha256:1465c88e0ceaf573f653eaff1de82916a30c00a0436a040f8f4a931243bd5f8c
 ctx=docker/server
 # cosign v3.1.6 and crane v0.22.1 (go-containerregistry), per architecture.
 case $(uname -m) in
@@ -157,49 +165,82 @@ digest_of() {
   printf %s "$2"
 }
 
-# push_tarballs [per-arch]: each dist-images/<image>-<arch>.tar under <image>:vX.Y.Z (per-arch: vX.Y.Z-<arch>);
-# `<server|chrome>_<arch>=<digest>` lines on stdout.
-push_tarballs() {
-  local tar base name a pushed digest
-  for tar in dist-images/*.tar; do
-    base=$(basename "$tar" .tar) name=${base%-*} a=${base##*-}
-    pushed=$(crane push "$tar" "$registry/$name:$tag${1:+-$a}")
-    digest=$(digest_of "crane push of $base" "${pushed##*@}")
-    echo "${name#overlord-}_$a=$digest"
-  done
-}
-
+# Each dist-images/<image>-<arch>.tar under <image>:vX.Y.Z-<arch>; a `<server|chrome|ecluse>_<arch>=<digest>` line on
+# stdout each.
 push() {
   dry_run && return
+  local tar base name a pushed digest
   login
-  push_tarballs per-arch | tee -a "${GITHUB_OUTPUT:-/dev/null}"
+  for tar in dist-images/*.tar; do
+    base=$(basename "$tar" .tar) name=${base%-*} a=${base##*-}
+    pushed=$(crane push "$tar" "$registry/$name:$tag-$a")
+    digest=$(digest_of "crane push of $base" "${pushed##*@}")
+    echo "${name#overlord-}_$a=$digest" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
+  done
   rm -rf "$work"
 }
 
-# release <image> <digest>: signs and attests <image>@<digest> (pushed under vX.Y.Z), then tags it latest.
-# shellcheck disable=SC2154 # login sets registry and work, publish sets sign
+# handed <image> <arch> <variable>: the digest the push job handed over in <variable>, once it is what
+# <image>:vX.Y.Z-<arch> holds.
+handed() {
+  local digest
+  digest=$(digest_of "$3 (from the push job's outputs)" "${!3:-}")
+  [ "$(crane digest "$registry/$1:$tag-$2")" = "$digest" ] \
+    || { echo "FATAL: $3 is $digest, not what $1:$tag-$2 holds" >&2; exit 1; }
+  printf %s "$digest"
+}
+
+# attest <ref>: signs <ref> (a digest reference) with the KMS key and attests its SLSA provenance.
+# shellcheck disable=SC2154 # login sets work, publish sets sign
+attest() {
+  cosign sign "${sign[@]}" "$1"
+  provenance "$1" >"$work/provenance.json"
+  cosign attest "${sign[@]}" --type slsaprovenance1 --predicate "$work/provenance.json" "$1"
+}
+
+# release <image> <digest>: signs and attests <image>@<digest> (already under vX.Y.Z), tags it latest, and lists it in
+# IMAGES.
+# shellcheck disable=SC2154 # login sets registry
 release() {
   local ref=$registry/$1@$2
-  cosign sign "${sign[@]}" "$ref"
-  provenance "$ref" >"$work/$1.provenance.json"
-  cosign attest "${sign[@]}" --type slsaprovenance1 --predicate "$work/$1.provenance.json" "$ref"
+  attest "$ref"
   crane tag "$ref" latest
+  echo "$1@$2" >>dist-images/IMAGES
   echo "$1:$tag $ref"
   echo "- \`$1:$tag\` \`$ref\`" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
 
 publish() {
   dry_run && return
-  local pushed line name
+  local server_amd64 server_arm64 chrome ecluse index platforms
   login
   sign=(--key awskms:///alias/overlord-release-signing --signing-config "$work/signing-config.json" --yes)
   echo '{"mediaType":"application/vnd.dev.sigstore.signingconfig.v0.2+json","rekorTlogConfig":{},"tsaConfig":{}}' \
     >"$work/signing-config.json"
-  pushed=$(push_tarballs)
-  for line in $pushed; do
-    name=overlord-${line%%_*}
-    release "$name" "${line#*=}"
-  done
+  server_amd64=$(handed overlord-server amd64 SERVER_AMD64)
+  server_arm64=$(handed overlord-server arm64 SERVER_ARM64)
+  chrome=$(handed overlord-chrome amd64 CHROME_AMD64)
+  ecluse=$(handed overlord-ecluse amd64 ECLUSE_AMD64)
+  # crane takes each manifest's platform from its image config. Under vX.Y.Z before its signature, as every image always
+  # was: overlord-stack refuses an unsigned digest.
+  index=$(crane index append --docker-empty-base -t "$registry/overlord-server:$tag" \
+    -m "$registry/overlord-server@$server_amd64" -m "$registry/overlord-server@$server_arm64")
+  index=$(digest_of "crane index append" "${index##*@}")
+  platforms=$(crane manifest "$registry/overlord-server@$index" \
+    | jq -r '[.manifests[] | .platform.os + "/" + .platform.architecture] | sort | join(" ")')
+  [ "$platforms" = "linux/amd64 linux/arm64" ] \
+    || { echo "FATAL: overlord-server's index holds $platforms, not linux/amd64 linux/arm64" >&2; exit 1; }
+  # The per-architecture manifests too, for an engine that records the platform's digest rather than the index's.
+  attest "$registry/overlord-server@$server_amd64"
+  attest "$registry/overlord-server@$server_arm64"
+  crane tag "$registry/overlord-chrome@$chrome" "$tag"
+  crane tag "$registry/overlord-ecluse@$ecluse" "$tag"
+  mkdir -p dist-images && : >dist-images/IMAGES
+  release overlord-server "$index"
+  release overlord-chrome "$chrome"
+  release overlord-ecluse "$ecluse"
+  cat dist-images/IMAGES
+  { echo 'images<<IMAGES'; cat dist-images/IMAGES; echo IMAGES; } >>"${GITHUB_OUTPUT:-/dev/null}"
   rm -rf "$work"
 }
 

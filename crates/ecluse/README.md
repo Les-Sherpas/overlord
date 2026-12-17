@@ -75,7 +75,8 @@ on a person's server. Its manifests are in sherpas-gitops (`gke/apps/ecluse`); i
 policy and image repository are in sherpas-infrastructure (`environments/gcp/iam`, `environments/aws`).
 
 - **Image** `overlord-ecluse` (target `ecluse` of `docker/server/Dockerfile`: the release's binary, git, CA roots,
-  user 2600): built, pushed to private ECR and KMS-signed by `release / servers` with every release.
+  user 2600): built and pushed to private ECR by `release / servers` and KMS-signed by `release / server-index` with
+  every release (linux/amd64; its digest is in the release's IMAGES asset).
 - **Pod**: one StatefulSet replica (a queue has one writer), priority `sherpas-apps`. `ECLUSE_STATE_DIR` is the PVC
   (`ecluse.db`, the clones); `ECLUSE_CONFIG` the ConfigMap holding `ecluse.toml` (with `listen = "0.0.0.0:8791"`);
   `ECLUSE_APP_DIR` the read-only Secret holding `github-app.json` and `github-app.pem`.
