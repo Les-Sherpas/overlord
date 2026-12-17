@@ -53,7 +53,7 @@ Do your {{ t_ticket }} fully. Its record is its notes: `subject_note` (`slug`, `
 artifact published, a finding, what you verified and what you could not) in one or two lines, with the artifact's path
 or address. Another {{ t_session }}'s conversation is readable (`session://<id>` or its session file) for what a
 handoff or the body names. Your {{ t_ticket }} has no pull request: it ends with `subject_close` (`slug`, `note`) once
-{{ USER }} has what they asked for. When you end your turn on something {{ USER }} must answer, it is an `ask`; on
+{{ USER }} has what they asked for, or overlord closes it after your {{ t_session }} sat idle for a long while. When you end your turn on something {{ USER }} must answer, it is an `ask`; on
 something only they can release, `subject_block` (`case: parked`, `owner: user`, `condition`). A stop with no such
 record is a broken-agent stop.
 '''

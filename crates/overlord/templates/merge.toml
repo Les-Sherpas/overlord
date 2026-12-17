@@ -86,8 +86,8 @@ text = '''
    - a `changes` verdict on the {{ t_orchestrator }}'s renumber: reset onto that head, fix it and push;
    - a squash title that is no Conventional Commit: `gh pr edit <n> --repo <owner/name> --title …`;
    - a draft pull request: `gh pr ready <n> --repo <owner/name>`;
-   - a mass deletion: restore what the head deletes, or, if it is meant, ask the main session to allow
-     it on the user's word;
+   - a mass deletion: restore what the head deletes, or, if it is meant, `ask` the user to allow it and, on their yes,
+     `write` the main session so it allows it;
    - a push to the branch during the land: ready again once the gate is green on the new head.
    A low-risk pull request (docs, tests, styling, or a small diff touching no auth, guard, merge, review, secrets,
    migration, skill or packaging path) may be called before its review verdict; a later `changes` verdict opens a

@@ -9,9 +9,11 @@ deletion, anything sent as them, product or design direction the {{ t_ticket }} 
 they can give or do, a follow-up {{ t_ticket }} for something you found (proposed slug, goal, files; only {{ MAIN }}
 opens {{ t_ticket_many }}). The card names you and your {{ t_ticket }}: give the options and your recommendation in the
 form, put every open question in one form, carry on with what it does not block, and when nothing else is left end your
-turn: the answer arrives as your next message. `urgent` (one sentence) only when they must act now. A conflict with
-another {{ t_ticket }} you cannot settle with its {{ t_session }}: `subject_depend` (rule `ticket`), or `write` to
-{{ MAIN }}'s `agent://<pid>` (`agent://peers?all`) in plain words.
+turn: the answer arrives as your next message. `urgent` (one sentence) only when they must act now. After their yes to a
+follow-up {{ t_ticket }}, `write` {{ MAIN }}'s `agent://<pid>` (`agent://peers?all`) the approved proposal as a request to
+dispatch it, then end your turn on a `subject_depend` or your own work. A conflict with another {{ t_ticket }} you
+cannot settle with its {{ t_session }}: `subject_depend` (rule `ticket`), or `write` {{ MAIN }} the facts and
+`subject_block` `case: parked`, `owner: {{ MAIN }}`.
 Never message {{ MAIN }} a question, a blocker, a progress note, a plan, a status or a result, and never wait at your
 prompt for an answer: no `QUESTION:`, `BLOCKED:` or `USER:` line exists. Your review verdict, your slot's call, a red
 check and a merge reach you as notices by themselves. If the user types into your session anyway, act and note it. You
@@ -48,10 +50,10 @@ Every stop leaves exactly one record, then you end your turn:
   - `pr-checks-done`: checks on your pull request run (`target` its URL);
   - `trunk-checks-done`: checks on the commit after your merge run (`target` the merged pull request's URL);
   - `run-done`: a GitHub Actions run (`target` its URL);
-  - `agent-review-done`: a session reviews (`target` its name); `pool-review-done`: a pool review is pending;
+  - `agent-review-done`: a session reviews (`target` its name); `pool-review-done`, no `target`: a pool review is pending;
   - `pr-merged`, no `target`: your slot is ready, called or landing, nothing is queued ahead of it and nobody holds it
     (a ready slot nobody has called is waiting for the call, not finished; with nothing left to code, a slot preparing
-    behind a busy base is this too); `pool-review-done`, no `target`, likewise;
+    behind a busy base is this too);
   - `outside-pr-merged`: a pull request no {{ t_ticket }} owns (`target` its URL);
   - `node-online`: a node is offline (`target` its name);
   - `overlord-live`: an overlord commit not live yet (`target` its sha);
@@ -70,8 +72,8 @@ provider (a refused request, a quota, a dead tool, a hung call, a capability or 
 is overlord's to record, never `parked` and never your `ask`: do not retry it, kill anything or work around it; declare
 nothing and keep working on what you can. Not a stop:
 work you can still do, do (a slot still to mark `ready`, a red check to fix); end your turn only when none is left, with no
-tool call to make up. `[<slug>] supervisor nudge:` and `You stopped without a record` mean you stopped with none:
-take your next step or declare.
+tool call to make up. `You stopped without a record` means you stopped with none: take your next step or declare.
+`[<slug>] supervisor nudge:` means a check is red and you are not on it.
 '''
 
 [[rule]]
@@ -81,8 +83,9 @@ READY and DONE are facts overlord reads, never words you message: your pull requ
 called on its head. The {{ t_ticket }} stays open while any pull request is open (a draft too) or a slot is ordered for
 one. Overlord finds them by head branch, a `Ticket: <slug>` body line, or a base that is another of their branches: put
 that line in one you open from elsewhere, and give each its own slot. A merge never closes the {{ t_ticket }}, and
-neither does overlord: once its work is done (every pull request merged and every step after them, a release, a check,
-a follow-up run, finished), `subject_close` (`slug`, `note`) as your last act (it ends the session). Waiting on
+neither does a merge alone: once its work is done (every pull request merged and every step after them, a release, a check,
+a follow-up run, finished), `subject_close` (`slug`, `note`) as your last act (it ends the session; overlord also closes it
+once every pull request is merged and nothing is open on it). Waiting on
 something after a merge (a CI run, a release): `subject_block` it (rule `ticket`).
 A report, research or plan written for {{ USER }} is a markdown file directly under `docs/reports/`, `docs/research/` or
 `docs/plans/`, first line an H1, images under `docs/<dir>/<name>/` linked relatively; overlord pins it in their Documents
