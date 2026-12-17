@@ -389,6 +389,120 @@ async fn depth_one_builds_lands_and_checks_each_entry_in_turn() {
     assert_eq!(r.queue_state().halted, None);
 }
 
+/// overlord#251: a pull request rebased onto écluse's last landing, appending to the tail of a file that landing also
+/// appended to. It merges onto the landed commit; it must merge onto the landed candidate too (same tree, but parent
+/// the commit before that landing), so the merge base has to come from the base tip, not the candidate's ancestry.
+#[tokio::test]
+async fn a_pull_request_rebased_onto_the_last_landing_builds_on_its_candidate_without_conflict() {
+    let mut r = Rig::new(1);
+    r.forge.open(1, &[("a.txt", "a\none\n")]);
+    r.tick().await;
+    r.ci(1, CheckStatus::Success);
+    r.tick().await;
+    assert_eq!(r.states(), [(1, EntryState::Landed)]);
+    let landed = r.entry(1).landed_sha.unwrap();
+    let c1 = r.entry(1).candidate.unwrap();
+    assert_ne!(landed, c1, "GitHub's squash is its own commit");
+
+    let head2 = r.forge.open(2, &[("a.txt", "a\none\ntwo\n")]);
+    assert_eq!(
+        git(&r.forge.remote.bare, &["rev-parse", &format!("{head2}^")]),
+        landed,
+        "pull request 2 descends from the landed commit, not from the candidate"
+    );
+    r.tick().await;
+    assert_eq!(
+        r.states(),
+        [(1, EntryState::Landed), (2, EntryState::Building)],
+        "no conflict: {:?}",
+        r.forge.comments.lock().unwrap()
+    );
+    assert_eq!(
+        r.entry(2).built_on.as_deref(),
+        Some(c1.as_str()),
+        "the window still builds on the landed candidate"
+    );
+    r.ci(2, CheckStatus::Success);
+    r.tick().await;
+    assert_eq!(
+        r.states(),
+        [(1, EntryState::Landed), (2, EntryState::Landed)]
+    );
+    assert_eq!(r.main_file("a.txt").as_deref(), Some("a\none\ntwo\n"));
+    assert_eq!(
+        r.queue_state().halted,
+        None,
+        "the landed tree is the tested one"
+    );
+}
+
+/// The same head, stacked behind an entry built on the landed candidate before that landing.
+#[tokio::test]
+async fn a_pull_request_rebased_onto_the_last_landing_builds_behind_an_older_build_without_conflict()
+ {
+    let mut r = Rig::new(2);
+    r.forge.open(1, &[("a.txt", "a\none\n")]);
+    r.forge.open(2, &[("b.txt", "b2\n")]);
+    r.tick().await;
+    r.ci(1, CheckStatus::Success);
+    r.tick().await;
+    assert_eq!(
+        r.states(),
+        [(1, EntryState::Landed), (2, EntryState::Building)]
+    );
+    let c2 = r.entry(2).candidate.unwrap();
+
+    r.forge.open(3, &[("a.txt", "a\none\nthree\n")]);
+    r.tick().await;
+    assert_eq!(
+        r.states(),
+        [
+            (1, EntryState::Landed),
+            (2, EntryState::Building),
+            (3, EntryState::Building)
+        ],
+        "no conflict: {:?}",
+        r.forge.comments.lock().unwrap()
+    );
+    assert_eq!(r.entry(3).built_on.as_deref(), Some(c2.as_str()));
+    r.ci(2, CheckStatus::Success);
+    r.ci(3, CheckStatus::Success);
+    r.tick().await;
+    assert_eq!(
+        r.states(),
+        [
+            (1, EntryState::Landed),
+            (2, EntryState::Landed),
+            (3, EntryState::Landed)
+        ]
+    );
+    assert_eq!(r.main_file("a.txt").as_deref(), Some("a\none\nthree\n"));
+    assert_eq!(r.main_file("b.txt").as_deref(), Some("b2\n"));
+    assert_eq!(r.queue_state().halted, None);
+}
+
+/// overlord#254: GitHub lists a head that `refs/pull/<n>/head` does not point at yet, so fetching that ref leaves the
+/// head out of the clone. The build fetches it by sha instead of calling the failed merge a conflict.
+#[tokio::test]
+async fn a_head_the_pull_ref_does_not_reach_yet_is_fetched_and_built_not_ejected() {
+    let mut r = Rig::new(1);
+    r.forge.open(1, &[("a.txt", "a1\n")]);
+    let newer = r
+        .forge
+        .remote
+        .commit_on("pr1", None, &[("b.txt", "b1\n")], "pr 1, pushed again");
+    r.forge.with_pull(1, |p| p.head_sha.clone_from(&newer));
+    r.tick().await;
+    assert_eq!(
+        r.states(),
+        [(1, EntryState::Building)],
+        "not ejected: {:?}",
+        r.forge.comments.lock().unwrap()
+    );
+    let c = r.entry(1).candidate.unwrap();
+    assert_eq!(r.forge.remote.file(&c, "b.txt").as_deref(), Some("b1\n"));
+}
+
 #[tokio::test]
 async fn a_red_build_ejects_its_entry_and_rebuilds_the_ones_behind_it_without_it() {
     let mut r = Rig::new(2);

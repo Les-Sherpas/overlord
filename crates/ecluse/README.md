@@ -11,8 +11,11 @@ and merges through GitHub only what passed. Design: `designs/merge-queue-service
    adding the queue's label (default `queue`). Admission: open, not a draft, on the queue's base, its
    `admission_checks` green on its head.
 2. **Built**: up to `depth` entries build at once. Entry *i*'s candidate is its pull request squashed (rename-blind
-   3-way merge, `git merge -s resolve`) onto entry *i−1*'s candidate, or onto the base tip for the first. It is pushed to
-   `mq/<base>/<entry id>`, and CI runs on that push.
+   3-way merge, `git merge-resolve`) onto entry *i−1*'s candidate, or onto the window's root for the first: the base
+   tip, or, while that tip is écluse's last landing, the candidate it landed (same tree), so the builds already behind
+   it stay valid. The merge base is always GitHub's, from the base tip and the head, never from the candidate's own
+   ancestry ([docs/ecluse/merge-base.md](../../docs/ecluse/merge-base.md)). It is pushed to `mq/<base>/<entry id>`, and
+   CI runs on that push.
 3. **Judged**: its `queue_checks` on the candidate (commit statuses and check runs, by name, `*` a wildcard). Red, or
    past `check_timeout_minutes`: the entry is ejected and every entry behind it is built again without it.
 4. **Landed**: green entries at the front merge in order through `PUT /pulls/{n}/merge` (squash, pinned to the head

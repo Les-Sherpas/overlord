@@ -156,7 +156,8 @@ impl Engine {
         }
         let st = self.store.queue_state(key)?;
         if !st.paused && st.halted.is_none() {
-            self.build(q, &mirror, token.as_deref(), &root, now).await?;
+            self.build(q, &mirror, token.as_deref(), &tip, &root, now)
+                .await?;
         }
         self.clear_labels(q).await;
         self.report(q).await;
@@ -578,12 +579,14 @@ impl Engine {
         Ok(true)
     }
 
-    /// Step 6: build the queued entries inside the window, in order, each on the candidate before it.
+    /// Step 6: build the queued entries inside the window, in order, each on the candidate before it, with the merge
+    /// base GitHub will use on `tip` (see `git.rs`).
     async fn build(
         &self,
         q: &QueueConfig,
         mirror: &Mirror,
         token: Option<&str>,
+        tip: &str,
         root: &str,
         now: i64,
     ) -> Result<(), Error> {
@@ -611,13 +614,15 @@ impl Engine {
                 "écluse: {}\n\nentry {} of {}, built on {on}",
                 e.title, e.id, q.key
             );
-            match mirror.squash(&on, &e.head_sha, &message).await? {
+            mirror.ensure_commit(token, &e.head_sha).await?;
+            match mirror.squash(&on, &e.head_sha, tip, &message).await? {
                 Squash::Conflict(paths) => {
-                    let detail = if paths.is_empty() {
-                        format!("does not merge onto {on}")
-                    } else {
-                        format!("conflicts on {}", paths.join(", "))
-                    };
+                    let detail = format!("conflicts on {}", paths.join(", "));
+                    self.eject(q, mirror, token, &e, EjectReason::Conflict, &detail, now)
+                        .await?;
+                }
+                Squash::NoCommonHistory => {
+                    let detail = format!("shares no history with {tip}");
                     self.eject(q, mirror, token, &e, EjectReason::Conflict, &detail, now)
                         .await?;
                 }
