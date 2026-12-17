@@ -253,12 +253,17 @@ async function questionsHoldWhatWaits(page: Page, touch: boolean): Promise<strin
  */
 async function spinoffHoldsRoom(page: Page): Promise<string[]> {
   const picked = await page.evaluate(() => {
-    const text = document.querySelector<HTMLElement>('[role="log"] [data-cite-text]');
-    if (text === null) {
+    // The last message's words: the thread rests at its end, so they are in view.
+    const texts = document.querySelectorAll<HTMLElement>('[role="log"] [data-cite-text]');
+    const text = texts[texts.length - 1];
+    const words = text?.ownerDocument.createTreeWalker(text, NodeFilter.SHOW_TEXT).nextNode();
+    if (text === undefined || words === null || words === undefined) {
       return false;
     }
+    text.scrollIntoView({ block: "center" });
     const range = document.createRange();
-    range.selectNodeContents(text);
+    range.setStart(words, 0);
+    range.setEnd(words, Math.min(5, words.textContent?.length ?? 0));
     document.getSelection()?.removeAllRanges();
     document.getSelection()?.addRange(range);
     return true;
