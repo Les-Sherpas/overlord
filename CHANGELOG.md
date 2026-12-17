@@ -2,6 +2,19 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [13.2.0](https://github.com/Les-Sherpas/overlord/compare/v13.1.0...v13.2.0) (2026-12-17)
+
+
+### Features
+
+* **release:** overlord-server as a linux/amd64 + linux/arm64 index ([#255](https://github.com/Les-Sherpas/overlord/issues/255)) ([16ab197](https://github.com/Les-Sherpas/overlord/commit/16ab19757eee567262680c5f348e9672ef484525))
+* **settings:** regroup Settings into Proposal A's 14 groups ([#251](https://github.com/Les-Sherpas/overlord/issues/251)) ([243bd23](https://github.com/Les-Sherpas/overlord/commit/243bd23304a74c0e27ac6b2ec6f3ae4365d00b22))
+
+
+### Bug Fixes
+
+* **artifacts:** an ended or archived artifact scrolls in the viewer ([#256](https://github.com/Les-Sherpas/overlord/issues/256)) ([bcd6a6d](https://github.com/Les-Sherpas/overlord/commit/bcd6a6da07f9abfa1c0c1bd54146e7e2f0a35e25))
+
 ## [13.1.0](https://github.com/Les-Sherpas/overlord/compare/v13.0.0...v13.1.0) (2026-12-17)
 
 
