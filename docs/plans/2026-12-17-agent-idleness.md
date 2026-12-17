@@ -916,8 +916,8 @@ Steps:
 - [x] The fixtures, plus a test that every fixture's `expect.tool` and `case` are valid names. `case` is checked with
   `Case::parse`, except `parked` and `probe`, which `subject_block` takes but `Case::parse` refuses.
 - [x] The recipe and the CI step. `scripts/gha-trust.test.ts` must stay green.
-- [ ] One live run on a 10-fixture `--sample`, pasted into the PR body.
-- [ ] `just check`, `just test`. Commit and open the PR.
+- [x] One live run on a 10-fixture `--sample`, pasted into the PR body.
+- [x] `just check`, `just test`. Commit and open the PR.
 
 **Done when:** `just declare-eval --offline` runs in CI, and a live run prints the confusion matrix.
 
