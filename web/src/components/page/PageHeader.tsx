@@ -23,6 +23,8 @@ type HeaderEdge = {
   readonly bell: ReactNode;
   /** The Questions button: what waits on the owner, drawn on every page just before the dock's button. */
   readonly questions: ReactNode;
+  /** The Blockers button: what holds the workspace's tasks, drawn right after Questions. */
+  readonly blockers: ReactNode;
   /** The dock's button. */
   readonly dockToggle: ReactNode;
 };
@@ -30,6 +32,7 @@ type HeaderEdge = {
 /** The shell provides the edge controls; a page drawn outside it has none. */
 export const HeaderEdgeContext = createContext<HeaderEdge>({
   bell: null,
+  blockers: null,
   dockToggle: null,
   questions: null,
 });
@@ -40,7 +43,7 @@ const measure = heightVar("--page-header");
 /**
  * Every page's header bar, built the same on every page and always one line: on the card surface over its rule,
  * the page's title (its one title: the app draws no top bar) and, on a list page, the list's `toolbar` filling the rest
- * of the line; narrow, the toolbar folds itself to icons. At its outer edge sit the Questions button (`QuestionsButton`) and the dock's button (the shell's `DockToggle`), drawn
+ * of the line; narrow, the toolbar folds itself to icons. At its outer edge sit the Questions button (`QuestionsButton`), the Blockers button (`BlockersButton`) and the dock's button (the shell's `DockToggle`), drawn
  * only while the right dock is not on screen, and on a phone the notifications' bell (`NotifyBell`). Nothing else rides
  * in the bar: a phone's way to the rail is the tab bar's More, in the thumb's reach, not a second button up here that
  * would take the title's room. It sticks to the top of the page's scroll, so the title and the toolbar stay in view down
@@ -123,6 +126,7 @@ export function PageHeader({
         {actions}
         {phone ? edge.bell : null}
         {edge.questions}
+        {edge.blockers}
         {edge.dockToggle}
       </div>
     </header>

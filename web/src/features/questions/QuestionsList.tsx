@@ -41,7 +41,7 @@ export function QuestionsList({
       {waiting.asks.map((ask) => (
         <AskRow
           ask={ask}
-          asker={askerName(ask.session, main, vocab)}
+          asker={askerName(ask.session, main, vocab, ask.slug)}
           item={askItem(ask, main, vocab, now)}
           key={`ask:${ask.id}`}
           now={now}

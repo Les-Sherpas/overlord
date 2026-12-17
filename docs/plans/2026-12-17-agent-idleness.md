@@ -817,16 +817,16 @@ Modify:
   - an entry in the contents index.
 
 Steps:
-- [ ] `blockers.test.ts`: the tone order; links and cards mixed, oldest first.
-- [ ] `BlockersButton.test.tsx`, copied from `QuestionsButton.test.tsx` with `serve()`:
+- [x] `blockers.test.ts`: the tone order; links and cards mixed, oldest first.
+- [x] `BlockersButton.test.tsx`, copied from `QuestionsButton.test.tsx` with `serve()`:
   - hidden at 0;
   - the count and tone;
   - Clear posts the route.
-- [ ] `QuestionRows` tests: the urgent and stale bars; the ticket in the asker line.
-- [ ] Sessions tests: the `dep` line links its ticket.
-- [ ] Stories: add a `blockers` story set, and give every `HeaderEdgeContext` literal the new key. Run
+- [x] `QuestionRows` tests: the urgent and stale bars; the ticket in the asker line.
+- [x] Sessions tests: the `dep` line links its ticket.
+- [x] Stories: add a `blockers` story set, and give every `HeaderEdgeContext` literal the new key. Run
   `just web-chat-room` (inside `web-gate`).
-- [ ] `just web-gate`. Commit and open the PR, with before and after screenshots of the header and the Blockers list.
+- [x] `just web-gate`. Commit and open the PR, with before and after screenshots of the header and the Blockers list.
 
 **Done when:** Blockers shows next to Questions on desk and phone, every kind renders, Clear works, and
 `just web-gate` is green.

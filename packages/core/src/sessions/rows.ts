@@ -76,6 +76,8 @@ export function subjectRow(
 
 /** What stopped a held state, by what its ticket waits on; any other wait reads "it paused". */
 const HELD_BY: Partial<Record<WaitingOn["kind"], string>> = {
+  blocker: "it was held",
+  dep: "it waited on another task",
   queued: "it was queued",
   session_gone: "its session left",
   unassigned: "its session let it go",

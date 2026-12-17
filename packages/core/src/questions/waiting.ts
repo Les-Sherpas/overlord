@@ -42,9 +42,18 @@ export function questionAsks(asks: readonly AskJson[], main: string | null): Ask
   );
 }
 
-/** Who asks, as a row names them: the main session by the vocabulary's word, any other by its name. */
-export function askerName(session: string, main: string | null, vocab: Vocab): string {
-  return session === main ? word(vocab, "main-session", { sentence: true }) : session;
+/**
+ * Who asks, as a row names them: the main session by the vocabulary's word, any other by its name, then the ticket it
+ * held when it asked ("Ann · billing-v2") when `slug` says one.
+ */
+export function askerName(
+  session: string,
+  main: string | null,
+  vocab: Vocab,
+  slug: string | null = null,
+): string {
+  const who = session === main ? word(vocab, "main-session", { sentence: true }) : session;
+  return slug === null ? who : `${who} · ${slug}`;
 }
 
 /** An ask's `%` handle: `Q` and its id. */

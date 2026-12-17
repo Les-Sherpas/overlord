@@ -16,19 +16,30 @@ export function Age({
   at,
   now,
   stale,
+  verb = "asked",
 }: {
   readonly at: string | null;
   readonly now: number;
   readonly stale: boolean;
+  /** What the screen reader hears before the age. */
+  readonly verb?: string;
 }) {
   const age = agoPast(at, now);
   return age === "" ? null : (
     <span className={stale ? "font-semibold text-warn tabular-nums" : "tabular-nums"}>
-      <span className="sr-only">asked </span>
+      <span className="sr-only">{verb} </span>
       {age}
     </span>
   );
 }
+
+/** A row's left bar: red for urgent or broken, amber for a question past a day or a card in the warn tone. */
+export type RowBar = "danger" | "warn";
+
+const BAR: Readonly<Record<RowBar, string>> = {
+  danger: "bg-destructive-core",
+  warn: "bg-warn-core",
+};
 
 /** One row: who asks and since when, the question in prose, then the row's answers and Cite. */
 export function QuestionRowShell({
@@ -38,11 +49,20 @@ export function QuestionRowShell({
   detail,
   body,
   failure,
+  bar,
+  chip,
+  note,
   children,
 }: {
   readonly asker: string;
   readonly age: ReactNode;
   readonly summary: string;
+  /** The colour of the bar down the row's left edge; none draws none. */
+  readonly bar?: RowBar | undefined;
+  /** A chip before the asker's name. */
+  readonly chip?: ReactNode;
+  /** A line under the summary, in prose. */
+  readonly note?: ReactNode;
   /** The exact call an approval asks to run, in mono under the question. */
   readonly detail?: string;
   /** A card's own body, drawn between the question and its answers. */
@@ -51,14 +71,26 @@ export function QuestionRowShell({
   readonly children: ReactNode;
 }) {
   return (
-    <li className="flex flex-col gap-1.5 border-b border-border-faint px-3 py-2.5 last:border-b-0 pointer-coarse:py-3">
+    <li
+      className="relative flex flex-col gap-1.5 border-b border-border-faint px-3 py-2.5 last:border-b-0 pointer-coarse:py-3"
+      data-bar={bar}
+    >
+      {bar === undefined ? null : (
+        <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${BAR[bar]}`} />
+      )}
       <div className="flex items-baseline justify-between gap-2 text-xs text-muted-foreground">
-        <span className="min-w-0 truncate font-medium text-foreground">{asker}</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          {chip}
+          <span className="min-w-0 truncate font-medium text-foreground">{asker}</span>
+        </span>
         {age}
       </div>
       <p className="line-clamp-3 text-pretty text-sm break-words" title={summary}>
         {summary}
       </p>
+      {note === undefined ? null : (
+        <div className="text-pretty text-xs text-muted-foreground">{note}</div>
+      )}
       {detail === undefined ? null : (
         <code className="block max-h-24 overflow-y-auto rounded-sm bg-muted px-2 py-1 font-mono text-muted-foreground text-xs break-all whitespace-pre-wrap">
           {detail}
@@ -105,16 +137,19 @@ export function AskRow({
   const { answer } = usePanel();
   const short = excerpt(item.title);
   const body = ask.card?.body;
+  const stale = askIsStale(ask, now);
   return (
     <QuestionRowShell
-      age={<Age at={ask.created} now={now} stale={askIsStale(ask, now)} />}
+      age={<Age at={ask.created} now={now} stale={stale} />}
       asker={asker}
+      bar={ask.urgent === null ? (stale ? "warn" : undefined) : "danger"}
       body={
         body === undefined ? undefined : (
           <ActionCardBody className="max-h-64" html={body} title={item.title} />
         )
       }
       failure={failure}
+      note={ask.urgent === null ? undefined : <>Urgent: {ask.urgent}</>}
       summary={item.title}
     >
       {choices === null ? (

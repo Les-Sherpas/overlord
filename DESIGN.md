@@ -201,7 +201,7 @@ overlord's interface is a calm, dense console for watching and steering a worksp
 - [The Watch Room: calm at rest, loud on a state that needs the owner](#the-watch-room-calm-at-rest-loud-on-a-state-that-needs-the-owner)
 - [Colors](#colors) · [Typography](#typography) · [Layout](#layout) · [Elevation & Depth](#elevation--depth) · [Shapes](#shapes)
 - [Layers](#layers) · [Motion](#motion)
-- [Components](#components): controls, navigation, page header, list page, Tasks page, right dock, Dashboard, Questions, Notes, merge queue
+- [Components](#components): controls, navigation, page header, list page, Tasks page, right dock, Dashboard, Questions, Blockers, Notes, merge queue
 - [Code rules](#code-rules): no `unsafe`
 
 ## The Watch Room: a terminal's grid, a browser's finish
@@ -418,7 +418,7 @@ A phone has no strip. overlordd's row, Usage and the process count sit at the fo
 
 ### Page header
 
-Every page heads itself the same way, on one line, on the card surface under a 1px rule: the title (14px semibold, ellipsed when long), then, on a list page, its toolbar filling the rest of the line. Nothing else rides in the bar but, at its outer edge while the right dock is not on screen, the dock's button, and on a phone the notifications' bell: no facts, no actions, no meters. A phone reaches the rail from the tab bar's More, so no menu button takes the title's room. It is 48px tall on desktop and 56px on a phone, its rule included (`HEADER_BAR`), with a 16px inset (`HEADER_INSET`) so the title meets the content's edge. It is the one header line: the rail's head, the right dock's tab strip and a side panel's head sit on the same line, on the same rule (`border`), so every rule along the top of the window falls on one pixel row.
+Every page heads itself the same way, on one line, on the card surface under a 1px rule: the title (14px semibold, ellipsed when long), then, on a list page, its toolbar filling the rest of the line. Nothing else rides in the bar but, at its outer edge, the Questions button, the Blockers button and, while the right dock is not on screen, the dock's button, and on a phone the notifications' bell: no facts, no actions, no meters. A phone reaches the rail from the tab bar's More, so no menu button takes the title's room. It is 48px tall on desktop and 56px on a phone, its rule included (`HEADER_BAR`), with a 16px inset (`HEADER_INSET`) so the title meets the content's edge. It is the one header line: the rail's head, the right dock's tab strip and a side panel's head sit on the same line, on the same rule (`border`), so every rule along the top of the window falls on one pixel row.
 
 The content starts right under the rule. A warning the page owes and no row carries (base CI red, on Tasks) is one line at the top of the body.
 
@@ -492,7 +492,13 @@ The Dashboard is the right dock's resident tab: a column of cards that say how t
 
 ### Questions
 
-The Questions button sits at the page head's outer edge on every page, before the dock's button and after the chat's Terminal icon: a question mark and a count. At rest it is quiet and carries no count; while anything waits on the owner (every session's open asks and the user and node approvals still waiting) it takes the warn triplet and the count. Pressed, it opens a dropdown under it (elevation 2, its own scroll under a height cap; a sheet from the bottom edge on a phone, as every menu there), the main session's first, each the oldest first. A row: who asks, the question in prose (never a form field's label), its age (tabular; warn and semibold past a day), then its one-tap answers, or Answer, which opens the ask dialog, or Approve and Deny for an approval, and Cite. A question is dismissed unanswered only from its dialog. Empty, it says "Nothing waits on you."
+The Questions button sits at the page head's outer edge on every page, before the dock's button and after the chat's Terminal icon: a question mark and a count. At rest it is quiet and carries no count; while anything waits on the owner (every session's open asks and the user and node approvals still waiting) it takes the warn triplet and the count. Pressed, it opens a dropdown under it (elevation 2, its own scroll under a height cap; a sheet from the bottom edge on a phone, as every menu there), the main session's first, each the oldest first. A row: who asks, the question in prose (never a form field's label), its age (tabular; warn and semibold past a day), then its one-tap answers, or Answer, which opens the ask dialog, or Approve and Deny for an approval, and Cite. A question is dismissed unanswered only from its dialog. Empty, it says "Nothing waits on you." A row's left edge carries a 4px bar when the question needs a second look: red (`destructive-core`) and the asker's reason under the question when the asker marked it urgent, amber (`warn-core`) once it is past a day; red wins. The asker reads "session · ticket" for a worker's question.
+
+
+
+### Blockers
+
+The Blockers button sits right after Questions at the page head's outer edge and is drawn only while something holds a task: an octagon-alert icon and a count in the tone of the worst open entry (red, then amber, then blue), the Questions button's triplet. Its accessible name is "N blockers" and its popup's "Blockers" (never ending in "waiting on you", which is Questions' name). Pressed, it opens the same dropdown as Questions (a sheet on a phone), every entry oldest first. A row is the Questions row with a kind chip before the holder ("session · ticket"): blue (`info`) for a task waiting on another task, a wait and a park; amber (`warn`) for a refusing rule; red (`destructive`) for a broken agent or broken infrastructure, which also draws the red bar. Then the age, the sentence, the detail in monospace (a refused call, a probe's output), and Clear, which ends the entry as the user. A probe's card adds its name and what it is for, "checked N×" and its script under a Script disclosure; a probe that does not run reads in the warn tone with the amber bar. A broken-agent card the ladder has taken to the user says "Told the user".
 
 ### Notes
 
