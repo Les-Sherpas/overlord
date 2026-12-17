@@ -31,6 +31,7 @@ pub mod settings;
 pub mod setup;
 pub mod skills;
 pub mod sources;
+pub mod spinoffs;
 pub mod stream;
 pub mod terminals;
 pub mod titles;
@@ -71,6 +72,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(chantiers::router())
         .merge(files::router())
         .merge(titles::router())
+        .merge(spinoffs::router())
         .merge(schedules::router())
         .merge(auth::router())
         .merge(verb::router())

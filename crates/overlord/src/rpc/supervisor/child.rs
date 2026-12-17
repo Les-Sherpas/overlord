@@ -25,7 +25,7 @@ use crate::omp::OmpLaunch;
 use crate::rpc::frames::{FRAME_MAX, FrameDecoder, Protocol};
 use crate::rpc::protocol::{ReadyProtocol, negotiate_protocol, negotiated_v2};
 use overlord_node_proto::session::Ask;
-use overlord_node_proto::session::SpawnSpec;
+use overlord_node_proto::session::{Fork, SpawnSpec};
 
 /// Lines of a child's stderr kept for its exit's log line.
 const STDERR_LINES: usize = 20;
@@ -324,6 +324,9 @@ impl Supervisor {
                 Mode::Resume | Mode::Tick(_) => Ok(None),
             };
         };
+        if entry.ephemeral() && !matches!(mode, Mode::Start(_)) {
+            return Ok(None);
+        }
         if let Some(child) = &entry.child {
             return match mode {
                 Mode::Start(_) => Err(Error::refused(format!(
@@ -429,6 +432,11 @@ impl Supervisor {
         cwd: &'a str,
     ) -> Result<Launch<'a>, Error> {
         let mut launch = Launch::compose(argv, &self.0.opts.env, &entry.spec.env, omp, cwd);
+        if entry.ephemeral() {
+            for name in SPINOFF_WITHOUT {
+                launch.env.remove(name);
+            }
+        }
         if let Some(root) = &self.0.opts.tmp_root {
             match super::tmpdir::session_tmpdir(root, session) {
                 Ok(dir) => {
@@ -1191,6 +1199,7 @@ impl Supervisor {
         if !stderr.is_empty() {
             self.log(&format!("rpc: {session} stderr: {}", stderr.join(" | ")));
         }
+        let ephemeral = entry.ephemeral();
         let dropped = if entry.stopping {
             Some(format!("rpc: {session} stopped"))
         } else if entry.nap == Nap::Stopping {
@@ -1222,6 +1231,9 @@ impl Supervisor {
         }
         drop(state);
         self.changed();
+        if ephemeral {
+            self.purge_tmpdir(session);
+        }
     }
 }
 
@@ -1271,6 +1283,9 @@ async fn collect_stderr(
 /// The child's command line: `prefix` (omp with its overlay and extensions) in `rpc-ui` mode (a tool's `ask` reaches
 /// the host as a form), its model, its one prompt file, and the session it resumes (`--resume`).
 pub(super) fn child_argv(prefix: &[String], spec: &SpawnSpec, resume: Option<&str>) -> Vec<String> {
+    if let Some(fork) = &spec.fork {
+        return spinoff_argv(prefix, spec, fork);
+    }
     let mut argv = prefix.to_vec();
     argv.extend(["--mode", "rpc-ui", "--no-ui"].map(str::to_owned));
     if let Some(model) = spec.model.as_ref().filter(|m| !m.is_empty()) {
@@ -1291,10 +1306,58 @@ pub(super) fn child_argv(prefix: &[String], spec: &SpawnSpec, resume: Option<&st
     argv
 }
 
+/// The tools a spin-off keeps: it reads and searches the repository, nothing else (no `web_search`: read plus the web
+/// would be a way out for what it read).
+pub const SPINOFF_TOOLS: &str = "read,grep,glob";
+/// The one extension a spin-off keeps: the guard that refuses a read of the host's secret files. `--no-tools` would
+/// drop it with the others.
+const GUARD_EXTENSION: &str = "overlord-merge-guard.ts";
+/// The variables that name a session to overlordd or open its API: a spin-off never has them, whoever's environment it
+/// would inherit them from.
+const SPINOFF_WITHOUT: [&str; 4] = [
+    "OVERLORD_SESSION",
+    "OVERLORD_KEY",
+    "OVERLORD_TOKEN",
+    "OVERLORD_URL",
+];
+
+/// A spin-off's command line: omp, its overlays and the guard extension alone from `prefix`, then the fork of
+/// `fork.source` in its own session directory. Never `--resume`, never a plugin directory.
+fn spinoff_argv(prefix: &[String], spec: &SpawnSpec, fork: &Fork) -> Vec<String> {
+    let mut argv: Vec<String> = prefix.iter().take(1).cloned().collect();
+    argv.push("--no-extensions".to_owned());
+    let mut rest = prefix.iter().skip(1);
+    while let Some(flag) = rest.next() {
+        let Some(value) = rest.next() else { break };
+        let kept = match flag.as_str() {
+            "--config" => true,
+            "-e" => value.ends_with(GUARD_EXTENSION),
+            _ => false,
+        };
+        if kept {
+            argv.extend([flag.clone(), value.clone()]);
+        }
+    }
+    argv.extend(["--mode", "rpc-ui", "--no-ui"].map(str::to_owned));
+    argv.extend(["--tools".to_owned(), SPINOFF_TOOLS.to_owned()]);
+    argv.extend(["--fork".to_owned(), fork.source.clone()]);
+    argv.extend(["--session-dir".to_owned(), fork.session_dir.clone()]);
+    if let Some(model) = spec.model.as_ref().filter(|m| !m.is_empty()) {
+        argv.extend(["--model".to_owned(), model.clone()]);
+    }
+    for overlay in &spec.config {
+        argv.extend(["--config".to_owned(), overlay.clone()]);
+    }
+    for file in &spec.append_system_prompt {
+        argv.extend(["--append-system-prompt".to_owned(), file.clone()]);
+    }
+    argv
+}
+
 #[cfg(test)]
 mod tests {
     use super::child_argv;
-    use overlord_node_proto::session::SpawnSpec;
+    use overlord_node_proto::session::{Fork, SpawnSpec};
 
     #[test]
     fn the_argv_runs_omp_with_exactly_one_prompt_file() {
@@ -1324,6 +1387,63 @@ mod tests {
                 "/s.jsonl",
             ]
         );
+    }
+
+    #[test]
+    fn a_spinoff_keeps_only_the_guard_extension_and_forks_the_session_read_only() {
+        let mut spec = SpawnSpec::blank("spinoff-a");
+        spec.model = Some("p/m".to_owned());
+        spec.append_system_prompt = vec!["/s/a/prompt.md".to_owned()];
+        spec.config = vec!["/s/a/config.yml".to_owned()];
+        spec.restore = Some("/never.jsonl".to_owned());
+        spec.plugin_dirs = vec!["/dev/a".to_owned()];
+        spec.fork = Some(Fork {
+            source: "/main.jsonl".to_owned(),
+            session_dir: "/s/a/sessions".to_owned(),
+        });
+        let prefix = [
+            "/opt/omp",
+            "--config",
+            "/r/omp/config.yml",
+            "-e",
+            "/x/overlord-ask.ts",
+            "-e",
+            "/x/overlord-merge-guard.ts",
+            "-e",
+            "/x/overlord-card.ts",
+        ]
+        .map(String::from);
+        let argv = child_argv(&prefix, &spec, Some("/main.jsonl"));
+        assert_eq!(
+            argv,
+            [
+                "/opt/omp",
+                "--no-extensions",
+                "--config",
+                "/r/omp/config.yml",
+                "-e",
+                "/x/overlord-merge-guard.ts",
+                "--mode",
+                "rpc-ui",
+                "--no-ui",
+                "--tools",
+                "read,grep,glob",
+                "--fork",
+                "/main.jsonl",
+                "--session-dir",
+                "/s/a/sessions",
+                "--model",
+                "p/m",
+                "--config",
+                "/s/a/config.yml",
+                "--append-system-prompt",
+                "/s/a/prompt.md",
+            ]
+        );
+        assert_eq!(argv.iter().filter(|a| *a == "-e").count(), 1);
+        for banned in ["--no-tools", "--resume", "--plugin-dir", "web_search"] {
+            assert!(!argv.iter().any(|a| a.contains(banned)), "{banned}");
+        }
     }
 
     #[test]

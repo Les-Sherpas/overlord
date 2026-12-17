@@ -1,3 +1,5 @@
+import type { CiteSink } from "@overlord/core/chat/cite";
+
 /** Send, or Steer while a turn runs: the composer's one primary button (`ComposerButtons`). */
 const SEND = "button[data-composer-send]:not(:disabled)";
 const BOX = 'textarea[role="combobox"][aria-label="Message"]';
@@ -13,4 +15,12 @@ export function focusSend(root: ParentNode = document): void {
 /** Moves the focus to the composer's box, where what was just cited is written about. */
 export function focusComposer(root: ParentNode = document): void {
   root.querySelector<HTMLElement>(BOX)?.focus();
+}
+
+/** `cite`, then the focus to the composer's box: whatever was just cited is written about there. */
+export function focusingCite(cite: CiteSink): CiteSink {
+  return (citation, queueKey) => {
+    cite(citation, queueKey);
+    window.setTimeout(() => focusComposer(), 0);
+  };
 }

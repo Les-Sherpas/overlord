@@ -322,6 +322,7 @@ impl SessionHost for RpcHost {
                 label: home.map(|(_, label)| label),
                 model,
                 restore: launch.restore.clone(),
+                fork: None,
             };
             self.backend.start(&spec).await
         })

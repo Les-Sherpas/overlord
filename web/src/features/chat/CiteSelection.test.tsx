@@ -24,7 +24,13 @@ afterEach(() => {
   cleanup();
 });
 
-function Chat({ cite }: { readonly cite: (c: Citation) => void }) {
+function Chat({
+  cite,
+  onSpinoff,
+}: {
+  readonly cite: (c: Citation) => void;
+  readonly onSpinoff?: ((c: Citation) => void) | undefined;
+}) {
   const frame = useRef<HTMLDivElement>(null);
   const log = useRef<HTMLDivElement>(null);
   return (
@@ -44,15 +50,15 @@ function Chat({ cite }: { readonly cite: (c: Citation) => void }) {
           </div>
         </div>
         <p data-testid="outside">Not in the log at all.</p>
-        <CiteSelection frame={frame} log={log} />
+        <CiteSelection frame={frame} log={log} onSpinoff={onSpinoff} />
       </div>
     </ComposerContext>
   );
 }
 
-function setup() {
+function setup(onSpinoff?: (c: Citation) => void) {
   const cite = vi.fn<(c: Citation) => void>();
-  render(<Chat cite={cite} />);
+  render(<Chat cite={cite} onSpinoff={onSpinoff} />);
   vi.spyOn(screen.getByTestId("log"), "getBoundingClientRect").mockReturnValue(VIEW);
   return { cite, user: userEvent.setup() };
 }
@@ -119,59 +125,72 @@ describe("CiteSelection", () => {
     expect(cite()).toBeNull();
   });
 
-  it("cites the excerpt with its message's author, key and time once saved with no comment", async () => {
+  it("cites the excerpt with its message's author, key and time at once, and clears the selection", async () => {
     const { cite: cited, user } = setup();
     select(textOf(FIRST), 0, textOf(FIRST), 11);
     await user.click(screen.getByRole("button", { name: "Cite" }));
-    await user.click(screen.getByRole("button", { name: "Save" }));
     expect(cited).toHaveBeenCalledExactlyOnceWith({
       excerpt: "First reply",
       source: { at: 1764223920000, author: "Lead", key: "assistant:1764223920000" },
     });
     expect(cite()).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(document.getSelection()?.isCollapsed).toBe(true);
   });
 
-  it("cites with the comment typed, a message with no time citing none", async () => {
+  it("cites a message with no time citing none, and a second selection cites again", async () => {
     const { cite: cited, user } = setup();
     select(textOf(SECOND), 0, textOf(SECOND), 6);
     await user.click(screen.getByRole("button", { name: "Cite" }));
-    await user.type(screen.getByRole("textbox", { name: "Comment on the cited excerpt" }), "why?");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(cited).toHaveBeenCalledExactlyOnceWith({
-      comment: "why?",
+    select(textOf(FIRST), 0, textOf(FIRST), 5);
+    await user.click(screen.getByRole("button", { name: "Cite" }));
+    expect(cited).toHaveBeenCalledTimes(2);
+    expect(cited).toHaveBeenNthCalledWith(1, {
       excerpt: "Second",
       source: { at: null, author: "w1", key: "assistant:2" },
     });
   });
 
-  it("cites nothing when the comment is cancelled", async () => {
-    const { cite: cited, user } = setup();
+  it("stands the button in one row of actions", () => {
+    setup();
     select(textOf(FIRST), 0, textOf(FIRST), 5);
-    await user.click(screen.getByRole("button", { name: "Cite" }));
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(cited).not.toHaveBeenCalled();
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(cite()?.closest('[data-slot="cite-actions"]')).not.toBeNull();
   });
 
-  it("takes the comment field away while its text is scrolled out of view, the draft kept for its return", async () => {
-    const { user } = setup();
+  it("follows the selection as the log scrolls, and goes when it is out of view", () => {
+    setup();
     select(textOf(FIRST), 0, textOf(FIRST), 5);
-    await user.click(screen.getByRole("button", { name: "Cite" }));
-    const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
-      name: "Comment on the cited excerpt",
+    selected = new DOMRect(100, -100, 80, 20);
+    act(() => {
+      screen.getByTestId("log").dispatchEvent(new Event("scroll"));
     });
-    await user.type(field, "keep me");
-    const log = screen.getByTestId("log");
-    const scrollTo = (top: number) =>
-      act(() => {
-        Object.defineProperty(log, "scrollTop", { configurable: true, value: top });
-        log.dispatchEvent(new Event("scroll"));
-      });
-    // The selection's foot was 120 px down the view: 200 px further on, it is above the view's top.
-    scrollTo(200);
-    expect(field.closest("[inert]")).not.toBeNull();
-    scrollTo(0);
-    expect(field.closest("[inert]")).toBeNull();
-    expect(field.value).toBe("keep me");
+    expect(cite()).toBeNull();
+  });
+
+  it("opens a spin-off on the selection without citing it, on a desktop width", async () => {
+    const onSpinoff = vi.fn<(c: Citation) => void>();
+    const { cite: cited, user } = setup(onSpinoff);
+    select(textOf(FIRST), 0, textOf(FIRST), 11);
+    await user.click(screen.getByRole("button", { name: "Spin-off" }));
+    expect(onSpinoff).toHaveBeenCalledExactlyOnceWith({
+      excerpt: "First reply",
+      source: { at: 1764223920000, author: "Lead", key: "assistant:1764223920000" },
+    });
+    expect(cited).not.toHaveBeenCalled();
+    expect(cite()).toBeNull();
+  });
+
+  it("offers no Spin-off below the phone breakpoint", () => {
+    const narrow = vi
+      .spyOn(globalThis, "matchMedia")
+      .mockImplementation(
+        (query) =>
+          Object.assign(new EventTarget(), { matches: true, media: query }) as MediaQueryList,
+      );
+    setup(vi.fn());
+    select(textOf(FIRST), 0, textOf(FIRST), 5);
+    expect(cite()).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Spin-off" })).toBeNull();
+    narrow.mockRestore();
   });
 });

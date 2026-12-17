@@ -43,6 +43,7 @@ mod rpc_support;
 mod rpc_watch;
 mod rule_cli;
 pub(crate) mod slot_support;
+mod spinoff;
 mod subject_cli;
 mod vault_verbs;
 pub(crate) mod verb_support;

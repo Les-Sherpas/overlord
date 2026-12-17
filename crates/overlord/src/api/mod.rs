@@ -148,6 +148,8 @@ pub struct ApiDeps {
     pub mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>,
     /// The user's open terminals (`api::routes::terminals`); overlordd ends them as it stops.
     pub terminals: Arc<crate::terminal::Terminals>,
+    /// The spin-offs the user's web sessions have open (`api::routes::spinoffs`); overlordd ends them as it stops.
+    pub spinoffs: Arc<crate::spinoff::Spinoffs>,
     /// The server's Chrome and the sessions' and live views' connections to it (`crate::browser`); off without `browser.socket`.
     pub browser: Arc<crate::browser::gateway::Browser>,
     /// The nodes' uplinks (`/node/v1/uplink`, distributed Overlord): who is connected, and what they last said.
@@ -201,6 +203,11 @@ impl ApiDeps {
                 ))),
             ),
         ));
+        let spinoffs = Arc::new(crate::spinoff::Spinoffs::new(
+            Arc::clone(&rpc),
+            Arc::clone(&swarm.clock),
+            crate::guard::session::state_dir(&swarm.env).join("spinoffs"),
+        ));
         let github_tokens = crate::github_broker::source_for_daemon(
             &swarm.env,
             Arc::new(overlord_core::RealExec::new(swarm.env.clone())),
@@ -215,6 +222,7 @@ impl ApiDeps {
             browser,
             github_tokens,
             terminals,
+            spinoffs,
             started_ts,
             db: Arc::clone(&swarm.db),
             env: swarm.env.clone(),
@@ -368,7 +376,7 @@ pub fn daemon_app(
     lavish: Arc<Lavish>,
     mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>,
     nodes: Arc<crate::node::link::Links>,
-) -> Result<(Router, Arc<crate::terminal::Terminals>), Error> {
+) -> Result<DaemonApp, Error> {
     let dir = overlord_core::state::StateDir::resolve(&swarm.env)?;
     let api_token = token::ensure_api_token(&dir)?;
     crate::cli::enroll::enroll_host(&swarm.db(), &swarm.env, swarm.clock.now())?;
@@ -382,12 +390,26 @@ pub fn daemon_app(
     deps.seams.panel.footprint_running = footprint_running;
     deps.seams.health = HealthCheck(Arc::new(crate::omp::ready));
     let terminals = Arc::clone(&deps.terminals);
+    let spinoffs = Arc::clone(&deps.spinoffs);
+    spinoffs.wipe()?;
     if let Err(e) =
         crate::browser::http::start(Arc::clone(&deps.browser), Arc::clone(&deps.db), &deps.env)
     {
         tracing::warn!("browser: not started: {}", e.message());
     }
-    Ok((serve_app(deps, commit), terminals))
+    Ok(DaemonApp {
+        router: serve_app(deps, commit),
+        terminals,
+        spinoffs,
+    })
+}
+
+/// overlordd's API router and what it must end as it stops.
+#[derive(Debug)]
+pub struct DaemonApp {
+    pub router: Router,
+    pub terminals: Arc<crate::terminal::Terminals>,
+    pub spinoffs: Arc<crate::spinoff::Spinoffs>,
 }
 
 #[cfg(test)]

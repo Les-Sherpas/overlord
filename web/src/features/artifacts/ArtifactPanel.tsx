@@ -265,9 +265,7 @@ export function ArtifactPanel({
                 citing.cancel();
                 root.current?.focus();
               }}
-              onDraft={citing.onDraft}
-              onSave={citing.save}
-              onWrite={citing.startWriting}
+              onCite={citing.cite}
               pick={citing.pick}
             />
           )}

@@ -2,7 +2,7 @@ import type { PendingCitation } from "@overlord/core/chat/cite";
 import type { Dispatch, SetStateAction } from "react";
 import { Cited } from "./Cited";
 
-/** The excerpts the next message cites, each to comment on or take back out. */
+/** The excerpts the next message cites, each one to take back out. */
 export function CitedList({
   cited,
   setCited,
@@ -19,9 +19,6 @@ export function CitedList({
         <li key={citation.id}>
           <Cited
             citation={citation}
-            edit={(comment) =>
-              setCited((now) => now.map((c) => (c.id === citation.id ? { ...c, comment } : c)))
-            }
             remove={() => setCited((now) => now.filter((c) => c.id !== citation.id))}
           />
         </li>

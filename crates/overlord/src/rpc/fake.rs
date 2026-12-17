@@ -3,7 +3,6 @@
 //! `Unavailable`, as a session host that does not answer. Compiled for this crate's tests only: `overlord-testkit`
 //! cannot hold it, since it never depends on this crate.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -90,6 +89,8 @@ pub struct FakeRpc {
     pub prompt_error: Option<String>,
     /// Each watch of a session's child, by session: what a test sends on one, the watch yields.
     pub watchers: BTreeMap<String, Vec<tokio::sync::mpsc::UnboundedSender<WatchFrame>>>,
+    /// The sessions `node_of` reports on a node, as sessions placed there are.
+    pub placed: BTreeSet<String>,
     pids: u32,
 }
 
@@ -114,6 +115,7 @@ impl FakeRpc {
             hang_start: false,
             prompt_error: None,
             watchers: BTreeMap::new(),
+            placed: BTreeSet::new(),
             pids: 500,
         }
     }

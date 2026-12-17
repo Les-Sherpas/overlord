@@ -247,6 +247,41 @@ async function questionsHoldWhatWaits(page: Page, touch: boolean): Promise<strin
   return null;
 }
 
+/**
+ * A spin-off floating over the thread (desk only: the button hides on a phone) obeys rule one as everything else: select
+ * a message's words, press Spin-off, and the thread, its centre and the message box are measured again.
+ */
+async function spinoffHoldsRoom(page: Page): Promise<string[]> {
+  const picked = await page.evaluate(() => {
+    const text = document.querySelector<HTMLElement>('[role="log"] [data-cite-text]');
+    if (text === null) {
+      return false;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(range);
+    return true;
+  });
+  if (!picked) {
+    return ["no message text in the thread to select"];
+  }
+  const button = page.getByRole("button", { name: "Spin-off", exact: true });
+  await button.waitFor({ state: "visible", timeout: 5_000 });
+  await button.click();
+  await page.getByRole("region", { name: "Spin-off" }).waitFor({ timeout: 5_000 });
+  const size = page.viewportSize() ?? { height: 900, width: 1440 };
+  const out = failuresOf(await measure(page), { height: size.height, name: "", width: size.width });
+  const window = await page.getByRole("region", { name: "Spin-off" }).boundingBox();
+  const composer = await page.locator("[data-composer]").boundingBox();
+  if (window !== null && composer !== null && window.y + window.height > composer.y) {
+    out.push("the spin-off window reaches the composer");
+  }
+  await page.getByRole("button", { name: /^Close the spin-off/u }).click();
+  await page.getByRole("region", { name: "Spin-off" }).waitFor({ state: "detached", timeout: 5_000 });
+  return out;
+}
+
 async function main(dir: string): Promise<number> {
   const server = serveStorybook(dir);
   const browser = await chromium.launch();
@@ -284,6 +319,11 @@ async function main(dir: string): Promise<number> {
         problems.push(
           ...failuresOf(after, size).map((p) => `after the Questions list was read: ${p}`),
         );
+        if (!touch) {
+          problems.push(
+            ...(await spinoffHoldsRoom(page)).map((p) => `with a spin-off open: ${p}`),
+          );
+        }
         if (touch) {
           problems.push(...(await keyboardUp(page)));
         }

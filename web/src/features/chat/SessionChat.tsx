@@ -6,6 +6,7 @@ import { word } from "@overlord/core/vocab";
 import { useRouter } from "@tanstack/react-router";
 import { CircleAlertIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { focusingCite } from "@/components/cite/composerFocus";
 import { PageHeader } from "@/components/page/PageHeader";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { createPopoverHandle } from "@/components/ui/popover";
@@ -71,18 +72,24 @@ export function SessionChat({
     depths: transcriptDepths,
     predictions: useReading().suggest === "on",
   });
+  // Every way of citing into this chat (its own Cite, the dashboard, notes, artifacts, plugins) ends in its composer's box.
+  const focusingApi = useMemo(() => ({ cite: focusingCite(composerApi.cite) }), [composerApi]);
+  const focusingChannel = useMemo(
+    () => ({ ...citeChannel, cite: focusingCite(citeChannel.cite) }),
+    [citeChannel],
+  );
   // Outside the shell (a story, a test of the chat) there is no dock to cite into it.
   const dock = useDockOrNull();
   const registerCiteChannel = dock?.registerCiteChannel;
   const takeQueuedCites = dock?.takeQueuedCites;
   useEffect(() => {
-    const unregister = registerCiteChannel?.(session, citeChannel);
+    const unregister = registerCiteChannel?.(session, focusingChannel);
     // Notes cited from another page wait for this chat's composer.
     for (const { citation, queueKey } of takeQueuedCites?.(session) ?? []) {
-      citeChannel.cite(citation, queueKey);
+      focusingChannel.cite(citation, queueKey);
     }
     return unregister;
-  }, [registerCiteChannel, takeQueuedCites, session, citeChannel]);
+  }, [registerCiteChannel, takeQueuedCites, session, focusingChannel]);
   const [details, setDetails] = useChatDetails();
   // Each message sent brings the transcript back to its end.
   const [sends, setSends] = useState(0);
@@ -188,7 +195,7 @@ export function SessionChat({
           </AlertDescription>
         </Alert>
       )}
-      <ComposerContext value={composerApi}>
+      <ComposerContext value={focusingApi}>
         <Transcript
           // A thread of its own: switching sessions opens the new one at its end, following it.
           key={session}

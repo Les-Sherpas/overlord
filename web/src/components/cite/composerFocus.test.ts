@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { focusComposer, focusSend } from "./composerFocus";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { focusComposer, focusingCite, focusSend } from "./composerFocus";
 
 afterEach(() => {
   document.body.innerHTML = "";
