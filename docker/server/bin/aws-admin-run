@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# aws-admin-run: run something in the Sherpas AWS account as AdminAccessRole (MFA).
+#
+#   aws-admin-run ssm <instance-id|Name-tag> '<shell command>'   run a command on an EC2 instance via SSM send-command
+#   aws-admin-run exec -- <command...>                           run any command with the admin credentials in its env
+#   aws-admin-run env                                            print `export` lines (eval "$(aws-admin-run env)")
+#   aws-admin-run whoami                                         print the assumed-role ARN
+#
+# How it gets in: IAM user `loup` (access key + MFA OTP stored in 1Password item
+# "AWS - Sherpas - Loup") -> sts assume-role AdminAccessRole with the MFA serial.
+# Temporary credentials (1h) are cached in ~/.cache/aws-admin-run/env (mode 600)
+# and reused while more than 5 minutes remain, so repeated calls do not burn an OTP.
+# Nothing secret is ever printed.
+#
+# 1Password: uses $OP_SESSION_TOKEN, else the newest file in /tmp/.op-session/
+# (a session token handed over by the user), else `op`'s own auth (desktop app / signed-in shell).
+# Without 1Password: set all three of AWS_ADMIN_ACCESS_KEY_ID, AWS_ADMIN_SECRET_ACCESS_KEY and AWS_ADMIN_OTP (the
+# current MFA code) and `op` is not called. On an Overlord server an agent does that with
+#   with_credentials("aws-admin-run whoami", env=["AWS_ADMIN_ACCESS_KEY_ID=op://<vault>/<item>/id",
+#     "AWS_ADMIN_SECRET_ACCESS_KEY=op://<vault>/<item>/secret", "AWS_ADMIN_OTP=op://<vault>/<item>/one-time password"])
+# after a credential_grant of the item; later calls reuse the cached credentials for their hour.
+#
+# Overrides (env): AWS_ADMIN_ROLE (AdminAccessRole), AWS_ADMIN_OP_ITEM (item id), AWS_ADMIN_MFA_ARN,
+#                  AWS_ADMIN_REGION (eu-west-3), AWS_ADMIN_ACCOUNT (226016658082).
+#
+# The role is admin: it can change anything. Per the sherpas-infrastructure AGENTS.md, never
+# `terraform apply` with it (CI applies on merge); use it for SSM, break-glass reads and access management
+# (e.g. environments/aws/headscale/mesh-access.sh).
+
+# Vendored copy of Loup's dotfiles (Ephasme/dotfiles, chezmoi source dot_zsh-tools/bin/executable_aws-admin-run, commit 6dba560), the source of truth: keep the two in sync.
+set -euo pipefail
+
+account=${AWS_ADMIN_ACCOUNT:-226016658082}
+role=${AWS_ADMIN_ROLE:-AdminAccessRole}
+item=${AWS_ADMIN_OP_ITEM:-groj4kbktxxwkv5g5xwysbbs4e} # "AWS - Sherpas - Loup"
+mfa=${AWS_ADMIN_MFA_ARN:-arn:aws:iam::$account:mfa/1password}
+region=${AWS_ADMIN_REGION:-eu-west-3}
+cache_dir=${XDG_CACHE_HOME:-$HOME/.cache}/aws-admin-run
+cache_file=$cache_dir/env-$role
+
+die() { printf 'aws-admin-run: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
+
+op_args=()
+setup_op() {
+  if [ -n "${OP_SESSION_TOKEN:-}" ]; then
+    op_args=(--session "$OP_SESSION_TOKEN")
+  else
+    local f
+    f=$(ls -t /tmp/.op-session/* 2>/dev/null | head -n1 || true)
+    [ -n "$f" ] && op_args=(--session "$(cat "$f")")
+  fi
+}
+
+# cache file format: first line "# expires <epoch>", then export lines
+cache_valid() {
+  [ -f "$cache_file" ] || return 1
+  local exp
+  exp=$(sed -n '1s/^# expires //p' "$cache_file")
+  [ -n "$exp" ] && [ "$exp" -gt $(( $(date +%s) + 300 )) ]
+}
+
+login() {
+  command -v jq >/dev/null || die "jq not found"
+  local key secret code json
+  if [ -n "${AWS_ADMIN_ACCESS_KEY_ID:-}" ] && [ -n "${AWS_ADMIN_SECRET_ACCESS_KEY:-}" ] && [ -n "${AWS_ADMIN_OTP:-}" ]; then
+    key=$AWS_ADMIN_ACCESS_KEY_ID secret=$AWS_ADMIN_SECRET_ACCESS_KEY code=$AWS_ADMIN_OTP
+  else
+    command -v op >/dev/null || die "1Password CLI (op) not found, and AWS_ADMIN_ACCESS_KEY_ID/SECRET_ACCESS_KEY/OTP not all set"
+    setup_op
+    key=$(op item get "$item" "${op_args[@]}" --fields label=id --reveal) || die "cannot read 1Password item $item (session expired?)"
+    secret=$(op item get "$item" "${op_args[@]}" --fields label=secret --reveal)
+    code=$(op item get "$item" "${op_args[@]}" --otp)
+  fi
+  json=$(AWS_ACCESS_KEY_ID=$key AWS_SECRET_ACCESS_KEY=$secret AWS_SESSION_TOKEN= AWS_DEFAULT_REGION=$region \
+    env -u AWS_SESSION_TOKEN -u AWS_PROFILE aws sts assume-role \
+      --role-arn "arn:aws:iam::$account:role/$role" --role-session-name "${USER:-agent}-aws-admin-run" \
+      --serial-number "$mfa" --token-code "$code" --duration-seconds 3600 --output json) \
+    || die "assume-role $role failed (OTP window reused? wait 30s and retry)"
+  mkdir -p "$cache_dir"; chmod 700 "$cache_dir"
+  umask 077
+  jq -r '"# expires \(.Credentials.Expiration | sub("(\\.[0-9]+)?(Z|\\+00:00)$";"Z") | fromdateiso8601)\nexport AWS_ACCESS_KEY_ID=\(.Credentials.AccessKeyId)\nexport AWS_SECRET_ACCESS_KEY=\(.Credentials.SecretAccessKey)\nexport AWS_SESSION_TOKEN=\(.Credentials.SessionToken)\nexport AWS_DEFAULT_REGION='"$region"'\nexport AWS_REGION='"$region"'"' \
+    <<<"$json" > "$cache_file"
+  chmod 600 "$cache_file"
+}
+
+load() {
+  cache_valid || login
+  unset AWS_PROFILE AWS_ADMIN_ACCESS_KEY_ID AWS_ADMIN_SECRET_ACCESS_KEY AWS_ADMIN_OTP
+  # shellcheck disable=SC1090
+  . "$cache_file"
+}
+
+resolve_instance() {
+  local t=$1
+  case "$t" in i-*) printf '%s\n' "$t"; return;; esac
+  local ids n
+  ids=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=$t" Name=instance-state-name,Values=running \
+        --query 'Reservations[].Instances[].InstanceId' --output text)
+  n=$(wc -w <<<"$ids" | tr -d ' ')
+  [ "$n" -eq 1 ] || die "Name tag '$t' matched $n running instances (${ids:-none}); pass an instance id"
+  printf '%s\n' "$ids"
+}
+
+ssm_run() {
+  [ $# -eq 2 ] || usage
+  local id cmd_id st
+  id=$(resolve_instance "$1")
+  cmd_id=$(aws ssm send-command --instance-ids "$id" --document-name AWS-RunShellScript \
+    --parameters "$(jq -nc --arg c "$2" '{commands:[$c]}')" --query Command.CommandId --output text)
+  for _ in $(seq 1 150); do
+    st=$(aws ssm get-command-invocation --command-id "$cmd_id" --instance-id "$id" --query Status --output text 2>/dev/null || echo Pending)
+    case "$st" in Success|Failed|Cancelled|TimedOut) break;; esac
+    sleep 2
+  done
+  aws ssm get-command-invocation --command-id "$cmd_id" --instance-id "$id" \
+    --query StandardOutputContent --output text
+  err=$(aws ssm get-command-invocation --command-id "$cmd_id" --instance-id "$id" --query StandardErrorContent --output text)
+  [ -z "$err" ] || [ "$err" = None ] || printf '%s\n' "$err" >&2
+  [ "$st" = Success ] || die "command $cmd_id on $id ended $st"
+}
+
+[ $# -ge 1 ] || usage
+mode=$1; shift
+case "$mode" in
+  ssm)    load; ssm_run "$@" ;;
+  exec)   [ "${1:-}" = -- ] && shift; [ $# -ge 1 ] || usage; load; exec "$@" ;;
+  env)    cache_valid || login; grep '^export ' "$cache_file" ;;
+  whoami) load; aws sts get-caller-identity --query Arn --output text ;;
+  *)      usage ;;
+esac
