@@ -143,9 +143,13 @@ describe("overlord-mac-node up", () => {
   function socket(path: string): void {
     mkdirSync(join(path, ".."), { recursive: true });
     // Bound by a relative name: a unix socket path is limited to about 104 bytes, which a temp dir's can pass.
-    const made = spawnSync("python3", ["-c", "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])", basename(path)], {
-      cwd: dirname(path),
-    });
+    const made = spawnSync(
+      "python3",
+      ["-c", "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])", basename(path)],
+      {
+        cwd: dirname(path),
+      },
+    );
     expect(made.status).toBe(0);
   }
 
@@ -164,7 +168,10 @@ describe("overlord-mac-node up", () => {
       `OVERLORD_NODE_CENTRAL=https://c.example\nOVERLORD_NODE_SECRETIVE_SOCKET=${secretive}\n${config}`,
     );
     mkdirSync(share(), { recursive: true });
-    writeFileSync(join(share(), "images.env"), "OVERLORD_SERVER_IMAGE=r/overlord-server@sha256:00\n");
+    writeFileSync(
+      join(share(), "images.env"),
+      "OVERLORD_SERVER_IMAGE=r/overlord-server@sha256:00\n",
+    );
     writeFileSync(join(share(), "node.env"), "HUB_HOST=hub.tail.example\nHUB_PORT=8080\n");
     // This release's compose.yml, which `pull` installs (the route tests run against the real file).
     writeFileSync(join(share(), "compose.yml"), readFileSync(join(DIR, "compose.yml")));
