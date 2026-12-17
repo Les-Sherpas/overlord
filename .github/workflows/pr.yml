@@ -101,6 +101,12 @@ jobs:
         run: |
           . scripts/ci/linux-env-rust.sh
           just test
+      # The declaration eval's committed fixtures parse and name valid tools and cases; with a recorded baseline, the
+      # recorded answers still score no worse (no model call).
+      - name: just declare-eval --offline
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          just declare-eval --offline --max-drop 0
       # The one exception: oasdiff reads only the committed openapi.json and runs in seconds, so a contract break is
       # reported even when the build above failed.
       - name: oasdiff breaking against the merge base
