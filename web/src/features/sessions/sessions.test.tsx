@@ -1120,6 +1120,42 @@ describe("what a ticket waits on", () => {
     expect(screen.getByRole("region", { name: "Bust the asset cache" })).toBeTruthy();
   });
 
+  it("links the task a dependency waits on, and says a Blockers card in its words", async () => {
+    renderPanel(
+      withTickets(
+        {
+          "docs-sweep": {
+            waiting: {
+              detail: "Needs the migration first.",
+              kind: "blocker",
+              text: "pr-checks-done",
+            },
+          },
+        },
+        [
+          {
+            ...fixture.table.subjects[2],
+            created: "2027-01-15T08:00:09Z",
+            id: "N",
+            slug: "row-wrap",
+            title: "Wrap the row summary",
+            waiting: {
+              detail: "Needs the migration first.",
+              kind: "dep",
+              text: "Waits on cache-bust",
+              ticket: "cache-bust",
+            },
+            watcher: undefined,
+          },
+        ],
+      ),
+    );
+    const row = rowOf("Wrap the row summary");
+    await userEvent.click(within(row).getByRole("link", { name: /Waits on cache-bust/u }));
+    expect(screen.getByRole("region", { name: "Bust the asset cache" })).toBeTruthy();
+    expect(rowOf("Sweep the README").textContent).toContain("pr-checks-done");
+  });
+
   it("says it with its reason on the ticket's panel", async () => {
     renderPanel();
     await userEvent.click(within(table()).getByText("Sweep the README"));

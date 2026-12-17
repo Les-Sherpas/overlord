@@ -1,4 +1,10 @@
-import type { AskJson, NodeApproval, Snapshot, UserApproval } from "@overlord/api/client/types.gen";
+import type {
+  AskJson,
+  BlockerJson,
+  NodeApproval,
+  Snapshot,
+  UserApproval,
+} from "@overlord/api/client/types.gen";
 import { StreamStateContext } from "@overlord/api/shell/useChangeStream";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
@@ -9,6 +15,8 @@ import { useEffect } from "react";
 import { expect, fn, waitFor } from "storybook/test";
 import { HeaderEdgeContext, PAGE_MARGIN } from "@/components/page/PageHeader";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { BlockersButton } from "@/features/blockers/BlockersButton";
+import { BLOCKERS } from "@/features/blockers/fixtures";
 import { SessionChat } from "@/features/chat/SessionChat";
 import { DockFrame } from "@/features/dock/Dock";
 import { DockToggle } from "@/features/dock/DockToggle";
@@ -137,7 +145,12 @@ function Window({
           />
           <SidebarInset className="min-w-0 overflow-clip">
             <HeaderEdgeContext
-              value={{ bell: null, dockToggle: <DockToggle />, questions: <QuestionsButton /> }}
+              value={{
+                bell: null,
+                blockers: <BlockersButton />,
+                dockToggle: <DockToggle />,
+                questions: <QuestionsButton />,
+              }}
             >
               <DockFrame>
                 <div className="min-h-0 flex-1 overflow-y-auto" style={{ padding: PAGE_MARGIN }}>
@@ -261,6 +274,7 @@ export const OnAPhoneWithAModel: Story = {
 /** The home with what waits on the owner in place of the fixture's: the snapshot, the approvals, the node's. */
 function homeWith({
   asks = [],
+  blockers = [],
   stalled = [],
   approvals = [],
   nodeApprovals = [],
@@ -268,6 +282,7 @@ function homeWith({
   alarms = false,
 }: {
   readonly asks?: readonly AskJson[];
+  readonly blockers?: readonly BlockerJson[];
   readonly stalled?: readonly string[];
   readonly approvals?: readonly UserApproval[];
   readonly nodeApprovals?: readonly NodeApproval[];
@@ -277,6 +292,7 @@ function homeWith({
   const snapshot: Snapshot = snapshotOf({
     ...fixture,
     asks,
+    blockers,
     status: { ...fixture.status, main_bound: true },
     table: {
       ...fixture.table,
@@ -405,6 +421,7 @@ const EVERYTHING = {
   alarms: true,
   approvals: [ADMIN_MERGE, ranJustNow()],
   asks: [LONG_ASK, SHIP_IT],
+  blockers: BLOCKERS,
   nodeApprovals: [BREW],
   stalled: ["Ann", "Bob", "Cy"],
 } as const;

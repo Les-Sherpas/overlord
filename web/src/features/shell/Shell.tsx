@@ -14,6 +14,7 @@ import { RoutePending } from "@/components/RouteError";
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { AgentCounts } from "@/features/agentCounts/AgentCounts";
+import { BlockersButton } from "@/features/blockers/BlockersButton";
 import { CatFloorClaim, CatStripGate } from "@/features/cats/CatStripGate";
 import { DockFrame } from "@/features/dock/Dock";
 import { DockToggle } from "@/features/dock/DockToggle";
@@ -47,9 +48,10 @@ function CloseRailOnNavigate() {
 }
 
 /** The pages a phone's tab bar carries after the home; the rest are in the rail's sheet, which every page heads with. */
-/** What every page header draws at its outer edge: the notifications' bell on a phone, the Questions button and the dock's button. */
+/** What every page header draws at its outer edge: the notifications' bell on a phone, the Questions and Blockers buttons and the dock's button. */
 const HEADER_EDGE = {
   bell: <NotifyBell variant="header" />,
+  blockers: <BlockersButton />,
   dockToggle: <DockToggle />,
   questions: <QuestionsButton />,
 };

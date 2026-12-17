@@ -26,7 +26,13 @@ const ASKS: readonly AskJson[] = [
     slug: null,
     urgent: null,
   },
-  { ...(fixture.asks[0] as AskJson), call: null, created: ago(15) },
+  {
+    ...(fixture.asks[0] as AskJson),
+    call: null,
+    created: ago(15),
+    slug: "billing-v2",
+    urgent: "The release window closes at 18:00.",
+  },
 ];
 
 const MERGE: UserApproval = {
@@ -72,7 +78,9 @@ function api(
 /** A page head with the Questions button at its edge, as the shell draws it. */
 function Head() {
   return (
-    <HeaderEdgeContext value={{ bell: null, dockToggle: null, questions: <QuestionsButton /> }}>
+    <HeaderEdgeContext
+      value={{ bell: null, blockers: null, dockToggle: null, questions: <QuestionsButton /> }}
+    >
       <div className="h-96 overflow-hidden p-4">
         <PageHeader title="Tasks" />
       </div>

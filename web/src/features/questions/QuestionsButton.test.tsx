@@ -165,6 +165,38 @@ describe("the Questions list", () => {
     expect(age(1)?.className).not.toMatch(/text-warn/u);
   });
 
+  it("draws a red bar and the reason on an urgent ask, an amber bar past a day, and red wins", async () => {
+    snapshot = {
+      ...ASKING,
+      asks: ASKING.asks.map((a) =>
+        a.id === 3 ? { ...a, slug: "billing-v2", urgent: "The key expires at noon." } : a,
+      ),
+    };
+    renderButton();
+    const list = await openList();
+    const rows = within(list).getAllByRole("listitem");
+    // Row 0 is the two-day-old urgent ask: stale and urgent, so red.
+    expect(rows[0]?.getAttribute("data-bar")).toBe("danger");
+    expect(rows[0]?.textContent).toContain("Urgent: The key expires at noon.");
+    expect(rows[1]?.getAttribute("data-bar")).toBeNull();
+  });
+
+  it("draws the amber bar on a stale ask that is not urgent", async () => {
+    renderButton();
+    const list = await openList();
+    expect(within(list).getAllByRole("listitem")[0]?.getAttribute("data-bar")).toBe("warn");
+  });
+
+  it("names the worker and its ticket in the asker line", async () => {
+    snapshot = {
+      ...ASKING,
+      asks: ASKING.asks.map((a) => (a.id === 1 ? { ...a, slug: "fix-login" } : a)),
+    };
+    renderButton();
+    const list = await openList();
+    expect(within(list).getByText("Ann · fix-login")).toBeTruthy();
+  });
+
   it("answers a plain choice in one tap", async () => {
     renderButton();
     const list = await openList();
