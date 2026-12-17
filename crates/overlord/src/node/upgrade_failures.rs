@@ -1,5 +1,5 @@
 //! A node that did not move to the central's release: the central tells the host workspace's main session, once per
-//! failure its links heard of ([`Links::take_upgrade_failures`]).
+//! node, target release and failure detail its links heard of ([`Links::take_upgrade_failures`]).
 
 use overlord_core::Error;
 

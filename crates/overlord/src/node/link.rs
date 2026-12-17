@@ -162,8 +162,10 @@ struct NodeLink {
     sent: u64,
     /// The central's frames waiting for the node's `ack` or `error`, by `seq`; dropped with the connection.
     waiting: BTreeMap<u64, (FrameId, oneshot::Sender<Result<(), ErrorBody>>)>,
-    /// The last failed move to the central's release it reported, as `(version, at)`: told the main session once.
-    told_failure: Option<(String, u64)>,
+    /// The last failed move it reported that the main session was told of, as `(version, detail)`: a node retries on
+    /// every connection, so the same failure comes back with a new `at` after each reconnect and is told once. Cleared
+    /// when the node's running release changes.
+    told_failure: Option<(String, Option<String>)>,
 }
 
 /// A node's move to the central's release that failed, for the main session.
@@ -1294,6 +1296,7 @@ impl Links {
                     let behind = hello.caps.self_upgrade >= 1
                         && hello.version.as_deref() != Some(self.release.as_str());
                     if hello.version != link.hello.as_ref().and_then(|h| h.version.clone()) {
+                        link.told_failure = None;
                         tracing::info!(
                             "node {} runs {}; the central {}",
                             link.name,
@@ -1340,7 +1343,7 @@ impl Links {
                     .as_ref()
                     .filter(|u| u.state == NodeUpgradeState::Failed)
                 {
-                    let key = (failed.version.clone(), failed.at.to_bits());
+                    let key = (failed.version.clone(), failed.detail.clone());
                     if link.told_failure.as_ref() != Some(&key) {
                         tracing::warn!(
                             "node {}: its move to {} failed: {}",
