@@ -1358,6 +1358,18 @@ END;",
     // edit leaves it paused with `proposed_by` naming the session, until the user enables it. `schedule_runs` keeps what
     // each run of one dispatched (its ticket and session) or why it failed, the last 50 per schedule.
     &|c: &Connection| c.execute_batch(USER_SCHEDULES),
+    // 113: a task waits on another task (`overlord::store::task_deps`, docs/specs/2026-12-17-agent-idleness.md): one
+    // row per (waiter, target) pair, open while `resolved_ts` is null. The open rows are the dependency graph.
+    &|c: &Connection| c.execute_batch(TASK_DEPS),
+    // 114: what else a stopped task waits on, or why it cannot move (`overlord::store::blockers`): a card per named
+    // case, parked hold, refusing rule or broken fact, and the probes a `wait-<name>` card runs, one per name.
+    &|c: &Connection| c.execute_batch(BLOCKERS),
+    // 115: an ask names the ticket its asker held (`slug`, null for the main session) and why it is urgent (`urgent`).
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE asks ADD COLUMN slug TEXT; ALTER TABLE asks ADD COLUMN urgent TEXT;",
+        )
+    },
 ];
 
 /// Step 113's table.

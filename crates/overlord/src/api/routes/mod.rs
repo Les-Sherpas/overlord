@@ -5,6 +5,7 @@ pub mod actions;
 pub mod approvals;
 pub mod artifacts;
 pub mod auth;
+pub mod blockers;
 pub mod browser;
 pub mod chantiers;
 pub mod commands;

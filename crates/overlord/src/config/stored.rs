@@ -1707,6 +1707,73 @@ pub const STORED: &[StoredSpec] = &[
             int(LAVISH_KEEP_SECONDS, 1),
         )
     },
+    StoredSpec {
+        label: |_| "Rescue models: what a session that keeps stopping silently moves to".to_owned(),
+        note: |_| {
+            "A session that stops twice without declaring what it waits on is moved, for its ticket only, to the newest model matching the first available pattern (`*` matches anything). Empty: never moved; the user is told instead.".to_owned()
+        },
+        ..plain(
+            RESCUE_MODELS_SETTING,
+            Section::Supervision,
+            list_text(RESCUE_MODELS),
+        )
+    },
+    StoredSpec {
+        label: |_| "Undeclared stop: seconds of grace before its card".to_owned(),
+        note: |_| {
+            "A turn that ends with no question, link or card opens a broken-agent card after this long, so a wake already on its way lands first. 20 s.".to_owned()
+        },
+        ..plain(
+            GATE_GRACE_SETTING,
+            Section::Supervision,
+            int(GATE_GRACE_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Held review: minutes between two staleness checks".to_owned(),
+        note: |_| {
+            "A reviewer holding a review is checked this often; one idle, or with no tool call since the last check, is nudged. 15 min.".to_owned()
+        },
+        ..plain(
+            REVIEW_CHECK_SETTING,
+            Section::Supervision,
+            int(REVIEW_CHECK_MINUTES, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Held review: nudges before a broken-agent card".to_owned(),
+        note: |_| {
+            "A stale reviewer is nudged this many times; then its review becomes a broken-agent card on its ticket, or a host alert when it holds none. 3.".to_owned()
+        },
+        ..plain(
+            REVIEW_NUDGES_SETTING,
+            Section::Supervision,
+            int(REVIEW_NUDGES, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Probe: seconds a run may take".to_owned(),
+        note: |_| {
+            "A probe script still running this long is killed, and the run counts as broken. 60 s."
+                .to_owned()
+        },
+        ..plain(
+            PROBE_TIMEOUT_SETTING,
+            Section::Supervision,
+            int(PROBE_TIMEOUT_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Probe: broken runs in a row before its card shows broken".to_owned(),
+        note: |_| {
+            "A probe whose script fails to run (exit other than 0 or 1, or a timeout) this many times in a row shows broken on its card. 2.".to_owned()
+        },
+        ..plain(
+            PROBE_BROKEN_RUNS_SETTING,
+            Section::Supervision,
+            int(PROBE_BROKEN_RUNS, 1),
+        )
+    },
     flag_spec!(PanelFlag::Roles),
     flag_spec!(PanelFlag::Pins),
     flag_spec!(PanelFlag::Todos),

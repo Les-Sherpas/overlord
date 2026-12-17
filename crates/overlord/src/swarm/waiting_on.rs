@@ -21,7 +21,9 @@ use crate::pins::{PinKind, Store as Pins, UntilKind};
 use crate::reviewer::requests::{RequestState, open_merge_request};
 use crate::sha::short;
 use crate::store::asks::pending_asks;
+use crate::store::blockers::{BlockerKind, BlockerRow, open_all as open_cards};
 use crate::store::sessions::{GONE_SECONDS, read_session};
+use crate::store::task_deps::{DepRow, open_all as open_deps};
 use crate::store::tickets::{Ticket, open_of_session};
 use overlord_core::github::PrChecks;
 
@@ -245,6 +247,22 @@ struct Facts<'t> {
     deps: HashMap<String, DepRow>,
     /// Each ticket's oldest open Blockers card.
     cards: HashMap<String, BlockerRow>,
+}
+
+/// Each ticket's oldest open link and oldest open card, by slug.
+type OpenRecords = (HashMap<String, DepRow>, HashMap<String, BlockerRow>);
+
+/// The oldest open link and the oldest open card of every ticket, by slug.
+fn open_records(db: &Db, key: &str) -> Result<OpenRecords, Error> {
+    let mut deps = HashMap::new();
+    for d in open_deps(db, key)? {
+        deps.entry(d.slug.clone()).or_insert(d);
+    }
+    let mut cards = HashMap::new();
+    for c in open_cards(db, key)? {
+        cards.entry(c.slug.clone()).or_insert(c);
+    }
+    Ok((deps, cards))
 }
 
 /// Every open ticket's waiting fact, by slug. `tickets` is the workspace's ticket list (`store::tickets::list`).
@@ -1235,6 +1253,86 @@ mod tests {
             "never on the wire"
         );
         assert_eq!(waiting_on_one(&db, KEY, "missing", NOW).unwrap(), None);
+    }
+
+    #[test]
+    fn a_task_link_reads_as_a_dep_naming_its_target_and_beats_a_running_check() {
+        use crate::store::task_deps::{declare, resolve};
+
+        let db = fresh();
+        ticket(&db, "t", "A", Some("Ann"), 0.0);
+        ticket(&db, "u", "B", Some("Bob"), 1.0);
+        ticket(&db, "v", "C", Some("Orch"), 2.0);
+        checks(&db, "t", 7, Some(CheckState::Pending));
+        assert_eq!(of(&db, "t").kind, WaitingKind::CiRunning);
+        declare(
+            &db,
+            KEY,
+            "t",
+            "v",
+            "v ships the API t calls",
+            "Ann",
+            T0 + 5.0,
+        )
+        .unwrap();
+        declare(&db, KEY, "t", "u", "u renames it", "Ann", T0 + 6.0).unwrap();
+        let dep = of(&db, "t");
+        // The oldest open link wins.
+        assert_eq!(dep.kind, WaitingKind::Dep);
+        assert_eq!(dep.text, "Waits on v");
+        assert_eq!(dep.detail, "v ships the API t calls");
+        assert_eq!(dep.ticket.as_deref(), Some("v"));
+        assert_eq!(
+            waiting_on_one(&db, KEY, "t", NOW).unwrap().unwrap().kind,
+            WaitingKind::Dep
+        );
+        resolve(&db, KEY, "t", "v", "done:v", T0 + 7.0).unwrap();
+        assert_eq!(of(&db, "t").ticket.as_deref(), Some("u"));
+        resolve(&db, KEY, "t", "u", "done:u", T0 + 8.0).unwrap();
+        assert_eq!(of(&db, "t").kind, WaitingKind::CiRunning);
+    }
+
+    #[test]
+    fn a_blockers_card_reads_as_a_blocker_saying_its_case_or_kind() {
+        use crate::store::blockers::{BlockerKind, NewBlocker, clear, raise};
+
+        let db = fresh();
+        ticket(&db, "t", "A", Some("Ann"), 0.0);
+        let card = |kind, name: &str, prose: &str| {
+            raise(
+                &db,
+                KEY,
+                &NewBlocker {
+                    slug: "t",
+                    kind,
+                    name,
+                    target: None,
+                    prose,
+                    detail: None,
+                    owner: None,
+                    raised_by: "Ann",
+                    next_ts: None,
+                    every_s: None,
+                },
+                T0,
+            )
+            .unwrap()
+            .0
+        };
+        assert_eq!(of(&db, "t").kind, WaitingKind::Unknown);
+        let wait = card(BlockerKind::Wait, "node-online", "Waits for laptop.");
+        let on = of(&db, "t");
+        assert_eq!(
+            (on.kind, on.text.as_str(), on.detail.as_str()),
+            (
+                WaitingKind::Blocker,
+                "wait-node-online",
+                "Waits for laptop."
+            )
+        );
+        clear(&db, KEY, wait, "overlord", "online", T0 + 1.0).unwrap();
+        card(BlockerKind::Parked, "parked", "Parked until Friday.");
+        assert_eq!(of(&db, "t").text, "parked");
     }
 
     #[test]

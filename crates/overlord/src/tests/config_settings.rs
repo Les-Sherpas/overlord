@@ -1787,6 +1787,41 @@ fn config_set_refuses_a_secret_row_as_read_only_and_stores_nothing() {
 
 // ── the timeout policy ──────────────────────────────────────────────────────────────────────────────────────────────
 
+/// The idleness rows (docs/specs/2026-12-17-agent-idleness.md): counts and a list beside durations, so they are not
+/// timeout-policy rows (`TIMEOUT_STORED`), and have their own table.
+const IDLENESS_ROWS: [(&str, &str); 6] = [
+    ("idleness.gate-grace-seconds", "20"),
+    ("idleness.review-check-minutes", "15"),
+    ("idleness.review-nudges", "3"),
+    ("idleness.probe-timeout-seconds", "60"),
+    ("idleness.probe-broken-runs", "2"),
+    ("idleness.rescue-models", "deepseek*flash, glm*flash"),
+];
+
+#[test]
+fn the_idleness_rows_show_their_defaults_take_a_value_and_reset() {
+    let ws = Ws::new();
+    for (id, default) in IDLENESS_ROWS {
+        assert_eq!(ws.row(id).default.as_deref(), Some(default), "{id}");
+        assert_eq!(ws.row(id).section, Section::Supervision, "{id}");
+        let changed = if id == "idleness.rescue-models" {
+            "x*y"
+        } else {
+            "7"
+        };
+        ws.set(id, changed).unwrap();
+        assert_eq!(ws.row(id).value.as_deref(), Some(changed), "{id}");
+        assert_eq!(
+            ws.unset(id).unwrap().value.as_deref(),
+            Some(default),
+            "{id}"
+        );
+        if id != "idleness.rescue-models" {
+            assert!(ws.set(id, "0").is_err(), "{id} took 0");
+        }
+    }
+}
+
 /// The 23 timeout-policy rows stored per workspace, each with its code default in the unit its id names.
 pub(crate) const TIMEOUT_STORED: [(&str, i64); 23] = {
     use crate::config::stored::*;
