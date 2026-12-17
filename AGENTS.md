@@ -4,9 +4,11 @@ cuts a release from main and ships it (`release / please` finds a merged release
 it and `release / release-pr` opens the next one, then the build `release / deb`
 (a matrix: `overlord_X.Y.Z_amd64.deb` on ubuntu-22.04, `overlord_X.Y.Z_arm64.deb` on ubuntu-24.04-arm, each
 natively), attaching nothing; `release / publish` attaches its files only once it passed, then
-`release / servers`, which publishes the amd64 deb to apt.sherpas.com (`scripts/ci/linux-apt.sh`) and builds the amd64 server images
-from it, pushes them to private ECR and signs them with KMS `alias/overlord-release-signing`
-(`scripts/ci/linux-server-image.sh`)). The apt Release is signed by the credential broker's oracle, which holds the apt
+`release / servers`, which publishes the amd64 deb to apt.sherpas.com (`scripts/ci/linux-apt.sh`) and builds and pushes the amd64 server
+images, beside `release / server-arm64`, which builds and pushes the arm64 overlord-server on ubuntu-24.04-arm; `release /
+server-index` assembles overlord-server's linux/amd64 + linux/arm64 index, tags and signs every image with KMS
+`alias/overlord-release-signing` (`scripts/ci/linux-server-image.sh`), and `release / images` attaches their digests as
+the release's IMAGES asset). The apt Release is signed by the credential broker's oracle, which holds the apt
 key and signs only a tag pointing at the commit the job's OIDC token names, on main; its signatures are checked against
 the pinned `scripts/ci/sherpas-apt.asc`. No apt, AWS or tailnet key is a GitHub secret. A pull request whose every changed file matches one gate's paths skips that gate (the `changes` job
 computes them from the diff). A new push cancels the `pr` or `main` run on the previous head
@@ -22,12 +24,11 @@ the gate when a step holds the key otherwise or pins a stale hash: after editing
 
 Every secret lives in the GitHub environment `release`, never in the repository's secrets: it deploys from `main` and
 `v*` tags only, after Loup approves each job, so the workflow of a pushed branch gets none. Only the jobs that need a
-secret runs in it (`release / cut`), and a secret sits in the `env` of the one step that spends it, never a job's. `release / servers`
-holds no secret but runs in it too: its GitHub OIDC token, whose subject is
+secret runs in it (`release / cut`), and a secret sits in the `env` of the one step that spends it, never a job's. `release / servers`,
+`release / server-arm64` and `release / server-index` hold no secret but run in it too: their GitHub OIDC token, whose subject is
 `repo:Les-Sherpas@80389571/overlord@1494274056:environment:release` only in that environment, proves the credential broker's workload
 `overlord-release` (sesame's public listener, `SESAME_AUTH=github-actions`), which vends its AWS roles and read tokens.
-`scripts/gha-trust.test.ts` fails the gate when a job references a secret outside it or in its job `env`, when the
-release workflow restores a cache, and when a release job attaches files without attesting their build provenance. The rust gates run `cargo deny check advisories sources` (`deny.toml`). Everything else uses the workflow's own token, read-only by default, with a
+`scripts/gha-trust.test.ts` fails the gate when a job references a secret outside it or in its job `env`, when the release workflow restores a cache, and when a release job attaches files without attesting their build provenance. The rust gates run `cargo deny check advisories sources` (`deny.toml`). Everything else uses the workflow's own token, read-only by default, with a
 job-level `permissions` where a job writes (`release / release-pr` opens the release pull request with it, so the
 repository setting "Allow GitHub Actions to create and approve pull requests" stays on; `release / release-gates`
 dispatches `pr.yml` on its branch, since a pull request that token opens starts no workflow; `release / publish`

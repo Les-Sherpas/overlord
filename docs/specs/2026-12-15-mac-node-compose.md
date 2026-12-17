@@ -100,11 +100,11 @@ names `overlord-mac-node rollback`.
 
 The multi-arch image: release.yml builds the `overlord` deb for arm64 natively on `ubuntu-24.04-arm` beside the amd64
 one, and the Dockerfile pins every input for both architectures. The arm64 server image is built natively on
-`ubuntu-24.04-arm` too, in the `release` environment, by a job that fetches its own private inputs (a GitHub App read
-token from its mint step) and pushes by digest itself: Les-Sherpas/overlord is public, so no private file or image ever
-travels as a run artifact. An amd64 job then assembles the `v<X.Y.Z>`/`latest` index and signs and attests its digest.
-That job pair needs the broker's client on arm64, so it lands after Les-Sherpas/sesame publishes a multi-arch client
-(ticket `sesame-linux-arm64`); until then the release publishes the amd64 image as before. The chrome image stays amd64.
+`ubuntu-24.04-arm` too, in the `release` environment (job `server-arm64`), which fetches its own private inputs with
+sesame tokens (the sesame v0.1.13 client image is multi-arch) and pushes by digest itself: Les-Sherpas/overlord is
+public, so no private file or image ever travels as a run artifact. The job `server-index` then assembles the
+`v<X.Y.Z>`/`latest` index and signs and attests its digest (and each platform manifest's); the release's IMAGES asset
+lists the index digest. The chrome and ecluse images stay amd64.
 
 ## 5. Migration (per Mac, the native node untouched until the switch)
 

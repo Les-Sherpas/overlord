@@ -13,10 +13,10 @@ used, the first whose images release.yml's `servers` job built.
 1. sherpas-infrastructure: the ECR repositories `overlord-server`, `overlord-chrome`, the roles `image-push-overlord`,
    `overlord-signer`, `ecr-pull-overlord`, the KMS key `alias/overlord-release-signing` and the `overlord:publish`
    grants are merged and applied. The KMS key's public half is in overlord-ansible as `roles/stack/files/cosign.pub`.
-2. The release `$TAG` exists and the `release / servers` job of its release.yml run is green (it built, pushed and
-   signed `overlord-server` and `overlord-chrome`):
+2. The release `$TAG` exists and the `release / server-index` job of its release.yml run is green (it assembled, tagged
+   and signed `overlord-server`, `overlord-chrome` and `overlord-ecluse`):
    `GH_TOKEN=$(gh auth token -u loup-peluso) gh run list --repo Les-Sherpas/overlord --workflow release.yml --limit 3`,
-   then `gh run view <id> --repo Les-Sherpas/overlord --json jobs --jq '.jobs[]|select(.name|test("servers"))|[.name,.conclusion]'`
+   then `gh run view <id> --repo Les-Sherpas/overlord --json jobs --jq '.jobs[]|select(.name|test("server"))|[.name,.conclusion]'`
    prints `success`.
 3. overlord-ansible's `stack.yml` is merged, and so is `overlord_stack: true` in `host_vars/loup/vars.yml` (stack.yml
    refuses a host without it, site.yml refuses one with it); the laptop's overlord-ansible checkout has pulled main.
