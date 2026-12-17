@@ -764,6 +764,9 @@ the tools `plugin_check`, `plugin_lint` and `plugin_screenshot`.
 
 **Cards.** The `card` tool shows the user a title, an HTML body drawn in a sandboxed frame (`allow-scripts` only, CSP
 `default-src 'none'`, no network) and, from the main session only, 2 or 3 buttons the host draws outside the frame.
+The body is drawn on the app's theme: a base sheet of the current scheme's resolved tokens and font stacks, every rule
+under `:where()`, comes before the card's HTML, so unstyled HTML looks native and the card's own `<style>` wins; a theme
+change is posted to the frame without reloading it, and the frame is as tall as its content (capped, then it scrolls).
 The click reaches the main session as a message, `[ask <call>] Card "<title>": the user chose "<label>" (<id>).`. A
 worker's cards are display-only: no buttons, no answer (decisions D27).
 
