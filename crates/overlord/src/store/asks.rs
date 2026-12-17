@@ -1,7 +1,7 @@
 //! Asks to the user, kept until answered. Three kinds share the table:
 //! - `tool`: a session's own `ask` tool, which returns at once. The tool keeps it
-//!   through `overlord ask raise` ([`raise_tool_ask`]); its answer reaches the main session as a message ([`tool_answer_text`]).
-//!   A child's exit leaves it pending: the answer goes to whichever child the main session runs then. Her move to another
+//!   through `overlord ask raise` ([`raise_tool_ask`]); its answer reaches the asking session as a message ([`tool_answer_text`]).
+//!   A child's exit leaves it pending: the answer goes to whichever child the asker runs then. A main session's move to another
 //!   session leaves it `gone` ([`gone_tool_asks`]). A session holds at most one open `tool` ask: raising a new one
 //!   closes the older as `superseded`, which no answer settles any more.
 //! - `form`: the agent's native, blocking form, which overlordd's supervisor adds when a child raises it; a child's
