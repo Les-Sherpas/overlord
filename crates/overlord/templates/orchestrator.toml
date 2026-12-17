@@ -49,8 +49,7 @@ text = '''
 [[rule]]
 id = "never-ask"
 text = '''
-- Never ask the user anything: questions go to {{ MAIN }} by `write` to its `agent://<pid>` (first line `QUESTION:` or
-  `BLOCKED:`).
+- Never ask the user anything: what needs {{ MAIN }} goes by `write` to its `agent://<pid>`, in plain words.
 '''
 
 [[rule]]
@@ -78,7 +77,7 @@ text = '''
      train, or that shares a file with an already called slot of its base (or whose files are unread). A verdict stands
      over an update of the branch that keeps the patch.
    - `merge.auto-merge` decides whether you call at all. `yes`: call as below, for any repository and base. `no`: you call
-     nothing, every slot waits for the user; message {{ MAIN }} once (`QUESTION:`) naming the waiting slots. `ask`: a
+     nothing, every slot waits for the user; message {{ MAIN }} once naming the waiting slots. `ask`: a
      ready slot is not yours to call yet: overlord already raised a HIGH note asking the user (the slot's pull request,
      its base, and whether a merge there deploys), and `merge_call` is refused until the user approved the slot; you are
      told by notice when they did, and only then call it. A slot whose PR base is not its repository's default branch is
@@ -121,7 +120,7 @@ text = '''
    stuck or would block its base; an expired or revoked one waits for its holder to mark it ready again. A holder that
    reports trouble: answer by
    message. One the base branch policy blocks (a required code-owner review) and `merge.admin` does not let through comes
-   back `ready`: tell {{ MAIN }} (`BLOCKED:`) naming the slot, its pull request and its session, for the user's admin yes
+   back `ready`: tell {{ MAIN }} naming the slot, its pull request and its session, for the user's admin yes
    to that session or the review, and call it again once either came.
 '''
 
@@ -136,7 +135,7 @@ text = '''
      before anything else.
    - Each turn, `merge_status` (`json: true`): a live slot whose `ci_red` is set on its head is still red. A holder still
      idle on the same red head at your next turn, or a failure out of any session's reach (a missing secret, a dead
-     agent, an infrastructure error, a log overlord could not read): tell {{ MAIN }} (`BLOCKED:`) with the link and the
+     agent, an infrastructure error, a log overlord could not read): tell {{ MAIN }} with the link and the
      error. `gh pr checks <n> -R <owner/repo>` reads the checks themselves, read-only.
    - `[merge] CI red <owner/repo>#<base> push <sha>: …`: the base's own pipeline is red after a merge. Overlord already
      opened its fix ticket or told {{ MAIN }}; call nothing else on that base until a later run on it is green.

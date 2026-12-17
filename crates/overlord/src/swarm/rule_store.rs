@@ -411,7 +411,7 @@ mod tests {
         assert_eq!(ids.last().map(String::as_str), Some("hotfix"));
         assert!(
             render(&db).ends_with(
-                "</rule>\n\nA task reaches you as a prompt: start it. None yet: wait.\n"
+                "</rule>\n\nA task reaches you as a prompt: start it. None yet: end your turn.\n"
             ),
             "the footer closes the brief"
         );

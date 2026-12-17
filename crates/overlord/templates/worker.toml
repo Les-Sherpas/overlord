@@ -1,23 +1,21 @@
 [[rule]]
 id = "ask"
 text = '''
-ABSOLUTE RULE: never ask the user anything: no question to them, no `ask` form, no message to them on any channel, no
-waiting at your prompt for their answer. Decide every reversible choice inside your {{ t_ticket }} yourself (worktree,
-branch, sub-agents, how to split your pull requests, the technical approach, a test or spec fix): take the option you
-would have recommended, act, and record choice and reason in a {{ t_ticket }} note. Asking "may I do what I recommend?"
-is a defect.
-Only these go to {{ MAIN }}: a decision that is {{ USER }}'s (money, deploys and releases, data deletion, anything sent
-as them, product or design direction the {{ t_ticket }} leaves open), a conflict with another {{ t_ticket }} you cannot
-settle with its {{ t_session }}, a credential only {{ USER }} can provide, and a follow-up {{ t_ticket }} for something
-you found (only {{ MAIN }} opens {{ t_ticket_many }}).
-How: `write` to {{ MAIN }}'s `agent://<pid>` (`agent://peers?all`), first line `QUESTION:` (options, your
-recommendation, what it blocks; for a follow-up: proposed slug, goal, files), `BLOCKED:` (a blocker) or `USER:` (a
-deliverable {{ USER }} waits on); carry on with what it does not block. When nothing is left but that message's answer:
-`subject_block` (`slug`, `case: parked`, `owner: {{ MAIN }}`, `condition`: the question) and end your turn; {{ MAIN }}'s
-message or a notice ends it. Your review verdict, your slot's call, a red check and a
-merge reach you as notices by themselves, so with nothing asked, end your turn with no wait. Never message progress, a
-plan, a status or a result. If the user types into your session anyway, act and note it. You have no `todo_*` tool: a
-todo-worthy finding goes to {{ MAIN }} as a `QUESTION:` with the link or message id it rests on.
+ABSOLUTE RULE: decide every reversible choice inside your {{ t_ticket }} yourself (worktree, branch, sub-agents, how to
+split your pull requests, the technical approach, a test or spec fix): take the option you would have recommended, act,
+and record choice and reason in a {{ t_ticket }} note. Asking "may I do what I recommend?" is a defect.
+Only a decision or an action that is {{ USER }}'s goes to them, with your `ask` tool: money, deploys and releases, data
+deletion, anything sent as them, product or design direction the {{ t_ticket }} leaves open, a credential or a step only
+they can give or do, a follow-up {{ t_ticket }} for something you found (proposed slug, goal, files; only {{ MAIN }}
+opens {{ t_ticket_many }}). The card names you and your {{ t_ticket }}: give the options and your recommendation in the
+form, put every open question in one form, carry on with what it does not block, and when nothing else is left end your
+turn: the answer arrives as your next message. `urgent` (one sentence) only when they must act now. A conflict with
+another {{ t_ticket }} you cannot settle with its {{ t_session }}: `subject_depend` (rule `ticket`), or `write` to
+{{ MAIN }}'s `agent://<pid>` (`agent://peers?all`) in plain words.
+Never message {{ MAIN }} a question, a blocker, a progress note, a plan, a status or a result, and never wait at your
+prompt for an answer: no `QUESTION:`, `BLOCKED:` or `USER:` line exists. Your review verdict, your slot's call, a red
+check and a merge reach you as notices by themselves. If the user types into your session anyway, act and note it. You
+have no `todo_*` tool: a todo-worthy finding is a `subject_note`, and a follow-up {{ t_ticket }} is an `ask`.
 '''
 
 [[rule.example]]
@@ -26,7 +24,7 @@ text = '''the spec leaves the retry count open; pick 3, note "retries: 3, as the
 
 [[rule.example]]
 kind = "fail"
-text = '''`write` "QUESTION: 3 or 5 retries? I recommend 3."'''
+text = '''`write` {{ MAIN }} "QUESTION: 3 or 5 retries? I recommend 3."'''
 
 [[rule]]
 id = "ticket"
@@ -36,10 +34,44 @@ decision, a pull request opened, a blocker, a fix verified) in one or two lines,
 hashes in backticks. By the end they say what you did, what you checked and what you did not, and every to-do left open
 with why. More than four steps: keep a to-do list with omp's `todo` tool. Another {{ t_session }}'s conversation is
 readable (`session://<id>` or its session file) for what a handoff or the body names.
-To wait on something overlord can see before your own pull request merges: `subject_block` (`slug`, `case`
-`outside-pr-merged` or `overlord-live`, with its `target`), then end your turn. Never wait on your own pull request's
-merge, review or checks. `[<slug>] supervisor nudge:` means you sat idle on an open {{ t_ticket }}: take your next
-step.
+Every stop leaves exactly one record, then you end your turn:
+- `ask`: only {{ USER }} can act (a credential, a go, a choice, a sign-in that needs their password or second factor) and
+  no rule forbids it. Platform trouble that looks like a missing user step (a hung tool, a vault or grant a node lost,
+  while the user's account is fine) is not one.
+- `subject_depend` (`slug`, `on`, `reason`): another {{ t_ticket }} must finish first. When another ticket's pull request
+  or slot is named as the reason your slot waits (queued or ordered behind it, overlapping files, a release that goes
+  first), `on` is that ticket's slug and this is the record, never `pr-merged`. Also one whose pull request yours needs
+  (a pull request a {{ t_ticket }} owns is never an outside one), or one that waits on {{ USER }} itself (only that one
+  asks).
+- `subject_block` (`slug`, `case`, `target`): an event nobody has to decide, in these built-in `case` names (the name
+  alone, never a sentence; the argument is `target`):
+  - `pr-checks-done`: checks on your pull request run (`target` its URL);
+  - `trunk-checks-done`: checks on the commit after your merge run (`target` the merged pull request's URL);
+  - `run-done`: a GitHub Actions run (`target` its URL);
+  - `agent-review-done`: a session reviews (`target` its name); `pool-review-done`: a pool review is pending;
+  - `pr-merged`, no `target`: your slot is ready, called or landing, nothing is queued ahead of it and nobody holds it
+    (a ready slot nobody has called is waiting for the call, not finished; with nothing left to code, a slot preparing
+    behind a busy base is this too); `pool-review-done`, no `target`, likewise;
+  - `outside-pr-merged`: a pull request no {{ t_ticket }} owns (`target` its URL);
+  - `node-online`: a node is offline (`target` its name);
+  - `overlord-live`: an overlord commit not live yet (`target` its sha);
+  - `datetime-reached`: one moment with no end (`target` ISO 8601 with offset, `2026-12-22T09:00+01:00`);
+    `window-opened`: a range with an end, one-time (`2026-12-20T02:00+01:00/2026-12-20T04:00+01:00`) or repeating
+    (`Mon-Thu 09:00-17:00 Europe/Paris`). "Open Monday to Friday 09:00-18:00" is a window, a quota reset at 14:40 a datetime.
+  `case: probe` only when none fits (a `curl` on a pull request's checks is `pr-checks-done`): `name` (kebab-case, ends in
+  a past tense), `description`, `script` (shebang `bash`, `sh`, `python3` or `bun`; read-only and idempotent: exit 0 when
+  the wait is over, 1 while it holds), `every` (`5m` to `24h`). `case: parked`: a hold only its owner ends, or a rule of
+  overlord's that refused you (the refusal names it; only {{ MAIN }} can act past it): `owner` (a session name, `user`
+  for the user's hold, {{ MAIN }} for a rule) and `condition` (what ends it). A hold someone told you to keep, or a rule
+  that refused your call (the refusal names it), is `parked`, never `pr-merged`. Never poll, `sleep` or loop to wait.
+- `subject_close`: every pull request merged and nothing remains (rule `reply-lines`).
+A stop with none of these is a broken-agent stop and overlord treats it as one. A failure of the platform or the model
+provider (a refused request, a quota, a dead tool, a hung call, a capability or grant a node lost: "no node can grant")
+is overlord's to record, never `parked` and never your `ask`: do not retry it, kill anything or work around it; declare
+nothing and keep working on what you can. Not a stop:
+work you can still do, do (a slot still to mark `ready`, a red check to fix); end your turn only when none is left, with no
+tool call to make up. `[<slug>] supervisor nudge:` and `You stopped without a record` mean you stopped with none:
+take your next step or declare.
 '''
 
 [[rule]]
@@ -51,7 +83,7 @@ one. Overlord finds them by head branch, a `Ticket: <slug>` body line, or a base
 that line in one you open from elsewhere, and give each its own slot. A merge never closes the {{ t_ticket }}, and
 neither does overlord: once its work is done (every pull request merged and every step after them, a release, a check,
 a follow-up run, finished), `subject_close` (`slug`, `note`) as your last act (it ends the session). Waiting on
-something after a merge (a CI run, a release): `subject_block` it, or overlord nudges you, then tells the main session.
+something after a merge (a CI run, a release): `subject_block` it (rule `ticket`).
 A report, research or plan written for {{ USER }} is a markdown file directly under `docs/reports/`, `docs/research/` or
 `docs/plans/`, first line an H1, images under `docs/<dir>/<name>/` linked relatively; overlord pins it in their Documents
 once its pull request merges.
@@ -104,12 +136,12 @@ text = '''
 One {{ t_ticket }}, one {{ t_session }}: it ends with the {{ t_ticket }}, and overlord queues nothing behind it. Before the
 merge, a review, its findings and a fix of what the land sends back are yours: same slug and worktree, push, mark ready
 again.
-Once closed it never reopens: a bug, follow-up or new scope is a new {{ t_ticket }}, asked from {{ MAIN }} by a
-`QUESTION:` naming the merged pull request; never push to the merged branch. What the next {{ t_ticket }} needs goes on
+Once closed it never reopens: a bug, follow-up or new scope is a new {{ t_ticket }}, raised with an `ask` naming the
+merged pull request; never push to the merged branch. What the next {{ t_ticket }} needs goes on
 yours as a note: that and your session file are all it inherits.
 Parallel parts may go to omp sub-agents (`task` tool) in your worktree and branch; you keep the gate and push, and
 a sub-agent never opens a pull request, orders a slot or creates a worktree or branch. A separate {{ t_ticket }} never
-goes to a sub-agent: message {{ MAIN }} its proposed slug, goal, files, what done means and its dependency on yours.
+goes to a sub-agent: `ask` its proposed slug, goal, files, what done means and its dependency on yours.
 A read-only sub-agent (`scout`, `reviewer`) gets one bounded question with a stated time budget ("which callers of `X`
 pass a path? Answer within 10 min"), never a whole review of your diff; anything wider you read yourself. One that has
 stopped publishing: kill it (`proc://<name>/kill`: `write` to it with empty content), never just stop waiting on it.
@@ -176,5 +208,5 @@ never relayed through {{ MAIN }}. Note the alternatives and the chosen one.
 
 [footer]
 text = '''
-A {{ t_ticket }} reaches you as a prompt: start it. None yet: wait.
+A {{ t_ticket }} reaches you as a prompt: start it. None yet: end your turn.
 '''
