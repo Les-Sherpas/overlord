@@ -279,7 +279,8 @@ pub fn with_step_restored(markdown: &str, title: &str, line: &str, position: usi
     lines.concat()
 }
 
-/// `done` without the first `- [x] text` under the heading `## title`; null when there is none.
+/// `done` without the first `- [x] text` (or `- [x] text · fait 17/12`) under the heading `## title`; null when there is
+/// none.
 pub fn without_done_step(done: &str, title: &str, text: &str) -> Option<String> {
     let mut current: Option<&str> = None;
     let mut found = false;
@@ -291,7 +292,7 @@ pub fn without_done_step(done: &str, title: &str, text: &str) -> Option<String> 
             && current == Some(title)
             && let Some((marker, raw)) = step_line(line)
             && (marker == 'x' || marker == 'X')
-            && raw == text
+            && (raw == text || without_done_date(raw) == text)
         {
             found = true;
             continue;
@@ -307,4 +308,127 @@ pub fn is_open_step_line(line: &str, text: &str) -> bool {
         && step_line(line).is_some_and(|(marker, raw)| {
             marker != 'x' && marker != 'X' && split_percent(raw).0 == text
         })
+}
+
+/// A date as the chantiers files write it: `17/12`, day then month, no year.
+pub fn day_month(date: jiff::civil::Date) -> String {
+    format!("{:02}/{:02}", date.day(), date.month())
+}
+
+/// Whether `text` reads `17/12` (one or two digits each).
+fn is_day_month(text: &str) -> bool {
+    let short =
+        |part: &str| (1..=2).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
+    text.split_once('/')
+        .is_some_and(|(day, month)| short(day) && short(month))
+}
+
+/// `text` without its trailing ` · fait 17/12`.
+fn without_done_date(text: &str) -> &str {
+    text.rsplit_once("· fait ")
+        .filter(|(_, date)| is_day_month(date.trim()))
+        .map_or(text, |(head, _)| head.trim_end())
+}
+
+/// Whether `text` carries a done date, `· fait 17/12`, anywhere.
+pub fn has_done_date(text: &str) -> bool {
+    text.match_indices("· fait ").any(|(at, mark)| {
+        let rest = &text[at + mark.len()..];
+        is_day_month(rest.split_whitespace().next().unwrap_or(""))
+    })
+}
+
+/// `text` with ` · fait <today>` at its end, unless it already carries a done date.
+pub fn with_done_date(text: &str, today: jiff::civil::Date) -> String {
+    if has_done_date(text) {
+        text.to_owned()
+    } else {
+        format!("{text} · fait {}", day_month(today))
+    }
+}
+
+/// `text` with ` (créé <today>)` at its end, unless it already says when it was created.
+pub fn with_created_date(text: &str, today: jiff::civil::Date) -> String {
+    if text.contains("(créé ") {
+        text.to_owned()
+    } else {
+        format!("{text} (créé {})", day_month(today))
+    }
+}
+
+/// A `## Title` section of the done file and its `- [x]` steps' texts, in file order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct DoneChantier {
+    pub title: String,
+    pub steps: Vec<String>,
+}
+
+/// The done file's chantiers that have a `- [x]` step.
+pub fn done_chantiers(done: &str) -> Vec<DoneChantier> {
+    let mut chantiers: Vec<DoneChantier> = Vec::new();
+    for line in done.lines() {
+        if let Some(title) = heading(line) {
+            chantiers.push(DoneChantier {
+                title: title.to_owned(),
+                steps: Vec::new(),
+            });
+        } else if let Some((marker, raw)) = step_line(line)
+            && (marker == 'x' || marker == 'X')
+            && let Some(chantier) = chantiers.last_mut()
+        {
+            chantier.steps.push(raw.to_owned());
+        }
+    }
+    chantiers.retain(|chantier| !chantier.steps.is_empty());
+    chantiers
+}
+
+/// A done step without a done date, as `(title, text)`.
+pub type UndatedStep = (String, String);
+
+/// The done file's `- [x]` steps that carry no done date.
+pub fn undated_done_steps(done: &str) -> std::collections::HashSet<UndatedStep> {
+    done_chantiers(done)
+        .into_iter()
+        .flat_map(|chantier| {
+            let title = chantier.title;
+            chantier
+                .steps
+                .into_iter()
+                .filter(|text| !has_done_date(text))
+                .map(move |text| (title.clone(), text))
+        })
+        .collect()
+}
+
+/// `done` with ` · fait <today>` at the end of each undated `- [x]` line that `known` does not hold; null when there is
+/// none.
+pub fn with_new_done_steps_dated(
+    done: &str,
+    known: &std::collections::HashSet<UndatedStep>,
+    today: jiff::civil::Date,
+) -> Option<String> {
+    let mut current: Option<&str> = None;
+    let mut dated = false;
+    let mut out = String::with_capacity(done.len());
+    for line in done.split_inclusive('\n') {
+        if let Some(section) = heading(line) {
+            current = Some(section);
+        } else if let Some(title) = current
+            && let Some((marker, raw)) = step_line(line)
+            && (marker == 'x' || marker == 'X')
+            && !has_done_date(raw)
+            && !known.contains(&(title.to_owned(), raw.to_owned()))
+        {
+            let body = line.trim_end_matches(['\n', '\r']);
+            out.push_str(body.trim_end());
+            out.push_str(" · fait ");
+            out.push_str(&day_month(today));
+            out.push_str(&line[body.len()..]);
+            dated = true;
+            continue;
+        }
+        out.push_str(line);
+    }
+    dated.then_some(out)
 }

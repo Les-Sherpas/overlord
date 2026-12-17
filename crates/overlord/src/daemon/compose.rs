@@ -275,7 +275,10 @@ fn boot_passes(rt: &Runtime) -> BootPasses {
             Box::new(crate::vigie::reconcile::LinksPass::default()),
         ),
         (P::Pins, Box::new(crate::pins_pass::PinsPass::new(ex()))),
-        (P::Chantiers, Box::new(crate::chantiers::ChantiersPass)),
+        (
+            P::Chantiers,
+            Box::new(crate::chantiers::ChantiersPass::default()),
+        ),
         (
             P::McpLogins,
             Box::new(crate::mcp_auth::McpLoginsPass::new(ex())),

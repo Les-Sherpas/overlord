@@ -113,7 +113,9 @@ function unrouted(call: Call): Response {
       chantiers: [],
       configured: false,
       default_section: "To do",
+      done: [],
       titles: [],
+      week_start: "wednesday",
     });
   }
   if (call.method === "GET" && call.path === "/api/approvals") {

@@ -274,6 +274,8 @@ pub const CHAT_NOTICES: &str = "chat.internal-notices";
 pub const CHANTIERS_FILE: &str = "chantiers.file";
 pub const CHANTIERS_DONE_FILE: &str = "chantiers.done-file";
 pub const CHANTIERS_DEFAULT_SECTION: &str = "chantiers.default-section";
+/// The day the weekly's weeks start on (`crate::chantiers::week_start`).
+pub const CHANTIERS_WEEK_START: &str = "chantiers.week-start";
 /// The workspace's kill switch for plugin screens (`crate::plugins::shown`).
 pub const PLUGINS_ENABLED: &str = "plugins.enabled";
 
@@ -1420,6 +1422,21 @@ pub const STORED: &[StoredSpec] = &[
                 .to_owned()
         },
         ..plain(CHANTIERS_DEFAULT_SECTION, Section::Panel, section_text())
+    },
+    StoredSpec {
+        label: |_| "Chantiers weekly: week starts on".to_owned(),
+        note: |_| {
+            "The dashboard's Weekly card lists the chantiers in progress and the steps done in a week, by their ` · fait 17/12`. A week runs from this day to the same day a week later: a step done on that day counts in the week that ends on it, so the week shown on the day of your weekly is the one just finished."
+                .to_owned()
+        },
+        ..plain(
+            CHANTIERS_WEEK_START,
+            Section::Panel,
+            choice(
+                crate::chantiers::DEFAULT_WEEK_START,
+                crate::chantiers::WEEKDAYS,
+            ),
+        )
     },
     // The timeout policy's rows: their section draws each among the rows of its tab.
     StoredSpec {

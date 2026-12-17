@@ -245,6 +245,7 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
             id("chantiers.file"),
             id("chantiers.done-file"),
             id("chantiers.default-section"),
+            id("chantiers.week-start"),
             adv("panel.interval"),
             adv("pins.note-ttl-days"),
             adv("pins.doc-ttl-days"),

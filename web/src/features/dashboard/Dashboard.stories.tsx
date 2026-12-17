@@ -6,6 +6,11 @@ import { DockHost, withDock } from "../../../.storybook/dock";
 import { Dashboard } from "./Dashboard";
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+/** `17/12` for the day `days` back, as the done file dates a step. */
+const doneAgo = (days: number) => {
+  const d = new Date(Date.now() - days * 86_400_000);
+  return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
+};
 
 /** The fixture's tickets, spread over the week so This week has bars, and one stuck so Tasks names it. */
 const SUBJECTS = fixture.table.subjects.map((s, i) => ({
@@ -86,7 +91,19 @@ const CHANTIERS = {
   ],
   configured: true,
   default_section: "To do",
+  done: [
+    {
+      steps: [
+        `Move the blog to the new domain [ticket:blog-move] · fait ${doneAgo(0)}`,
+        `Pick the new hosting · fait ${doneAgo(30)}`,
+        "Write the migration plan",
+      ],
+      title: "Website",
+    },
+    { steps: [`Send the February issue · fait ${doneAgo(1)}`], title: "Newsletter" },
+  ],
   titles: ["Website", "Newsletter"],
+  week_start: "wednesday",
 };
 
 const PLUGINS_OFF = { ...REFERENCE_VIEW, plugins: [] };

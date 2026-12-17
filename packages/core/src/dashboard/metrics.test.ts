@@ -75,7 +75,9 @@ describe("the dashboard's numbers", () => {
       chantiers: [{ steps: [step], title: "SEO" }],
       configured: true,
       default_section: "To do",
+      done: [{ steps: ["b · fait 15/01"], title: "SEO" }],
       titles: ["SEO"],
+      week_start: "wednesday",
     };
     const cards = dashboardCards(SNAPSHOT, [], NOW, view);
     expect(cards[0]?.item).toEqual({
@@ -88,5 +90,9 @@ describe("the dashboard's numbers", () => {
       dashboardCards(SNAPSHOT, [], NOW, v).map((c) => c.item.ref);
     expect(refs({ ...view, configured: false })).not.toContain("chantiers");
     expect(refs({ ...view, chantiers: [] })).toContain("chantiers");
+    expect(cards.find((c) => c.item.ref === "weekly")?.item.facts).toEqual([
+      "done this week, SEO: b",
+    ]);
+    expect(refs({ ...view, error: "No such file" })).not.toContain("weekly");
   });
 });

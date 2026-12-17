@@ -13,7 +13,7 @@ use crate::api::gate::{audited, read};
 use crate::api::http::{ApiError, Call, Reply, Shared, Target, ok};
 use crate::api::schema::{self, Project};
 use crate::chantiers::{
-    ChantiersView, add_step, default_section, files, finish_step, restore_step, view,
+    ChantiersView, add_step, default_section, files, finish_step, restore_step, today, view,
 };
 use crate::store::workspaces::assert_workspace;
 
@@ -87,7 +87,7 @@ async fn chantiers_read(
     params(Project),
     request_body(content = ChantierDoneBody),
     responses(
-        (status = 200, description = "The step's line moved from the chantiers file to the done file under the same title; the chantiers left, as `GET /chantiers` answers", body = ChantiersView),
+        (status = 200, description = "The step's line moved from the chantiers file to the done file under the same title, ending ` · fait 17/12` (today); the chantiers left, as `GET /chantiers` answers", body = ChantiersView),
         (status = 400, description = "The query or the body does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 409, description = "The caller is not the user's web session, no such workspace, the two files are not set, or the step is no longer in the file", body = schema::Error)
@@ -106,7 +106,7 @@ async fn chantier_done(
         files(&db, &project, &home)?
     }
     .ok_or_else(|| Error::refused("set chantiers.file and chantiers.done-file to tick a step"))?;
-    finish_step(&files, &body.chantier, &body.text)?;
+    finish_step(&files, &body.chantier, &body.text, today())?;
     ok(view(&call.deps.db(), &project, &home))
 }
 
@@ -150,7 +150,7 @@ async fn chantier_undone(
     params(Project),
     request_body(content = ChantierAddBody),
     responses(
-        (status = 200, description = "`- [ ] text` added after the last step of the chantier (its heading added when missing); the chantiers as `GET /chantiers` answers", body = ChantiersView),
+        (status = 200, description = "`- [ ] text (créé 17/12)`, dated today, added after the last step of the chantier (its heading added when missing); the chantiers as `GET /chantiers` answers", body = ChantiersView),
         (status = 400, description = "The query or the body does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 409, description = "The caller is not the user's web session, no such workspace, the two files are not set, or the text or title is not one line", body = schema::Error)
@@ -175,6 +175,7 @@ async fn chantier_add(
         &files,
         body.chantier.as_deref().unwrap_or(&section),
         &body.text,
+        today(),
     )?;
     ok(view(&call.deps.db(), &project, &home))
 }

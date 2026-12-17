@@ -22,6 +22,7 @@ import { SCREEN_ICONS } from "@/features/plugins/screenIcons";
 import { Card } from "./Card";
 import { ChantiersCard } from "./ChantiersCard";
 import { ChromeContext, GAP_REM, ROW_UNIT_REM, useGridGestures } from "./gridChrome";
+import { WeeklyCard } from "./WeeklyCard";
 
 /** One part of a bar or legend: its count, its words and the `-core` tone its square takes. */
 type Part = { readonly count: number; readonly label: string; readonly tone: string };
@@ -268,6 +269,8 @@ function CardOf({
       return <TasksCard card={card} mix={card.mix} project={project} vocab={vocab} />;
     case "week":
       return <WeekCard card={card} days={card.days} />;
+    case "weekly":
+      return <WeeklyCard card={card} />;
     case "merge":
       return <MergeCard card={card} mix={card.mix} />;
     case "chantiers":
