@@ -418,7 +418,8 @@ mod tests {
         m.fetch(None, "main", &[1, 2]).await.unwrap();
         let tip = m.rev("origin/main").await.unwrap();
         assert_eq!(m.rev("refs/ecluse/pr/1").await.unwrap(), h1);
-        let Squash::Commit { sha: c1, tree: t1 } = m.squash(&tip, &h1, "one").await.unwrap() else {
+        let Squash::Commit { sha: c1, tree: t1 } = m.squash(&tip, &h1, &tip, "one").await.unwrap()
+        else {
             panic!("pr 1 merges")
         };
         assert_eq!(
