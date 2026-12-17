@@ -72,5 +72,5 @@ export function turnsOfEntries(entries: readonly TranscriptEntry[]) {
 }
 
 export function outlineOfEntries(entries: readonly TranscriptEntry[]): Outline {
-  return outlineOf(turnsOfEntries(entries), () => false);
+  return outlineOf(turnsOfEntries(entries));
 }

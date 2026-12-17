@@ -168,13 +168,10 @@ function described(entry: TranscriptEntry): { readonly kind: NavKind; readonly t
 }
 
 /**
- * The outline of `turns`, as the transcript draws them: `hidden` says which of the user's messages draw nothing (an answer
- * an ask's card shows). What comes before the user's first message is a section titled "Start".
+ * The outline of `turns`, as the transcript draws them. What comes before the user's first message is a section titled
+ * "Start".
  */
-export function outlineOf(
-  turns: readonly Turn[],
-  hidden: (entry: TranscriptEntry) => boolean,
-): Outline {
+export function outlineOf(turns: readonly Turn[]): Outline {
   const lines: NavLine[] = [];
   const sections: NavLine[] = [];
   const marks: NavMark[] = [];
@@ -198,9 +195,6 @@ export function outlineOf(
     if (turn.kind === "one") {
       const { entry } = turn.row;
       if (entry.role === "user") {
-        if (hidden(entry)) {
-          continue;
-        }
         const { kind, title } = described(entry);
         open({ key: turn.row.key, kind, ref: refOf(entry), title });
         marks.push({ key: turn.row.key, kind, section: sections.length - 1 });

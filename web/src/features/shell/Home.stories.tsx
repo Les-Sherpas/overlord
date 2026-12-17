@@ -412,3 +412,95 @@ export const OnAPhoneEverythingAtOnce: Story = homeWith(EVERYTHING);
 
 /** At the desk with everything at once, the Questions list one tap away: rule one's case at the desk. */
 export const AtTheDeskEverythingAtOnce: Story = homeWith({ ...EVERYTHING, phone: false });
+
+const APT_CARD = {
+  actions: [
+    { danger: false, default: true, id: "fix", label: "Fix it" },
+    { danger: false, default: false, id: "later", label: "Later" },
+  ],
+  body: "<p>The apt publish step timed out twice this week, both times on the upload of the arm64 deb.</p><ul><li>Raise the step's timeout from 10 to 20 minutes</li><li>Retry the upload once before failing</li></ul>",
+  id: "apt-timeout",
+  title: "Fix the OMP apt publish timeout?",
+};
+
+const PANEL_CARD = {
+  actions: [
+    { danger: false, default: true, id: "install", label: "Install" },
+    { danger: false, default: false, id: "revise", label: "Revise" },
+    { danger: true, default: false, id: "drop", label: "Drop it" },
+  ],
+  body: "<h3>Tasks panel v2</h3><p>One row per open task: its title, its slot and what it waits on, the oldest first.</p><table><tr><th>Task</th><th>Waits on</th></tr><tr><td>apt-timeout</td><td>review</td></tr><tr><td>card-body-theme</td><td>CI</td></tr></table>",
+  id: "tasks-panel",
+  title: "Install the Tasks panel v2?",
+};
+
+/** A `card` call as the transcript holds it. */
+function cardEntry(call: string, card: typeof APT_CARD, at: number) {
+  return {
+    action_card: card,
+    at,
+    call: { id: call, name: "card" },
+    id: null,
+    key: `card:${call}`,
+    role: "card",
+    text: card.title,
+    ts: null,
+  };
+}
+
+/** The pending row of the Tasks panel card, as the snapshot lists it: its buttons as a form, and the card. */
+const PANEL_ASK: AskJson = {
+  call: "toolu_panel",
+  card: PANEL_CARD,
+  created: ASKED,
+  html: '<form><fieldset><legend>Install the Tasks panel v2?</legend><label><input type="radio" name="action" value="install" checked> Install</label><label><input type="radio" name="action" value="revise"> Revise</label><label><input type="radio" name="action" value="drop"> Drop it</label></fieldset><label>Note (optional) <textarea name="note"></textarea></label></form>',
+  id: 5,
+  session: "Lead",
+};
+
+const CARD_ENTRIES = [
+  ...ENTRIES,
+  say(
+    "assistant",
+    "assistant:3",
+    "The OMP apt publish timed out again on the arm64 deb.",
+    START + 400_000,
+  ),
+  cardEntry("toolu_apt", APT_CARD, START + 401_000),
+  say(
+    "user",
+    "user:3",
+    '[ask toolu_apt] Card "Fix the OMP apt publish timeout?": the user chose "Fix it" (fix).',
+    START + 460_000,
+  ),
+  say(
+    "assistant",
+    "assistant:4",
+    "On it: the timeout goes to 20 minutes with one retry. Meanwhile the Tasks panel v2 is built.",
+    START + 470_000,
+  ),
+  cardEntry("toolu_panel", PANEL_CARD, START + 480_000),
+];
+
+/** The main session's chat after two cards with buttons: one answered, one waiting in the Questions list. */
+function withCards(phone: boolean): Story {
+  const base = homeWith({ asks: [PANEL_ASK], phone });
+  return {
+    ...base,
+    parameters: {
+      api: {
+        ...base.parameters?.["api"],
+        "GET /api/sessions/Lead/transcript": {
+          ...meta.parameters.api["GET /api/sessions/Lead/transcript"],
+          entries: CARD_ENTRIES,
+        },
+      },
+    },
+  };
+}
+
+/** At the desk, after two cards: the chat shows the conversation, the cards wait in the Questions list. */
+export const AtTheDeskWithCards: Story = withCards(false);
+
+/** On a phone, after two cards. */
+export const OnAPhoneWithCards: Story = withCards(true);
