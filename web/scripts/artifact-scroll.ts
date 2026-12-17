@@ -6,11 +6,13 @@
  * takes no wheel, key or touch, so it never scrolls. Exits non-zero naming every case whose page did not move.
  */
 import process from "node:process";
-import { chromium, type Frame, type Page } from "playwright";
+import { type CDPSession, chromium, type Frame, type Page } from "playwright";
 import { serveStorybook } from "./serveStorybook";
 
 /** How far each gesture asks the page to move, in CSS pixels: well under the long page's height. */
 const STEP_PX = 600;
+/** The moves a swipe is cut into: a finger drags, it does not jump. */
+const SWIPE_STEPS = 12;
 
 type Size = { readonly name: string; readonly width: number; readonly height: number };
 const DESKS: readonly Size[] = [
@@ -64,18 +66,32 @@ async function desk(page: Page): Promise<string[]> {
   return out;
 }
 
+/** A finger down at (x, y) that drags up by `STEP_PX` in `SWIPE_STEPS` moves, then lifts. */
+async function swipe(cdp: CDPSession, x: number, y: number): Promise<void> {
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", at: number) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      touchPoints: type === "touchEnd" ? [] : [{ x, y: at }],
+      type,
+    });
+  await touch("touchStart", y);
+  for (let step = 1; step <= SWIPE_STEPS; step++) {
+    await touch("touchMove", y - (STEP_PX * step) / SWIPE_STEPS);
+  }
+  await touch("touchEnd", y);
+}
+
 async function phone(page: Page): Promise<string[]> {
   const { frame, x, y } = await artifactFrame(page);
   const cdp = await page.context().newCDPSession(page);
-  const swiped = await movedBy(frame, async () => {
-    await cdp.send("Input.synthesizeScrollGesture", {
-      gestureSourceType: "touch",
-      x,
-      y,
-      yDistance: -STEP_PX,
-    });
-  });
-  return swiped === 0 ? ["a finger's swipe over the frame did not scroll its page"] : [];
+  const swiped = await movedBy(frame, () => swipe(cdp, x, y));
+  if (swiped > 0) {
+    return [];
+  }
+  const hit = await page.evaluate(
+    ([px, py]) => document.elementFromPoint(px as number, py as number)?.outerHTML.slice(0, 160),
+    [x, y],
+  );
+  return [`a finger's swipe at (${x}, ${y}) did not scroll its page; the point shows ${hit}`];
 }
 
 async function main(dir: string): Promise<number> {
