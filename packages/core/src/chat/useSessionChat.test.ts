@@ -33,6 +33,8 @@ const FORM: AskJson = {
   html: "<form><p>Ship it?</p></form>",
   id: 1,
   session: "Ann",
+  slug: null,
+  urgent: null,
 };
 /** An ask whose call her conversation draws. */
 const DRAWN: AskJson = { ...FORM, call: "c1", id: 2 };

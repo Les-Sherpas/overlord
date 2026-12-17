@@ -2617,6 +2617,215 @@
         ]
       }
     },
+    "/api/blockers/{id}/clear": {
+      "post": {
+        "tags": [
+          "blockers"
+        ],
+        "responses": {
+          "200": {
+            "description": "The card ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Cleared"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace or card",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's signed-in panel, or the card already ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/task-deps/clear": {
+      "post": {
+        "tags": [
+          "blockers"
+        ],
+        "responses": {
+          "200": {
+            "description": "The link ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Cleared"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's signed-in panel, or no such open link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DepBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/sessions/{id}/models": {
       "get": {
         "tags": [
@@ -18612,7 +18821,9 @@
           "call",
           "created",
           "html",
-          "id"
+          "id",
+          "slug",
+          "urgent"
         ],
         "properties": {
           "session": {
@@ -18638,6 +18849,20 @@
           },
           "card": {
             "$ref": "#/components/schemas/ActionCard"
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ticket the asker held when it asked; null for the main session."
+          },
+          "urgent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the asker marked it urgent; null when it is not."
           }
         }
       },
@@ -18861,6 +19086,98 @@
           },
           "baseMoved": {
             "type": "boolean"
+          }
+        }
+      },
+      "BlockerJson": {
+        "type": "object",
+        "description": "One entry of the Blockers list: a `blockers` card, or an open `task_deps` link drawn as a blue card.",
+        "required": [
+          "id",
+          "kind",
+          "tone",
+          "slug",
+          "session",
+          "name",
+          "target",
+          "prose",
+          "detail",
+          "owner",
+          "raised_by",
+          "raised",
+          "probe",
+          "rung"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "`B12` for a card, `D:<slug>:<on_slug>` for a link."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`wait-task` (a link), `wait`, `parked`, `rule`, `broken-infra` or `broken-agent`."
+          },
+          "tone": {
+            "type": "string",
+            "description": "`info` (blue), `warn` (amber) or `danger` (red)."
+          },
+          "slug": {
+            "type": "string",
+            "description": "The task held."
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its session; null when it has none."
+          },
+          "name": {
+            "type": "string",
+            "description": "`wait-pr-checks-done`, `parked`, the rule id, the cause, or `wait-task`."
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prose": {
+            "type": "string"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "raised_by": {
+            "type": "string"
+          },
+          "raised": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "probe": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProbeJson",
+                "description": "The probe a `wait-<name>` card runs."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rung": {
+            "type": "integer",
+            "description": "The broken-agent ladder step reached, 0 to 3."
           }
         }
       },
@@ -19448,6 +19765,22 @@
         },
         "additionalProperties": false
       },
+      "Cleared": {
+        "type": "object",
+        "description": "What clearing answers: the card's id (`B12`) or the link's (`D:<slug>:<on_slug>`), as the snapshot names it.",
+        "required": [
+          "id",
+          "cleared"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "cleared": {
+            "$ref": "#/components/schemas/True"
+          }
+        }
+      },
       "Commands": {
         "type": "object",
         "description": "The slash commands the agent lists, passed through: the keys it adds beside `commands` are kept.",
@@ -19866,6 +20199,24 @@
             "enum": [
               true
             ]
+          }
+        }
+      },
+      "DepBody": {
+        "type": "object",
+        "description": "The body of `POST /task-deps/clear`: the link to end.",
+        "required": [
+          "slug",
+          "on_slug"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string",
+            "minLength": 1
+          },
+          "on_slug": {
+            "type": "string",
+            "minLength": 1
           }
         }
       },
@@ -23808,6 +24159,7 @@
         "description": "What the panel draws from (`panelRead`): the table (closed tickets included), status, the crons, the workspace's\nwords and its sessions' pending asks. The parts that fail read null, as their own failed verbs used to.",
         "required": [
           "asks",
+          "blockers",
           "coordinators",
           "researchers",
           "sections",
@@ -23827,6 +24179,13 @@
               "$ref": "#/components/schemas/AskJson"
             },
             "description": "The pending forms of every session, oldest first."
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockerJson"
+            },
+            "description": "Every open Blockers card and task link, oldest first."
           },
           "coordinators": {
             "type": "boolean"
@@ -26530,6 +26889,43 @@
           }
         },
         "additionalProperties": false
+      },
+      "ProbeJson": {
+        "type": "object",
+        "description": "A probe as its card shows it: what it is for, its script, how often it ran and whether it runs at all.",
+        "required": [
+          "name",
+          "description",
+          "script",
+          "checks",
+          "broken",
+          "next"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "script": {
+            "type": "string"
+          },
+          "checks": {
+            "type": "integer"
+          },
+          "broken": {
+            "type": "boolean",
+            "description": "Its last runs failed to run: `idleness.probe-broken-runs` in a row."
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339; null when no run is due."
+          }
+        }
       },
       "ProblemKindV1": {
         "type": "string",
@@ -34069,6 +34465,8 @@
           "starting",
           "ask",
           "question",
+          "dep",
+          "blocker",
           "wait",
           "ci_failing",
           "merge_awaits_user",

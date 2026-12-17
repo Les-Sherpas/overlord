@@ -121,6 +121,10 @@ pub struct AskRow {
     pub answered_ts: Option<f64>,
     pub answer: Option<String>,
     pub answered_by: Option<String>,
+    /// The ticket the asker held when it asked; none for the main session.
+    pub slug: Option<String>,
+    /// Why the asker marked it urgent; none when it is not.
+    pub urgent: Option<String>,
 }
 
 impl AskRow {
@@ -163,10 +167,16 @@ pub struct AskJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub card: Option<ActionCard>,
+    /// The ticket the asker held when it asked; null for the main session.
+    #[schema(required = true)]
+    pub slug: Option<String>,
+    /// Why the asker marked it urgent; null when it is not.
+    #[schema(required = true)]
+    pub urgent: Option<String>,
 }
 
-const COLUMNS: &str =
-    "id, session, pid, request, html, created_ts, state, kind, answered_ts, answer, answered_by";
+const COLUMNS: &str = "id, session, pid, request, html, created_ts, state, kind, answered_ts, answer, answered_by, \
+                       slug, urgent";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<AskRow> {
     let state: String = r.get(6)?;
@@ -189,6 +199,8 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<AskRow> {
         answered_ts: r.get(8)?,
         answer: r.get(9)?,
         answered_by: r.get(10)?,
+        slug: r.get(11)?,
+        urgent: r.get(12)?,
     })
 }
 
@@ -272,6 +284,8 @@ pub fn pending_ask_json(db: &Db, sessions: &[String]) -> Result<Vec<AskJson>, Er
                 session: a.session,
                 created: iso(Some(a.created_ts)),
                 id: a.id,
+                slug: a.slug,
+                urgent: a.urgent,
             }
         })
         .collect())

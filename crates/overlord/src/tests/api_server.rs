@@ -271,6 +271,7 @@ async fn snapshot_is_the_panel_read_plus_dismissals() {
     keys.sort_unstable();
     let mut want = vec![
         "asks",
+        "blockers",
         "coordinators",
         "crons",
         "dismissed",
@@ -1449,7 +1450,7 @@ async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a
         .json();
     assert_eq!(
         snap["asks"],
-        json!([{ "session": "Lead", "call": "toolu_1", "created": "2027-01-15T08:00:00Z", "html": html, "id": id }])
+        json!([{ "session": "Lead", "call": "toolu_1", "created": "2027-01-15T08:00:00Z", "html": html, "id": id, "slug": null, "urgent": null }])
     );
     let browser = As::Session(sign_in(&f.open_db(), now));
     let answer = |body: Value| {

@@ -21,6 +21,8 @@ const ask = (id: number, session: string, label: string): AskJson => ({
   html: `<form><label>${label} <input type="text" name="note"></label></form>`,
   id,
   session,
+  slug: null,
+  urgent: null,
 });
 const ANN = ask(1, "Ann", "Ann's note");
 const BOB = ask(2, "Bob", "Bob's note");

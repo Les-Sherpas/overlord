@@ -11,6 +11,8 @@ const ASK: AskJson = {
   html: "<form><p>Ship it?</p></form>",
   id: 1,
   session: "Ann",
+  slug: null,
+  urgent: null,
 };
 
 afterEach(cleanup);

@@ -22,6 +22,7 @@ use crate::config::row::{PANEL_INTERVAL_DEFAULT, PanelFlag, USAGE_RESET_DEFAULT,
 use crate::config::stored::USAGE_RESET;
 use crate::cron::index::listing;
 use crate::cron::row::ScheduleRow;
+use crate::idleness::json::{BlockerJson, blockers_json};
 use crate::session_files::entry::{Entry, as_entry, entry_ts, message_of, object_of, tail_lines};
 use crate::store::asks::{AskJson, pending_ask_json};
 use crate::store::sessions::{ListOptions, list_sessions, main_session, standing_sessions};
@@ -50,6 +51,8 @@ pub enum UsageReset {
 pub struct PanelRead {
     /// The pending forms of every session, oldest first.
     pub asks: Vec<AskJson>,
+    /// Every open Blockers card and task link, oldest first.
+    pub blockers: Vec<BlockerJson>,
     pub coordinators: bool,
     pub researchers: bool,
     #[schema(value_type = BTreeMap<String, bool>)]
@@ -76,6 +79,7 @@ pub async fn panel_read(s: &Swarm, key: &str, now: f64) -> Result<PanelRead, Err
     let crons;
     let main_session_file;
     let asks;
+    let blockers;
     let sections;
     let todos_on;
     let interval;
@@ -90,6 +94,7 @@ pub async fn panel_read(s: &Swarm, key: &str, now: f64) -> Result<PanelRead, Err
         );
         sessions.extend(standing_sessions(&db, key)?.into_iter().map(|a| a.name));
         asks = pending_ask_json(&db, &sessions)?;
+        blockers = blockers_json(&db, key, now)?;
         // The to-dos show only while Vigie, their only store, is on: its switch is the to-do section's master.
         todos_on = crate::vigie::config::enabled(&s.env).unwrap_or(false);
         sections = sections_of(&db, key, todos_on)?;
@@ -115,6 +120,7 @@ pub async fn panel_read(s: &Swarm, key: &str, now: f64) -> Result<PanelRead, Err
     };
     Ok(PanelRead {
         asks,
+        blockers,
         coordinators: false,
         researchers: false,
         sections,

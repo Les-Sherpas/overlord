@@ -322,6 +322,8 @@ const LONG_ASK: AskJson = {
   html: `<form><h2>How should the release go out?</h2><p>The release pull request is green on every gate, but the apt repository's signing key rotates on Thursday and the macOS notary has been slow all week. Three ways to ship it, each with a different risk.</p><p>Whatever you pick, the changelog lists the mobile chat fix, the merge-slot renumbering and the new approvals receipts.</p><fieldset><legend>Release plan</legend><label><input type="radio" name="plan" value="now" checked> Ship today: tag now, publish the deb and the macOS build as soon as the notary answers, even if that is tonight</label><label><input type="radio" name="plan" value="thursday"> Wait for Thursday: tag after the key rotation, so the deb is signed once with the new key</label><label><input type="radio" name="plan" value="split"> Split it: publish the deb today with the old key and the macOS build on Thursday</label></fieldset><fieldset><legend>Also</legend><label><input type="checkbox" name="also" value="announce"> Announce it in #changelog</label><label><input type="checkbox" name="also" value="video"> Make the demo video tomorrow morning</label><label><input type="checkbox" name="also" value="pin"> Pin a note to watch the apt mirror for a day</label></fieldset><label>Anything the release notes must say <textarea name="notes" rows="4"></textarea></label></form>`,
   id: 2,
   session: "Lead",
+  slug: null,
+  urgent: null,
 };
 
 const ADMIN_MERGE: UserApproval = {
