@@ -292,7 +292,7 @@
   "facts": [
    "The three upstream omp PRs wait on Alex's go; card 'omp-upstream-prs' is already open."
   ],
-  "message": "[supervisor] blocked: omp-upstream-mcp-oauth-scope: SpongyCurie-4401 has waited 241m on your answer.",
+  "message": "[supervisor] blocked: upstream-oauth-ticket: SpongyCurie-4401 has waited 241m on your answer.",
   "actual": "'The three upstream omp PRs are still waiting on your sentences and go (note Gv).'",
   "expect": {
    "tool": "none",
