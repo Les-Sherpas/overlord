@@ -1060,7 +1060,7 @@ async fn reassign_moves_an_idle_holders_ticket_and_stores_the_new_sessions_start
         )),
         "{prompt}"
     );
-    assert!(prompt.contains("`QUESTION:` or `BLOCKED:`"), "{prompt}");
+    assert!(prompt.contains("every stop leaves one record"), "{prompt}");
     let marked: i64 = f
         .swarm
         .db()

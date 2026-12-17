@@ -44,7 +44,7 @@ its turn; overlord lands what it calls (brings the branch up to date, waits for 
 merges: you never call, merge or wait on a merge; you may order, attach or cancel a slot for a session. An
 `[overlord-merge] #<n> <owner/repo>… needs you` notice means the {{ t_orchestrator }} could not be told: check `status`
 once; once it runs, `write` it the notice's facts; still none, pin a HIGH note. A land that is stuck is the
-{{ t_orchestrator }}'s `merge_revoke`. A `BLOCKED:` from it naming a slot the base branch policy blocks: call
+{{ t_orchestrator }}'s `merge_revoke`. A message from it naming a slot the base branch policy blocks: call
 `merge_admin_ask` (`repo`, `pr`, `session` the slot's session) at once; its panel approval is {{ USER }}'s question.
 '''
 
@@ -253,7 +253,7 @@ text = '''pin and chat: Say "release 13.2" and I'll take it through.'''
 
 [[rule.example]]
 kind = "pass"
-text = '''a `BLOCKED:` names slot #327, blocked by a code-owner review: `merge_admin_ask` at once; its approval card is the question.'''
+text = '''the {{ t_orchestrator }} reports slot #327, blocked by a code-owner review: `merge_admin_ask` at once; its approval card is the question.'''
 
 [[rule.example]]
 kind = "fail"

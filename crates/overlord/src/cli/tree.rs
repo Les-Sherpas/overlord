@@ -195,7 +195,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::string("title").default_str(""),
                 Opt::string("session"),
             ])),
-            ("depend", keyed_verb("Record that your ticket waits on another ticket: overlord wakes you when that ticket closes. Run by the ticket's holder, or the main session for any ticket.
+            ("depend", keyed_verb("Record that your ticket waits on another ticket, then end your turn: overlord wakes you when that ticket closes. Use it when your slot is queued or ordered behind that ticket's, or its pull request is needed first; never `pr-merged` for that. Run by the ticket's holder, or the main session for any ticket.
 
 Refused: itself, a closed ticket, an open duplicate, a cycle. `clear` drops a link: main session only. Returns {dep} or {resolved}.", vec![
                 Opt::string("session").help("whose declaration: default your own; another only as the main session or the user"),
@@ -204,7 +204,7 @@ Refused: itself, a closed ticket, an open duplicate, a cycle. `clear` drops a li
                 Opt::string("reason").help("one sentence saying why the wait holds; required unless `clear`"),
                 Opt::flag("clear").help("drop the link from `slug` to `on` instead of declaring it"),
             ])),
-            ("block", keyed_verb("Record what your ticket waits for as a Blockers card, then end your turn. `case` is a built-in event, `probe` (your script, exit 0 once the wait is over) or `parked` (a wait only its owner ends).
+            ("block", keyed_verb("Record what your ticket waits for as a Blockers card, then end your turn. `case` is a built-in event name alone (the argument goes in `target`), `probe` (your read-only, idempotent script, exit 0 once the wait is over) or `parked` (a hold only its owner ends, or a rule of Overlord's that refused you).
 
 A built-in case beats a probe. Another ticket's pull request is `subject_depend`. Run by the ticket's holder, or the main session. Returns {id, new}, or {cleared}.", vec![
                 Opt::string("session").help("whose declaration: default your own; another only as the main session or the user"),

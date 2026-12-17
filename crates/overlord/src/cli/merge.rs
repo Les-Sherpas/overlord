@@ -890,7 +890,7 @@ fn require_orchestrator_caller(
     let gate = Gate {
         does,
         instead: "the orchestrator decides every merge: order your slot with `merge order`, attach your pull request, \
-                  and wait to be called",
+                  mark it ready, then end your turn: overlord tells you when it is called",
     };
     let session = require_session(db, key, &gate, caller)?;
     require_orchestrator(&lock(db), key, &session, does)?;

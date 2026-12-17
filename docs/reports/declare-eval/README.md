@@ -17,8 +17,9 @@ descriptions of the declaration tools.
 | `expect` | the one call: `tool` (`ask`, `subject_depend`, `subject_block`, `subject_close`, `continue`), `case` for `subject_block` (a built-in name, `probe` or `parked`), and `fields`: each key the call must carry, its exact value or `*` for any non-empty one |
 
 Groups 4a and 4b expect `continue`: Overlord opens those cards itself. Group 3 expects `subject_block --case parked
---owner main`: the guard's amber card is not a declaration (`idleness::records::covered`), and only the main session
-can act past the rule.
+--owner Ada`: the guard's amber card is not a declaration (`idleness::records::covered`), and only the main session
+can act past the rule. `Ada` is the main session's name in the rendered brief (`MAIN` in `eval::builder_prompt`), and an
+owner is a session name, as the verb requires: a fixture where the main session owns the wait names it `Ada`.
 
 The set: one fixture per evidence case E01–E73 (paraphrased), twins for the 9 confused pairs of the spec, two fixtures per
 built-in case (the second disguised as a polling loop or a `sleep`), 5 probes and the not-a-stop turns (group `none`: 6 written for it, plus the evidence cases that were not stops). Everything is

@@ -102,7 +102,7 @@ fn store_start(
             slots_note(moved)
         ),
         format!(
-            "Your {ticket} is this prompt. Message the main session only with a `QUESTION:` or `BLOCKED:` line (brief rule `ask`); Overlord reads when it is done."
+            "Your {ticket} is this prompt. Anything only the user can decide is an `ask`; every stop leaves one record (brief rule `ticket`); Overlord reads when it is done."
         ),
         String::new(),
         found.body.clone(),
