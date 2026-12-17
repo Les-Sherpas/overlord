@@ -54,6 +54,7 @@ flowchart LR
   F --> G2[G2 supervisor]
   F --> U[U web]
   F --> E[E eval]
+  V --> E
   V --> R1[R1 retire subject_wait]
   Q --> R1
   W --> R1
@@ -67,7 +68,7 @@ flowchart LR
 | Wave | Slices, in parallel | Starts when |
 |---|---|---|
 | 1 | F | now |
-| 2 | V, Q, W, G1, G2, U, E | F merged |
+| 2 | V, Q, W, G1, G2, U, E | F merged. E starts with the others but merges after V (see slice E) |
 | 3 | R1 | every wave-2 slice merged |
 | 4 | R2 | R1 merged |
 
@@ -83,17 +84,20 @@ flowchart LR
 | `crates/overlord/src/daemon/boot.rs`, `daemon/compose.rs` | W (2), R1 (3) | **#261** (`compose.rs`) |
 | `crates/overlord/src/cli/tree.rs`, `cli/access.rs`, `cli/tools.rs`, `cli/mod.rs` | V (2), R1 (3), R2 (4) | — |
 | `crates/overlord/src/store/asks.rs` | F (1), Q (2) | — |
+| `crates/overlord/src/tests/api_server.rs` | F (1: the `asks` JSON at line 1451), Q (2) | — |
+| `crates/overlord/src/tests/passes/pass_wiring.rs` | G1 (2), R1 (3) | — |
 | `crates/overlord/src/swarm/reconcile.rs` | G1 (2), R1 (3) | — |
 | `crates/overlord/src/supervisor/tickets.rs`, `supervisor/stagnation.rs`, `supervisor/pass.rs`, `supervisor/push.rs` | G2 (2), R1 (3), R2 (4: texts only) | — |
 | `crates/overlord/src/idleness/mod.rs` | F (1) only | — |
 | `crates/overlord/src/idleness/readers.rs`, `idleness/engine.rs` | W (2), R1 (3) | — |
 | `crates/overlord/src/cli/block.rs` | V (2), R1 (3) | — |
 | `crates/overlord/src/tests/mod.rs` | F (1), R1 (3) | — |
+| `crates/overlord/src/session_host.rs` | G1 (2) | — |
 | `crates/overlord/templates/*.toml` | R2 (4) | — |
 | `docs/reports/declare-eval/fixtures.json` | E (2), R2 (4) | — |
 | `DESIGN.md` | U (2) | **#261** |
 | `packages/api/src/testing/fakeOverlordd.ts` | U (2) | **#261** |
-| `packages/api/src/testing/fixtures/snapshot.json` | F (1), R1 (3) | — |
+| `packages/api/src/testing/fixtures/snapshot.json`, `web/src/features/shell/Home.stories.tsx` | F (1), U (2: stories only), R1 (3) | — |
 | `crates/overlord/src/api/topics.rs` | not touched (the `snapshot` topic picks up the new field) | **#261** |
 | `crates/overlord-core/src/guard/shell.rs` | not touched | **#193** |
 
@@ -141,7 +145,14 @@ Modify:
 - `tests/mod.rs`
 - `crates/overlord-db/src/migrations.rs`, `crates/overlord-db/src/tests/migrate.rs`
 - `openapi.json`
-- `packages/api/src/testing/fixtures/snapshot.json`
+- `packages/api/src/testing/fixtures/snapshot.json`: `"blockers": []`, and `"slug": null, "urgent": null` on every
+  `asks` entry
+- `crates/overlord/src/tests/api_server.rs`: the exact `asks` JSON at line 1451
+- the `AskJson` literals the new required fields break:
+  - `packages/core/src/sessions/attention.test.ts:17`;
+  - `web/src/features/workspace/asks.test.tsx:8`;
+  - `packages/core/src/chat/useSessionChat.test.ts:30`;
+  - `web/src/features/shell/Home.stories.tsx:319`.
 
 **Produces** (exact names; later slices use them as written):
 
@@ -279,7 +290,8 @@ Additional changes in F's files:
   `WaitMoved`.
 - **Routes:** `POST /api/blockers/{id}/clear` and `POST /api/task-deps/clear` (body `{slug, on_slug}`). Both are
   user-only, and both take the same `?project=` query as the ask-answer route. Copy that route's shape and its tests.
-  Each calls `may_clear` with `Clearer::User`, then `clear` with outcome `"cleared"` (or `resolve` with by `"user"`).
+  The card route calls `may_clear` with `Clearer::User`, then `clear` with outcome `"cleared"`. The link route calls
+  `resolve` with by `"user"` directly: the user may always clear a link, and `may_clear` takes a card.
 - **Settings,** in `config/stored.rs` constants, registered in `config/settings.rs` and the defaults table in
   `tests/config_settings.rs`:
 
@@ -325,8 +337,8 @@ Steps:
   - the clear route clears;
   - a non-user caller is refused.
 - [ ] `WaitingKind::Dep` and `Blocker` tests next to the existing `waiting_on` tests.
-- [ ] Add `"blockers": []` to `packages/api/src/testing/fixtures/snapshot.json` (keep its `.synthetic` sidecar). Run
-  `just openapi`, then `just check`, `just test` and `just web-gate`.
+- [ ] Update `snapshot.json` (keep its `.synthetic` sidecar), `tests/api_server.rs:1451` and the four TypeScript
+  `AskJson` literals. Run `just openapi`, then `just check`, `just test` and `just web-gate`.
 - [ ] Commit and open the PR.
 
 **Done when:**
@@ -402,7 +414,7 @@ Steps:
   - `every_argument_of_every_tool_says_what_it_takes`;
   - the backticked-names test around line 1099.
 
-  Add an argv test for each tool, like the `subject wait` one at line 1230.
+  Add an argv test for each tool, like the `subject_wait` argv test near `cli/tools.rs:1293`.
 - [ ] Guard: a `check.rs` test that the reply carries `rule` and `call`; an extension test that a block posts
   `subject block-rule` once.
 - [ ] `just check`, `just test` (`bun test` in `extension/` runs inside it). Commit and open the PR.
@@ -420,7 +432,12 @@ test; a guard refusal leaves an amber card.
 - `extension/overlord-ask.ts`, `extension/overlord-ask.test.ts`
 - `crates/overlord/src/tests/store_asks.rs`
 - `crates/overlord/src/tests/tickets.rs` (lines 487-495)
-- `crates/overlord/src/tests/api_mcp.rs` (lines 250-270), where they assert the old refusal
+- `crates/overlord/src/tests/api_server.rs`:
+  - the `raise_tool_ask` calls at 1436, 1439, 1497, 1603, 1611, 1711, 1719, 1720;
+  - the old refusals asserted at 1711 ("Cid is no workspace's main session") and 2035-2040 (a worker's `keep_ask`
+    returns `Some`).
+- `crates/overlord/src/tests/pins.rs` (1329, 1342), `tests/store.rs:550` and `tests/api_mcp.rs` (250-270): the
+  `raise_tool_ask` signature change only
 
 **Consumes:** `AskJson.slug`, `AskJson.urgent` (F), `store::tickets::open_of_session`.
 
@@ -453,7 +470,7 @@ Built-in case settling, D3 cards, dependency resolution, probes and wakes, in on
 - `crates/overlord/src/idleness/engine.rs`, `idleness/probes.rs`, `idleness/readers.rs`
 - `crates/overlord/src/daemon/boot.rs` (`PassName::Blockers`, `PASS_ORDER` 24 → 25)
 - `daemon/compose.rs` (`boot_passes`, 22 → 23)
-- `daemon/events.rs` (`BlockerMoved.passes()` adds `Blockers`)
+- `daemon/events.rs` (`BlockerMoved.passes()` and `NodeMoved.passes()` add `Blockers`)
 
 **Consumes:**
 - from F:
@@ -469,7 +486,10 @@ Built-in case settling, D3 cards, dependency resolution, probes and wakes, in on
   - `swarm::links::task_links` (`TaskLinks.all_merged`);
   - `notice::tell`;
   - `ci_main::github::RunRef::parse`;
-  - `merge::gh::call_with`;
+  - `merge::gh::call_with` (`pub(crate)`, synchronous; it returns a `Call` to run through `Exec`);
+  - for `outside-pr-merged` and `overlord-live`, the callable pieces behind today's `merged:` and `live:` waits:
+    `DaemonGithub::url_pr` and `Ship::sha_live` / `merge_live`. The helpers in `swarm/waits.rs` (`probe_targets`,
+    `held_by`) are private, so call those pieces, not the helpers;
   - `merge::attach::repo_auth`;
   - `processes::runner`, `node::link::Links::exec`.
 
@@ -545,9 +565,9 @@ Steps:
   a probe card moves through `NotYet` → `Held` and wakes once.
 - [ ] Pass tests: D3 cards open once and never twice; link resolution, both outcomes; `wake` sends one notice and sets
   `woken_ts`.
-- [ ] Register the pass: `PassName::Blockers`, after `Waits` in `PASS_ORDER`; `boot_passes`; `BlockerMoved.passes()`.
-  `tests/passes/pass_wiring.rs` checks the wiring; it belongs to R1, so adjust only its array length if it fails, and
-  say so in the PR.
+- [ ] Register the pass: `PassName::Blockers`, after `Waits` in `PASS_ORDER`, and in `boot_passes`. Add `Blockers` to
+  `BlockerMoved.passes()` and to `NodeMoved.passes()`, so a `node-online` card ends without waiting for the 60 s round.
+  `PASS_ORDER` is only iterated in `tests/daemon_loops.rs`, never length-pinned, so no test pins the count.
 - [ ] `just check`, `just test`. Commit and open the PR.
 
 **Done when:**
@@ -563,8 +583,9 @@ Steps:
 **Files:**
 - `crates/overlord/src/idleness/gate.rs`, `idleness/ladder.rs`
 - `crates/overlord/src/swarm/reconcile.rs`, `swarm/hung.rs`, `swarm/alerts.rs`
-- `crates/overlord/src/session_host.rs` and its RPC implementation: the `compact` method only
-- `crates/overlord/src/tests/passes.rs` (the reconcile tests), `tests/pools.rs` (the hung tests)
+- `crates/overlord/src/session_host.rs`: the `compact` trait method with its default, and `RpcHost`'s override
+- `crates/overlord/src/tests/passes.rs` (the reconcile tests), `tests/passes/pass_wiring.rs` (lines 30-51 assert the idle
+  nudge and the `stall` alert, and lines 64-78 the pane-gone notice), `tests/pools.rs` (the hung tests)
 
 **Consumes:**
 - from F: `idleness::records::{covered, open_broken, clear_broken}`, `store::blockers::{open_of, set_rung}`.
@@ -594,9 +615,13 @@ pub async fn step(s: &Swarm, ops: &dyn LadderOps, key: &str, card: &BlockerRow, 
 /// "deepseek*flash, glm*flash" → the newest live-catalog id matching the first pattern that matches anything.
 pub fn rescue_model(patterns: &str, catalog: &[String]) -> Option<String>;
 
-// session_host.rs
-// trait SessionHost gains:
-async fn compact(&self, pane: &str, instructions: Option<String>) -> Result<(), Error>;
+// session_host.rs: trait SessionHost gains a method with a default, so no test implementor has to change
+// (tests/self_close.rs:51, tests/mcp_logins.rs:300, tests/restore_sync_cli.rs:166, tests/spawn_special.rs:125):
+fn compact<'a>(&'a self, pane: &'a str, instructions: Option<String>) -> BoxFuture<'a, Result<(), Error>> {
+    // default: refuse, as `move_session` does (session_host.rs:176)
+}
+// RpcHost overrides it: self.backend.command(pane, &AgentCommand::Compact { custom_instructions: instructions }),
+// following `live_model` (session_host.rs:391).
 ```
 
 **Behaviour:**
@@ -608,6 +633,8 @@ async fn compact(&self, pane: &str, instructions: Option<String>) -> Result<(), 
     - `Grace` within `idleness.gate-grace-seconds` of settling;
     - otherwise `Undeclared`.
   - A rung advances only on a new settle episode while the card is still open: one rung per undeclared stop.
+  - The gate checks the session's head ticket only (the first of `store::tickets::open_of_session`). Queued tickets
+    derive `Queued` and are never gated.
 - **The claim stall and `held_stall` are deleted**: the gate covers them.
 - **`wait_released`:**
   - Also fires when a card or link has `woken_ts` set and the holder has had no turn since, for the nudge clock.
@@ -620,8 +647,8 @@ async fn compact(&self, pane: &str, instructions: Option<String>) -> Result<(), 
     stop verb or a retired session row) and read that.
 - **`hung.rs`:** a `Relaunch` also opens a 4b `hung` card. The card clears when the session next declares or works.
 - **Ladder rung 1:**
-  - Call `s.host.compact(pane, None)`. Implement it with the RPC path `session_compact` uses:
-    `rpc.command(&session, &AgentCommand::Compact { custom_instructions: None })`.
+  - Call `s.host.compact(pane, None)`. `RpcHost` sends `AgentCommand::Compact` through its `backend`, as
+    `api/routes/commands.rs::session_compact` does through `deps.rpc`.
   - Then relaunch, like `SwarmHung::restart`.
   - Then tell the session: "You stopped without a record. Declare what you wait on (`ask`, `subject_depend`,
     `subject_block`) or continue."
@@ -645,13 +672,14 @@ Steps:
   - the second undeclared settle steps to rung 2;
   - a declaration clears the card.
 - [ ] Gap "no compaction trigger": a test with a fake host that `step` at rung 0 calls `compact`, then the relaunch, in
-  that order. Add a test of the real `compact` against the RPC test double, if `tests/rpc_supervisor.rs` has one.
+  that order. A test that `RpcHost::compact` sends `AgentCommand::Compact` through a fake `backend`.
+- [ ] Adapt `tests/passes/pass_wiring.rs` to the gate, the 4b cards and the pane-gone card.
 - [ ] `hung`, `lost-wake`, `no-turn`, `host-failed` and `pane-gone` card tests (the existing reconcile and hung tests
   adapted). Delete the `maybe_nudge` tests.
 - [ ] `just check`, `just test`. Commit and open the PR.
 
 **Done when:**
-- an undeclared stop shows a red card within the grace plus one partial round;
+- an undeclared stop shows a red card at the first round after the grace, within about 80 s;
 - the ladder runs each rung once;
 - no 180 s nudge remains.
 
@@ -701,7 +729,9 @@ pub fn autoclose(db: &Db, key: &str, slug: &str, settled: bool, now: f64) -> Res
   - skips a ticket whose `covered(…).declared()` is true;
   - where it told main, it now calls `open_broken(…, BrokenAgent, "stalled", …)`;
   - `check_held_reviews` is deleted.
-- **The review rule replaces `work_on_held` and `idle_on_held` in `reviewer/held.rs`:**
+- **The review rule replaces `work_on_held` and `idle_on_held` in `reviewer/held.rs`.** `watch_held`, which
+  `reviewer/pool.rs` calls, calls `review_rule`, so `pool.rs` does not change. The rule covers pool review requests only.
+  A `wait-agent-review-done` reviewer is a named session with its own ticket, which the gate (G1) already covers:
   - every `idleness.review-check-minutes`, for each assigned request, compute `stale` and apply `review_step`;
   - `Nudge`: tell the reviewer "review <pr> is waiting on you", then `set_nudges` on the review card. That card is the
     `pool-review-done` card on the reviewed ticket, which W opens.
@@ -818,6 +848,11 @@ Modify:
 - `scripts/synthetic-data.test.ts` (list the new committed fixture file)
 - `.github/workflows/pr.yml`, `.github/workflows/main.yml`: a step `just declare-eval --offline` in the rust job
 
+**Depends on V:** `subject_depend` and `subject_block` exist in `for_role` only once V merges.
+- Start with the other wave-2 slices.
+- Until V merges, the unit tests use a fake tool list.
+- Rebase on V before the live run, and merge after V.
+
 **Consumes:**
 - `watcher::call::{target, call, Transport}`, `watcher::eval::CONCURRENCY`, the `HttpClient` pattern of
   `watcher::eval::score`;
@@ -878,7 +913,8 @@ Steps:
   - a probe script that does not parse;
   - the matrix counts;
   - `--max-drop` against a baseline.
-- [ ] The fixtures, plus a test that every fixture's `expect.tool` and `case` are valid names (`Case::parse`).
+- [ ] The fixtures, plus a test that every fixture's `expect.tool` and `case` are valid names. `case` is checked with
+  `Case::parse`, except `parked` and `probe`, which `subject_block` takes but `Case::parse` refuses.
 - [ ] The recipe and the CI step. `scripts/gha-trust.test.ts` must stay green.
 - [ ] One live run on a 10-fixture `--sample`, pasted into the PR body.
 - [ ] `just check`, `just test`. Commit and open the PR.
@@ -891,7 +927,8 @@ Steps:
 
 **Files:**
 - `cli/subject.rs` (delete `wait`, `declare`, `wait_session` if unused), `cli/tree.rs`, `cli/access.rs`, `cli/tools.rs`
-  (rows, `CALLER_FILLED`, tests at 1172/1230/1293)
+  (rows, `CALLER_FILLED`, and the `subject wait` tests: the argv tests near line 1293, and the `subject wait` entries in
+  the documentalist role test near line 1172)
 - delete `swarm/waits.rs`; edit `swarm/mod.rs`
   - **First move the helpers that W and V call out of `waits.rs`:**
     - the PR-state read behind `merged:`;

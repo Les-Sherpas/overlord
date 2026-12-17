@@ -227,10 +227,10 @@ The agent's choice of verb is the classification. Each verb checks its required 
   (`blocked-rule-self-record`) with the rule id and the refused call.
 - **4a broken-infra:** red cards opened from today's facts:
   - provider incidents;
-  - the session host that stopped restarting an agent (`tell_failed`);
+  - the session host that stopped restarting an agent (`tell_failed`). This includes the exhausted session-user pool,
+    whose message reaches Overlord this way (E24);
   - pane gone, except a stop the main session made itself;
-  - assigned with no turn;
-  - the session-user pool exhausted.
+  - assigned with no turn.
 
   Each card clears when its fact clears.
 - **4b broken-agent:** opened by the end-of-turn gate, by `hung` relaunches, by stagnation, by a provider refusal at the
@@ -239,9 +239,10 @@ The agent's choice of verb is the classification. Each verb checks its required 
 ### End-of-turn gate (D4)
 
 When a ticket-holding session's turn ends (`session_settled`, `DaemonEvent::TurnEnded`), it must leave a record. The gate
-checks every settled session that holds an open ticket. It runs in the reconcile pass, which `TurnEnded` triggers within
-`PARTIAL_GAP` (5 s), and in every 60 s round. Node-placed sessions publish no `TurnEnded`, so the 60 s round covers
-them.
+checks every settled session against its head ticket (the first of `store::tickets::open_of_session`; queued tickets are
+not checked). It runs in the reconcile pass, which `TurnEnded` triggers within `PARTIAL_GAP` (5 s), and in every 60 s
+round. Node-placed sessions publish no `TurnEnded`, so the 60 s round covers them. Since the grace has not run out by
+the partial round, the card shows at the first round after the grace: within about 80 s of the stop.
 
 A turn counts as declared when any of these hold:
 - the session has an open ask;
