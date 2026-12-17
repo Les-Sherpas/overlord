@@ -263,7 +263,7 @@ pub async fn remove_queued(
 
 /// `POST /asks/:id/answer`: the form's values (or a cancellation) to the session that asked. Settled before the session
 /// hears it, so a racing second answer is refused. A native form's answer goes to the child that raised it, and one
-/// that never reached it reads `gone`; a `tool` ask's goes to the main session as a message (`lines`, the answers as the user
+/// that never reached it reads `gone`; a `tool` ask's goes to the session that asked as a message (`lines`, the answers as the user
 /// read them, above the data), and one that never reached it is pending again.
 pub async fn answer_ask(
     deps: &ApiDeps,

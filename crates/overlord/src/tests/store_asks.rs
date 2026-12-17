@@ -124,6 +124,7 @@ fn a_tool_ask_carries_the_askers_ticket_and_its_urgent_reason_to_the_user() {
     hold(&db, "Ann", "fix-it");
     let id = raise_tool_ask(
         &db,
+        KEY,
         "Ann",
         "toolu_w",
         "<p>q</p>",
@@ -146,7 +147,7 @@ fn a_tool_ask_carries_the_askers_ticket_and_its_urgent_reason_to_the_user() {
         (Some("fix-it"), Some("the window closes at noon"))
     );
     // The main session asks under no ticket, and not urgent unless it says so.
-    let main = raise_tool_ask(&db, "Lead", "toolu_m", "<p>q</p>", None, T0).unwrap();
+    let main = raise_tool_ask(&db, KEY, "Lead", "toolu_m", "<p>q</p>", None, T0).unwrap();
     let main = ask_of(&db, main).unwrap().unwrap();
     assert_eq!((main.slug, main.urgent), (None, None));
 }
@@ -154,7 +155,7 @@ fn a_tool_ask_carries_the_askers_ticket_and_its_urgent_reason_to_the_user() {
 #[test]
 fn a_session_holding_no_ticket_that_is_not_main_is_refused_and_a_blank_urgent_reason_too() {
     let db = world();
-    let err = raise_tool_ask(&db, "Ann", "toolu_x", "<p>q</p>", None, T0).unwrap_err();
+    let err = raise_tool_ask(&db, KEY, "Ann", "toolu_x", "<p>q</p>", None, T0).unwrap_err();
     assert!(
         err.message()
             .contains("only a ticket's session or the main session asks the user"),
@@ -162,7 +163,7 @@ fn a_session_holding_no_ticket_that_is_not_main_is_refused_and_a_blank_urgent_re
         err.message()
     );
     hold(&db, "Ann", "fix-it");
-    let err = raise_tool_ask(&db, "Ann", "toolu_x", "<p>q</p>", Some("  "), T0).unwrap_err();
+    let err = raise_tool_ask(&db, KEY, "Ann", "toolu_x", "<p>q</p>", Some("  "), T0).unwrap_err();
     assert!(
         err.message().contains("urgent needs a reason"),
         "{}",
@@ -221,7 +222,7 @@ fn an_asks_outcome_names_how_it_ended_for_whoever_reads_it() {
         "the child's exit takes its every pending form"
     );
 
-    let tool = raise_tool_ask(&db, "Lead", "call-9", "<p>q</p>", None, T0).unwrap();
+    let tool = raise_tool_ask(&db, KEY, "Lead", "call-9", "<p>q</p>", None, T0).unwrap();
     settle_ask(&db, tool, AskState::Cancelled, None, None, T0 + 1.0).unwrap();
     assert_eq!(
         outcome(tool),
@@ -273,26 +274,26 @@ fn a_settled_ask_moves_once_and_a_form_never_settles_back_to_pending() {
 #[test]
 fn a_tool_ask_is_kept_once_per_call_and_refused_for_anyone_but_a_main_session() {
     let db = world();
-    let first = raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
+    let first = raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
     assert_eq!(
-        raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", None, T0 + 1.0).unwrap(),
+        raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0 + 1.0).unwrap(),
         first
     );
     assert_ne!(
-        raise_tool_ask(&db, "Lead", "call-2", "<p>q</p>", None, T0).unwrap(),
+        raise_tool_ask(&db, KEY, "Lead", "call-2", "<p>q</p>", None, T0).unwrap(),
         first
     );
-    let err = raise_tool_ask(&db, "Ann", "call-3", "<p>q</p>", None, T0).unwrap_err();
+    let err = raise_tool_ask(&db, KEY, "Ann", "call-3", "<p>q</p>", None, T0).unwrap_err();
     assert!(
         err.message()
             .contains("only a ticket's session or the main session asks the user"),
         "{}",
         err.message()
     );
-    let err = raise_tool_ask(&db, "Lead", "  ", "<p>q</p>", None, T0).unwrap_err();
+    let err = raise_tool_ask(&db, KEY, "Lead", "  ", "<p>q</p>", None, T0).unwrap_err();
     assert_eq!(err.message(), "the ask names no tool call");
     let big = "x".repeat(MAX_TOOL_FORM + 1);
-    let err = raise_tool_ask(&db, "Lead", "call-4", &big, None, T0).unwrap_err();
+    let err = raise_tool_ask(&db, KEY, "Lead", "call-4", &big, None, T0).unwrap_err();
     assert_eq!(
         err.message(),
         format!("the form is over {MAX_TOOL_FORM} bytes")
@@ -303,7 +304,7 @@ fn a_tool_ask_is_kept_once_per_call_and_refused_for_anyone_but_a_main_session() 
 fn pending_forms_are_listed_oldest_first_with_the_call_of_a_tool_ask() {
     let db = world();
     assert_eq!(pending_ask_json(&db, &[]).unwrap(), vec![]);
-    raise_tool_ask(&db, "Lead", "call-1", "<p>tool</p>", None, T0 + 2.0).unwrap();
+    raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>tool</p>", None, T0 + 2.0).unwrap();
     keep_ask(&db, &form("Lead", 7, "native"), T0 + 1.0).unwrap();
     let json = pending_ask_json(&db, &["Lead".to_owned()]).unwrap();
     assert_eq!(
@@ -354,7 +355,7 @@ fn a_session_s_asks_list_the_open_ones_first_and_each_reads_as_a_record_and_a_li
 #[test]
 fn an_answer_that_is_not_json_reads_as_the_text_it_is() {
     let db = world();
-    let id = raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
+    let id = raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
     settle_ask(
         &db,
         id,
@@ -374,7 +375,7 @@ fn an_answer_that_is_not_json_reads_as_the_text_it_is() {
 #[test]
 fn an_undelivered_answer_goes_gone_and_a_reopened_tool_ask_waits_again() {
     let db = world();
-    let id = raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
+    let id = raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
     settle_ask(
         &db,
         id,
@@ -413,12 +414,13 @@ fn an_undelivered_answer_goes_gone_and_a_reopened_tool_ask_waits_again() {
 fn a_newer_tool_ask_supersedes_the_open_one_of_its_session_alone() {
     let db = world();
     init_workspace(&db, "/test/other", "Other", T0, &WorkspaceFields::default()).unwrap();
-    let theirs = raise_tool_ask(&db, "Other", "call-o", "<p>q</p>", None, T0).unwrap();
+    let theirs =
+        raise_tool_ask(&db, "/test/other", "Other", "call-o", "<p>q</p>", None, T0).unwrap();
     keep_ask(&db, &form("Lead", 7, "native"), T0).unwrap();
-    let first = raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
-    let second = raise_tool_ask(&db, "Lead", "call-2", "<p>q</p>", None, T0 + 5.0).unwrap();
+    let first = raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
+    let second = raise_tool_ask(&db, KEY, "Lead", "call-2", "<p>q</p>", None, T0 + 5.0).unwrap();
     assert_eq!(
-        raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", None, T0 + 6.0).unwrap(),
+        raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0 + 6.0).unwrap(),
         first,
         "a retry keeps its row"
     );
@@ -466,7 +468,7 @@ fn a_newer_tool_ask_supersedes_the_open_one_of_its_session_alone() {
 #[test]
 fn a_lost_answer_to_an_ask_a_newer_one_followed_leaves_it_superseded() {
     let db = world();
-    let first = raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
+    let first = raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
     settle_ask(
         &db,
         first,
@@ -476,7 +478,7 @@ fn a_lost_answer_to_an_ask_a_newer_one_followed_leaves_it_superseded() {
         T0 + 1.0,
     )
     .unwrap();
-    let second = raise_tool_ask(&db, "Lead", "call-2", "<p>q</p>", None, T0 + 2.0).unwrap();
+    let second = raise_tool_ask(&db, KEY, "Lead", "call-2", "<p>q</p>", None, T0 + 2.0).unwrap();
     reopen_ask(&db, first).unwrap();
     let row = ask_of(&db, first).unwrap().unwrap();
     assert_eq!(
@@ -496,7 +498,7 @@ fn a_lost_answer_to_an_ask_a_newer_one_followed_leaves_it_superseded() {
 #[test]
 fn a_moved_main_session_leaves_its_tool_asks_gone_and_a_restart_every_form_but_not_tool_asks() {
     let db = world();
-    let tool = raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
+    let tool = raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
     keep_ask(&db, &form("Lead", 7, "native"), T0).unwrap();
     gone_asks(&db, T0 + 1.0, None).unwrap();
     assert_eq!(ask_of(&db, tool).unwrap().unwrap().state, AskState::Pending);
@@ -671,7 +673,7 @@ fn a_card_raised_again_with_its_id_is_revised_in_place_and_other_ids_open_beside
         ]
     );
     // A tool ask beside the cards supersedes none of them.
-    raise_tool_ask(&db, "Lead", "call-4", "<p>q</p>", None, T0 + 3.0).unwrap();
+    raise_tool_ask(&db, KEY, "Lead", "call-4", "<p>q</p>", None, T0 + 3.0).unwrap();
     assert_eq!(pending_asks(&db, &["Lead".to_owned()]).unwrap().len(), 3);
     // A display-only revision closes the open card of its id: nothing to answer any more.
     let shown = raise_card(
@@ -794,4 +796,44 @@ fn a_card_whose_click_never_reached_the_main_session_is_open_again() {
     );
     gone_tool_asks(&db, "Lead").unwrap();
     assert_eq!(pending_asks(&db, &["Lead".to_owned()]).unwrap(), vec![]);
+}
+
+/// A session's tool ask is raised in its own workspace: another workspace's main session asks there, never here.
+#[test]
+fn a_tool_ask_is_raised_in_the_askers_own_workspace() {
+    let db = world();
+    init_workspace(&db, "/test/other", "Other", T0, &WorkspaceFields::default()).unwrap();
+    let refused = raise_tool_ask(&db, KEY, "Other", "call-o", "<p>q</p>", None, T0).unwrap_err();
+    assert!(
+        refused
+            .message()
+            .starts_with("only a ticket's session or the main session asks the user"),
+        "{}",
+        refused.message()
+    );
+    assert!(raise_tool_ask(&db, "/test/other", "Other", "call-o", "<p>q</p>", None, T0).is_ok());
+}
+
+/// A worker's pending tool ask goes with its ticket: once the ticket closes, no answer reaches anyone working on it.
+#[test]
+fn a_workers_pending_tool_ask_is_gone_once_its_ticket_closes() {
+    let db = world();
+    hold(&db, "Ann", "fix-it");
+    let id = raise_tool_ask(&db, KEY, "Ann", "call-a", "<p>q</p>", None, T0).unwrap();
+    // Handed to another session before it closes: the ask its earlier holder raised for it goes all the same.
+    add_worker(
+        &db,
+        KEY,
+        NewSession {
+            name: "Bob",
+            ..NewSession::default()
+        },
+        T0,
+    )
+    .unwrap();
+    tickets::assign(&db, KEY, "fix-it", "Bob", T0 + 1.0).unwrap();
+    let lead = raise_tool_ask(&db, KEY, "Lead", "call-l", "<p>q</p>", None, T0).unwrap();
+    tickets::close(&db, KEY, "fix-it", "Lead", "done", T0 + 5.0).unwrap();
+    assert_eq!(ask_of(&db, id).unwrap().unwrap().state, AskState::Gone);
+    assert_eq!(ask_of(&db, lead).unwrap().unwrap().state, AskState::Pending);
 }

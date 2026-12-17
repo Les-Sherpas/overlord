@@ -2,7 +2,8 @@
 //! - `tool`: a session's own `ask` tool, which returns at once. The tool keeps it
 //!   through `overlord ask raise` ([`raise_tool_ask`]); its answer reaches the asking session as a message ([`tool_answer_text`]).
 //!   A child's exit leaves it pending: the answer goes to whichever child the asker runs then. A main session's move to another
-//!   session leaves it `gone` ([`gone_tool_asks`]). A session holds at most one open `tool` ask: raising a new one
+//!   session leaves it `gone` ([`gone_tool_asks`]), and so does the close of the ticket it was raised for
+//!   ([`gone_ticket_asks`]). A session holds at most one open `tool` ask: raising a new one
 //!   closes the older as `superseded`, which no answer settles any more.
 //! - `form`: the agent's native, blocking form, which overlordd's supervisor adds when a child raises it; a child's
 //!   exit (or overlordd's own restart, which takes every child with it) leaves it `gone`.
@@ -26,7 +27,7 @@ use regex::Regex;
 use rusqlite::{OptionalExtension as _, Row};
 use serde::Serialize;
 
-use super::sessions::{find_session, workspace_of_main};
+use super::sessions::{find_session, recorded_main_name, workspace_of_main};
 use super::tickets::open_of_session;
 use crate::locks::lock;
 use crate::rpc::backend::AskSink;
@@ -216,7 +217,7 @@ pub fn add_ask(db: &Db, ask: &Ask<'_>, now: f64) -> Result<i64, Error> {
 /// Keep a form for the user, whichever session raised it, under the ticket its asker holds ([`asker_slug`]). A session
 /// that is unknown, or whose name two workspaces hold, is kept with no ticket.
 pub fn keep_ask(db: &Db, ask: &Ask<'_>, now: f64) -> Result<(), Error> {
-    let slug = match asker_slug(db, ask.session) {
+    let slug = match asker_slug(db, None, ask.session) {
         Ok(slug) => slug,
         Err(e) if e.is_refusal() => None,
         Err(e) => return Err(e),
@@ -232,12 +233,13 @@ pub fn keep_ask(db: &Db, ask: &Ask<'_>, now: f64) -> Result<(), Error> {
 }
 
 /// The ticket `session` holds when it asks: its queue's head. None for a workspace's main session (it asks as itself)
-/// and for a session with no open ticket. Refused for a name two workspaces hold.
-fn asker_slug(db: &Db, session: &str) -> Result<Option<String>, Error> {
-    if workspace_of_main(db, session)?.is_some() {
+/// and for a session with no open ticket. `key` scopes the name to the asker's workspace; with none, the name is looked
+/// up in every workspace and refused when two hold it.
+fn asker_slug(db: &Db, key: Option<&str>, session: &str) -> Result<Option<String>, Error> {
+    if is_main(db, key, session)? {
         return Ok(None);
     }
-    let Some(rec) = find_session(db, session, None)? else {
+    let Some(rec) = find_session(db, session, key)? else {
         return Ok(None);
     };
     Ok(open_of_session(db, &rec.workspace, session)?
@@ -446,14 +448,15 @@ pub const MAX_TOOL_FORM: usize = 64 * 1024;
 /// open ticket, for a blank `urgent` reason, and for a form past [`MAX_TOOL_FORM`].
 pub fn raise_tool_ask(
     db: &Db,
+    key: &str,
     session: &str,
     call: &str,
     html: &str,
     urgent: Option<&str>,
     now: f64,
 ) -> Result<i64, Error> {
-    let slug = asker_slug(db, session)?;
-    if slug.is_none() && workspace_of_main(db, session)?.is_none() {
+    let slug = asker_slug(db, Some(key), session)?;
+    if slug.is_none() && !is_main(db, Some(key), session)? {
         return Err(Error::refused(format!(
             "only a ticket's session or the main session asks the user ({session} holds no open ticket)"
         )));
@@ -779,6 +782,31 @@ pub fn gone_asks(db: &Db, now: f64, child: Option<(&str, i64)>) -> Result<(), Er
             ],
         )?,
     };
+    Ok(())
+}
+
+/// Whether `session` is the main session of `key`, or of any workspace when `key` is none.
+fn is_main(db: &Db, key: Option<&str>, session: &str) -> Result<bool, Error> {
+    Ok(match key {
+        Some(key) => recorded_main_name(db, key)?.as_deref() == Some(session),
+        None => workspace_of_main(db, session)?.is_some(),
+    })
+}
+
+/// The pending `tool` asks raised for ticket `slug` of `key`, by whichever session held it then, once the ticket
+/// closed: gone, never answered, since an answer would reach nobody working on it.
+pub fn gone_ticket_asks(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE asks SET state=? WHERE slug=? AND kind=? AND state=?
+            AND session IN (SELECT name FROM sessions WHERE workspace=?)",
+        rusqlite::params![
+            AskState::Gone.as_str(),
+            slug,
+            AskKind::Tool.as_str(),
+            AskState::Pending.as_str(),
+            key
+        ],
+    )?;
     Ok(())
 }
 

@@ -273,8 +273,8 @@ async fn an_incident_opens_a_broken_infra_card_on_the_sessions_ticket_and_its_re
 }
 
 #[tokio::test]
-async fn a_session_file_that_ends_on_a_provider_refusal_opens_a_broken_agent_card_until_it_goes_on()
-{
+async fn a_session_file_that_ends_on_a_provider_refusal_opens_a_broken_agent_card_until_its_stop_is_recorded()
+ {
     let fx = Fixture::new();
     let t0 = t0();
     write_session(
@@ -295,7 +295,20 @@ async fn a_session_file_that_ends_on_a_provider_refusal_opens_a_broken_agent_car
         ],
     );
     fx.pass(t0 + 120.0).await;
-    assert!(cards_of_a(&fx).is_empty());
+    // The file goes on, but the stop has no record yet: the 4b card stays (spec 4b, "Who clears").
+    assert_eq!(
+        cards_of_a(&fx),
+        [("broken-agent".to_owned(), "provider-refusal".to_owned())]
+    );
+    // The session records its stop: the card ends.
+    exec(
+        &fx,
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, owner, raised_by, raised_ts)
+         VALUES (?, 'a', 'parked', 'parked', 'waits on Lead', 'Lead', 'AgentA', 0)",
+        &[&KEY],
+    );
+    fx.pass(t0 + 150.0).await;
+    assert!(!cards_of_a(&fx).iter().any(|(_, n)| n == "provider-refusal"));
 }
 
 #[tokio::test]
