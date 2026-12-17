@@ -26,10 +26,13 @@ use rusqlite::OptionalExtension as _;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::incidents::{Found, IncidentChange, classify, incident_of, record};
+use super::incidents::{
+    Found, IncidentChange, classify, from_restart, incident_of, process_boot_ts, record,
+};
 use super::push::{PushDeps, send_due};
 use super::stagnation::{StagnationDeps, check};
 use super::tickets::observe;
+use crate::idleness::records::{clear_broken, open_broken};
 use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::processes::tree::ProcessTrees;
@@ -37,11 +40,14 @@ use crate::profile::Profile;
 use crate::role_models::lead_selector;
 use crate::rpc::Backend;
 use crate::session_files::entry::tail_error;
+use crate::store::blockers::BlockerKind;
 use crate::store::job_state::mark_end;
 use crate::store::sessions::{
     ListOptions, ListScope, list_sessions, live_session_file_of, main_name, main_session,
     standing_sessions,
 };
+use crate::store::tickets::open_of_session;
+use crate::swarm::fallback::refusal_at;
 use crate::swarm::waits::release_main_waits;
 use crate::vocab::{Say, TermId, Vocabulary, vocabulary, word};
 
@@ -220,6 +226,71 @@ fn number_text(n: f64) -> String {
     stringify(&Value::from(n))
 }
 
+/// The cause of a 4a card a provider incident opens on the session's head ticket, cleared with the incident.
+const INCIDENT_CAUSE: &str = "provider-incident";
+/// The cause of the 4b card a session file ending on a provider refusal opens.
+const REFUSAL_CAUSE: &str = "provider-refusal";
+
+/// Keep the cards of `session`'s head ticket in step with what its session file shows: a `provider-incident` 4a card
+/// while an incident stands, a `provider-refusal` 4b card while it ends on a refusal. A session holding no ticket has
+/// nowhere to put one.
+fn sync_cards(d: &PassDeps<'_>, session: &Session, found: Option<&Found>) -> Result<(), Error> {
+    let db = lock(d.db);
+    let Some(head) = open_of_session(&db, d.key, &session.name)?
+        .into_iter()
+        .next()
+    else {
+        return Ok(());
+    };
+    match found {
+        Some(f) => {
+            let prose = format!(
+                "{} is stuck on the model provider: {}",
+                session.name, f.error
+            );
+            open_broken(
+                &db,
+                d.key,
+                &head.slug,
+                BlockerKind::BrokenInfra,
+                INCIDENT_CAUSE,
+                &prose,
+                Some(&f.error),
+                d.now,
+            )?;
+        }
+        None => {
+            clear_broken(&db, d.key, &head.slug, INCIDENT_CAUSE, d.now)?;
+        }
+    }
+    let refusal = session
+        .session_file
+        .as_deref()
+        .and_then(|f| refusal_at(std::path::Path::new(f), d.now));
+    match refusal {
+        Some(r) => {
+            let prose = format!(
+                "{} ended its turn on a provider refusal ({}): {}",
+                session.name, r.model, r.message
+            );
+            open_broken(
+                &db,
+                d.key,
+                &head.slug,
+                BlockerKind::BrokenAgent,
+                REFUSAL_CAUSE,
+                &prose,
+                Some(&r.message),
+                d.now,
+            )?;
+        }
+        None => {
+            clear_broken(&db, d.key, &head.slug, REFUSAL_CAUSE, d.now)?;
+        }
+    }
+    Ok(())
+}
+
 async fn alert_incidents(
     d: &PassDeps<'_>,
     live: &BTreeMap<String, String>,
@@ -234,7 +305,10 @@ async fn alert_incidents(
     };
     let mut changes = Vec::new();
     for session in sessions {
-        let found = seen(&session, d.now, d.window);
+        // An error that follows overlordd's own boot within the window is its restart, not a provider fault.
+        let found = seen(&session, d.now, d.window)
+            .filter(|f| !from_restart(f.since, process_boot_ts(), d.window));
+        sync_cards(d, &session, found.as_ref())?;
         let old = incident_of(&lock(d.db), d.key, &session.name)?;
         let Some(change) = classify(old.as_ref(), found.as_ref()) else {
             record(
@@ -323,7 +397,6 @@ pub async fn pass_workspace(d: &PassDeps<'_>) -> Result<PassOutcome, Error> {
         db: d.db,
         key: d.key,
         now: d.now,
-        notify: d.notify,
         observed: &observed,
         processes: d.stagnation.processes,
         trees: d.stagnation.trees,

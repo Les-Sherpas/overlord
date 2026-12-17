@@ -91,6 +91,29 @@ pub struct Found {
     pub status: Option<i64>,
 }
 
+/// When this overlordd process started, from the process table; `None` when it cannot be read (nothing is then taken
+/// for a restart's error).
+pub fn process_boot_ts() -> Option<f64> {
+    static BOOT: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *BOOT.get_or_init(|| {
+        let pid = sysinfo::get_current_pid().ok()?;
+        let mut system = sysinfo::System::new().ok()?;
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+        #[allow(
+            clippy::as_conversions,
+            clippy::cast_precision_loss,
+            reason = "a start time in seconds, far below f64's exact range"
+        )]
+        system.process(pid).map(|p| p.start_time() as f64)
+    })
+}
+
+/// Whether an error first seen at `since` follows the overlordd boot at `boot` within `window` seconds: its own
+/// restart cut the session's call, which is no provider fault.
+pub fn from_restart(since: f64, boot: Option<f64>, window: f64) -> bool {
+    boot.is_some_and(|b| since >= b && since - b <= window)
+}
+
 /// What a sighting means against the stored row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IncidentChange {
@@ -213,4 +236,19 @@ pub fn record(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::from_restart;
+
+    #[test]
+    fn an_error_within_the_window_after_overlordds_boot_is_its_restart_and_any_other_is_not() {
+        let boot = Some(1_000.0);
+        assert!(from_restart(1_000.0, boot, 60.0));
+        assert!(from_restart(1_060.0, boot, 60.0));
+        assert!(!from_restart(1_061.0, boot, 60.0), "past the window");
+        assert!(!from_restart(999.0, boot, 60.0), "before the boot");
+        assert!(!from_restart(1_010.0, None, 60.0), "boot unknown");
+    }
 }

@@ -750,14 +750,14 @@ pub fn autoclose(db: &Db, key: &str, slug: &str, settled: bool, now: f64) -> Res
   - the merged wording in `push.rs` ("overlord never closes it for you") goes.
 
 Steps:
-- [ ] Unit tests: `review_step` for each branch; `autoclose` closes a merged, settled, uncovered ticket and leaves alone
+- [x] Unit tests: `review_step` for each branch; `autoclose` closes a merged, settled, uncovered ticket and leaves alone
   one with an open card.
-- [ ] Adapt `tests/supervisor.rs`: the deleted DueKinds' tests go, and the narrowed `stuck` and `ci-red` get "silent
+- [x] Adapt `tests/supervisor.rs`: the deleted DueKinds' tests go, and the narrowed `stuck` and `ci-red` get "silent
   when covered" tests.
-- [ ] Adapt `tests/stagnation.rs`: the skip when covered, and the 4b card in place of `notify_main`.
-- [ ] Adapt `tests/held_reviews.rs`: the 15-min cadence, the nudges counted on the card, and the 4b card after 3.
-- [ ] `tests/self_close.rs`: the autoclose cases.
-- [ ] `just check`, `just test`. Commit and open the PR.
+- [x] Adapt `tests/stagnation.rs`: the skip when covered, and the 4b card in place of `notify_main`.
+- [x] Adapt `tests/held_reviews.rs`: the 15-min cadence, the nudges counted on the card, and the 4b card after 3.
+- [x] `tests/self_close.rs`: the autoclose cases.
+- [x] `just check`, `just test`. Commit and open the PR.
 
 **Done when:** no idle nudge or blocked-main reminder is sent; a merged, settled ticket closes itself; a stale reviewer
 gets 3 nudges and then a red card.

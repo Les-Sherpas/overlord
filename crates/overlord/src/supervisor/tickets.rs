@@ -1,7 +1,12 @@
-//! `supervisor tickets`, what overlordd pushes tickets
-//! forward from. Per open ticket, the facts overlord already holds as ages in seconds, and what is due (a nudge to its
-//! session, a word to the main session) once the throttles its own pushes set are applied. `push` words and sends each one from
-//! a template, so no model turn and no restart forgets a throttle.
+//! `supervisor tickets`, what overlordd pushes tickets forward from. Per open ticket, the facts overlord already holds as
+//! ages in seconds, and what is due once the throttles its own pushes set are applied: a stuck READY or a red head,
+//! told to the main session, and the one ci-red nudge to the session. `push` words and sends each one from a template,
+//! so no model turn and no restart forgets a throttle.
+//!
+//! Nothing is due on a ticket whose stop is recorded: an open task link or wait or parked card covers it
+//! ([`crate::idleness::records::covered`]). An idle session is the end-of-turn gate's business
+//! (`crate::idleness::gate`), a finished one autoclose's (`crate::idleness::autoclose`); this module sends no idle
+//! nudge and no reminder of a wait on the main session.
 //!
 //! Light model mapping (no state, status, `live` column, claim, ETA, READY columns, PR state, ship phase or progress
 //! note on the row):
@@ -9,12 +14,8 @@
 //! - Its session's live state is read from the session host (`rpc::busy::session_state` on its pane): working, idle (its
 //!   child settled), or unknown (`None`), where TS read the `live` column reconcile wrote.
 //! - READY is its merge slot marked ready or called: the newest slot's head and progress (its newest merge event or its
-//!   order). An ordered or preparing slot is work in flight, not READY: its idle session is still nudged. Merged is a
-//!   `merged` slot for its newest link's pull request; a merge never silences the idle nudge, since the ticket is its
-//!   session's to close, and once every pull request of it merged the nudge says so and names `subject_close`.
-//! - Dropped with their columns: the ETA nudge (`nudge-ready`), the done ask (`nudge-done`), the ship wait (`ship`),
-//!   the blocked set, and the progress note a nudge quoted. `blocked` names the one reminder to the main session of a
-//!   wait on its answer held past `supervisor.main-wait-remind-minutes`.
+//!   order). An ordered or preparing slot is work in flight, not READY. Merged is a `merged` slot for its newest link's
+//!   pull request.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,10 +26,7 @@ use overlord_db::Db;
 use serde::Serialize;
 
 use crate::config::stored::{CI_RED_MINUTES, CI_RED_SETTING, STUCK_MINUTES, STUCK_SETTING};
-use crate::config::stored::{
-    IDLE_NUDGE_MINUTES, IDLE_NUDGE_SETTING, MAIN_WAIT_REMIND_MINUTES, MAIN_WAIT_REMIND_SETTING,
-    NUDGE_WINDOW_MINUTES, NUDGE_WINDOW_SETTING,
-};
+use crate::idleness::records::covered;
 use crate::locks::lock;
 use crate::merge::ci::slot_ci;
 use crate::merge::slots::{
@@ -44,34 +42,6 @@ use crate::store::stored::stored_minutes;
 use crate::store::task_links::HAS_OPEN_PR_SQL;
 use crate::store::tickets::HELD_OPEN_TICKET_SQL;
 
-/// Nudges a session ignored (no turn since) before the main session is told instead.
-pub const IGNORED_MAX: usize = 2;
-/// `supervisor.idle-nudge-minutes`'s code default in seconds, the clock a test weighs against; production reads the
-/// setting with its minutes default.
-#[cfg(test)]
-#[allow(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "a whole number of minutes, far below f64's exact range"
-)]
-pub const IDLE_NUDGE: f64 = IDLE_NUDGE_MINUTES as f64 * 60.0;
-/// `supervisor.nudge-window-minutes`'s code default in seconds.
-#[cfg(test)]
-#[allow(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "a whole number of minutes, far below f64's exact range"
-)]
-pub const NUDGE_WINDOW: f64 = NUDGE_WINDOW_MINUTES as f64 * 60.0;
-/// `supervisor.main-wait-remind-minutes`'s code default in seconds. Every wait on the main session carries a question
-/// the main session has not answered (`swarm::waits::require_main_question`).
-#[cfg(test)]
-#[allow(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "a whole number of minutes, far below f64's exact range"
-)]
-pub const MAIN_WAIT_REMIND: f64 = MAIN_WAIT_REMIND_MINUTES as f64 * 60.0;
 /// How far back the supervisor's pushes count: older ones throttle nothing.
 const PUSH_MEMORY: f64 = 7.0 * 86_400.0;
 
@@ -149,15 +119,8 @@ pub const NUDGE_KIND: &str = "nudge";
 /// What can be due on a ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum DueKind {
-    #[serde(rename = "nudge-idle")]
-    NudgeIdle,
-    #[serde(rename = "escalate")]
-    Escalate,
     #[serde(rename = "stuck")]
     Stuck,
-    /// Its session has waited on the main session's answer past `supervisor.main-wait-remind-minutes`.
-    #[serde(rename = "blocked")]
-    Blocked,
     /// Its pull request's head has been red past `supervisor.ci-red-minutes` with its session idle or waiting: the
     /// session is nudged once, naming the failed checks.
     #[serde(rename = "ci-red-nudge")]
@@ -170,10 +133,7 @@ pub enum DueKind {
 impl DueKind {
     pub const fn as_str(self) -> &'static str {
         match self {
-            DueKind::NudgeIdle => "nudge-idle",
-            DueKind::Escalate => "escalate",
             DueKind::Stuck => "stuck",
-            DueKind::Blocked => "blocked",
             DueKind::CiRedNudge => "ci-red-nudge",
             DueKind::CiRedEscalate => "ci-red",
         }
@@ -181,7 +141,7 @@ impl DueKind {
 
     /// A nudge goes to the ticket's session; the rest are told to the main session.
     pub const fn nudging(self) -> bool {
-        matches!(self, DueKind::NudgeIdle | DueKind::CiRedNudge)
+        matches!(self, DueKind::CiRedNudge)
     }
 
     /// The kind a push of this due is recorded under: [`NUDGE_KIND`] for every nudge (one throttle per session),
@@ -257,10 +217,6 @@ pub struct Ticket {
     /// Seconds its session has waited on the main session's answer (an open `main` wait); null otherwise.
     pub main_wait_s: Option<i64>,
     pub session: String,
-    /// Its pull request merged and no other pull request or merge slot of it is open: what is left is its session's
-    /// next step or its `subject_close`. Never on the wire.
-    #[serde(skip)]
-    pub all_merged: bool,
     /// Its head's failed checks once no check still runs; never on the wire.
     #[serde(skip)]
     pub ci_red: Option<CiRedFact>,
@@ -286,7 +242,7 @@ enum Merged {
     No,
     /// Its pull request merged; another pull request or merge slot of it is still open.
     Pr,
-    /// Its pull request merged and nothing else of it is open ([`Ticket::all_merged`]).
+    /// Its pull request merged and nothing else of it is open: autoclose closes it (`idleness::autoclose`).
     Every,
 }
 
@@ -311,10 +267,10 @@ struct Row {
     ready_sha: Option<String>,
     ready_ts: Option<f64>,
     merged: Merged,
-    /// Whether its session is a documentalist.
-    documentalist: bool,
     /// A review of it is queued or under way: the wait is the reviewer's, never the ticket's to be stuck on.
     reviewing: bool,
+    /// An open task link or wait/parked card records its stop: the supervisor stays silent on it.
+    covered: bool,
     ci_red: Option<CiRedRow>,
 }
 
@@ -342,12 +298,6 @@ struct Reading<'a> {
     stuck: f64,
     /// `supervisor.ci-red-minutes`, in seconds.
     ci_red: f64,
-    /// `supervisor.idle-nudge-minutes`, in seconds.
-    idle_nudge: f64,
-    /// `supervisor.nudge-window-minutes`, in seconds.
-    nudge_window: f64,
-    /// `supervisor.main-wait-remind-minutes`, in seconds.
-    main_wait_remind: f64,
     live: Option<LiveState>,
     activity: Option<f64>,
     pushes: &'a [PushRow],
@@ -414,50 +364,9 @@ fn derive(row: &Row, reading: &Reading<'_>) -> Derived {
     }
 }
 
-fn nudge_window_open(derived: &Derived, reading: &Reading<'_>) -> bool {
-    derived
-        .last_nudge
-        .is_none_or(|t| reading.now - t >= reading.nudge_window)
-}
-
-/// The idle nudge due on a ticket, if any: an open wait or a waiting READY silences it; a merged pull request does not,
-/// the ticket being its session's to close. A documentalist's ticket has no pull request to nudge it toward: it idles
-/// while the user reads and answers.
-fn nudge_wanted(row: &Row, derived: &Derived, reading: &Reading<'_>) -> bool {
-    !row.documentalist
-        && !row.waiting
-        && reading.live == Some(LiveState::Idle)
-        && derived
-            .idle
-            .is_some_and(|i| i >= js_round(reading.idle_nudge))
-        && row.ready_ts.is_none()
-}
-
-/// The wanted nudge, or once the session ignored enough of them, a word to the main session instead.
-fn nudge_due(row: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due> {
-    if !nudge_wanted(row, derived, reading) {
-        return None;
-    }
-    if derived.ignored >= IGNORED_MAX {
-        let mark = format!(
-            "{}@{}",
-            row.session,
-            iso(reading.activity).unwrap_or_else(|| "never".to_owned())
-        );
-        return (!told(reading.pushes, DueKind::Escalate, &mark)).then_some(Due {
-            kind: DueKind::Escalate,
-            mark,
-        });
-    }
-    nudge_window_open(derived, reading).then(|| Due {
-        kind: DueKind::NudgeIdle,
-        mark: row.session.clone(),
-    })
-}
-
 fn stuck_due(row: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due> {
     // A review takes as long as it takes (reviews are exempt from the supervisor's waits); its verdict is progress.
-    if row.reviewing {
+    if row.reviewing || row.covered {
         return None;
     }
     // A ready slot `merge.auto-merge` holds by policy (`no`, or `ask` without the user's approval) is blocked by
@@ -482,26 +391,12 @@ fn stuck_due(row: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due>
         })
 }
 
-/// One reminder to the main session of a wait on its answer held past `supervisor.main-wait-remind-minutes`, once per
-/// declared wait.
-fn blocked_due(row: &Row, reading: &Reading<'_>) -> Option<Due> {
-    let since = row.main_wait_ts?;
-    let mark = format!(
-        "{}@{}",
-        row.slug,
-        iso(Some(since)).unwrap_or_else(|| "?".to_owned())
-    );
-    (reading.now - since >= reading.main_wait_remind
-        && !told(reading.pushes, DueKind::Blocked, &mark))
-    .then_some(Due {
-        kind: DueKind::Blocked,
-        mark,
-    })
-}
-
 /// The ci-red nudge, then its one escalation. Due only while the session is idle or waiting: a session that works on a
 /// red head is left alone.
 fn ci_red_due(row: &Row, reading: &Reading<'_>) -> Option<Due> {
+    if row.covered {
+        return None;
+    }
     let ci = row.ci_red.as_ref()?;
     let unattended = row.waiting || reading.live == Some(LiveState::Idle);
     if row.merged != Merged::No || !unattended || reading.now - ci.since < reading.ci_red {
@@ -536,9 +431,7 @@ fn ticket(row: Row, reading: &Reading<'_>) -> Ticket {
     let derived = derive(&row, reading);
     let due: Vec<Due> = [
         ci_red_due(&row, reading),
-        nudge_due(&row, &derived, reading),
         stuck_due(&row, &derived, reading),
-        blocked_due(&row, reading),
     ]
     .into_iter()
     .flatten()
@@ -563,7 +456,6 @@ fn ticket(row: Row, reading: &Reading<'_>) -> Ticket {
         waiting: row.waiting,
         main_wait_s: age(reading.now, row.main_wait_ts),
         session: row.session,
-        all_merged: row.merged == Merged::Every,
         ci_red: row.ci_red.map(|c| CiRedFact {
             red_s: js_round(reading.now - c.since),
             head: c.head,
@@ -591,8 +483,6 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                         AND w.session=s.session AND w.kind='main' AND w.held_ts IS NULL) AS main_wait_ts,
                 q.state AS merge_state, q.note AS merge_note, q.head_sha AS ready_sha, q.progress_ts AS ready_ts,
                 {NEWEST_LINK_MERGED_BY_SLOT_SQL} AS pr_merged,
-                EXISTS (SELECT 1 FROM sessions a WHERE a.workspace=s.workspace AND a.name=s.session
-                        AND a.profile='documentalist') AS documentalist,
                 {MERGED_TS_SQL} IS NOT NULL AND NOT {HAS_OPEN_PR_SQL} AND NOT {live_slot} AS every_merged,
                 EXISTS (SELECT 1 FROM review_requests v WHERE v.workspace=s.workspace AND v.slug=s.slug
                         AND v.state IN ('waiting','assigned')) AS reviewing,
@@ -626,8 +516,8 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                     (false, true) => Merged::Pr,
                     (false, false) => Merged::No,
                 },
-                documentalist: r.get("documentalist")?,
                 reviewing: r.get("reviewing")?,
+                covered: false,
                 ci_red: None,
             })
         })?
@@ -696,14 +586,12 @@ pub fn tickets(db: &Db, key: &str, now: f64, observed: &Observed) -> Result<Tick
     let stuck = stored_minutes(db, key, STUCK_SETTING, STUCK_MINUTES)?;
     // At least a minute.
     let ci_red = stored_minutes(db, key, CI_RED_SETTING, CI_RED_MINUTES)?.max(60.0);
-    let idle_nudge = stored_minutes(db, key, IDLE_NUDGE_SETTING, IDLE_NUDGE_MINUTES)?;
-    let nudge_window = stored_minutes(db, key, NUDGE_WINDOW_SETTING, NUDGE_WINDOW_MINUTES)?;
-    let main_wait_remind =
-        stored_minutes(db, key, MAIN_WAIT_REMIND_SETTING, MAIN_WAIT_REMIND_MINUTES)?;
     let mut ci_reds = ci_red_rows(db, key)?;
     let mut rows = rows(db, key)?;
     for r in &mut rows {
         r.ci_red = ci_reds.remove(&r.slug);
+        let c = covered(db, key, &r.slug, Some(&r.session), now)?;
+        r.covered = c.cards + c.deps > 0;
     }
     let pushes = pushes(db, key, now)?;
     // The ready slots `merge.auto-merge` holds by policy, read once: the same rule a call refuses on.
@@ -730,9 +618,6 @@ pub fn tickets(db: &Db, key: &str, now: f64, observed: &Observed) -> Result<Tick
                 now,
                 stuck,
                 ci_red,
-                idle_nudge,
-                nudge_window,
-                main_wait_remind,
                 live: observed.states.get(&r.session).copied(),
                 activity: activity.get(&r.session).copied().flatten(),
                 pushes: &pushes,

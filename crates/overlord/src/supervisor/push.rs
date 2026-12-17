@@ -100,21 +100,6 @@ fn ci_red_text(m: &Ticket, name: &str, kind: DueKind) -> String {
 pub fn push_text(m: &Ticket, kind: DueKind) -> String {
     let name = format!("{} {}", m.id_text(), m.slug);
     match kind {
-        DueKind::NudgeIdle if m.all_merged => format!(
-            "{name}: idle {}m, every pull request of it merged. Your next step (a release, a check, a follow-up), or \
-             `subject_close` once its work is done: overlord never closes it for you.",
-            minutes(m.idle_s)
-        ),
-        DueKind::NudgeIdle => format!(
-            "{name}: idle {}m. Your next step, or a new ETA.",
-            minutes(m.idle_s)
-        ),
-        DueKind::Escalate => format!(
-            "{name}: {} ignored {} nudges, idle {}m.",
-            m.session,
-            m.nudges.ignored,
-            minutes(m.idle_s)
-        ),
         DueKind::Stuck => {
             let ready = ready_line(m);
             let held = m.merge.as_ref().map_or_else(
@@ -138,11 +123,6 @@ pub fn push_text(m: &Ticket, kind: DueKind) -> String {
             )
         }
         DueKind::CiRedNudge | DueKind::CiRedEscalate => ci_red_text(m, &name, kind),
-        DueKind::Blocked => format!(
-            "{name}: {} has waited {}m on your answer. Answer it (your message ends its wait), or clear its wait.",
-            m.session,
-            minutes(m.main_wait_s)
-        ),
     }
 }
 
