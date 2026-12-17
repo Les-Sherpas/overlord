@@ -29,6 +29,7 @@ describe("needsSyntheticMarker", () => {
       "docs/pr/inbox-footer-bottom/desktop-long.png",
       "docs/reports/demo/walkthrough.MP4",
       "docs/reports/progress-calibration/fixtures.json",
+      "docs/reports/declare-eval/fixtures.json",
       "crates/overlord/tests/fixtures/omp-get-state/state.json",
       "contract/node/v1/fixtures/ack.json",
       "crates/overlord/src/upgrade/testdata/core-4.0.0.plist.in",

@@ -241,6 +241,16 @@ progress-eval *args:
     cargo build --locked -q --example progress_eval
     ./target/debug/examples/progress_eval {{ quote(progress_fixtures) }} {{ args }}
 
+# The declaration eval: each fixture is a worker's stop (transcript tail plus the facts Overlord holds) and the one tool
+# it should call (docs/reports/declare-eval/README.md). `--offline` scores the answers recorded in the set's baseline, no
+# model (what CI runs); without it each fixture is one model call through Mimic.
+declare_fixtures := env('DECLARE_FIXTURES', 'docs/reports/declare-eval/fixtures.json')
+
+[doc("Score the worker brief and the declaration tools against the declare-eval fixtures (DECLARE_FIXTURES): `just declare-eval [--offline] [--max-drop D] [--model mimic/…] [--sample N] [--json]`")]
+declare-eval *args:
+    cargo build --locked -q --example declare_eval
+    ./target/debug/examples/declare_eval {{ quote(declare_fixtures) }} {{ args }}
+
 # ── the web app (web/), a static SPA generated from openapi.json ────────────────────────────────────────────────
 
 [group('web')]

@@ -59,6 +59,12 @@ jobs:
         run: |
           . scripts/ci/linux-env-rust.sh
           just test
+      # The declaration eval's committed fixtures parse and name valid tools and cases; with a recorded baseline, the
+      # recorded answers still score no worse (no model call).
+      - name: just declare-eval --offline
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          just declare-eval --offline --max-drop 0
       # An advisory published since the last pull request turns main red here (deny.toml).
       - name: cargo deny
         if: ${{ !cancelled() }}

@@ -906,18 +906,18 @@ block in the fixtures file and exits 1 on a larger drop. The default is 0.
 `baseline` stays empty until R2 records it. `--offline` with an empty baseline exits 0 and prints "no baseline".
 
 Steps:
-- [ ] Unit tests for scoring:
+- [x] Unit tests for scoring:
   - an exact match;
   - a wrong case;
   - a missing required field;
   - a probe script that does not parse;
   - the matrix counts;
   - `--max-drop` against a baseline.
-- [ ] The fixtures, plus a test that every fixture's `expect.tool` and `case` are valid names. `case` is checked with
+- [x] The fixtures, plus a test that every fixture's `expect.tool` and `case` are valid names. `case` is checked with
   `Case::parse`, except `parked` and `probe`, which `subject_block` takes but `Case::parse` refuses.
-- [ ] The recipe and the CI step. `scripts/gha-trust.test.ts` must stay green.
-- [ ] One live run on a 10-fixture `--sample`, pasted into the PR body.
-- [ ] `just check`, `just test`. Commit and open the PR.
+- [x] The recipe and the CI step. `scripts/gha-trust.test.ts` must stay green.
+- [x] One live run on a 10-fixture `--sample`, pasted into the PR body.
+- [x] `just check`, `just test`. Commit and open the PR.
 
 **Done when:** `just declare-eval --offline` runs in CI, and a live run prints the confusion matrix.
 
