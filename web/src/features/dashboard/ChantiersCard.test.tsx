@@ -7,7 +7,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DockProvider } from "@/features/dock/DockProvider";
@@ -34,7 +34,14 @@ let view: unknown;
 let calls: Call[] = [];
 
 beforeEach(() => {
-  view = { chantiers: [SEO], configured: true, default_section: "To do", titles: ["SEO", "Later"] };
+  view = {
+    chantiers: [SEO],
+    configured: true,
+    default_section: "To do",
+    done: [],
+    titles: ["SEO", "Later"],
+    week_start: "wednesday",
+  };
   calls = serve({
     "GET /api/chantiers": () => view,
     "GET /api/plugins": () => ({ overlord_version: "10.1.0", plugins: [], plugins_enabled: true }),
@@ -73,7 +80,14 @@ describe("the Chantiers card", () => {
   });
 
   it("stays drawn with nothing left to do, so a step can be added", async () => {
-    view = { chantiers: [], configured: true, default_section: "To do", titles: ["SEO"] };
+    view = {
+      chantiers: [],
+      configured: true,
+      default_section: "To do",
+      done: [],
+      titles: ["SEO"],
+      week_start: "wednesday",
+    };
     renderDashboard();
     const card = await screen.findByRole("region", { name: "Chantiers" });
     expect(within(card).getByText("Nothing left to do.")).toBeTruthy();
@@ -81,7 +95,7 @@ describe("the Chantiers card", () => {
   });
 
   it("is not drawn while the files are not set", async () => {
-    view = { chantiers: [], configured: false, default_section: "To do", titles: [] };
+    view = { chantiers: [], configured: false, default_section: "To do", done: [], titles: [] };
     renderDashboard();
     await screen.findByText("Want another card", { exact: false });
     await waitFor(() => expect(calls.some((c) => c.path === "/api/chantiers")).toBe(true));
@@ -122,8 +136,10 @@ describe("the Chantiers card", () => {
       chantiers: [],
       configured: true,
       default_section: "To do",
+      done: [],
       error: "No such file",
       titles: [],
+      week_start: "wednesday",
     };
     renderDashboard();
     expect(await screen.findByText("Can't read the chantiers file: No such file")).toBeTruthy();
@@ -154,5 +170,52 @@ describe("the Chantiers card", () => {
         { chantier: "SEO", text: "Relire" },
       ]),
     );
+  });
+});
+
+describe("the Weekly card", () => {
+  const dayMonth = (daysBack: number) => {
+    const d = new Date(Date.now() - daysBack * 86_400_000);
+    return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
+  };
+
+  it("lists the steps in progress and done this week, goes a week back, and copies Markdown", async () => {
+    view = {
+      ...(view as object),
+      done: [
+        {
+          steps: [`Publier le guide · fait ${dayMonth(0)}`, `Plus ancien · fait ${dayMonth(7)}`],
+          title: "SEO",
+        },
+      ],
+    };
+    // The setup stands in for the clipboard; clicks go through fireEvent: a pointer on the card head starts its drag.
+    userEvent.setup();
+    renderDashboard();
+    const card = await screen.findByRole("region", { name: "Weekly" });
+    expect(within(card).getByText("Réoptimiser les pages · 40%")).toBeTruthy();
+    expect(within(card).getByText("Publier le guide")).toBeTruthy();
+    expect(within(card).queryByText("Plus ancien")).toBeNull();
+    expect(within(card).getByRole("button", { name: "Next week" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+
+    fireEvent.click(within(card).getByRole("button", { name: "Previous week" }));
+    expect(within(card).getByText("Plus ancien")).toBeTruthy();
+    expect(within(card).queryByText("Publier le guide")).toBeNull();
+    expect(within(card).queryByText("Chantiers in progress")).toBeNull();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Next week" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Copy as Markdown" }));
+    const copied = await waitFor(async () => {
+      const text = await navigator.clipboard.readText();
+      expect(text).not.toBe("");
+      return text;
+    });
+    expect(copied).toContain(
+      "## Chantiers in progress\n\n### SEO\n- Réoptimiser les pages · 40%\n",
+    );
+    expect(copied).toContain("### SEO\n- Publier le guide\n");
   });
 });

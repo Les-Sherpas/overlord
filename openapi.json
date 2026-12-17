@@ -9863,7 +9863,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The step's line moved from the chantiers file to the done file under the same title; the chantiers left, as `GET /chantiers` answers",
+            "description": "The step's line moved from the chantiers file to the done file under the same title, ending ` · fait 17/12` (today); the chantiers left, as `GET /chantiers` answers",
             "content": {
               "application/json": {
                 "schema": {
@@ -9933,7 +9933,7 @@
         ],
         "responses": {
           "200": {
-            "description": "`- [ ] text` added after the last step of the chantier (its heading added when missing); the chantiers as `GET /chantiers` answers",
+            "description": "`- [ ] text (créé 17/12)`, dated today, added after the last step of the chantier (its heading added when missing); the chantiers as `GET /chantiers` answers",
             "content": {
               "application/json": {
                 "schema": {
@@ -19322,7 +19322,9 @@
           "configured",
           "chantiers",
           "titles",
-          "default_section"
+          "default_section",
+          "done",
+          "week_start"
         ],
         "properties": {
           "configured": {
@@ -19346,6 +19348,17 @@
           "default_section": {
             "type": "string",
             "description": "The section a new step goes under when none is named (`chantiers.default-section`), added when missing."
+          },
+          "done": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DoneChantier"
+            },
+            "description": "The done file's steps under their titles, in file order: the weekly reads each one's `· fait 17/12`."
+          },
+          "week_start": {
+            "type": "string",
+            "description": "The day a week of the weekly starts on (`chantiers.week-start`): `monday` to `sunday`."
           },
           "error": {
             "type": "string",
@@ -19882,6 +19895,25 @@
             "enum": [
               true
             ]
+          }
+        }
+      },
+      "DoneChantier": {
+        "type": "object",
+        "description": "A `## Title` section of the done file and its `- [x]` steps' texts, in file order.",
+        "required": [
+          "title",
+          "steps"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

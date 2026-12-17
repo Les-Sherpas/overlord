@@ -397,6 +397,7 @@ const PANEL_ROWS: &[ById] = &[
     Stored(super::stored::CHANTIERS_FILE),
     Stored(super::stored::CHANTIERS_DONE_FILE),
     Stored(super::stored::CHANTIERS_DEFAULT_SECTION),
+    Stored(super::stored::CHANTIERS_WEEK_START),
 ];
 
 fn daemon(env: &Env, key: &str, id: &str) -> Result<Setting, Error> {

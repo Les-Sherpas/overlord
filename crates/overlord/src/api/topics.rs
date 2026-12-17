@@ -84,11 +84,22 @@ fn artifacts_print(deps: &ApiDeps, project: &str) -> u64 {
     fingerprint(&rows.map_err(ApiError::from))
 }
 
-/// The `chantiers` topic's print: where the two files are set, and the chantiers file's modification time and size, which
+/// The `chantiers` topic's print: where the two files are set, each file's modification time and size, which
 /// any writer moves (the owner's editor, a session, a tick in the card).
 fn chantiers_print(deps: &ApiDeps, project: &str) -> u64 {
-    let files = crate::chantiers::files(&deps.db(), project, &deps.env.home())
-        .map(|files| files.map(|files| json!([files.chantiers, file_print(&files.chantiers)])));
+    // Bound first: the db guard of the statement below lives until its end, and `week_start` locks it again.
+    let week_start = crate::chantiers::week_start(&deps.db(), project);
+    let files = crate::chantiers::files(&deps.db(), project, &deps.env.home()).map(|files| {
+        files.map(|files| {
+            json!([
+                files.chantiers,
+                file_print(&files.chantiers),
+                files.done,
+                file_print(&files.done),
+                week_start,
+            ])
+        })
+    });
     fingerprint(&files.map_err(ApiError::from))
 }
 

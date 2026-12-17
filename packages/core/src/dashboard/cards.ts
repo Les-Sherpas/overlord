@@ -4,6 +4,7 @@
  */
 import type { Chantier, ChantiersView, Snapshot } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
+import { weekly } from "../chantiers/weekly";
 import type { ScreenEntry } from "../plugins/registry";
 import { word } from "../vocab";
 import type { DashboardItem } from "./items";
@@ -30,6 +31,12 @@ export type DashboardCard =
     }
   | { readonly kind: "tasks"; readonly item: DashboardItem; readonly mix: TaskMix }
   | { readonly kind: "week"; readonly item: DashboardItem; readonly days: readonly Day[] }
+  | {
+      readonly kind: "weekly";
+      readonly item: DashboardItem;
+      readonly chantiers: ChantiersView;
+      readonly now: number;
+    }
   | { readonly kind: "merge"; readonly item: DashboardItem; readonly mix: MergeMix }
   | { readonly kind: "plugin"; readonly item: DashboardItem; readonly screen: ScreenEntry };
 
@@ -38,6 +45,9 @@ export function defaultSize(card: DashboardCard): Size {
   if (card.kind === "chantiers") {
     // A list the owner reads and types into: both columns, four rows, scrolling inside past that.
     return { h: 4, w: 2 };
+  }
+  if (card.kind === "weekly") {
+    return { h: 3, w: 2 };
   }
   return { h: card.kind === "plugin" ? rowsOfSize(card.screen.card?.size) : 2, w: 2 };
 }
@@ -111,6 +121,23 @@ export function dashboardCards(
         title: "This week",
       },
       kind: "week",
+    });
+  }
+  if (chantiers?.configured === true && chantiers.error === undefined) {
+    const report = weekly(chantiers, now, 0);
+    cards.push({
+      chantiers,
+      item: {
+        facts: [
+          ...report.doing.map((c) => `in progress, ${c.title}: ${c.steps.join("; ")}`),
+          ...report.done.map((c) => `done this week, ${c.title}: ${c.steps.join("; ")}`),
+        ],
+        kind: "card",
+        ref: "weekly",
+        title: "Weekly",
+      },
+      kind: "weekly",
+      now,
     });
   }
   const merge = mergeMix(snapshot);

@@ -17,18 +17,39 @@ use overlord_db::Db;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-pub use self::markdown::{Chantier, ChantierStep, ChantierStepState};
+pub use self::markdown::{Chantier, ChantierStep, ChantierStepState, DoneChantier};
 pub use self::pass::ChantiersPass;
 
 /// The section a new step goes under when the owner names none (`chantiers.default-section`).
 pub const DEFAULT_SECTION: &str = "To do";
 use self::markdown::{
-    is_open_step_line, open_chantiers, titles, with_added_step, with_done_step, with_step_restored,
-    without_done_step, without_step,
+    UndatedStep, done_chantiers, is_open_step_line, open_chantiers, titles, undated_done_steps,
+    with_added_step, with_created_date, with_done_date, with_done_step, with_new_done_steps_dated,
+    with_step_restored, without_done_step, without_step,
 };
 use crate::atomic_file;
-use crate::config::stored::{CHANTIERS_DEFAULT_SECTION, CHANTIERS_DONE_FILE, CHANTIERS_FILE};
+use crate::config::stored::{
+    CHANTIERS_DEFAULT_SECTION, CHANTIERS_DONE_FILE, CHANTIERS_FILE, CHANTIERS_WEEK_START,
+};
 use crate::store::stored::stored_text;
+
+/// The day the weekly's weeks start on when the owner names none (`chantiers.week-start`).
+pub const DEFAULT_WEEK_START: &str = "wednesday";
+/// The values of `chantiers.week-start`.
+pub const WEEKDAYS: &[&str] = &[
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+];
+
+/// Today in the daemon's time zone: the day a step is dated with.
+pub fn today() -> jiff::civil::Date {
+    jiff::ZonedDateTime::now().date()
+}
 
 /// The two files, as absolute paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +69,10 @@ pub struct ChantiersView {
     pub titles: Vec<String>,
     /// The section a new step goes under when none is named (`chantiers.default-section`), added when missing.
     pub default_section: String,
+    /// The done file's steps under their titles, in file order: the weekly reads each one's `· fait 17/12`.
+    pub done: Vec<DoneChantier>,
+    /// The day a week of the weekly starts on (`chantiers.week-start`): `monday` to `sunday`.
+    pub week_start: String,
     /// Why the file could not be read, when it could not.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -92,6 +117,23 @@ fn read(path: &Path) -> Result<String, Error> {
     std::fs::read_to_string(path).map_err(|e| Error::io(path, &e))
 }
 
+/// The done file, empty while it does not exist yet.
+fn read_done(path: &Path) -> Result<String, Error> {
+    match std::fs::read_to_string(path) {
+        Ok(done) => Ok(done),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(Error::io(path, &e)),
+    }
+}
+
+/// The day a week of the weekly starts on.
+pub fn week_start(db: &Db, key: &str) -> String {
+    stored_text(db, key, CHANTIERS_WEEK_START, DEFAULT_WEEK_START)
+        .ok()
+        .filter(|day| WEEKDAYS.contains(&day.as_str()))
+        .unwrap_or_else(|| DEFAULT_WEEK_START.to_owned())
+}
+
 /// The section a new step goes under when none is named.
 pub fn default_section(db: &Db, key: &str) -> String {
     stored_text(db, key, CHANTIERS_DEFAULT_SECTION, DEFAULT_SECTION)
@@ -107,20 +149,23 @@ pub fn view(db: &Db, key: &str, home: &Path) -> ChantiersView {
         chantiers: Vec::new(),
         configured: false,
         default_section: default_section(db, key),
+        done: Vec::new(),
         error: None,
         titles: Vec::new(),
+        week_start: week_start(db, key),
     };
-    let read_file = || -> Result<Option<String>, Error> {
+    let read_files = || -> Result<Option<(String, String)>, Error> {
         files(db, key, home)?
-            .map(|files| read(&files.chantiers))
+            .map(|files| Ok((read(&files.chantiers)?, read_done(&files.done)?)))
             .transpose()
     };
-    match read_file() {
+    match read_files() {
         Ok(None) => {}
-        Ok(Some(markdown)) => {
+        Ok(Some((markdown, done))) => {
             view.configured = true;
             view.chantiers = open_chantiers(&markdown);
             view.titles = titles(&markdown);
+            view.done = done_chantiers(&done);
         }
         Err(e) => {
             view.configured = true;
@@ -149,17 +194,22 @@ fn gone(title: &str) -> Error {
 }
 
 /// The step `text` of the chantier `title` is done: its line leaves the chantiers file and enters the done file under
-/// the same title. The done file is written first, so a failure in between leaves the step twice, never lost.
-pub fn finish_step(files: &Files, title: &str, text: &str) -> Result<(), Error> {
+/// the same title, ending ` · fait <today>` unless it carries a done date already. The done file is written first, so a
+/// failure in between leaves the step twice, never lost.
+pub fn finish_step(
+    files: &Files,
+    title: &str,
+    text: &str,
+    today: jiff::civil::Date,
+) -> Result<(), Error> {
     if without_step(&read(&files.chantiers)?, title, text).is_none() {
         return Err(gone(title));
     }
-    let done = match std::fs::read_to_string(&files.done) {
-        Ok(done) => done,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(Error::io(&files.done, &e)),
-    };
-    replace(&files.done, &with_done_step(&done, title, text))?;
+    let done = read_done(&files.done)?;
+    replace(
+        &files.done,
+        &with_done_step(&done, title, &with_done_date(text, today)),
+    )?;
     let rest = without_step(&read(&files.chantiers)?, title, text).ok_or_else(|| gone(title))?;
     replace(&files.chantiers, &rest)
 }
@@ -203,9 +253,14 @@ pub fn check_section(raw: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// `- [ ] text` added to the chantier `title` of the chantiers file (the heading is added when missing). The text is one
-/// line; the rest of the file is written back byte for byte.
-pub fn add_step(files: &Files, title: &str, text: &str) -> Result<(), Error> {
+/// `- [ ] text (créé <today>)` added to the chantier `title` of the chantiers file (the heading is added when missing).
+/// The text is one line; the rest of the file is written back byte for byte.
+pub fn add_step(
+    files: &Files,
+    title: &str,
+    text: &str,
+    today: jiff::civil::Date,
+) -> Result<(), Error> {
     let text = text.trim();
     if text.is_empty() || text.contains(['\n', '\r']) {
         return Err(Error::refused(
@@ -216,13 +271,19 @@ pub fn add_step(files: &Files, title: &str, text: &str) -> Result<(), Error> {
     let markdown = read(&files.chantiers)?;
     replace(
         &files.chantiers,
-        &with_added_step(&markdown, title.trim(), text),
+        &with_added_step(&markdown, title.trim(), &with_created_date(text, today)),
     )
 }
 
 /// The steps that follow a ticket (`[ticket:<slug>]`) which is now closed, ticked as a click would: moved to the done
-/// file under their title. A ticket the workspace does not know leaves its step where it is. The ticked steps' texts.
-pub fn tick_closed_tickets(db: &Db, key: &str, home: &Path) -> Result<Vec<String>, Error> {
+/// file under their title, dated `today`. A ticket the workspace does not know leaves its step where it is. The ticked
+/// steps' texts.
+pub fn tick_closed_tickets(
+    db: &Db,
+    key: &str,
+    home: &Path,
+    today: jiff::civil::Date,
+) -> Result<Vec<String>, Error> {
     let Some(files) = files(db, key, home)? else {
         return Ok(Vec::new());
     };
@@ -233,10 +294,41 @@ pub fn tick_closed_tickets(db: &Db, key: &str, home: &Path) -> Result<Vec<String
                 crate::store::tickets::record_of(db, key, slug).is_ok_and(|t| !t.is_open())
             });
             if closed {
-                finish_step(&files, &chantier.title, &step.text)?;
+                finish_step(&files, &chantier.title, &step.text, today)?;
                 ticked.push(step.text);
             }
         }
     }
     Ok(ticked)
+}
+
+/// The undated `- [x]` steps each done file held at the pass's last round, by its path.
+pub type UndatedByFile = std::collections::HashMap<PathBuf, std::collections::HashSet<UndatedStep>>;
+
+/// Dates the done file's undated `- [x]` lines written since the last round with ` · fait <today>`, the day overlordd
+/// saw them appear. A done file `seen` does not hold yet (the first round, or a new path) is only learnt: its undated
+/// lines are older than anything overlordd watched, and stay undated. The number of lines dated.
+pub fn date_new_done_steps(
+    db: &Db,
+    key: &str,
+    home: &Path,
+    seen: &mut UndatedByFile,
+    today: jiff::civil::Date,
+) -> Result<usize, Error> {
+    let Some(files) = files(db, key, home)? else {
+        return Ok(0);
+    };
+    let mut done = read_done(&files.done)?;
+    let mut dated = 0;
+    if let Some(known) = seen.get(&files.done)
+        && let Some(stamped) = with_new_done_steps_dated(&done, known, today)
+    {
+        dated = undated_done_steps(&done)
+            .len()
+            .saturating_sub(undated_done_steps(&stamped).len());
+        replace(&files.done, &stamped)?;
+        done = stamped;
+    }
+    seen.insert(files.done, undated_done_steps(&done));
+    Ok(dated)
 }

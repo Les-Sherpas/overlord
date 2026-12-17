@@ -13,6 +13,8 @@ use crate::daemon::boot::Pass;
 use crate::store::stored::store_value;
 use crate::store::tickets::{NewTicket, add, close};
 
+const DAY: jiff::civil::Date = jiff::civil::date(2026, 12, 17);
+
 fn path(route: &str) -> String {
     format!("/api/chantiers{route}?project={}", KEY.replace('/', "%2F"))
 }
@@ -31,7 +33,7 @@ async fn the_card_reads_ticks_and_brings_back_a_step_for_the_web_session_alone()
 
     assert_eq!(
         get(&api, &path("")).await.json(),
-        json!({ "configured": false, "chantiers": [], "titles": [], "default_section": "To do" })
+        json!({ "configured": false, "chantiers": [], "titles": [], "default_section": "To do", "done": [], "week_start": "wednesday" })
     );
 
     let db = f.open_db();
@@ -47,6 +49,10 @@ async fn the_card_reads_ticks_and_brings_back_a_step_for_the_web_session_alone()
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
     assert!(!done.exists());
 
+    let today = {
+        let d = crate::chantiers::today();
+        format!("{:02}/{:02}", d.day(), d.month())
+    };
     let ticked = send(&api, Method::POST, &path("/done"), &session, Some(&tick)).await;
     assert_eq!(ticked.status, StatusCode::OK, "{}", ticked.text);
     assert_eq!(
@@ -62,7 +68,7 @@ async fn the_card_reads_ticks_and_brings_back_a_step_for_the_web_session_alone()
     );
     assert_eq!(
         std::fs::read_to_string(&done).unwrap(),
-        "## SEO\n- [x] deux\n"
+        format!("## SEO\n- [x] deux · fait {today}\n")
     );
 
     let again = send(&api, Method::POST, &path("/done"), &session, Some(&tick)).await;
@@ -80,7 +86,9 @@ async fn the_card_reads_ticks_and_brings_back_a_step_for_the_web_session_alone()
     assert_eq!(added_ok.status, StatusCode::OK, "{}", added_ok.text);
     assert_eq!(
         std::fs::read_to_string(&chantiers).unwrap(),
-        "## SEO\n- [~] un · 40%\n\n## To do\n- [ ] trois [ticket:fix-login]\n",
+        format!(
+            "## SEO\n- [~] un · 40%\n\n## To do\n- [ ] trois [ticket:fix-login] (créé {today})\n"
+        ),
         "no chantier named: the default section, added at the end"
     );
     assert_eq!(added_ok.json()["titles"], json!(["SEO", "To do"]));
@@ -89,7 +97,9 @@ async fn the_card_reads_ticks_and_brings_back_a_step_for_the_web_session_alone()
     assert!(
         std::fs::read_to_string(&chantiers)
             .unwrap()
-            .starts_with("## SEO\n- [~] un · 40%\n- [ ] quatre\n")
+            .starts_with(&format!(
+                "## SEO\n- [~] un · 40%\n- [ ] quatre (créé {today})\n"
+            ))
     );
     std::fs::write(&chantiers, "## SEO\n- [~] un · 40%\n").unwrap();
 
@@ -135,7 +145,7 @@ async fn a_step_follows_its_ticket_to_the_done_file_once_it_is_closed_and_not_be
     ] {
         store_value(&db, KEY, id, path.to_str().unwrap(), T0).unwrap();
     }
-    let ticked = tick_closed_tickets(&db, KEY, dir.path()).unwrap();
+    let ticked = tick_closed_tickets(&db, KEY, dir.path(), DAY).unwrap();
     assert_eq!(ticked, ["Ship [ticket:ended]", "Half [ticket:ended]"]);
     assert_eq!(
         std::fs::read_to_string(&files.chantiers).unwrap(),
@@ -143,21 +153,52 @@ async fn a_step_follows_its_ticket_to_the_done_file_once_it_is_closed_and_not_be
     );
     assert_eq!(
         std::fs::read_to_string(&files.done).unwrap(),
-        "## A\n- [x] Half [ticket:ended]\n- [x] Ship [ticket:ended]\n"
+        "## A\n- [x] Half [ticket:ended] · fait 17/12\n- [x] Ship [ticket:ended] · fait 17/12\n"
     );
     assert_eq!(
-        tick_closed_tickets(&db, KEY, dir.path()).unwrap(),
+        tick_closed_tickets(&db, KEY, dir.path(), DAY).unwrap(),
         Vec::<String>::new()
     );
 
     std::fs::write(&files.chantiers, "## A\n- [ ] Again [ticket:ended]\n").unwrap();
     let swarm = f.swarm(T0 + 60.0);
-    ChantiersPass.run(&swarm).await.unwrap();
+    ChantiersPass::default().run(&swarm).await.unwrap();
     assert_eq!(std::fs::read_to_string(&files.chantiers).unwrap(), "## A\n");
     assert!(
         std::fs::read_to_string(&files.done)
             .unwrap()
             .contains("- [x] Again [ticket:ended]"),
         "the daemon's round ticks it, as a click would"
+    );
+}
+
+#[tokio::test]
+async fn the_pass_dates_the_done_lines_written_without_a_date_after_its_first_round() {
+    let f = Fixture::new();
+    let db = f.open_db();
+    let dir = tempfile::tempdir().unwrap();
+    let (chantiers, done) = (dir.path().join("chantiers.md"), dir.path().join("faits.md"));
+    std::fs::write(&chantiers, "## A\n").unwrap();
+    std::fs::write(&done, "## A\n- [x] ancien\n").unwrap();
+    store_value(&db, KEY, CHANTIERS_FILE, chantiers.to_str().unwrap(), T0).unwrap();
+    store_value(&db, KEY, CHANTIERS_DONE_FILE, done.to_str().unwrap(), T0).unwrap();
+    let swarm = f.swarm(T0 + 60.0);
+    let mut pass = ChantiersPass::default();
+    pass.run(&swarm).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&done).unwrap(),
+        "## A\n- [x] ancien\n",
+        "what the done file held when overlordd first read it stays undated"
+    );
+    std::fs::write(&done, "## A\n- [x] écrit à la main\n- [x] ancien\n").unwrap();
+    pass.run(&swarm).await.unwrap();
+    let d = crate::chantiers::today();
+    assert_eq!(
+        std::fs::read_to_string(&done).unwrap(),
+        format!(
+            "## A\n- [x] écrit à la main · fait {:02}/{:02}\n- [x] ancien\n",
+            d.day(),
+            d.month()
+        )
     );
 }
