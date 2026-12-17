@@ -16,9 +16,8 @@
  * - The release workflow (`release.yml`) restores no cache: its bytes ship to servers, so nothing a pull
  *   request's runs wrote may reach a release build.
  * - A job that references a secret, or passes secrets to a reusable workflow (`secrets:`), runs in the `release`
- *   environment, the only place the secrets live. That environment deploys from `main` and `v*` tags only, and only
- *   once Loup approves the job. A repository secret would reach the workflow of any branch, which any member with
- *   write access can push.
+ *   environment, the only place the secrets live. That environment deploys from `main` and `v*` tags only. A
+ *   repository secret would reach the workflow of any branch, which any member with write access can push.
  * - No job puts a secret in its own `env`: every step would get it, the ones running third-party code (apt-get, a
  *   build) included. A secret goes in the `env` of the one step that spends it.
  * - The release workflow attests the build provenance (`actions/attest-build-provenance`) in every job that attaches
@@ -106,7 +105,7 @@ export function trustViolations(workflows: ReadonlyMap<string, unknown>): string
       }
       if (usesSecrets(job) && environmentOf(job) !== RELEASE_ENVIRONMENT) {
         violations.push(
-          `${where} references a secret outside the \`${RELEASE_ENVIRONMENT}\` environment: a repository secret reaches any branch's workflow, which any member with write access can push. Run the job in \`environment: ${RELEASE_ENVIRONMENT}\` (main and v* tags only, after Loup approves), where the secrets live.`,
+          `${where} references a secret outside the \`${RELEASE_ENVIRONMENT}\` environment: a repository secret reaches any branch's workflow, which any member with write access can push. Run the job in \`environment: ${RELEASE_ENVIRONMENT}\` (main and v* tags only), where the secrets live.`,
         );
       }
       if (SECRET_TEXT.test(JSON.stringify(field(job, "env") ?? {}))) {

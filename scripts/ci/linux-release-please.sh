@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # `linux-release-please.sh github-release|release-pr`: one command of the release-please CLI that
 # scripts/ci/release-please/ installs, on this repository's main, with the repository's config and manifest.
-# github-release creates the v* tag, which the tag ruleset lets only the GitHub App create: its token is the one the
-# workflow's mint step wrote (ci-token.sh), in the `release` environment. release-pr opens or updates the release
-# pull request with the workflow's own GITHUB_TOKEN, in GH_TOKEN. With DRY_RUN set (a manual run) nothing is created
-# or changed.
+# Both run as the release GitHub App, with the token the job's mint step wrote to .ci-tokens/release-please-<command>
+# (ci-token.sh), in the `release` environment: github-release creates the v* tag, which the tag ruleset lets only the
+# App create, and release-pr opens or updates the release pull request, whose pushes then start the pull request
+# gates (the workflow's own token's would not). With DRY_RUN set (a manual run) nothing is created or changed.
 #
 # github-release is idempotent: a release cut by hand before this pipeline ran makes release-please fail with
 # DuplicateReleaseError (after it already relabelled the pull request `autorelease: tagged`). When every duplicate tag
@@ -13,13 +13,11 @@
 set -euo pipefail
 command=${1:?usage: linux-release-please.sh github-release|release-pr}
 case $command in
-  github-release)
-    . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-token.sh"
-    GH_TOKEN=$(ci_token release-please-github-release)
-    ;;
-  release-pr) : "${GH_TOKEN:?release-pr needs the workflow token in GH_TOKEN}" ;;
+  github-release | release-pr) ;;
   *) echo "FATAL: $command is no release-please command this runs" >&2; exit 1 ;;
 esac
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-token.sh"
+GH_TOKEN=$(ci_token "release-please-$command")
 dry=()
 case ${DRY_RUN:-} in '' | 0 | false) ;; *) dry=(--dry-run) ;; esac
 run() {

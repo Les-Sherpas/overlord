@@ -23,13 +23,14 @@ repositories or permissions, and any write permission on a `pull_request` event.
 the gate when a step holds the key otherwise or pins a stale hash: after editing the script, update every pin it names.
 
 Every secret lives in the GitHub environment `release`, never in the repository's secrets: it deploys from `main` and
-`v*` tags only, after Loup approves each job, so the workflow of a pushed branch gets none. Only the jobs that need a
-secret runs in it (`release / cut`), and a secret sits in the `env` of the one step that spends it, never a job's. `release / servers`,
+`v*` tags only and has no required reviewer (merging the release pull request is the approval), so the workflow of a
+pushed branch gets none. Only the jobs that need a secret run in it (`release / cut` and `release / release-pr`, which
+tag and open the release pull request as the release GitHub App, so its pushes start `pr.yml` like any pull request's),
+and a secret sits in the `env` of the one step that spends it, never a job's. `release / servers`,
 `release / server-arm64` and `release / server-index` hold no secret but run in it too: their GitHub OIDC token, whose subject is
 `repo:Les-Sherpas@80389571/overlord@1494274056:environment:release` only in that environment, proves the credential broker's workload
 `overlord-release` (sesame's public listener, `SESAME_AUTH=github-actions`), which vends its AWS roles and read tokens.
 `scripts/gha-trust.test.ts` fails the gate when a job references a secret outside it or in its job `env`, when the release workflow restores a cache, and when a release job attaches files without attesting their build provenance. The rust gates run `cargo deny check advisories sources` (`deny.toml`). Everything else uses the workflow's own token, read-only by default, with a
-job-level `permissions` where a job writes (`release / release-pr` opens the release pull request with it, so the
-repository setting "Allow GitHub Actions to create and approve pull requests" stays on; `release / release-gates`
-dispatches `pr.yml` on its branch, since a pull request that token opens starts no workflow; `release / publish`
-attaches the release's files).
+job-level `permissions` where a job writes (`release / publish` and `release / images` attach the release's files).
+No workflow opens pull requests with that token, so none needs the repository setting "Allow GitHub Actions to create
+and approve pull requests".
