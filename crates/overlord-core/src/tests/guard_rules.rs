@@ -2713,6 +2713,7 @@ fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
         "echo \"${status:-<no output>}\"",
         "echo \"${X:-<(gh pr merge 5) <}\"",
         "echo \"x ${s:-<}\" ${t:-<a b>}",
+        "echo \"${s:-<\\${x>}\"",
         "x=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"; echo \"$x\"",
         "ls | while read -r f; do echo \"$f\"; done",
         "cat <<EOF\nhello $(echo x)\nEOF",
@@ -2746,6 +2747,9 @@ fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
         "echo \"${s:-<$'$(gh pr merge 5)'>}\"",
         "cat <<EOF\n${s:-<$'$(gh pr merge 5)'>}\nEOF",
         "echo ${s:-<$'text'>}",
+        "echo \"${s:-${1foo}}\"",
+        "echo \"${s:-${ gh pr merge 5; }}\"",
+        "cat ${s:-${ gh pr merge 5; }}",
     ] {
         assert_eq!(
             check(command, &World::default(), &ann()),

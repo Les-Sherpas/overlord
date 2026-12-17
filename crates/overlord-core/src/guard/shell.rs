@@ -1293,7 +1293,7 @@ impl Reader<'_> {
         // Only the default's own syntax is retried as one word: an error from a substitution inside it would recur.
         match program(text) {
             Ok(program) => read_program(&program),
-            Err(ParseError::Syntax(_)) if one_word() => {
+            Err(ParseError::Syntax(error)) if one_word() => {
                 let pieces = if quoted {
                     word::parse_double_quoted_text(
                         text,
@@ -1304,6 +1304,9 @@ impl Reader<'_> {
                     word::parse(text, self.options)
                 }
                 .map_err(syntax)?;
+                if opens_unread_expansion(&pieces) {
+                    return Err(ParseError::Syntax(error));
+                }
                 let mut words = Vec::new();
                 self.pieces(&pieces, quoted, &mut words)?;
                 Ok(one_word_script(words))
@@ -1516,6 +1519,34 @@ fn param_form(expr: &ParameterExpr) -> ParamForm<'_> {
             ..
         } => ParamForm::Names(name),
     }
+}
+
+/// Whether `pieces` keep as text a `${` brush-parser cannot read, which bash expands or refuses (`${1foo}`, bash 5.3's
+/// `${ cmd; }`), split over two text pieces (`$`, `{…`); an escaped or single-quoted `${` is no such text.
+fn opens_unread_expansion(pieces: &[WordPieceWithSource]) -> bool {
+    let mut dollar = false;
+    for piece in pieces {
+        let opens = match &piece.piece {
+            WordPiece::Text(text) => {
+                let opens = text.contains("${") || (dollar && text.starts_with('{'));
+                dollar = text.ends_with('$');
+                opens
+            }
+            WordPiece::DoubleQuotedSequence(inner)
+            | WordPiece::GettextDoubleQuotedSequence(inner) => {
+                dollar = false;
+                opens_unread_expansion(inner)
+            }
+            _ => {
+                dollar = false;
+                false
+            }
+        };
+        if opens {
+            return true;
+        }
+    }
+    false
 }
 
 /// A script of one command that is `word` alone.
