@@ -174,7 +174,8 @@ function rowOf(
  * What the transcript draws: persisted entries then the live ones, each tool line and its result folded into one row,
  * and every row keyed so a repeated frame redraws nothing new. A live message's rows take the keys its persisted
  * entries will have (both key on `entryKey`), so the end of a turn keeps every row mounted: an open tool call stays
- * open and focus stays put. A result whose call is out of view draws alone.
+ * open and focus stays put. A result whose call is out of view draws alone; a question to the owner (`asksTheOwner`)
+ * draws nothing.
  */
 export function drawnRows(state: ChatState): readonly DrawnRow[] {
   const rows = [
@@ -220,6 +221,9 @@ export function drawnRows(state: ChatState): readonly DrawnRow[] {
     if (entry.role === "result" && entry.call !== undefined && called.has(entry.call.id)) {
       continue;
     }
+    if (asksTheOwner(entry)) {
+      continue;
+    }
     const id = entry.call?.id;
     const found =
       id === undefined || (entry.role !== "tool" && entry.role !== "result")
@@ -228,6 +232,17 @@ export function drawnRows(state: ChatState): readonly DrawnRow[] {
     out.push(rowOf(entry, key, live, found));
   }
   return out;
+}
+
+/**
+ * An `ask` form or a `card` with buttons: a question to the owner, which waits in the head's Questions list
+ * (`features/questions`) and is answered there, never in the chat. The answer comes back as the user's message.
+ */
+export function asksTheOwner(entry: TranscriptEntry): boolean {
+  return (
+    entry.role === "ask" ||
+    (entry.role === "card" && entry.action_card != null && entry.action_card.actions.length > 0)
+  );
 }
 
 /**

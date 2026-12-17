@@ -1,5 +1,6 @@
 import { type AskAnswerBody, answerAsk } from "@overlord/api/asks/answer";
 import { useState } from "react";
+import type { ActionCard } from "../chat/action-card";
 import { type AskPart, answerLines, formData } from "./parseForm";
 import { type ReplyTrouble, replyTrouble } from "./replyTrouble";
 
@@ -12,7 +13,7 @@ export type PendingAsk = {
   /** The main session's `ask` tool call it came from; none for a child's blocking form. */
   readonly call?: string | null;
   /** The `card` tool's action card this row holds; its `html` is then the buttons as a form. */
-  readonly card?: unknown;
+  readonly card?: ActionCard | undefined;
 };
 
 /**

@@ -26,6 +26,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ActionCardBody } from "@/features/chat/ActionCardBody";
 import { isSendChord, SEND_SHORTCUT } from "@/lib/keys";
 import { useReducedMotion } from "@/lib/motion";
 import { AskPartView } from "./AskControl";
@@ -592,6 +593,9 @@ function AskForm({
           <Alert className="text-pretty" variant="warn">
             {closedMessage(trouble, ask.session)}
           </Alert>
+        )}
+        {ask.card?.body === undefined ? null : (
+          <ActionCardBody html={ask.card.body} title={ask.card.title} />
         )}
         {parts.map((part, at) =>
           (at === 0 && title !== null) || part.kind === "hidden" ? null : (

@@ -1,6 +1,7 @@
 import type { AskJson, Snapshot } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
 import { type AskReply, answerLines, formData, parseAsk } from "../asks/parseForm";
+import type { ActionCard } from "../chat/action-card";
 import { type SessionState, sessionAttention, statusWord } from "../sessions/status";
 import { word } from "../vocab";
 import { listed } from "../workspace/alerts";
@@ -63,7 +64,31 @@ export type QuickChoice = {
   readonly data: AskReply;
   /** The answer as the user reads it (`answerLines`), which the main session's own `ask` sends above the data. */
   readonly lines: string;
+  /** A card's recommended action (`default`) or one that cannot be undone (`danger`); none for a form's choice. */
+  readonly emphasis?: "default" | "danger";
 };
+
+/**
+ * A card's buttons as one-tap answers: each sends the action alone, its label as the words, as the card's own
+ * click without a note does (`card_answer_text` in `crates/overlord/src/store/asks.rs` reads `data.action`).
+ */
+export function cardChoices(card: ActionCard): readonly QuickChoice[] {
+  return card.actions.map((action) => ({
+    data: { action: action.id },
+    label: action.label,
+    lines: action.label,
+    ...(action.danger
+      ? { emphasis: "danger" as const }
+      : action.default
+        ? { emphasis: "default" as const }
+        : {}),
+  }));
+}
+
+/** An ask's one-tap answers: a card's buttons, else a plain choice's options (`quickChoices`). */
+export function askChoices(ask: Pick<AskJson, "html" | "card">): readonly QuickChoice[] | null {
+  return ask.card === undefined ? quickChoices(ask.html) : cardChoices(ask.card);
+}
 
 /** A choice label longer than this is a sentence, not a button: the ask opens in its dialog instead. */
 const QUICK_LABEL_MAX = 24;

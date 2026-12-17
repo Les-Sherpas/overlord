@@ -8,9 +8,7 @@ import { useCallback, useMemo, useState } from "react";
 import { sessionNodes } from "../node/sessionNode";
 import { queuedKeys } from "../notes/noteCitation";
 import { chatProfile, profileWord, sessionState } from "../sessions/status";
-import { unplacedAsks } from "./answers";
 import { type Citation, type PendingCitation, withCited } from "./cite";
-import { liveEntries } from "./fold";
 import { notReady } from "./notReady";
 import { echoes } from "./outbox";
 import type { TranscriptDepths } from "./transcriptDepth";
@@ -110,21 +108,10 @@ export function useSessionChat(
     () => (panel.data?.asks ?? NO_ASKS).filter((a) => a.session === session),
     [panel.data?.asks, session],
   );
-  // The main session's asks are the Brief's band's; a stopped session answers none. Another session's chat draws the
-  // ones its transcript holds as cards; the rest wait in the Brief and its state chip says so, once the transcript is
-  // read so a card still coming is not taken for lost.
+  // Every ask waits in the head's Questions list, never in a chat. The main session's are the Brief's band's; a stopped
+  // session answers none; another session's chip says its own wait on the owner.
   const main = status.data?.main === true;
-  const { loaded, state: chatState } = chat;
-  const ownerAsks = useMemo(
-    () =>
-      main || stopped || !loaded
-        ? NO_ASKS
-        : unplacedAsks(sessionAsks, [
-            ...chatState.entries,
-            ...liveEntries(chatState).map((l) => l.entry),
-          ]),
-    [main, stopped, loaded, sessionAsks, chatState],
-  );
+  const ownerAsks = main || stopped ? NO_ASKS : sessionAsks;
   const state = panel.data === undefined ? null : sessionState(panel.data, session, live);
   return {
     abort: writes.abort,
@@ -141,13 +128,11 @@ export function useSessionChat(
     composerApi,
     deliver: writes.deliver,
     dismiss,
-    /** The session's own asks, from the snapshot. */
-    asks: sessionAsks,
     inQueue,
     inTranscript,
     /** Why the composer cannot send; null when it can. */
     notReady: notReady(session, status.data, status.error),
-    /** The asks of this session its transcript draws no card for: they wait on the owner in the Brief. */
+    /** The asks of this session that wait on the owner, for its state chip; none for the main session or a stopped one. */
     ownerAsks,
     /** The node the session runs on, from the snapshot; null for a session this machine runs. */
     node: panel.data === undefined ? null : (sessionNodes(panel.data).get(session) ?? null),

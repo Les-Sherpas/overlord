@@ -1,12 +1,9 @@
-import type { PendingAsk } from "@overlord/core/asks/reply";
-import type { AskOutcomes } from "@overlord/core/chat/answers";
 import type { ChatState, Spoken, ToolGroup, Turn } from "@overlord/core/chat/fold";
 import { type IrcNames, IrcNamesContext, useIrcNames } from "@overlord/core/chat/ircNames";
 import { type OpenRows, OpenRowsContext, openRows } from "@overlord/core/chat/openRows";
 import type { Sent } from "@overlord/core/chat/outbox";
 import type { History } from "@overlord/core/chat/useSessionEvents";
 import { useTranscriptModel } from "@overlord/core/chat/useTranscriptModel";
-import type { Act } from "@overlord/core/panel/actions";
 import {
   MOTION_DURATION_S,
   MOTION_EASE,
@@ -24,7 +21,6 @@ import { useReading } from "@/features/reading/reading";
 import { TableEmpty } from "@/features/table/TableEmpty";
 import { scrollBehavior } from "@/lib/motion";
 import { ActionCard } from "./ActionCard";
-import { AskCard } from "./AskCard";
 import { CiteSelection } from "./CiteSelection";
 import { FLASH } from "./flash";
 import { Group } from "./Group";
@@ -135,10 +131,6 @@ type TranscriptProps = {
   readonly loading: boolean;
   /** Every group drawn open. */
   readonly details: boolean;
-  /** The asks overlordd keeps for the user: a card whose call is among them takes their answer. */
-  readonly asks: readonly PendingAsk[];
-  /** The panel's actions: an answer goes through them, with their toasts. */
-  readonly act: (a: Act) => void;
   /** How many messages the user has sent from this chat: each new one brings the view back to the end, following it. */
   readonly sends: number;
   /** How much of the conversation the log holds, and the way to the rest. */
@@ -211,23 +203,21 @@ function Anchored({
 }
 
 /**
- * One row of the session's turn: a folded group, an ask's card, a ticket card, or what it said. The turn's first row
- * `opens` it: a group's line or a reply carries the turn's start.
+ * One row of the session's turn: a folded group, a display-only card, a ticket card, or what it said. The turn's first
+ * row `opens` it: a group's line or a reply carries the turn's start. Asks and cards with buttons never reach here: they
+ * wait in the head's Questions list (`asksTheOwner`).
  */
 function SessionRow({
-  act,
   opens,
-  outcomes,
-  pendingByCall,
+  revised,
   project,
   row,
   session,
   streaming,
 }: {
-  readonly act: (a: Act) => void;
   readonly opens: boolean;
-  readonly outcomes: AskOutcomes;
-  readonly pendingByCall: ReadonlyMap<string, PendingAsk>;
+  /** The display-only cards a newer one of the same id replaced, by call id. */
+  readonly revised: ReadonlySet<string>;
   readonly project: string;
   readonly row: Spoken | ToolGroup;
   readonly session: string;
@@ -238,35 +228,10 @@ function SessionRow({
     return <Group group={row} opens={opens} />;
   }
   const { entry } = row;
-  if (entry.role === "ask") {
-    const call = entry.call?.id ?? "";
-    return (
-      <Anchored navKey={row.key}>
-        <AskCard
-          act={act}
-          session={session}
-          answer={outcomes.answers.get(call)}
-          followed={outcomes.followed.has(call)}
-          superseded={outcomes.superseded.has(call)}
-          html={entry.text}
-          pending={pendingByCall.get(call)}
-          project={project}
-        />
-      </Anchored>
-    );
-  }
   if (entry.role === "card" && entry.action_card !== undefined) {
-    const call = entry.call?.id ?? "";
     return (
       <Anchored navKey={row.key}>
-        <ActionCard
-          act={act}
-          answer={outcomes.answers.get(call)}
-          card={entry.action_card}
-          followed={outcomes.followed.has(call)}
-          pending={pendingByCall.get(call)}
-          revised={outcomes.revised.has(call)}
-        />
+        <ActionCard card={entry.action_card} revised={revised.has(entry.call?.id ?? "")} />
       </Anchored>
     );
   }
@@ -292,10 +257,10 @@ function SessionRow({
 /**
  * The conversation: persisted entries, then the messages streaming live. A tool line and its result are one folded
  * call; a result whose call is out of view is drawn alone. Each run of thinking and calls between two messages folds
- * into one group, open when the user opened it, else when `details` is on; the session's groups, replies, asks and
- * ticket cards between two messages to it draw as one turn. An ask draws as its card, answerable while `asks` holds
- * its row; the message that answers it is the card's to show, so it is not drawn again. Rows are memoised: a streamed
- * token redraws the live row.
+ * into one group, open when the user opened it, else when `details` is on; the session's groups, replies and cards
+ * between two messages to it draw as one turn. A question to the owner (an ask, a card with buttons) is not drawn: it
+ * waits in the head's Questions list, and the user's answer reads as their message. Rows are memoised: a streamed token
+ * redraws the live row.
  */
 export function Transcript({
   session,
@@ -307,13 +272,11 @@ export function Transcript({
   empty,
   loading,
   details,
-  asks,
-  act,
   sends,
   history,
   loadEarlier,
 }: TranscriptProps) {
-  const { hidden, outcomes, pendingByCall, streaming, turns } = useTranscriptModel(state, asks);
+  const { revised, streaming, turns } = useTranscriptModel(state);
   // An empty log reads as an empty conversation only once the transcript has been read, and its start is held; before
   // that any absence is a wait.
   const blank = turns.length === 0 && sent.length === 0 && !history.more;
@@ -448,11 +411,9 @@ export function Transcript({
             ) : (
               turns.map((turn, i) =>
                 turn.kind === "one" ? (
-                  hidden(turn.row.entry) ? null : (
-                    <Anchored className={pullUp(turns, i)} key={turn.row.key} navKey={turn.row.key}>
-                      <Message session={session} entry={turn.row.entry} />
-                    </Anchored>
-                  )
+                  <Anchored className={pullUp(turns, i)} key={turn.row.key} navKey={turn.row.key}>
+                    <Message session={session} entry={turn.row.entry} />
+                  </Anchored>
                 ) : (
                   <section
                     className={cn("flex min-w-0 flex-col gap-3", pullUp(turns, i))}
@@ -460,12 +421,10 @@ export function Transcript({
                   >
                     {turn.rows.map((row, j) => (
                       <SessionRow
-                        act={act}
                         key={row.key}
                         opens={j === 0}
-                        outcomes={outcomes}
-                        pendingByCall={pendingByCall}
                         project={project}
+                        revised={revised}
                         row={row}
                         session={session}
                         streaming={streaming}
@@ -494,7 +453,6 @@ export function Transcript({
               frame={frame}
               key="navigator"
               session={session}
-              hidden={hidden}
               loadEarlier={
                 history.more && !history.loading && history.error === null ? fillMinimap : undefined
               }

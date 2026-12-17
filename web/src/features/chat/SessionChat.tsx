@@ -7,7 +7,6 @@ import { useRouter } from "@tanstack/react-router";
 import { CircleAlertIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PageHeader } from "@/components/page/PageHeader";
-import { usePanelActions } from "@/components/panel/actions";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { createPopoverHandle } from "@/components/ui/popover";
 import { useIsMobile } from "@/components/ui/use-mobile";
@@ -42,7 +41,6 @@ export function SessionChat({
 }) {
   const {
     abort,
-    asks,
     busy,
     chat,
     citeChannel,
@@ -86,7 +84,6 @@ export function SessionChat({
     return unregister;
   }, [registerCiteChannel, takeQueuedCites, session, citeChannel]);
   const [details, setDetails] = useChatDetails();
-  const act = usePanelActions(project);
   // Each message sent brings the transcript back to its end.
   const [sends, setSends] = useState(0);
   const send = useCallback(
@@ -195,9 +192,7 @@ export function SessionChat({
         <Transcript
           // A thread of its own: switching sessions opens the new one at its end, following it.
           key={session}
-          act={act}
           session={session}
-          asks={asks}
           details={details}
           empty={
             stopped

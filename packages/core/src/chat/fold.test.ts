@@ -828,7 +828,7 @@ describe("asks", () => {
     expect(messageEntries(result("b1", "bash", false)).map((e) => e.role)).toEqual(["result"]);
   });
 
-  it("keeps an ask in the session's turn, ending the tool run before it", () => {
+  it("draws no ask in the session's turn: it waits in the head's Questions list", () => {
     const turns = turnsOf(
       groupRows(
         drawnRows(
@@ -858,7 +858,7 @@ describe("asks", () => {
           ? t.row.entry.role
           : t.rows.map((r) => (r.kind === "group" ? "group" : r.entry.role)),
       ),
-    ).toEqual(["user", ["group", "ask", "ask"]]);
+    ).toEqual(["user", ["group"]]);
   });
 
   it("draws a streamed ask under the key and in the count its persisted entries take, so the live message goes", () => {
@@ -1019,7 +1019,7 @@ describe("ticket cards", () => {
       }
       return t.rows.map(roleOf);
     });
-    expect(shape).toEqual(["user", ["assistant", "card", "ask", "card", "group"]]);
+    expect(shape).toEqual(["user", ["assistant", "card", "card", "group"]]);
     const liveKeys = drawnRows(live).map((r) => r.key);
     let state = live;
     for (const [i, e] of messageEntries(reported).entries()) {

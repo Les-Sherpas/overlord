@@ -4,7 +4,7 @@ import { useState } from "react";
 import { reasonParts } from "../notify/words";
 import { usePanel } from "../panel/context";
 import { answerAskOrThrow } from "./answerAsk";
-import { type QuickChoice, quickChoices } from "./needs";
+import { askChoices, type QuickChoice } from "./needs";
 
 /** What a refused answer says beside the ask: the choice, then the reason when it reads as words. */
 export function refusedLine(choice: string, error: unknown): string {
@@ -48,5 +48,5 @@ export function useQuickAnswer(
       },
     });
   };
-  return { choices: quickChoices(ask.html), failure, send };
+  return { choices: askChoices(ask), failure, send };
 }
