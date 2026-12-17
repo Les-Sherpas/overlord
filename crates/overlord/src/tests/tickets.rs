@@ -482,30 +482,18 @@ fn asks_a_withdrawn_form_is_cancelled_and_a_childs_exit_takes_only_its_own() {
 }
 
 #[test]
-fn asks_keeps_the_mains_form_and_tells_anyone_else_to_message_the_main() {
+fn asks_keeps_every_sessions_form() {
     let db = base_db();
-    assert_eq!(keep_ask(&db, &form("Lead", 7, "ui-1"), T0).unwrap(), None);
-    let ann = keep_ask(&db, &form("Ann", 8, "ui-2"), T0).unwrap().unwrap();
-    assert_eq!(
-        ann,
-        "overlord: your `ask` form was cancelled unseen: only the main session puts questions to the user. Message your \
-         question instead, opening with a `QUESTION:` line, to the main session Lead (`write` to its `agent://<pid>`); \
-         carry on with whatever it does not block."
-    );
-    let stranger = keep_ask(&db, &form("Stranger", 9, "ui-4"), T0)
-        .unwrap()
-        .unwrap();
-    assert!(
-        stranger.contains("to your workspace's main session (`write`"),
-        "{stranger}"
-    );
+    keep_ask(&db, &form("Lead", 7, "ui-1"), T0).unwrap();
+    keep_ask(&db, &form("Ann", 8, "ui-2"), T0).unwrap();
+    keep_ask(&db, &form("Stranger", 9, "ui-4"), T0).unwrap();
     let all = ["Lead".to_owned(), "Ann".to_owned(), "Stranger".to_owned()];
     let kept: Vec<String> = pending_asks(&db, &all)
         .unwrap()
         .into_iter()
         .map(|a| a.session)
         .collect();
-    assert_eq!(kept, ["Lead"]);
+    assert_eq!(kept, ["Lead", "Ann", "Stranger"]);
 }
 
 #[test]

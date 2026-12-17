@@ -1,20 +1,19 @@
-//! The main sessions' asks, kept until answered. Two kinds share the table:
-//! - `tool`: the main session's own `ask` tool, which returns at once. The tool keeps it
+//! Asks to the user, kept until answered. Three kinds share the table:
+//! - `tool`: a session's own `ask` tool, which returns at once. The tool keeps it
 //!   through `overlord ask raise` ([`raise_tool_ask`]); its answer reaches the main session as a message ([`tool_answer_text`]).
 //!   A child's exit leaves it pending: the answer goes to whichever child the main session runs then. Her move to another
 //!   session leaves it `gone` ([`gone_tool_asks`]). A session holds at most one open `tool` ask: raising a new one
 //!   closes the older as `superseded`, which no answer settles any more.
-//! - `form`: the agent's native, blocking form, which overlordd's supervisor adds when a main session's child raises
-//!   it; a child's exit (or overlordd's own restart, which takes every child with it) leaves it `gone`.
+//! - `form`: the agent's native, blocking form, which overlordd's supervisor adds when a child raises it; a child's
+//!   exit (or overlordd's own restart, which takes every child with it) leaves it `gone`.
 //! - `card`: the `card` tool's action card with buttons, kept through `overlord ask card` ([`raise_card`]), its `html` the
 //!   card as JSON. A session holds one open card per card id: the same id raised again revises it in place, under the
 //!   newest call; cards of other ids stay open beside it. Its answer is the button the user clicked ([`card_answer_text`]).
 //!   A card without buttons is display-only and never kept.
 //!
-//! Any other session's ask is never kept ([`keep_ask`], [`raise_tool_ask`]): only the main session puts questions to the user.
-//!
-//! Layer 10: the coordinator is gone, so a non-main session's question goes to its workspace's main session alone (TS also
-//! named each attached ticket's coordinator).
+//! Every session's ask is kept ([`keep_ask`]); a `tool` ask is raised by the main session or by a session holding an open
+//! ticket ([`raise_tool_ask`]). The row's `slug` is the ticket its asker held (none for the main session), its `urgent`
+//! the reason the asker gave for needing the user now.
 
 use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -27,7 +26,8 @@ use regex::Regex;
 use rusqlite::{OptionalExtension as _, Row};
 use serde::Serialize;
 
-use super::sessions::{find_session, main_name, workspace_of_main};
+use super::sessions::{find_session, workspace_of_main};
+use super::tickets::open_of_session;
 use crate::locks::lock;
 use crate::rpc::backend::AskSink;
 use crate::session_files::action_card::{
@@ -213,34 +213,37 @@ pub fn add_ask(db: &Db, ask: &Ask<'_>, now: f64) -> Result<i64, Error> {
     Ok(db.conn().last_insert_rowid())
 }
 
-/// Keep a form for the user when a workspace's main session raised it. Any other session's is never kept, so the user never sees it:
-/// only the main session puts questions to the user. None once kept; else what the child is told instead, where its question goes
-/// by message.
-pub fn keep_ask(db: &Db, ask: &Ask<'_>, now: f64) -> Result<Option<String>, Error> {
-    if workspace_of_main(db, ask.session)?.is_some() {
-        add_ask(db, ask, now)?;
-        return Ok(None);
-    }
-    Ok(Some(format!(
-        "overlord: your `ask` form was cancelled unseen: only the main session puts questions to the user. Message your \
-         question instead, opening with a `QUESTION:` line, to {} (`write` to its `agent://<pid>`); carry on with \
-         whatever it does not block.",
-        ask_recipient(db, ask.session)?
-    )))
-}
-
-/// Where a non-main session's question goes: its workspace's main session.
-fn ask_recipient(db: &Db, session: &str) -> Result<String, Error> {
-    let record = match find_session(db, session, None) {
-        Ok(record) => record,
-        // A name two workspaces hold.
+/// Keep a form for the user, whichever session raised it, under the ticket its asker holds ([`asker_slug`]). A session
+/// that is unknown, or whose name two workspaces hold, is kept with no ticket.
+pub fn keep_ask(db: &Db, ask: &Ask<'_>, now: f64) -> Result<(), Error> {
+    let slug = match asker_slug(db, ask.session) {
+        Ok(slug) => slug,
         Err(e) if e.is_refusal() => None,
         Err(e) => return Err(e),
     };
-    Ok(match record {
-        None => "your workspace's main session".to_owned(),
-        Some(rec) => format!("the main session {}", main_name(db, &rec.workspace)?),
+    db.atomically(|| {
+        let id = add_ask(db, ask, now)?;
+        db.conn().execute(
+            "UPDATE asks SET slug=? WHERE id=?",
+            rusqlite::params![slug, id],
+        )?;
+        Ok(())
     })
+}
+
+/// The ticket `session` holds when it asks: its queue's head. None for a workspace's main session (it asks as itself)
+/// and for a session with no open ticket. Refused for a name two workspaces hold.
+fn asker_slug(db: &Db, session: &str) -> Result<Option<String>, Error> {
+    if workspace_of_main(db, session)?.is_some() {
+        return Ok(None);
+    }
+    let Some(rec) = find_session(db, session, None)? else {
+        return Ok(None);
+    };
+    Ok(open_of_session(db, &rec.workspace, session)?
+        .into_iter()
+        .next()
+        .map(|t| t.slug))
 }
 
 pub fn ask_of(db: &Db, id: i64) -> Result<Option<AskRow>, Error> {
@@ -433,24 +436,32 @@ pub fn settle_ask(
     Ok(changed > 0)
 }
 
-/// The longest form a main session's `ask` keeps, in bytes: a form is a few questions with their context, never a document.
+/// The longest form a session's `ask` keeps, in bytes: a form is a few questions with their context, never a document.
 pub const MAX_TOOL_FORM: usize = 64 * 1024;
 
-/// Keep the main session's `ask` tool call `call` until the user answers it; its row id. Its session's `tool` asks still
-/// open are superseded by it: a session holds one open `tool` ask, its newest. A call kept already (the tool retried)
-/// keeps its row and supersedes nothing. Refused for any session but a workspace's main session, and for a form past
-/// [`MAX_TOOL_FORM`].
+/// Keep `session`'s `ask` tool call `call` until the user answers it; its row id, under the asker's ticket
+/// ([`asker_slug`]) and, when `urgent` gives a reason, marked urgent. Its session's `tool` asks still open are
+/// superseded by it: a session holds one open `tool` ask, its newest. A call kept already (the tool retried) keeps its
+/// row and supersedes nothing. Refused for a session that is neither a workspace's main session nor the holder of an
+/// open ticket, for a blank `urgent` reason, and for a form past [`MAX_TOOL_FORM`].
 pub fn raise_tool_ask(
     db: &Db,
     session: &str,
     call: &str,
     html: &str,
+    urgent: Option<&str>,
     now: f64,
 ) -> Result<i64, Error> {
-    if workspace_of_main(db, session)?.is_none() {
+    let slug = asker_slug(db, session)?;
+    if slug.is_none() && workspace_of_main(db, session)?.is_none() {
         return Err(Error::refused(format!(
-            "{session} is no workspace's main session: only the main session puts questions to the user"
+            "only a ticket's session or the main session asks the user ({session} holds no open ticket)"
         )));
+    }
+    if urgent.is_some_and(|reason| reason.trim().is_empty()) {
+        return Err(Error::refused(
+            "urgent needs a reason: one sentence saying why the user must act now; leave it out otherwise",
+        ));
     }
     if call.trim().is_empty() {
         return Err(Error::refused("the ask names no tool call"));
@@ -483,8 +494,16 @@ pub fn raise_tool_ask(
             ],
         )?;
         db.conn().execute(
-            "INSERT INTO asks (session, pid, request, html, created_ts, kind) VALUES (?,0,?,?,?,?)",
-            rusqlite::params![session, call, html, now, AskKind::Tool.as_str()],
+            "INSERT INTO asks (session, pid, request, html, created_ts, kind, slug, urgent) VALUES (?,0,?,?,?,?,?,?)",
+            rusqlite::params![
+                session,
+                call,
+                html,
+                now,
+                AskKind::Tool.as_str(),
+                slug,
+                urgent.map(str::trim)
+            ],
         )?;
         Ok(db.conn().last_insert_rowid())
     })
@@ -807,7 +826,8 @@ impl AskSink for StoreAsks {
             request: &ask.request,
             html: &ask.html,
         };
-        keep_ask(&self.db(), &kept, self.clock.now())
+        keep_ask(&self.db(), &kept, self.clock.now())?;
+        Ok(None)
     }
 
     fn withdrawn(&self, session: &str, pid: u32, request: &str) {
