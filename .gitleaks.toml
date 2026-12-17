@@ -26,7 +26,7 @@ regexes = [
   '''^(glpat-)?abcdef123456$''',
   '''^abcdefgh12345$''',
   # A session name in the ask-tools eval's cases: a name, no key.
-  '''^SpongyCurie-4401$'',
+  '''^SpongyCurie-4401$''',
   # The GitHub App key's doc comment and its not-an-RSA-key test vector, as commit 57bd352ed added them: prose and a
   # four-byte body, no key. A real key has neither a backtick after its header nor a `\n` escape in its body.
   '''^-----BEGIN RSA PRIVATE KEY-----` \(PKCS#1\) or a `-----BEGIN PRIVATE KEY-----` \(PKCS#8\) block\.''',
