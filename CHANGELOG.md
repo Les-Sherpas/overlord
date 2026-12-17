@@ -2,6 +2,16 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [13.3.0](https://github.com/Les-Sherpas/overlord/compare/v13.2.0...v13.3.0) (2026-12-17)
+
+
+### Features
+
+* **chat:** action cards draw their HTML on the app theme ([#258](https://github.com/Les-Sherpas/overlord/issues/258)) ([54346da](https://github.com/Les-Sherpas/overlord/commit/54346da00206999b8468914f193530b4cc0d6493))
+* **dashboard:** a Weekly card lists the chantiers in progress and done in a week ([#261](https://github.com/Les-Sherpas/overlord/issues/261)) ([4419a31](https://github.com/Les-Sherpas/overlord/commit/4419a3148b63f6ecf5028c721d6b858cb6af45f2))
+* **lead:** the main session asks through ask and card, never in prose ([#259](https://github.com/Les-Sherpas/overlord/issues/259)) ([0638a00](https://github.com/Les-Sherpas/overlord/commit/0638a000b4e150eb63a3218844f3840a32f27594))
+* **server:** Mimic's hub 1.16.0, and overlord-stack files the OAuth-shaped keys it mints ([#264](https://github.com/Les-Sherpas/overlord/issues/264)) ([e4c4833](https://github.com/Les-Sherpas/overlord/commit/e4c4833df1d5b08da1fb5a69316d2e1c9a90a561))
+
 ## [13.2.0](https://github.com/Les-Sherpas/overlord/compare/v13.1.0...v13.2.0) (2026-12-17)
 
 
