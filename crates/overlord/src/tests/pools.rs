@@ -911,6 +911,31 @@ async fn relaunches_once_waits_out_the_relaunch_then_marks_the_episode_told_once
     assert_eq!(fx.relaunched().len(), 1);
 }
 
+/// The names of the open cards on `slug` (`<kind>/<name>`).
+fn open_cards(fx: &HungFx, slug: &str) -> Vec<String> {
+    crate::store::blockers::open_of(&fx.db.lock().unwrap(), HUNG_KEY, slug)
+        .unwrap()
+        .into_iter()
+        .map(|c| format!("{}/{}", c.kind.as_str(), c.name))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_relaunch_opens_a_hung_card_on_the_head_ticket_that_clears_when_the_session_recovers() {
+    let mut fx = HungFx::new();
+    fx.session("BeeOne", "working");
+    ticket(&fx.db.lock().unwrap(), HUNG_KEY, "s1", Some("BeeOne"), "s1");
+    let stuck = fx.session_file(&call(T0 - 700.0, "a", "bash", Some(300.0)));
+    assert_eq!(fx.pass(&stuck, T0).await.restarted, ["BeeOne"]);
+    assert_eq!(open_cards(&fx, "s1"), ["broken-agent/hung"]);
+    // Still inside the relaunch's window: the card stays.
+    fx.pass(&stuck, T0 + 60.0).await;
+    assert_eq!(open_cards(&fx, "s1"), ["broken-agent/hung"]);
+    let healthy = fx.session_file(&said(T0 + STALL_SECONDS + 30.0));
+    fx.pass(&healthy, T0 + STALL_SECONDS + 60.0).await;
+    none(&open_cards(&fx, "s1"));
+}
+
 #[tokio::test]
 async fn tells_the_main_when_the_relaunched_agent_hangs_on_a_turn_of_its_own() {
     let mut fx = HungFx::new();

@@ -1,1 +1,395 @@
-//! The broken-agent ladder: compact and restart, move to a rescue model, tell the user. Owned by slice G1.
+//! The broken-agent ladder. Each undeclared stop of a session whose `undeclared-stop` card is still open climbs one
+//! rung ([`step`]): 1 compacts the session and relaunches it, telling it to declare or continue; 2 moves it to a
+//! rescue model (`idleness.rescue-models`) through a temporary override, as the provider fallback does; 3 tells the
+//! user with a host alert. Each rung runs once per card, and the card remembers the rung it reached. Owned by slice G1.
+
+use overlord_core::Error;
+use overlord_core::state::iso;
+
+use crate::config::stored::{RESCUE_MODELS, RESCUE_MODELS_SETTING};
+use crate::future::BoxFuture;
+use crate::notice::{Notice, OVERLORD, tell};
+use crate::store::blockers::{self, BlockerRow};
+use crate::store::overrides::{ModelOverride, drop_override, put_override};
+use crate::store::sessions::ListOptions;
+use crate::store::sessions::{Session, sessions};
+use crate::store::stored::stored_text;
+use crate::swarm::Swarm;
+use crate::swarm::set_model::{CatalogSource, LiveCatalog, SetModelOptions, set_model};
+
+/// The last rung: the user is told.
+pub const LAST_RUNG: i64 = 3;
+
+/// What a rung does beyond the db: production's is [`SwarmLadder`].
+pub trait LadderOps: Send + Sync {
+    /// Compact the agent of `pane`. A host that cannot refuses, and the rung relaunches without it.
+    fn compact<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, ()>;
+    /// Relaunch the agent on the model it runs, as the hung pass does.
+    fn restart<'a>(&'a self, key: &'a str, name: &'a str) -> BoxFuture<'a, ()>;
+    /// Tell `session` (holding `slug`) `body`.
+    fn tell<'a>(&'a self, session: &'a str, slug: &'a str, body: &'a str) -> BoxFuture<'a, ()>;
+    /// The enabled `provider/id` catalog now.
+    fn catalog(&self) -> BoxFuture<'_, Vec<String>>;
+    /// Switch `name` to `model` for now, its row keeping its own model.
+    fn move_to<'a>(&'a self, key: &'a str, name: &'a str, model: &'a str) -> BoxFuture<'a, ()>;
+}
+
+/// The production ops: the swarm's host, notifier and live catalog.
+#[derive(Debug, Clone, Copy)]
+pub struct SwarmLadder<'s>(pub &'s Swarm);
+
+impl LadderOps for SwarmLadder<'_> {
+    fn compact<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, ()> {
+        self.0.host.compact(pane, None)
+    }
+
+    fn restart<'a>(&'a self, key: &'a str, name: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let options = SetModelOptions {
+                force: true,
+                keep: true,
+                ..SetModelOptions::default()
+            };
+            set_model(self.0, key, name, "", &options).await?;
+            Ok(())
+        })
+    }
+
+    fn tell<'a>(&'a self, session: &'a str, slug: &'a str, body: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let notice = Notice {
+                tag: slug,
+                subject: "You stopped without a record",
+                from: OVERLORD,
+                body,
+            };
+            tell(self.0.notify.as_ref(), session, &notice).await
+        })
+    }
+
+    fn catalog(&self) -> BoxFuture<'_, Vec<String>> {
+        Box::pin(async move {
+            let live = LiveCatalog {
+                env: self.0.env.clone(),
+            };
+            Ok(live.catalog().await?.into_keys().collect())
+        })
+    }
+
+    fn move_to<'a>(&'a self, key: &'a str, name: &'a str, model: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let options = SetModelOptions {
+                force: true,
+                temporary: true,
+                catalog: Some(std::sync::Arc::new(LiveCatalog {
+                    env: self.0.env.clone(),
+                })),
+                ..SetModelOptions::default()
+            };
+            set_model(self.0, key, name, model, &options).await?;
+            Ok(())
+        })
+    }
+}
+
+/// `text` matches `pattern`, a glob whose only wildcard is `*` (any run of characters, case-insensitive).
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    let pattern = pattern.to_lowercase();
+    let text = text.to_lowercase();
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or("");
+    let Some(mut rest) = text.strip_prefix(first) else {
+        return false;
+    };
+    let mut parts: Vec<&str> = parts.collect();
+    let Some(last) = parts.pop() else {
+        return rest.is_empty();
+    };
+    for part in parts {
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    rest.ends_with(last)
+}
+
+/// Orders two ids by their digit runs as numbers, so `v10` is newer than `v9`.
+fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let run = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+                    let mut digits = String::new();
+                    while let Some(d) = it.next_if(char::is_ascii_digit) {
+                        digits.push(d);
+                    }
+                    digits.trim_start_matches('0').to_owned()
+                };
+                let (da, db) = (run(&mut a), run(&mut b));
+                let order = da.len().cmp(&db.len()).then_with(|| da.cmp(&db));
+                if order != std::cmp::Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(x), Some(y)) => {
+                if x != y {
+                    return x.cmp(&y);
+                }
+                a.next();
+                b.next();
+            }
+        }
+    }
+}
+
+/// `"deepseek*flash, glm*flash"` over a live catalog of `provider/id` keys: the newest id (digit runs compared as
+/// numbers) matching the first pattern that matches anything. `None` when no pattern matches, or `patterns` is empty.
+pub fn rescue_model(patterns: &str, catalog: &[String]) -> Option<String> {
+    patterns
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .find_map(|pattern| {
+            catalog
+                .iter()
+                .filter(|key| {
+                    let id = key.rsplit_once('/').map_or(key.as_str(), |(_, id)| id);
+                    glob_matches(pattern, id)
+                })
+                .max_by(|a, b| version_order(a, b))
+                .cloned()
+        })
+}
+
+/// What the card says once its rung ran.
+fn rung_detail(card: &BlockerRow, said: &str, now: f64) -> String {
+    let at = iso(Some(now)).unwrap_or_default();
+    match card.detail.as_deref().filter(|d| !d.is_empty()) {
+        Some(before) => format!("{before}; {said} ({at})"),
+        None => format!("{said} ({at})"),
+    }
+}
+
+/// The session's row: its pane and model.
+fn row_of(s: &Swarm, key: &str, session: &str) -> Result<Option<Session>, Error> {
+    Ok(sessions(&s.db(), key, ListOptions::default())?
+        .into_iter()
+        .find(|a| a.name == session))
+}
+
+/// Run the next rung of `card`: 1 compact and relaunch, 2 rescue model, 3 tell the user; recorded on the card with
+/// `set_rung`. A no-op at rung 3. A rung's own failure is logged and the rung still counts, so a broken host never
+/// holds the ladder on one step. Rung 2 with no rescue model, or a failed move, goes on to rung 3. The rung reached.
+pub async fn step(
+    s: &Swarm,
+    ops: &dyn LadderOps,
+    key: &str,
+    card: &BlockerRow,
+    session: &str,
+    now: f64,
+) -> Result<i64, Error> {
+    if card.rung >= LAST_RUNG {
+        return Ok(card.rung);
+    }
+    let mut rung = card.rung + 1;
+    let mut said = String::new();
+    if rung == 1 {
+        said = relaunch(s, ops, key, card, session).await?;
+    }
+    if rung == 2 {
+        match rescue(s, ops, key, card, session, now).await? {
+            Ok(model) => said = format!("moved to rescue model {model}"),
+            Err(why) => {
+                said = why;
+                rung = LAST_RUNG;
+            }
+        }
+    }
+    if rung == LAST_RUNG {
+        let what = format!(
+            "{session} on {} stopped 3 times without a record: B{}",
+            card.slug, card.id
+        );
+        let why = format!(
+            "It never declared what it waits on after a compaction and relaunch, or a rescue model. Open B{} on the \
+             Blockers panel, then answer it or clear the card.",
+            card.id
+        );
+        crate::store::host_alerts::put(&s.db(), &alert_key(key, card.id), &what, &why, None, now)?;
+        said = if said.is_empty() {
+            "told the user".to_owned()
+        } else {
+            format!("{said}; told the user")
+        };
+    }
+    // `last_ts` (a probe's last run) marks when this rung ran, so the gate takes only a later turn for a new stop.
+    let ran = s.now().max(now);
+    let db = s.db();
+    db.conn().execute(
+        "UPDATE blockers SET detail=?3, last_ts=?4 WHERE workspace=?1 AND id=?2",
+        rusqlite::params![key, card.id, rung_detail(card, &said, ran), ran],
+    )?;
+    blockers::set_rung(&db, key, card.id, rung)?;
+    Ok(rung)
+}
+
+/// The host alert key of card `id`: one per card, in the characters a key allows.
+pub fn alert_key(key: &str, id: i64) -> String {
+    let digest = crate::digest::sha256_hex(key.as_bytes());
+    format!("undeclared-stop.{}.{id}", &digest[..12])
+}
+
+/// Rung 1: compact when the host can, relaunch, and tell the session what to do. What it did, in words.
+async fn relaunch(
+    s: &Swarm,
+    ops: &dyn LadderOps,
+    key: &str,
+    card: &BlockerRow,
+    session: &str,
+) -> Result<String, Error> {
+    let pane = row_of(s, key, session)?
+        .and_then(|a| a.pane)
+        .filter(|p| !p.is_empty());
+    let mut did = Vec::new();
+    if let Some(pane) = &pane {
+        match ops.compact(pane).await {
+            Ok(()) => did.push("compacted"),
+            Err(e) => tracing::info!(
+                "idleness: {key} {session}: not compacted, relaunched only: {}",
+                e.message()
+            ),
+        }
+    }
+    match ops.restart(key, session).await {
+        Ok(()) => did.push("relaunched"),
+        Err(e) => tracing::info!(
+            "idleness: {key} {session}: relaunch failed: {}",
+            e.message()
+        ),
+    }
+    let body = "You stopped without a record. Declare what you wait on (`ask`, `subject_depend`, `subject_block`) or \
+                continue.";
+    if let Err(e) = ops.tell(session, &card.slug, body).await {
+        tracing::info!("idleness: {key} {session}: not told: {}", e.message());
+    } else {
+        did.push("told to declare or continue");
+    }
+    Ok(if did.is_empty() {
+        "rung 1 did nothing".to_owned()
+    } else {
+        did.join(", ")
+    })
+}
+
+/// Rung 2: the rescue model. `Ok(Ok(model))` when the session now runs it; `Ok(Err(why))` when no model matches or the
+/// move failed, which sends the ladder on to rung 3.
+async fn rescue(
+    s: &Swarm,
+    ops: &dyn LadderOps,
+    key: &str,
+    card: &BlockerRow,
+    session: &str,
+    now: f64,
+) -> Result<Result<String, String>, Error> {
+    let patterns = stored_text(&s.db(), key, RESCUE_MODELS_SETTING, RESCUE_MODELS)?;
+    let catalog = match ops.catalog().await {
+        Ok(catalog) => catalog,
+        Err(e) => {
+            tracing::info!("idleness: {key} {session}: no catalog: {}", e.message());
+            Vec::new()
+        }
+    };
+    let Some(model) = rescue_model(&patterns, &catalog) else {
+        return Ok(Err("no rescue model in the live catalog".to_owned()));
+    };
+    let Some(row) = row_of(s, key, session)? else {
+        return Ok(Err("its session is gone".to_owned()));
+    };
+    let back = match row.model.clone() {
+        Some(m) => m,
+        None => crate::role_models::launch_model(
+            &s.db(),
+            key,
+            row.profile.unwrap_or(crate::profile::Profile::Worker),
+        )?
+        .unwrap_or_else(|| model.clone()),
+    };
+    put_override(
+        &s.db(),
+        key,
+        &ModelOverride {
+            session: session.to_owned(),
+            slug: Some(card.slug.clone()),
+            configured: row.model,
+            back,
+            model: model.clone(),
+            reason: "idleness rescue".to_owned(),
+            since: now,
+        },
+    )?;
+    if let Err(e) = ops.move_to(key, session, &model).await {
+        let why = e.message().to_owned();
+        tracing::info!("idleness: {key} {session}: move to {model} failed: {why}");
+        drop_override(&s.db(), key, session)?;
+        return Ok(Err(format!("move to {model} failed: {why}")));
+    }
+    Ok(Ok(model))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rescue_model;
+
+    fn catalog(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|i| (*i).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_first_pattern_that_matches_anything_wins() {
+        let cat = catalog(&["a/glm-4-flash", "b/deepseek-v3-flash", "b/other"]);
+        assert_eq!(
+            rescue_model("deepseek*flash, glm*flash", &cat).as_deref(),
+            Some("b/deepseek-v3-flash")
+        );
+        assert_eq!(
+            rescue_model("nothing*, glm*flash", &cat).as_deref(),
+            Some("a/glm-4-flash")
+        );
+    }
+
+    #[test]
+    fn the_newest_id_wins_with_versions_compared_as_numbers() {
+        let cat = catalog(&[
+            "p/deepseek-v9-flash",
+            "p/deepseek-v10-flash",
+            "p/deepseek-v2-flash",
+        ]);
+        assert_eq!(
+            rescue_model("deepseek*flash", &cat).as_deref(),
+            Some("p/deepseek-v10-flash")
+        );
+    }
+
+    #[test]
+    fn no_match_or_no_pattern_gives_none() {
+        let cat = catalog(&["p/claude-sonnet"]);
+        assert_eq!(rescue_model("deepseek*flash, glm*flash", &cat), None);
+        assert_eq!(rescue_model("", &cat), None);
+        assert_eq!(rescue_model("deepseek*flash", &[]), None);
+    }
+
+    #[test]
+    fn a_pattern_matches_the_whole_id_not_a_part() {
+        let cat = catalog(&["p/deepseek-flash-pro"]);
+        assert_eq!(rescue_model("deepseek*flash", &cat), None);
+        assert_eq!(
+            rescue_model("deepseek*", &cat).as_deref(),
+            Some("p/deepseek-flash-pro")
+        );
+    }
+}

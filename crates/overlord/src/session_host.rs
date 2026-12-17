@@ -169,6 +169,16 @@ pub trait SessionHost: Send + Sync + std::fmt::Debug {
         let _ = pane;
         Box::pin(async move { Ok(None) })
     }
+    /// Compact the agent of `pane`'s session (the agent's `compact`, with `instructions` as its custom instructions),
+    /// once the compaction ended. Refused by a host that cannot.
+    fn compact<'a>(&'a self, pane: &'a str, instructions: Option<String>) -> BoxFuture<'a, ()> {
+        let _ = instructions;
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "{pane}: this host cannot compact a session"
+            )))
+        })
+    }
     /// Move the settled agent of `pane` to a new session in place; the new session file. Refused mid-turn.
     fn fresh_session<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, String>;
     /// Move the settled agent of `pane` into `dir` in place (the agent's `/move`, confirmed); the cwd read back.
@@ -403,6 +413,21 @@ impl SessionHost for RpcHost {
             .set_model(pane, &want.model, want.thinking.as_deref())
     }
 
+    /// The agent's `compact` on the running child.
+    fn compact<'a>(&'a self, pane: &'a str, instructions: Option<String>) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.backend
+                .command(
+                    pane,
+                    &AgentCommand::Compact {
+                        custom_instructions: instructions,
+                    },
+                )
+                .await?;
+            Ok(())
+        })
+    }
+
     /// The agent's `new_session` on the settled child: its next turn starts with nothing but its system prompt.
     fn fresh_session<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, String> {
         self.backend.fresh_session(pane)
@@ -578,6 +603,15 @@ mod tests {
             ..SessionPane::default()
         };
         assert!(host.is_main(&main_session).await.unwrap());
+        host.compact("A", Some("keep the ticket".into()))
+            .await
+            .unwrap();
+        assert!(
+            rpc.lock()
+                .unwrap()
+                .calls
+                .contains(&"command A compact".to_owned())
+        );
     }
 
     fn live_node(name: &str, online: bool, load: Option<(f64, f64)>) -> LiveNode {
