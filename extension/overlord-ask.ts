@@ -1,13 +1,13 @@
-// overlord-ask: the main session's `ask`, which puts one HTML form to the user in overlord's web chat and returns at once. It
-// shadows omp's own `ask` (same `{html}` input, so the model's knowledge of it applies), which under `--mode rpc-ui`
-// blocks the tool call until the host answers: a main session waiting hours on a form handles no mail and no ticket. Here the
-// form is kept by overlordd (`overlord ask raise` over its API, `crates/overlord/src/cli/ask.rs`) until the user answers
-// it in the chat card or the Brief; their answer is the main session's next message, opening with `[ask <tool call
-// id>]`, their answers as they read them, then the form data as JSON.
+// overlord-ask: a session's `ask`, which puts one HTML form to the user in overlord's web chat and returns at once. It
+// shadows omp's own `ask` (same `{html}` input plus an optional `urgent`, so the model's knowledge of it applies), which
+// under `--mode rpc-ui` blocks the tool call until the host answers: a session waiting hours on a form handles no mail and
+// no ticket. Here the form is kept by overlordd (`overlord ask raise` over its API, `crates/overlord/src/cli/ask.rs`)
+// until the user answers it in the chat card or the Brief; their answer is the session's next message, opening with
+// `[ask <tool call id>]`, their answers as they read them, then the form data as JSON.
 //
-// Only the main session gets the tool (`OVERLORD_MAIN=1`): no other session talks to the user, and their omp `ask`
-// form is cancelled by overlordd, telling them to mail the main session. Every session overlord started registers
-// `/overlord-ask`, which says whether the tool is on: overlordd's supervisor reads that command from
+// Every session overlord started gets the tool, the main session and each ticket's session alike; overlordd refuses one
+// that holds no ticket. `urgent`, a one-sentence reason, marks the card red for the user. Every session overlord started
+// also registers `/overlord-ask`, which says the tool is on: overlordd's supervisor reads that command from
 // `get_available_commands` to log whether the extension loaded in an rpc child, for every profile alike. A session
 // overlord did not start registers nothing.
 //
@@ -46,7 +46,7 @@ const DESCRIPTION = `Ask the user in their web chat with one HTML <form>; return
 
 The form: radio (one of), checkbox (many of; same name, own value each), <select>, <input type="text|number|date">, <textarea>, and <booldeck><card name="…"><p>question</p>…</card></booldeck> for yes/no per item (answers true/false). Give every control a name and wrap it in a <label>; put each question in a <fieldset> with a <legend>, or a <p> before the group. Preselect your recommendation (checked/selected/value). Context the user needs goes inside the form: <p>, <ul>, <table>, <pre>, <img>. Radio and checkbox groups get an "Other" free text automatically: never add your own. No <script>, <style>, style= or buttons.
 
-The user's answer is their next message, opening with [ask <this call's id>]: their answers line by line, then the form data as JSON {name: value}; a dismissal opens the same way. That id is this call's own toolCallId, the question's identity: overlordd keeps the ask under it. When you are unsure which of your questions an [ask <id>] message settles, read it with ask_show (id: that id) before acting, and never guess from which ask is newest; ask_list lists your asks, open first. Do not wait for the answer in this turn: ask everything you need in one form, then end your turn. A new ask supersedes any of yours still open: the user can no longer answer those, so put every question still undecided in the newest form.`;
+The user's answer is their next message, opening with [ask <this call's id>]: their answers line by line, then the form data as JSON {name: value}; a dismissal opens the same way. That id is this call's own toolCallId, the question's identity: overlordd keeps the ask under it. When you are unsure which of your questions an [ask <id>] message settles, read it with ask_show (id: that id) before acting, and never guess from which ask is newest; ask_list lists your asks, open first. Do not wait for the answer in this turn: ask everything you need in one form, then end your turn. A new ask supersedes any of yours still open: the user can no longer answer those, so put every question still undecided in the newest form. Set urgent (one sentence saying why) only when the user must act now: the card then draws red; leave it out otherwise. A ticket's session asks under its ticket; a session holding no ticket is refused.`;
 
 function shown(call: string): string {
   return `Shown to the user. Their answer arrives as their next message, opening with [ask ${call}]: ${call} is this ask's id, which ask_show reads it by. Do not wait for it in this turn.`;
@@ -56,16 +56,12 @@ export default function (pi: ExtensionAPI): void {
   if (!process.env["OVERLORD_SESSION"]) {
     return;
   }
-  const main = process.env["OVERLORD_MAIN"] === "1";
   pi.registerCommand("overlord-ask", {
     description: "Show whether this session's ask goes to the user's web chat",
     handler: async (_args, ctx) => {
-      ctx.ui.notify(`overlord-ask: ${main ? "on" : "off (not the main session)"}`, "info");
+      ctx.ui.notify("overlord-ask: on", "info");
     },
   });
-  if (!main) {
-    return;
-  }
   const { Type } = pi.typebox;
   pi.registerTool({
     name: ASK,
@@ -73,6 +69,11 @@ export default function (pi: ExtensionAPI): void {
     description: DESCRIPTION,
     parameters: Type.Object({
       html: Type.String({ description: "One HTML <form>, every control named." }),
+      urgent: Type.Optional(
+        Type.String({
+          description: "only when the user must act now; one sentence saying why",
+        }),
+      ),
     }),
     loadMode: "essential",
     approval: "read",
@@ -92,7 +93,11 @@ export default function (pi: ExtensionAPI): void {
         }
         await apiVerb(endpoint)(
           ["ask", "raise"],
-          JSON.stringify({ call: toolCallId, html: params.html }),
+          JSON.stringify(
+            params.urgent === undefined
+              ? { call: toolCallId, html: params.html }
+              : { call: toolCallId, html: params.html, urgent: params.urgent },
+          ),
         );
       } catch (e) {
         const why = e instanceof Error ? e.message : String(e);

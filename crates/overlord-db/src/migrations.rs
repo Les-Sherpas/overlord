@@ -1358,7 +1358,76 @@ END;",
     // edit leaves it paused with `proposed_by` naming the session, until the user enables it. `schedule_runs` keeps what
     // each run of one dispatched (its ticket and session) or why it failed, the last 50 per schedule.
     &|c: &Connection| c.execute_batch(USER_SCHEDULES),
+    // 113: a task waits on another task (`overlord::store::task_deps`, docs/specs/2026-12-17-agent-idleness.md): one
+    // row per (waiter, target) pair, open while `resolved_ts` is null. The open rows are the dependency graph.
+    &|c: &Connection| c.execute_batch(TASK_DEPS),
+    // 114: what else a stopped task waits on, or why it cannot move (`overlord::store::blockers`): a card per named
+    // case, parked hold, refusing rule or broken fact, and the probes a `wait-<name>` card runs, one per name.
+    &|c: &Connection| c.execute_batch(BLOCKERS),
+    // 115: an ask names the ticket its asker held (`slug`, null for the main session) and why it is urgent (`urgent`).
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE asks ADD COLUMN slug TEXT; ALTER TABLE asks ADD COLUMN urgent TEXT;",
+        )
+    },
 ];
+
+/// Step 113's table.
+const TASK_DEPS: &str = "
+    CREATE TABLE task_deps (
+      workspace   TEXT NOT NULL,
+      slug        TEXT NOT NULL,
+      on_slug     TEXT NOT NULL,
+      reason      TEXT NOT NULL,
+      declared_by TEXT NOT NULL,
+      declared_ts REAL NOT NULL,
+      resolved_ts REAL,
+      resolved_by TEXT,
+      woken_ts    REAL,
+      PRIMARY KEY (workspace, slug, on_slug),
+      FOREIGN KEY (workspace, slug)    REFERENCES subjects(workspace, slug) ON DELETE CASCADE,
+      FOREIGN KEY (workspace, on_slug) REFERENCES subjects(workspace, slug) ON DELETE CASCADE,
+      CHECK (slug <> on_slug)
+    );
+    CREATE INDEX task_deps_on ON task_deps (workspace, on_slug) WHERE resolved_ts IS NULL;";
+
+/// Step 114's tables.
+const BLOCKERS: &str = "
+    CREATE TABLE blockers (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace   TEXT NOT NULL,
+      slug        TEXT NOT NULL,
+      kind        TEXT NOT NULL CHECK (kind IN ('wait','parked','rule','broken-infra','broken-agent')),
+      name        TEXT NOT NULL,
+      target      TEXT,
+      prose       TEXT NOT NULL,
+      detail      TEXT,
+      owner       TEXT,
+      raised_by   TEXT NOT NULL,
+      raised_ts   REAL NOT NULL,
+      next_ts     REAL,
+      every_s     REAL,
+      checks      INTEGER NOT NULL DEFAULT 0,
+      broken_runs INTEGER NOT NULL DEFAULT 0,
+      last_ts     REAL,
+      rung        INTEGER NOT NULL DEFAULT 0,
+      nudges      INTEGER NOT NULL DEFAULT 0,
+      cleared_ts  REAL,
+      cleared_by  TEXT,
+      outcome     TEXT,
+      woken_ts    REAL,
+      FOREIGN KEY (workspace, slug) REFERENCES subjects(workspace, slug) ON DELETE CASCADE
+    );
+    CREATE INDEX blockers_open ON blockers (workspace, slug) WHERE cleared_ts IS NULL;
+    CREATE TABLE probes (
+      workspace   TEXT NOT NULL,
+      name        TEXT NOT NULL,
+      description TEXT NOT NULL,
+      script      TEXT NOT NULL,
+      created_by  TEXT NOT NULL,
+      created_ts  REAL NOT NULL,
+      PRIMARY KEY (workspace, name)
+    );";
 
 /// Step 112's column and table.
 const USER_SCHEDULES: &str = "

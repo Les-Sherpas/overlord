@@ -271,6 +271,7 @@ async fn snapshot_is_the_panel_read_plus_dismissals() {
     keys.sort_unstable();
     let mut want = vec![
         "asks",
+        "blockers",
         "coordinators",
         "crons",
         "dismissed",
@@ -1433,10 +1434,10 @@ async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a
     let f = Fixture::new();
     let now = T0 + 10.0;
     let html = "<form><input type=\"radio\" name=\"go\" value=\"now\"></form>";
-    let id = raise_tool_ask(&f.open_db(), "Lead", "toolu_1", html, T0).unwrap();
+    let id = raise_tool_ask(&f.open_db(), "Lead", "toolu_1", html, None, T0).unwrap();
     // The tool retried with the same call: the same row.
     assert_eq!(
-        raise_tool_ask(&f.open_db(), "Lead", "toolu_1", html, T0).unwrap(),
+        raise_tool_ask(&f.open_db(), "Lead", "toolu_1", html, None, T0).unwrap(),
         id
     );
     gone_asks(&f.open_db(), T0, Some(("Lead", 0))).unwrap();
@@ -1449,7 +1450,7 @@ async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a
         .json();
     assert_eq!(
         snap["asks"],
-        json!([{ "session": "Lead", "call": "toolu_1", "created": "2027-01-15T08:00:00Z", "html": html, "id": id }])
+        json!([{ "session": "Lead", "call": "toolu_1", "created": "2027-01-15T08:00:00Z", "html": html, "id": id, "slug": null, "urgent": null }])
     );
     let browser = As::Session(sign_in(&f.open_db(), now));
     let answer = |body: Value| {
@@ -1494,7 +1495,7 @@ async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a
         StatusCode::CONFLICT
     );
 
-    let dismissed = raise_tool_ask(&f.open_db(), "Lead", "toolu_2", html, T0).unwrap();
+    let dismissed = raise_tool_ask(&f.open_db(), "Lead", "toolu_2", html, None, T0).unwrap();
     let res = send(
         &api,
         Method::POST,
@@ -1605,6 +1606,7 @@ async fn a_newer_ask_supersedes_the_open_one_which_refuses_an_answer() {
         "Lead",
         "toolu_a",
         "<form><p>Privileged access for agents: proposed design.</p><input name=\"go\"></form>",
+        None,
         T0,
     )
     .unwrap();
@@ -1613,6 +1615,7 @@ async fn a_newer_ask_supersedes_the_open_one_which_refuses_an_answer() {
         "Lead",
         "toolu_b",
         "<form><fieldset><legend>Privileged access, v2</legend><input name=\"go\"></fieldset></form>",
+        None,
         T0 + 600.0,
     )
     .unwrap();
@@ -1703,21 +1706,29 @@ async fn a_newer_ask_supersedes_the_open_one_which_refuses_an_answer() {
     );
 }
 
-/// Only a workspace's main session puts questions to the user: anyone else's `ask` is refused before it is kept.
+/// Only the main session or a session holding an open ticket puts questions to the user: anyone else's `ask` is refused
+/// before it is kept.
 #[test]
-fn only_the_main_raises_an_ask_and_its_form_has_a_size() {
+fn only_the_main_or_a_ticket_holder_raises_an_ask_and_its_form_has_a_size() {
     let f = Fixture::new();
     let db = f.open_db();
-    let refused = raise_tool_ask(&db, "Cid", "toolu_1", "<form><input name=\"a\"></form>", T0);
+    let refused = raise_tool_ask(
+        &db,
+        "Cid",
+        "toolu_1",
+        "<form><input name=\"a\"></form>",
+        None,
+        T0,
+    );
     assert!(
         refused
             .unwrap_err()
             .message()
-            .contains("Cid is no workspace's main session"),
+            .contains("only a ticket's session or the main session asks the user"),
     );
     let huge = format!("<form><input name=\"a\">{}</form>", "x".repeat(70_000));
-    assert!(raise_tool_ask(&db, "Lead", "toolu_1", &huge, T0).is_err());
-    assert!(raise_tool_ask(&db, "Lead", " ", "<form></form>", T0).is_err());
+    assert!(raise_tool_ask(&db, "Lead", "toolu_1", &huge, None, T0).is_err());
+    assert!(raise_tool_ask(&db, "Lead", " ", "<form></form>", None, T0).is_err());
 }
 
 /// What the user types to the main session reaches it as typed: the `brief` field an old web app still sends is ignored, as
@@ -2022,7 +2033,7 @@ async fn a_sessions_pending_asks_show_on_its_status_and_on_the_snapshot() {
 }
 
 #[tokio::test]
-async fn a_workers_form_never_reaches_the_users_asks_the_main_sessions_does() {
+async fn a_workers_form_reaches_the_users_asks_beside_the_main_sessions() {
     let f = Fixture::new();
     let db = f.open_db();
     let form = |session, pid, request, html| Ask {
@@ -2031,16 +2042,8 @@ async fn a_workers_form_never_reaches_the_users_asks_the_main_sessions_does() {
         request,
         html,
     };
-    assert!(
-        keep_ask(&db, &form("Ann", 7, "ui-1", "<form>w</form>"), T0)
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        keep_ask(&db, &form("Lead", 8, "ui-2", "<form>l</form>"), T0)
-            .unwrap()
-            .is_none()
-    );
+    keep_ask(&db, &form("Ann", 7, "ui-1", "<form>w</form>"), T0).unwrap();
+    keep_ask(&db, &form("Lead", 8, "ui-2", "<form>l</form>"), T0).unwrap();
     knows(&f, "Ann", home());
     knows(&f, "Lead", home());
     let api = app(f.deps());
@@ -2054,7 +2057,7 @@ async fn a_workers_form_never_reaches_the_users_asks_the_main_sessions_does() {
     };
     assert_eq!(
         sessions("/api/sessions/Ann/status").await,
-        Vec::<Value>::new()
+        vec![json!("Ann")]
     );
     assert_eq!(
         sessions("/api/sessions/Lead/status").await,
@@ -2062,7 +2065,7 @@ async fn a_workers_form_never_reaches_the_users_asks_the_main_sessions_does() {
     );
     assert_eq!(
         sessions(&format!("/api/snapshot?{}", project())).await,
-        vec![json!("Lead")]
+        vec![json!("Ann"), json!("Lead")]
     );
 }
 

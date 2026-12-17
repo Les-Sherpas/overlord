@@ -310,11 +310,11 @@ Additional changes in F's files:
 - **115** `asks`: `ALTER TABLE asks ADD COLUMN slug TEXT; ALTER TABLE asks ADD COLUMN urgent TEXT;`
 
 Steps:
-- [ ] Write the `step_113`, `step_114` and `step_115` tests in `migrate.rs` (`migrate(&c, &MIGRATIONS[..112])`, then
+- [x] Write the `step_113`, `step_114` and `step_115` tests in `migrate.rs` (`migrate(&c, &MIGRATIONS[..112])`, then
   `..113`, …): the table exists, the FK cascades on deleting the subject, and `CHECK (slug <> on_slug)` refuses. Run
   them and see them fail.
-- [ ] Append the three steps. Run `cargo nextest run --locked -p overlord-db -E 'test(/step_11[345]/)'` and see it pass.
-- [ ] `cases.rs` tests first, then code:
+- [x] Append the three steps. Run `cargo nextest run --locked -p overlord-db -E 'test(/step_11[345]/)'` and see it pass.
+- [x] `cases.rs` tests first, then code:
   - each `BUILT_IN` name round-trips through `parse`/`name`/`slug`;
   - `parse("nope")` refuses and lists the names;
   - `parse_datetime("2026-12-22T09:00")` refuses (no offset);
@@ -324,22 +324,22 @@ Steps:
   - `parse_every("4m")` and `"25h"` refuse, `"15m"` = 900;
   - `interpreter_of("#!/usr/bin/env node\n…")` refuses;
   - `check_probe` refuses the name `pr-checks-done` and the name `posthog-skill` (last word not past tense).
-- [ ] `store/task_deps.rs` tests: declare/open_of; self refused; closed target refused; cycle A→B, then B→A refused,
+- [x] `store/task_deps.rs` tests: declare/open_of; self refused; closed target refused; cycle A→B, then B→A refused,
   naming `A → B → A`; resolve sets `resolved_*`; re-declare reopens.
-- [ ] `store/blockers.rs` tests: raise twice returns one id; clear sets the outcome; `open_of` excludes cleared cards;
+- [x] `store/blockers.rs` tests: raise twice returns one id; clear sets the outcome; `open_of` excludes cleared cards;
   `put_probe` with the same name and another script refuses.
-- [ ] `records.rs` tests:
+- [x] `records.rs` tests:
   - `covered` counts each source;
   - `derived` is true for a ticket whose `waiting_on` is CiRunning (reuse the `waiting_on` test fixtures);
   - `may_clear` follows the spec table, row by row (raiser, owner, main, user, another session refused).
-- [ ] `json.rs`, the routes and `panel_read` tests in `tests/api_blockers.rs` (register it in `tests/mod.rs`):
+- [x] `json.rs`, the routes and `panel_read` tests in `tests/api_blockers.rs` (register it in `tests/mod.rs`):
   - the snapshot carries a card and a link;
   - the clear route clears;
   - a non-user caller is refused.
-- [ ] `WaitingKind::Dep` and `Blocker` tests next to the existing `waiting_on` tests.
-- [ ] Update `snapshot.json` (keep its `.synthetic` sidecar), `tests/api_server.rs:1451` and the four TypeScript
+- [x] `WaitingKind::Dep` and `Blocker` tests next to the existing `waiting_on` tests.
+- [x] Update `snapshot.json` (keep its `.synthetic` sidecar), `tests/api_server.rs:1451` and the four TypeScript
   `AskJson` literals. Run `just openapi`, then `just check`, `just test` and `just web-gate`.
-- [ ] Commit and open the PR.
+- [x] Commit and open the PR.
 
 **Done when:**
 - the migrations apply on a copy of a real state.db (`cp` it, then `overlord doctor` or `Db::open`);
@@ -451,12 +451,12 @@ test; a guard refusal leaves an amber card.
   `urgent` parameter whose description reads: "only when the user must act now; one sentence saying why".
 
 Steps:
-- [ ] Rewrite the `keep_ask` tests in `tests/store_asks.rs` (lines 50-102): a worker's ask is kept with its slug.
-- [ ] Add the tests:
+- [x] Rewrite the `keep_ask` tests in `tests/store_asks.rs` (lines 50-102): a worker's ask is kept with its slug.
+- [x] Add the tests:
   - `urgent` round-trips to `AskJson`;
   - a session with no ticket that is not main is refused.
-- [ ] Extension test: a non-main session gets the shadowed `ask`, and `urgent` reaches stdin.
-- [ ] `just check`, `just test`. Commit and open the PR.
+- [x] Extension test: a non-main session gets the shadowed `ask`, and `urgent` reaches stdin.
+- [x] `just check`, `just test`. Commit and open the PR.
 
 **Done when:** a worker's `ask` shows in Questions with its ticket, and is never cancelled unseen.
 

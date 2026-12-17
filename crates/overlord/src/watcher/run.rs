@@ -329,6 +329,8 @@ fn infer<'a>(
 fn fact_of(on: &WaitingOn) -> Option<state::Fact> {
     let (status, strong) = match on.kind {
         WaitingKind::Queued
+        | WaitingKind::Dep
+        | WaitingKind::Blocker
         | WaitingKind::Wait
         | WaitingKind::ReviewWaiting
         | WaitingKind::InReview

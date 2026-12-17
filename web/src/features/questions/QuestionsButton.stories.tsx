@@ -16,8 +16,16 @@ const KEY =
   '<form><p>Stripe\'s test key expired. Paste the new one?</p><label>Key <input name="key"></label></form>';
 
 const ASKS: readonly AskJson[] = [
-  { call: null, created: ago(120), html: DEPLOY, id: 2, session: "Lead" },
-  { call: null, created: ago(60 * 30), html: KEY, id: 3, session: "Lead" },
+  { call: null, created: ago(120), html: DEPLOY, id: 2, session: "Lead", slug: null, urgent: null },
+  {
+    call: null,
+    created: ago(60 * 30),
+    html: KEY,
+    id: 3,
+    session: "Lead",
+    slug: null,
+    urgent: null,
+  },
   { ...(fixture.asks[0] as AskJson), call: null, created: ago(15) },
 ];
 

@@ -1326,7 +1326,7 @@ fn the_done_list_says_why_each_pin_ended_as_it_ended_not_as_things_stand_now() {
 fn an_answered_or_dismissed_ask_leaves_the_main_sessions_open_questions() {
     use crate::store::asks::{AskState, pending_ask_json, raise_tool_ask, settle_ask};
     let db = world();
-    let a = raise_tool_ask(&db, "Q", "toolu_a", "<form><p>Ship?</p></form>", T0).unwrap();
+    let a = raise_tool_ask(&db, "Q", "toolu_a", "<form><p>Ship?</p></form>", None, T0).unwrap();
     let pending = || pending_ask_json(&db, &["Q".to_owned()]).unwrap().len();
     assert_eq!(pending(), 1);
     settle_ask(
@@ -1339,7 +1339,7 @@ fn an_answered_or_dismissed_ask_leaves_the_main_sessions_open_questions() {
     )
     .unwrap();
     assert_eq!(pending(), 0);
-    let b = raise_tool_ask(&db, "Q", "toolu_b", "<form><p>Name?</p></form>", T0).unwrap();
+    let b = raise_tool_ask(&db, "Q", "toolu_b", "<form><p>Name?</p></form>", None, T0).unwrap();
     assert_eq!(pending(), 1);
     settle_ask(
         &db,

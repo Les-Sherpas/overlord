@@ -1,7 +1,7 @@
 import type { AskJson } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
 import type { DashboardItem } from "../dashboard/items";
-import { quickChoices } from "../home/needs";
+import { askChoices } from "../home/needs";
 import { AGE_STEP_MS, useNowEvery } from "../now";
 import { agoPast } from "../time";
 import { useQuestionsWaiting } from "./useQuestionsWaiting";
@@ -30,7 +30,7 @@ export function askItem(
   vocab: Vocab,
   now: number,
 ): DashboardItem {
-  const choices = quickChoices(ask.html);
+  const choices = askChoices(ask);
   return {
     facts: facts(
       `${askerName(ask.session, main, vocab)} asks`,
@@ -39,7 +39,7 @@ export function askItem(
     ),
     kind: "question",
     ref: askRef(ask),
-    title: askProse(ask.html),
+    title: ask.card?.title ?? askProse(ask.html),
   };
 }
 

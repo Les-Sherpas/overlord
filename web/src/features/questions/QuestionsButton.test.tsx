@@ -31,8 +31,24 @@ const ASKING = {
   ...fixture,
   asks: [
     ...fixture.asks,
-    { call: null, created: iso(2 * HOUR), html: DEPLOY_FORM, id: 2, session: "Lead" },
-    { call: null, created: iso(48 * HOUR), html: KEY_FORM, id: 3, session: "Lead" },
+    {
+      call: null,
+      created: iso(2 * HOUR),
+      html: DEPLOY_FORM,
+      id: 2,
+      session: "Lead",
+      slug: null,
+      urgent: null,
+    },
+    {
+      call: null,
+      created: iso(48 * HOUR),
+      html: KEY_FORM,
+      id: 3,
+      session: "Lead",
+      slug: null,
+      urgent: null,
+    },
   ],
 };
 
@@ -202,6 +218,54 @@ describe("the Questions list", () => {
     renderButton();
     const list = await openList();
     expect(within(list).getAllByRole("button", { name: /^Cite/u })).toHaveLength(4);
+  });
+
+  it("answers a card with buttons in place: its body in a script-only frame, its buttons by emphasis, a tap sends the action", async () => {
+    const card = {
+      actions: [
+        { danger: false, default: true, id: "install", label: "Install" },
+        { danger: false, default: false, id: "revise", label: "Revise" },
+        { danger: true, default: false, id: "drop", label: "Drop it" },
+      ],
+      body: "<p>Tasks panel</p><button>Fake install</button>",
+      id: "tasks-panel",
+      title: "Tasks panel v2",
+    };
+    snapshot = {
+      ...fixture,
+      asks: [
+        {
+          slug: null,
+          urgent: null,
+          call: "toolu_9",
+          card,
+          created: iso(HOUR),
+          html: "<form></form>",
+          id: 9,
+          session: "Lead",
+        },
+      ],
+    };
+    renderButton();
+    const list = await openList();
+    const row = within(list).getByRole("listitem");
+    expect(row.querySelector("p")?.textContent).toBe("Tasks panel v2");
+    expect(row.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(within(row).queryByText("Fake install")).toBeNull();
+    expect(within(row).getByRole("button", { name: /^Install: /u }).className).toMatch(
+      /\bbg-primary\b/u,
+    );
+    expect(within(row).getByRole("button", { name: /^Drop it: /u }).className).toMatch(
+      /\btext-destructive\b/u,
+    );
+    expect(within(row).getByRole("button", { name: /^Answer with a note: /u })).toBeTruthy();
+    await userEvent.click(within(row).getByRole("button", { name: /^Revise: /u }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        body: { data: { action: "revise" }, lines: "Revise" },
+        path: "/api/asks/9/answer",
+      }),
+    );
   });
 
   it("has no ×: a question is dismissed only inside its dialog", async () => {

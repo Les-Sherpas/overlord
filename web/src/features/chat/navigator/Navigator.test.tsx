@@ -24,7 +24,6 @@ vi.mock("./measureLog", async (original) => ({
 const entries = sampleEntries();
 const turns = turnsOfEntries(entries);
 const outline = outlineOfEntries(entries);
-const hidden = () => false;
 
 /** A log of `rows` measured as `gutter` wide on its left, `view` px tall. */
 function measured(gutter: number, view = 400) {
@@ -63,7 +62,6 @@ function navigator(
     wrap(
       <Navigator
         fluid={false}
-        hidden={hidden}
         log={log}
         mode="contents"
         onButton={onButton}

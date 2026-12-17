@@ -187,7 +187,6 @@ function Chat({
         <Navigator
           session="Lead"
           fluid={false}
-          hidden={() => false}
           loadEarlier={loadEarlier}
           log={log}
           look={look}
@@ -269,7 +268,6 @@ function PanelChat({
               session="Lead"
               fluid={false}
               frame={frame}
-              hidden={() => false}
               log={log}
               mode={mode}
               onButton={() => undefined}

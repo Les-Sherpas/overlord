@@ -14,7 +14,15 @@ const SUBJECT: TableTicket = {
   title: "Fix the login redirect",
 };
 
-const ASK: AskJson = { call: null, created: null, html: "<form></form>", id: 1, session: "w1" };
+const ASK: AskJson = {
+  call: null,
+  created: null,
+  html: "<form></form>",
+  id: 1,
+  session: "w1",
+  slug: null,
+  urgent: null,
+};
 
 function row(
   activity: Activity | null,

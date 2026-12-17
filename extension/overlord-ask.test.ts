@@ -9,7 +9,7 @@ type Result = { content: { text: string }[]; isError?: boolean };
 type Tool = {
   name: string;
   parameters: unknown;
-  execute: (id: string, params: { html: string }) => Promise<Result>;
+  execute: (id: string, params: { html: string; urgent?: string }) => Promise<Result>;
 };
 
 const saved = { ...process.env };
@@ -65,13 +65,14 @@ function loaded(profile: string | undefined): { tools: Tool[]; commands: string[
   setSession(profile);
   const tools: Tool[] = [];
   const commands: string[] = [];
-  // omp's typebox, as far as the extension uses it: an object of strings.
+  // omp's typebox, as far as the extension uses it: an object of strings, some optional.
   const Type = {
-    Object: (properties: Record<string, unknown>) => ({
+    Object: (properties: Record<string, { optional?: boolean }>) => ({
       properties,
-      required: Object.keys(properties),
+      required: Object.keys(properties).filter((name) => properties[name]?.optional !== true),
       type: "object",
     }),
+    Optional: (schema: Record<string, unknown>) => ({ ...schema, optional: true }),
     String: (options: Record<string, unknown>) => ({ type: "string", ...options }),
   };
   const pi = {
@@ -88,22 +89,38 @@ const YES_NO =
   '<form><p>Ship it now?</p><label><input type="radio" name="go" value="yes" checked> Yes</label><label><input type="radio" name="go" value="no"> No</label></form>';
 
 describe("overlord-ask", () => {
-  it("the main session gets `ask`, shadowing omp's, with its {html} input, and the status command", () => {
+  it("the main session gets `ask`, shadowing omp's, with its {html} input and an optional urgent, and the status command", () => {
     const { commands, tools } = loaded("lead");
     expect(commands).toEqual(["overlord-ask"]);
     expect(tools.map((t) => t.name)).toEqual(["ask"]);
     expect(tools[0]?.parameters).toMatchObject({
-      properties: { html: { type: "string" } },
+      properties: { html: { type: "string" }, urgent: { type: "string", optional: true } },
       required: ["html"],
     });
+    expect(JSON.stringify(tools[0]?.parameters)).toContain(
+      "only when the user must act now; one sentence saying why",
+    );
   });
 
   it.each(["worker", "", "reviewer", "orchestrator"])(
-    "%s gets the status command and keeps omp's own ask",
+    "%s gets the shadowed `ask` too, and the status command",
     (profile) => {
-      expect(loaded(profile)).toEqual({ commands: ["overlord-ask"], tools: [] });
+      const { commands, tools } = loaded(profile);
+      expect(commands).toEqual(["overlord-ask"]);
+      expect(tools.map((t) => t.name)).toEqual(["ask"]);
     },
   );
+
+  it("a worker's `ask` reaches overlordd with its urgent reason, and none when it gives none", async () => {
+    const { raised } = fakeOverlordd({ id: 3 });
+    const worker = loaded("worker").tools[0];
+    await worker?.execute("toolu_u", { html: YES_NO, urgent: "the deploy window closes at noon" });
+    await worker?.execute("toolu_v", { html: YES_NO });
+    expect(raised.map((r) => JSON.parse(r ?? ""))).toEqual([
+      { call: "toolu_u", html: YES_NO, urgent: "the deploy window closes at noon" },
+      { call: "toolu_v", html: YES_NO },
+    ]);
+  });
 
   it("a session overlord did not start gets nothing", () => {
     expect(loaded(undefined)).toEqual({ commands: [], tools: [] });

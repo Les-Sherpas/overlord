@@ -1,6 +1,7 @@
 import type { TranscriptEntry } from "@overlord/api/events";
 import { describe, expect, it } from "vitest";
-import { answeredCall, onCard, outcomesOf, unplacedAsks } from "./answers";
+import { answeredCall, answerWords, revisedCards } from "./answers";
+import { asksTheOwner } from "./fold";
 
 function ask(call: string): TranscriptEntry {
   return {
@@ -53,67 +54,31 @@ const CLICKED_WITH_NOTE =
 const CARD_DISMISSED =
   '[ask c3] the user dismissed your card "Tasks v2" without choosing. Don\'t raise it again unless something changed.';
 
-describe("outcomesOf cards", () => {
-  it("reads a card's click, its note and its dismissal, and a card never supersedes an ask", () => {
-    const out = outcomesOf([
-      ask("k1"),
-      card("c1"),
-      card("c2"),
-      card("c3"),
-      user(CLICKED),
-      user(CLICKED_WITH_NOTE),
-      user(CARD_DISMISSED),
-    ]);
-    expect(out.answers.get("c1")).toEqual({ kind: "answered", lines: ['Chose "Ship it"'] });
-    expect(out.answers.get("c2")).toEqual({
-      kind: "answered",
-      lines: ['Chose "Wait"', "Note: after the demo\nand the lunch"],
-    });
-    expect(out.answers.get("c3")).toEqual({ kind: "dismissed" });
-    expect([...out.asked].sort()).toEqual(["c1", "c2", "c3", "k1"]);
-    expect(out.superseded.size).toBe(0);
+describe("answerWords", () => {
+  it("says a card's click with its title, and its note", () => {
+    expect(answerWords(CLICKED)).toBe('Answered your ask:\n- Tasks v2: chose "Ship it"');
+    expect(answerWords(CLICKED_WITH_NOTE)).toBe(
+      'Answered your ask:\n- Tasks v2: chose "Wait"\n- Note: after the demo\nand the lunch',
+    );
   });
 
-  it("a card raised again with its id revises the earlier one, whatever its call", () => {
-    const first = card("c1");
-    const again = card("c2");
-    expect([...outcomesOf([first, card("c3", true, "notes"), again]).revised]).toEqual(["c1"]);
+  it("says a dismissal of an ask, and of a card by its title", () => {
+    expect(answerWords(DISMISSED)).toBe("Dismissed your ask without answering it.");
+    expect(answerWords(CARD_DISMISSED)).toBe('Dismissed your card "Tasks v2" without choosing.');
   });
 
-  it("a display-only card asks nothing, so no answer is placed on it", () => {
-    expect(outcomesOf([card("c1", false)]).asked.size).toBe(0);
+  it("says a form's answer lines without its data", () => {
+    expect(answerWords(ANSWERED)).toBe(
+      "Answered your ask:\n- A. How the lead asks: Async\n- C. Who may ask: The lead, “and reviewers”",
+    );
+  });
+
+  it("leaves any other message of the user's as it is", () => {
+    expect(answerWords("hi")).toBeNull();
   });
 });
 
-describe("outcomesOf", () => {
-  it("reads each ask's answer lines, or its dismissal, from the message that answers it", () => {
-    const { answers } = outcomesOf([ask("k1"), ask("k2"), user(ANSWERED), user(DISMISSED)]);
-    expect(answers.get("k1")).toEqual({
-      kind: "answered",
-      lines: ["A. How the lead asks: Async", "C. Who may ask: The lead, “and reviewers”"],
-    });
-    expect(answers.get("k2")).toEqual({ kind: "dismissed" });
-    expect([...outcomesOf([ask("k1")]).asked]).toEqual(["k1"]);
-  });
-
-  it("an ask with no answer is followed once the user wrote after it, and not before", () => {
-    expect(outcomesOf([ask("k1")]).followed.has("k1")).toBe(false);
-    const later = outcomesOf([ask("k1"), user("something else")]);
-    expect(later.followed.has("k1")).toBe(true);
-    expect(later.answers.has("k1")).toBe(false);
-  });
-
-  it("an ask is superseded once a later ask follows it, the newest never", () => {
-    const { superseded } = outcomesOf([ask("k1"), user("hi"), ask("k2"), ask("k3")]);
-    expect([...superseded].sort()).toEqual(["k1", "k2"]);
-    expect(outcomesOf([ask("k1"), user("hi")]).superseded.size).toBe(0);
-  });
-
-  it("an answer that answers nothing drawn still reads, and the first answer wins", () => {
-    const { answers } = outcomesOf([user(DISMISSED), user(DISMISSED.replace("dismissed", "x"))]);
-    expect(answers.get("k2")).toEqual({ kind: "dismissed" });
-  });
-
+describe("answeredCall", () => {
   it("names the call a message answers, and none for any other", () => {
     expect(answeredCall(ANSWERED)).toBe("k1");
     expect(answeredCall("[ask] hi")).toBeNull();
@@ -121,24 +86,17 @@ describe("outcomesOf", () => {
   });
 });
 
-describe("onCard", () => {
-  it("leaves an answer the user sent between turns to its card, and draws one steered into a running turn", () => {
-    const between = user(ANSWERED);
-    const steered: TranscriptEntry = { ...user(ANSWERED), steering: true };
-    const outcomes = outcomesOf([ask("k1"), steered]);
-    expect(onCard(between, outcomes)).toBe(true);
-    expect(onCard(steered, outcomes)).toBe(false);
-    expect(onCard(user("hi"), outcomes)).toBe(false);
-    expect(onCard(user(DISMISSED), outcomes)).toBe(false);
+describe("revisedCards", () => {
+  it("a card raised again with its id revises the earlier one, whatever its call", () => {
+    expect([...revisedCards([card("c1"), card("c3", true, "notes"), card("c2")])]).toEqual(["c1"]);
   });
 });
 
-describe("unplacedAsks", () => {
-  it("keeps the asks no drawn card answers: a form with no call, or a call the transcript does not hold", () => {
-    const form = { call: null, html: "<form/>", id: 1, session: "Ann" };
-    const drawn = { ...form, call: "k1", id: 2 };
-    const lost = { ...form, call: "k9", id: 3 };
-    expect(unplacedAsks([form, drawn, lost], [ask("k1")]).map((a) => a.id)).toEqual([1, 3]);
-    expect(unplacedAsks([], [ask("k1")])).toEqual([]);
+describe("asksTheOwner", () => {
+  it("is an ask form and a card with buttons, never a display-only card or a message", () => {
+    expect(asksTheOwner(ask("k1"))).toBe(true);
+    expect(asksTheOwner(card("c1"))).toBe(true);
+    expect(asksTheOwner(card("c1", false))).toBe(false);
+    expect(asksTheOwner(user("hi"))).toBe(false);
   });
 });
