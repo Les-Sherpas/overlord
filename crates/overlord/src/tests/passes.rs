@@ -369,6 +369,8 @@ struct Ladder {
     catalog: Mutex<Vec<String>>,
     /// The host cannot compact.
     no_compact: Mutex<bool>,
+    /// No notice reaches the session.
+    no_tell: Mutex<bool>,
 }
 
 impl Ladder {
@@ -397,8 +399,14 @@ impl LadderOps for Ladder {
         Box::pin(async { Ok(()) })
     }
     fn tell<'a>(&'a self, session: &'a str, slug: &'a str, body: &'a str) -> BoxFuture<'a, ()> {
-        self.push(format!("tell {session} {slug}: {body}"));
-        Box::pin(async { Ok(()) })
+        let refuse = *self.no_tell.lock().unwrap();
+        Box::pin(async move {
+            if refuse {
+                return Err(Error::refused("rpc Ann is not running"));
+            }
+            self.push(format!("tell {session} {slug}: {body}"));
+            Ok(())
+        })
     }
     fn catalog(&self) -> BoxFuture<'_, Vec<String>> {
         let catalog = self.catalog.lock().unwrap().clone();
@@ -713,10 +721,10 @@ async fn each_new_undeclared_stop_climbs_one_rung_and_a_declaration_clears_the_c
     fx.gate(T0 + 230.0).await;
     let card = fx.card("a", "undeclared-stop").unwrap();
     assert_eq!(card.rung, 2);
-    assert_eq!(
-        fx.ladder.log().last().unwrap(),
-        "move Ann p/deepseek-v4-flash"
-    );
+    // The rescue model gets the same notice, the turn rung 3 waits for.
+    let log = fx.ladder.log();
+    assert_eq!(log[log.len() - 2], "move Ann p/deepseek-v4-flash");
+    assert!(log[log.len() - 1].starts_with("tell Ann a: You stopped without a record."));
     let over = crate::store::overrides::override_of(&fx.db(), KEY, "Ann")
         .unwrap()
         .unwrap();
@@ -749,6 +757,8 @@ async fn each_new_undeclared_stop_climbs_one_rung_and_a_declaration_clears_the_c
     fx.declare_wait("a");
     fx.gate(T0 + 460.0).await;
     assert_eq!(fx.cards("a"), ["wait/pr-checks-done"]);
+    // The card is gone, and so is the host alert that named it.
+    none(&crate::store::host_alerts::live(&fx.db(), T0 + 460.0).unwrap());
     assert_eq!(
         fx.card("a", "undeclared-stop")
             .unwrap()
@@ -780,6 +790,67 @@ async fn rung_two_with_no_rescue_model_goes_straight_to_telling_the_user() {
     );
 }
 
+/// A notice that reaches nobody provokes no turn, so no rung waits for one: the ladder goes on at once and tells the
+/// user.
+#[tokio::test]
+async fn a_session_no_notice_reaches_climbs_the_ladder_at_once() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    *fx.ladder.no_tell.lock().unwrap() = true;
+    *fx.ladder.catalog.lock().unwrap() = strings(&["p/deepseek-v4-flash"]);
+    fx.gate(T0 + 130.0).await;
+    let card = fx.card("a", "undeclared-stop").unwrap();
+    assert_eq!(card.rung, 3);
+    assert_eq!(
+        fx.ladder.log(),
+        ["compact Ann", "restart Ann", "move Ann p/deepseek-v4-flash"]
+    );
+    assert_eq!(
+        crate::store::host_alerts::live(&fx.db(), T0 + 130.0)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// A card the main session clears stays cleared for the stop it covered; only a later undeclared stop opens a new one.
+#[tokio::test]
+async fn a_card_the_main_session_clears_is_not_reopened_for_the_same_stop() {
+    let (fx, file) = gate_fx(T0 + 100.0);
+    fx.gate(T0 + 130.0).await;
+    let card = fx.card("a", "undeclared-stop").unwrap();
+    blockers::clear(&fx.db(), KEY, card.id, "Main", "nothing to do", T0 + 140.0).unwrap();
+    fx.gate(T0 + 200.0).await;
+    none(&fx.cards("a"));
+    assert_eq!(fx.ladder.log().len(), 3);
+
+    stamp(&file, T0 + 300.0);
+    fx.gate(T0 + 330.0).await;
+    assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
+    assert_eq!(fx.card("a", "undeclared-stop").unwrap().rung, 1);
+}
+
+/// A head ticket counts from when it started on its session, not from its creation: a queued ticket that only just
+/// became the head, still waiting for its start, is never gated on the turns its session took on the ticket before it.
+#[tokio::test]
+async fn a_ticket_just_taken_from_the_queue_is_not_gated_on_the_previous_tickets_turns() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    fx.ticket("b", "Ann", T0 + 10.0, None);
+    tickets::close(&fx.db(), KEY, "a", "Lead", "closed by Lead", T0 + 150.0).unwrap();
+    fx.sql(&format!(
+        "UPDATE subjects SET pending_brief='brief' WHERE workspace='{KEY}' AND slug='b'"
+    ));
+    fx.gate(T0 + 400.0).await;
+    none(&fx.cards("b"));
+    // Started after the session's last write: still no turn on it.
+    fx.sql(&format!(
+        "UPDATE subjects SET pending_brief=NULL, started_ts={} WHERE workspace='{KEY}' AND slug='b'",
+        T0 + 450.0
+    ));
+    fx.gate(T0 + 500.0).await;
+    none(&fx.cards("b"));
+    none(&fx.ladder.log());
+}
+
 #[tokio::test]
 async fn a_host_that_cannot_compact_only_relaunches() {
     let (fx, _file) = gate_fx(T0 + 100.0);
@@ -793,27 +864,21 @@ async fn a_host_that_cannot_compact_only_relaunches() {
 /// (the slot is a derived wait).
 #[tokio::test]
 async fn an_idle_session_on_a_ready_or_called_slot_opens_no_card() {
-    let fx = Fx::new();
-    fx.session("Ann");
-    fx.ticket("a", "Ann", T0, None);
-    started(&fx, "a");
+    let (fx, _file) = gate_fx(T0 + 100.0);
     fx.sql(&format!(
         "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
          VALUES ('{KEY}', 1, 'o/r', 'main', 7, 'a', 'Ann', 'h', 'ready', {T0}, {T0})"
     ));
-    let out = fx.reconcile(T0 + 5000.0).await;
-    assert!(out.opened.is_empty(), "a ready slot is no stall: {out:?}");
-    assert_eq!(
-        fx.told.sent().len(),
-        0,
-        "the ready slot told nobody anything"
-    );
+    fx.gate(T0 + 5000.0).await;
+    none(&fx.cards("a"));
+    none(&fx.told.sent());
 
     fx.sql(&format!(
         "UPDATE merge_slot SET state='called' WHERE workspace='{KEY}' AND slot_no=1"
     ));
-    let out = fx.reconcile(T0 + 10000.0).await;
-    assert!(out.opened.is_empty(), "a landing slot is no stall: {out:?}");
+    fx.gate(T0 + 10000.0).await;
+    none(&fx.cards("a"));
+    none(&fx.ladder.log());
 }
 
 /// A held ticket the session host stopped restarting has a red `host-failed` card, gone once the agent runs again.

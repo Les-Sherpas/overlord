@@ -157,13 +157,15 @@ pub fn rescue_model(patterns: &str, catalog: &[String]) -> Option<String> {
         .find_map(|pattern| {
             catalog
                 .iter()
-                .filter(|key| {
-                    let id = key.rsplit_once('/').map_or(key.as_str(), |(_, id)| id);
-                    glob_matches(pattern, id)
-                })
-                .max_by(|a, b| version_order(a, b))
+                .filter(|key| glob_matches(pattern, id_of(key)))
+                .max_by(|a, b| version_order(id_of(a), id_of(b)))
                 .cloned()
         })
+}
+
+/// The id part of a `provider/id` catalog key: the provider never decides which model is newest.
+fn id_of(key: &str) -> &str {
+    key.rsplit_once('/').map_or(key, |(_, id)| id)
 }
 
 /// What the card says once its rung ran.
@@ -184,7 +186,9 @@ fn row_of(s: &Swarm, key: &str, session: &str) -> Result<Option<Session>, Error>
 
 /// Run the next rung of `card`: 1 compact and relaunch, 2 rescue model, 3 tell the user; recorded on the card with
 /// `set_rung`. A no-op at rung 3. A rung's own failure is logged and the rung still counts, so a broken host never
-/// holds the ladder on one step. Rung 2 with no rescue model, or a failed move, goes on to rung 3. The rung reached.
+/// holds the ladder on one step. Rungs 1 and 2 end by telling the session to declare or continue, the turn the next
+/// rung waits for; when that notice fails no turn can come, so the ladder goes on to the next rung at once. Rung 2
+/// with no rescue model, or a failed move, goes on to rung 3. The rung reached.
 pub async fn step(
     s: &Swarm,
     ops: &dyn LadderOps,
@@ -197,15 +201,29 @@ pub async fn step(
         return Ok(card.rung);
     }
     let mut rung = card.rung + 1;
-    let mut said = String::new();
+    let mut said = Vec::new();
     if rung == 1 {
-        said = relaunch(s, ops, key, card, session).await?;
+        let (did, told) = relaunch(s, ops, key, card, session).await?;
+        said.push(did);
+        if !told {
+            rung = 2;
+        }
     }
     if rung == 2 {
         match rescue(s, ops, key, card, session, now).await? {
-            Ok(model) => said = format!("moved to rescue model {model}"),
+            Ok(model) => {
+                let told = tell_to_declare(ops, key, session, &card.slug).await;
+                said.push(if told {
+                    format!("moved to rescue model {model}, told to declare or continue")
+                } else {
+                    format!("moved to rescue model {model}, not told")
+                });
+                if !told {
+                    rung = LAST_RUNG;
+                }
+            }
             Err(why) => {
-                said = why;
+                said.push(why);
                 rung = LAST_RUNG;
             }
         }
@@ -221,12 +239,9 @@ pub async fn step(
             card.id
         );
         crate::store::host_alerts::put(&s.db(), &alert_key(key, card.id), &what, &why, None, now)?;
-        said = if said.is_empty() {
-            "told the user".to_owned()
-        } else {
-            format!("{said}; told the user")
-        };
+        said.push("told the user".to_owned());
     }
+    let said = said.join("; ");
     // `last_ts` (a probe's last run) marks when this rung ran, so the gate takes only a later turn for a new stop.
     let ran = s.now().max(now);
     let db = s.db();
@@ -240,18 +255,37 @@ pub async fn step(
 
 /// The host alert key of card `id`: one per card, in the characters a key allows.
 pub fn alert_key(key: &str, id: i64) -> String {
-    let digest = crate::digest::sha256_hex(key.as_bytes());
-    format!("undeclared-stop.{}.{id}", &digest[..12])
+    format!("{}{id}", alert_prefix(key))
 }
 
-/// Rung 1: compact when the host can, relaunch, and tell the session what to do. What it did, in words.
+/// What every rung-3 host alert key of workspace `key` starts with.
+pub fn alert_prefix(key: &str) -> String {
+    let digest = crate::digest::sha256_hex(key.as_bytes());
+    format!("undeclared-stop.{}.", &digest[..12])
+}
+
+/// Tell `session` to declare what it waits on or continue: the turn the next rung waits for. Whether it was told.
+async fn tell_to_declare(ops: &dyn LadderOps, key: &str, session: &str, slug: &str) -> bool {
+    let body = "You stopped without a record. Declare what you wait on (`ask`, `subject_depend`, `subject_block`) or \
+                continue.";
+    match ops.tell(session, slug, body).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::info!("idleness: {key} {session}: not told: {}", e.message());
+            false
+        }
+    }
+}
+
+/// Rung 1: compact when the host can, relaunch, and tell the session what to do. What it did, in words, and whether
+/// the session was told.
 async fn relaunch(
     s: &Swarm,
     ops: &dyn LadderOps,
     key: &str,
     card: &BlockerRow,
     session: &str,
-) -> Result<String, Error> {
+) -> Result<(String, bool), Error> {
     let pane = row_of(s, key, session)?
         .and_then(|a| a.pane)
         .filter(|p| !p.is_empty());
@@ -272,18 +306,16 @@ async fn relaunch(
             e.message()
         ),
     }
-    let body = "You stopped without a record. Declare what you wait on (`ask`, `subject_depend`, `subject_block`) or \
-                continue.";
-    if let Err(e) = ops.tell(session, &card.slug, body).await {
-        tracing::info!("idleness: {key} {session}: not told: {}", e.message());
-    } else {
+    let told = tell_to_declare(ops, key, session, &card.slug).await;
+    if told {
         did.push("told to declare or continue");
     }
-    Ok(if did.is_empty() {
+    let did = if did.is_empty() {
         "rung 1 did nothing".to_owned()
     } else {
         did.join(", ")
-    })
+    };
+    Ok((did, told))
 }
 
 /// Rung 2: the rescue model. `Ok(Ok(model))` when the session now runs it; `Ok(Err(why))` when no model matches or the
@@ -372,6 +404,15 @@ mod tests {
         assert_eq!(
             rescue_model("deepseek*flash", &cat).as_deref(),
             Some("p/deepseek-v10-flash")
+        );
+    }
+
+    #[test]
+    fn the_provider_never_decides_which_id_is_newest() {
+        let cat = catalog(&["zai/glm-4.5-flash", "openrouter/glm-4.7-flash"]);
+        assert_eq!(
+            rescue_model("glm*flash", &cat).as_deref(),
+            Some("openrouter/glm-4.7-flash")
         );
     }
 
