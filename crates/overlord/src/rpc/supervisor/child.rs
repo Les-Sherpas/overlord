@@ -1202,6 +1202,10 @@ impl Supervisor {
         let ephemeral = entry.ephemeral();
         let dropped = if entry.stopping {
             Some(format!("rpc: {session} stopped"))
+        } else if ephemeral {
+            Some(format!(
+                "rpc: {session} spin-off exited {how}: not restarted"
+            ))
         } else if entry.nap == Nap::Stopping {
             // Hibernating: kept, never restarted by a tick; the hibernation trims it and marks it, then logs.
             entry.next_start_at = f64::INFINITY;

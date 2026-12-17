@@ -954,12 +954,41 @@
           "items": {
             "type": "string"
           }
+        },
+        "fork": {
+          "description": "Set on a spin-off: the child forks another session's transcript instead of resuming one, and the host keeps\nit out of its store, never hibernates it and never restarts it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fork"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "session",
         "env",
         "appendSystemPrompt"
+      ]
+    },
+    "Fork": {
+      "description": "What a spin-off forks, and where its own session file lives.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "description": "The session file the fork copies; read only.",
+          "type": "string"
+        },
+        "sessionDir": {
+          "description": "The directory the fork's own session file is written in (`--session-dir`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "sessionDir"
       ]
     },
     "SendBody": {

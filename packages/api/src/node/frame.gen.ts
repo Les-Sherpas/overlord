@@ -836,6 +836,27 @@ export interface SpawnSpec {
    * in a store older than the field.
    */
   plugin_dirs?: string[];
+  /**
+   * Set on a spin-off: the child forks another session's transcript instead of resuming one, and the host keeps
+   * it out of its store, never hibernates it and never restarts it.
+   */
+  fork?: Fork | null;
+}
+/**
+ * What a spin-off forks, and where its own session file lives.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "Fork".
+ */
+export interface Fork {
+  /**
+   * The session file the fork copies; read only.
+   */
+  source: string;
+  /**
+   * The directory the fork's own session file is written in (`--session-dir`).
+   */
+  sessionDir: string;
 }
 /**
  * `send`: something for a session's agent.

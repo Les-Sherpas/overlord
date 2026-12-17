@@ -147,7 +147,9 @@ async fn a_node_linked_through_the_apis_uplink_route_is_online_in_the_session_ho
     )
     .unwrap();
     let lavish = Arc::new(crate::lavish::Lavish::new(&fixture.env, Arc::clone(&clock)));
-    let (router, _terminals) = daemon::api_router(&rt, None, None, lavish, None).unwrap();
+    let router = daemon::api_router(&rt, None, None, lavish, None)
+        .unwrap()
+        .router;
     let (streams, accepted) = unbounded_channel();
     // Dropped on any exit, a failed assertion included: aborts the router and the node with it.
     let mut tasks = tokio::task::JoinSet::new();

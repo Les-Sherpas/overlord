@@ -71,6 +71,7 @@ pub mod sha;
 pub mod shell;
 pub mod skill_source_entries;
 pub mod skill_sources;
+pub mod spinoff;
 pub mod store;
 pub mod supervisor;
 pub mod swarm;

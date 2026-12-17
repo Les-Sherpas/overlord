@@ -33,3 +33,17 @@ describe("focusComposer", () => {
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Message");
   });
 });
+
+describe("focusingCite", () => {
+  it("cites with its queue key, then focuses the box", async () => {
+    document.body.innerHTML =
+      '<textarea role="combobox" aria-label="Message"></textarea><button data-composer-send="" type="button">Send</button>';
+    const cite = vi.fn();
+    const citation = { excerpt: "this", source: { at: null, author: "Lead", key: null } };
+    focusingCite(cite)(citation, "key");
+    expect(cite).toHaveBeenCalledExactlyOnceWith(citation, "key");
+    await vi.waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Message"),
+    );
+  });
+});

@@ -4,6 +4,7 @@
 //! cannot hold it, since it never depends on this crate.
 
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -329,6 +330,18 @@ impl FakeRpc {
         let child = self.running(session)?;
         let answer = match command {
             AgentCommand::GetComposerPrediction => json!({ "choices": child.prediction }),
+            AgentCommand::GetState => {
+                match child.model.as_deref().and_then(|m| m.split_once('/')) {
+                    Some((provider, rest)) => {
+                        let (id, level) = rest.split_once(':').unzip();
+                        json!({
+                            "model": { "provider": provider, "id": id.unwrap_or(rest) },
+                            "thinkingLevel": level,
+                        })
+                    }
+                    None => Value::Null,
+                }
+            }
             _ => Value::Null,
         };
         let wire = command.to_json();
@@ -401,6 +414,12 @@ impl Backend for FakeHost {
             r.home(session, cwd, label);
             Ok(())
         })
+    }
+    fn node_of(&self, session: &str) -> Option<String> {
+        self.rpc()
+            .placed
+            .contains(session)
+            .then(|| "node".to_owned())
     }
     fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>> {
         self.reply("homes", |r| {

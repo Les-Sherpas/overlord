@@ -63,7 +63,7 @@ export function ArtifactCite({
     <div className={CLIP}>
       <div
         className={cn(
-          "pointer-events-auto absolute -translate-x-1/2 shadow-md pointer-coarse:h-11",
+          "pointer-events-auto absolute flex -translate-x-1/2 gap-1.5",
           away && "invisible",
         )}
         data-slot="cite-actions"
