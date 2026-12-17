@@ -551,24 +551,24 @@ pub async fn run_probe(s: &Swarm, key: &str, slug: &str, probe: &ProbeRow, timeo
   and ask the main session.
 
 Steps:
-- [ ] **W1:** `decide` unit tests, one per case and outcome. The trunk and run cases take a fake verdict; the window
+- [x] **W1:** `decide` unit tests, one per case and outcome. The trunk and run cases take a fake verdict; the window
   case uses a Friday→Monday clock.
-- [ ] **W2:** the gap "no reader of checks on a merge commit".
+- [x] **W2:** the gap "no reader of checks on a merge commit".
   - Test `commit_checks` against a fake `Exec` that returns a recorded `gh api repos/o/r/commits/<sha>/check-runs` and
     `…/status` JSON (pending, success and failure).
   - Implement it with `merge::gh::call_with` and `repo_auth`.
-- [ ] **W3:** the gap "the reviewer's current task".
+- [x] **W3:** the gap "the reviewer's current task".
   - Write a test that builds a session with two open tickets, makes the reviewed ticket its
     head, and asserts `reviewer_head` returns it; then advance the head and assert the case ends.
   - The head is the first of `store::tickets::open_of_session`, as `WaitingKind::Queued` reads it (`swarm/waiting_on.rs`). If a reviewer works a ticket that is not its head, stop and ask the main session. Do not guess another source.
-- [ ] **W4:** `run_probe` tests with a fake runner: exit 0, exit 1, exit 2, and a timeout. Then an integration test that
+- [x] **W4:** `run_probe` tests with a fake runner: exit 0, exit 1, exit 2, and a timeout. Then an integration test that
   a probe card moves through `NotYet` → `Held` and wakes once.
-- [ ] Pass tests: D3 cards open once and never twice; link resolution, both outcomes; `wake` sends one notice and sets
+- [x] Pass tests: D3 cards open once and never twice; link resolution, both outcomes; `wake` sends one notice and sets
   `woken_ts`.
-- [ ] Register the pass: `PassName::Blockers`, after `Waits` in `PASS_ORDER`, and in `boot_passes`. Add `Blockers` to
+- [x] Register the pass: `PassName::Blockers`, after `Waits` in `PASS_ORDER`, and in `boot_passes`. Add `Blockers` to
   `BlockerMoved.passes()` and to `NodeMoved.passes()`, so a `node-online` card ends without waiting for the 60 s round.
   `PASS_ORDER` is only iterated in `tests/daemon_loops.rs`, never length-pinned, so no test pins the count.
-- [ ] `just check`, `just test`. Commit and open the PR.
+- [x] `just check`, `just test`. Commit and open the PR.
 
 **Done when:**
 - every built-in case closes on its end and wakes once;
