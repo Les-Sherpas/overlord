@@ -454,6 +454,140 @@ async fn a_hello_left_ahead_by_a_dropped_connection_never_swallows_a_restarted_n
     assert_eq!(central.links.live()[0].load.as_ref().unwrap().queue_len, 21);
 }
 
+/// A node that fails the same move on every reconnection (each retry a new `at`) is told the main session once; a new
+/// target release, a new failure detail, or the same failure after the node moved is told again.
+#[tokio::test]
+async fn a_failed_move_is_told_once_per_target_and_detail_not_per_reconnection() {
+    fn hello_on(version: &str) -> HelloBody {
+        HelloBody {
+            version: Some(version.to_owned()),
+            ..hello(vec![MAJOR])
+        }
+    }
+    fn failed(version: &str, detail: &str, at: f64) -> LoadBody {
+        LoadBody {
+            upgrade: Some(NodeUpgrade {
+                state: NodeUpgradeState::Failed,
+                version: version.to_owned(),
+                detail: Some(detail.to_owned()),
+                at,
+            }),
+            ..load()
+        }
+    }
+    async fn told(central: &Central, node: &mut NodeEnd, seq: u64, body: Body) -> Vec<String> {
+        node.send(&format!("f{seq}"), seq, body);
+        assert_eq!(node.ack().await, seq);
+        central
+            .links
+            .take_upgrade_failures()
+            .into_iter()
+            .map(|f| {
+                format!(
+                    "{} {} -> {}: {}",
+                    f.name,
+                    f.running.unwrap_or_default(),
+                    f.upgrade.version,
+                    f.upgrade.detail.unwrap_or_default()
+                )
+            })
+            .collect()
+    }
+    const NO_MAC: &str = "SHA256SUMS: 404";
+    let (central, identity) = central();
+    let mut seq = 0;
+    let mut next = || {
+        seq += 1;
+        seq
+    };
+
+    let (mut node, _) = NodeEnd::answer(central.connect(), &identity).await;
+    assert_eq!(
+        told(&central, &mut node, next(), Body::Hello(hello_on("12.9.0"))).await,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        told(
+            &central,
+            &mut node,
+            next(),
+            Body::Load(failed("13.0.0", NO_MAC, 1.0))
+        )
+        .await,
+        [format!("{LAPTOP} 12.9.0 -> 13.0.0: {NO_MAC}")]
+    );
+    // Two reconnections, each retrying and failing the same way at a new time: nothing more told.
+    for at in [2.0, 3.0] {
+        let (mut again, _) = NodeEnd::answer(central.connect(), &identity).await;
+        told(
+            &central,
+            &mut again,
+            next(),
+            Body::Hello(hello_on("12.9.0")),
+        )
+        .await;
+        assert_eq!(
+            told(
+                &central,
+                &mut again,
+                next(),
+                Body::Load(failed("13.0.0", NO_MAC, at))
+            )
+            .await,
+            Vec::<String>::new(),
+            "the same failure after a reconnection is not told again"
+        );
+        node = again;
+    }
+    assert_eq!(
+        told(
+            &central,
+            &mut node,
+            next(),
+            Body::Load(failed("13.0.1", NO_MAC, 4.0))
+        )
+        .await,
+        [format!("{LAPTOP} 12.9.0 -> 13.0.1: {NO_MAC}")],
+        "a new target release is told"
+    );
+    assert_eq!(
+        told(
+            &central,
+            &mut node,
+            next(),
+            Body::Load(failed("13.0.1", "checksum mismatch", 5.0))
+        )
+        .await,
+        [format!("{LAPTOP} 12.9.0 -> 13.0.1: checksum mismatch")],
+        "a new failure detail is told"
+    );
+    let (mut moved, _) = NodeEnd::answer(central.connect(), &identity).await;
+    told(
+        &central,
+        &mut moved,
+        next(),
+        Body::Hello(hello_on("13.0.0")),
+    )
+    .await;
+    assert_eq!(
+        told(
+            &central,
+            &mut moved,
+            next(),
+            Body::Load(failed("13.0.1", "checksum mismatch", 6.0))
+        )
+        .await,
+        [format!("{LAPTOP} 13.0.0 -> 13.0.1: checksum mismatch")],
+        "after the node moved, the same failure is told again"
+    );
+    let live = central.links.live();
+    assert_eq!(
+        live[0].upgrade().map(|u| u.at),
+        Some(6.0),
+        "the node list shows the live state"
+    );
+}
+
 /// A node that skips a `seq` and keeps sending past it fills at most [`TAKEN_AHEAD_MAX`]: the next is refused, the
 /// connection closed, and the node's next connection resumes from what the central took in order.
 #[tokio::test]
