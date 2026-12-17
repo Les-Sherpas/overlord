@@ -290,7 +290,7 @@ describe("the Processes page", () => {
     });
     expect(screen.getByText("The processing queue is off")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Turn on in Settings" }).getAttribute("href")).toBe(
-      "/settings?project=%2Ftest%2Fworkspace&section=capacity",
+      "/settings?project=%2Ftest%2Fworkspace&section=host",
     );
     // The queue is off but the service still runs: it is listed and stoppable.
     expect(screen.getByRole("table")).toBeTruthy();

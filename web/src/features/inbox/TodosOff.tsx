@@ -27,7 +27,7 @@ export function TodosOff({
         action={
           <Link
             className={buttonVariants({ variant: "outline" })}
-            search={{ project, section: vigie ? "panel" : "vigie" }}
+            search={{ project, section: vigie ? "panel" : "integrations" }}
             to="/settings"
           >
             Turn on in Settings

@@ -92,7 +92,8 @@ function useSettingsSearch({
   );
   const searching = typed.trim() !== "";
   const found = useMemo(
-    () => (data === undefined || !searching ? null : searchSettings(data.tabs, data.rows, typed)),
+    () =>
+      data === undefined || !searching ? null : searchSettings(data.sections, data.rows, typed),
     [data, typed, searching],
   );
   useEffect(() => {

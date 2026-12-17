@@ -4,7 +4,6 @@ import type {
   MimicState,
   PartV1,
   RoleAccess,
-  Settings,
   Skill,
 } from "@overlord/api/client/types.gen";
 import type { MarketplacesView } from "@overlord/api/plugins/query";
@@ -109,16 +108,6 @@ const MIMIC_RUNNING: MimicState = {
   models: ["auto", "auto-eco", "auto-max", "claude-sonnet-5-5"],
   status: "running",
   url: "http://localhost:8787",
-};
-
-/** The tools tab with every section the page draws itself. */
-const TOOLS_SETTINGS: Settings = {
-  ...STORY_SETTINGS,
-  tabs: STORY_SETTINGS.tabs.map((tab) =>
-    tab.id === "tools"
-      ? { ...tab, groups: ["MCP servers", "Skills", "Plugins", "Marketplaces"] }
-      : tab,
-  ),
 };
 
 /** Two invented marketplaces: Overlord's with a token, and a toolbox whose one plugin brings skills. */
@@ -329,11 +318,11 @@ export const Changed: Story = { args: { section: "changed" } };
 /** A search across the sections: the matches grouped by section, no section current. */
 export const Search: Story = { args: { query: "merge", section: "" } };
 
-/** Secrets while the key is missing: a neutral mark in the list, a callout under the title. */
-export const SecretsAlert: Story = { args: { section: "secrets" } };
+/** Security while the key is missing: a neutral mark in the list, a callout under the title. */
+export const SecretsAlert: Story = { args: { section: "security" } };
 
 /** Vigie's address while Vigie does not answer: the field described in neutral text, the fault in one callout. */
-export const VigieAddress: Story = { args: { section: "vigie" } };
+export const VigieAddress: Story = { args: { section: "integrations" } };
 
 /** Appearance open: the colour theme (select, import, export, remove), then the cats. */
 export const Appearance: Story = { args: { section: "appearance" } };
@@ -341,7 +330,7 @@ export const Appearance: Story = { args: { section: "appearance" } };
 /** Models open: the models no role holds, then the providers' rows (the fallback). */
 export const Models: Story = { args: { section: "models" } };
 
-/** Sessions open: the workspace's name and the reviewers' pool. */
+/** Sessions open: the reviewers' pool, then the timers folded under Advanced. */
 export const Sessions: Story = { args: { section: "sessions" } };
 
 /** Roles open: the roles, the main session's parts in reading order. */
@@ -567,22 +556,34 @@ export const RolesAccess: Story = {
 export const OldRolesModelsLink: Story = {
   args: { section: "roles-models" },
   play: async () => {
-    const heading = await screen.findByRole("heading", { level: 2, name: "Models" });
+    const heading = await screen.findByRole("heading", { level: 2, name: /^Models/u });
     await waitFor(() => expect(heading).toBeVisible());
   },
 };
 
-/** Task prompts open: the one-shot prompts no session reads, each opening with what reads it and when. */
-export const TaskPrompts: Story = { args: { section: "task-prompts" } };
-
-/** Voice open: the text the `voice` tool serves, overridden here. */
-export const Voice: Story = { args: { section: "voice" } };
-
-/** A link saved while prompts had their own section (`?section=prompts`) opens Task prompts. */
-export const OldPromptsLink: Story = {
-  args: { section: "prompts" },
+/** Roles open on its prompts: the Voice and the one-shot task prompts under their own headings, after the roles. */
+export const RolesPrompts: Story = {
+  args: { section: "roles" },
   play: async () => {
-    const heading = await screen.findByRole("heading", { level: 2, name: "Task prompts" });
+    await screen.findByRole("heading", { level: 3, name: "Task prompts" });
+    await screen.findByRole("heading", { level: 3, name: "Voice" });
+  },
+};
+
+/** A link saved while prompts had their own section (`?section=task-prompts`) opens Roles. */
+export const OldPromptsLink: Story = {
+  args: { section: "task-prompts" },
+  play: async () => {
+    const heading = await screen.findByRole("heading", { level: 2, name: /^Roles/u });
+    await waitFor(() => expect(heading).toBeVisible());
+  },
+};
+
+/** A link saved while Capacity was a section (`?section=capacity`) opens Supervision. */
+export const OldCapacityLink: Story = {
+  args: { section: "capacity" },
+  play: async () => {
+    const heading = await screen.findByRole("heading", { level: 2, name: /^Supervision/u });
     await waitFor(() => expect(heading).toBeVisible());
   },
 };
@@ -616,26 +617,11 @@ export const ModelsMimicDown: Story = {
   },
 };
 
-/** Schedules: one line per schedule, its switch and Edit beside the words. */
-export const Schedules: Story = { args: { section: "schedules" } };
+/** Automation: one line per schedule, its switch and Edit beside the words. */
+export const Schedules: Story = { args: { section: "automation" } };
 
-/** MCP & skills: the Overlord server in its own card, the others below with a status dot and aligned controls. */
-export const McpAndSkills: Story = { args: { section: "mcp-servers" } };
-
-/** Skills: the skills omp loads, filtered by source and words. */
-export const SkillsSection: Story = {
-  args: { section: "skills" },
-  parameters: { api: { "GET /api/settings": TOOLS_SETTINGS } },
-};
-
-/** Plugins: every plugin the marketplaces offer, each with its switch. */
-export const PluginsSection: Story = {
-  args: { section: "plugins" },
-  parameters: { api: { "GET /api/settings": TOOLS_SETTINGS } },
-};
-
-/** Marketplaces: each marketplace with what it provides, its token and its refresh, then the add form. */
-export const MarketplacesSection: Story = {
-  args: { section: "marketplaces" },
-  parameters: { api: { "GET /api/settings": TOOLS_SETTINGS } },
-};
+/**
+ * Integrations: Vigie's rows and the scouts, then MCP servers (the Overlord server in its own card, the others with a
+ * status dot), Skills, Plugins and Marketplaces, each under its own heading.
+ */
+export const Integrations: Story = { args: { section: "integrations" } };

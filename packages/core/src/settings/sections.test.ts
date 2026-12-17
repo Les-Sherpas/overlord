@@ -13,6 +13,7 @@ import {
   sectionId,
   settingsSections,
 } from "./sections";
+import { sectionMeta } from "./story-fixture";
 
 const row = (
   o: Partial<SettingRow> & Pick<SettingRow, "id" | "label" | "section">,
@@ -23,7 +24,6 @@ const row = (
   note: "n",
   set: ["x"],
   source: "s",
-  tab: "merge",
   value: "off",
   visible: true,
   ...o,
@@ -40,30 +40,18 @@ const DATA: Settings = {
       value: "on",
     }),
     row({ id: "merge.auto", label: "Auto merge", section: "Merge" }),
-    row({ changed: true, id: "panel.x", label: "X", section: "Panel", tab: "panel", value: "on" }),
     row({
       control: { k: "action", label: "Add a secret…" },
       id: "secret.key",
       key: { add: [], path: "/k", recipient: "age1…", state: "missing" },
       label: "Key",
-      section: "Secrets",
-      tab: "security",
+      section: "Security",
       value: null,
     }),
-    row({
-      id: "backup.hidden",
-      label: "Hidden",
-      section: "Backup",
-      tab: "security",
-      visible: false,
-    }),
+    row({ changed: true, id: "panel.x", label: "X", section: "Panel", value: "on" }),
+    row({ id: "memory.hidden", label: "Hidden", section: "Memory", visible: false }),
   ],
-  sections: ["Merge", "Panel", "Secrets", "Backup"],
-  tabs: [
-    { groups: ["Merge"], id: "merge", label: "Merge", lead: "How things merge." },
-    { groups: ["Secrets"], id: "security", label: "Security", lead: "Secrets." },
-    { groups: ["Panel"], id: "panel", label: "Panel", lead: "The panel." },
-  ],
+  sections: sectionMeta("Merge", "Security", "Memory", "Panel"),
 };
 
 describe("the settings sections", () => {
@@ -72,24 +60,59 @@ describe("the settings sections", () => {
     expect(sectionId("Secrets & backup")).toBe("secrets-backup");
   });
 
-  it("reads an old link to Roles & models as Models, and to Role access as Roles", () => {
+  it("reads an old section id as the section it went to", () => {
     expect(currentSectionId("roles-models")).toBe("models");
     expect(currentSectionId("role-access")).toBe("roles");
     expect(currentSectionId("roles")).toBe("roles");
+    for (const [old, now] of [
+      ["capacity", "supervision"],
+      ["task-prompts", "roles"],
+      ["prompts", "roles"],
+      ["voice", "roles"],
+      ["mcp-servers", "integrations"],
+      ["skills", "integrations"],
+      ["plugins", "integrations"],
+      ["marketplaces", "integrations"],
+      ["mcp-logins", "integrations"],
+      ["vigie", "integrations"],
+      ["scouts", "integrations"],
+      ["schedules", "automation"],
+      ["backup", "automation"],
+      ["telemetry", "automation"],
+      ["upgrade", "automation"],
+      ["janitor", "automation"],
+      ["secrets", "security"],
+      ["experimental", "panel"],
+    ] as const) {
+      expect(currentSectionId(old), old).toBe(now);
+    }
   });
 
-  it("lists the sections that hold a visible row, in tab order, with their changed counts", () => {
-    const sections = settingsSections(DATA);
-    expect(sections.map((s) => [s.id, s.changed])).toEqual([
-      ["merge", 1],
-      ["secrets", 0],
-      ["panel", 1],
+  it("lists the sections that hold a visible row, in the payload's order, with their changed counts", () => {
+    expect(settingsSections(DATA).map((s) => [s.id, s.name, s.changed])).toEqual([
+      ["merge", "Merge", 1],
+      ["security", "Security", 0],
+      ["panel", "Panel", 1],
     ]);
   });
 
-  it("says on Secrets that a missing key keeps every secret unread", () => {
-    const secrets = settingsSections(DATA).find((s) => s.id === "secrets");
-    expect(secrets?.alert).toBe("key missing: no secret can be read");
+  it("takes each section's title and line from the payload", () => {
+    const [merge] = settingsSections(DATA);
+    expect(merge?.title).toBe("Merging and GitHub");
+    expect(merge?.lead).toBe("Who may merge and push, and what CI counts.");
+  });
+
+  it("draws Roles and Integrations even while no row of them is visible", () => {
+    const data: Settings = {
+      rows: [row({ id: "merge.auto", label: "Auto merge", section: "Merge" })],
+      sections: sectionMeta("Models", "Roles", "Merge", "Integrations"),
+    };
+    expect(settingsSections(data).map((s) => s.id)).toEqual(["roles", "merge", "integrations"]);
+  });
+
+  it("says on Security that a missing key keeps every secret unread", () => {
+    const security = settingsSections(DATA).find((s) => s.id === "security");
+    expect(security?.alert).toBe("key missing: no secret can be read");
     expect(settingsSections(DATA).find((s) => s.id === "merge")?.alert).toBeUndefined();
   });
 
@@ -97,17 +120,18 @@ describe("the settings sections", () => {
     expect(changedRows(DATA).map((r) => r.id)).toEqual(["merge.fast", "panel.x"]);
   });
 
-  it("sends an old /settings link to Changed, its tab's first section, or the start", () => {
-    const sections = settingsSections(DATA);
-    expect(legacyTarget({ tab: "panel" }, sections)).toEqual({ section: "panel" });
-    expect(legacyTarget({ changed: 1, tab: "panel" }, sections)).toEqual({ section: "changed" });
-    expect(legacyTarget({ q: "path" }, sections)).toEqual({ q: "path" });
-    expect(legacyTarget({ q: "path", tab: "panel" }, sections)).toEqual({
-      q: "path",
-      section: "panel",
-    });
-    expect(legacyTarget({ tab: "nope" }, sections)).toEqual({});
-    expect(legacyTarget({ tab: "cloud" }, sections)).toEqual({ section: "secrets" });
+  it("sends an old /settings link to Changed, the section its tab went to, or the start", () => {
+    expect(legacyTarget({ tab: "panel" })).toEqual({ section: "panel" });
+    expect(legacyTarget({ changed: 1, tab: "panel" })).toEqual({ section: "changed" });
+    expect(legacyTarget({ q: "path" })).toEqual({ q: "path" });
+    expect(legacyTarget({ q: "path", tab: "panel" })).toEqual({ q: "path", section: "panel" });
+    expect(legacyTarget({ tab: "nope" })).toEqual({});
+    expect(legacyTarget({ tab: "cloud" })).toEqual({ section: "security" });
+    expect(legacyTarget({ tab: "sessions" })).toEqual({ section: "roles" });
+    expect(legacyTarget({ tab: "prompts" })).toEqual({ section: "roles" });
+    expect(legacyTarget({ tab: "tools" })).toEqual({ section: "integrations" });
+    expect(legacyTarget({ tab: "data" })).toEqual({ section: "automation" });
+    expect(legacyTarget({ tab: "experimental" })).toEqual({ section: "panel" });
   });
 
   it("writes a section and a search into the page's search, leaving out what is empty", () => {
@@ -117,15 +141,14 @@ describe("the settings sections", () => {
   });
 });
 
-describe("the Secrets section's alert", () => {
+describe("the Security section's alert", () => {
   const key = (state: "ok" | "missing" | "empty" | "mismatch"): SettingRow =>
     row({
       control: { k: "action", label: "Add a secret…" },
       id: "secret.key",
       key: { add: [], path: "/k", recipient: "age1…", state },
       label: "Key",
-      section: "Secrets",
-      tab: "security",
+      section: "Security",
       value: null,
     });
   const secret = (name: string, stored: boolean, active: boolean): SettingRow =>
@@ -145,15 +168,13 @@ describe("the Secrets section's alert", () => {
         stored,
         usedBy: [{ active, applies: "live", consumer: "scout", note: "", via: "env" }],
       },
-      section: "Secrets",
-      tab: "security",
+      section: "Security",
       value: null,
     });
   const alertOf = (rows: SettingRow[]): string | undefined =>
     settingsSections({
       rows,
-      sections: ["Secrets"],
-      tabs: [{ groups: ["Secrets"], id: "security", label: "Security", lead: "Secrets." }],
+      sections: sectionMeta("Security"),
     })[0]?.alert;
 
   it("says a wrong key keeps every secret unread", () => {
@@ -218,6 +239,69 @@ describe("the merge section", () => {
   });
 });
 
+describe("a section's parts", () => {
+  const sealedWork = (name: string, scope: "perso" | "work"): SettingRow =>
+    row({
+      control: { k: "secret" },
+      id: `secret.${scope}.${name}`,
+      label: name,
+      sealed: {
+        hint: null,
+        lastReadTs: null,
+        refs: true,
+        rotatedBy: null,
+        rotatedTs: null,
+        scope,
+        scopeWide: [],
+        setTs: null,
+        stored: true,
+        usedBy: [],
+      },
+      section: "Security",
+      value: null,
+    });
+
+  it("folds the advanced rows last under Advanced, in the order they come", () => {
+    const rows = [
+      row({ advanced: true, id: "a.slow", label: "Slow", section: "Supervision" }),
+      row({ id: "a.plain", label: "Plain", section: "Supervision" }),
+      row({ advanced: true, id: "a.later", label: "Later", section: "Supervision" }),
+    ];
+    expect(
+      partsOf("Supervision", rows).map((p) => [p.title, p.fold, p.shown.map((s) => s.row.id)]),
+    ).toEqual([
+      [null, false, ["a.plain"]],
+      ["Advanced", true, ["a.slow", "a.later"]],
+    ]);
+  });
+
+  it("puts each row under its part's heading in order of first appearance, the untitled rows first", () => {
+    const rows = [
+      row({ id: "r.voice", label: "V", part: "Voice", section: "Roles" }),
+      row({ id: "r.access", label: "A", section: "Roles" }),
+      row({ id: "r.task", label: "T", part: "Task prompts", section: "Roles" }),
+      row({ id: "r.voice2", label: "V2", part: "Voice", section: "Roles" }),
+    ];
+    expect(
+      partsOf("Roles", rows).map((p) => [p.title, p.fold, p.shown.map((s) => s.row.id)]),
+    ).toEqual([
+      [null, false, ["r.access"]],
+      ["Voice", false, ["r.voice", "r.voice2"]],
+      ["Task prompts", false, ["r.task"]],
+    ]);
+  });
+
+  it("keeps the server's order of secrets, under their scope's name", () => {
+    const rows = [sealedWork("B", "work"), sealedWork("A", "perso"), sealedWork("C", "work")];
+    expect(
+      partsOf("Security", rows).map((p) => [p.title, p.shown.map((s) => s.row.label)]),
+    ).toEqual([
+      ["Work", ["B", "C"]],
+      ["Personal", ["A"]],
+    ]);
+  });
+});
+
 describe("the Reading pane", () => {
   it("is one of the personal panes, opened by its id", () => {
     expect(PERSONAL_IDS).toContain("reading");
@@ -242,24 +326,10 @@ describe("the Reading pane", () => {
   });
 });
 
-describe("the prompt sections beside Roles", () => {
-  const prompt = (id: string, section: string): SettingRow =>
-    row({ control: { k: "prompt" }, id, label: id, section, tab: "sessions", value: "t" });
+describe("the heading of a section", () => {
   const data: Settings = {
-    rows: [
-      prompt("prompt.voice", "Voice"),
-      prompt("prompt.watcher-state", "Task prompts"),
-      row({ id: "x", label: "x", section: "Models", tab: "sessions" }),
-    ],
-    sections: ["Roles", "Task prompts", "Voice", "Models"],
-    tabs: [
-      {
-        groups: ["Roles", "Task prompts", "Voice", "Models"],
-        id: "sessions",
-        label: "Sessions",
-        lead: "What each role's sessions read.",
-      },
-    ],
+    rows: [row({ id: "x", label: "x", section: "Models" })],
+    sections: sectionMeta("Models", "Roles"),
   };
   const heading = (current: string) =>
     paneHeading({
@@ -271,25 +341,18 @@ describe("the prompt sections beside Roles", () => {
       typed: "",
     });
 
-  it("lists Task prompts and Voice on the Sessions tab, before Models", () => {
-    expect(settingsSections(data).map((s) => [s.id, s.tab.id])).toEqual([
-      ["task-prompts", "sessions"],
-      ["voice", "sessions"],
-      ["models", "sessions"],
-    ]);
-  });
-
-  it("heads each with a line of its own, where another section of the tab keeps the tab's", () => {
-    expect(heading("task-prompts").lead).toMatch(/^The one-shot prompts no session reads/u);
-    expect(heading("voice").lead).toMatch(/^How you write/u);
-    expect(heading("models").lead).toBe("What each role's sessions read.");
-  });
-
-  it("lands an old link to the Prompts section or tab on Task prompts", () => {
-    expect(currentSectionId("prompts")).toBe("task-prompts");
-    expect(legacyTarget({ q: "voice", tab: "prompts" }, settingsSections(data))).toEqual({
-      q: "voice",
-      section: "task-prompts",
+  it("heads a section with the title and the line the server gave it", () => {
+    expect(heading("models")).toMatchObject({
+      heading: "Models and providers",
+      lead: "Which model answers each kind of call.",
     });
+    expect(heading("roles").heading).toBe("Roles: what each session starts with");
+  });
+
+  it("lands an old link to Task prompts, Voice or Prompts on Roles", () => {
+    for (const old of ["task-prompts", "voice", "prompts"]) {
+      expect(currentSectionId(old), old).toBe("roles");
+    }
+    expect(legacyTarget({ q: "voice", tab: "prompts" })).toEqual({ q: "voice", section: "roles" });
   });
 });

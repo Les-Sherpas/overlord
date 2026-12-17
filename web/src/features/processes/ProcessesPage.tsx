@@ -221,8 +221,8 @@ export function ProcessesPage({
     view,
   });
   if (!data.enabled) {
-    // The switch sits in the settings' Capacity section.
-    const settings: PanelLink = { search: { project, section: "capacity" }, to: "/settings" };
+    // The switch sits in the settings' Host section.
+    const settings: PanelLink = { search: { project, section: "host" }, to: "/settings" };
     return (
       <WorkspacePage hrefOf={hrefOf} open={open} project={project} vocab={NO_VOCAB}>
         <div className="flex min-h-full flex-col gap-4">

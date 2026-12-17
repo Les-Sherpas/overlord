@@ -1,9 +1,9 @@
-//! `config get`'s prompt rows: one row per default prompt read at each use (`crate::prompts`, `Reach::Live`), the
-//! Voice in the Voice section and the one-shot task prompts in Task prompts. The row's `value` is the text that runs,
+//! `config get`'s prompt rows, all in the Roles section: one row per default prompt read at each use (`crate::prompts`,
+//! `Reach::Live`), the Voice under its own heading and the one-shot task prompts under Task prompts. The row's `value` is the text that runs,
 //! its `default` the shipped text, so the page's changed dot and reset work as on any row; an edit is written by
 //! `overlord prompt set`, its reset by `overlord prompt unset`. The prompts a role's sessions read (`Reach::Briefs`)
 //! are parts of the roles' stacks, which Settings → Roles edits through `/api/roles` and `/api/parts`: they have a row
-//! here, in the Roles section, only while they carry an override the parser refuses (left by migration 87), so it can
+//! here, under Overrides to fix, only while they carry an override the parser refuses (left by migration 87), so it can
 //! be read and fixed or reverted.
 
 use overlord_core::Error;
@@ -21,13 +21,20 @@ pub fn row_id(id: &str) -> String {
     format!("prompt.{id}")
 }
 
-/// The section a prompt's row is drawn in: the Voice its own, every other prompt read at each use Task prompts, a part
-/// of the roles' stacks Roles.
-fn section_of(prompt: &prompts::PromptState) -> Section {
+/// The Roles heading of the Voice's row.
+pub const VOICE_PART: &str = "Voice";
+/// The Roles heading of the one-shot prompts no session reads, Overlord's and Vigie's.
+pub const TASK_PROMPTS_PART: &str = "Task prompts";
+/// The Roles heading of a role part's override the parser refuses.
+pub const OVERRIDES_PART: &str = "Overrides to fix";
+
+/// The heading a prompt's row sits under in Roles: the Voice its own, every other prompt read at each use Task prompts,
+/// a part of the roles' stacks Overrides to fix.
+fn part_of(prompt: &prompts::PromptState) -> &'static str {
     match prompt.reach {
-        Reach::Briefs => Section::Roles,
-        Reach::Live if prompt.id == prompts::voice::PROMPT_ID => Section::Voice,
-        Reach::Live => Section::TaskPrompts,
+        Reach::Briefs => OVERRIDES_PART,
+        Reach::Live if prompt.id == prompts::voice::PROMPT_ID => VOICE_PART,
+        Reach::Live => TASK_PROMPTS_PART,
     }
 }
 
@@ -37,7 +44,6 @@ pub fn prompt_rows(db: &Db, key: &str) -> Result<Vec<Setting>, Error> {
         .filter(|p| p.reach == Reach::Live || p.unreadable.is_some())
         .map(|p| {
             let id = row_id(&p.id);
-            let section = section_of(&p);
             // What uses it and when leads the note: the sentence a phone shows first.
             let used_by = match prompts::def(&p.id)?.used_by {
                 "" => String::new(),
@@ -99,10 +105,11 @@ pub fn prompt_rows(db: &Db, key: &str) -> Result<Vec<Setting>, Error> {
                     &p.id,
                     &format!("--text={}", super::row::VALUE),
                 ])),
+                part: Some(part_of(&p).to_owned()),
                 source: "overlord.db (prompt_overrides); the default ships in the binary".to_owned(),
                 unset: Some(argv(&["prompt", "unset", "--project", key, "--id", &p.id])),
                 value: Some(p.text),
-                ..Setting::new(&id, section, &p.title, Applies::Live, Control::Prompt)
+                ..Setting::new(&id, Section::Roles, &p.title, Applies::Live, Control::Prompt)
             })
         })
         .collect()
@@ -121,19 +128,26 @@ mod tests {
     const KEY: &str = "/w";
 
     #[test]
-    fn the_voice_has_its_own_section_and_the_other_prompts_read_at_each_use_are_task_prompts() {
+    fn the_voice_has_its_own_heading_in_roles_and_the_other_prompts_read_at_each_use_are_task_prompts()
+     {
         let db = testdb();
         init_workspace(&db, KEY, "Ada", 0.0, &WorkspaceFields::default()).unwrap();
         let rows = prompt_rows(&db, KEY).unwrap();
-        let placed: Vec<(&str, Section)> =
-            rows.iter().map(|r| (r.id.as_str(), r.section)).collect();
+        let placed: Vec<(&str, Section, Option<&str>)> = rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.section, r.part.as_deref()))
+            .collect();
         assert_eq!(
             placed,
             [
-                ("prompt.voice", Section::Voice),
-                ("prompt.footprint-rank", Section::TaskPrompts),
-                ("prompt.watcher-state", Section::TaskPrompts),
-                ("prompt.chat-titles", Section::TaskPrompts),
+                ("prompt.voice", Section::Roles, Some("Voice")),
+                (
+                    "prompt.footprint-rank",
+                    Section::Roles,
+                    Some("Task prompts")
+                ),
+                ("prompt.watcher-state", Section::Roles, Some("Task prompts")),
+                ("prompt.chat-titles", Section::Roles, Some("Task prompts")),
             ]
         );
         for row in &rows {
@@ -182,7 +196,10 @@ mod tests {
             "{warning}"
         );
         assert!(warning.ends_with("the shipped default runs until you fix it or revert it"));
-        assert_eq!(row.section, Section::Roles);
+        assert_eq!(
+            (row.section, row.part.as_deref()),
+            (Section::Roles, Some("Overrides to fix"))
+        );
         assert!(row.note.contains("edited under Roles"), "{}", row.note);
         assert!(
             row.note.starts_with("Who the session is"),

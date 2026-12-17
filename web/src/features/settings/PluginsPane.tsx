@@ -1,7 +1,7 @@
 /**
- * Settings → Plugins: every plugin omp's marketplaces offer with one switch each, filtered by words and source, and
+ * Settings → Integrations → Plugins: every plugin omp's marketplaces offer with one switch each, filtered by words and source, and
  * the settings plugins declare. The switch, Remove and Upgrade are omp's and reach every omp the user runs; Show here
- * and Review are Overlord's. The marketplaces themselves are Settings → Marketplaces'. The rules are
+ * and Review are Overlord's. The marketplaces themselves are Settings → Integrations → Marketplaces'. The rules are
  * `@overlord/core/settings/plugins`'.
  */
 

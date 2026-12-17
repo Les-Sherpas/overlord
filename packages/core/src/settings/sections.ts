@@ -1,15 +1,25 @@
 /**
- * The settings page's sections: one per section of the payload that holds a visible row, in tab order, each with its
- * id in the URL (`/settings?section=merge`), its changed count and, for Secrets, what in it needs the owner.
+ * The settings page's sections: one per section of the payload that holds a visible row, in the payload's order, each
+ * with its id in the URL (`/settings?section=merge`), its changed count and, for Security, what in it needs the owner.
  */
-import type { SettingRow, Settings, SettingsTab } from "@overlord/api/client/types.gen";
-import { type Group, needed, tabGroups } from "./rows";
+import type { SettingRow, Settings } from "@overlord/api/client/types.gen";
+import {
+  type Group,
+  INTEGRATIONS,
+  needed,
+  ROLES_SECTION,
+  type Section,
+  sectionGroup,
+} from "./rows";
 import type { SearchResult } from "./search";
 
 export type SettingsSection = {
+  /** The section's id in the URL. */
   readonly id: string;
+  /** What its rows' `section` holds. */
+  readonly name: Section;
   readonly title: string;
-  readonly tab: SettingsTab;
+  readonly lead: string;
   readonly group: Group;
   readonly changed: number;
   readonly alert: string | undefined;
@@ -23,25 +33,31 @@ export function sectionId(title: string): string {
     .replace(/^-|-$/gu, "");
 }
 
-/** The id of the section of the one-shot prompts no session reads. */
-export const TASK_PROMPTS = "task-prompts";
-
-/**
- * The line under a section's heading where its tab's lead would not say what it holds: the sections that share the
- * Sessions tab with Roles but hold prompts no role reads.
- */
-const SECTION_LEADS: Readonly<Record<string, string>> = {
-  [TASK_PROMPTS]:
-    "The one-shot prompts no session reads, Overlord's and Vigie's. The next use runs your text; what a role's sessions read is under Roles.",
-  voice:
-    "How you write. Every session reads it before it speaks in your name, and Vigie drafts replies in it.",
-};
+/** The sections the page draws content in beyond rows: they are listed even while no row of them is visible. */
+const ALWAYS_DRAWN: ReadonlySet<Section> = new Set([ROLES_SECTION, INTEGRATIONS]);
 
 /** Sections that were renamed, split or removed, by their old id in a saved link: where the link lands now. */
 const RENAMED: Readonly<Record<string, string>> = {
-  prompts: TASK_PROMPTS,
+  backup: "automation",
+  capacity: "supervision",
+  experimental: "panel",
+  janitor: "automation",
+  marketplaces: "integrations",
+  "mcp-logins": "integrations",
+  "mcp-servers": "integrations",
+  plugins: "integrations",
+  prompts: "roles",
   "role-access": "roles",
   "roles-models": "models",
+  schedules: "automation",
+  scouts: "integrations",
+  secrets: "security",
+  skills: "integrations",
+  "task-prompts": "roles",
+  telemetry: "automation",
+  upgrade: "automation",
+  vigie: "integrations",
+  voice: "roles",
 };
 
 /** The section id a link names, with a renamed section's old id read as its new one. */
@@ -69,22 +85,28 @@ function secretsAlert(group: Group): string | undefined {
 }
 
 export function settingsSections(data: Settings): SettingsSection[] {
-  return data.tabs.flatMap((tab) =>
-    tabGroups(tab, data.rows).map((group) => ({
-      alert: group.section === "Secrets" ? secretsAlert(group) : undefined,
-      changed: data.rows.filter((r) => r.visible && r.section === group.section && r.changed)
-        .length,
-      group,
-      id: sectionId(group.section),
-      tab,
-      title: group.section,
-    })),
-  );
+  return data.sections.flatMap(({ id: name, title, lead }) => {
+    const group = sectionGroup(name, data.rows);
+    if (group.parts.length === 0 && !ALWAYS_DRAWN.has(name)) {
+      return [];
+    }
+    return [
+      {
+        alert: name === "Security" ? secretsAlert(group) : undefined,
+        changed: data.rows.filter((r) => r.visible && r.section === name && r.changed).length,
+        group,
+        id: sectionId(name),
+        lead,
+        name,
+        title,
+      },
+    ];
+  });
 }
 
 /** The visible rows that differ from their default, in section order. */
 export function changedRows(data: Settings): SettingRow[] {
-  const order = data.tabs.flatMap((t) => t.groups);
+  const order = data.sections.map((s) => s.id);
   return data.rows
     .filter((r) => r.visible && r.changed)
     .toSorted((a, b) => order.indexOf(a.section) - order.indexOf(b.section));
@@ -101,25 +123,31 @@ export function pageSearch(
   };
 }
 
-/** Where an old `/settings?tab=` link lands on the page: Changed only, its tab's first section, or the page's start. */
-export function legacyTarget(
-  search: {
-    readonly tab?: string | undefined;
-    readonly q?: string | undefined;
-    readonly changed?: 1 | undefined;
-  },
-  sections: readonly SettingsSection[],
-): { readonly section?: string; readonly q?: string } {
+/** Where each tab of the page before the regrouping went: its section's id. */
+const TAB_SECTIONS: Readonly<Record<string, string>> = {
+  automation: "automation",
+  cloud: "security",
+  data: "automation",
+  experimental: "panel",
+  integrations: "integrations",
+  merge: "merge",
+  panel: "panel",
+  prompts: "roles",
+  security: "security",
+  sessions: "roles",
+  tools: "integrations",
+};
+
+/** Where an old `/settings?tab=` link lands on the page: Changed only, its tab's section, or the page's start. */
+export function legacyTarget(search: {
+  readonly tab?: string | undefined;
+  readonly q?: string | undefined;
+  readonly changed?: 1 | undefined;
+}): { readonly section?: string; readonly q?: string } {
   if (search.changed === 1) {
     return pageSearch("changed", search.q);
   }
-  // The Prompts tab is gone: its prompts are Task prompts and Voice, beside Roles.
-  if (search.tab === "prompts") {
-    return pageSearch(TASK_PROMPTS, search.q);
-  }
-  const tab = search.tab === "cloud" ? "security" : search.tab;
-  const first = sections.find((s) => s.tab.id === tab);
-  return pageSearch(first?.id ?? "", search.q);
+  return pageSearch(TAB_SECTIONS[search.tab ?? ""] ?? "", search.q);
 }
 
 /** The id of the pane that lists every row differing from its default. */
@@ -148,9 +176,9 @@ export const OWN_PANES: Readonly<
 /** The ids of the entries past the payload's sections, drawn by the page itself, in the order the column lists them. */
 export const PERSONAL_IDS = ["vault", "appearance", "reading", "install"] as const;
 
-/** The own panes listed under a tab rather than under Personal: the tab label each one sits in. */
-export const OWN_TAB: Readonly<Record<string, string>> = {
-  vault: "Security",
+/** The own panes listed with the workspace's sections rather than under Personal: the section id each follows. */
+export const OWN_AFTER: Readonly<Record<string, string>> = {
+  vault: "security",
 };
 
 /** The ids a pane can be opened at: the payload's sections, Changed while it lists something, the personal ones. */
@@ -204,10 +232,6 @@ export function paneHeading({
   return {
     alert: shown?.alert,
     heading: shown?.title ?? own?.title ?? "Settings",
-    lead:
-      (shown === undefined ? undefined : SECTION_LEADS[shown.id]) ??
-      shown?.tab.lead ??
-      own?.lead ??
-      "",
+    lead: shown?.lead ?? own?.lead ?? "",
   };
 }

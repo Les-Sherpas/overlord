@@ -97,7 +97,9 @@ async fn skills_enabled(
     call: Call,
     Json(body): Json<schema::SkillsEnabled>,
 ) -> Result<Reply, ApiError> {
-    call.user_only("only the user's signed-in panel turns skills on or off: Settings → Skills")?;
+    call.user_only(
+        "only the user's signed-in panel turns skills on or off: Settings → Integrations → Skills",
+    )?;
     let env = call.deps.env.clone();
     let exec = call.deps.seams.skills.exec(&env);
     let schema::SkillsEnabled { names, enabled } = body;

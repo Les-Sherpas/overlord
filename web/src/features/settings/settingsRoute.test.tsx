@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import { Route } from "@/routes/_authed/settings";
 
 it("warms the project's settings from the route's loader, under the key the page reads", async () => {
-  const settings = { rows: [], sections: [], tabs: [] };
+  const settings = { rows: [], sections: [] };
   const calls = serve({ "GET /api/settings": () => settings });
   const queryClient = new QueryClient();
   const options = Route.options as unknown as {

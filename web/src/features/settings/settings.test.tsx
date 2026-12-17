@@ -2,6 +2,7 @@ import { client } from "@overlord/api/client/client.gen";
 import type { SettingRow, Settings } from "@overlord/api/client/types.gen";
 import { ROLES } from "@overlord/api/testing/roles";
 import { SETTLE_MS } from "@overlord/core/announce";
+import { sectionMeta } from "@overlord/core/settings/story-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -19,7 +20,6 @@ const row = (o: Partial<SettingRow> & Pick<SettingRow, "id" | "label">): Setting
   section: "Merge",
   set: ["x"],
   source: "s",
-  tab: "merge",
   value: "off",
   visible: true,
   ...o,
@@ -46,8 +46,8 @@ const SETTINGS: Settings = {
       id: "scout.source.slack",
       label: "Scout for Slack",
       remove: ["scout", "remove", "--source", "slack"],
-      section: "Scouts",
-      tab: "integrations",
+      part: "Scouts",
+      section: "Integrations",
       toggle: { enabled: true, off: ["x"], on: ["x"] },
       value: "on",
     }),
@@ -55,24 +55,22 @@ const SETTINGS: Settings = {
       id: "scout.source.gmail-work",
       label: "Scout for Gmail (work)",
       remove: ["scout", "remove", "--source", "gmail-work"],
-      section: "Scouts",
-      tab: "integrations",
+      part: "Scouts",
+      section: "Integrations",
       toggle: { enabled: false, off: ["x"], on: ["x"] },
     }),
     row({
       id: "vigie.enabled",
       label: "Todos from Vigie",
       note: "On: the Inbox and the todo tools appear. Off: they are hidden; the todos stay in Vigie.",
-      section: "Vigie",
-      tab: "integrations",
+      section: "Integrations",
       value: "on",
     }),
     row({
       control: { k: "text" },
       id: "vigie.url",
       label: "Vigie address",
-      section: "Vigie",
-      tab: "integrations",
+      section: "Integrations",
       value: "http://localhost:9000",
     }),
     row({ changed: true, default: "off", id: "merge.fast", label: "Fast path", value: "on" }),
@@ -104,7 +102,6 @@ const SETTINGS: Settings = {
       id: "vocab.state.ticket.queued",
       label: "state.ticket.queued",
       section: "Vocabulary",
-      tab: "panel",
       value: "queued",
     }),
     row({
@@ -112,7 +109,6 @@ const SETTINGS: Settings = {
       id: "workspace.name",
       label: "Workspace name",
       section: "Panel",
-      tab: "panel",
       value: "",
     }),
     row({
@@ -121,7 +117,6 @@ const SETTINGS: Settings = {
       id: "model.agent.Ann",
       label: "Agent Ann",
       section: "Panel",
-      tab: "panel",
       value: "mimic/one",
     }),
     row({
@@ -129,7 +124,6 @@ const SETTINGS: Settings = {
       id: "watchers.model",
       label: "Watchers: model",
       section: "Panel",
-      tab: "panel",
       value: "mimic/two",
     }),
     row({
@@ -138,7 +132,6 @@ const SETTINGS: Settings = {
       id: "model.agent.Bob",
       label: "Agent Bob",
       section: "Panel",
-      tab: "panel",
       value: "anthropic/claude-opus-5-5:high",
     }),
     row({
@@ -148,7 +141,6 @@ const SETTINGS: Settings = {
       id: "footprint.model",
       label: "Footprint model",
       section: "Panel",
-      tab: "panel",
       value: "mimic/two",
     }),
     row({
@@ -156,21 +148,10 @@ const SETTINGS: Settings = {
       id: "model.fallback",
       label: "Fallback model",
       section: "Panel",
-      tab: "panel",
       value: "",
     }),
   ],
-  sections: ["Merge", "Panel", "Vocabulary", "Vigie", "Scouts"],
-  tabs: [
-    { groups: ["Merge"], id: "merge", label: "Merge", lead: "How things merge." },
-    {
-      groups: ["Vigie", "Scouts"],
-      id: "integrations",
-      label: "Integrations",
-      lead: "The services overlord works with.",
-    },
-    { groups: ["Panel", "Vocabulary"], id: "panel", label: "Panel", lead: "The words." },
-  ],
+  sections: sectionMeta("Merge", "Integrations", "Panel", "Vocabulary"),
 };
 
 type Call = { readonly method: string; readonly path: string; readonly body: unknown };
@@ -197,6 +178,18 @@ async function fakeOverlordd(input: RequestInfo | URL, init?: RequestInit): Prom
     }
     if (url.pathname === "/api/sources/icons") {
       return Response.json({ icons: [] });
+    }
+    if (url.pathname === "/api/mcp-servers") {
+      return Response.json({ servers: [] });
+    }
+    if (url.pathname === "/api/skills") {
+      return Response.json({ skills: [] });
+    }
+    if (url.pathname === "/api/plugins") {
+      return Response.json({ overlord_version: "1.0.0", plugins: [], plugins_enabled: true });
+    }
+    if (url.pathname === "/api/plugins/marketplaces") {
+      return Response.json({ marketplaces: [] });
     }
     if (url.pathname === "/api/roles") {
       // The main session starts on Claude Opus 5.5: what a model row with none of its own names.
@@ -283,35 +276,43 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-describe("the Integrations tab", () => {
-  it("lists Vigie then Scouts under Integrations while Vigie is on", async () => {
-    await open(/^Vigie/u);
-    const list = nav();
-    const entries = within(list)
-      .getAllByRole("button")
-      .map((b) => b.textContent);
-    expect(entries.some((t) => t?.startsWith("Scouts"))).toBe(true);
-    expect(within(list).getByText("Integrations")).toBeTruthy();
+describe("the Integrations section", () => {
+  it("lists Scouts' rows under their own heading after Vigie's while Vigie is on", async () => {
+    await open(/^Integrations/u);
+    const pane = await screen.findByRole("region", { name: "Integrations and plugins" });
     expect(
       screen.getByRole("switch", { name: "Todos from Vigie" }).getAttribute("aria-checked"),
     ).toBe("true");
-    await open(/^Scouts/u);
+    const headings = within(pane)
+      .getAllByRole("heading", { level: 3 })
+      .map((h) => h.textContent);
+    expect(headings.slice(0, 1)).toEqual(["Scouts"]);
     expect(await screen.findByRole("button", { name: "Remove Scout for Slack" })).toBeTruthy();
   });
 
-  it("keeps the tab and its Vigie switch while Vigie is off, with no Scouts section", async () => {
+  it("draws MCP servers, Skills, Plugins and Marketplaces under their own headings, once each", async () => {
+    await open(/^Integrations/u);
+    const pane = await screen.findByRole("region", { name: "Integrations and plugins" });
+    const headings = within(pane)
+      .getAllByRole("heading", { level: 3 })
+      .map((h) => h.textContent);
+    for (const title of ["MCP servers", "Skills", "Plugins", "Marketplaces"]) {
+      expect(headings.filter((h) => h === title)).toEqual([title]);
+    }
+  });
+
+  it("keeps the section and its Vigie switch while Vigie is off, with no Scouts heading", async () => {
     cleanup();
     served = {
       ...SETTINGS,
       rows: SETTINGS.rows
-        .filter((r) => r.section !== "Scouts")
+        .filter((r) => r.part !== "Scouts")
         .map((r) => (r.id === "vigie.enabled" ? { ...r, value: "off" } : r)),
     };
     mount();
-    await open(/^Vigie/u);
-    const list = nav();
-    expect(within(list).getByText("Integrations")).toBeTruthy();
-    expect(within(list).queryByRole("button", { name: /^Scouts/u })).toBeNull();
+    await open(/^Integrations/u);
+    const pane = await screen.findByRole("region", { name: "Integrations and plugins" });
+    expect(within(pane).queryByRole("heading", { level: 3, name: "Scouts" })).toBeNull();
     expect(
       screen.getByRole("switch", { name: "Todos from Vigie" }).getAttribute("aria-checked"),
     ).toBe("false");
@@ -755,7 +756,7 @@ describe("the settings page", () => {
     await userEvent.type(box, "Fast path");
     await screen.findByRole("switch", { name: "Fast path" });
     await userEvent.keyboard("{Enter}");
-    const pane = await screen.findByRole("region", { name: "Merge" });
+    const pane = await screen.findByRole("region", { name: "Merging and GitHub" });
     await waitFor(() =>
       expect(document.activeElement).toBe(within(pane).getByRole("switch", { name: "Fast path" })),
     );
@@ -781,7 +782,7 @@ describe("the settings page", () => {
   });
 
   it("removes a listed scout only after its confirm, which says a running one is turned off first", async () => {
-    await open(/^Scouts/u);
+    await open(/^Integrations/u);
     await userEvent.click(await screen.findByRole("button", { name: "Remove Scout for Slack" }));
     expect(
       (await screen.findByText(/^It is on: Remove turns it off first/u)).textContent,
@@ -801,7 +802,7 @@ describe("the settings page", () => {
   });
 
   it("shows why a refused removal failed in the row, and its Dismiss clears it", async () => {
-    await open(/^Scouts/u);
+    await open(/^Integrations/u);
     refusal = "the scout is still scanning";
     await userEvent.click(
       await screen.findByRole("button", { name: "Remove Scout for Gmail (work)" }),
@@ -923,7 +924,7 @@ describe("the tones a settings page paints", () => {
       await waitFor(() => expect(entry.getAttribute("aria-current")).toBe("page"));
       expect(toned(), entry.dataset.section).toEqual([]);
     }
-    await open(/^Vigie/u);
+    await open(/^Integrations/u);
     const note = (await screen.findByText("Vigie does not answer.")).closest("[data-callout]");
     expect(note?.getAttribute("data-callout")).toBe("note");
     expect(note?.textContent).toBe("ImportantVigie does not answer.");

@@ -1,81 +1,66 @@
 /**
- * The settings page's column: the search, then Changed (while anything differs from its default), the sections
- * grouped under their tab, and the Personal group. Each entry says how many of its rows are changed; Secrets carries a
+ * The settings page's column: the search, then Changed (while anything differs from its default), the Workspace
+ * sections, the Personal group and the Host section. Each entry says how many of its rows are changed; Security carries a
  * neutral alert mark while something in it needs the owner (the pane's callout says what). On a phone the column is
  * the whole first screen.
  */
 
+import { MainModel } from "@overlord/core/settings/control";
 import {
   CHANGED,
+  OWN_AFTER,
   OWN_PANES,
-  OWN_TAB,
   PERSONAL_IDS,
   type SettingsSection,
-  TASK_PROMPTS,
 } from "@overlord/core/settings/sections";
+import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import {
-  ActivityIcon,
-  ArchiveIcon,
   BookOpenTextIcon,
   BotIcon,
+  BrainIcon,
   ChevronRightIcon,
   CircleAlertIcon,
-  CircleArrowUpIcon,
   ClockIcon,
   CpuIcon,
   DownloadIcon,
-  EyeIcon,
-  FlaskConicalIcon,
   GaugeIcon,
   GitMergeIcon,
+  HardDriveIcon,
   KeyRoundIcon,
   LanguagesIcon,
   LayoutDashboardIcon,
   type LucideIcon,
-  MessageSquareTextIcon,
   PaletteIcon,
-  PenLineIcon,
   PlugIcon,
-  PuzzleIcon,
-  RadarIcon,
   SearchIcon,
   ServerIcon,
-  SparklesIcon,
   SquarePenIcon,
-  StoreIcon,
   UsersRoundIcon,
   VaultIcon,
 } from "lucide-react";
-import type { KeyboardEvent, Ref } from "react";
+import { type KeyboardEvent, type Ref, useContext } from "react";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
 
 /** Each section's icon, by the section's id in the URL. */
 const ICONS: Readonly<Record<string, LucideIcon>> = {
-  backup: ArchiveIcon,
-  capacity: GaugeIcon,
-  experimental: FlaskConicalIcon,
-  janitor: SparklesIcon,
+  automation: ClockIcon,
+  host: HardDriveIcon,
+  integrations: PlugIcon,
+  memory: BrainIcon,
   merge: GitMergeIcon,
-  "mcp-servers": ServerIcon,
-  plugins: PlugIcon,
-  marketplaces: StoreIcon,
-  skills: PuzzleIcon,
-  panel: LayoutDashboardIcon,
-  [TASK_PROMPTS]: MessageSquareTextIcon,
-  voice: PenLineIcon,
   models: CpuIcon,
+  nodes: ServerIcon,
+  panel: LayoutDashboardIcon,
   roles: UsersRoundIcon,
+  security: KeyRoundIcon,
   sessions: BotIcon,
-  schedules: ClockIcon,
-  scouts: RadarIcon,
-  secrets: KeyRoundIcon,
-  telemetry: ActivityIcon,
-  upgrade: CircleArrowUpIcon,
-  vigie: EyeIcon,
+  supervision: GaugeIcon,
   vocabulary: LanguagesIcon,
 };
+
+const HOST = "host";
 
 /** The icon of the section with id `id`: a settings icon for one this map does not name yet. */
 export function sectionIcon(id: string): LucideIcon {
@@ -177,10 +162,34 @@ export function SettingsNav({
   /** False draws the search alone: a phone's search results take the screen under it. */
   readonly entries?: boolean;
 }) {
-  const byTab = new Map<string, SettingsSection[]>();
-  for (const s of sections) {
-    byTab.set(s.tab.label, [...(byTab.get(s.tab.label) ?? []), s]);
-  }
+  const { vocab } = useContext(MainModel);
+  const host = sections.filter((s) => s.id === HOST);
+  const workspace = sections.filter((s) => s.id !== HOST);
+  const personal = PERSONAL_IDS.filter((id) => OWN_AFTER[id] === undefined);
+  const entry = (id: (typeof PERSONAL_IDS)[number]) => (
+    <Entry
+      current={current === id}
+      icon={PERSONAL_ICONS[id]}
+      id={id}
+      key={id}
+      onPick={() => onPick(id)}
+      phone={phone}
+      title={OWN_PANES[id]?.title ?? id}
+    />
+  );
+  const sectionEntry = (s: SettingsSection) => (
+    <Entry
+      alert={s.alert}
+      count={s.changed}
+      current={current === s.id}
+      id={s.id}
+      icon={sectionIcon(s.id)}
+      key={s.id}
+      onPick={() => onPick(s.id)}
+      phone={phone}
+      title={s.name}
+    />
+  );
   return (
     <nav aria-label="Settings sections" className="flex flex-col">
       <InputGroup className="mb-1 bg-background">
@@ -214,50 +223,26 @@ export function SettingsNav({
           />
         </div>
       )}
-      {(entries ? [...byTab] : []).map(([tab, inTab]) => (
-        <div className="flex flex-col gap-0.5" key={tab}>
-          <GroupLabel>{tab}</GroupLabel>
-          {inTab.map((s) => (
-            <Entry
-              alert={s.alert}
-              count={s.changed}
-              current={current === s.id}
-              id={s.id}
-              icon={sectionIcon(s.id)}
-              key={s.id}
-              onPick={() => onPick(s.id)}
-              phone={phone}
-              title={s.title}
-            />
-          ))}
-          {PERSONAL_IDS.filter((id) => OWN_TAB[id] === tab).map((id) => (
-            <Entry
-              current={current === id}
-              icon={PERSONAL_ICONS[id]}
-              id={id}
-              key={id}
-              onPick={() => onPick(id)}
-              phone={phone}
-              title={OWN_PANES[id]?.title ?? id}
-            />
-          ))}
-        </div>
-      ))}
       {entries ? (
-        <div className="flex flex-col gap-0.5">
-          <GroupLabel>Personal</GroupLabel>
-          {PERSONAL_IDS.filter((id) => OWN_TAB[id] === undefined).map((id) => (
-            <Entry
-              current={current === id}
-              icon={PERSONAL_ICONS[id]}
-              id={id}
-              key={id}
-              onPick={() => onPick(id)}
-              phone={phone}
-              title={OWN_PANES[id]?.title ?? id}
-            />
-          ))}
-        </div>
+        <>
+          <div className="flex flex-col gap-0.5">
+            <GroupLabel>{word(vocab, "workspace", { sentence: true })}</GroupLabel>
+            {workspace.flatMap((s) => [
+              sectionEntry(s),
+              ...PERSONAL_IDS.filter((id) => OWN_AFTER[id] === s.id).map(entry),
+            ])}
+          </div>
+          <div className="flex flex-col gap-0.5">
+            <GroupLabel>Personal</GroupLabel>
+            {personal.map(entry)}
+          </div>
+          {host.length === 0 ? null : (
+            <div className="flex flex-col gap-0.5">
+              <GroupLabel>Host</GroupLabel>
+              {host.map(sectionEntry)}
+            </div>
+          )}
+        </>
       ) : null}
     </nav>
   );

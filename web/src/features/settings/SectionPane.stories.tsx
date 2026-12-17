@@ -25,11 +25,11 @@ const ROW_STATES: Group = {
   parts: [
     {
       fold: false,
-      shown: [...group("models").parts, ...group("secrets").parts].flatMap((p) => p.shown),
+      shown: [...group("models").parts, ...group("security").parts].flatMap((p) => p.shown),
       title: null,
     },
   ],
-  section: "Row states",
+  section: "Models",
 };
 
 const meta = {
@@ -63,11 +63,11 @@ export const Merge: Story = {};
 export const RowStates: Story = { args: { group: ROW_STATES } };
 
 /** The schedules, one line each: name and what it queues, the schedule in words and as written, next runs, switch, Edit. */
-export const Schedules: Story = { args: { group: group("schedules") } };
+export const Schedules: Story = { args: { group: group("automation") } };
 
 /** Edit open on a daily schedule: the builder, what it means and the next runs. */
 export const ScheduleEditorBuilder: Story = {
-  args: { group: group("schedules") },
+  args: { group: group("automation") },
   play: async ({ canvasElement }) => {
     await userEvent.click(
       await within(canvasElement).findByRole("button", { name: "Edit schedule artifacts-clean" }),
@@ -77,7 +77,7 @@ export const ScheduleEditorBuilder: Story = {
 
 /** Edit open on a schedule the builder cannot show: it opens on the raw expression. */
 export const ScheduleEditorAdvanced: Story = {
-  args: { group: group("schedules") },
+  args: { group: group("automation") },
   play: async ({ canvasElement }) => {
     await userEvent.click(
       await within(canvasElement).findByRole("button", { name: "Edit schedule quarter-report" }),
@@ -87,7 +87,7 @@ export const ScheduleEditorAdvanced: Story = {
 
 /** Edit open on a weekly schedule: the days as toggles, the time beside them. */
 export const ScheduleEditorWeekly: Story = {
-  args: { group: group("schedules") },
+  args: { group: group("automation") },
   play: async ({ canvasElement }) => {
     await userEvent.click(
       await within(canvasElement).findByRole("button", { name: "Edit schedule digest" }),
@@ -97,7 +97,7 @@ export const ScheduleEditorWeekly: Story = {
 
 /** Edit open on a schedule no preset says whole: a picker for each of the five fields. */
 export const ScheduleEditorCustom: Story = {
-  args: { group: group("schedules") },
+  args: { group: group("automation") },
   play: async ({ canvasElement }) => {
     await userEvent.click(
       await within(canvasElement).findByRole("button", {

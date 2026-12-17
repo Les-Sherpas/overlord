@@ -18,6 +18,7 @@ import {
   ROLES,
   ROLES_WITH_MISSING_PART,
 } from "@overlord/api/testing/roles";
+import { sectionMeta } from "@overlord/core/settings/story-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -36,7 +37,6 @@ const row = (o: Partial<SettingRow> & Pick<SettingRow, "id" | "label">): Setting
   section: "Roles",
   set: ["config", "set"],
   source: "s",
-  tab: "sessions",
   value: "",
   visible: true,
   ...o,
@@ -70,6 +70,7 @@ const SETTINGS: Settings = {
       id: "prompt.common",
       label: "Common prompt",
       note: "Who the session is. A part of the roles' prompts, edited under Roles.",
+      part: "Overrides to fix",
       prompt: {
         defaultChanged: false,
         kind: "template",
@@ -91,15 +92,7 @@ const SETTINGS: Settings = {
       value: "",
     }),
   ],
-  sections: ["Roles", "Models"],
-  tabs: [
-    {
-      groups: ["Roles", "Models"],
-      id: "sessions",
-      label: "Sessions",
-      lead: "What each role reads.",
-    },
-  ],
+  sections: sectionMeta("Models", "Roles"),
 };
 
 let calls: Call[];
