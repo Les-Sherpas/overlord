@@ -221,7 +221,7 @@ fn wait_one_on_node(
             slug,
             &wait_declared_entry(
                 now,
-                WAIT_NAME,
+                "node",
                 node,
                 OVERLORD,
                 format!("wait:{WAIT_NAME}:{node}:{now}"),

@@ -5174,6 +5174,9 @@ fn step_116_turns_open_waits_into_cards_and_drops_the_table() {
     let c = two_tickets(115);
     c.execute_batch(
         "INSERT INTO sessions (workspace, name, main, profile, created_ts) VALUES ('/w', 'Lead', 1, 'lead', 0);
+         INSERT INTO sessions (workspace, name, created_ts) VALUES ('/w', 'Ada', 0), ('/w', 'Bo', 0);
+         UPDATE subjects SET session = 'Ada' WHERE slug = 'a';
+         UPDATE subjects SET session = 'Bo' WHERE slug = 'b';
          INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES
            ('/w', 'a', 'Ada', 'merged', 'https://github.com/o/r/pull/1', 10),
            ('/w', 'a', 'Ada', 'live', 'https://github.com/o/r/pull/2', 11),
@@ -5182,6 +5185,12 @@ fn step_116_turns_open_waits_into_cards_and_drops_the_table() {
            ('/w', 'a', 'Ada', 'main', '2026-12-17T10:00:00Z', 14),
            ('/w', 'b', 'Bo', 'merged', 'https://github.com/o/r/pull/3', 15);
          UPDATE waits SET released_ts = 20 WHERE target LIKE '%pull/3';
+         INSERT INTO waits (workspace, slug, session, kind, target, declared_ts, held_ts) VALUES
+           ('/w', 'b', 'Bo', 'merged', 'https://github.com/o/r/pull/4', 16, 17);
+         INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES
+           ('/w', 'b', 'Former', 'main', '', 18);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'supervisor.ticket-nudge-seconds', '60', 1), ('/w', 'supervisor.no-turn-seconds', '90', 1);
          INSERT INTO subjects (workspace, slug, created_ts, closed_ts) VALUES ('/w', 'c', 0, 5);
          INSERT INTO waits (workspace, slug, session, kind, target, declared_ts)
            VALUES ('/w', 'c', 'Cy', 'node', 'laptop', 1);",
@@ -5208,5 +5217,15 @@ fn step_116_turns_open_waits_into_cards_and_drops_the_table() {
     assert_eq!(
         rows_of(&c, "SELECT prose FROM blockers WHERE kind = 'parked'"),
         ["waited on the main session (migrated)"]
+    );
+    // A fact that already held, and a row a former holder left, make no card.
+    assert_eq!(
+        rows_of(&c, "SELECT slug FROM blockers WHERE slug = 'b'"),
+        Vec::<String>::new()
+    );
+    // A retired setting's stored value goes with it; the others stay.
+    assert_eq!(
+        rows_of(&c, "SELECT id FROM settings"),
+        ["supervisor.no-turn-seconds"]
     );
 }

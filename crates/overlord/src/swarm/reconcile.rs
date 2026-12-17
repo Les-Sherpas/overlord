@@ -9,8 +9,8 @@
 //! once, from the same pane reads.
 //!
 //! Light model mapping (no state, claim, `live` column, PR state or coordinator):
-//! - TS's claim is [`started_sql`]: the ticket has a fact of its session's work (a pull request or a
-//!   live merge slot) or its session has been active since it was opened. TS's assignment time is the
+//! - TS's claim is [`started_sql`]: the ticket has a fact of its session's work (a pull request, an open wait or parked card or
+//!   task link, or a live merge slot) or its session has been active since it was opened. TS's assignment time is the
 //!   ticket's `created_ts`.
 //! - A ticket is held (TS `owned`) when it is its session's head (the oldest open one, `store::capacity`) and started,
 //!   or when its session's current turn is on it (`turns_on`).
@@ -73,6 +73,9 @@ impl Clocks {
 pub fn started_sql() -> String {
     format!(
         "(EXISTS (SELECT 1 FROM task_links p WHERE p.workspace=s.workspace AND p.slug=s.slug AND p.pr IS NOT NULL)
+  OR EXISTS (SELECT 1 FROM blockers b WHERE b.workspace=s.workspace AND b.slug=s.slug
+              AND b.kind IN ('wait', 'parked') AND b.cleared_ts IS NULL)
+  OR EXISTS (SELECT 1 FROM task_deps d WHERE d.workspace=s.workspace AND d.slug=s.slug AND d.resolved_ts IS NULL)
   OR {live_slot}
   OR EXISTS (SELECT 1 FROM sessions a WHERE a.workspace=s.workspace AND a.name=s.session
              AND a.last_activity_ts >= s.created_ts))",

@@ -1171,6 +1171,11 @@ async fn a_card_or_link_that_woke_its_holder_who_took_no_turn_is_a_lost_wake_too
         fx.reconcile(T0 + 280.0).await.opened,
         strings(&["a:lost-wake"])
     );
+    fx.host.set_status("Ann", "working");
+    assert_eq!(
+        fx.reconcile(T0 + 300.0).await.cleared,
+        strings(&["a:lost-wake"])
+    );
 }
 
 #[tokio::test]

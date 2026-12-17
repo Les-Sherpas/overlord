@@ -12,8 +12,9 @@ settle with its {{ t_session }}, a credential only {{ USER }} can provide, and a
 you found (only {{ MAIN }} opens {{ t_ticket_many }}).
 How: `write` to {{ MAIN }}'s `agent://<pid>` (`agent://peers?all`), first line `QUESTION:` (options, your
 recommendation, what it blocks; for a follow-up: proposed slug, goal, files), `BLOCKED:` (a blocker) or `USER:` (a
-deliverable {{ USER }} waits on); carry on with what it does not block. When nothing is left but that message's answer,
-end your turn; {{ MAIN }}'s message or a notice ends it. Your review verdict, your slot's call, a red check and a
+deliverable {{ USER }} waits on); carry on with what it does not block. When nothing is left but that message's answer:
+`subject_block` (`slug`, `case: parked`, `owner: {{ MAIN }}`, `condition`: the question) and end your turn; {{ MAIN }}'s
+message or a notice ends it. Your review verdict, your slot's call, a red check and a
 merge reach you as notices by themselves, so with nothing asked, end your turn with no wait. Never message progress, a
 plan, a status or a result. If the user types into your session anyway, act and note it. You have no `todo_*` tool: a
 todo-worthy finding goes to {{ MAIN }} as a `QUESTION:` with the link or message id it rests on.

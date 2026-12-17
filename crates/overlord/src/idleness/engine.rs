@@ -30,6 +30,7 @@ use crate::idleness::readers::{self, ChecksVerdict, RunStatus};
 use crate::idleness::records::open_broken;
 use crate::merge::attach::repo_auth;
 use crate::node::link::Links;
+use crate::node::offline::ParkReason;
 use crate::notice::{Notice, OVERLORD, UNTRUSTED_NOTE, tell, untrusted};
 use crate::rpc::backend::BoxFuture;
 use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker, ProbeRow};
@@ -298,7 +299,11 @@ impl EngineOps for RealOps {
     }
 
     fn node_online(&self, node: &str) -> bool {
-        self.links.live().iter().any(|n| n.name == node && n.online)
+        // A name a revoked node held may enroll again: the sessions the old one parked for good never resume on it.
+        let revoked = self.links.placed.all().into_iter().any(|p| {
+            p.node_name == node && p.parked.is_some_and(|k| k.reason == ParkReason::Revoked)
+        });
+        !revoked && self.links.live().iter().any(|n| n.name == node && n.online)
     }
 
     fn probe<'a>(

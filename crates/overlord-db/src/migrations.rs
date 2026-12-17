@@ -1398,9 +1398,12 @@ const RETIRE_WAITS: &str = "
            min(w.session), min(w.declared_ts)
       FROM waits w
       JOIN subjects s ON s.workspace = w.workspace AND s.slug = w.slug
-     WHERE w.released_ts IS NULL AND s.closed_ts IS NULL
+     WHERE w.released_ts IS NULL AND w.held_ts IS NULL AND s.closed_ts IS NULL AND s.session = w.session
      GROUP BY w.workspace, w.slug, 3, 4, 5;
-    DROP TABLE waits;";
+    DELETE FROM settings WHERE id IN ('supervisor.wait-stall-seconds', 'supervisor.stall.held-ticket-seconds',
+  'supervisor.ticket-nudge-seconds', 'supervisor.idle-nudge-minutes', 'supervisor.nudge-window-minutes',
+  'supervisor.main-wait-remind-minutes', 'reviewers.idle-held-minutes', 'reviewers.working-held-minutes');
+DROP TABLE waits;";
 
 /// Step 113's table.
 const TASK_DEPS: &str = "
