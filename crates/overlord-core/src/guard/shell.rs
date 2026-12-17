@@ -441,6 +441,11 @@ const PANICS: &str = "\u{0}panic";
 
 /// `text` read by brush-parser, within the running budget, as a `Script`.
 fn read(text: &str) -> Result<Script, ParseError> {
+    read_program(&program(text)?)
+}
+
+/// `text` parsed by brush-parser, within the running budget: its own syntax alone, the substitutions in it unread.
+fn program(text: &str) -> Result<ast::Program, ParseError> {
     #[cfg(test)]
     assert!(text != PANICS, "a parser bug, for the test");
     let options = options();
@@ -457,6 +462,12 @@ fn read(text: &str) -> Result<Script, ParseError> {
     room(nesting(&tokens)?)?;
     let program = brush_parser::parse_tokens(&tokens, &options).map_err(syntax)?;
     clock()?;
+    Ok(program)
+}
+
+/// What `program` runs, the substitutions in it read, as a `Script`.
+fn read_program(program: &ast::Program) -> Result<Script, ParseError> {
+    let options = options();
     let mut reader = Reader {
         options: &options,
         commands: Vec::new(),
@@ -1278,9 +1289,11 @@ impl Reader<'_> {
             let joined = text.replace("\\\n", "");
             !joined.contains("$'") && (quoted || !(joined.contains("<(") || joined.contains(">(")))
         };
-        match parse_nested(text) {
+        let _nested = deeper()?;
+        // Only the default's own syntax is retried as one word: an error from a substitution inside it would recur.
+        match program(text) {
+            Ok(program) => read_program(&program),
             Err(ParseError::Syntax(_)) if one_word() => {
-                let _nested = deeper()?;
                 let pieces = if quoted {
                     word::parse_double_quoted_text(
                         text,
@@ -1295,7 +1308,7 @@ impl Reader<'_> {
                 self.pieces(&pieces, quoted, &mut words)?;
                 Ok(one_word_script(words))
             }
-            read => read,
+            Err(error) => Err(error),
         }
     }
 
@@ -2045,6 +2058,17 @@ mod tests {
         let nested = "echo ${a:-${b:-x} <}";
         assert_eq!(limit(nested, depth), Some(LimitKind::Depth));
         assert!(parse(nested, ParseLimits::default()).is_ok());
+    }
+
+    /// A syntax error inside a substitution is met once, however many defaults wrap it: none retries it as one word.
+    #[test]
+    fn a_substitution_s_syntax_error_under_nested_defaults_is_not_retried() {
+        let n = 20;
+        let text = format!("echo {}$(echo <){}", "${a:-".repeat(n), " x}".repeat(n));
+        assert!(matches!(
+            parse(&text, ParseLimits::default()),
+            Err(ParseError::Syntax(_))
+        ));
     }
 
     /// Nesting brush-parser would recurse into past the stack is refused before it is handed over, however it
