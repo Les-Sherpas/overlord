@@ -25,6 +25,7 @@ pub mod prompts;
 pub mod reads;
 pub mod restart;
 pub mod role_access;
+pub mod schedules;
 pub mod settings;
 pub mod setup;
 pub mod skills;
@@ -68,6 +69,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(chantiers::router())
         .merge(files::router())
         .merge(titles::router())
+        .merge(schedules::router())
         .merge(auth::router())
         .merge(verb::router())
         .merge(mcp::router())

@@ -231,6 +231,9 @@ pub fn parts(rt: &Runtime) -> Parts {
     tables.push(crate::supervisor::handlers::supervisor_handlers(
         Arc::clone(&rt.rpc),
     ));
+    tables.push(crate::cron::dispatch::schedule_handlers(Arc::clone(
+        &rt.open_swarm,
+    )));
     let (loops, footprint_running) = loops(rt);
     Parts {
         passes,

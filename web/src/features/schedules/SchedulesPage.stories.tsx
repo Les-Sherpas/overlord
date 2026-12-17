@@ -1,23 +1,122 @@
-import type { Snapshot } from "@overlord/api/client/types.gen";
+import type { Snapshot, UserSchedule } from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { SCHEDULE_ROLES, scheduleRun, userSchedule } from "@overlord/api/testing/schedules";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { fn } from "storybook/test";
 import { withPage } from "../../../.storybook/app";
+import { withDock, withDockFrame } from "../../../.storybook/dock";
 import { SCHEDULES_VIEW, SchedulesPage } from "./SchedulesPage";
 
-const NOW = 1_800_000_020_000;
+/** 2027-01-15T08:00:30Z: the clock the fixtures' times are written against. */
+const NOW = 1_800_000_030_000;
 
-/** The page with its view held in state, as the route holds it in the URL. */
-function Page({ snapshot }: { readonly snapshot: Snapshot }) {
+function cron(over: object) {
+  return {
+    action: "scout.scan",
+    args: {},
+    created: "2027-01-15T08:00:00Z",
+    enabled: true,
+    last_run: null,
+    last_status: null,
+    next_run: null,
+    updated: "2027-01-15T08:00:00Z",
+    ...over,
+  };
+}
+
+const SYSTEM = [
+  cron({
+    last_run: "2027-01-15T07:00:30Z",
+    last_status: "ok",
+    name: "scout-scan:slack",
+    next_run: "2027-01-15T09:00:30Z",
+    schedule: "0 * * * *",
+  }),
+  cron({
+    action: "backup.run",
+    enabled: false,
+    last_run: "2027-01-15T04:17:00Z",
+    last_status: "error",
+    name: "backup",
+    next_run: "2027-01-16T04:17:00Z",
+    schedule: "17 4 * * *",
+  }),
+  cron({
+    action: "vigie.sync",
+    name: "vigie-sync",
+    schedule: "*/15 * * * *",
+    next_run: "2027-01-15T08:15:00Z",
+  }),
+];
+
+const MINE: readonly UserSchedule[] = [
+  userSchedule({
+    last_run: "2027-01-15T07:00:00Z",
+    name: "morning-digest",
+    next_run: "2027-01-16T08:00:00Z",
+    runs: [
+      scheduleRun({
+        at: "2027-01-15T07:00:00Z",
+        id: 3,
+        session: "worker-3",
+        ticket: "morning-digest-20270115-0800",
+      }),
+      scheduleRun({
+        at: "2027-01-14T07:00:00Z",
+        id: 2,
+        session: "worker-2",
+        ticket: "morning-digest-20270114-0800",
+      }),
+    ],
+    schedule: "0 8 * * 1-5",
+    title: "Morning digest",
+  }),
+  userSchedule({
+    enabled: false,
+    model: "mimic/claude-opus-5-5",
+    name: "weekly-report",
+    profile: "worker",
+    runs: [
+      scheduleRun({
+        at: "2027-01-15T07:30:00Z",
+        error: "no worker is free: 3 of 3 busy",
+        id: 1,
+        status: "failed",
+      }),
+    ],
+    schedule: "0 9 * * 1",
+    title: "Weekly report",
+  }),
+  userSchedule({
+    enabled: false,
+    name: "stale-branches",
+    proposed_by: "worker-9",
+    schedule: "0 3 * * 0",
+    title: "Clean stale branches",
+  }),
+];
+
+type Args = {
+  readonly snapshot: Snapshot;
+  readonly schedules: readonly UserSchedule[];
+  readonly error?: string | null;
+  readonly open?: string | null;
+};
+
+/** The page with its view and its open row held in state, as the route holds them in the URL. */
+function Page({ snapshot, schedules, error = null, open = null }: Args) {
   const [view, setView] = useState(SCHEDULES_VIEW);
+  const [shown, show] = useState<string | null>(open);
   return (
     <SchedulesPage
       hrefOf={() => "#"}
+      mine={{ error, retry: fn(), roles: [...SCHEDULE_ROLES], schedules }}
       now={NOW}
       onView={setView}
       open={fn()}
+      panel={{ hrefOf: (id) => `/schedules?schedule=${id}`, show, shown }}
       project="/test/workspace"
       snapshot={snapshot}
       view={view}
@@ -26,14 +125,60 @@ function Page({ snapshot }: { readonly snapshot: Snapshot }) {
 }
 
 const meta = {
-  args: { snapshot: snapshotOf(fixture) },
+  args: { schedules: MINE, snapshot: snapshotOf({ ...fixture, crons: SYSTEM }) },
   component: Page,
   decorators: [withPage],
-  parameters: { layout: "fullscreen" },
+  parameters: {
+    api: {
+      "GET /api/models": {
+        models: ["mimic/claude-haiku-5-5", "mimic/claude-opus-5-5"],
+        no_tool_choice: [],
+      },
+    },
+    layout: "fullscreen",
+  },
   title: "Features/Schedules/SchedulesPage",
 } satisfies Meta<typeof Page>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+/** Yours (on, paused with a failed last run, an agent's proposal), then System: the failed rows are attention rows. */
 export const Default: Story = {};
+
+/** Nothing of the user's yet: the quiet block with its example and Add schedule, above the System rows. */
+export const Empty: Story = { args: { schedules: [] } };
+
+/** No row at all: the table's own empty state, with Add schedule. */
+export const NoRows: Story = {
+  args: { schedules: [], snapshot: snapshotOf({ ...fixture, crons: [] }) },
+};
+
+/** The user's schedules could not be read: a fault line with Retry; the System rows still draw. */
+export const ListError: Story = {
+  args: { error: "database is locked", schedules: [] },
+};
+
+/** A user schedule open as a tab of the right dock. */
+export const UserOpen: Story = {
+  args: { open: "user:morning-digest" },
+  decorators: [withDockFrame, withDock],
+};
+
+/** An agent's proposal open: Enable first, the note that it waits on the user. */
+export const ProposalOpen: Story = {
+  args: { open: "user:stale-branches" },
+  decorators: [withDockFrame, withDock],
+};
+
+/** A system row open: read-only, with the way to Settings → Schedules. */
+export const SystemOpen: Story = {
+  args: { open: "system:backup" },
+  decorators: [withDockFrame, withDock],
+};
+
+/** The page on a phone: Runs, State, Next and Last run on the line under each name. */
+export const OnAPhone: Story = { globals: { viewport: { value: "mobile1" } } };
+
+/** The form for a new schedule open in the dock. */
+export const NewOpen: Story = { args: { open: "new" }, decorators: [withDockFrame, withDock] };

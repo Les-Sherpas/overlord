@@ -290,6 +290,15 @@ const TABLE: &[Entry] = &[
     entry("config get", MAIN),
     shaped("config set", MAIN, &["stdin"], &["value"]),
     entry("cron list", MAIN),
+    // The user's schedules: what an agent adds or edits waits, paused, for the user to enable it in the panel.
+    entry("schedule list", MAIN),
+    shaped("schedule add", MAIN, &["paused"], &[]),
+    entry("schedule edit", MAIN),
+    entry("schedule pause", MAIN),
+    entry("schedule resume", MAIN),
+    named("schedule rm", "schedule_remove", MAIN),
+    named("schedule run", "schedule_run_now", MAIN),
+    named("schedule explain", "cron_explain", MAIN),
     vigie(
         "notify",
         MAIN,
@@ -1134,6 +1143,25 @@ mod tests {
         assert!(!names(Role::Builder).contains(&"merge_waive".to_owned()));
         assert!(!names(Role::Orchestrator).contains(&"merge_order".to_owned()));
         assert!(names(Role::Reviewer).contains(&"review_verdict".to_owned()));
+        for schedule in [
+            "schedule_list",
+            "schedule_add",
+            "schedule_edit",
+            "schedule_pause",
+            "schedule_resume",
+            "schedule_remove",
+            "schedule_run_now",
+            "cron_explain",
+        ] {
+            assert!(
+                names(Role::Main).contains(&schedule.to_owned()),
+                "{schedule}"
+            );
+            assert!(
+                !names(Role::Builder).contains(&schedule.to_owned()),
+                "{schedule}"
+            );
+        }
         assert!(!names(Role::Main).contains(&"review_verdict".to_owned()));
     }
 
@@ -1192,7 +1220,7 @@ mod tests {
             .map(Tool::listed)
             .collect();
         let size = serde_json::to_string(&listed).unwrap().len();
-        assert!(size < 64_000, "the main session's tools are {size} bytes");
+        assert!(size < 70_000, "the main session's tools are {size} bytes");
     }
 
     #[test]

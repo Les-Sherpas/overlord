@@ -634,6 +634,41 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::string("name").required(),
             ])),
         ])),
+        ("schedule", group("the user's schedules: each run dispatches a ticket. An agent's schedule starts paused until the user enables it in the panel", vec![
+            ("list", keyed_verb("List the user's schedules: cron, role, model, prompt, state, next run and newest runs.\n\nA schedule with proposed_by set is an agent's proposal, paused until the user enables it in the Schedules page. System schedules (supervisor pass, backup…) are not listed.", vec![])),
+            ("add", keyed_verb("Add a schedule that dispatches a ticket on a cron: a role, an optional model and the prompt each run asks.\n\nAn agent's schedule starts paused: the user enables it in the Schedules page, and until then it never runs. Read words into a cron first with the explain verb. Refused for a taken name, a bad cron or model, an empty prompt. Returns the schedule.", vec![
+                Opt::string("title").required().help("one line of at most 80 characters, e.g. Summarise yesterday's merged PRs"),
+                Opt::string("name").help("its id: lower-case letters, digits and '-', at most 40; default: from the title"),
+                Opt::string("schedule").required().help("crontab, Europe/Paris, 5 fields, e.g. 0 9 * * 1-5"),
+                Opt::string("profile").choices(["worker", "documentalist"]).default_str("worker").help("worker changes code through a pull request; documentalist writes reports and research"),
+                Opt::string("model").help("provider/id each run starts on; default: the role's model"),
+                Opt::string("promptFile").required().help(format!("what each run's ticket asks, in Markdown{}", crate::cli::tools::FILE_HELP_SUFFIX)),
+                Opt::flag("paused").help("add it paused (an agent's schedule always is)"),
+            ])),
+            ("edit", keyed_verb("Change a schedule: each option given replaces its value; the name stays.\n\nAn agent's edit pauses the schedule again until the user enables it in the Schedules page. An empty model goes back to the role's. Refused for a system schedule. Returns the schedule.", vec![
+                Opt::string("name").required().help("the schedule's name"),
+                Opt::string("title").help("one line of at most 80 characters"),
+                Opt::string("schedule").help("crontab, Europe/Paris, 5 fields"),
+                Opt::string("profile").choices(["worker", "documentalist"]).help("worker or documentalist"),
+                Opt::string("model").help("provider/id; empty: the role's model"),
+                Opt::string("promptFile").help(format!("what each run's ticket asks, in Markdown{}", crate::cli::tools::FILE_HELP_SUFFIX)),
+            ])),
+            ("pause", keyed_verb("Pause a schedule: it does not run until resumed. Returns the schedule.", vec![
+                Opt::string("name").required().help("the schedule's name"),
+            ])),
+            ("resume", keyed_verb("Resume a paused schedule. Refused to an agent while it is an agent's proposal: only the user enables it, in the Schedules page. Returns the schedule.", vec![
+                Opt::string("name").required().help("the schedule's name"),
+            ])),
+            ("rm", keyed_verb("Remove a schedule and its run history. Refused for a system schedule. Returns {removed}.", vec![
+                Opt::string("name").required().help("the schedule's name"),
+            ])),
+            ("run", keyed_verb("Run a schedule now, outside its cron: its ticket is dispatched as a timed run would. Refused while paused or waiting for the user. Returns {schedule, job}.", vec![
+                Opt::string("name").required().help("the schedule's name"),
+            ])),
+            ("explain", keyed_verb("Read when a schedule runs from words (English or French: \"every weekday at 9am\", \"tous les lundis à 8h\") or a crontab: the cron, the same in words and its next five runs, Europe/Paris. Saves nothing. Returns {schedule, source, words, next}.", vec![
+                Opt::string("text").required().help("when it runs, in words or as cron"),
+            ])),
+        ])),
         ("job", group("the job queue", vec![
             ("stats", db_verb("queued, pending, dead counts and the last error of each failing job", vec![])),
             ("dead", db_verb("dead jobs, newest first", vec![

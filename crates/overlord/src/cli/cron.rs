@@ -1,7 +1,8 @@
 //! `overlord cron add|list|enable|disable|rm|run`, the `crons` table's verbs
 //! (`cron::index`) as CLI commands. The schedules Vigie owns (`scout-scan:<source>`, `notify-sync`) are listed from
 //! `GET /v1/schedules` while Vigie is on, run, enabled and disabled through its routes, and refused by `add` and `rm`
-//! (§4.3).
+//! (§4.3). The user's schedules (action `schedule.dispatch`) are `overlord schedule`'s: `add` refuses that action and
+//! the other verbs refuse such a row, so no path skips its authorship rule.
 
 use std::sync::{Arc, Mutex};
 
@@ -11,6 +12,7 @@ use serde_json::Value;
 use super::{Ctx, Handler, Output, Registry};
 use crate::cron::index::{CronRowInput, add, listing, rm, run_now, set_enabled};
 use crate::cron::scheduler::FireDeps;
+use crate::cron::user::{SCHEDULE_ACTION, is_user_row};
 use crate::vigie::merge::merge_crons;
 use crate::vigie::{config, verbs};
 
@@ -27,6 +29,16 @@ fn not_vigie_s(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Refused when the workspace's row `name` is a user schedule, pointing to the `schedule` verb that changes it.
+fn not_user_schedule(ctx: &Ctx, name: &str, instead: &str) -> Result<(), Error> {
+    if is_user_row(ctx.db()?, ctx.key()?, name)? {
+        return Err(Error::refused(format!(
+            "{name} is a user schedule: overlord schedule {instead} --name {name}"
+        )));
+    }
+    Ok(())
+}
+
 /// Whether `cron <enable|disable|run> --name <name>` goes to Vigie.
 fn vigie_s(name: &str) -> bool {
     verbs::owns_schedule(name)
@@ -34,6 +46,12 @@ fn vigie_s(name: &str) -> bool {
 
 fn add_verb(ctx: &Ctx) -> Result<Output, Error> {
     not_vigie_s(ctx.required("name")?)?;
+    if ctx.required("action")? == SCHEDULE_ACTION {
+        return Err(Error::refused(
+            "a schedule that dispatches a ticket is added with overlord schedule add",
+        ));
+    }
+    not_user_schedule(ctx, ctx.required("name")?, "edit")?;
     let args = parse_json_args(ctx.args.str("args").unwrap_or("{}"))?;
     let row = add(
         ctx.db()?,
@@ -69,6 +87,7 @@ async fn enable_verb(ctx: Ctx, enabled: bool) -> Result<Output, Error> {
             verbs::schedule_action(&ctx.env, &caller, name, action).await?,
         ));
     }
+    not_user_schedule(&ctx, name, if enabled { "resume" } else { "pause" })?;
     let row = set_enabled(
         ctx.db()?,
         ctx.key()?,
@@ -81,6 +100,7 @@ async fn enable_verb(ctx: Ctx, enabled: bool) -> Result<Output, Error> {
 
 fn rm_verb(ctx: &Ctx) -> Result<Output, Error> {
     not_vigie_s(ctx.required("name")?)?;
+    not_user_schedule(ctx, ctx.required("name")?, "rm")?;
     Ok(Output::Json(rm(
         ctx.db()?,
         ctx.key()?,
@@ -97,6 +117,7 @@ async fn run_verb(mut ctx: Ctx) -> Result<Output, Error> {
             verbs::schedule_action(&ctx.env, &caller, name, "run").await?,
         ));
     }
+    not_user_schedule(&ctx, ctx.required("name")?, "run")?;
     let db = ctx.take_db()?;
     let key = ctx.key()?.to_owned();
     let name = ctx.required("name")?.to_owned();

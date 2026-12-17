@@ -289,7 +289,7 @@ async fn bad_rows_are_refused_before_writing_with_the_texts_of_the_order_they_ar
     );
     assert_eq!(
         message(&refuse(KEY, "x", "0 * * * *", "nope", json!({}))),
-        "unknown action 'nope': one of artifacts.clean, backup.run, hindsight.retain, memory.index, supervisor.pass, upgrade.advise"
+        "unknown action 'nope': one of artifacts.clean, backup.run, hindsight.retain, memory.index, schedule.dispatch, supervisor.pass, upgrade.advise"
     );
     assert_eq!(
         message(&refuse(KEY, "x", "0 * * * *", "backup.run", json!([]))),
@@ -615,7 +615,7 @@ async fn cron_run_refuses_a_disabled_row_and_a_row_whose_action_has_no_handler()
     let e = run_now(&fx.db, KEY, "ghost", &fx.deps()).await.unwrap_err();
     assert_eq!(
         message(&e),
-        "schedule 'ghost': action 'no.such.action' has no handler: one of artifacts.clean, backup.run, hindsight.retain, memory.index, supervisor.pass, upgrade.advise"
+        "schedule 'ghost': action 'no.such.action' has no handler: one of artifacts.clean, backup.run, hindsight.retain, memory.index, schedule.dispatch, supervisor.pass, upgrade.advise"
     );
     let e = run_now(&fx.db, KEY, "missing", &fx.deps())
         .await
