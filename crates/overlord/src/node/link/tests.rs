@@ -16,7 +16,7 @@ use overlord_db::{Db, testdb};
 use overlord_node_proto::enroll::{ChallengeAnswer, ChallengeOffer};
 use overlord_node_proto::{
     AckBody, Body, ErrorCode, Frame, FrameId, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps,
-    NodeId, SendBody, SendMessage, decode,
+    NodeId, NodeUpgrade, NodeUpgradeState, SendBody, SendMessage, decode,
 };
 
 use super::{
