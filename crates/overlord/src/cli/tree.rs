@@ -201,6 +201,31 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::strings("on").help("one fact per value, every one must hold: main, merged:<owner/repo>#<n>, live:<owner/repo>#<n>, live:<sha> or node:<name>; e.g. [\"merged:acme/app#971\"]"),
                 Opt::flag("clear").help("drop the ticket's wait instead of declaring one"),
             ])),
+            ("depend", keyed_verb("Record that your ticket waits on another ticket: overlord wakes you when that ticket closes. Run by the ticket's holder, or the main session for any ticket.
+
+Refused: itself, a closed ticket, an open duplicate, a cycle. `clear` drops a link: main session only. Returns {dep} or {resolved}.", vec![
+                Opt::string("session").help("whose declaration: default your own; another only as the main session or the user"),
+                Opt::string("slug").required().help(TICKET_SLUG),
+                Opt::string("on").required().help("the ticket yours waits on"),
+                Opt::string("reason").help("one sentence saying why the wait holds; required unless `clear`"),
+                Opt::flag("clear").help("drop the link from `slug` to `on` instead of declaring it"),
+            ])),
+            ("block", keyed_verb("Record what your ticket waits for as a Blockers card, then end your turn. `case` is a built-in event, `probe` (your script, exit 0 once the wait is over) or `parked` (a wait only its owner ends).
+
+A built-in case beats a probe. Another ticket's pull request is `subject_depend`. Run by the ticket's holder, or the main session. Returns {id, new}, or {cleared}.", vec![
+                Opt::string("session").help("whose declaration: default your own; another only as the main session or the user"),
+                Opt::string("slug").required().help(TICKET_SLUG),
+                Opt::string("case").help("a built-in case name, `probe` or `parked`; required unless `clear`"),
+                Opt::string("target").help("the case's argument: a pull request or run URL, a session or node name, a commit sha, a time (2026-12-22T09:00+01:00) or a window (Mon-Thu 09:00-17:00 Europe/Paris)"),
+                Opt::string("name").help("probe: its name, kebab-case ending in a past tense, like flag-published"),
+                Opt::string("description").help("probe: one line saying what it checks"),
+                Opt::string("script").help("probe: the script, with a #! line (bash, sh, python3 or bun); exit 0 once the wait is over, 1 while it holds"),
+                Opt::string("first").help("probe: first run, ISO 8601 with offset; default now"),
+                Opt::string("every").help("probe: run interval, 5m to 24h, like 15m"),
+                Opt::string("owner").help("parked: the session, or `user`, that ends the wait"),
+                Opt::string("condition").help("parked: what ends the wait"),
+                Opt::string("clear").help("end the card with this id, like B12"),
+            ])),
             ("note", keyed_verb("Add a milestone note to your ticket's record: a decision made, a pull request opened, a blocker hit, a fix verified, what you checked and what you did not.\n\nThe note is shown with the ticket (`subject_show`) and on the panel's timeline; it is sent to nobody and never parsed, so a question or a blocker goes to the main session as a message instead. Refused unless the caller holds the ticket. Returns the note.", vec![
                 Opt::string("slug").required().help(TICKET_SLUG),
                 Opt::string("text").required().help("the note, plain text or Markdown: one or two lines naming the milestone, extra context after a blank line; pull requests as #<n>, commands and hashes in backticks"),

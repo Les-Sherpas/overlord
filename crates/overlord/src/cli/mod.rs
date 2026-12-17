@@ -12,6 +12,7 @@ pub mod access;
 mod api;
 mod ask;
 mod backup;
+mod block;
 mod config;
 mod credential;
 mod cron;
@@ -942,6 +943,7 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
     api::register(&mut registry)?;
     secret::register(&mut registry)?;
     subject::register(&mut registry)?;
+    block::register(&mut registry)?;
     jobs::register(&mut registry)?;
     cron::register(&mut registry)?;
     schedule::register(&mut registry)?;

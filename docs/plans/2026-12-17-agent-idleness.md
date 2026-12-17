@@ -403,21 +403,21 @@ Modify:
   verbs do). A session that holds no ticket records nothing.
 
 Steps:
-- [ ] Tests in `cli/block.rs` (`mod tests`):
+- [x] Tests in `cli/block.rs` (`mod tests`):
   - each refusal above;
   - a holder declares a link, and a non-holder non-main is refused;
   - main declares for another ticket;
   - a probe round-trip stores the probe and a card with `next_ts`;
   - a second identical `subject block` returns the same id;
   - `--clear` by another worker is refused.
-- [ ] The `cli/tools.rs` tests stay green:
+- [x] The `cli/tools.rs` tests stay green:
   - `every_argument_of_every_tool_says_what_it_takes`;
   - the backticked-names test around line 1099.
 
   Add an argv test for each tool, like the `subject_wait` argv test near `cli/tools.rs:1293`.
-- [ ] Guard: a `check.rs` test that the reply carries `rule` and `call`; an extension test that a block posts
+- [x] Guard: a `check.rs` test that the reply carries `rule` and `call`; an extension test that a block posts
   `subject block-rule` once.
-- [ ] `just check`, `just test` (`bun test` in `extension/` runs inside it). Commit and open the PR.
+- [x] `just check`, `just test` (`bun test` in `extension/` runs inside it). Commit and open the PR.
 
 **Done when:** both tools appear for builder, documentalist and main in `GET /api/mcp` tool lists; each refusal has a
 test; a guard refusal leaves an amber card.

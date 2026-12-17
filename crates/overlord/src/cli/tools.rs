@@ -153,7 +153,7 @@ const fn shaped(
 /// The options a call fills with the caller's own name: a session speaks and reads as itself.
 const CALLER: [&str; 2] = ["from", "session"];
 /// The verbs whose `CALLER` option is the caller's own.
-const CALLER_FILLED: [&str; 1] = ["subject wait"];
+const CALLER_FILLED: [&str; 3] = ["subject wait", "subject depend", "subject block"];
 /// How a file option's help ends: the CLI reads a path or stdin, the tool takes the text itself, so the schema drops it.
 pub const FILE_HELP_SUFFIX: &str = " (the CLI reads it from a file path, or - for stdin)";
 
@@ -165,6 +165,8 @@ const TABLE: &[Entry] = &[
     entry("subject note", TICKET_SESSIONS),
     entry("subject close", TICKET_SESSIONS),
     entry("subject wait", TICKET_SESSIONS),
+    entry("subject depend", TICKET_SESSIONS),
+    entry("subject block", TICKET_SESSIONS),
     entry("subject list", MAIN),
     entry("subject reassign", MAIN),
     entry("subject set-title", TICKET_SESSIONS),
@@ -1177,6 +1179,8 @@ mod tests {
             "subject_note",
             "subject_close",
             "subject_wait",
+            "subject_depend",
+            "subject_block",
             "subject_set_title",
             "subject_show",
             "memory_recall",
@@ -1253,6 +1257,40 @@ mod tests {
                 "--session=Ann",
                 "--slug=s",
                 "--on=merged:o/r#1"
+            ]
+        );
+        let depend = tool("subject_depend")
+            .build(
+                &args(&json!({"slug": "s", "on": "t", "reason": "needs its api"})),
+                "Ann",
+            )
+            .unwrap();
+        assert_eq!(
+            depend.argv,
+            [
+                "subject",
+                "depend",
+                "--session=Ann",
+                "--slug=s",
+                "--on=t",
+                "--reason=needs its api"
+            ]
+        );
+        let block = tool("subject_block")
+            .build(
+                &args(&json!({"slug": "s", "case": "pr-checks-done", "target": "https://github.com/o/r/pull/1"})),
+                "Ann",
+            )
+            .unwrap();
+        assert_eq!(
+            block.argv,
+            [
+                "subject",
+                "block",
+                "--session=Ann",
+                "--slug=s",
+                "--case=pr-checks-done",
+                "--target=https://github.com/o/r/pull/1"
             ]
         );
         let joined = tool("wait_joined")
