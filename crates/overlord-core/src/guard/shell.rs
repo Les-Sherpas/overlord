@@ -4,7 +4,7 @@
 //! words, comments, the redirections that neither read nor write a file).
 //!
 //! Text brush-parser cannot read is refused (`ParseError::Syntax`), never read as literal words, except the word of a
-//! parameter default (`${X:-word}`) that is no command line, which bash reads as one word. A compound command's
+//! parameter default (`${X:-word}`) that is no command line and expands nothing, which bash reads as one word. A compound command's
 //! header is kept as a command of its own (`for x in a b`, `case $x in pat`, `[[ … ]]`, `(( … ))`), so the
 //! substitutions bash runs in it are checked. Not evaluated: globbing, brace and arithmetic expansion.
 //!
@@ -441,11 +441,6 @@ const PANICS: &str = "\u{0}panic";
 
 /// `text` read by brush-parser, within the running budget, as a `Script`.
 fn read(text: &str) -> Result<Script, ParseError> {
-    read_program(&program(text)?)
-}
-
-/// `text` parsed by brush-parser, within the running budget: its own syntax alone, the substitutions in it unread.
-fn program(text: &str) -> Result<ast::Program, ParseError> {
     #[cfg(test)]
     assert!(text != PANICS, "a parser bug, for the test");
     let options = options();
@@ -462,12 +457,6 @@ fn program(text: &str) -> Result<ast::Program, ParseError> {
     room(nesting(&tokens)?)?;
     let program = brush_parser::parse_tokens(&tokens, &options).map_err(syntax)?;
     clock()?;
-    Ok(program)
-}
-
-/// What `program` runs, the substitutions in it read, as a `Script`.
-fn read_program(program: &ast::Program) -> Result<Script, ParseError> {
-    let options = options();
     let mut reader = Reader {
         options: &options,
         commands: Vec::new(),
@@ -1279,42 +1268,6 @@ impl Reader<'_> {
         })
     }
 
-    /// The word of `${X:-word}` and its kin, read as a command line so its words are fields; text that is no command
-    /// line (`<no output>`, a lone `<`) is one word, as bash reads it there. Such a word stays refused when it holds
-    /// what one-word reading can miss: unquoted, a process substitution bash runs there; anywhere, a `$'…'`, which bash
-    /// reads as an ANSI-C quote or as text (and runs the `$(…)` in it) by context and version, and an unescaped `${`,
-    /// which brush-parser reads as text when it cannot read the expansion (`${1foo}`, bash 5.3's `${ cmd; }`). All are
-    /// looked for once line continuations are joined, as bash joins them.
-    fn default_script(&mut self, text: &str, quoted: bool) -> Result<Script, ParseError> {
-        let one_word = || {
-            let joined = text.replace("\\\n", "");
-            !joined.contains("$'")
-                && !opens_braced_expansion(&joined)
-                && (quoted || !(joined.contains("<(") || joined.contains(">(")))
-        };
-        let _nested = deeper()?;
-        // Only the default's own syntax is retried as one word: an error from a substitution inside it would recur.
-        match program(text) {
-            Ok(program) => read_program(&program),
-            Err(ParseError::Syntax(_)) if one_word() => {
-                let pieces = if quoted {
-                    word::parse_double_quoted_text(
-                        text,
-                        DoubleQuotedTextKind::WordInDoubleQuotes,
-                        self.options,
-                    )
-                } else {
-                    word::parse(text, self.options)
-                }
-                .map_err(syntax)?;
-                let mut words = Vec::new();
-                self.pieces(&pieces, quoted, &mut words)?;
-                Ok(one_word_script(words))
-            }
-            Err(error) => Err(error),
-        }
-    }
-
     /// A parameter form this checker does not evaluate: what bash expands in its index and in `texts` is kept.
     fn other(
         &mut self,
@@ -1339,6 +1292,39 @@ impl Reader<'_> {
     /// body, a pattern, a replacement, an index), as one command's one word; the text around them is dropped.
     fn embedded(&mut self, texts: &[&str], quoted: bool) -> Result<Script, ParseError> {
         Ok(one_word_script(self.embedded_word(texts, quoted)?))
+    }
+
+    /// The word of `${X:-word}` and its kin, read as a command line so its words are fields. Text that is no command
+    /// line (`<no output>`, a lone `<`) and expands nothing (no `$`, no backquote) is one word, as bash reads it there;
+    /// unquoted, a process substitution in it stays refused (looked for once line continuations are joined, as bash
+    /// joins them). Text that expands something is never read as one word: brush-parser's word reading can miss what
+    /// bash expands there (`$'…'` in a heredoc, bash 5.3's `${ cmd; }`).
+    fn default_script(&mut self, text: &str, quoted: bool) -> Result<Script, ParseError> {
+        let one_word = || {
+            !text.contains(['$', '`'])
+                && (quoted || {
+                    let joined = text.replace("\\\n", "");
+                    !(joined.contains("<(") || joined.contains(">("))
+                })
+        };
+        match parse_nested(text) {
+            Err(ParseError::Syntax(_)) if one_word() => {
+                let pieces = if quoted {
+                    word::parse_double_quoted_text(
+                        text,
+                        DoubleQuotedTextKind::WordInDoubleQuotes,
+                        self.options,
+                    )
+                } else {
+                    word::parse(text, self.options)
+                }
+                .map_err(syntax)?;
+                let mut words = Vec::new();
+                self.pieces(&pieces, quoted, &mut words)?;
+                Ok(one_word_script(words))
+            }
+            read => read,
+        }
     }
 
     fn embedded_word(&mut self, texts: &[&str], quoted: bool) -> Result<Word, ParseError> {
@@ -1519,20 +1505,6 @@ fn param_form(expr: &ParameterExpr) -> ParamForm<'_> {
             ..
         } => ParamForm::Names(name),
     }
-}
-
-/// Whether `text` holds a `${` no backslash escapes.
-fn opens_braced_expansion(text: &str) -> bool {
-    text.match_indices("${").any(|(at, _)| {
-        text.get(..at)
-            .unwrap_or_default()
-            .bytes()
-            .rev()
-            .take_while(|byte| *byte == b'\\')
-            .count()
-            % 2
-            == 0
-    })
 }
 
 /// A script of one command that is `word` alone.
@@ -2063,29 +2035,6 @@ mod tests {
         let nested = "echo $(echo $(echo $(echo x)))";
         assert_eq!(limit(nested, depth), Some(LimitKind::Depth));
         assert_eq!(limit(nested, ParseLimits::default()), None);
-    }
-
-    /// A parameter default read as one word, once its command-line parse fails, still counts as a nesting level.
-    #[test]
-    fn a_default_read_as_one_word_counts_toward_depth() {
-        let depth = ParseLimits {
-            depth: Some(1),
-            ..ParseLimits::default()
-        };
-        let nested = "echo ${a:-$(echo x) <}";
-        assert_eq!(limit(nested, depth), Some(LimitKind::Depth));
-        assert!(parse(nested, ParseLimits::default()).is_ok());
-    }
-
-    /// A syntax error inside a substitution is met once, however many defaults wrap it: none retries it as one word.
-    #[test]
-    fn a_substitution_s_syntax_error_under_nested_defaults_is_not_retried() {
-        let n = 20;
-        let text = format!("echo {}$(echo <){}", "${a:-".repeat(n), " x}".repeat(n));
-        assert!(matches!(
-            parse(&text, ParseLimits::default()),
-            Err(ParseError::Syntax(_))
-        ));
     }
 
     /// Nesting brush-parser would recurse into past the stack is refused before it is handed over, however it

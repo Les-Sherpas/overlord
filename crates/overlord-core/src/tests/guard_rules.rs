@@ -2713,8 +2713,6 @@ fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
         "echo \"${status:-<no output>}\"",
         "echo \"${X:-<(gh pr merge 5) <}\"",
         "echo \"x ${s:-<}\" ${t:-<a b>}",
-        "echo \"${s:-<\\${x>}\"",
-        "echo \"${s:-<\"$\"\"{\">}\"",
         "x=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"; echo \"$x\"",
         "ls | while read -r f; do echo \"$f\"; done",
         "cat <<EOF\nhello $(echo x)\nEOF",
@@ -2725,11 +2723,7 @@ fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
     }
     // What is inside a default word is still checked.
     assert_eq!(
-        check(
-            "echo \"${s:-<$(gh pr merge 5)>}\"",
-            &World::default(),
-            &ann()
-        ),
+        check("echo \"${s:-$(gh pr merge 5)}\"", &World::default(), &ann()),
         Some("gh-pr-merge")
     );
     // An unquoted default word that is no command line is still split into fields when it runs.
@@ -2737,8 +2731,11 @@ fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
         check("${c:-gh pr merge 5 <}", &World::default(), &ann()),
         Some("gh-pr-merge")
     );
-    // A default word that reads neither as a command line nor as one word stays refused.
+    // A default word that is no command line and expands something, or reads neither way, stays refused.
     for command in [
+        "echo \"${s:-<$(gh pr merge 5)>}\"",
+        "echo \"${s:-<$x>}\"",
+        "echo \"${s:-<`gh pr merge 5`>}\"",
         "echo \"${s:-<",
         "echo \"${s:-$(echo <)}\"",
         "echo ${s:-\"abc}",
