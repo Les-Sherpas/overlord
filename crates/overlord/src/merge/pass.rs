@@ -508,6 +508,7 @@ impl SlotsPass {
             super::auto_ready::ready_if_gate_passes(
                 s,
                 &self.exec,
+                &mut self.lanes,
                 key,
                 t.slot_no,
                 view,

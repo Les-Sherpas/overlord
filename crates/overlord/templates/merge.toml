@@ -8,7 +8,7 @@ id = "slot-roles"
 text = '''
 - The {{ t_session }} whose {{ t_ticket }} opens a pull request orders its slot, pushes until its gate and checks are
   green, and holds the slot back when it must wait; it never merges.
-- Overlord marks a slot ready by itself once its head is approved and every check on it is green.
+- Overlord marks a slot ready by itself once its head is approved (a low-risk head outside écluse: before its verdict) and every check on it is green.
 - The {{ t_orchestrator }} alone calls a slot, extends or revokes a call, and forms merge trains; it never merges or orders.
 - Overlord lands a called slot: it brings the branch up to date, waits for its checks and merges it.
 - Everyone else ({{ a_reviewer }}, a session with no pull request) never orders, calls or merges.
@@ -54,7 +54,8 @@ id = "slot-ready"
 text = '''
 3. Ready: automatic. Run your gate (your local checks, through `run_process`) on the head you push, push it, and make sure
    the push landed (`git ls-remote origin refs/heads/<branch>` prints your `git rev-parse HEAD`). Overlord marks the slot
-   ready by itself, and tells you, once its head is approved, every check on it is green, every check the base requires
+   ready by itself, and tells you, once its head is approved (or, for a low-risk head outside écluse, see step 5, before
+   its verdict), every check on it is green, every check the base requires
    reported and it merges cleanly; a red or running check, a missing required one, a head no check ran on and a conflict
    keep it `preparing` (a repository that runs no CI at all, no workflow, no required check and no check on its base,
    takes a head no check ran on, and the board says "no CI on this repository"). You do not call `merge_update` with `ready`. A slot that must wait for other work (a release

@@ -1,5 +1,5 @@
-//! overlordd marks a slot ready itself once its head is approved and passes the ready gate, whatever its session does;
-//! a held slot, a red or running check, a conflict and a head the land sent back never are.
+//! overlordd marks a slot ready itself once its head is approved (or low-risk, where that merges before review) and passes
+//! the ready gate, whatever its session does; a held slot, a red or running check, a conflict and a head the land sent back never are.
 
 use super::callable::{
     added_labels, app_installed, approve, github_takes_reviews_and_labels, in_label_lane,
@@ -183,6 +183,56 @@ async fn a_head_the_land_sent_back_is_left_to_its_session() {
         &format!("{HEAD_A} its pull request is a draft"),
     )
     .unwrap();
+    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+}
+
+/// `#5`'s head `HEAD_A` changes only a doc, and its repository merges low-risk heads before their review.
+fn low_risk_before_review(fx: &Fx) {
+    crate::store::stored::store_value(&fx.db(), KEY, "merge.async_review.repos", MERGE_REPO, T0)
+        .unwrap();
+    fx.sql(&format!(
+        "INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, ts)
+         VALUES ('{KEY}', lower('{MERGE_REPO}'), 5, '{HEAD_A}', 'p1', '[\"docs/design/note.md\"]', 3, {T0})"
+    ));
+}
+
+#[tokio::test]
+async fn a_low_risk_head_is_ready_before_its_review_and_callable() {
+    let fx = Fx::new();
+    merge_slot(&fx, "preparing");
+    orchestrator(&fx);
+    low_risk_before_review(&fx);
+    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    let told = auto_ready_notices(&fx);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("low-risk"), "{}", told[0]);
+}
+
+#[tokio::test]
+async fn a_low_risk_head_of_the_label_lane_waits_for_its_verdict() {
+    let mut fx = Fx::new();
+    let _app = app_installed(&mut fx);
+    merge_slot(&fx, "preparing");
+    orchestrator(&fx);
+    low_risk_before_review(&fx);
+    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    in_label_lane(&fx);
+    github_takes_reviews_and_labels(&fx, "");
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    assert_eq!(auto_readies(&fx), 0);
+}
+
+#[tokio::test]
+async fn a_head_touching_guarded_code_waits_for_its_verdict_even_where_low_risk_heads_go_first() {
+    let fx = Fx::new();
+    merge_slot(&fx, "preparing");
+    low_risk_before_review(&fx);
+    fx.sql("UPDATE merge_head_facts SET files='[\"crates/overlord/src/merge/slots.rs\"]'");
     open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
     round(&fx, T0 + 1.0).await;
     assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
