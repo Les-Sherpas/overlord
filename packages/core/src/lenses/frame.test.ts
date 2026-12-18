@@ -78,7 +78,9 @@ describe("the card srcdoc", () => {
   it("puts the element rules in the lens-base layer, so a kit class or the lens's own style wins over them", () => {
     const sheet = lensBaseSheet(DARK);
     expect(sheet).toContain("@layer lens-base{");
-    expect(doc.indexOf("@layer lens-base, components;")).toBeLessThan(doc.indexOf("@layer lens-base{"));
+    expect(doc.indexOf("@layer lens-base, components;")).toBeLessThan(
+      doc.indexOf("@layer lens-base{"),
+    );
   });
 
   it("uses no network: no link, import, url() or font face of its own", () => {
