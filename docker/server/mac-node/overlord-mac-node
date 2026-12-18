@@ -247,6 +247,7 @@ up() {
   local img
   img=$(image)
   [ -n "$img" ] || die "no $share/images.env: \`overlord-mac-node pull <tag>\` first"
+  need docker
   write_env
   grep -q '^HUB_HOST=.' "$share/node.env" || die "no hub in $share/node.env: \`overlord-mac-node join <central> <code>\` first"
   ensure_token
@@ -293,6 +294,7 @@ upgrade() {
 rollback() {
   local img
   [ -f "$share/images.env.previous" ] || die "no images.env.previous: nothing to roll back to"
+  need docker
   cp -p "$share/images.env" "$share/images.env.rolled-back"
   cp -p "$share/images.env.previous" "$share/images.env"
   img=$(image)
@@ -381,8 +383,9 @@ follow() {
 # render <template> <out>: the LaunchAgent with this Mac's paths (XML-escaped).
 render() {
   local xml_home xml_path
-  xml_home=$(printf '%s' "$HOME" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
-  xml_path=$(printf '%s' "$agent_path" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+  # XML-escaped, then escaped again for sed's replacement, where & is the match and \ an escape.
+  xml_home=$(printf '%s' "$HOME" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/[\\&]/\\&/g')
+  xml_path=$(printf '%s' "$agent_path" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/[\\&]/\\&/g')
   [[ $HOME != *"|"* ]] || die "a home path with | is not supported"
   sed -e "s|@SHARE@|${xml_home}${share#$HOME}|g" \
     -e "s|@PORT@|$(helper_port)|g" \
