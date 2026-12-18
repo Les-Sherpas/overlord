@@ -1,12 +1,12 @@
-//! What a slot's head's checks say, and what the merge flow does with it: a red or unfinished head is never marked
-//! ready (`ready_refusal`), a ready slot whose head turns red goes back to `preparing` (`slots::settlement`), a review is
+//! What a slot's head's checks say, and what the merge flow does with it: a head is marked ready only once its checks
+//! pass (`super::ready_gate`), a ready slot whose head turns red goes back to `preparing` (`slots::settlement`), a review is
 //! dispatched only for a green head and a review running on a head that turns red is cancelled (`head_checks`, read by
 //! `reviewer::requests`), and the supervisor and the task table read the red checks the passes last recorded on the
 //! slot's link (`record_ci`, `slot_ci`, `store::task_link_checks`).
 //!
 //! The checks are GitHub's `statusCheckRollup` of the pull request's head (`gh::PrView::ci`): check runs and commit
 //! statuses alike, GitHub Actions' `pr / <job>` among them. A head with no check at all is neither red nor
-//! pending: a repository without CI is not blocked. Every check is stored; `merge.ignored-checks` applies as they are
+//! pending here; the ready gate and the land refuse it. Every check is stored; `merge.ignored-checks` applies as they are
 //! read (`gating_checks`).
 
 use overlord_core::Error;
@@ -16,8 +16,6 @@ use rusqlite::{OptionalExtension as _, params};
 
 use super::facts::glob_match;
 use super::gh::ignored_checks;
-use super::slots::Slot;
-use crate::sha::short;
 use crate::store::task_link_checks::{LinkCheck, checks_head, checks_of, record};
 use crate::store::task_links::link_of_slot;
 
@@ -273,46 +271,6 @@ pub fn described(checks: &[CiCheck]) -> String {
         .map(CiCheck::describe)
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-/// Whether `ci_override` may stand in for green checks on `ci`: only over checks already red, never while one still
-/// runs (it may turn red, or green, by itself). The refusal when it may not.
-pub fn override_refusal(slot: &Slot, head: &str, ci: &Ci) -> Option<String> {
-    (!ci.pending.is_empty()).then(|| {
-        format!(
-            "slot {} is not ready: CI is still running on {}: {}. `ci_override` covers only checks that already failed: \
-             `subject_block` (`case: pr-checks-done`, `target` the pull request's URL), end your turn, and mark it ready once every check finished (over the red ones, if one must).",
-            slot.label(),
-            short(head),
-            described(&ci.pending)
-        )
-    })
-}
-
-/// Why `slot` may not be marked ready on its pull request's `head` with `ci`; none when its checks are all green (or it
-/// has none).
-pub fn ready_refusal(slot: &Slot, head: &str, ci: &Ci) -> Option<String> {
-    let (what, checks) = if ci.is_red() {
-        ("red", &ci.red)
-    } else if ci.is_running() {
-        ("still running", &ci.pending)
-    } else {
-        return None;
-    };
-    let then = if ci.is_red() {
-        "Read the failed check's log, fix it, push, `merge_update` the slot's `head`, and mark it ready once every check on \
-         the new head is green."
-    } else {
-        "`subject_block` (`case: pr-checks-done`, `target` the pull request's URL), end your turn, and mark it ready once every check on it is green."
-    };
-    Some(format!(
-        "slot {} is not ready: CI is {what} on {}: {}. {then} A real exception (a CI outage, a check this pull request \
-         cannot affect), once every check finished: `merge_update` with `ready` and `ci_override` naming why. It covers \
-         the checks red then and no other, is logged on the slot and shown to the main session and the orchestrator.",
-        slot.label(),
-        short(head),
-        described(checks),
-    ))
 }
 
 /// A rollup whose `red` checks failed and whose `pending` ones still run, for tests.
