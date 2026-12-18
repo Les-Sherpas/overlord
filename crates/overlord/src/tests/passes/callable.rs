@@ -551,7 +551,7 @@ async fn a_ready_slot_whose_head_no_check_ran_on_is_not_queued_in_ecluse_and_goe
             .to_string(),
         ),
     );
-    let (url, got) = fake_ecluse(&fx);
+    let (url, got) = fake_ecluse(&fx, json!([]));
     in_ecluse_lane(&fx);
     crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::URL, &url, T0).unwrap();
     std::fs::write(fx.state().join("ecluse-token"), "tok\n").unwrap();
