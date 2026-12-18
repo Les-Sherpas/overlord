@@ -53,6 +53,7 @@ function card(kind: string, clears: ClearsJson, extra: Partial<BlockerJson> = {}
     prose: "",
     raised: "2027-01-15T08:00:00Z",
     raised_by: "w1",
+    done_button: false,
     rule: null,
     rung: 0,
     session: "w1",
@@ -134,6 +135,10 @@ describe("taskStatusOf's condition", () => {
       name: "staging-green",
       next: null,
       script: "#!/bin/sh\nexit 0",
+      args: {},
+      reasons: null,
+      review: "accepted",
+      title: "the staging deploy is green",
     } as BlockerJson["probe"];
     const status = taskStatusOf(
       held(card("wait", { kind: "probe", ref: "staging-green" }, { probe })),

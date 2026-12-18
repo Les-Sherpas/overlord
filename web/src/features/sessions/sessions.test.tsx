@@ -654,6 +654,7 @@ describe("the Tasks page", () => {
       prose: "Waits on its pull request to merge.",
       raised: "2027-01-15T08:00:00Z",
       raised_by: "Bob",
+      done_button: false,
       rule: null,
       rung: 0,
       session: "Bob",
@@ -693,6 +694,10 @@ describe("the Tasks page", () => {
       name: "staging-green",
       next: null,
       script: "#!/bin/sh\nexit 1",
+      args: {},
+      reasons: null,
+      review: "accepted",
+      title: "the staging deploy is green",
     };
     renderPanel(
       withTickets({
@@ -709,6 +714,7 @@ describe("the Tasks page", () => {
               prose: "",
               raised: "2027-01-15T08:00:00Z",
               raised_by: "Bob",
+              done_button: false,
               rule: null,
               rung: 0,
               session: "Bob",
