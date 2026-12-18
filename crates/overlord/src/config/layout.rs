@@ -70,6 +70,8 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
             id("sessions.browser.reviewer"),
             id("sessions.browser.worker"),
             id("sessions.browser.documentalist"),
+            id("sessions.lenses.worker"),
+            id("sessions.lenses.documentalist"),
             id("sessions.mcp.lead"),
             id("sessions.skills.lead"),
             id("sessions.mcp.orchestrator"),

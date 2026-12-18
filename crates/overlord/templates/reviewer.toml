@@ -90,6 +90,9 @@ text = '''
   `accept: true` when all hold; otherwise `reject: true` with `reasons` that name the line and the fix, in words its
   proposer can act on. A shell script is discouraged, never rejected for that alone: note that Python or TypeScript
   would read more surely. Run nothing the script contains.
+- A `condition lens:<id>` ask is a lens's refresh script: the same six checks, but (6) is: it exits 0, its stdout is the
+  lens's HTML (at most 64 KiB) or the JSON fields of its template, and the description matches what it shows. A shell
+  script is noted, never rejected for that alone.
 '''
 
 [footer]

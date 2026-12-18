@@ -17,9 +17,9 @@ use utoipa::ToSchema;
 /// The tool's name.
 pub const CARD: &str = "card";
 /// UTF-16 units of a card's id and an action's id.
-const MAX_ID: usize = 64;
+pub const MAX_ID: usize = 64;
 /// UTF-16 units of a title, trimmed.
-const MAX_TITLE: usize = 120;
+pub const MAX_TITLE: usize = 120;
 /// UTF-16 units of a body.
 pub const MAX_BODY: usize = 65_536;
 /// UTF-16 units of an action's label, trimmed.
@@ -61,14 +61,18 @@ impl ActionCard {
 static KEBAB: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^[a-z0-9]+(?:-[a-z0-9]+)*$").ok());
 
-fn js_len(text: &str) -> usize {
+/// A text's length as the web counts it: UTF-16 units.
+pub fn js_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
+/// A card id: lowercase words joined by dashes, at most [`MAX_ID`] units.
+pub fn is_card_id(id: &str) -> bool {
+    js_len(id) <= MAX_ID && KEBAB.as_ref().is_some_and(|re| re.is_match(id))
+}
+
 fn is_id(value: &Value) -> bool {
-    value
-        .as_str()
-        .is_some_and(|s| js_len(s) <= MAX_ID && KEBAB.as_ref().is_some_and(|re| re.is_match(s)))
+    value.as_str().is_some_and(is_card_id)
 }
 
 fn flag_problem(action: &Map<String, Value>, at: usize, name: &str) -> Option<String> {

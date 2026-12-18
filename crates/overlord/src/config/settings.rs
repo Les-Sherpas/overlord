@@ -97,6 +97,8 @@ fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error>
         crate::session_access::mcp_setting_id(Profile::Documentalist),
         crate::session_access::skills_setting_id(Profile::Documentalist),
         crate::browser::setting_id(Profile::Documentalist),
+        crate::lenses::store::WORKER_SETTING,
+        crate::lenses::store::DOCUMENTALIST_SETTING,
         TITLES_ENABLED,
         TITLES_MODEL,
         super::stored::SCHEDULES_MODEL,

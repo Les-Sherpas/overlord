@@ -61,6 +61,12 @@ const SETTINGS: Settings = {
         label: `Server browser of the ${role}`,
         value: role === "reviewer" ? "off" : "on",
       }),
+      row({
+        control: { k: "switch" },
+        id: `sessions.lenses.${role}`,
+        label: `Lenses of the ${role}`,
+        value: "off",
+      }),
     ]),
     // A part's override the parser refuses, carried over from before parts: it belongs to no one role.
     row({
@@ -706,6 +712,14 @@ describe("Settings → Roles", () => {
         "Still on the access they started with: Ann. They get this one at their next start.",
       ),
     ).toBeTruthy();
+  });
+
+  it("puts the lenses switch in the Access tab of the worker, off as stored", async () => {
+    const worker = await pickRole("Worker");
+    await userEvent.click(within(worker).getByRole("tab", { name: "Access" }));
+    const list = await within(worker).findByRole("list", { name: "Lenses" });
+    expect(list.querySelector('[data-setting="sessions.lenses.worker"]')).not.toBeNull();
+    expect(within(list).getByRole("switch", { checked: false })).toBeTruthy();
   });
 
   it("puts each role's server-browser switch in its Access tab, on or off as stored, and never among the overrides to fix", async () => {

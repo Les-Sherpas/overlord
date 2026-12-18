@@ -22,3 +22,4 @@ credentials.json
 .lavish/
 # `just mutants`: cargo-mutants' output.
 /mutants.out*/
+*.tsbuildinfo

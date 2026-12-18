@@ -63,6 +63,7 @@ mod api_followups;
 mod api_github;
 mod api_host_alerts;
 mod api_last_request;
+mod api_lenses;
 mod api_mcp;
 mod api_mcp_auth;
 mod api_memory;

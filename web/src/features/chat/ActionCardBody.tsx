@@ -5,6 +5,12 @@ import {
   cardHeightOf,
   cardSrcDoc,
 } from "@overlord/core/chat/cardFrame";
+import {
+  LENS_BRIDGE,
+  LENS_RESPONSE,
+  type LensRequest,
+  lensRequestOf,
+} from "@overlord/core/lenses/bridge";
 import { THEME_TOKENS } from "@overlord/core/theme/themeTokens";
 import { cn } from "cn";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -39,11 +45,20 @@ export function ActionCardBody({
   html,
   title,
   className,
+  onRequest,
 }: {
   readonly html: string;
   readonly title: string;
-  readonly className?: string;
+  readonly className?: string | undefined;
+  /** Set for a lens: the frame gets `window.overlord`, and each request it posts is handed here with how to answer it. */
+  readonly onRequest?: (
+    request: LensRequest,
+    reply: (status: number, body: string) => void,
+  ) => void;
 }) {
+  const handler = useRef(onRequest);
+  handler.current = onRequest;
+  const bridged = onRequest !== undefined;
   const frame = useRef<HTMLIFrameElement>(null);
   const [srcDoc, setSrcDoc] = useState<string | null>(null);
   const [height, setHeight] = useState(FIRST_HEIGHT);
@@ -54,8 +69,8 @@ export function ActionCardBody({
       return;
     }
     sheet.current = cardBaseSheet(themeAt(frame.current));
-    setSrcDoc(cardSrcDoc(html, sheet.current));
-  }, [html]);
+    setSrcDoc(cardSrcDoc(html, sheet.current, bridged ? LENS_BRIDGE : undefined));
+  }, [html, bridged]);
 
   useEffect(() => {
     const restyle = () => {
@@ -73,10 +88,19 @@ export function ActionCardBody({
     const watch = new MutationObserver(restyle);
     watch.observe(document.documentElement, { attributes: true });
     const heard = (event: MessageEvent) => {
-      const reported =
-        event.source === frame.current?.contentWindow ? cardHeightOf(event.data) : null;
+      const target = frame.current?.contentWindow;
+      if (target === undefined || target === null || event.source !== target) {
+        return;
+      }
+      const reported = cardHeightOf(event.data);
       if (reported !== null) {
         setHeight(reported);
+      }
+      const request = lensRequestOf(event.data);
+      if (request !== null) {
+        handler.current?.(request, (status, body) =>
+          target.postMessage({ body, call: request.call, kind: LENS_RESPONSE, status }, "*"),
+        );
       }
     };
     window.addEventListener("message", heard);

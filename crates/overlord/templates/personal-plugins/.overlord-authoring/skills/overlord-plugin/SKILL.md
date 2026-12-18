@@ -1,6 +1,6 @@
 ---
 name: overlord-plugin
-description: Writes, checks, screenshots and revises an Overlord plugin (a dock panel) in the user's personal plugin workspace, then shows the result with the card tool. Use when the user asks for a plugin, a panel, a dock tab or a screen in Overlord, or to change one you built.
+description: Writes, checks, screenshots and revises an Overlord plugin (a dock panel) in the user's personal plugin workspace, then shows the result with the card tool. Use when the user asks for a plugin, a panel, a dock tab or a screen in Overlord, or to change one you built. One simple Dashboard card (a title and HTML, optionally refreshed) is `lens_set`, not a plugin.
 ---
 
 # Writing an Overlord plugin
@@ -9,6 +9,12 @@ An Overlord plugin is an omp plugin folder whose `plugin.json` carries an Overlo
 in the right dock, drawn from static files in a sandboxed iframe. The contract is
 `docs/design/plugin-system/README.md` (sections 2 to 5) in the Overlord repository; its `plugin-sdk/template/` is the
 smallest working plugin.
+
+## A plugin or a lens
+
+One card on the Dashboard (a title and HTML, optionally refreshed by a reviewed script) needs no plugin:
+`lens_set` makes it, as your prompt says. Write a plugin only for more: several screens, its own storage,
+settings, actions that change something, or files.
 
 ## Where
 

@@ -113,8 +113,9 @@ const FRAME_SCRIPT = `(()=>{const r=document.documentElement;new ResizeObserver(
  * The frame's `srcdoc`: the CSP, the base sheet and the frame's script ahead of the card's HTML, which the parser puts
  * after them, so a `<style>` of the card's comes later and wins any tie.
  */
-export function cardSrcDoc(html: string, sheet: string): string {
-  return `<meta http-equiv="Content-Security-Policy" content="${CARD_CSP}"><style id="${SHEET_ID}">${sheet}</style><script>${FRAME_SCRIPT}</script>${html}`;
+export function cardSrcDoc(html: string, sheet: string, bridge?: string): string {
+  const extra = bridge === undefined ? "" : `<script>${bridge}</script>`;
+  return `<meta http-equiv="Content-Security-Policy" content="${CARD_CSP}"><style id="${SHEET_ID}">${sheet}</style><script>${FRAME_SCRIPT}</script>${extra}${html}`;
 }
 
 /** The height a frame's message reports, or null for any other message. */

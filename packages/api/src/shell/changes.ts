@@ -11,6 +11,7 @@ import { chantiersQuery } from "../chantiers/query";
 import { sessionLastRequestQuery, sessionStatusQuery } from "../chat/query";
 import { titlesKey } from "../chat/titles";
 import { zStreamArtifact, zStreamChanged } from "../client/zod.gen";
+import { lensesKey } from "../lenses/query";
 import { nodeApprovalsQuery } from "../node/approvals";
 import { pluginFramesKey, pluginSettingsKey, pluginsQuery } from "../plugins/query";
 import { processesQuery } from "../processes/query";
@@ -89,6 +90,8 @@ export function topicKeys(project: string, topic: string): readonly QueryKey[] {
       return [artifactsKey(project)];
     case "chantiers":
       return [chantiersQuery(project).queryKey];
+    case "lenses":
+      return [lensesKey(project)];
     case "todos":
       return [todosKey(project)];
     case "processes":

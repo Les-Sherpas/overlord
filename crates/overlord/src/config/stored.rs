@@ -452,6 +452,16 @@ const fn skills_spec(profile: Profile) -> StoredSpec {
     )
 }
 
+const fn lens_spec(id: &'static str) -> StoredSpec {
+    plain(id, Section::Roles, choice("off", ON_OFF))
+}
+
+/// What a `sessions.lenses.<role>` switch says: the main session always may, the role only while it is on.
+fn lens_note() -> String {
+    "On: its sessions set, change and remove lenses on the dashboard (`lens_set`): a title, sandboxed HTML or a template, and an optional refresh script a pool reviewer reads before it runs. Off: they are refused there; the main session always may, and every session may set a lens in its own chat. Applies at once."
+        .to_owned()
+}
+
 const fn browser_spec(profile: Profile) -> StoredSpec {
     plain(
         crate::browser::setting_id(profile),
@@ -810,6 +820,16 @@ pub const STORED: &[StoredSpec] = &[
                 .to_owned()
         },
         ..browser_spec(Profile::Documentalist)
+    },
+    StoredSpec {
+        label: |v| format!("Lenses of the {}", role_word(v, Profile::Worker)),
+        note: |_| lens_note(),
+        ..lens_spec(crate::lenses::store::WORKER_SETTING)
+    },
+    StoredSpec {
+        label: |v| format!("Lenses of the {}", role_word(v, Profile::Documentalist)),
+        note: |_| lens_note(),
+        ..lens_spec(crate::lenses::store::DOCUMENTALIST_SETTING)
     },
     StoredSpec {
         label: |_| "Watch open tickets".to_owned(),
