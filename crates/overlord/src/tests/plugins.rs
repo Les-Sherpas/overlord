@@ -1069,18 +1069,20 @@ fn consent_rig_with(
     plugins: &[(&str, Value)],
     script: impl FnOnce(FakeExec) -> FakeExec,
 ) -> Consent {
+    let blocks: Vec<(&str, Value)> = plugins
+        .iter()
+        .map(|(name, permissions)| (*name, with(|b| b["permissions"] = permissions.clone())))
+        .collect();
+    block_rig(&blocks, script)
+}
+
+/// [`consent_rig_with`] for plugins given their whole Overlord block.
+fn block_rig(plugins: &[(&str, Value)], script: impl FnOnce(FakeExec) -> FakeExec) -> Consent {
     let fixture = Fixture::new();
     let tmp = tempfile::tempdir().unwrap();
     let mut listed = Vec::new();
-    for (name, permissions) in plugins {
-        let dir = plugin_dir(
-            tmp.path(),
-            name,
-            Some(&manifest_json(
-                name,
-                &with(|b| b["permissions"] = permissions.clone()),
-            )),
-        );
+    for (name, block) in plugins {
+        let dir = plugin_dir(tmp.path(), name, Some(&manifest_json(name, block)));
         listed.push(marketplace(
             &format!("{name}@m"),
             &[("user", &dir, "1.0.0")],

@@ -23,8 +23,18 @@ const view = (settings: SettingDecl[]): PluginsView => ({
 
 const writes = (calls: readonly Call[]) => calls.filter((call) => call.method === "PUT");
 
+const PROJECTS = [
+  { detail: "loup/2", label: "Home", value: "loup/2" },
+  { detail: "Les-Sherpas/4", label: "Product board", value: "Les-Sherpas/4" },
+  { detail: "Les-Sherpas/14", label: "Roadmap 2027", value: "Les-Sherpas/14" },
+];
+
 function routes(settings: SettingDecl[], values: Record<string, unknown>) {
   return {
+    "GET /api/plugins/:id/settings/:key/suggestions": () => ({
+      notes: [],
+      suggestions: PROJECTS,
+    }),
     "GET /api/plugins": () => view(settings),
     "GET /api/plugins/marketplaces": () => MARKETPLACES_VIEW,
     "GET /api/settings": () => ({ ...STORY_SETTINGS, rows: [] }),

@@ -173,7 +173,13 @@ generated one.
 | `screens[].order` | i32 | The default position among plugin screens, after the core tabs; ties sort by title. The user's own order overrides it |
 | `screens[].fill` | bool | May take Full screen (core Files and Artifacts do today: `canFill`, `state.ts:148`) |
 | `permissions[]` | tagged union on `kind` | Section 5 |
-| `settings[]` | tagged union on `type`: `text` (`pattern?`, `max?`), `number` (`min`, `max`, `step`), `switch`, `choice` (`options`) | No `secret` type in v1: a plugin never holds a secret |
+| `settings[]` | tagged union on `type`: `text` (`pattern?`, `max?`, `suggest?`), `number` (`min`, `max`, `step`), `switch`, `choice` (`options`) | No `secret` type in v1: a plugin never holds a secret. `suggest: "github-projects"` (contract 1.9, needs a `github.read`) makes Settings draw the text field as a combobox of the open GitHub projects (V2) the user's `gh` accounts read, as `owner/number`, among the owners `github.read` covers: typing narrows them to the closest matches by title, owner and number, picking one saves its `owner/number`, and a value typed by hand still saves when it fits `pattern`. overlordd lists them at `GET /api/plugins/{id}/settings/{key}/suggestions`, with a note for each account it could not read |
+
+Chantiers' `board` with `suggest: "github-projects"` (synthetic data): closed, with the picked project's title under
+it; open; narrowed by typing.
+
+![The Board field closed](board-picker-closed.webp) ![The Board field open](board-picker-open.png)
+![The Board field narrowed to one project](board-picker-narrowed.png)
 
 A plugin whose block fails validation is listed on Settings → Plugins with the validation errors (JSON pointer plus
 expected value), and its screens are not loaded. omp keeps loading its skills; that is omp's business.

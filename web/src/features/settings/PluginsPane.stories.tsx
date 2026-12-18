@@ -11,7 +11,7 @@ import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fn } from "storybook/test";
-import { PluginsPane } from "./PluginsPane";
+import { PluginSettingsPane, PluginsPane } from "./PluginsPane";
 
 const PROJECT = "/story/workspace";
 
