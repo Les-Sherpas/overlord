@@ -103,6 +103,7 @@ function Harness({
       hrefOf={() => "#"}
       hrefOfTicket={() => "#"}
       now={NOW}
+      readAt={NOW}
       onView={setView}
       open={open}
       project={PROJECT}
@@ -842,10 +843,20 @@ describe("the Tasks page", () => {
     }
   });
 
-  it("draws the alerts in the home's warn band, open, each asking the main session for its remedy", async () => {
+  it("draws the alerts in the home's warn band, open, each asking the main session for its remedy, and no provider incident", async () => {
     renderPanel(
       snapshotOf({
         ...fixture,
+        host_alerts: [
+          {
+            expires: null,
+            id: "host:memory-pressure:1",
+            key: "memory-pressure",
+            since: "2027-01-15T07:50:00Z",
+            what: "builds paused",
+            why: "memory at 82%: the oldest build keeps running",
+          },
+        ],
         status: {
           ...fixture.status,
           incidents: [
@@ -868,7 +879,10 @@ describe("the Tasks page", () => {
     // At the desk every row shows; the fold control (hidden there) names what a phone folds.
     const toggle = within(band).getByRole("button", { name: "Show every alert" });
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(within(band).getByText("Bob stopped · Cy stuck")).toBeTruthy();
+    expect(within(band).getByText("Bob stopped · builds paused")).toBeTruthy();
+    // Cy's provider incident is its ticket's provider-incident card, never an alert.
+    expect(within(band).queryByText(/Cy/u)).toBeNull();
+    expect(within(band).getByText("clears when Bob runs again")).toBeTruthy();
     expect(
       within(band).getByText(
         /stopped: its session ended, so it takes no work and answers no messages/u,
@@ -900,7 +914,7 @@ describe("the Tasks page", () => {
         ...fixture,
         host_alerts: [
           {
-            expires: "2026-12-07T12:02:00Z",
+            expires: "2027-01-15T08:05:00Z",
             id,
             key: "memory-pressure",
             since: "2026-12-07T12:00:00Z",

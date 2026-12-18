@@ -46,6 +46,7 @@ export function TicketsPage({
   open,
   hrefOf,
   now,
+  readAt,
   view,
   onView,
   shown,
@@ -57,6 +58,8 @@ export function TicketsPage({
   readonly open: (link: PanelLink) => void;
   readonly hrefOf: (link: PanelLink) => string;
   readonly now: number;
+  /** When `snapshot` was fetched, epoch ms: the alerts held then. */
+  readonly readAt: number;
   readonly view: View;
   readonly onView: (view: View) => void;
   /** The ticket whose panel is open, by slug; null when none is. */
@@ -67,7 +70,7 @@ export function TicketsPage({
   readonly show: (slug: string | null) => void;
 }) {
   const { alerts, announcement, asks, changes, main, mainAsks, openRow, rows, vocab } =
-    useTicketsPage(snapshot, shown);
+    useTicketsPage(snapshot, shown, now);
   // A phone has no use for a key hint.
   const coarse = useMediaQuery("(pointer: coarse)");
   const chatLink = (name: string) => {
@@ -166,7 +169,7 @@ export function TicketsPage({
           {announcement}
         </p>
         <Asks asks={mainAsks} shortcut={!coarse} />
-        <Alerts alerts={alerts} main={main} />
+        <Alerts alerts={alerts} main={main} now={now} readAt={readAt} />
         {rows.length === 0 ? null : <Pulse pulse={pulseOf(rows)} vocab={vocab} />}
         {list.body}
       </div>

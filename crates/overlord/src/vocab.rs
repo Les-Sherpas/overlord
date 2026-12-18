@@ -91,7 +91,6 @@ terms! {
     MenuTodoAsk => "menu.todo.ask" = "Needs an answer|Needs an answer",
     MenuTodoError => "menu.todo.error" = "Error|Error",
     AlertStalled => "alert.stalled" = "stalled on|stalled on",
-    AlertStuck => "alert.stuck" = "stuck on|stuck on",
     AlertPaneGone => "alert.pane-gone" = "pane gone|pane gone",
     AlertNoTurn => "alert.no-turn" = "never started|never started",
     NowAsking => "now.asking" = "waiting on you|waiting on you",

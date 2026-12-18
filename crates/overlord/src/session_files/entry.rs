@@ -45,6 +45,8 @@ pub struct ProviderError {
     pub retries: u32,
     /// Epoch seconds of the first of those entries.
     pub since: Option<f64>,
+    /// Epoch seconds of the last of them: the error the tail ends on.
+    pub last: Option<f64>,
 }
 
 /// Epoch seconds of the entry's `timestamp`; `None` when it has none (or one that does not parse).
@@ -227,6 +229,7 @@ pub fn tail_error(path: &Path, now: f64, window: f64) -> Option<ProviderError> {
         status: status_of(message, &raw),
         retries,
         since,
+        last: entry_ts(last),
     })
 }
 
@@ -592,6 +595,7 @@ mod tests {
                 status: Some(502),
                 retries: 2,
                 since: Some(ts("2026-11-23T09:00:00Z")),
+                last: Some(ts("2026-11-23T09:01:00Z")),
             })
         );
         assert_eq!(tail_error(&path, now, 30.0), None);

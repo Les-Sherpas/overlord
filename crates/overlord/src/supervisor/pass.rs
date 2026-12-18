@@ -1,8 +1,9 @@
 //! The per-minute pass overlordd runs for the supervisor job
 //! (`supervisor.pass`, the `supervisor-pass` cron row). Three steps in one pass, and none costs a model call:
-//!  1. provider incidents: every session file's tail is read; a new error is stored and told to the main session
-//!     once, and nothing in between. A recovery is a quiet kind: recorded and logged, never sent. The main session
-//!     decides what to do about an incident.
+//!  1. provider incidents: every session file's tail is read; an error persisting past [`persistent`]'s threshold is
+//!     stored and told to the main session once, and nothing in between; a transient one is no incident. A recovery
+//!     (the next request succeeds, or the run drops under the threshold) is a quiet kind: recorded and logged, never
+//!     sent. The main session decides what to do about an incident.
 //!  2. stagnation: a working session whose run hung, whose command is retried unchanged or that shows no progress
 //!     is told to the main session once, as is a reviewer working too long on one review ([`super::stagnation`]).
 //!  3. the pushes: every nudge and tell [`super::tickets`] has due goes out now, worded from its template
@@ -186,6 +187,7 @@ fn seen(session: &Session, now: f64, window: f64) -> Option<Found> {
         retries: i64::from(err.retries),
         profile: session.profile.clone(),
         since: err.since.unwrap_or(now),
+        last: err.last.unwrap_or(now),
         status: err.status,
     })
 }
@@ -303,7 +305,7 @@ async fn alert_incidents(
     for session in sessions {
         // An error that follows overlordd's own boot within the window is its restart, not a provider fault.
         let found = seen(&session, d.now, d.window)
-            .filter(|f| !from_restart(f.since, process_boot_ts(), d.window));
+            .filter(|f| persistent(f) && !from_restart(f.since, process_boot_ts(), d.window));
         sync_cards(d, &session, found.as_ref())?;
         let old = incident_of(&lock(d.db), d.key, &session.name)?;
         let Some(change) = classify(old.as_ref(), found.as_ref()) else {

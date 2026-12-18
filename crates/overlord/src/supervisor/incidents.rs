@@ -87,8 +87,22 @@ pub struct Found {
     pub error: String,
     pub retries: i64,
     pub since: f64,
+    /// When the last failure of the run happened: the error the tail ends on.
+    pub last: f64,
     /// The provider's HTTP status (429, 502, …) when the session entry carries one.
     pub status: Option<i64>,
+}
+
+/// Failed requests in a row that make a provider error an incident on their own.
+pub const INCIDENT_MIN_RETRIES: i64 = 3;
+/// Seconds from a run's first failure to its last that make it an incident with fewer failures.
+pub const INCIDENT_MIN_SECONDS: f64 = 120.0;
+
+/// Whether a sighting is an incident rather than a transient error: [`INCIDENT_MIN_RETRIES`] failures in a row, or a
+/// run failing for [`INCIDENT_MIN_SECONDS`]. One dropped stream the session's next request gets past says nothing about
+/// the provider; under the threshold the sighting counts as no error at all, so a live row below it recovers.
+pub fn persistent(found: &Found) -> bool {
+    found.retries >= INCIDENT_MIN_RETRIES || found.last - found.since >= INCIDENT_MIN_SECONDS
 }
 
 /// When this overlordd process started, from the process table; `None` when it cannot be read (nothing is then taken

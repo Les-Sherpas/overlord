@@ -6,22 +6,9 @@ import { Alerts } from "./Alerts";
 
 type Alert = ComponentProps<typeof Alerts>["alerts"][number];
 
-const STUCK: Alert = {
-  sessions: ["Eve"],
-  tasks: { Eve: "Bust the asset cache" },
-  detail: '429 Too Many Requests: "rate_limit_error"',
-  keys: ["incident:Eve:1800000000"],
-  remedy: {
-    message:
-      'Eve is stuck on anthropic/claude-opus: the provider answers "429". Switch Eve to a model that works.',
-    verb: "switch Eve's model",
-  },
-  short: "Eve stuck",
-  what: "stuck on anthropic/claude-opus",
-  why: "the model's provider keeps failing its requests, so it can't work",
-};
-
 const STOPPED: Alert = {
+  clears: "Gus runs again",
+  since: null,
   sessions: ["Gus"],
   tasks: { Gus: "Fix the login redirect" },
   detail: null,
@@ -36,6 +23,8 @@ const STOPPED: Alert = {
 };
 
 const HOST: Alert = {
+  clears: "the process that raised it clears it, or at 12:05 PM",
+  since: new Date(Date.now() - 12 * 60_000).toISOString(),
   detail: null,
   keys: ["host:memory-pressure:1796644800.000"],
   remedy: null,
@@ -47,7 +36,7 @@ const HOST: Alert = {
 };
 
 const meta = {
-  args: { alerts: [STUCK], main: "Leda" },
+  args: { alerts: [STOPPED], main: "Leda", now: Date.now(), readAt: Date.now() - 4_000 },
   component: Alerts,
   decorators: [withPanel],
   title: "Features/Workspace/Alerts",
@@ -56,11 +45,11 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** One alert, drawn whole, with its remedy and its provider error in Details. */
+/** One alert, drawn whole, with its remedy, what clears it and when it last held. */
 export const One: Story = {};
 
 /** Several, folded to one row that names each. */
-export const Several: Story = { args: { alerts: [STUCK, STOPPED] } };
+export const Several: Story = { args: { alerts: [STOPPED, HOST] } };
 
 /** A host alert, raised through the API by a process outside overlordd: its own words, no remedy, only Dismiss. */
 export const Host: Story = { args: { alerts: [HOST] } };
@@ -80,6 +69,8 @@ export const ManySessions: Story = {
         detail: null,
         keys: CREW.map((a) => `pane:${a}`),
         remedy: stoppedRemedy(CREW),
+        clears: "Ann, Bob, Cleo, Dov, Eve, Finn, Gus and Hal run again",
+        since: null,
         short: "8 stopped",
         what: "stopped",
         why: stoppedWhy("ended", CREW.length),
