@@ -187,3 +187,127 @@ async fn the_user_clears_a_task_link_and_it_resolves_by_the_user() {
     let again = t.as_user(&path, &body).await;
     assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.text);
 }
+
+impl T {
+    fn rule_card(&self, rule: &str, call: &str) -> i64 {
+        blockers::raise(
+            &self.db,
+            KEY,
+            &NewBlocker {
+                slug: "s1",
+                kind: BlockerKind::Rule,
+                name: rule,
+                target: Some(call),
+                prose: &format!("Refused by rule {rule}"),
+                detail: None,
+                owner: None,
+                raised_by: "Ann",
+                next_ts: None,
+                every_s: None,
+            },
+            T0,
+        )
+        .unwrap()
+        .0
+    }
+
+    fn skipped(&self, now: f64) -> (Vec<String>, Vec<crate::guard::rule_grants::OncePass>) {
+        crate::guard::rule_grants::skipped_for(&self.db, KEY, Some("Ann"), now).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn the_user_allows_a_refused_call_once_and_only_from_the_panel() {
+    let t = T::new();
+    let id = t.rule_card("opaque-script", "./run.sh");
+    let path = format!("/blockers/{id}/allow?{P}");
+    let body = json!({ "scope": "once" });
+    let refused = post(&t.app, &format!("/api{path}"), &body).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    assert_eq!(t.skipped(NOW), (Vec::new(), Vec::new()));
+
+    let allowed = t.as_user(&path, &body).await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.text);
+    let answer = allowed.json();
+    assert_eq!(answer["grant"]["scope"], "once");
+    assert_eq!(answer["grant"]["call"], "./run.sh");
+    assert_eq!(answer["rule_on"], true);
+    let (off, once) = t.skipped(NOW);
+    assert_eq!(off, Vec::<String>::new());
+    assert_eq!(once.len(), 1);
+    assert_eq!(
+        (once[0].rule.as_str(), once[0].call.as_str()),
+        ("opaque-script", "./run.sh")
+    );
+    let card = &t.snapshot().await["blockers"][0];
+    assert_eq!(card["rule"]["setting"], "guard.rule.opaque-script");
+    assert_eq!(card["rule"]["grants"][0]["scope"], "once");
+
+    assert!(
+        crate::guard::rule_grants::spend_once(&t.db, KEY, "Ann", "opaque-script", "./run.sh", NOW)
+            .unwrap()
+    );
+    assert_eq!(t.skipped(NOW).1, Vec::new());
+}
+
+#[tokio::test]
+async fn a_thirty_minute_pass_lapses_and_a_revoked_one_ends_at_once() {
+    let t = T::new();
+    let id = t.rule_card("kill-pattern", "pkill node");
+    let allowed = t
+        .as_user(
+            &format!("/blockers/{id}/allow?{P}"),
+            &json!({ "scope": "minutes" }),
+        )
+        .await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.text);
+    assert_eq!(t.skipped(NOW + 60.0).0, vec!["kill-pattern".to_owned()]);
+    assert_eq!(t.skipped(NOW + 31.0 * 60.0).0, Vec::<String>::new());
+
+    let grant = allowed.json()["grant"]["id"].as_i64().unwrap();
+    let listed = get(&t.app, &format!("/api/guard-grants?{P}")).await;
+    assert_eq!(listed.json()[0]["id"], grant);
+    let bearer = post(
+        &t.app,
+        &format!("/api/guard-grants/{grant}/revoke?{P}"),
+        &json!({}),
+    )
+    .await;
+    assert_eq!(bearer.status, StatusCode::CONFLICT, "{}", bearer.text);
+    let revoked = t
+        .as_user(&format!("/guard-grants/{grant}/revoke?{P}"), &json!({}))
+        .await;
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.text);
+    assert_eq!(t.skipped(NOW + 60.0).0, Vec::<String>::new());
+    let again = t
+        .as_user(&format!("/guard-grants/{grant}/revoke?{P}"), &json!({}))
+        .await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.text);
+}
+
+#[tokio::test]
+async fn allow_forever_switches_the_rule_off_for_every_session_and_a_non_rule_card_is_refused() {
+    let t = T::new();
+    let id = t.rule_card("gh-admin", "gh repo delete o/r");
+    let allowed = t
+        .as_user(
+            &format!("/blockers/{id}/allow?{P}"),
+            &json!({ "scope": "forever" }),
+        )
+        .await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.text);
+    assert_eq!(allowed.json()["grant"], Value::Null);
+    assert_eq!(allowed.json()["rule_on"], false);
+    let skipped = crate::guard::rule_grants::skipped_for(&t.db, KEY, Some("Bob"), NOW).unwrap();
+    assert_eq!(skipped.0, vec!["gh-admin".to_owned()]);
+    assert_eq!(t.snapshot().await["blockers"][0]["rule"]["on"], false);
+
+    let wait = t.card(BlockerKind::Wait, "pr-checks-done", "Ann");
+    let refused = t
+        .as_user(
+            &format!("/blockers/{wait}/allow?{P}"),
+            &json!({ "scope": "once" }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+}

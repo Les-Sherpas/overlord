@@ -151,5 +151,8 @@ pub(crate) fn host_reach(
             None => false,
         }
         || (HTTP.contains(&name) && calls_api(&args.join("\n"), ctx.probe)?);
-    Ok((reaches && host_barred(ctx.who)).then(|| hit(Rule::SessionHostReach, words)))
+    Ok(
+        (reaches && host_barred(ctx.who) && ctx.applies(Rule::SessionHostReach))
+            .then(|| hit(Rule::SessionHostReach, words)),
+    )
 }

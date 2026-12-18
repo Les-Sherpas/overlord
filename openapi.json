@@ -2716,6 +2716,277 @@
         ]
       }
     },
+    "/api/blockers/{id}/allow": {
+      "post": {
+        "tags": [
+          "blockers"
+        ],
+        "responses": {
+          "200": {
+            "description": "The pass given, or the rule switched off; the refused session is told it may retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Allowed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace or card",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's signed-in panel, the card is no open rule card, or its rule refuses nothing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AllowBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/guard-grants": {
+      "get": {
+        "tags": [
+          "blockers"
+        ],
+        "responses": {
+          "200": {
+            "description": "Every live pass past a guard rule, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RuleGrant"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/guard-grants/{id}/revoke": {
+      "post": {
+        "tags": [
+          "blockers"
+        ],
+        "responses": {
+          "200": {
+            "description": "The pass ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Revoked"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's signed-in panel, or the pass already ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
     "/api/task-deps/clear": {
       "post": {
         "tags": [
@@ -19170,6 +19441,56 @@
           }
         }
       },
+      "AllowBody": {
+        "type": "object",
+        "description": "The body of `POST /blockers/{id}/allow`: how far the refused session may go past the card's rule.",
+        "required": [
+          "scope"
+        ],
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/AllowScope"
+          }
+        }
+      },
+      "AllowScope": {
+        "type": "string",
+        "description": "`once`: the refused call, one more time; `minutes`: the rule skipped for the session for 30 minutes; `session`: until\nthe session ends; `forever`: the rule's Settings switch off, for every session.",
+        "enum": [
+          "once",
+          "minutes",
+          "session",
+          "forever"
+        ]
+      },
+      "Allowed": {
+        "type": "object",
+        "description": "What allowing answers: the card, and the pass given (null for `forever`, which switches the rule off instead).",
+        "required": [
+          "id",
+          "grant",
+          "rule_on"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "grant": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RuleGrant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rule_on": {
+            "type": "boolean",
+            "description": "Whether the rule's Settings switch is on now."
+          }
+        }
+      },
       "Allowlist": {
         "type": "object",
         "required": [
@@ -19758,7 +20079,8 @@
           "raised_by",
           "raised",
           "probe",
-          "rung"
+          "rung",
+          "rule"
         ],
         "properties": {
           "id": {
@@ -19830,6 +20152,17 @@
           "rung": {
             "type": "integer",
             "description": "The broken-agent ladder step reached, 0 to 3."
+          },
+          "rule": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RuleSwitchJson",
+                "description": "A `rule` card's rule as Settings switches it: null on any other card."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -28599,6 +28932,22 @@
           }
         }
       },
+      "Revoked": {
+        "type": "object",
+        "description": "What revoking a pass answers.",
+        "required": [
+          "id",
+          "revoked"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "revoked": {
+            "$ref": "#/components/schemas/True"
+          }
+        }
+      },
       "Role": {
         "type": "string",
         "description": "What a transcript entry is.",
@@ -28981,6 +29330,61 @@
           }
         }
       },
+      "RuleGrant": {
+        "type": "object",
+        "description": "One live pass.",
+        "required": [
+          "id",
+          "session",
+          "rule",
+          "scope",
+          "call",
+          "granted_by",
+          "granted_ts",
+          "expires_ts"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "session": {
+            "type": "string"
+          },
+          "rule": {
+            "type": "string",
+            "description": "The rule id (`opaque-script`)."
+          },
+          "scope": {
+            "type": "string",
+            "description": "How long a pass lasts.",
+            "enum": [
+              "once",
+              "minutes",
+              "session"
+            ]
+          },
+          "call": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A `once` pass's call, as the card shows it; null otherwise."
+          },
+          "granted_by": {
+            "type": "string"
+          },
+          "granted_ts": {
+            "type": "number"
+          },
+          "expires_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "A `minutes` pass's end; null otherwise."
+          }
+        }
+      },
       "RuleOriginV1": {
         "type": "string",
         "description": "Who wrote a rule",
@@ -29073,6 +29477,36 @@
           }
         ],
         "description": "Where a rule is read among its part's rules: a repo rule's shipped place (a workspace rule's: last, before the\nfooter), first, or right after another rule"
+      },
+      "RuleSwitchJson": {
+        "type": "object",
+        "description": "A refusing rule as its card shows it: its Settings switch, and the passes the user gave the refused session.",
+        "required": [
+          "setting",
+          "label",
+          "on",
+          "grants"
+        ],
+        "properties": {
+          "setting": {
+            "type": "string",
+            "description": "The Settings row of its switch: `guard.rule.<id>`."
+          },
+          "label": {
+            "type": "string"
+          },
+          "on": {
+            "type": "boolean",
+            "description": "Whether the switch is on; off, no session's guard checks the rule."
+          },
+          "grants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuleGrant"
+            },
+            "description": "The live passes of the session the card's refusal was its, on this rule."
+          }
+        }
       },
       "RuleV1": {
         "type": "object",

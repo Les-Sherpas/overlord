@@ -4,7 +4,7 @@
 //! kept in the session state, until one of the rc files changes, as the agent's own bash tool keeps it.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -15,7 +15,8 @@ use overlord_core::Env;
 use overlord_core::clock::to_ms;
 use overlord_core::exec::{Call, Exec, Ran};
 use overlord_core::guard::{
-    Defs, FileKind, Probe, ProbeError, RepoForm, RowRef, ScanHit, ScanKind, Standing, collect_defs,
+    Defs, FileKind, Probe, ProbeError, RepoForm, RowRef, Rule, ScanHit, ScanKind, Standing,
+    collect_defs,
 };
 use overlord_core::physical_path::physical_path;
 use serde_json::{Value, json};
@@ -271,6 +272,8 @@ pub struct HostProbe<'a> {
     rc: &'a RefCell<Option<RcSnapshot>>,
     /// Why the last secret scan could not run, until [`HostProbe::take_scan_warning`] reads it.
     scan_warning: RefCell<Option<String>>,
+    /// The rules this check lets past by a `once` pass ([`HostProbe::pass_once`]).
+    passed_once: RefCell<BTreeSet<Rule>>,
 }
 
 impl<'a> HostProbe<'a> {
@@ -286,7 +289,20 @@ impl<'a> HostProbe<'a> {
             key,
             rc,
             scan_warning: RefCell::new(None),
+            passed_once: RefCell::new(BTreeSet::new()),
         }
+    }
+
+    /// The session's `once` passes, as overlordd answers ([`super::rule_grants`]); none when it cannot be reached.
+    pub fn once_passes(&self) -> Vec<super::rule_grants::OncePass> {
+        self.key
+            .and_then(|key| super::facts::fetch(self.env, key, None))
+            .map_or_else(Vec::new, |facts| facts.once_passes)
+    }
+
+    /// Skip `rule` for the rest of this check: a `once` pass lets the refused call past it.
+    pub fn pass_once(&self, rule: Rule) {
+        self.passed_once.borrow_mut().insert(rule);
     }
 
     /// Why a secret scan of this check could not run (overlordd unreachable, or it answered no hits), once.
@@ -592,6 +608,19 @@ impl Probe for HostProbe<'_> {
                 Ok(Vec::new())
             }
         }
+    }
+
+    /// Off when this check passed it once, or overlordd says the session skips it: its switch off, or a lasting pass.
+    /// overlordd unreachable: every rule applies.
+    fn rule_applies(&self, rule: Rule) -> bool {
+        if self.passed_once.borrow().contains(&rule) {
+            return false;
+        }
+        let Some(key) = self.key else {
+            return true;
+        };
+        super::facts::fetch(self.env, key, None)
+            .is_none_or(|facts| !facts.rules_skipped.iter().any(|r| r == rule.as_str()))
     }
 
     fn overlord_tool(&self, standing: Option<&Standing>, words: &[String]) -> Option<String> {

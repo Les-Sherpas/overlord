@@ -1,9 +1,24 @@
 import type { BlockerJson } from "@overlord/api/client/types.gen";
-import { clearBlocker, kindLabel, toneOf } from "@overlord/core/blockers/blockers";
-import { sessionLink, ticketLink, usePanel } from "@overlord/core/panel/context";
+import {
+  ALLOW_SCOPES,
+  allowBlocker,
+  clearBlocker,
+  grantLabel,
+  kindLabel,
+  revokeGuardGrant,
+  toneOf,
+} from "@overlord/core/blockers/blockers";
+import { sessionLink, settingLink, ticketLink, usePanel } from "@overlord/core/panel/context";
 import { cn } from "cn";
+import { ChevronDownIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Age, QuestionRowShell, type RowBar } from "@/features/questions/QuestionRows";
 
 const CHIP = { danger: "destructive", info: "info", warn: "warn" } as const;
@@ -29,6 +44,131 @@ function ProbeNote({ probe }: { readonly probe: NonNullable<BlockerJson["probe"]
           {probe.script}
         </code>
       </details>
+    </div>
+  );
+}
+
+type RuleSwitch = NonNullable<BlockerJson["rule"]>;
+
+/**
+ * What a refused-call card says of its rule: the passes the user gave the session, each with Revoke, whether the rule
+ * is switched off, and a link to its switch in Settings.
+ */
+function RuleNote({
+  blocker,
+  project,
+  rule,
+}: {
+  readonly blocker: BlockerJson;
+  readonly project: string;
+  readonly rule: RuleSwitch;
+}) {
+  const { act, hrefOf, open } = usePanel();
+  const link = settingLink(rule.setting, "security", project);
+  return (
+    <div className="flex flex-col gap-1" data-slot="blocker-rule">
+      {rule.grants.map((grant) => (
+        <span className="flex items-center gap-2" key={grant.id}>
+          <span>{grantLabel(grant)}</span>
+          <Button
+            aria-label={`Revoke: ${grantLabel(grant)} past ${blocker.name}`}
+            onClick={() =>
+              act({
+                failed: `revoke the pass past ${blocker.name}`,
+                label: `Revoked the pass past ${blocker.name}`,
+                run: () => revokeGuardGrant(project, grant),
+              })
+            }
+            size="xs"
+            variant="ghost"
+          >
+            Revoke
+          </Button>
+        </span>
+      ))}
+      {rule.on ? null : <span>Rule off for every session</span>}
+      <a
+        className="w-fit rounded-sm font-medium text-primary underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        href={hrefOf(link)}
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) {
+            return;
+          }
+          event.preventDefault();
+          open(link);
+        }}
+      >
+        {rule.label}: its switch in Settings
+      </a>
+    </div>
+  );
+}
+
+/**
+ * The split button of a refused-call card whose rule is on: Allow once, and its menu of the longer passes. Each click is
+ * the user's own approval; the session is told it may retry.
+ */
+function AllowButton({
+  blocker,
+  project,
+}: {
+  readonly blocker: BlockerJson;
+  readonly project: string;
+}) {
+  const { act } = usePanel();
+  const allow = (scope: (typeof ALLOW_SCOPES)[number]) =>
+    act({
+      failed: `${scope.label.toLowerCase()} for ${blocker.id}`,
+      label: `${scope.label}: ${blocker.name}`,
+      run: () => allowBlocker(project, blocker, scope.scope),
+    });
+  const [first, ...rest] = ALLOW_SCOPES;
+  if (first === undefined) {
+    return null;
+  }
+  return (
+    <div className="flex items-center" data-slot="button-group">
+      <Button
+        aria-label={`${first.label}: ${blocker.prose}`}
+        className="rounded-r-none"
+        onClick={() => allow(first)}
+        size="xs"
+        variant="outline"
+      >
+        {first.label}
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              aria-label={`More ways to allow: ${blocker.prose}`}
+              className="rounded-l-none border-l-0 px-1"
+              size="xs"
+              variant="outline"
+            />
+          }
+        >
+          <ChevronDownIcon aria-hidden="true" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-64">
+          {rest.map((scope) => (
+            <DropdownMenuItem
+              className={cn("items-start", scope.scope === "forever" && "text-destructive")}
+              key={scope.scope}
+              onClick={() => allow(scope)}
+            >
+              <span className="flex flex-col">
+                <span>{scope.label}</span>
+                {scope.scope === "forever" ? (
+                  <span className="text-muted-foreground text-xs">
+                    Turns the rule off for every session
+                  </span>
+                ) : null}
+              </span>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }
@@ -72,15 +212,19 @@ export function BlockerRow({
       chip={<Badge variant={CHIP[tone]}>{kindLabel(blocker)}</Badge>}
       {...(blocker.detail === null ? {} : { detail: blocker.detail })}
       note={
-        blocker.probe === null && blocker.rung < 3 ? undefined : (
+        blocker.probe === null && blocker.rung < 3 && blocker.rule === null ? undefined : (
           <>
             {blocker.probe === null ? null : <ProbeNote probe={blocker.probe} />}
+            {blocker.rule === null ? null : (
+              <RuleNote blocker={blocker} project={project} rule={blocker.rule} />
+            )}
             {blocker.rung >= 3 ? <span>Told the user</span> : null}
           </>
         )
       }
       summary={blocker.prose}
     >
+      {blocker.rule?.on === true ? <AllowButton blocker={blocker} project={project} /> : null}
       <Button
         aria-label={`Clear: ${blocker.prose}`}
         onClick={() =>

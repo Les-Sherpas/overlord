@@ -148,20 +148,24 @@ pub fn tool_verdict(
     probe: &dyn Probe,
     who: &Who<'_>,
 ) -> Result<Option<Hit>, ProbeError> {
-    if outside_main(who) && mcp_acts(tool) {
+    if probe.rule_applies(Rule::McpAction) && outside_main(who) && mcp_acts(tool) {
         return Ok(Some(Hit {
             rule: Rule::McpAction,
             matched: tool.to_owned(),
             in_text: false,
         }));
     }
-    if outside_main(who)
+    if probe.rule_applies(Rule::GitControlWrite)
+        && outside_main(who)
         && let Some(refused) = git_control_write(tool, input, cwd, probe)?
     {
         return Ok(Some(refused));
     }
     let op = input.get("op").and_then(Value::as_str);
-    if tool == "github" && (op == Some("pr_push") || op == Some("pr_create")) {
+    if probe.rule_applies(Rule::GitPushProtected)
+        && tool == "github"
+        && (op == Some("pr_push") || op == Some("pr_create"))
+    {
         return protected_pr_push(op == Some("pr_push"), input, cwd, probe);
     }
     host_path_reach(tool, input, cwd, probe, who)
@@ -243,7 +247,8 @@ fn host_path_reach(
     probe: &dyn Probe,
     who: &Who<'_>,
 ) -> Result<Option<Hit>, ProbeError> {
-    if let Some(Value::String(path)) = input.get("path")
+    if probe.rule_applies(Rule::SessionHostReach)
+        && let Some(Value::String(path)) = input.get("path")
         && !tool.starts_with("mcp__")
     {
         let files = host_files(probe)?;

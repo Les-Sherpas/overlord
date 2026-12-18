@@ -60,7 +60,7 @@ use self::shell::{ParseLimits, Script, Segment, parse};
 /// `GitControlWrite` a write to git hooks or git, gh or ssh config, or a git config key that runs a command;
 /// `OpaqueScript` a script, process substitution or wrapper the guard cannot read; `GuardUnavailable` the session's
 /// fallback when this checker fails on a call that names a guarded program.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Rule {
     GhPrMerge,
     GhApiMerge,
@@ -93,6 +93,133 @@ pub enum Rule {
 }
 
 impl Rule {
+    /// Every rule, in declaration order.
+    pub const ALL: [Rule; 28] = [
+        Rule::GhPrMerge,
+        Rule::GhApiMerge,
+        Rule::GhApiRef,
+        Rule::GhApiGraphql,
+        Rule::HttpMerge,
+        Rule::HubMerge,
+        Rule::GitPushProtected,
+        Rule::GitPushAll,
+        Rule::OverlordMergeForeign,
+        Rule::OverlordSettings,
+        Rule::OverlordMainVerb,
+        Rule::IdentityForge,
+        Rule::SessionHostReach,
+        Rule::KillPattern,
+        Rule::ParseLimit,
+        Rule::UnparsedMerge,
+        Rule::OverlordTool,
+        Rule::ProcessQueue,
+        Rule::DocumentalistDelivery,
+        Rule::OrchestratorPush,
+        Rule::GitConfigInjected,
+        Rule::VaultHabit,
+        Rule::SecretScan,
+        Rule::McpAction,
+        Rule::GhAdmin,
+        Rule::GitControlWrite,
+        Rule::OpaqueScript,
+        Rule::GuardUnavailable,
+    ];
+
+    /// The rules a refusal can name, each with its own on/off switch: every rule but `ProcessQueue`, which is the
+    /// processing queue's reading of a build and never refuses.
+    pub fn refusing() -> impl Iterator<Item = Rule> {
+        Rule::ALL.into_iter().filter(|r| *r != Rule::ProcessQueue)
+    }
+
+    /// The rule spelled `id` ([`Rule::as_str`]).
+    pub fn parse(id: &str) -> Option<Rule> {
+        Rule::ALL.into_iter().find(|r| r.as_str() == id)
+    }
+
+    /// A short name for the Settings row.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Rule::GhPrMerge => "gh pr merge",
+            Rule::GhApiMerge => "GitHub API merge",
+            Rule::GhApiRef => "GitHub API ref write",
+            Rule::GhApiGraphql => "GitHub GraphQL write",
+            Rule::HttpMerge => "HTTP merge",
+            Rule::HubMerge => "hub merge",
+            Rule::GitPushProtected => "Push to a protected branch",
+            Rule::GitPushAll => "Push of every branch",
+            Rule::OverlordMergeForeign => "Another session's merge slot",
+            Rule::OverlordSettings => "Overlord settings",
+            Rule::OverlordMainVerb => "Main-only overlord verbs",
+            Rule::IdentityForge => "Identity forge",
+            Rule::SessionHostReach => "Session host reach",
+            Rule::KillPattern => "Kill by name or pattern",
+            Rule::ParseLimit => "Unreadable command",
+            Rule::UnparsedMerge => "Merge seen by the fallback",
+            Rule::OverlordTool => "Overlord verb that is a tool",
+            Rule::ProcessQueue => "Processing queue",
+            Rule::DocumentalistDelivery => "Documentalist delivery",
+            Rule::OrchestratorPush => "Orchestrator push",
+            Rule::GitConfigInjected => "Injected git config",
+            Rule::VaultHabit => "Password manager read",
+            Rule::SecretScan => "Secret in a commit or push",
+            Rule::McpAction => "MCP action",
+            Rule::GhAdmin => "GitHub admin write",
+            Rule::GitControlWrite => "Git hooks and config write",
+            Rule::OpaqueScript => "Unreadable script",
+            Rule::GuardUnavailable => "Guard unavailable",
+        }
+    }
+
+    /// One line: what the rule refuses.
+    pub const fn refuses(self) -> &'static str {
+        match self {
+            Rule::GhPrMerge => {
+                "Any `gh pr merge`, `--admin` included: only overlord's land merges."
+            }
+            Rule::GhApiMerge => "A merge through `gh api` (`…/pulls/<n>/merge`, `…/merges`).",
+            Rule::GhApiRef => "A `gh api` write that moves a protected branch's ref.",
+            Rule::GhApiGraphql => "A GraphQL mutation that merges or moves a protected branch.",
+            Rule::HttpMerge => "A merge sent over HTTP by curl, wget or code.",
+            Rule::HubMerge => "`hub merge` and its kin.",
+            Rule::GitPushProtected => {
+                "A plain `git push` to main, master or a protected branch (the push ladder decides)."
+            }
+            Rule::GitPushAll => "`git push --all` or `--mirror`.",
+            Rule::OverlordMergeForeign => "A merge verb on another session's merge slot.",
+            Rule::OverlordSettings => "`overlord config set` from a session other than main.",
+            Rule::OverlordMainVerb => {
+                "dispatch, spawn, retire, reassign or a session restart from a session other than main."
+            }
+            Rule::IdentityForge => "Setting or stripping the session's identity variables.",
+            Rule::SessionHostReach => "Naming the session host's socket or overlordd's API token.",
+            Rule::KillPattern => "`pkill`, `killall` or a kill by name or pattern.",
+            Rule::ParseLimit => "A command the guard cannot parse or that passes its bounds.",
+            Rule::UnparsedMerge => "A plain merge form when the checker failed.",
+            Rule::OverlordTool => "An `overlord` verb the session has as an MCP tool.",
+            Rule::ProcessQueue => "Nothing: the processing queue's reading of a build.",
+            Rule::DocumentalistDelivery => "A documentalist opening a pull request or pushing.",
+            Rule::OrchestratorPush => {
+                "An orchestrator push other than a renumber its land asked for."
+            }
+            Rule::GitConfigInjected => {
+                "A push with git config the guard does not read (`-c`, `GIT_CONFIG_*`)."
+            }
+            Rule::VaultHabit => "A password manager read outside the grant tools.",
+            Rule::SecretScan => "A commit or push holding a value a credential grant handed out.",
+            Rule::McpAction => {
+                "An MCP tool that merges, deploys, syncs, executes, sends or deletes."
+            }
+            Rule::GhAdmin => {
+                "A `gh` subcommand or GitHub API write outside the worker's allowlist."
+            }
+            Rule::GitControlWrite => "A write to git hooks or git, gh or ssh config.",
+            Rule::OpaqueScript => {
+                "A script, process substitution or wrapper the guard cannot read."
+            }
+            Rule::GuardUnavailable => "A guarded command while the checker cannot answer.",
+        }
+    }
+
     /// The id as the hook's replies spell it.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -292,6 +419,11 @@ pub trait Probe {
     /// overlordd cannot be reached: a scan that cannot run lets the command through. The default: none.
     fn vault_scan(&self, _cwd: &str, _kind: ScanKind) -> Result<Vec<ScanHit>, ProbeError> {
         Ok(Vec::new())
+    }
+    /// Whether `rule` refuses anything for the calling session now: its Settings switch (`guard.rule.<id>`) is on and no
+    /// grant of the user's lets the session past it. The default: every rule applies.
+    fn rule_applies(&self, _rule: Rule) -> bool {
+        true
     }
     /// The MCP tool a session of `standing` calls in place of `overlord <words…>` (`words` its verb words): `None` when
     /// none of its tools is that verb. The default: none.
@@ -513,7 +645,7 @@ fn traced_bash(
     if let (Some(seen), Some(trace)) = (seen, trace) {
         seen.into_trace(trace);
     }
-    bounded(call.command, check)
+    bounded(call.command, check, call.probe)
 }
 
 /// `check_bash`'s check, inside its bounds.
@@ -570,7 +702,7 @@ pub fn check_code(
     if let (Some(seen), Some(trace)) = (seen, trace) {
         seen.into_trace(trace);
     }
-    bounded(code, check)
+    bounded(code, check, probe)
 }
 
 /// Record what a command line that passed will run under the user's push ladder: its pushes to a protected branch,
@@ -595,7 +727,14 @@ const LIMIT_HEAD: usize = 200;
 
 /// `check`'s verdict, or `parse-limit` when a parse in it passed its bounds or did not parse, with the reason; a probe
 /// read that failed is the `Err`.
-fn bounded(text: &str, check: Check) -> Result<Option<Hit>, ProbeError> {
+fn bounded(text: &str, check: Check, probe: &dyn Probe) -> Result<Option<Hit>, ProbeError> {
+    if !probe.rule_applies(Rule::ParseLimit) {
+        return match check {
+            Ok(verdict) => Ok(verdict),
+            Err(Stop::Probe(error)) => Err(error),
+            Err(Stop::Parse(_)) => Ok(None),
+        };
+    }
     let error = match check {
         Ok(verdict) => return Ok(verdict),
         Err(Stop::Probe(error)) => return Err(error),

@@ -3,6 +3,7 @@
 //! sections, the panel's flags, `MAIN_ONLY` and the own-verb child.
 
 pub mod daemon;
+pub mod guard_rule_rows;
 pub mod layout;
 pub mod own_verb;
 pub mod panel;

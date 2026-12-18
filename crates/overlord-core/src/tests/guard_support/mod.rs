@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::guard::{
-    Defs, FileKind, Probe, ProbeError, RepoForm, RowRef, ScanHit, ScanKind, Standing, Who,
+    Defs, FileKind, Probe, ProbeError, RepoForm, RowRef, Rule, ScanHit, ScanKind, Standing, Who,
     check_bash, collect_defs,
 };
 
@@ -71,6 +71,8 @@ pub struct World {
     pub programs: BTreeMap<String, String>,
     /// GitHub's protected branches of a repository, by `owner/name`, one per line.
     pub protected: BTreeMap<String, String>,
+    /// The rules switched off: `rule_applies` answers false for them.
+    pub off: std::cell::RefCell<std::collections::BTreeSet<Rule>>,
 }
 
 impl Default for World {
@@ -99,6 +101,7 @@ impl Default for World {
             large: std::collections::BTreeSet::new(),
             programs: BTreeMap::new(),
             protected: BTreeMap::new(),
+            off: std::cell::RefCell::new(std::collections::BTreeSet::new()),
         }
     }
 }
@@ -353,6 +356,10 @@ impl Probe for World {
         Ok(self.known_remotes.clone())
     }
 
+    fn rule_applies(&self, rule: Rule) -> bool {
+        !self.off.borrow().contains(&rule)
+    }
+
     fn vault_scan(&self, cwd: &str, kind: ScanKind) -> Result<Vec<ScanHit>, ProbeError> {
         self.scanned
             .borrow_mut()
@@ -480,6 +487,10 @@ impl Probe for Broken<'_> {
     fn known_remote_paths(&self) -> Result<Vec<String>, ProbeError> {
         self.read("known_remote_paths")?;
         self.inner.known_remote_paths()
+    }
+
+    fn rule_applies(&self, rule: Rule) -> bool {
+        self.inner.rule_applies(rule)
     }
 
     fn vault_scan(&self, cwd: &str, kind: ScanKind) -> Result<Vec<ScanHit>, ProbeError> {

@@ -1378,7 +1378,30 @@ END;",
     &|c: &Connection| {
         c.execute_batch("ALTER TABLE merge_slot ADD COLUMN call_ttl_minutes INTEGER;")
     },
+    // 118: the user's passes past one guard rule for one session (`overlord::guard::rule_grants`), given from a refused
+    // call's card: `once` for that exact call (spent by the check it lets through), `minutes` until `expires_ts`,
+    // `session` until the session ends. Ended (spent, revoked) rows keep `ended_ts` and `ended_how`.
+    &|c: &Connection| c.execute_batch(GUARD_RULE_GRANT),
 ];
+
+/// Step 118's table.
+const GUARD_RULE_GRANT: &str = "
+    CREATE TABLE guard_rule_grant (
+      id         INTEGER PRIMARY KEY,
+      workspace  TEXT NOT NULL,
+      session    TEXT NOT NULL,
+      rule       TEXT NOT NULL,
+      scope      TEXT NOT NULL CHECK (scope IN ('once','minutes','session')),
+      call       TEXT,
+      granted_by TEXT NOT NULL,
+      granted_ts REAL NOT NULL,
+      expires_ts REAL,
+      ended_ts   REAL,
+      ended_how  TEXT,
+      CHECK ((scope = 'once') = (call IS NOT NULL)),
+      CHECK ((scope = 'minutes') = (expires_ts IS NOT NULL))
+    );
+    CREATE INDEX guard_rule_grant_open ON guard_rule_grant (workspace, session) WHERE ended_ts IS NULL;";
 
 /// Step 116: a wait of an open ticket that was not released becomes a card (`merged` and a `live` pull request:
 /// `outside-pr-merged`; `node`: `node-online`; `live` sha: `overlord-live`; `main`: a `parked` card the workspace's main

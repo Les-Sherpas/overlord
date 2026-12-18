@@ -12,12 +12,13 @@ use overlord_core::Env;
 use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::guard::builds::launches as builds_launch;
-use overlord_core::guard::{Defs, Hit, Probe, ProbeError, Rule, Standing, Who};
+use overlord_core::guard::{Defs, Hit, Probe as _, ProbeError, Rule, Standing, Who};
 use overlord_core::redact::redact;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::host::HostProbe;
+use super::rule_grants::OncePass;
 use super::session::{Guard, Identity, identity, reason};
 
 /// The standing resolved once for a session.
@@ -104,7 +105,17 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
     let rc = &cells.rc;
     let probe = HostProbe::new(env, exec, id.key.as_deref(), rc);
     let guard = Guard::new(&id, env, exec, &probe, &cells.defs, &cells.standing);
-    match guard.check(tool, &input, cwd) {
+    let (verdict, passed) = with_once_passes(
+        &|| probe.once_passes(),
+        &|rule| probe.pass_once(rule),
+        || guard.check(tool, &input, cwd),
+    );
+    if matches!(verdict, Ok(None))
+        && let Some(key) = id.key.as_deref()
+    {
+        spend_once_passes(env, key, &passed);
+    }
+    match verdict {
         Ok(Some(hit)) => {
             let text = reason(&hit, guard.standing().as_ref());
             let warning = probe.take_scan_warning();
@@ -116,6 +127,7 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
             let standing = guard.standing();
             if let Some(why) = warning.as_deref()
                 && !standing.as_ref().is_some_and(|s| s.main)
+                && probe.rule_applies(Rule::GuardUnavailable)
             {
                 let hit = Hit {
                     rule: Rule::GuardUnavailable,
@@ -140,7 +152,8 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
             });
             let failing = msg.clone();
             let standing = guard.standing();
-            let hit = Guard::fallback(tool, &input, standing.as_ref());
+            let hit = Guard::fallback(tool, &input, standing.as_ref())
+                .filter(|hit| probe.rule_applies(hit.rule));
             let state = cells.state(failing);
             let mut out = match hit {
                 Some(hit) => block_reply(&hit, &reason(&hit, standing.as_ref()), state),
@@ -151,6 +164,53 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
             }
             Ok(out)
         }
+    }
+}
+
+/// `check`'s verdict once the session's `once` passes had their say: a refusal whose rule and call (as its card shows
+/// it) a pass names is checked again with that rule skipped, so the call runs past it while every other rule still
+/// applies. Answers the verdict and the passes it used, each spent only once the call passes.
+fn with_once_passes(
+    passes: &dyn Fn() -> Vec<OncePass>,
+    pass_once: &dyn Fn(Rule),
+    check: impl Fn() -> Result<Option<Hit>, ProbeError>,
+) -> (Result<Option<Hit>, ProbeError>, Vec<OncePass>) {
+    let mut verdict = check();
+    let mut used: Vec<OncePass> = Vec::new();
+    while let Ok(Some(hit)) = &verdict {
+        let call = redact(&hit.matched);
+        let rule = hit.rule;
+        let fits = |p: &OncePass| p.rule == rule.as_str() && p.call == call;
+        if used.iter().any(|p| p.rule == rule.as_str()) {
+            break;
+        }
+        let Some(pass) = passes().into_iter().find(fits) else {
+            break;
+        };
+        pass_once(rule);
+        used.push(pass);
+        verdict = check();
+    }
+    (verdict, used)
+}
+
+/// Spend the `once` passes a call that passed used, through overlordd (`overlord guard grant-spend`), which proves the
+/// session. One that cannot be spent stays: the user can still revoke it from the card.
+fn spend_once_passes(env: &Env, key: &str, used: &[OncePass]) {
+    for pass in used {
+        let argv: Vec<String> = [
+            "guard",
+            "grant-spend",
+            "--project",
+            key,
+            "--rule",
+            &pass.rule,
+            "--call",
+            &pass.call,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let _ = crate::client::run_remote(env, &argv, super::PROBE_TIMEOUT);
     }
 }
 
@@ -240,6 +300,8 @@ fn kind_of(v: &Value) -> &'static str {
 
 #[cfg(test)]
 #[allow(
+    clippy::unnecessary_wraps,
+    clippy::needless_pass_by_value,
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
@@ -262,5 +324,76 @@ mod tests {
         assert_eq!(reply["reason"], json!("refused"));
         let pass = pass_reply(SessionState::default());
         assert!(pass.get("rule").is_none() && pass.get("call").is_none());
+    }
+
+    /// A checker that refuses `./run.sh` under `opaque-script`, then `pkill node` under `kill-pattern`, each only while
+    /// its rule was not passed.
+    fn checker(passed: &RefCell<Vec<Rule>>, command: &str) -> Result<Option<Hit>, ProbeError> {
+        let refuse = |rule: Rule, matched: &str| {
+            (!passed.borrow().contains(&rule)).then(|| Hit {
+                rule,
+                matched: matched.to_owned(),
+                in_text: false,
+            })
+        };
+        Ok(command
+            .contains("./run.sh")
+            .then(|| refuse(Rule::OpaqueScript, "./run.sh"))
+            .flatten()
+            .or_else(|| {
+                command
+                    .contains("pkill")
+                    .then(|| refuse(Rule::KillPattern, "pkill node"))
+                    .flatten()
+            }))
+    }
+
+    fn once(rule: &str, call: &str) -> OncePass {
+        OncePass {
+            rule: rule.to_owned(),
+            call: call.to_owned(),
+        }
+    }
+
+    fn run(command: &str, passes: Vec<OncePass>) -> (Option<Rule>, Vec<OncePass>) {
+        let skipped = RefCell::new(Vec::new());
+        let (verdict, used) = with_once_passes(
+            &|| passes.clone(),
+            &|rule| skipped.borrow_mut().push(rule),
+            || checker(&skipped, command),
+        );
+        (verdict.unwrap().map(|hit| hit.rule), used)
+    }
+
+    #[test]
+    fn a_once_pass_lets_its_exact_call_past_its_rule_alone() {
+        let pass = once("opaque-script", "./run.sh");
+        assert_eq!(
+            run("./run.sh", vec![pass.clone()]),
+            (None, vec![pass.clone()])
+        );
+        assert_eq!(
+            run("./run.sh && pkill node", vec![pass]),
+            (
+                Some(Rule::KillPattern),
+                vec![once("opaque-script", "./run.sh")]
+            )
+        );
+    }
+
+    #[test]
+    fn a_once_pass_for_another_call_or_rule_lets_nothing_through() {
+        assert_eq!(
+            run("./run.sh", vec![once("opaque-script", "./other.sh")]),
+            (Some(Rule::OpaqueScript), Vec::new())
+        );
+        assert_eq!(
+            run("./run.sh", vec![once("kill-pattern", "./run.sh")]),
+            (Some(Rule::OpaqueScript), Vec::new())
+        );
+        assert_eq!(
+            run("./run.sh", Vec::new()),
+            (Some(Rule::OpaqueScript), Vec::new())
+        );
     }
 }

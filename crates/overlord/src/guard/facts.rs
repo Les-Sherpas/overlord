@@ -46,6 +46,13 @@ pub struct Facts {
     /// was asked; an overlordd that predates it sends none.
     #[serde(default)]
     pub protected_branches: Vec<String>,
+    /// The rules the asking session's guard skips now: switched off in Settings (`guard.rule.<id>`) for every session,
+    /// or covered by a lasting pass the user gave it ([`super::rule_grants`]). An overlordd that predates it sends none.
+    #[serde(default)]
+    pub rules_skipped: Vec<String>,
+    /// The asking session's `once` passes: the exact call each lets past its rule, once.
+    #[serde(default)]
+    pub once_passes: Vec<super::rule_grants::OncePass>,
 }
 
 /// How long overlordd keeps one repository's protected branches before it asks GitHub again.
@@ -201,6 +208,7 @@ pub fn facts_of(
         ),
         _ => (false, false),
     };
+    let (rules_skipped, once_passes) = super::rule_grants::skipped_for(db, key, session, now)?;
     Ok(Facts {
         main,
         row_owner,
@@ -208,6 +216,8 @@ pub fn facts_of(
         renumber_push,
         repos: known_repos(db)?,
         protected_branches: Vec::new(),
+        rules_skipped,
+        once_passes,
     })
 }
 
@@ -500,6 +510,8 @@ mod tests {
                 renumber_push: false,
                 repos: Vec::new(),
                 protected_branches: Vec::new(),
+                rules_skipped: Vec::new(),
+                once_passes: Vec::new(),
             }
         );
     }
