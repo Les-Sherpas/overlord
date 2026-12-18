@@ -14,7 +14,7 @@ use overlord_core::{Error, Exec};
 use overlord_db::Db;
 
 use super::attach::repo_auth;
-use super::ci::{ECLUSE_CHECK, ci_gating, described, missing_required, uncovered};
+use super::ci::{ECLUSE_CHECK, admission_ci, ci_gating, described, missing_required, uncovered};
 use super::gh::{LandView, read_land_view, required_checks};
 use crate::github_app::daemon::DaemonGithub;
 use crate::sha::short;
@@ -33,6 +33,10 @@ pub struct ReadyFacts<'a> {
     pub required: &'a [String],
     /// The red checks a `ci_override` on this head covers.
     pub covered: &'a [String],
+    /// The checks écluse admits the head on when it lands the repository (`ecluse::Lane::admission`): its checks are
+    /// then judged as écluse admits them (`ci::admission_ci`), never on écluse's own check run. `None` for Overlord's
+    /// own land and a slot marked ready, which read every check, écluse's once red.
+    pub admission: Option<&'a [String]>,
 }
 
 /// Why a head is not ready.
@@ -63,7 +67,10 @@ pub fn own_checks(rollup: &[RollupItem]) -> Vec<RollupItem> {
 
 /// The gate's verdict on `f`: the first thing that keeps its head from ready, none when it is ready.
 pub fn not_ready(f: &ReadyFacts<'_>) -> Option<NotReady> {
-    let ci: Ci = ci_gating(f.rollup, f.ignored);
+    let ci: Ci = match f.admission {
+        Some(admission) => admission_ci(f.rollup, f.ignored, admission),
+        None => ci_gating(f.rollup, f.ignored),
+    };
     let red = uncovered(&ci.red, f.covered);
     if f.mergeable == "CONFLICTING" {
         return Some(NotReady::Conflicting);
@@ -213,6 +220,7 @@ mod tests {
             ignored: &[],
             required: &required,
             covered: &[],
+            admission: None,
         })
     }
 
@@ -320,9 +328,43 @@ mod tests {
                 ignored: &[],
                 required: &[],
                 covered,
+                admission: None,
             })
         };
         assert!(matches!(facts(&[]), Some(NotReady::Red(_))));
         assert_eq!(facts(&["rust".to_owned()]), None);
+    }
+
+    #[test]
+    fn in_an_ecluse_lane_a_red_ecluse_check_never_holds_the_head_and_its_admission_checks_do() {
+        let rollup = rollup(&json!([
+            green("rust"),
+            {"name": "docs", "status": "COMPLETED", "conclusion": "FAILURE"},
+            {"name": "écluse", "status": "COMPLETED", "conclusion": "FAILURE"},
+        ]));
+        let facts = |admission: &[String]| {
+            not_ready(&ReadyFacts {
+                mergeable: "MERGEABLE",
+                rollup: &rollup,
+                ignored: &[],
+                required: &[],
+                covered: &[],
+                admission: Some(admission),
+            })
+        };
+        assert_eq!(
+            facts(&["rust".to_owned()]),
+            None,
+            "docs is no admission check"
+        );
+        assert!(
+            matches!(facts(&[]), Some(NotReady::Red(red)) if red.iter().map(|c| c.name.as_str()).eq(["docs"])),
+            "with none named every check but écluse's counts: {:?}",
+            facts(&[])
+        );
+        assert!(
+            matches!(facts(&["rust".to_owned(), "web".to_owned()]), Some(NotReady::Running(p)) if p.iter().map(|c| c.name.as_str()).eq(["web"])),
+            "a named admission check no check reported is waited for"
+        );
     }
 }
