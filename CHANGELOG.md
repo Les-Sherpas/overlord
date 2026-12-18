@@ -2,6 +2,17 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [13.9.0](https://github.com/Les-Sherpas/overlord/compare/v13.8.0...v13.9.0) (2026-12-18)
+
+
+### Features
+
+* **db:** migration 120, the `lenses` table and the probe purpose `lens` ([#321](https://github.com/Les-Sherpas/overlord/issues/321)) ([aea4797](https://github.com/Les-Sherpas/overlord/commit/aea4797c76c165c153ba3400d80cfbbf4a4c8161))
+* **lens:** `lens_set`, `lens_remove` and `lens_list` show live HTML cards on the Dashboard, refreshed by reviewed scripts on a read-only token ([#321](https://github.com/Les-Sherpas/overlord/issues/321)) ([aea4797](https://github.com/Les-Sherpas/overlord/commit/aea4797c76c165c153ba3400d80cfbbf4a4c8161))
+* **lens:** live HTML lenses on the dashboard and in chat ([#321](https://github.com/Les-Sherpas/overlord/issues/321)) ([aea4797](https://github.com/Les-Sherpas/overlord/commit/aea4797c76c165c153ba3400d80cfbbf4a4c8161))
+* **merge:** écluse queues overlord's main from .github/ecluse.toml ([#332](https://github.com/Les-Sherpas/overlord/issues/332)) ([d70ca3d](https://github.com/Les-Sherpas/overlord/commit/d70ca3ddb06c0f069947af47043ec957d5be36d4))
+* **plugins:** a plugin's text setting suggests the user's GitHub projects as a combobox ([#330](https://github.com/Les-Sherpas/overlord/issues/330)) ([c380538](https://github.com/Les-Sherpas/overlord/commit/c380538ff1fd3e66313c9936af3c99a24f677dc4))
+
 ## [13.8.0](https://github.com/Les-Sherpas/overlord/compare/v13.7.0...v13.8.0) (2026-12-18)
 
 
