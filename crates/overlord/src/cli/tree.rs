@@ -205,29 +205,29 @@ Refused: itself, a closed ticket, an open duplicate, a cycle. `clear` drops a li
                 Opt::string("reason").help("one sentence saying why the wait holds; required unless `clear`"),
                 Opt::flag("clear").help("drop the link from `slug` to `on` instead of declaring it"),
             ])),
-            ("block", keyed_verb("Record what your ticket waits for as a Blockers card, then end your turn. Every card names a condition Overlord checks by itself; a condition that is free text only is refused.
+            ("block", keyed_verb("Record what your ticket waits for as a Blockers card Overlord checks by itself, then end your turn; free-text-only conditions are refused.
 
-`case` is a built-in event name alone (its argument goes in `target`), `probe` (a named condition checked on a schedule) or `parked` (a hold only its owner ends, or a rule of Overlord's that refused you).
+`case`: a built-in event (argument in `target`), `probe` (a named condition run on a schedule) or `parked` (a hold its owner ends, or a rule that refused you).
 
-Conditions for `probe` and `watch`, by `name`, with one `arg` per param as param=value: pr-merged (pr), slot-ready (slot), ci-green-on-head (pr), release-tag-exists (repo, tag), credential-exists (scope, name), node-version-at-least (node, version), ticket-closed (ticket), session-turn-started (session). Your own: `script` (Python or Bun; read-only, public API only; exit 0 done, 1 not yet, 3 names nothing, 4 can no longer hold), `title`, `description`, `params`; a pool reviewer reads it first.
+Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot), ci-green-on-head (pr), release-tag-exists (repo, tag), credential-exists (scope, name), node-version-at-least (node, version), ticket-closed (ticket), session-turn-started (session). Your own: `script` (Python or Bun, read-only, public API; exit 0 done, 1 not yet, 3 missing, 4 never), `title`, `description`, `params`; a pool reviewer reads it first.
 
-The user's step is `parked`, `owner` user, `condition` the step, `watch` the fact showing it done; Done button only when nothing can watch. A session-owned `parked` needs `watch`. A condition already true, naming nothing or unable to hold is refused. Another ticket's pull request is `subject_depend`. Returns {id, new}, or {cleared}.", vec![
+`parked` takes `watch`, the condition showing its owner acted; only `owner` user may omit it (Done button). A condition already true or naming nothing is refused. Returns {id, new}, or {cleared}.", vec![
                 Opt::string("session").help("whose declaration: default your own; another only as the main session or the user"),
                 Opt::string("slug").required().help(TICKET_SLUG),
                 Opt::string("case").help("a built-in case name, `probe` or `parked`; required unless `clear`"),
                 Opt::string("target").help("the case's argument: a pull request or run URL, a session or node name, a commit sha, a time (2026-12-22T09:00+01:00) or a window (Mon-Thu 09:00-17:00 Europe/Paris)"),
-                Opt::string("name").help("probe: the condition's name: a catalog one, or your own in kebab-case ending in a past tense, like flag-published"),
-                Opt::strings("arg").help("probe and `watch`: one param=value per param of the condition, like pr=https://github.com/o/r/pull/7"),
-                Opt::string("title").help("your own condition, first use: a few words"),
-                Opt::string("description").help("your own condition, first use: one line saying what it checks"),
-                Opt::strings("params").help("your own condition, first use: its param names, read by the script as COND_<NAME>"),
-                Opt::string("script").help("your own condition, first use: the script, #! python3 or bun"),
-                Opt::flag("shell").help("keep a shell script after the nudge toward Python or Bun"),
+                Opt::string("name").help("probe: a catalog name, or your own in kebab-case ending in a past tense"),
+                Opt::strings("arg").help("one param=value per param, like pr=https://github.com/o/r/pull/7"),
+                Opt::string("title").help("your own condition: a few words"),
+                Opt::string("description").help("your own condition: one line saying what it checks"),
+                Opt::strings("params").help("your own condition: its param names"),
+                Opt::string("script").help("your own condition: #! python3 or bun"),
+                Opt::flag("shell").help("keep a shell script after the nudge"),
                 Opt::string("first").help("probe: first run, ISO 8601 with offset; default now"),
                 Opt::string("every").help("probe: run interval, 5m to 24h, like 15m; default 5m"),
                 Opt::string("owner").help("parked: the session, or `user`, that ends the wait"),
-                Opt::string("condition").help("parked: what the owner does, in a sentence the card shows"),
-                Opt::string("watch").help("parked: the condition (with `arg`) that shows the owner did it; omit only for the user when nothing can watch it"),
+                Opt::string("condition").help("parked: the step the owner takes"),
+                Opt::string("watch").help("parked: the condition (with `arg`) showing the owner acted"),
                 Opt::string("clear").help("end the card with this id, like B12"),
             ])),
             ("note", keyed_verb("Add a milestone note to your ticket's record: a decision made, a pull request opened, a blocker hit, a fix verified, what you checked and what you did not.\n\nThe note is shown with the ticket (`subject_show`) and on the panel's timeline; it is sent to nobody and never parsed, so a question or a blocker goes to the main session as a message instead. Refused unless the caller holds the ticket. Returns the note.", vec![
