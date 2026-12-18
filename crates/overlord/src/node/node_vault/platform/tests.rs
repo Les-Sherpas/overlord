@@ -13,9 +13,19 @@ use crate::node::local_approval::{Confirmed, LocalConfirm as _};
 #[derive(Debug, PartialEq, Eq)]
 struct Request {
     magic: String,
+    token: String,
     args: Vec<String>,
     stdin: Vec<u8>,
 }
+
+/// The node's token file in `dir`, as `overlord-mac-node install` writes it: one line.
+fn token_file(dir: &Path) -> PathBuf {
+    let path = dir.join("helper.token");
+    std::fs::write(&path, format!("{TOKEN}\n")).unwrap();
+    path
+}
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 /// A directory whose socket path fits `sun_path` (108 bytes): the session's TMPDIR can be longer.
 fn short_dir() -> tempfile::TempDir {
@@ -31,12 +41,14 @@ fn parse_request(bytes: &[u8]) -> Request {
         String::from_utf8(head.to_vec()).unwrap()
     };
     let magic = line();
+    let token = line();
     let count: usize = line().parse().unwrap();
     let args = (0..count)
         .map(|_| String::from_utf8(BASE64.decode(line()).unwrap()).unwrap())
         .collect();
     Request {
         magic,
+        token,
         args,
         stdin: rest.to_vec(),
     }
@@ -71,7 +83,7 @@ async fn an_approval_over_the_socket_sends_its_arguments_and_returns_the_secret_
 {
     let dir = short_dir();
     let (path, served) = serve(dir.path(), answer(0, "master password\n", ""));
-    let helper = MacHelper::at_socket(path);
+    let helper = MacHelper::at_socket(path, token_file(dir.path()));
 
     let approval = helper
         .approve(
@@ -86,7 +98,8 @@ async fn an_approval_over_the_socket_sends_its_arguments_and_returns_the_secret_
     };
     assert_eq!(secret.expose(), "master password\n");
     let request = served.await.unwrap();
-    assert_eq!(request.magic, "overlord-mac-helper/1");
+    assert_eq!(request.magic, "overlord-mac-helper/2");
+    assert_eq!(request.token, TOKEN);
     assert_eq!(
         request.args,
         [
@@ -106,7 +119,7 @@ async fn an_approval_over_the_socket_sends_its_arguments_and_returns_the_secret_
 async fn a_store_over_the_socket_puts_the_secret_on_stdin_never_in_the_arguments() {
     let dir = short_dir();
     let (path, served) = serve(dir.path(), answer(0, "", ""));
-    let helper = MacHelper::at_socket(path);
+    let helper = MacHelper::at_socket(path, token_file(dir.path()));
 
     helper
         .store(Provider::Bitwarden, &Secret::new("s3cret pass"))
@@ -125,7 +138,7 @@ async fn a_store_over_the_socket_puts_the_secret_on_stdin_never_in_the_arguments
 async fn a_confirm_over_the_socket_reads_the_helpers_exit_and_stderr() {
     let dir = short_dir();
     let (path, served) = serve(dir.path(), answer(1, "", "cancelled by the user\n"));
-    let helper = MacHelper::at_socket(path);
+    let helper = MacHelper::at_socket(path, token_file(dir.path()));
 
     let answered = helper
         .confirm(
@@ -148,7 +161,7 @@ async fn a_confirm_over_the_socket_reads_the_helpers_exit_and_stderr() {
 async fn an_answer_that_is_not_the_wire_format_approves_nothing() {
     let dir = short_dir();
     let (path, _served) = serve(dir.path(), b"0\nnot base64!\n\n".to_vec());
-    let helper = MacHelper::at_socket(path);
+    let helper = MacHelper::at_socket(path, token_file(dir.path()));
 
     let approval = helper
         .approve("why", Duration::from_secs(5), Provider::OnePassword)
@@ -163,7 +176,7 @@ async fn an_answer_that_is_not_the_wire_format_approves_nothing() {
 #[tokio::test]
 async fn no_helper_listening_on_the_socket_approves_nothing() {
     let dir = short_dir();
-    let helper = MacHelper::at_socket(dir.path().join("absent.sock"));
+    let helper = MacHelper::at_socket(dir.path().join("absent.sock"), token_file(dir.path()));
 
     assert!(!helper.check().await);
     assert!(!matches!(
@@ -184,15 +197,14 @@ fn the_answer_parser_reads_each_part() {
     assert!(parse_answer(b"x\n\n\n").is_err());
 }
 
-/// The Mac's real wrapper (docker/server/mac-node/overlord-mac-helper) behind the socket, run once per connection as
-/// socket activation runs it, with a fake `swiftc` whose "compiled helper" answers `approve` with a password and
-/// `store` by reading stdin: the node's side and the Mac's side of the wire agree.
-#[tokio::test]
-async fn the_node_and_the_macs_wrapper_agree_on_the_wire() {
+/// The Mac's real wrapper (docker/server/mac-node/overlord-mac-helper) behind a socket in `dir`, run once per
+/// connection as socket activation runs it, checking requests against the token in `token` (the Mac's copy), with a
+/// fake `swiftc` whose "compiled helper" answers `approve` with a password and `store` by reading stdin. Returns the
+/// socket and the wrapper's home.
+fn real_wrapper(dir: &Path, token: PathBuf) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let dir = short_dir();
-    let bin = dir.path().join("bin");
+    let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let fake = |name: &str, body: &str| {
         let path = bin.join(name);
@@ -206,9 +218,9 @@ async fn the_node_and_the_macs_wrapper_agree_on_the_wire() {
     fake("codesign", "#!/bin/sh\nexit 0\n");
     let wrapper = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docker/server/mac-node/overlord-mac-helper");
-    let home = dir.path().join("home");
+    let home = dir.join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let path = dir.path().join("helper.sock");
+    let path = dir.join("helper.sock");
     let listener = UnixListener::bind(&path).unwrap();
     let env_path = format!("{}:/usr/bin:/bin", bin.display());
     let home_for = home.clone();
@@ -223,6 +235,7 @@ async fn the_node_and_the_macs_wrapper_agree_on_the_wire() {
                 .env_clear()
                 .env("PATH", &env_path)
                 .env("HOME", &home_for)
+                .env("OVERLORD_MAC_HELPER_TOKEN_FILE", &token)
                 .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
                     std_stream,
                 )))
@@ -235,7 +248,16 @@ async fn the_node_and_the_macs_wrapper_agree_on_the_wire() {
                 .unwrap();
         }
     });
-    let helper = MacHelper::at_socket(path);
+    (path, home)
+}
+
+/// The node's side and the Mac's real wrapper agree on the wire, the token included.
+#[tokio::test]
+async fn the_node_and_the_macs_wrapper_agree_on_the_wire() {
+    let dir = short_dir();
+    let token = token_file(dir.path());
+    let (path, home) = real_wrapper(dir.path(), token.clone());
+    let helper = MacHelper::at_socket(path, token);
 
     let approval = helper
         .approve(
@@ -256,5 +278,40 @@ async fn the_node_and_the_macs_wrapper_agree_on_the_wire() {
     assert_eq!(
         std::fs::read_to_string(home.join("stored")).unwrap(),
         "line one\nline two"
+    );
+}
+
+/// Anyone else who reaches the helper's port (another local process, another container) without the node's token
+/// gets no approval and no secret, and the helper never runs: no prompt is drawn for them.
+#[tokio::test]
+async fn a_request_without_the_nodes_token_is_refused_before_the_helper_runs() {
+    let dir = short_dir();
+    let (path, home) = real_wrapper(dir.path(), token_file(dir.path()));
+    let wrong = dir.path().join("other.token");
+    std::fs::write(&wrong, "fedcba9876543210fedcba9876543210\n").unwrap();
+    let intruder = MacHelper::at_socket(path, wrong);
+
+    let run = intruder
+        .run(
+            &[
+                "approve",
+                "--reason",
+                "r",
+                "--timeout",
+                "5",
+                "--item",
+                "1password",
+            ],
+            None,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("the wrapper answers");
+    assert_eq!(run.code, Some(64), "{}", run.stderr);
+    assert_eq!(run.stdout, "");
+    assert!(run.stderr.contains("token"), "{}", run.stderr);
+    assert!(
+        !home.join("Library/Caches/overlord-mac-helper").exists(),
+        "the helper must not be built nor run for a request without the token"
     );
 }

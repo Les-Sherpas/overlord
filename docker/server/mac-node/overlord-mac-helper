@@ -1,14 +1,20 @@
 #!/bin/bash
 # overlord-mac-helper: the Mac's side of a container node's helper (docs/specs/2026-12-15-mac-node-compose.md §2). The
 # LaunchAgent io.spare-cycles.overlord.mac-helper (launchd inetdCompatibility) starts it once per connection to its
-# socket, the connection as stdin and stdout. Wire, version 1, one request per connection:
+# port on 127.0.0.1, the connection as stdin and stdout. Wire, version 2, one request per connection:
 #
-#   request:  `overlord-mac-helper/1`, `<argc>` (1..16), argc lines each one argument in base64, then the
+#   request:  `overlord-mac-helper/2`, the token, `<argc>` (1..16), argc lines each one argument in base64, then the
 #             subcommand's stdin to EOF
 #   response: `<exit code>`, `<stdout base64>`, `<stderr base64>` (one line each), then EOF
 #
 # The subcommand is one of check, approve, ask, store, confirm: those of overlord-mac-helper.swift beside this file,
 # with its arguments and exit codes. Anything else, a bad magic line or argc out of range: exit 64, stderr says why.
+#
+# The token is the one in $OVERLORD_MAC_HELPER_TOKEN_FILE (default ~/.config/overlord-mac-node/helper.token, written
+# by `overlord-mac-node install`, mounted into the node's container alone). Any local process, of any user, and any
+# container can open a loopback port: a request without the token is refused (exit 64) before anything else is read
+# or run, so no prompt is drawn and no secret handed out for it. The two are compared by their SHA-256, so the time
+# the comparison takes says nothing about the token.
 #
 # The Swift source is compiled on first use into ~/Library/Caches/overlord-mac-helper/<sha256 of the source>/ (a temp
 # file then mv, so two first requests do not race), signed ad hoc with a fixed identifier; a failed compile answers 4
@@ -46,8 +52,16 @@ refuse() {
   answer 64 "" "$tmp/err"
 }
 
+sha256() { if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi; }
+
 IFS= read -r magic || refuse "no request"
-[ "$magic" = "overlord-mac-helper/1" ] || refuse "not an overlord-mac-helper/1 request"
+[ "$magic" = "overlord-mac-helper/2" ] || refuse "not an overlord-mac-helper/2 request"
+IFS= read -r given || refuse "no token"
+token_file=${OVERLORD_MAC_HELPER_TOKEN_FILE:-$HOME/.config/overlord-mac-node/helper.token}
+want=$(tr -d '\n' <"$token_file" 2>/dev/null) || want=
+[ ${#want} -ge 32 ] || refuse "no token at $token_file: \`overlord-mac-node install\` writes it"
+[ "$(printf '%s' "$given" | sha256)" = "$(printf '%s' "$want" | sha256)" ] || refuse "the request's token is not this Mac's"
+unset given want
 IFS= read -r argc || refuse "no argument count"
 case $argc in '' | *[!0-9]* | ???*) refuse "argument count '$argc' is not 1 to 16" ;; esac
 argc=$((10#$argc))
@@ -66,7 +80,6 @@ done
 
 case $subcommands in *" ${args[0]} "*) ;; *) refuse "unknown subcommand '${args[0]}' (check, approve, ask, store, confirm)" ;; esac
 
-sha256() { if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi; }
 hash=$(sha256 <"$source" | cut -d' ' -f1)
 cache=$HOME/Library/Caches/overlord-mac-helper/$hash
 bin=$cache/overlord-mac-helper

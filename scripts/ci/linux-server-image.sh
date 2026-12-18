@@ -19,7 +19,7 @@
 #                 sesame token reading that repository alone, the public Vigie with the workflow's read token (GH_TOKEN)
 #   context       dist, then vendor
 #   build         builds this runner's architecture's images (amd64: server, chrome, ecluse; arm64: server) to docker-archive
-#                 tarballs dist-images/<image>-<arch>.tar; holds no credential
+#                 tarballs dist-images/<image>-<arch>.tar, overlord-server checked by mac-node-image-check.sh; holds no credential
 #   push          pushes every tarball in dist-images/ under <image>:vX.Y.Z-<arch> (role image-push-overlord), and writes
 #                 each digest to $GITHUB_OUTPUT as <server|chrome|ecluse>_<arch>; nothing is signed or tagged vX.Y.Z yet
 #   publish       (any one runner, after both architectures pushed) takes the digests the push jobs handed over
@@ -110,6 +110,7 @@ build() {
       --label "org.opencontainers.image.version=$tag" \
       --label "org.opencontainers.image.revision=$sha" \
       --tag "$name:$tag-$arch"
+    [ "$name" != overlord-server ] || scripts/ci/mac-node-image-check.sh "$name:$tag-$arch"
     docker save --output "dist-images/$name-$arch.tar" "$name:$tag-$arch"
   done
   ls -l dist-images

@@ -16,14 +16,15 @@
 #   overlord-mac-node install                  write and load the helper's and the upgrade job's LaunchAgents
 #   overlord-mac-node uninstall                unload and remove them, stop the node (its volume and settings stay)
 #
-# Files: ~/.config/overlord-mac-node/{config,cosign.pub,sesame.key} (the person's); ~/.local/share/overlord-mac-node/
+# Files: ~/.config/overlord-mac-node/{config,cosign.pub,sesame.key} (the person's), helper.token (written by `install`
+# or `up` once, never rewritten: the node's container mounts the file); ~/.local/share/overlord-mac-node/
 # (compose.yml and the helper's files from the image; node.env, written here from config and the enrollment's hub;
 # images.env, the image by digest, and images.env.previous); ~/.local/state/overlord-mac-node/upgrade (the node's
-# upgrade queue, contract of packaging/linux/overlord-upgrade.sh); ~/.local/state/overlord-mac-helper/helper.sock.
+# upgrade queue, contract of packaging/linux/overlord-upgrade.sh); the helper's launchd agent on 127.0.0.1:<OVERLORD_NODE_HELPER_PORT>.
 #
 # config (KEY=VALUE): OVERLORD_NODE_NAME (the broker workload is overlord-node-<it>), OVERLORD_NODE_CENTRAL,
 # SESAME_URL, SESAME_PROXY (HTTPS_PROXY for sesame alone, if set), OVERLORD_NODE_SOCKS_PORT (default 1057),
-# OVERLORD_NODE_REPLICA_HOME (default ~/.overlord/home); optional OVERLORD_NODE_SECRETIVE_SOCKET, SESAME_ECR_ROLE
+# OVERLORD_NODE_REPLICA_HOME (default ~/.overlord/home); OVERLORD_NODE_HELPER_PORT (default 47821); optional OVERLORD_NODE_SECRETIVE_SOCKET, SESAME_ECR_ROLE
 # (default ecr-pull-overlord), OVERLORD_NODE_HOSTNAME (default the Mac's LocalHostName), OVERLORD_NODE_HUB_ROUTE.
 #
 # OVERLORD_NODE_HUB_ROUTE, how the node reaches the hub: `socks` (the default) through the Mac's SOCKS5 proxy on
@@ -43,9 +44,9 @@ export PATH="$HOME/.orbstack/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
 share=$HOME/.local/share/overlord-mac-node
 conf=$HOME/.config/overlord-mac-node
 state=$HOME/.local/state/overlord-mac-node
-helper_dir=$HOME/.local/state/overlord-mac-helper
 upgrade=$state/upgrade
 key=$conf/cosign.pub
+token_file=$conf/helper.token
 self=$share/overlord-mac-node
 image_share=/usr/local/share/overlord-mac-node
 volume=overlord-node-home
@@ -69,6 +70,14 @@ required() {
 # ~/… against the Mac user's home.
 expand() { case $1 in "~") echo "$HOME" ;; "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
 image() { [ -f "$share/images.env" ] && sed -n 's/^OVERLORD_SERVER_IMAGE=//p' "$share/images.env" | tail -1 || true; }
+# The loopback port of the helper's launchd agent, the one helper-bridge relays to.
+helper_port() {
+  local p
+  p=$(setting OVERLORD_NODE_HELPER_PORT)
+  p=${p:-47821}
+  [[ $p =~ ^[0-9]+$ ]] && [ "$p" -ge 1024 ] && [ "$p" -le 65535 ] || die "OVERLORD_NODE_HELPER_PORT=$p in $conf/config: a port from 1024 to 65535"
+  echo "$p"
+}
 hub_route() {
   local r
   r=$(setting OVERLORD_NODE_HUB_ROUTE)
@@ -193,7 +202,8 @@ write_env() {
     echo "OVERLORD_NODE_HOSTNAME=$hostname"
     echo "OVERLORD_NODE_HOST_HOME=$home"
     echo "OVERLORD_NODE_HOME=$replicas"
-    echo "OVERLORD_MAC_HELPER_DIR=$helper_dir"
+    echo "OVERLORD_MAC_HELPER_PORT=$(helper_port)"
+    echo "OVERLORD_MAC_HELPER_TOKEN_FILE=$token_file"
     echo "OVERLORD_MAC_UPGRADE_DIR=$upgrade"
     echo "OVERLORD_NODE_SECRETIVE_SOCKET=$secretive"
     echo "OVERLORD_NODE_SOCKS_PORT=$(setting OVERLORD_NODE_SOCKS_PORT | sed 's/^$/1057/')"
@@ -228,7 +238,9 @@ up() {
   [ -n "$img" ] || die "no $share/images.env: \`overlord-mac-node pull <tag>\` first"
   write_env
   grep -q '^HUB_HOST=.' "$share/node.env" || die "no hub in $share/node.env: \`overlord-mac-node join <central> <code>\` first"
-  [ -S "$helper_dir/helper.sock" ] || die "no helper socket at $helper_dir/helper.sock: \`overlord-mac-node install\` first"
+  ensure_token
+  ensure_helper_agent
+  nc -z 127.0.0.1 "$(helper_port)" 2>/dev/null || die "nothing listens on 127.0.0.1:$(helper_port), the helper's port: \`overlord-mac-node install\` first"
   local secretive
   secretive=$(sed -n 's/^OVERLORD_NODE_SECRETIVE_SOCKET=//p' "$share/node.env")
   [ -S "$secretive" ] || die "no Secretive socket at $secretive (OVERLORD_NODE_SECRETIVE_SOCKET in $conf/config)"
@@ -262,7 +274,8 @@ wait_version() {
 upgrade() {
   local tag=${1:?upgrade <vX.Y.Z|latest>}
   pull "$tag"
-  up
+  # The script pull just installed: its `up` matches the compose.yml and the helper's files it put in place.
+  "$self" up
   wait_version "$tag"
 }
 
@@ -360,11 +373,43 @@ render() {
   xml_home=$(printf '%s' "$HOME" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
   [[ $HOME != *"|"* ]] || die "a home path with | is not supported"
   sed -e "s|@SHARE@|${xml_home}${share#$HOME}|g" \
-    -e "s|@SOCKET@|${xml_home}${helper_dir#$HOME}/helper.sock|g" \
+    -e "s|@PORT@|$(helper_port)|g" \
+    -e "s|@TOKEN@|${xml_home}${token_file#$HOME}|g" \
     -e "s|@QUEUE@|${xml_home}${upgrade#$HOME}/queue|g" \
     -e "s|@LOG@|${xml_home}${state#$HOME}/follow.log|g" \
     -e "s|@PATH@|${xml_home}/${agent_path}|g" "$1" >"$2.new"
   mv -f "$2.new" "$2"
+}
+
+# ensure_token: the helper's token, once. 64 hex digits, in a file the Mac's other users cannot reach ($conf is 0700)
+# and the node's container reads through its bind mount (OrbStack shows the Mac user's files as the reading user's).
+# Never rewritten in place: the container's mount follows the file, not its name.
+ensure_token() {
+  [ "$(tr -d '\n' 2>/dev/null <"$token_file" | wc -c | tr -d ' ')" -ge 32 ] && return 0
+  mkdir -p "$conf"
+  chmod 0700 "$conf"
+  (umask 077 && od -An -tx1 -N32 /dev/urandom | tr -d ' \n' >"$token_file.new")
+  [ "$(wc -c <"$token_file.new" | tr -d ' ')" = 64 ] || die "could not write a token to $token_file.new"
+  mv -f "$token_file.new" "$token_file"
+  say "wrote the helper's token: $token_file"
+}
+
+# ensure_helper_agent: the helper's LaunchAgent as this release renders it, loaded (again when it changed).
+ensure_helper_agent() {
+  local agents=$HOME/Library/LaunchAgents domain plist
+  domain=gui/$(id -u)
+  plist=$agents/$helper_label.plist
+  [ -f "$share/$helper_label.plist.in" ] || return 0
+  mkdir -p "$agents" "$state"
+  render "$share/$helper_label.plist.in" "$state/$helper_label.plist"
+  if ! cmp -s "$state/$helper_label.plist" "$plist" || ! launchctl print "$domain/$helper_label" >/dev/null 2>&1; then
+    mv -f "$state/$helper_label.plist" "$plist"
+    launchctl bootout "$domain/$helper_label" 2>/dev/null || true
+    launchctl bootstrap "$domain" "$plist"
+    say "loaded $helper_label"
+  else
+    rm -f "$state/$helper_label.plist"
+  fi
 }
 
 install() {
@@ -372,8 +417,8 @@ install() {
   domain=gui/$(id -u)
   [ -f "$conf/config" ] || die "no $conf/config (docs/plans/2026-12-15-mac-node-compose-runbook.md)"
   [ -x "$share/overlord-mac-helper" ] || die "no $share/overlord-mac-helper: \`overlord-mac-node pull <tag>\` first"
-  mkdir -p "$agents" "$helper_dir" "$state" "$upgrade/queue"
-  chmod 0700 "$helper_dir"
+  mkdir -p "$agents" "$state" "$upgrade/queue"
+  ensure_token
   for label in "$helper_label" "$follow_label"; do
     render "$share/$label.plist.in" "$agents/$label.plist"
     launchctl bootout "$domain/$label" 2>/dev/null || true

@@ -1,7 +1,9 @@
 //! The machine's half of a grant: the user's approval, the native password prompt and the stored master password
 //! ([`VaultPlatform`]). [`MacHelper`] reaches the Mac's helper (docker/server/mac-node/overlord-mac-helper.swift), a
 //! socket-activated launch agent, over the Unix socket `$OVERLORD_NODE_HELPER_SOCKET` ([`HELPER_SOCKET`]; wire in
-//! [`MacHelper::run`]). Without that socket, and in every test process, [`NoHelper`] grants nothing. The same helper
+//! [`MacHelper::run`]), each request carrying the token of the file `$OVERLORD_NODE_HELPER_TOKEN_FILE` ([`HELPER_TOKEN`]):
+//! the socket's relay reaches a loopback port on the Mac that any local process could open, and the token is what
+//! keeps an approval's secret for this node alone. Without that socket, and in every test process, [`NoHelper`] grants nothing. The same helper
 //! draws the node's local confirm of a command ([`crate::node::local_approval`]).
 
 use std::fmt;
@@ -23,8 +25,10 @@ pub type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The setting naming the Unix socket of the Mac's helper, for a node in a container on that Mac.
 pub const HELPER_SOCKET: &str = "OVERLORD_NODE_HELPER_SOCKET";
+/// The setting naming the file that holds the helper's token, which each request carries.
+pub const HELPER_TOKEN: &str = "OVERLORD_NODE_HELPER_TOKEN_FILE";
 /// The first line of each request on [`HELPER_SOCKET`].
-const SOCKET_MAGIC: &str = "overlord-mac-helper/1";
+const SOCKET_MAGIC: &str = "overlord-mac-helper/2";
 /// The most a socket answer may hold: a secret, a prompt's text, an error.
 const SOCKET_ANSWER_MAX: u64 = 1 << 20;
 /// How long past its own `--timeout` the helper gets before the node kills it.
@@ -127,6 +131,7 @@ pub fn for_node(env: &Env) -> std::sync::Arc<dyn VaultPlatform> {
 #[derive(Debug, Clone)]
 pub struct MacHelper {
     socket: PathBuf,
+    token: PathBuf,
 }
 
 /// One finished helper run.
@@ -137,19 +142,31 @@ pub(crate) struct HelperRun {
 }
 
 impl MacHelper {
-    /// The node's helper: the socket [`HELPER_SOCKET`] names. Never in a test process (`$OVERLORD_UNDER_TEST`, or a
+    /// The node's helper: the socket [`HELPER_SOCKET`] names, with the token of the file [`HELPER_TOKEN`] names. Never in a test process (`$OVERLORD_UNDER_TEST`, or a
     /// unit test): a test never draws a prompt nor reads the Mac's Keychain.
     pub(crate) fn for_node(env: &Env) -> Option<MacHelper> {
         if cfg!(test) || env.get(TEST_MARK).is_some() {
             return None;
         }
         let socket = env.get(HELPER_SOCKET).filter(|s| !s.is_empty())?;
-        Some(MacHelper::at_socket(PathBuf::from(socket)))
+        let Some(token) = env.get(HELPER_TOKEN).filter(|s| !s.is_empty()) else {
+            tracing::warn!(
+                "node vault: {HELPER_SOCKET} is set but {HELPER_TOKEN} is not: no helper"
+            );
+            return None;
+        };
+        Some(MacHelper::at_socket(
+            PathBuf::from(socket),
+            PathBuf::from(token),
+        ))
     }
 
-    /// The helper behind the Unix socket `path`.
-    pub(crate) fn at_socket(path: PathBuf) -> MacHelper {
-        MacHelper { socket: path }
+    /// The helper behind the Unix socket `path`, each request carrying the token in the file `token`.
+    pub(crate) fn at_socket(path: PathBuf, token: PathBuf) -> MacHelper {
+        MacHelper {
+            socket: path,
+            token,
+        }
     }
 
     /// Run the helper with `args`, `stdin` on its stdin (a secret, or a text too long or too private for argv);
@@ -161,25 +178,37 @@ impl MacHelper {
         within: Duration,
     ) -> Option<HelperRun> {
         let path = &self.socket;
-        let ran = tokio::time::timeout(within + HELPER_GRACE, run_socket(path, args, stdin))
-            .await
-            .ok()?;
+        let ran = tokio::time::timeout(
+            within + HELPER_GRACE,
+            run_socket(path, &self.token, args, stdin),
+        )
+        .await
+        .ok()?;
         ran.map_err(|e| tracing::warn!("node vault: the helper at {}: {e}", path.display()))
             .ok()
     }
 }
 
-/// One run over the helper's socket: the request (the magic line, the argument count, each argument in base64, then
-/// `stdin` and the end of the write side), and the answer (the exit code, stdout in base64, stderr in base64).
+/// One run over the helper's socket: the request (the magic line, the token, the argument count, each argument in
+/// base64, then `stdin` and the end of the write side), and the answer (the exit code, stdout in base64, stderr in
+/// base64). The token is read from `token` at each run, so a new token needs no restart.
 async fn run_socket(
     path: &std::path::Path,
+    token: &std::path::Path,
     args: &[&str],
     stdin: Option<&[u8]>,
 ) -> Result<HelperRun, String> {
+    let token = tokio::fs::read_to_string(token)
+        .await
+        .map_err(|e| format!("no token at {}: {e}", token.display()))?;
+    let token = token.trim();
+    if token.is_empty() || token.contains(char::is_whitespace) {
+        return Err("the token file holds no single-line token".to_owned());
+    }
     let mut stream = tokio::net::UnixStream::connect(path)
         .await
         .map_err(|e| format!("no connection: {e}"))?;
-    let mut request = format!("{SOCKET_MAGIC}\n{}\n", args.len());
+    let mut request = format!("{SOCKET_MAGIC}\n{token}\n{}\n", args.len());
     for arg in args {
         request.push_str(&BASE64.encode(arg));
         request.push('\n');

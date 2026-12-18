@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -58,11 +59,20 @@ function env(extra: Record<string, string> = {}): Record<string, string> {
   return { HOME: home, PATH: `${bin}:/usr/bin:/bin`, TMPDIR: home, ...extra };
 }
 
+/** The Mac's helper token, as `overlord-mac-node install` writes it. */
+const TOKEN = "0123456789abcdef".repeat(4);
+function writeToken(): void {
+  const conf = join(home, ".config/overlord-mac-node");
+  mkdirSync(conf, { recursive: true });
+  writeFileSync(join(conf, "helper.token"), `${TOKEN}\n`);
+}
+
 const b64 = (s: string): string => Buffer.from(s).toString("base64");
 const unb64 = (s: string): string => Buffer.from(s, "base64").toString();
 
 /** One connection: the raw request bytes in, the three response lines out. */
 function call(request: string, extra: Record<string, string> = {}) {
+  if (!existsSync(join(home, ".config/overlord-mac-node/helper.token"))) writeToken();
   const run = spawnSync("bash", [WRAPPER], { env: env(extra), input: request, timeout: 20_000 });
   expect(run.status).toBe(0);
   const lines = run.stdout.toString().split("\n");
@@ -71,8 +81,8 @@ function call(request: string, extra: Record<string, string> = {}) {
   return { code: Number(lines[0]), stderr: unb64(lines[2] ?? ""), stdout: unb64(lines[1] ?? "") };
 }
 
-function request(args: readonly string[], stdin = ""): string {
-  return `overlord-mac-helper/1\n${args.length}\n${args.map((a) => `${b64(a)}\n`).join("")}${stdin}`;
+function request(args: readonly string[], stdin = "", token = TOKEN): string {
+  return `overlord-mac-helper/2\n${token}\n${args.length}\n${args.map((a) => `${b64(a)}\n`).join("")}${stdin}`;
 }
 
 const compiles = (): number =>
@@ -109,17 +119,31 @@ describe("overlord-mac-helper", () => {
 
   it.each([
     ["an unknown subcommand", request(["rm", "-rf"]), "unknown subcommand"],
-    ["a bad magic line", "overlord-mac-helper/2\n1\nY2hlY2s=\n", "not an overlord-mac-helper/1"],
-    ["no arguments", "overlord-mac-helper/1\n0\n", "not 1 to 16"],
+    ["a version 1 request (no token)", "overlord-mac-helper/1\n1\nY2hlY2s=\n", "not an overlord-mac-helper/2"],
+    ["no token", "overlord-mac-helper/2\n", "no token"],
+    ["a wrong token", request(["check"], "", "f".repeat(64)), "token is not this Mac's"],
+    ["an empty token", request(["check"], "", ""), "token is not this Mac's"],
+    ["the token's prefix", request(["check"], "", TOKEN.slice(0, 63)), "token is not this Mac's"],
+    ["no arguments", `overlord-mac-helper/2\n${TOKEN}\n0\n`, "not 1 to 16"],
     ["17 arguments", request(["check", ...Array(16).fill("x")]), "not 1 to 16"],
-    ["a non-numeric count", "overlord-mac-helper/1\n1x\nY2hlY2s=\n", "not 1 to 16"],
-    ["an argument that is not base64", "overlord-mac-helper/1\n1\nch eck\n", "not base64"],
-    ["a missing argument", "overlord-mac-helper/1\n2\nY2hlY2s=\n", "missing"],
+    ["a non-numeric count", `overlord-mac-helper/2\n${TOKEN}\n1x\nY2hlY2s=\n`, "not 1 to 16"],
+    ["an argument that is not base64", `overlord-mac-helper/2\n${TOKEN}\n1\nch eck\n`, "not base64"],
+    ["a missing argument", `overlord-mac-helper/2\n${TOKEN}\n2\nY2hlY2s=\n`, "missing"],
   ])("refuses %s with 64, running nothing", (_, req, why) => {
     const r = call(req);
     expect(r.code).toBe(64);
     expect(r.stdout).toBe("");
     expect(r.stderr).toContain(why);
+    expect(compiles()).toBe(0);
+  });
+
+  it("refuses every request while the Mac has no token, running nothing", () => {
+    const conf = join(home, ".config/overlord-mac-node");
+    mkdirSync(conf, { recursive: true });
+    writeFileSync(join(conf, "helper.token"), "\n");
+    const r = call(request(["check"], "", ""));
+    expect(r.code).toBe(64);
+    expect(r.stderr).toContain("no token");
     expect(compiles()).toBe(0);
   });
 
@@ -176,7 +200,13 @@ describe("overlord-mac-node up", () => {
     // This release's compose.yml, which `pull` installs (the route tests run against the real file).
     writeFileSync(join(share(), "compose.yml"), readFileSync(join(DIR, "compose.yml")));
     socket(secretive);
-    socket(join(home, ".local/state/overlord-mac-helper/helper.sock"));
+    // The helper's agent: loaded, its port open (fake launchctl, nc).
+    script("launchctl", `echo "$@" >>"$HOME/launchctl.log"`);
+    script("nc", `[ "$*" = "-z 127.0.0.1 47821" ]`);
+    writeFileSync(
+      join(share(), "io.spare-cycles.overlord.mac-helper.plist.in"),
+      readFileSync(join(DIR, "io.spare-cycles.overlord.mac-helper.plist.in")),
+    );
   }
 
   const up = () => spawnSync("bash", [NODE, "up"], { env: env(), timeout: 20_000 });
@@ -189,6 +219,33 @@ describe("overlord-mac-node up", () => {
     expect(nodeEnv()).toContain("HUB_HOST=hub.tail.example\nHUB_PORT=8080\nHUB_ADDR=127.0.0.1\n");
     expect(composeUps()).toHaveLength(1);
     expect(composeUps()[0]).toEndWith("up -d --remove-orphans");
+  });
+
+  it("writes the helper's token once, loads the helper's agent on its port, and hands both to compose", () => {
+    joined("");
+    expect(up().status).toBe(0);
+    const tokenPath = join(home, ".config/overlord-mac-node/helper.token");
+    const token = readFileSync(tokenPath, "utf8");
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(statSync(join(home, ".config/overlord-mac-node")).mode & 0o777).toBe(0o700);
+    expect(nodeEnv()).toContain(`OVERLORD_MAC_HELPER_PORT=47821\nOVERLORD_MAC_HELPER_TOKEN_FILE=${tokenPath}\n`);
+    const plist = readFileSync(join(home, "Library/LaunchAgents/io.spare-cycles.overlord.mac-helper.plist"), "utf8");
+    expect(plist).toContain("<string>127.0.0.1</string>");
+    expect(plist).toContain("<string>47821</string>");
+    expect(plist).toContain(`<string>${tokenPath}</string>`);
+    expect(readFileSync(join(home, "launchctl.log"), "utf8")).toContain("bootstrap");
+    // A second `up` keeps the token: the node's container mounts that file.
+    expect(up().status).toBe(0);
+    expect(readFileSync(tokenPath, "utf8")).toBe(token);
+  });
+
+  it("stops before compose when nothing listens on the helper's port", () => {
+    joined("");
+    script("nc", "exit 1");
+    const run = up();
+    expect(run.status).toBe(1);
+    expect(run.stderr.toString()).toContain("127.0.0.1:47821");
+    expect(composeUps()).toHaveLength(0);
   });
 
   it("direct: the hub at the address the Mac resolves, hub-forward scaled to 0", () => {
