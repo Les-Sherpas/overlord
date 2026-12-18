@@ -301,9 +301,11 @@ async fn a_called_slot_whose_ecluse_file_cannot_be_read_is_not_merged_until_it_i
     let mut pass = SlotsPass::new(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
     assert_eq!(merges(&fx), Vec::<String>::new(), "fail closed");
-    assert_eq!(
-        merge_slot_now(&fx).note.as_deref(),
-        Some("landing: waiting to read whether écluse lands this repository")
+    let note = merge_slot_now(&fx).note.unwrap_or_default();
+    assert!(
+        note.starts_with("landing: failed: ")
+            && note.contains("whether écluse lands it is unknown"),
+        "{note}"
     );
 
     fx.no_ecluse_file();

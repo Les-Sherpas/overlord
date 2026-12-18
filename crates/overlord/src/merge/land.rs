@@ -639,15 +639,7 @@ async fn land(
             );
         }
         Ok(_) => {}
-        Err(e) => {
-            note_step(
-                &s.db(),
-                &t,
-                "waiting to read whether écluse lands this repository",
-                now,
-            )?;
-            return Err(e);
-        }
+        Err(e) => return Err(e),
     }
     let auth = repo_auth(&s.db, exec, &s.github, key, &t.repo).await?;
     let (view, behind) = read_land_pr(exec, &auth, &t, pr, updated_this_call).await?;
