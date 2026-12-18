@@ -14,10 +14,10 @@ default:
 test:
     #!/usr/bin/env bash
     set -euo pipefail
-    # A test reads only the environment it builds: an agent session's own OVERLORD_* and NTFY_* never reach the suite.
-    while read -r name; do unset "$name"; done < <(compgen -e | grep -E '^(OVERLORD|NTFY)_' || true)
+    # A test reads only the environment it builds: the isolated-env wrapper (also .config/nextest.toml's) gives each test
+    # process a throwaway home and drops the caller's OVERLORD_*, NTFY_*, OMP_* and PI_*.
     status=0
-    cargo llvm-cov nextest --locked --workspace --no-fail-fast --no-report || status=$?
+    scripts/ci/isolated-env.sh cargo llvm-cov nextest --locked --workspace --no-fail-fast --no-report || status=$?
     just --justfile "{{justfile()}}" coverage-extension || status=$?
     bun test "{{justfile_directory()}}/scripts" || status=$?
     bun test "{{justfile_directory()}}/plugin-sdk" || status=$?
@@ -43,11 +43,11 @@ coverage-extension:
 coverage:
     #!/usr/bin/env bash
     set -uo pipefail
-    # A test reads only the environment it builds: an agent session's own OVERLORD_* and NTFY_* never reach the suite.
-    while read -r name; do unset "$name"; done < <(compgen -e | grep -E '^(OVERLORD|NTFY)_' || true)
+    # A test reads only the environment it builds: the isolated-env wrapper (also .config/nextest.toml's) gives each test
+    # process a throwaway home and drops the caller's OVERLORD_*, NTFY_*, OMP_* and PI_*.
     mkdir -p target/coverage
     status=0
-    cargo llvm-cov nextest --locked --workspace --no-fail-fast --no-report || exit $?
+    scripts/ci/isolated-env.sh cargo llvm-cov nextest --locked --workspace --no-fail-fast --no-report || exit $?
     just --justfile "{{justfile()}}" coverage-rust-report || status=1
     (cd web && bun install --frozen-lockfile >/dev/null && bun run coverage) || status=1
     bun scripts/coverage-table.ts web web/coverage/coverage-summary.json {{cov_floor}} --save target/coverage/web.json || status=1
@@ -55,6 +55,10 @@ coverage:
     echo
     bun scripts/coverage-table.ts combined {{cov_floor}} target/coverage/rust.json target/coverage/web.json target/coverage/extension.json || status=1
     exit "$status"
+
+[doc("Mutation testing of the Rust workspace with cargo-mutants (.cargo/mutants.toml), every mutant's tests in a throwaway home; extra cargo-mutants arguments go through, e.g. `just mutants --file crates/overlord-core/src/env.rs`")]
+mutants *args:
+    scripts/ci/isolated-env.sh cargo mutants {{args}}
 
 [doc("Regenerate plugin-sdk's types and schema copies from contract/plugin/v1; `just test` fails on drift")]
 plugin-sdk-gen:
@@ -91,20 +95,20 @@ leaks base="origin/main":
 
 [doc("Write the root openapi.json the routes generate (utoipa, crates/overlord/src/api/openapi.rs); `just test` fails on drift")]
 openapi:
-    OVERLORD_OPENAPI_BLESS=1 cargo test --locked -p overlord --lib tests::api_openapi::committed_openapi_is_the_generated_document
+    scripts/ci/isolated-env.sh env OVERLORD_OPENAPI_BLESS=1 cargo test --locked -p overlord --lib tests::api_openapi::committed_openapi_is_the_generated_document
 
 [doc("Write the plugin contract's JSON Schemas (contract/plugin/v1/) the manifest and bridge types generate; `just test` fails on drift")]
 plugin-schemas:
-    OVERLORD_PLUGIN_SCHEMA_BLESS=1 cargo test --locked -p overlord --lib tests::plugins::the_committed
+    scripts/ci/isolated-env.sh env OVERLORD_PLUGIN_SCHEMA_BLESS=1 cargo test --locked -p overlord --lib tests::plugins::the_committed
 
 [doc("Write the node protocol's JSON Schemas (contract/node/v1/) the overlord-node-proto types generate, then its TypeScript types (packages/api/src/node/frame.gen.ts); `just test` fails on drift")]
 node-schemas:
-    OVERLORD_NODE_SCHEMA_BLESS=1 cargo test --locked -p overlord-node-proto --lib tests::the_committed_schemas
+    scripts/ci/isolated-env.sh env OVERLORD_NODE_SCHEMA_BLESS=1 cargo test --locked -p overlord-node-proto --lib tests::the_committed_schemas
     bun scripts/gen-node-types.ts --write
 
 [doc("Write the task-link notice's JSON Schema (contract/task-link/v2/notice.schema.json) TaskLinkNotice generates; `just test` fails on drift")]
 task-link-schema:
-    OVERLORD_TASK_LINK_SCHEMA_BLESS=1 cargo test --locked -p overlord --lib merge::link_notice::tests::the_committed_schema
+    scripts/ci/isolated-env.sh env OVERLORD_TASK_LINK_SCHEMA_BLESS=1 cargo test --locked -p overlord --lib merge::link_notice::tests::the_committed_schema
 
 [doc("Pin Vigie's OpenAPI document as crates/overlord/tests/fixtures/vigie-openapi.json, from SOURCE (a file, a URL, or by default the openapi.json of the Les-Sherpas/vigie release packaging/pins.lock pins), then hold the forwarded routes to it; refresh vigie-answers.json beside it when a route's answer changed")]
 vigie-contract source="":

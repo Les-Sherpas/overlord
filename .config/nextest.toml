@@ -1,3 +1,6 @@
+# Wrapper scripts (the isolated-env one below) are still experimental in nextest.
+experimental = ["wrapper-scripts"]
+
 [profile.default]
 # A test that hangs (a handler that never answers, a real sleep) is killed instead of blocking the run. Unit tests take
 # milliseconds; the 5 s period flags a slow one, the kill at 60 s leaves room for a loaded host.
@@ -7,3 +10,12 @@ slow-timeout = { period = "5s", terminate-after = 12 }
 # Explicit: the slow-timeout above is inherited, so a new test that only passes under a slower bound fails here too.
 inherits = "default"
 fail-fast = false
+
+# Every test process runs in a throwaway home (HOME, XDG_*, TMPDIR) with no OVERLORD_*, NTFY_*, OMP_* or PI_* variable,
+# whoever calls nextest (just test, cargo mutants, a hand-typed `cargo nextest run`). See scripts/ci/isolated-env.sh.
+[scripts.wrapper.isolated-env]
+command = { command-line = "scripts/ci/isolated-env.sh", relative-to = "workspace-root" }
+
+[[profile.default.scripts]]
+filter = "all()"
+run-wrapper = "isolated-env"
