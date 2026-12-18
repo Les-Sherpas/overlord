@@ -1,7 +1,7 @@
 /* The kit: the components the dashboard's cards and every plugin screen draw with, in one stylesheet. The web app
    imports it (`index.css`) and its React atoms render these classes; overlordd serves it to each plugin frame inside
    `_overlord/plugin.css` (`scripts/plugin-kit.ts`). Values are tokens only: `--<colour>`, `--text-<step>`,
-   `--spacing`, `--radius-<step>`, `--font-mono`. `data-tone` picks a status colour: `default`, `secondary`, `outline`,
+   `--spacing`, `--radius-<step>`, `--font-mono`. `data-tone` picks a status colour (on a status line `ok`, `warn`, `destructive`; on a row's facts `ok`, `destructive`): `default`, `secondary`, `outline`,
    `ghost`, `link`, `accent`, `ok`, `warn`, `info`, `destructive`, `purple` on a badge; `ok`, `warn`, `info`,
    `destructive`, `primary`, `subtle` on a bar part or a swatch. Utilities (the app's Tailwind layer) override it. */
 
@@ -95,6 +95,26 @@
     color: var(--muted-foreground);
     font-size: var(--text-xs);
     line-height: var(--text-xs--line-height);
+  }
+
+  .ov-stat[data-tone="ok"] {
+    color: var(--ok);
+  }
+
+  .ov-stat[data-tone="warn"] {
+    color: var(--warn);
+  }
+
+  .ov-stat[data-tone="destructive"] {
+    color: var(--destructive);
+  }
+
+  .ov-row-meta[data-tone="ok"] {
+    color: var(--ok);
+  }
+
+  .ov-row-meta[data-tone="destructive"] {
+    color: var(--destructive);
   }
 
   .ov-stat-count {
