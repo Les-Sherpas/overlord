@@ -52,7 +52,9 @@ function isTheme(value: unknown): value is PluginThemeTokens {
   const { colours, fonts, scheme } = value;
   const text_scale = "text_scale" in value ? value.text_scale : undefined;
   return (
-    (text_scale === undefined || text_scale === null || (typeof text_scale === "number" && text_scale > 0)) &&
+    (text_scale === undefined ||
+      text_scale === null ||
+      (typeof text_scale === "number" && text_scale > 0)) &&
     typeof colours === "object" &&
     colours !== null &&
     Object.values(colours).every((colour) => typeof colour === "string") &&
