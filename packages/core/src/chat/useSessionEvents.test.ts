@@ -6,6 +6,7 @@ import { testPlatform } from "@overlord/api/testing/platform";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StringStore } from "../stringStore";
+import { type ConversationCache, createConversationCache } from "./conversationCache";
 import { createTranscriptDepths, type TranscriptDepths } from "./transcriptDepth";
 import { useSessionEvents } from "./useSessionEvents";
 
@@ -77,11 +78,13 @@ function servePages(pages: () => number) {
 let streams = fakeEventStreams();
 let tab = memoryStore();
 let depths: TranscriptDepths = createTranscriptDepths(tab);
+let conversations: ConversationCache = createConversationCache(4);
 
 beforeEach(() => {
   streams = fakeEventStreams();
   tab = memoryStore();
   depths = createTranscriptDepths(tab);
+  conversations = createConversationCache(4);
   setPlatform(testPlatform({ openEventStream: streams.openEventStream }));
   serve({
     "GET /api/sessions/:id/transcript": () => ({
@@ -125,7 +128,7 @@ describe("useSessionEvents", () => {
   });
 
   it("reads the transcript again and joins anew after a reset", async () => {
-    renderHook(() => useSessionEvents("Ann", "workspace", depths));
+    renderHook(() => useSessionEvents("Ann", "workspace", { conversations, depths }));
     await waitFor(() => expect(streams.all).toHaveLength(1));
     const first = streams.all[0];
     act(() =>
@@ -346,10 +349,10 @@ describe("useSessionEvents", () => {
       expect(result.current.history).toMatchObject({ above: 10, more: true });
     });
 
-    it("is read again after another session and back, and no further than the user loaded", async () => {
+    it("stays drawn after another session and back, reading only what came after it", async () => {
       const calls = servePages(() => 3);
       const { result, rerender } = renderHook(
-        ({ session }) => useSessionEvents(session, "workspace", depths),
+        ({ session }) => useSessionEvents(session, "workspace", { conversations, depths }),
         { initialProps: { session: "Ann" } },
       );
       await waitFor(() => expect(result.current.state.entries).toHaveLength(1));
@@ -365,10 +368,10 @@ describe("useSessionEvents", () => {
         ["Ann", "latest"],
         ["Ann", "200:20:e2"],
         ["Bob", "latest"],
-        ["Ann", "latest"],
-        ["Ann", "200:20:e2"],
+        ["Ann", "300:30:e3"],
       ]);
-      expect(result.current.history).toMatchObject({ above: 10, loading: false, more: true });
+      await waitFor(() => expect(streams.last().url).toContain("after=300%3A30%3Ae3"));
+      expect(texts(result.current.state.entries)).toEqual(["message 2", "message 3"]);
     });
 
     it("is read again after a reload from the tab's store, down to the same line of a file that grew since", async () => {
@@ -381,7 +384,11 @@ describe("useSessionEvents", () => {
       first.unmount();
       pages = 5;
       calls.length = 0;
-      const reloaded = createTranscriptDepths(tab);
+      // A reload: the tab's store stays, the page's conversations go.
+      const reloaded = {
+        conversations: createConversationCache(4),
+        depths: createTranscriptDepths(tab),
+      };
       const { result } = renderHook(() => useSessionEvents("Ann", "workspace", reloaded));
       await waitFor(() =>
         expect(texts(result.current.state.entries)).toEqual([
@@ -455,7 +462,7 @@ describe("useSessionEvents", () => {
   });
 
   it("waits longer before each join that a reset ends at once, so a stream that keeps resetting is not reread in a loop", async () => {
-    renderHook(() => useSessionEvents("Ann", "workspace", depths));
+    renderHook(() => useSessionEvents("Ann", "workspace", { conversations, depths }));
     await waitFor(() => expect(streams.all).toHaveLength(1));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const frame = JSON.stringify({ reason: "closed", type: "reset" });
@@ -482,7 +489,7 @@ describe("useSessionEvents", () => {
 
   it("waits for a stopped session to run again instead of rejoining every few seconds", async () => {
     const { rerender } = renderHook(
-      ({ running }) => useSessionEvents("Ann", "workspace", depths, running),
+      ({ running }) => useSessionEvents("Ann", "workspace", { conversations, depths }, running),
       {
         initialProps: { running: false },
       },
@@ -536,7 +543,7 @@ describe("useSessionEvents", () => {
       const calls = serve({ "GET /api/sessions/:id/transcript": unrecorded });
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const { result, rerender } = renderHook(
-        ({ running }) => useSessionEvents("Ann", "workspace", depths, running),
+        ({ running }) => useSessionEvents("Ann", "workspace", { conversations, depths }, running),
         { initialProps: { running: false } },
       );
       await act(() => vi.advanceTimersByTimeAsync(100));
@@ -591,6 +598,56 @@ describe("useSessionEvents", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("draws a conversation it left at once on return, then reads only the entries after the last one it drew", async () => {
+    servePages(() => 3);
+    const first = renderHook(() => useSessionEvents("Ann", "workspace", { conversations, depths }));
+    await waitFor(() => expect(streams.all).toHaveLength(1));
+    act(() => streams.last().emit("entry", JSON.stringify(said(4)), "310:31:e4"));
+    await waitFor(() => expect(first.result.current.state.entries).toHaveLength(2));
+    first.unmount();
+    expect(streams.all[0]?.closed).toBe(true);
+    const reads = serve({
+      "GET /api/sessions/:id/transcript": () => ({
+        ...page(3, 3),
+        above: 31,
+        before: null,
+        entries: [said(5)],
+        next: "320:32:e5",
+      }),
+    });
+    const back = renderHook(() => useSessionEvents("Ann", "workspace", { conversations, depths }));
+    // The first render already holds the conversation, loaded: the chat draws it, never a skeleton.
+    expect(texts(back.result.current.state.entries)).toEqual(["message 3", "message 4"]);
+    expect(back.result.current.loaded).toBe(true);
+    await waitFor(() =>
+      expect(texts(back.result.current.state.entries)).toEqual([
+        "message 3",
+        "message 4",
+        "message 5",
+      ]),
+    );
+    // One read, of what came after the entry the stream last drew; nothing above it.
+    expect(reads.map((c) => c.query["after"] ?? c.query["before"] ?? "latest")).toEqual([
+      "310:31:e4",
+    ]);
+    expect(streams.all[1]?.url).toContain("after=320%3A32%3Ae5");
+  });
+
+  it("reads the conversation whole on return after a reload left it unsettled", async () => {
+    const calls = servePages(() => 3);
+    const first = renderHook(() => useSessionEvents("Ann", "workspace", { conversations, depths }));
+    await waitFor(() => expect(streams.all).toHaveLength(1));
+    act(() => first.result.current.reload());
+    first.unmount();
+    calls.length = 0;
+    const back = renderHook(() => useSessionEvents("Ann", "workspace", { conversations, depths }));
+    expect(back.result.current.loaded).toBe(false);
+    expect(back.result.current.state.entries).toHaveLength(0);
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]?.query).not.toHaveProperty("after");
+    expect(calls[0]?.query).not.toHaveProperty("before");
+  });
+
   it("shows nothing of the previous session while the next one is read", async () => {
     const entry = {
       at: null,
@@ -607,7 +664,7 @@ describe("useSessionEvents", () => {
           : Response.json({ error: "no transcript" }, { status: 404 }),
     });
     const { result, rerender } = renderHook(
-      ({ session }) => useSessionEvents(session, "workspace", depths),
+      ({ session }) => useSessionEvents(session, "workspace", { conversations, depths }),
       {
         initialProps: { session: "Ann" },
       },

@@ -9,6 +9,7 @@ import { sessionNodes } from "../node/sessionNode";
 import { queuedKeys } from "../notes/noteCitation";
 import { chatProfile, profileWord, sessionState } from "../sessions/status";
 import { type Citation, type PendingCitation, withCited } from "./cite";
+import type { ConversationCache } from "./conversationCache";
 import { notReady } from "./notReady";
 import { echoes } from "./outbox";
 import type { TranscriptDepths } from "./transcriptDepth";
@@ -22,12 +23,21 @@ const NO_ASKS: readonly AskJson[] = [];
  * status and its snapshot, what the next message cites, and the writes (prompt, resend, abort, compact, new conversation, queued
  * deliver and remove) with the outbox that draws a sent message before the agent echoes it. `predictions` is the user's
  * choice to see omp's proposed next message (Settings → Reading): off, omp is never asked for one. `depths` keeps how far
- * back the user loaded each conversation; a new conversation forgets it.
+ * back the user loaded each conversation; a new conversation forgets it. `conversations` holds the last few conversations
+ * left, drawn again at once on return.
  */
 export function useSessionChat(
   session: string,
   project: string,
-  { depths, predictions }: { readonly depths: TranscriptDepths; readonly predictions: boolean },
+  {
+    conversations,
+    depths,
+    predictions,
+  }: {
+    readonly conversations: ConversationCache;
+    readonly depths: TranscriptDepths;
+    readonly predictions: boolean;
+  },
 ) {
   const writes = useChatWrites(session, project);
   // What the next message cites; another session's chat starts with none.
@@ -54,7 +64,7 @@ export function useSessionChat(
   const chat = useSessionEvents(
     session,
     project,
-    depths,
+    { conversations, depths },
     status.data === undefined ? undefined : !stopped,
   );
   const prediction = useComposerPrediction(session, project, {
@@ -68,8 +78,9 @@ export function useSessionChat(
   const { prompt: post, startNew: postNew } = writes;
   const startNew = useCallback(() => {
     depths.forget(project, session);
+    conversations.forget(project, session);
     return postNew();
-  }, [depths, project, session, postNew]);
+  }, [conversations, depths, project, session, postNew]);
   // The answer lands on the message the page drew, which shows a refusal with its retry: this never rejects.
   const postSent = useCallback(
     (cid: string, body: PromptBody) =>

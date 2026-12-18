@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
+import { createConversationCache } from "./conversationCache";
 import { createTranscriptDepths } from "./transcriptDepth";
 import { useSessionChat } from "./useSessionChat";
 
@@ -74,6 +75,7 @@ function renderChat(session = "Ann") {
   const wrapper = ({ children }: { readonly children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
   const depths = createTranscriptDepths({ read: () => null, write: () => false });
+  const conversations = createConversationCache(4);
   return renderHook(
     () => useSessionChat(session, "/test/workspace", { depths, predictions: false }),
     { wrapper },

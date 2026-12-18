@@ -38,10 +38,12 @@ function fakeScroller(el: HTMLElement, height: { px: number }) {
   });
 }
 
-function Log({ height }: { readonly height: { px: number } }) {
+type Place = { readonly top: number | null; readonly keep: (top: number | null) => void };
+
+function Log({ height, place }: { readonly height: { px: number }; readonly place?: Place }) {
   const view = useRef<HTMLDivElement | null>(null);
   const content = useRef<HTMLDivElement>(null);
-  const { away, scrollToEnd } = useStickToBottom(view, content);
+  const { away, scrollToEnd } = useStickToBottom(view, content, place);
   return (
     <>
       <div
