@@ -97,6 +97,7 @@ pub fn rgb_of(colour: &str) -> Option<[u8; 3]> {
 }
 
 /// The light-scheme token whose colour is nearest `colour`, as `--name`; none when `colour` is not a plain rgb notation.
+/// Translucent tokens (`rgb(r g b / a)`, like the scrim) are never suggested: a plugin's text or fill is opaque.
 pub fn nearest_token(colour: &str) -> Option<String> {
     let want = rgb_of(colour)?;
     let distance = |have: [u8; 3]| {
@@ -108,6 +109,7 @@ pub fn nearest_token(colour: &str) -> Option<String> {
     kit_theme()
         .light
         .iter()
+        .filter(|(_, value)| !value.contains('/'))
         .filter_map(|(name, value)| Some((name, distance(rgb_of(value)?))))
         .min_by_key(|(name, d)| (*d, name.len()))
         .map(|(name, _)| format!("--{name}"))
