@@ -15,6 +15,7 @@ const BUILTINS: Builtins = {
     starting: false,
     ticket: null,
   },
+  resume: { confirm: fn(), open: false, setOpen: fn() },
   run: fn(),
   tree: { open: false, setOpen: fn() },
 };
