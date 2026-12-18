@@ -65,6 +65,7 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "subject depend"
         | "subject block"
         | "subject block-rule"
+        | "subject clear-rule"
         | "subject show"
         | "subject list"
         // The ticket's own session retitles it when the panel asks (`swarm/aside.rs`); its handler refuses any other.

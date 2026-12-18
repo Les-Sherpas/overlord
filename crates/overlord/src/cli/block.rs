@@ -4,6 +4,8 @@
 //! - `subject block --slug S --case C …` (or `--clear B<id>`): a Blockers card, a named wait, a probe wait or a parked
 //!   card.
 //! - hidden `subject block-rule`: the guard extension's record of a refusal, stdin `{slug, rule, call, reason}`.
+//! - hidden `subject clear-rule`: the guard extension's end of those records, once the session moved on (a tool call
+//!   gated after the refusal succeeded, or its turn ended).
 //!
 //! The holder of S declares for S; the main session, and the user, for any slug.
 
@@ -525,6 +527,30 @@ async fn block_rule(mut ctx: Ctx) -> Result<Output, Error> {
     ))
 }
 
+const CLEAR_RULE_GATE: Gate = Gate {
+    does: "ends a session's refused-call cards",
+    instead: "this verb is the guard extension's; the main session or the user clears a card with `subject block --clear B<id>`",
+};
+
+/// `subject clear-rule`: the calling session moved on past its refusals (a later call succeeded, or its turn ended),
+/// so every open rule card it raised ends, on whichever ticket it raised it.
+async fn clear_rule(mut ctx: Ctx) -> Result<Output, Error> {
+    let now = ctx.clock.now();
+    let k = Keyed::of(&mut ctx)?;
+    let session = require_session(&k.db, &k.key, &CLEAR_RULE_GATE, &k.caller)?;
+    let db = k.db();
+    let mut cleared = Vec::new();
+    for card in blockers::open_all(&db, &k.key)? {
+        if card.kind == BlockerKind::Rule
+            && card.raised_by == session
+            && blockers::clear(&db, &k.key, card.id, &session, "moved-on", now)?
+        {
+            cleared.push(format!("B{}", card.id));
+        }
+    }
+    Ok(Output::Json(json!({ "cleared": cleared })))
+}
+
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("subject depend", Handler::sync(|ctx| depend(&ctx)))?;
     registry.set("subject block", Handler::async_fn(block))?;
@@ -534,6 +560,13 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
         "the guard extension's record of a refused call, an amber card on the session's ticket (stdin: {\"slug\": …, \"rule\": …, \"call\": …, \"reason\": …}; stdout: {\"id\": …, \"new\": …})",
         Vec::new(),
         Handler::async_fn(block_rule),
+    )?;
+    registry.add_hidden(
+        "subject clear-rule",
+        LeafKind::Keyed,
+        "the guard extension's end of the calling session's refused-call cards, once a later call passed or its turn ended (stdout: {\"cleared\": [\"B<id>\", …]})",
+        Vec::new(),
+        Handler::async_fn(clear_rule),
     )
 }
 
@@ -1163,5 +1196,54 @@ mod tests {
             .run();
         assert_eq!(none.code, 0, "{}{}", none.stdout, none.stderr);
         assert!(none.stdout.contains("null"), "{}", none.stdout);
+    }
+
+    fn block_rule_as(s: &Suite, session: &str, rule: &str) {
+        let body = format!(r#"{{"rule":"{rule}","call":"x","reason":"refused"}}"#);
+        let out = verb_support::Cli::new(&s.world)
+            .args(["subject", "block-rule", "--project", KEY])
+            .env("OVERLORD_SESSION", session)
+            .env("OVERLORD_KEY", KEY)
+            .stdin(&body)
+            .run();
+        assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    }
+
+    #[test]
+    fn clear_rule_ends_the_callers_rule_cards_and_leaves_its_waits_and_other_sessions_cards() {
+        let s = Suite::new();
+        block_rule_as(&s, "Ann", "opaque-script");
+        block_rule_as(&s, "Ann", "gh-pr-merge");
+        block_rule_as(&s, "Bob", "opaque-script");
+        let wait = s.verb(
+            "Ann",
+            "block",
+            &["--slug", "ann-work", "--case", "pool-review-done"],
+        );
+        assert_eq!(wait.code, 0, "{}{}", wait.out, wait.err);
+
+        let r = s.verb("Ann", "clear-rule", &[]);
+        assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+        assert_eq!(
+            r.json()["cleared"].as_array().map(Vec::len),
+            Some(2),
+            "{}",
+            r.out
+        );
+
+        let ann = stored_cards(&s, "ann-work");
+        assert_eq!(ann.len(), 1, "{ann:?}");
+        assert_eq!(ann[0].kind, crate::store::blockers::BlockerKind::Wait);
+        let bob = stored_cards(&s, "bob-work");
+        assert_eq!(bob.len(), 1, "{bob:?}");
+        assert_eq!(bob[0].kind, crate::store::blockers::BlockerKind::Rule);
+
+        let again = s.verb("Ann", "clear-rule", &[]);
+        assert_eq!(
+            again.json()["cleared"],
+            serde_json::json!([]),
+            "{}",
+            again.out
+        );
     }
 }

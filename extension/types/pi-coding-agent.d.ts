@@ -68,6 +68,7 @@ declare module "@oh-my-pi/pi-coding-agent" {
 
   export interface ToolCallEvent {
     toolName: string;
+    toolCallId?: string;
     input: unknown;
   }
 
@@ -108,7 +109,7 @@ declare module "@oh-my-pi/pi-coding-agent" {
     ): void;
     on(event: "session_shutdown", handler: () => Promise<void>): void;
     on(
-      event: "session_start" | "session_switch",
+      event: "session_start" | "session_switch" | "agent_end",
       handler: (event: unknown, ctx: ExtensionContext) => Promise<void>,
     ): void;
     on(

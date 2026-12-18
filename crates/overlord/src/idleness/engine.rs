@@ -1,7 +1,8 @@
 //! The engine: one pass, `blockers`, that keeps the Blockers cards and task links true (spec "Named 2c cases", "What
 //! Overlord does per group"). Each round, per workspace:
 //!
-//! 1. a closed ticket's open cards end (`ticket-closed`) and its links resolve, and nobody is woken;
+//! 1. a closed ticket's open cards end (`ticket-closed`) and its links resolve, and nobody is woken; so do the cards of a
+//!    ticket whose session is retired or gone, and the rule cards such a session raised (`session-retired`);
 //! 2. Overlord opens the D3 cards its own `waiting_on` derives (`wait-pr-checks-done`, `wait-pool-review-done`,
 //!    `wait-pr-merged`);
 //! 3. every open built-in `wait` card is decided from facts ([`decide`]); one that ended is cleared and its holder woken;
@@ -34,6 +35,7 @@ use crate::node::offline::ParkReason;
 use crate::notice::{Notice, OVERLORD, UNTRUSTED_NOTE, tell, untrusted};
 use crate::rpc::backend::BoxFuture;
 use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker, ProbeRow};
+use crate::store::sessions::no_record;
 use crate::store::stored::stored_int;
 use crate::store::task_deps;
 use crate::store::task_link_checks::checks_of;
@@ -383,6 +385,7 @@ async fn settle_workspace(
     let closed = |slug: &str| by_slug.get(slug).is_none_or(|t| t.closed.is_some());
 
     close_records_of_closed(s, key, &closed, now)?;
+    close_cards_of_retired(s, key, &by_slug, now)?;
     raise_derived(s, key, &all, now)?;
 
     let open = blockers::open_all(&s.db(), key)?;
@@ -417,6 +420,44 @@ fn close_records_of_closed(
         if closed(&dep.slug) {
             task_deps::resolve(&db, key, &dep.slug, &dep.on_slug, "ticket-closed", now)?;
         }
+    }
+    Ok(())
+}
+
+/// A card ends when the session it stands for is retired or gone: any card of a ticket that session holds, and a rule
+/// card it raised (a refusal records the session's own call, wherever its ticket went since).
+fn close_cards_of_retired(
+    s: &Swarm,
+    key: &str,
+    by_slug: &HashMap<&str, &Ticket>,
+    now: f64,
+) -> Result<(), Error> {
+    let db = s.db();
+    let mut gone: HashMap<String, bool> = HashMap::new();
+    let mut is_gone = |name: &str| -> Result<bool, Error> {
+        if let Some(&g) = gone.get(name) {
+            return Ok(g);
+        }
+        let g = no_record(&db, key, name)?.is_some();
+        gone.insert(name.to_owned(), g);
+        Ok(g)
+    };
+    let mut ended = Vec::new();
+    for card in blockers::open_all(&db, key)? {
+        let holder = by_slug
+            .get(card.slug.as_str())
+            .and_then(|t| t.session.as_deref());
+        let holder_gone = match holder {
+            Some(name) => is_gone(name)?,
+            None => false,
+        };
+        let raiser_gone = card.kind == BlockerKind::Rule && is_gone(&card.raised_by)?;
+        if holder_gone || raiser_gone {
+            ended.push(card.id);
+        }
+    }
+    for id in ended {
+        blockers::clear(&db, key, id, "overlord", "session-retired", now)?;
     }
     Ok(())
 }
@@ -1734,6 +1775,55 @@ mod tests {
             assert_eq!(r.outcome.as_deref(), Some("ticket-closed"));
             assert_eq!(r.cleared_by.as_deref(), Some("overlord"));
         }
+        assert!(fx.sent().is_empty());
+    }
+
+    fn rule_card(fx: &Fixture, slug: &str, raised_by: &str) -> i64 {
+        blockers::raise(
+            &fx.db(),
+            KEY,
+            &NewBlocker {
+                slug,
+                kind: BlockerKind::Rule,
+                name: "opaque-script",
+                target: Some(raised_by),
+                prose: "Refused by rule opaque-script",
+                detail: None,
+                owner: None,
+                raised_by,
+                next_ts: None,
+                every_s: None,
+            },
+            T0,
+        )
+        .unwrap()
+        .0
+    }
+
+    fn retire(fx: &Fixture, name: &str) {
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE sessions SET retired_ts=? WHERE workspace=? AND name=?",
+                params![T0, KEY, name],
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_retired_sessions_cards_end_and_a_live_ones_stay() {
+        let fx = Fixture::new();
+        let held_by_ann = card(&fx, "a", "node-online", Some("laptop"));
+        let ann_rule_on_b = rule_card(&fx, "b", "Ann");
+        let bob_rule = rule_card(&fx, "b", "Bob");
+        retire(&fx, "Ann");
+        round(&fx, &FakeOps::default(), &mut Memory::default(), T0 + 10.0).await;
+        for id in [held_by_ann, ann_rule_on_b] {
+            let r = row(&fx, id);
+            assert_eq!(r.outcome.as_deref(), Some("session-retired"), "{r:?}");
+            assert_eq!(r.cleared_by.as_deref(), Some("overlord"));
+        }
+        assert!(row(&fx, bob_rule).cleared_ts.is_none());
         assert!(fx.sent().is_empty());
     }
 
