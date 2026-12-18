@@ -262,11 +262,52 @@ fn a_repository_that_runs_no_ci_still_refuses_a_head_its_base_requires_a_check_o
     let refused = s.update(slot, &["--ready"]);
     assert_eq!(refused.code, 1, "{}", refused.out);
     assert!(
-        refused.error().contains("no check ran on 1111111"),
+        refused
+            .error()
+            .contains("never reported on 1111111: pr / rust"),
         "{}",
         refused.error()
     );
     assert_eq!(s.slot(slot).state.as_str(), "preparing");
+}
+
+#[test]
+fn a_ci_override_naming_why_covers_a_head_no_check_ran_on_and_is_logged_and_told() {
+    let s = Suite::new();
+    let slot = s.preparing();
+    s.checks(10, &[]);
+    let ready = s.update(
+        slot,
+        &[
+            "--ready",
+            "--ci-override",
+            "no workflow runs on docs/ paths",
+        ],
+    );
+    assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
+    let shown = ready.json();
+    assert_eq!(shown["state"], "ready");
+    assert_eq!(shown["ci_override"], "no workflow runs on docs/ paths");
+    assert_eq!(shown["no_ci"], false);
+    assert_eq!(count_events(&s.db(), KEY, slot, "ci-override").unwrap(), 1);
+    let ci = crate::merge::ci::slot_ci(&s.db(), KEY, slot)
+        .unwrap()
+        .unwrap();
+    assert!(ci.covers_no_checks_on(SHA), "{ci:?}");
+    for who in [ORCH, MAIN] {
+        let told: Vec<String> = s
+            .told_to(who)
+            .into_iter()
+            .filter(|t| t.contains("over its CI"))
+            .collect();
+        assert_eq!(told.len(), 1, "{who}: {told:?}");
+        assert!(
+            told[0].contains("no workflow runs on docs/ paths")
+                && told[0].contains("no check ran on 1111111"),
+            "{who}: {}",
+            told[0]
+        );
+    }
 }
 
 #[test]

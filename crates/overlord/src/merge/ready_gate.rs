@@ -242,8 +242,13 @@ pub async fn read_ready(
             .map_err(Error::internal)??;
     }
     let (reader, repo, base) = (Arc::clone(exec), repo.to_owned(), view.base.clone());
-    let required = tokio::task::spawn_blocking(move || {
-        required_checks(reader.as_ref(), auth.env(), &repo, &base)
+    // Only a head with no check at all asks whether the repository runs CI.
+    let checkless = own_checks(&view.rollup).is_empty();
+    let (required, no_ci) = tokio::task::spawn_blocking(move || {
+        let required = required_checks(reader.as_ref(), auth.env(), &repo, &base)?;
+        let no_ci =
+            checkless && no_ci_on_base(reader.as_ref(), auth.env(), &repo, &base, &required)?;
+        Ok::<_, Error>((required, no_ci))
     })
     .await
     .map_err(Error::internal)??;

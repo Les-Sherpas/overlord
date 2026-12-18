@@ -146,7 +146,10 @@ pub fn slot_line(db: &Db, slot: &Slot, now: f64) -> Result<String, Error> {
         .map_or_else(String::new, |n| format!(" · {n}"));
     let note = match (red_checks_text(db, slot)?, standing_gate_pass(db, slot)?) {
         (Some(red), _) if !note.contains("CI red") => format!("{note} · CI red: {red}"),
-        (_, Some(reason)) => format!("{note} · CI override: {reason}"),
+        (_, Some((kind, reason))) if kind == "ci-override" => {
+            format!("{note} · CI override: {reason}")
+        }
+        (_, Some((_, no_ci))) => format!("{note} · {no_ci}"),
         _ => note,
     };
     let note = match sequenced_text(db, slot)? {
