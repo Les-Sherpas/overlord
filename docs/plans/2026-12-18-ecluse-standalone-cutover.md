@@ -16,6 +16,13 @@ sherpas-infrastructure#905 (ECR `ecluse`, role `ecluse-image-push`, `gke-ecr-pul
   `gh api -X PATCH repos/Les-Sherpas/overlord/check-suites/preferences --input - <<< '{"auto_trigger_checks":[{"app_id":6249984,"setting":false}]}'`
   (repo admin). Rollback: same call with `true`.
 
+Decided after the design: no GitHub approval anywhere. écluse admits on the `queue` label and green checks (v1.0.1,
+ecluse#3); overlord's main keeps 0 required approvals (sherpas-infrastructure#906 closed). Overlord labels a slot once
+it is ready.
+
+Done on 2026-12-18: steps 1 (écluse v1.0.0 then v1.0.1 live, sherpas-gitops#267, #269; timeout 45, #268), 3 (the
+Overlord client, overlord#322, in release 13.8.0) and the check-suite preference of step 0.
+
 ## 1. Release écluse and deploy it behind the switch
 
 1. Loup's go: tag `v1.0.0` on Les-Sherpas/ecluse main (`Cargo.toml` version = tag). `release.yml` pushes
@@ -32,26 +39,23 @@ Rollback: repin gitops to the previous `overlord-ecluse` digest (`sha256:2901b99
 
 Prerequisites: step 1 live; an Overlord release containing the client change (below) deployed on the servers.
 
-1. sherpas-infrastructure#906 (draft): overlord `main: pull requests` ruleset, 1 approval + dismiss stale on push.
-   Admin bypass stays. From here every PR on overlord's main needs an approval on its head; Overlord's App posts it for
-   sessions' PRs (client change), a person for the others.
-2. A PR on Les-Sherpas/overlord adding `.github/ecluse.toml` (the file is the switch):
+1. A PR on Les-Sherpas/overlord adding `.github/ecluse.toml` (the file is the switch):
    ```toml
    label = "queue"
    depth = 3
-   check_timeout_minutes = 25
+   check_timeout_minutes = 45
    queue_checks = ["changes", "rust", "web", "leaks"]
    admission_checks = ["changes", "rust", "web", "leaks"]
    squash = "conventional"
    ```
    It lands through the old path (the repo is still in `merge.ecluse-repos`). Within `discover_seconds` écluse serves the
    file's queue (it overrides the ConfigMap entry) and Overlord's label lane takes over: `merge_call` and the land refuse
-   the repository, a callable slot gets Overlord's App approval and the `queue` label.
-3. Drop `merge.ecluse-repos` and `merge.ecluse-url` for overlord once a label-lane PR has merged (not required: the file
+   the repository, a ready slot gets the `queue` label.
+2. Drop `merge.ecluse-repos` and `merge.ecluse-url` for overlord once a label-lane PR has merged (not required: the file
    wins).
 
 Rollback: delete `.github/ecluse.toml` from main (écluse dequeues the queue's entries and says so; with the ConfigMap
-queue still present the POST lane applies again) and revert sherpas-infrastructure#906.
+queue still present the POST lane applies again).
 
 ## 3. Overlord release with the client side
 
@@ -63,7 +67,7 @@ Rollback: revert the Overlord release; écluse still accepts `POST /v1/entries` 
 ## 4. More repositories (parole, then the product repos)
 
 Per repository: install the App `les-sherpas-ecluse` (selected repositories), an `écluse: updates` ruleset
-(sherpas-infrastructure `ecluse.tf` pattern), a 1-approval PR ruleset, CI on `mq/**` pushes with no path filter, and the
+(sherpas-infrastructure `ecluse.tf` pattern), CI on `mq/**` pushes with no path filter, and the
 file. Check CI fleet capacity first (README "Depth and the CI fleet"). Rollback per repository: delete the file, disable
 the ruleset, uninstall the App.
 
