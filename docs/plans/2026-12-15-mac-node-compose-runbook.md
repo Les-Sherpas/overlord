@@ -257,6 +257,8 @@ by name gets an HTTP 500. The file is the node's omp settings (its agent dir's `
 overwrite one that exists:
 
 ```bash
+mc() { docker compose --project-directory ~/.local/share/overlord-mac-node -f ~/.local/share/overlord-mac-node/compose.yml \
+  --env-file ~/.local/share/overlord-mac-node/node.env --env-file ~/.local/share/overlord-mac-node/images.env "$@"; }
 mc exec -T -u overlord node sh -ec '
   ip=$(getent ahostsv4 host.docker.internal | awk "NR==1{print \$1}")
   curl -fsS "http://$ip:47823/json/version"
