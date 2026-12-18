@@ -26,6 +26,7 @@ Sidebars: `sidebar-before.png`, `sidebar-after.png` (full), `sidebar-after-top.p
 - `ui/alert-dialog`, `dialog`, `sheet`, `input-group` (each renders `Button`/`Input`) atom to molecule; `ui/combobox`, `ui/sidebar` to organism.
 - `ErrorBoundary`, `RouteError`, `ImageThumb` molecule to organism (compose a molecule); `SourceMark` split: `SourceGlyph` atom + `SourceMark` molecule.
 - `page/Gate`, `panel/PanelPage` to templates; `PageHeader`, `PromptDialog` to organisms; `Callout`, `Section` to molecules.
+- Plugin-kit atoms that landed during the audit (`Legend`, `SplitBar`, `StatLine`, `ListRow`) got stories; `ListRow` moved from molecules to atoms (it renders none of our components, its lead is a slot).
 - Generic pieces lifted out of features: `StatusBadge`, `EmptyState` (was `table/TableEmpty`), `NeedsBand`, `QuestionRowShell`, `Age`, `When`, `Fact`, `Field`, `StateTag`, `ModelPicker`, `StripCell`, `LevelBars`, `MeterBar`, `CiteActions`, `DockRow`, `SessionLink`; `WorkspacePage` moved down to `features/workspace` (it imported a feature).
 - Stories that rebuilt the shell by hand (`Frame`, `Home`, `SessionPage`, `HeaderControls`) deleted; `Templates/Shell/ShellLayout` is the one layout `Shell` and the stories both render.
 
@@ -41,7 +42,7 @@ Sidebars: `sidebar-before.png`, `sidebar-after.png` (full), `sidebar-after-top.p
 | `atoms/Age`, `LevelBars`, `StripCell`, `MeterBar`, `Fact` | 3 age renderers, 2 level icons, 2 footer cells, 2 hand-drawn meters, 2 definition cells |
 | `molecules/CopyButton` | 5 copy buttons |
 | `molecules/Banner` | `NotAnswering` / `MainOffline` markup |
-| `molecules/StatStrip` + `StatSegment` | `Pulse` frame, `InboxGlance` |
+| `molecules/StatStrip` on the kit's `atoms/Legend` | `Pulse` frame, `InboxGlance`, the former `StatSegment` (same swatch, count and label as `Legend`) |
 | `molecules/StateTag` | 5 state-tag components |
 | `molecules/Field` | 4 form-field wrappers |
 | `molecules/CiteActions` | `CiteSelection` + `ArtifactCite` |

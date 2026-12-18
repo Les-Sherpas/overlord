@@ -1,7 +1,7 @@
 import type { Vocab } from "@overlord/api/vocab";
 import type { Glance } from "@overlord/core/inbox/glance";
 import { word } from "@overlord/core/vocab";
-import { StatSegment, StatStrip } from "@/components/molecules/StatStrip";
+import { StatStrip } from "@/components/molecules/StatStrip";
 import { plural } from "@/lib/plural";
 
 /**
@@ -27,9 +27,10 @@ export function InboxGlance({ glance, vocab }: { readonly glance: Glance; readon
           </>
         )
       }
-    >
-      <StatSegment count={asking} label="asking you" tone="info" />
-      <StatSegment count={failed} label="failed" tone="destructive" />
-    </StatStrip>
+      parts={[
+        { count: asking, label: "asking you", tone: "info" },
+        { count: failed, label: "failed", tone: "destructive" },
+      ]}
+    />
   );
 }

@@ -1,49 +1,26 @@
 import { cn } from "cn";
-import type { ComponentProps, ReactNode } from "react";
-import { StatusDot } from "@/components/atoms/StatusDot";
+import type { ReactNode } from "react";
+import { Legend } from "@/components/atoms/Legend";
+import type { BarPart } from "@/components/atoms/SplitBar";
 
 /**
- * One class of a tally: a square in its `tone`, the bold count and its word. A class with nothing in it draws nothing.
- * Drawn as an `li`, inside a `StatStrip`.
- */
-export function StatSegment({
-  count,
-  tone,
-  label,
-}: {
-  readonly count: number;
-  readonly tone: NonNullable<ComponentProps<typeof StatusDot>["tone"]>;
-  readonly label: string;
-}) {
-  if (count === 0) {
-    return null;
-  }
-  return (
-    <li className="flex items-center gap-1.5">
-      <StatusDot shape="square" tone={tone} />
-      <span className="font-medium text-foreground tabular-nums">{count}</span>
-      <span>{label}</span>
-    </li>
-  );
-}
-
-/**
- * The line over a table that answers the owner's first question before they read a row: `lead` (how many), the
- * `StatSegment`s of its classes, and an optional `note` after them. `label` names the region. `bare` drops the frame
- * on a phone, so the strip stays one line and the first row stays high.
+ * The line over a table that answers the owner's first question before they read a row: `lead` (how many), then the
+ * classes of the tally as the kit's `Legend` (a part with nothing in it draws nothing), and an optional `note` after
+ * them. `label` names the region. `bare` drops the frame on a phone, so the strip stays one line and the first row
+ * stays high.
  */
 export function StatStrip({
   label,
   lead,
+  parts,
   note,
   bare = false,
-  children,
 }: {
   readonly label: string;
   readonly lead: ReactNode;
+  readonly parts: readonly BarPart[];
   readonly note?: ReactNode;
   readonly bare?: boolean;
-  readonly children: ReactNode;
 }) {
   return (
     <section
@@ -54,9 +31,7 @@ export function StatStrip({
       )}
     >
       <span className="text-foreground tabular-nums">{lead}</span>
-      <ul className={cn("flex flex-wrap items-center gap-x-4 gap-y-1", bare && "max-md:gap-x-3")}>
-        {children}
-      </ul>
+      <Legend parts={parts} />
       {note}
     </section>
   );

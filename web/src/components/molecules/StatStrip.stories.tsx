@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect } from "storybook/test";
-import { StatSegment, StatStrip } from "./StatStrip";
+import { StatStrip } from "./StatStrip";
 
 const meta = {
   title: "Molecules/StatStrip",
@@ -8,14 +8,12 @@ const meta = {
   args: {
     label: "Tasks pulse",
     lead: "5 open tasks",
-    children: (
-      <>
-        <StatSegment count={0} label="down" tone="destructive" />
-        <StatSegment count={2} label="stuck" tone="warn" />
-        <StatSegment count={1} label="asking you" tone="info" />
-        <StatSegment count={2} label="working" tone="ok" />
-      </>
-    ),
+    parts: [
+      { count: 0, label: "down", tone: "destructive" },
+      { count: 2, label: "stuck", tone: "warn" },
+      { count: 1, label: "asking you", tone: "info" },
+      { count: 2, label: "working", tone: "ok" },
+    ],
   },
   parameters: { layout: "padded" },
 } satisfies Meta<typeof StatStrip>;
@@ -30,12 +28,12 @@ export const Default: Story = {
   },
 };
 
-/** A note after the segments, for a calm tally. */
+/** A note after the classes, for a calm tally. */
 export const WithNote: Story = {
   args: {
     lead: "2 open tasks",
     note: <span>nothing is stuck</span>,
-    children: <StatSegment count={2} label="working" tone="ok" />,
+    parts: [{ count: 2, label: "working", tone: "ok" }],
   },
 };
 
