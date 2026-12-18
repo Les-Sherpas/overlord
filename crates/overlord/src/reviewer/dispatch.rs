@@ -7,8 +7,8 @@ use overlord_core::Error;
 use overlord_db::Db;
 
 use super::requests::{
-    ReviewRequest, assign, describe_request, drops_due, due_for_escalation, held_requests,
-    mark_dropped, mark_escalated, settle, take_back,
+    RequestKind, ReviewRequest, assign, describe_request, drops_due, due_for_escalation,
+    held_requests, mark_dropped, mark_escalated, settle, take_back,
 };
 use crate::config::stored::{QUEUE_MINUTES, QUEUE_SETTING};
 use crate::locks::lock;
@@ -75,7 +75,7 @@ async fn tell_drops(db: &Mutex<Db>, key: &str, notify: &dyn Notify) -> Result<Ve
         };
         let replaced = held_requests(&lock(db), key, &reviewer)?
             .iter()
-            .any(|h| h.repo == r.repo && h.pr == r.pr);
+            .any(|h| h.kind == RequestKind::Merge && h.repo == r.repo && h.pr == r.pr);
         if !replaced {
             let what = describe_request(&r);
             let subject = format!("review dropped: {what}");
@@ -118,11 +118,18 @@ async fn escalate_waiting(
     };
     let mut told = Vec::new();
     for (r, waited) in due {
-        let pr = r.pr.unwrap_or(0);
-        let subject = format!(
-            "#{pr} review {} has waited {waited} min: no idle reviewer",
-            r.id
-        );
+        let subject = match r.kind {
+            RequestKind::Condition => format!(
+                "{} review {} has waited {waited} min: no idle reviewer",
+                describe_request(&r),
+                r.id
+            ),
+            RequestKind::Merge => format!(
+                "#{} review {} has waited {waited} min: no idle reviewer",
+                r.pr.unwrap_or(0),
+                r.id
+            ),
+        };
         let body = escalation_body(&r, waited, queue_minutes);
         let notice = Notice {
             tag: "review-queue",
@@ -146,6 +153,16 @@ async fn escalate_waiting(
 }
 
 fn escalation_body(r: &ReviewRequest, waited: i64, queue_minutes: i64) -> String {
+    if r.kind == RequestKind::Condition {
+        return format!(
+            "The condition review `{}` (request {}) has waited {waited} min for a reviewer, past `{QUEUE_SETTING}` \
+             ({queue_minutes} min): every live pool reviewer is held or none is live. The cards waiting on it stay \
+             parked until a reviewer takes it; raise `reviewers.pool_size` for more room, or leave it: the review goes \
+             out as soon as a reviewer frees.",
+            r.probe.as_deref().unwrap_or(&r.slug),
+            r.id
+        );
+    }
     format!(
         "`{}` (request {}, slot `{}`) has waited {waited} min for a reviewer, past `{QUEUE_SETTING}` \
          ({queue_minutes} min): every live pool reviewer is held or none is live. overlordd retries a slot that \

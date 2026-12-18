@@ -140,6 +140,7 @@ pub fn authorize(call: &Call) -> Option<Principal> {
         return Some(match owner {
             TokenOwner::Session { workspace, session } => Principal::Child { session, workspace },
             TokenOwner::User { name } => Principal::User { name },
+            TokenOwner::Condition { workspace } => Principal::Condition { workspace },
         });
     }
     let web = deps.web.as_ref()?;

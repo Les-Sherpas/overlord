@@ -1382,6 +1382,12 @@ END;",
     // call's card: `once` for that exact call (spent by the check it lets through), `minutes` until `expires_ts`,
     // `session` until the session ends. Ended (spent, revoked) rows keep `ended_ts` and `ended_how`.
     &|c: &Connection| c.execute_batch(GUARD_RULE_GRANT),
+    // 119: checkable close conditions (`overlord::conditions`). A condition script runs on a token of its own
+    // (`client_tokens.kind` `condition`: GET on the public API of one workspace, revoked after the run).
+    // A custom condition is reviewed by a pool reviewer before it runs (`probes.state`, its `title`, its `params` as a
+    // JSON array, the reviewer's `reasons`); every probe stored before is `pending` again, so it is reviewed against the
+    // public API too. The review is a pool request of kind `condition` naming its probe (`review_requests.probe`).
+    &conditions_step,
 ];
 
 /// Step 118's table.
@@ -1402,6 +1408,35 @@ const GUARD_RULE_GRANT: &str = "
       CHECK ((scope = 'minutes') = (expires_ts IS NOT NULL))
     );
     CREATE INDEX guard_rule_grant_open ON guard_rule_grant (workspace, session) WHERE ended_ts IS NULL;";
+
+/// Step 119: condition tokens, reviewed custom conditions and condition review requests.
+fn conditions_step(c: &Connection) -> rusqlite::Result<()> {
+    edit_table_sql(
+        c,
+        "client_tokens",
+        "kind IN ('session','user','loup'))",
+        "kind IN ('session','user','loup','condition'))",
+        119,
+    )?;
+    edit_table_sql(
+        c,
+        "review_requests",
+        "kind IN ('merge'))",
+        "kind IN ('merge','condition'))",
+        119,
+    )?;
+    c.execute_batch(
+        "ALTER TABLE review_requests ADD COLUMN probe TEXT;
+         ALTER TABLE probes ADD COLUMN title TEXT NOT NULL DEFAULT '';
+         ALTER TABLE probes ADD COLUMN params TEXT NOT NULL DEFAULT '[]';
+         ALTER TABLE probes ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'
+           CHECK (state IN ('pending','accepted','rejected'));
+         ALTER TABLE probes ADD COLUMN reasons TEXT;
+         ALTER TABLE probes ADD COLUMN reviewed_by TEXT;
+         ALTER TABLE probes ADD COLUMN reviewed_ts REAL;
+         UPDATE probes SET title = name;",
+    )
+}
 
 /// Step 116: a wait of an open ticket that was not released becomes a card (`merged` and a `live` pull request:
 /// `outside-pr-merged`; `node`: `node-online`; `live` sha: `overlord-live`; `main`: a `parked` card the workspace's main

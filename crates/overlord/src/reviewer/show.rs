@@ -63,6 +63,7 @@ pub struct PoolView {
 fn kind_word(kind: RequestKind) -> &'static str {
     match kind {
         RequestKind::Merge => "merge",
+        RequestKind::Condition => "condition",
     }
 }
 

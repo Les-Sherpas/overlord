@@ -10,11 +10,14 @@ use crate::merge::ci::{HeadChecks, head_checks};
 use crate::merge::slots::{
     Verdict, drop_slot_reviewer, event, reassign_reviewer_of_pr, reviewed_slot_of_pr, verdict_on,
 };
+use crate::store::blockers::ProbeRow;
 use crate::store::sessions::main_name;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestKind {
     Merge,
+    /// A custom condition a session proposed: its script is read-checked before any card runs it.
+    Condition,
 }
 
 impl RequestKind {
@@ -22,6 +25,7 @@ impl RequestKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             RequestKind::Merge => "merge",
+            RequestKind::Condition => "condition",
         }
     }
 }
@@ -89,6 +93,8 @@ pub struct ReviewRequest {
     pub fell_back: Option<String>,
     /// It closed while a reviewer held it and before a verdict: that reviewer is still to be told to drop it.
     pub drop_due: bool,
+    /// The name of the custom condition a `condition` request reviews; none for a merge request.
+    pub probe: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,19 +105,21 @@ pub struct Ask {
 
 /// The stored words, for the SQL below.
 const MERGE: &str = RequestKind::Merge.as_str();
+const CONDITION: &str = RequestKind::Condition.as_str();
 const WAITING: &str = RequestState::Waiting.as_str();
 const ASSIGNED: &str = RequestState::Assigned.as_str();
 const CLOSED: &str = RequestState::Closed.as_str();
 /// A request still open: waiting or assigned (any state but [`CLOSED`]).
 const OPEN_SQL: &str = "state != 'closed'";
 
-const COLUMNS: &str = "id, workspace, kind, slug, repo, pr, sha, author, pinned, reviewer, seq, state, subject, body, created_ts, assigned_ts, closed_ts, note, escalated_ts, requeued_ts, nudged_ts, passed_over, delta_from, fell_back, drop_due";
+const COLUMNS: &str = "id, workspace, kind, slug, repo, pr, sha, author, pinned, reviewer, seq, state, subject, body, created_ts, assigned_ts, closed_ts, note, escalated_ts, requeued_ts, nudged_ts, passed_over, delta_from, fell_back, drop_due, probe";
 
 fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewRequest> {
     let kind_s: String = r.get(2)?;
     let state_s: String = r.get(11)?;
     let kind = match kind_s.as_str() {
         MERGE => RequestKind::Merge,
+        CONDITION => RequestKind::Condition,
         other => {
             return Err(rusqlite::Error::FromSqlConversionFailure(
                 2,
@@ -160,10 +168,14 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewRequest> {
         delta_from: r.get(22)?,
         fell_back: r.get(23)?,
         drop_due: r.get(24)?,
+        probe: r.get(25)?,
     })
 }
 
 pub fn describe_request(r: &ReviewRequest) -> String {
+    if r.kind == RequestKind::Condition {
+        return format!("condition {}", r.probe.as_deref().unwrap_or(&r.slug));
+    }
     let repo = r.repo.as_deref().unwrap_or("");
     let pr = r.pr.unwrap_or(0);
     let sha = r.sha.as_deref().unwrap_or("");
@@ -373,6 +385,88 @@ pub fn request_merge(
                 now,
             )?;
         }
+        request_by_id(db, id)?
+            .ok_or_else(|| Error::internal(format!("review request {id} vanished")))
+    })
+}
+
+/// The open request reviewing custom condition `name`, if any.
+pub fn open_condition_request(
+    db: &Db,
+    key: &str,
+    name: &str,
+) -> Result<Option<ReviewRequest>, Error> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM review_requests
+        WHERE workspace=?1 AND kind='{CONDITION}' AND probe=?2 AND {OPEN_SQL}
+        ORDER BY id LIMIT 1"
+    );
+    Ok(db
+        .conn()
+        .query_row(&sql, params![key, name], map_row)
+        .optional()?)
+}
+
+/// What a reviewer applies to a proposed condition script.
+const CONDITION_CHECKLIST: &str = "Check the script against all six; accept only if every one holds.
+1. Read-only: no write verb, no POST/PUT/PATCH/DELETE, no file write outside its own temp dir, no `rm`, `mv` or `git` that mutates.
+2. Idempotent: running it twice changes nothing.
+3. Bounded run time: it finishes well inside the probe timeout, no unbounded loop, `sleep` only brief.
+4. No secrets: it prints and sends none, and reads no credential file or environment variable other than its documented `OVERLORD_*` and `COND_*`.
+5. Public API only: it talks to overlordd through `OVERLORD_URL` and `OVERLORD_TOKEN` (the SDK's `ovl_get` in Python, `ovlGet` in TypeScript), never to overlordd's database, state files or internal modules, other hosts or the network at large (GitHub reads go through the public API's pull and tag routes).
+6. Honest: the description matches what the script does and its exit codes: 0 holds, 1 not yet, 3 names something that does not exist, 4 can no longer hold.
+A shell script (bash, sh) is discouraged but not a reason to reject alone: say in your verdict that Python or TypeScript would read more surely.";
+
+/// The ask a reviewer reads for custom condition `probe`.
+fn condition_ask(probe: &ProbeRow) -> Ask {
+    let params = if probe.params.is_empty() {
+        "none".to_owned()
+    } else {
+        probe
+            .params
+            .iter()
+            .map(|p| format!("`COND_{}`", p.to_uppercase().replace('-', "_")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Ask {
+        subject: format!("Condition {}: {}", probe.name, probe.title),
+        body: format!(
+            "{} proposed the custom condition `{}`: {}\n\nWhat it says it checks:\n{}\n\nArguments a card gives it: {params}\n\nIts script:\n\n```sh\n{}\n```\n\n{CONDITION_CHECKLIST}\n\nReply with your tool `review_condition`: `name` `{}`, and `accept: true`, or `reject: true` with `reasons` the proposer can act on (name the line and the fix).",
+            probe.created_by, probe.name, probe.title, probe.description, probe.script, probe.name
+        ),
+    }
+}
+
+/// Ask the pool to review a proposed custom condition; the open request of that probe when there is one. The proposer
+/// is its author, so it never reviews its own script.
+pub fn request_condition(
+    db: &Db,
+    key: &str,
+    probe: &ProbeRow,
+    proposer: &str,
+    now: f64,
+) -> Result<ReviewRequest, Error> {
+    db.atomically(|| -> Result<_, Error> {
+        if let Some(existing) = open_condition_request(db, key, &probe.name)? {
+            return Ok(existing);
+        }
+        let ask = condition_ask(probe);
+        let max_seq: Option<f64> = db.conn().query_row(
+            "SELECT MAX(seq) FROM review_requests WHERE workspace=?1",
+            [key],
+            |row| row.get(0),
+        )?;
+        let seq = max_seq.unwrap_or(0.0) + 1.0;
+        db.conn().execute(
+            &format!(
+                "INSERT INTO review_requests
+             (workspace, kind, slug, author, seq, subject, body, created_ts, probe)
+             VALUES (?1, '{CONDITION}', ?2, ?3, ?4, ?5, ?6, ?7, ?2)"
+            ),
+            params![key, probe.name, proposer, seq, ask.subject, ask.body, now],
+        )?;
+        let id = db.conn().last_insert_rowid();
         request_by_id(db, id)?
             .ok_or_else(|| Error::internal(format!("review request {id} vanished")))
     })
@@ -634,6 +728,9 @@ fn settled(
     r: &ReviewRequest,
     now: f64,
 ) -> Result<Option<(String, Drop)>, Error> {
+    if r.kind == RequestKind::Condition {
+        return settled_condition(db, key, r);
+    }
     let repo = r.repo.as_deref().unwrap_or("");
     let pr = r.pr.unwrap_or(0);
     // A slot merged ahead of its review keeps its request open: the verdict follows the merge.
@@ -676,6 +773,31 @@ fn settled(
         )));
     }
     Ok(None)
+}
+
+/// A condition request closes once its probe left `pending`, or when the probe is gone: the verdict is the probe's state.
+fn settled_condition(
+    db: &Db,
+    key: &str,
+    r: &ReviewRequest,
+) -> Result<Option<(String, Drop)>, Error> {
+    let name = r.probe.as_deref().unwrap_or(&r.slug);
+    let row: Option<(String, Option<String>)> = db
+        .conn()
+        .query_row(
+            "SELECT state, reviewed_by FROM probes WHERE workspace=?1 AND name=?2",
+            params![key, name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        None => Some(("the condition was removed".to_owned(), Drop::Silent)),
+        Some((state, _)) if state == "pending" => None,
+        Some((state, by)) => Some((
+            format!("{state} by {}", by.as_deref().unwrap_or("someone")),
+            Drop::Silent,
+        )),
+    })
 }
 
 /// Turn the delta review of `sha` of `repo#pr` that `reviewer` holds into a full review, because its change goes beyond

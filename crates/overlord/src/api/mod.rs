@@ -84,6 +84,7 @@ pub struct Seams {
     pub titles: routes::titles::TitlesSeams,
     pub schedules: routes::schedules::SchedulesSeams,
     pub stream: routes::stream::StreamSeams,
+    pub conditions: routes::conditions::ConditionsSeams,
     /// Whether sessions can run, as `/healthz` reports it.
     pub health: HealthCheck,
 }
