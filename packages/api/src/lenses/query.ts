@@ -1,8 +1,8 @@
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import { deleteApiLensesById, getApiLenses, getApiLensesById } from "../client/sdk.gen";
-import type { Lens, LensPlacement, Lenses, LensScript } from "../client/types.gen";
+import type { Lens, Lenses, LensPlacement, LensScript } from "../client/types.gen";
 
-export type { Lens, LensPlacement, Lenses, LensScript };
+export type { Lens, Lenses, LensPlacement, LensScript };
 
 /** Every lens read of workspace `project`: what the `lenses` topic makes stale. */
 export const lensesKey = (project: string) => ["lenses", project] as const;

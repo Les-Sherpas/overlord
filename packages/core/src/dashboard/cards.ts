@@ -76,13 +76,18 @@ export function lensStatus(lens: Lens): string | null {
   return script.error === null ? null : `Its last refresh failed: ${script.error}`;
 }
 
+/** What the dashboard draws besides the snapshot: the plugin cards, the chantiers file and the dashboard lenses. */
+export type CardSources = {
+  readonly plugins: readonly ScreenEntry[];
+  readonly chantiers: ChantiersView | undefined;
+  readonly lenses: readonly Lens[];
+};
+
 /** The cards to draw now, in order; empty when there is nothing to say and no plugin card. */
 export function dashboardCards(
   snapshot: Snapshot,
-  plugins: readonly ScreenEntry[],
   now: number,
-  chantiers: ChantiersView | undefined,
-  lenses: readonly Lens[],
+  { plugins, chantiers, lenses }: CardSources,
 ): DashboardCard[] {
   const vocab: Vocab = snapshot.vocab;
   const tasks = word(vocab, "ticket", { many: true, sentence: true });

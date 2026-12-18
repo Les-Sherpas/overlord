@@ -18,13 +18,11 @@ export function useDashboardCards(project: string): readonly DashboardCard[] {
   if (snapshot.data === undefined) {
     return [];
   }
-  return dashboardCards(
-    snapshot.data,
-    screenRegistry(plugins.data, []).cards,
-    now,
-    chantiers.data,
-    lenses.data?.lenses ?? [],
-  );
+  return dashboardCards(snapshot.data, now, {
+    chantiers: chantiers.data,
+    lenses: lenses.data?.lenses ?? [],
+    plugins: screenRegistry(plugins.data, []).cards,
+  });
 }
 
 /** The dashboard's cards as `%` items. */

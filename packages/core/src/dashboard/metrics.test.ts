@@ -1,7 +1,7 @@
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { describe, expect, it } from "vitest";
-import { dashboardCards } from "./cards";
+import { type CardSources, dashboardCards } from "./cards";
 import { inQueue, lastSevenDays, mergeMix, openCount, taskMix } from "./metrics";
 
 const NOW = Date.parse("2027-01-15T12:00:00");
@@ -61,11 +61,17 @@ describe("the dashboard's numbers", () => {
       ...withSubjects([]),
       status: { ...SNAPSHOT.status, merge_slots: [] },
     } as typeof SNAPSHOT;
-    expect(dashboardCards(quiet, [], NOW, undefined, [])).toEqual([]);
+    expect(dashboardCards(quiet, NOW, { chantiers: undefined, lenses: [], plugins: [] })).toEqual(
+      [],
+    );
   });
 
   it("gives each card a `%` handle and its facts", () => {
-    const refs = dashboardCards(SNAPSHOT, [], NOW, undefined, []).map((c) => c.item.ref);
+    const refs = dashboardCards(SNAPSHOT, NOW, {
+      chantiers: undefined,
+      lenses: [],
+      plugins: [],
+    }).map((c) => c.item.ref);
     expect(refs[0]).toBe("tasks");
   });
 
@@ -79,15 +85,17 @@ describe("the dashboard's numbers", () => {
       titles: ["SEO"],
       week_start: "wednesday",
     };
-    const cards = dashboardCards(SNAPSHOT, [], NOW, view, []);
+    const cards = dashboardCards(SNAPSHOT, NOW, { chantiers: view, lenses: [], plugins: [] });
     expect(cards[0]?.item).toEqual({
       facts: ["SEO: 1 to do"],
       kind: "card",
       ref: "chantiers",
       title: "Chantiers",
     });
-    const refs = (v: Parameters<typeof dashboardCards>[3]) =>
-      dashboardCards(SNAPSHOT, [], NOW, v, []).map((c) => c.item.ref);
+    const refs = (v: CardSources["chantiers"]) =>
+      dashboardCards(SNAPSHOT, NOW, { chantiers: v, lenses: [], plugins: [] }).map(
+        (c) => c.item.ref,
+      );
     expect(refs({ ...view, configured: false })).not.toContain("chantiers");
     expect(refs({ ...view, chantiers: [] })).toContain("chantiers");
     expect(cards.find((c) => c.item.ref === "weekly")?.item.facts).toEqual([
@@ -114,7 +122,11 @@ describe("the dashboard's numbers", () => {
       set_ts: 1_800_000_000,
       title: "Deploys this week",
     };
-    const cards = dashboardCards(SNAPSHOT, [], NOW, undefined, [lens]);
+    const cards = dashboardCards(SNAPSHOT, NOW, {
+      chantiers: undefined,
+      lenses: [lens],
+      plugins: [],
+    });
     const last = cards.at(-1);
     expect(last?.kind).toBe("lens");
     expect(last?.item).toEqual({
@@ -124,7 +136,11 @@ describe("the dashboard's numbers", () => {
       title: "Deploys this week",
     });
     expect(cards[0]?.item.ref).toBe("tasks");
-    const quiet = dashboardCards(SNAPSHOT, [], NOW, undefined, [{ ...lens, script: null }]);
+    const quiet = dashboardCards(SNAPSHOT, NOW, {
+      chantiers: undefined,
+      lenses: [{ ...lens, script: null }],
+      plugins: [],
+    });
     expect(quiet.at(-1)?.item.facts).toEqual(["a lens set by builder-3"]);
   });
 });
