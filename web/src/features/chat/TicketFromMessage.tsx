@@ -5,7 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { GitBranchPlusIcon } from "lucide-react";
 import { useState } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { Input } from "@/components/atoms/Input";
 import {
   Dialog,
   DialogContent,
@@ -13,8 +14,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+} from "@/components/molecules/Dialog";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { TaskLink } from "./TaskLink";
 

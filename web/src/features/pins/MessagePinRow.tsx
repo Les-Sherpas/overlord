@@ -2,8 +2,8 @@ import type { MessagePin } from "@overlord/api/client/types.gen";
 import { USER } from "@overlord/core/chat/cite";
 import { sessionLink, usePanel } from "@overlord/core/panel/context";
 import type { ReactNode } from "react";
-import { Button } from "@/components/ui/button";
-import { When } from "@/features/chat/Message";
+import { Button } from "@/components/atoms/Button";
+import { When } from "@/components/atoms/When";
 import { flashMessage } from "./flashMessage";
 
 /** One pinned message in the Pins list: who said it and when, its text, the lens it carried, and Open and Unpin. */

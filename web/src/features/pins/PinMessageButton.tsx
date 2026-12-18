@@ -1,7 +1,7 @@
 import { usePinMessage } from "@overlord/core/chat/useMessagePins";
 import { cn } from "cn";
 import { PinIcon, PinOffIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 
 /**
