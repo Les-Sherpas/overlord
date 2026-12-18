@@ -61,6 +61,8 @@ Every stop leaves exactly one record, then you end your turn:
   - `datetime-reached`: one moment with no end (`target` ISO 8601 with offset, `2026-12-22T09:00+01:00`);
     `window-opened`: a range with an end, one-time (`2026-12-20T02:00+01:00/2026-12-20T04:00+01:00`) or repeating
     (`Mon-Thu 09:00-17:00 Europe/Paris`). "Open Monday to Friday 09:00-18:00" is a window, a quota reset at 14:40 a datetime.
+  - `local-jobs-done`, no `target`: you handed work to your own sub-agents (omp `task`) or a long background job and
+    end your turn while they run; overlord reads them off your omp, names them on the card and tells you once they settle.
   `case: probe` is every other wait: a named condition overlord checks on a schedule and clears the card by itself when it
   passes (`name`, one `arg` per param as `param=value`, `every` `5m` to `24h`, default `5m`). The catalog: `pr-merged` (`pr`),
   `slot-ready` (`slot`), `ci-green-on-head` (`pr`), `release-tag-exists` (`repo`, `tag`), `credential-exists` (`scope`,

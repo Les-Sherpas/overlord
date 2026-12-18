@@ -114,6 +114,7 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
             adv("idleness.review-stuck-minutes"),
             adv("idleness.probe-timeout-seconds"),
             adv("idleness.probe-broken-runs"),
+            adv("idleness.local-jobs-bound-minutes"),
             adv("supervisor.stall.hung-minutes"),
             adv("supervisor.stall.progress-minutes"),
             adv("supervisor.stall.escalate-minutes"),

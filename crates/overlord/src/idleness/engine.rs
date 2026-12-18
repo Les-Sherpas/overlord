@@ -27,9 +27,10 @@ use crate::config::stored::{
 };
 use crate::daemon::boot::Pass;
 use crate::idleness::cases::{Case, parse_datetime, parse_window};
+use crate::idleness::local_jobs::{self, JobsVerdict, LocalJobs};
 use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::{self, ChecksVerdict, RunStatus};
-use crate::idleness::records::open_broken;
+use crate::idleness::records::{covered, open_broken};
 use crate::merge::attach::repo_auth;
 use crate::node::link::Links;
 use crate::node::offline::ParkReason;
@@ -37,7 +38,7 @@ use crate::notice::{Notice, OVERLORD, UNTRUSTED_NOTE, tell, untrusted};
 use crate::reviewer::requests::request_condition;
 use crate::rpc::backend::BoxFuture;
 use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker};
-use crate::store::sessions::no_record;
+use crate::store::sessions::{find_session, no_record};
 use crate::store::stored::stored_int;
 use crate::store::task_deps;
 use crate::store::task_link_checks::checks_of;
@@ -83,6 +84,10 @@ pub struct CaseFacts {
     pub node_online: Option<bool>,
     /// The commit runs where it ships (`overlord-live`).
     pub live: Option<bool>,
+    /// What the holder's omp child runs of its own (`local-jobs-done`).
+    pub local_jobs: Option<LocalJobs>,
+    /// The card's detail: what a `local-jobs-done` card last saw running.
+    pub detail: Option<String>,
 }
 
 /// What a decision says about a card.
@@ -182,6 +187,21 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
             },
             _ => Settled::Holds,
         },
+        Case::LocalJobsDone => match facts
+            .local_jobs
+            .as_ref()
+            .map(|jobs| local_jobs::verdict(jobs, facts.target.as_deref()))
+        {
+            Some(JobsVerdict::Settled) => ended("settled"),
+            Some(JobsVerdict::Died) => ended_with(
+                "died",
+                format!(
+                    "the omp child they ran in is gone or was relaunched: they died without a result. Last seen running:\n{}",
+                    facts.detail.as_deref().unwrap_or("nothing named")
+                ),
+            ),
+            Some(JobsVerdict::Holds) | None => Settled::Holds,
+        },
         // A probe card ends on its script's exit, not on a fact ([`run_probes`]).
         Case::Probe(_) => Settled::Holds,
     }
@@ -222,6 +242,8 @@ pub trait EngineOps: Send + Sync + std::fmt::Debug {
     /// Whether the overlord commit `sha` runs where it ships; none when GitHub cannot say.
     fn sha_live<'a>(&'a self, s: &'a Swarm, sha: &'a str) -> BoxFuture<'a, Option<bool>>;
     fn node_online(&self, node: &str) -> bool;
+    /// What the agent of `pane` runs of its own now: its sub-agents and background jobs, as omp says.
+    fn local_jobs<'a>(&'a self, s: &'a Swarm, pane: &'a str) -> BoxFuture<'a, LocalJobs>;
     /// One run of `condition` for `card`, on a read-scoped token minted for it.
     fn probe<'a>(
         &'a self,
@@ -310,6 +332,10 @@ impl EngineOps for RealOps {
             p.node_name == node && p.parked.is_some_and(|k| k.reason == ParkReason::Revoked)
         });
         !revoked && self.links.live().iter().any(|n| n.name == node && n.online)
+    }
+
+    fn local_jobs<'a>(&'a self, s: &'a Swarm, pane: &'a str) -> BoxFuture<'a, LocalJobs> {
+        s.host.local_jobs(pane)
     }
 
     fn probe<'a>(
@@ -426,6 +452,7 @@ async fn settle_workspace(
         }
     }
     run_probes(s, ops, key, &open, now).await?;
+    clear_local_jobs_alerts(s, key, now)?;
     resolve_links(s, key, &by_slug, now).await
 }
 
@@ -659,6 +686,21 @@ async fn read_facts(
                 facts.live = ops.sha_live(s, sha).await?;
             }
         }
+        Case::LocalJobsDone => {
+            facts.detail.clone_from(&card.detail);
+            let holder = record_of(&s.db(), key, &card.slug)?.session;
+            let pane = match holder {
+                Some(name) => find_session(&s.db(), &name, Some(key))?.map(|a| a.pane),
+                None => None,
+            };
+            facts.local_jobs = match pane {
+                // No session holds it, or its record is gone: the retired pass ends the card.
+                None => None,
+                Some(None) => Some(LocalJobs::Gone),
+                Some(Some(pane)) if pane.is_empty() => Some(LocalJobs::Gone),
+                Some(Some(pane)) => Some(ops.local_jobs(s, &pane).await?),
+            };
+        }
         Case::DatetimeReached | Case::WindowOpened | Case::Probe(_) => {}
     }
     Ok(facts)
@@ -690,10 +732,32 @@ async fn settle_card(
         memory.read.insert(card.id, now);
     }
     let facts = read_facts(s, ops, key, card, &case).await?;
-    if let Settled::Ended(outcome, detail) = decide(&case, &facts, now) {
-        let cleared = blockers::clear(&s.db(), key, card.id, "overlord", &outcome, now)?;
-        if cleared {
-            wake(s, key, card, &outcome, detail.as_deref(), now).await;
+    match decide(&case, &facts, now) {
+        Settled::Ended(outcome, detail) => {
+            let cleared = blockers::clear(&s.db(), key, card.id, "overlord", &outcome, now)?;
+            if cleared && case == Case::LocalJobsDone && outcome == "died" {
+                open_broken(
+                    &s.db(),
+                    key,
+                    &card.slug,
+                    BlockerKind::BrokenAgent,
+                    local_jobs::CAUSE_DIED,
+                    &format!(
+                        "B{}: the sub-agents and background jobs it waited on died with their omp child",
+                        card.id
+                    ),
+                    card.detail.as_deref(),
+                    now,
+                )?;
+            }
+            if cleared {
+                wake(s, key, card, &outcome, detail.as_deref(), now).await;
+            }
+        }
+        Settled::Holds => {
+            if let Some(jobs) = &facts.local_jobs {
+                keep_local_jobs(s, key, card, jobs, now).await?;
+            }
         }
     }
     Ok(())
@@ -1363,6 +1427,8 @@ mod tests {
         trunk: Mutex<Option<ChecksVerdict>>,
         trunk_reads: Mutex<usize>,
         online: Mutex<bool>,
+        /// What every session's agent runs of its own; none fails the read.
+        jobs: Mutex<Option<LocalJobs>>,
     }
 
     impl EngineOps for FakeOps {
@@ -1400,6 +1466,15 @@ mod tests {
         }
         fn node_online(&self, _: &str) -> bool {
             *self.online.lock().unwrap()
+        }
+        fn local_jobs<'a>(&'a self, _: &'a Swarm, _: &'a str) -> BoxFuture<'a, LocalJobs> {
+            Box::pin(async move {
+                self.jobs
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or_else(|| Error::Unavailable("the agent does not answer".to_owned()))
+            })
         }
         fn probe<'a>(
             &'a self,

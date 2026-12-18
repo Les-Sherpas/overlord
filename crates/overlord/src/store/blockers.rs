@@ -275,6 +275,27 @@ pub fn set_rung(db: &Db, key: &str, id: i64, rung: i64) -> Result<(), Error> {
     )
 }
 
+/// An open card's sentence and detail, as what it waits on changed; the panel is told only when they did.
+pub fn set_text(
+    db: &Db,
+    key: &str,
+    id: i64,
+    prose: &str,
+    detail: Option<&str>,
+) -> Result<(), Error> {
+    let n = db.tx(|conn| {
+        conn.execute(
+            "UPDATE blockers SET prose=?3, detail=?4
+             WHERE workspace=?1 AND id=?2 AND cleared_ts IS NULL AND (prose IS NOT ?3 OR detail IS NOT ?4)",
+            params![key, id, prose, detail],
+        )
+    })?;
+    if n > 0 {
+        publish(db, DaemonEvent::BlockerMoved);
+    }
+    Ok(())
+}
+
 /// Nudges a review rule sent to the reviewer.
 pub fn set_nudges(db: &Db, key: &str, id: i64, nudges: i64) -> Result<(), Error> {
     update(

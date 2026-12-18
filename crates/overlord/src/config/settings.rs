@@ -300,6 +300,7 @@ const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
     Stored(super::stored::REVIEW_STUCK_SETTING),
     Stored(super::stored::PROBE_TIMEOUT_SETTING),
     Stored(super::stored::PROBE_BROKEN_RUNS_SETTING),
+    Stored(super::stored::LOCAL_JOBS_BOUND_SETTING),
     Stored(STALL_HUNG_SETTING),
     Stored(STALL_PROGRESS_SETTING),
     Stored(STALL_ESCALATE_SETTING),
