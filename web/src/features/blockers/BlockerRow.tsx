@@ -7,6 +7,7 @@ import {
   clearsLabel,
   grantLabel,
   kindLabel,
+  providerIncidentRemedy,
   revokeGuardGrant,
   toneOf,
 } from "@overlord/core/blockers/blockers";
@@ -31,6 +32,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ClearsWhen, NoteId } from "@/features/notes/Note";
 import { Age, QuestionRowShell, type RowBar } from "@/features/questions/QuestionRows";
+import { AskMain } from "@/features/workspace/Alerts";
 
 const CHIP = { danger: "destructive", info: "info", warn: "warn" } as const;
 
@@ -200,20 +202,24 @@ function AllowButton({
 
 /**
  * One open Blockers entry: its kind as a chip in its tone, the task held, the age, the sentence, the detail in mono (a
- * refused call, a probe's output), the probe when it has one, and Clear. The whole row opens the task's session chat,
+ * refused call, a probe's output), the probe when it has one, a `provider-incident` card's remedy (asking `main` to
+ * switch the session's model, while the workspace has a main session), and Clear. The whole row opens the task's session chat,
  * or the task's panel when it has no session. A broken card draws the red bar, and one a probe cannot run, the amber;
  * a card the ladder has taken to the user says so.
  */
 export function BlockerRow({
   blocker,
+  main,
   now,
   project,
 }: {
   readonly blocker: BlockerJson;
+  readonly main: string | null;
   readonly now: number;
   readonly project: string;
 }) {
   const { act, hrefOf, open, vocab } = usePanel();
+  const remedy = providerIncidentRemedy(blocker);
   const tone = toneOf(blocker);
   const bar: RowBar | undefined =
     tone === "danger" ? "danger" : blocker.probe?.broken === true ? "warn" : undefined;
@@ -256,6 +262,7 @@ export function BlockerRow({
       summary={blocker.prose}
     >
       {blocker.rule?.on === true ? <AllowButton blocker={blocker} project={project} /> : null}
+      {main === null || remedy === null ? null : <AskMain main={main} remedy={remedy} />}
       <Button
         aria-label={`Clear: ${blocker.prose}`}
         onClick={() =>

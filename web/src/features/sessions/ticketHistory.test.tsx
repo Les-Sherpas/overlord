@@ -46,6 +46,7 @@ function openPanel(pages: readonly Entry[][], head?: number): HTMLElement {
           hrefOf={() => "#"}
           hrefOfTicket={() => "#"}
           now={NOW}
+          readAt={NOW}
           onView={vi.fn()}
           open={vi.fn()}
           project="/test/workspace"
@@ -245,6 +246,7 @@ describe("the ticket's history", () => {
             hrefOf={() => "#"}
             hrefOfTicket={() => "#"}
             now={NOW}
+            readAt={NOW}
             onView={vi.fn()}
             open={vi.fn()}
             project="/test/workspace"
@@ -291,6 +293,7 @@ describe("the ticket's history", () => {
             hrefOf={() => "#"}
             hrefOfTicket={() => "#"}
             now={NOW}
+            readAt={NOW}
             onView={vi.fn()}
             open={vi.fn()}
             project="/test/workspace"
@@ -340,6 +343,7 @@ describe("the ticket's history", () => {
             hrefOf={() => "#"}
             hrefOfTicket={() => "#"}
             now={NOW}
+            readAt={NOW}
             onView={vi.fn()}
             open={vi.fn()}
             project="/test/workspace"

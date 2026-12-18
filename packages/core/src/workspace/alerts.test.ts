@@ -7,6 +7,9 @@ import { readAlerts } from "./alerts";
 
 const panelOf = (patch: Record<string, unknown>) => snapshotOf({ ...fixture, ...patch });
 
+/** Before the host alert's `expires`. */
+const NOW = Date.parse("2026-12-07T12:01:00Z");
+
 const host = {
   id: "host:memory-pressure:1796644800.000",
   key: "memory-pressure",
@@ -19,7 +22,7 @@ const host = {
 describe("readAlerts host alerts", () => {
   it("draws a host alert with its own words and no remedy", () => {
     const panel = panelOf({ host_alerts: [host] });
-    const [alert] = readAlerts(panel, panel.vocab);
+    const [alert] = readAlerts(panel, NOW);
     expect(alert).toMatchObject({
       keys: [host.id],
       sessions: [],
@@ -28,32 +31,56 @@ describe("readAlerts host alerts", () => {
       short: "builds paused",
       detail: null,
       remedy: null,
+      since: host.since,
     });
+    expect(alert?.clears).toMatch(/^the process that raised it clears it, or at /u);
+  });
+
+  it("is gone once its expiry passed, though the snapshot still lists it", () => {
+    const panel = panelOf({ host_alerts: [host] });
+    expect(readAlerts(panel, Date.parse(host.expires))).toEqual([]);
+  });
+
+  it("clears only by its raiser when it has no expiry", () => {
+    const panel = panelOf({ host_alerts: [{ ...host, expires: null }] });
+    expect(readAlerts(panel, NOW)[0]?.clears).toBe("the process that raised it clears it");
   });
 
   it("leaves a dismissed episode out and shows the next episode of the same key", () => {
     const dismissed = panelOf({ host_alerts: [host], dismissed: [host.id] });
-    expect(readAlerts(dismissed, dismissed.vocab)).toEqual([]);
+    expect(readAlerts(dismissed, NOW)).toEqual([]);
     const next = { ...host, id: "host:memory-pressure:1796648400.000" };
     const again = panelOf({ host_alerts: [next], dismissed: [host.id] });
-    expect(readAlerts(again, again.vocab)).toHaveLength(1);
+    expect(readAlerts(again, NOW)).toHaveLength(1);
   });
 });
 
-describe("readAlerts names each session's task", () => {
-  it("gives a session its current open task's title, and none to one that holds no open task", () => {
+describe("readAlerts draws no provider incident", () => {
+  it("leaves a live incident to its ticket's provider-incident card", () => {
     const panel = panelOf({
       status: {
         ...fixture.status,
         incidents: [
-          { error: "429", model: "m", profile: "worker", retries: 1, session: "Bob", since: null },
-          { error: "429", model: "m", profile: "worker", retries: 1, session: "Cy", since: null },
+          { error: "429", model: "m", profile: "worker", retries: 3, session: "Bob", since: null },
         ],
+        sessions: fixture.status.sessions.map((a) => ({ ...a, pane_gone: false })),
       },
     });
-    const [bob, cy] = readAlerts(panel, panel.vocab);
-    expect(bob?.tasks).toEqual({ Bob: "Bust the asset cache" });
-    expect(cy?.tasks).toEqual({});
+    expect(readAlerts(panel, NOW)).toEqual([]);
+  });
+});
+
+describe("readAlerts names each session's task", () => {
+  it("gives a stopped session its current open task's title, and none to one that holds no open task", () => {
+    const panel = panelOf({
+      status: {
+        ...fixture.status,
+        sessions: fixture.status.sessions.map((a) => ({ ...a, pane_gone: true })),
+      },
+    });
+    const [stopped] = readAlerts(panel, NOW);
+    expect(stopped?.tasks).toMatchObject({ Bob: "Bust the asset cache" });
+    expect(Object.keys(stopped?.tasks ?? {})).not.toContain("Cy");
   });
 });
 
@@ -77,7 +104,7 @@ describe("readAlerts names a session the host runs with no record", () => {
         unrecorded: [ghost],
       },
     });
-    const alerts = readAlerts(panel, panel.vocab);
+    const alerts = readAlerts(panel, NOW);
     expect(alerts[0]).toMatchObject({
       keys: ["unrecorded:Ghost"],
       sessions: [],
@@ -87,15 +114,18 @@ describe("readAlerts names a session the host runs with no record", () => {
       why: "its sessions row was deleted, so it can do nothing: every call it makes is refused",
       detail: null,
       remedy: null,
+      clears: "overlordd stops Ghost's child",
+      since: null,
     });
     expect(alerts.map((a) => a.short)).toEqual(["Ghost has no record", "Ann stopped"]);
+    expect(alerts[1]?.clears).toBe("Ann runs again");
   });
 
   it("says a retired record was retired", () => {
     const panel = panelOf({
       status: { ...fixture.status, unrecorded: [{ ...ghost, reason: "retired" }] },
     });
-    expect(readAlerts(panel, panel.vocab)[0]?.why).toContain("its sessions row is retired");
+    expect(readAlerts(panel, NOW)[0]?.why).toContain("its sessions row is retired");
   });
 
   it("leaves a dismissed one out", () => {
@@ -103,29 +133,34 @@ describe("readAlerts names a session the host runs with no record", () => {
       status: { ...fixture.status, unrecorded: [ghost] },
       dismissed: ["unrecorded:Ghost"],
     });
-    expect(readAlerts(panel, panel.vocab)).toEqual([]);
+    expect(readAlerts(panel, NOW)).toEqual([]);
   });
 });
 
 describe("readAlerts orders by severity", () => {
-  it("puts the stopped sessions first, then the stuck ones in their own order, then the host's", () => {
+  it("puts the sessions with no record first, then the stopped ones, then the host's", () => {
     const panel = panelOf({
       host_alerts: [host],
       status: {
         ...fixture.status,
-        incidents: [
-          { error: "429", model: "m", profile: "worker", retries: 1, session: "Cy", since: null },
-          { error: "429", model: "m", profile: "worker", retries: 1, session: "Bob", since: null },
-        ],
         sessions: fixture.status.sessions.map((a) =>
           a.name === "Ann" ? { ...a, pane_gone: true } : { ...a, pane_gone: false },
         ),
+        unrecorded: [
+          {
+            name: "Ghost",
+            reason: "absent",
+            agent: "overlord",
+            bound: true,
+            status: "idle",
+            pane_gone: false,
+          },
+        ],
       },
     });
-    expect(readAlerts(panel, panel.vocab).map((a) => a.short)).toEqual([
+    expect(readAlerts(panel, NOW).map((a) => a.short)).toEqual([
+      "Ghost has no record",
       "Ann stopped",
-      "Cy stuck",
-      "Bob stuck",
       "builds paused",
     ]);
   });

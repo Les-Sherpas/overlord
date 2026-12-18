@@ -2,10 +2,11 @@ import { promptSession } from "@overlord/api/sessions/actions";
 import { dismissAlerts } from "@overlord/api/workspace/alerts";
 import { usePanel } from "@overlord/core/panel/context";
 import { capitalise } from "@overlord/core/text";
+import { agoPast } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
 import type { Alert, Remedy } from "@overlord/core/workspace/alerts";
 import { cn } from "cn";
-import { ChevronDownIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, HourglassIcon, XIcon } from "lucide-react";
 import {
   Fragment,
   type ReactNode,
@@ -20,6 +21,7 @@ import { SessionLink } from "@/components/panel/SessionLink";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { NeedsBand } from "@/features/asks/NeedsBand";
+import { ClearsWhen } from "@/features/notes/Note";
 
 /** What goes before the `i`th of `count` names: nothing, ", " or " and " before the last. */
 function joiner(i: number, count: number): string {
@@ -85,12 +87,33 @@ export function AskMain({ main, remedy }: { readonly main: string; readonly reme
 }
 
 /**
- * One alert: what happened and what it means, the system's own text behind Details, then its one remedy (`AskMain`)
- * and Dismiss after it, both under the text on a phone, so neither sits at the edge a thumb scrolls past. On a phone
- * the row keeps to what happened and its actions on one line: what it means joins the system's text behind a Details
- * toggle in that line, opening under it, so an alert costs the table as little of the screen as it can.
+ * When an alert's condition held, in one line under it: since when, when the fact says, and the read that last saw it
+ * (`since 12m ago · held 4s ago`).
  */
-function AlertRow({ alert, main }: { readonly alert: Alert; readonly main: string | null }) {
+function heldLine(alert: Alert, readAt: number, now: number): string {
+  const since = agoPast(alert.since, now);
+  const held = `held ${agoPast(readAt, now)}`;
+  return since === "" ? held : `since ${since} · ${held}`;
+}
+
+/**
+ * One alert: what happened and what it means, the system's own text behind Details, then what clears it and when it
+ * last held, as a Blockers card says it, then its one remedy (`AskMain`) and Dismiss after it, both under the text on a
+ * phone, so neither sits at the edge a thumb scrolls past. On a phone the row keeps to what happened and its actions on
+ * one line: what it means joins the system's text behind a Details toggle in that line, opening under it, so an alert
+ * costs the table as little of the screen as it can.
+ */
+function AlertRow({
+  alert,
+  main,
+  now,
+  readAt,
+}: {
+  readonly alert: Alert;
+  readonly main: string | null;
+  readonly now: number;
+  readonly readAt: number;
+}) {
   const { act, project } = usePanel();
   const phone = useIsMobile();
   const [more, setMore] = useState(false);
@@ -108,6 +131,11 @@ function AlertRow({ alert, main }: { readonly alert: Alert; readonly main: strin
             {alert.sessions.length === 0 ? null : <>{sessionNames(alert.sessions, alert.tasks)} </>}
             {alert.what}
             {why === null || phone ? null : `: ${why}`}
+          </p>
+          <p className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground tabular-nums">
+            <ClearsWhen icon={HourglassIcon} label={alert.clears} />
+            <span aria-hidden="true">·</span>
+            <span>{heldLine(alert, readAt, now)}</span>
           </p>
           {detail === null || phone ? null : (
             <details className="text-xs">
@@ -167,16 +195,21 @@ function AlertRow({ alert, main }: { readonly alert: Alert; readonly main: strin
 /**
  * The alerts that need the owner, in the warn band the home's Needs you strip is drawn in (`NeedsBand`), every alert
  * blocking, most severe first (`readAlerts`): the first open with its remedy, the rest folded on a phone to one line
- * naming each ("Gus stopped · Eve stuck") until the band is opened, so the table's first row still starts high on the
+ * naming each ("Gus stopped · builds paused") until the band is opened, so the table's first row still starts high on the
  * screen. An alert arriving between polls is said aloud once, through a polite live region that stays mounted.
  * `main` is the main session each remedy asks; null while the workspace has none, and then alerts offer only Dismiss.
+ * `readAt` is when the snapshot the alerts were read from was fetched: each held then.
  */
 export function Alerts({
   alerts,
   main,
+  now,
+  readAt,
 }: {
   readonly alerts: readonly Alert[];
   readonly main: string | null;
+  readonly now: number;
+  readonly readAt: number;
 }) {
   const heard = useRef(new Set(alerts.flatMap((a) => a.keys)));
   const [announcement, announce] = useState("");
@@ -212,7 +245,9 @@ export function Alerts({
           label="Alerts"
           line={alerts.map((a) => a.short).join(" · ")}
           noun="every alert"
-          rows={alerts.map((a) => <AlertRow alert={a} key={a.keys.join(" ")} main={main} />)}
+          rows={alerts.map((a) => (
+            <AlertRow alert={a} key={a.keys.join(" ")} main={main} now={now} readAt={readAt} />
+          ))}
         />
       )}
     </>

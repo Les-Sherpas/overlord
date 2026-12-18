@@ -66,6 +66,7 @@ function Window({
                   hrefOf={() => "#"}
                   hrefOfTicket={() => "#"}
                   now={NOW}
+                  readAt={NOW}
                   onView={setView}
                   open={fn()}
                   project={PROJECT}

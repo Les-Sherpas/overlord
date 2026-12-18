@@ -3,8 +3,8 @@
 
 use crate::store::sessions::NoRecord;
 use crate::swarm::alerts::{
-    Alert, AlertFacts, AlertKind, BackupFact, BackupScheduleFact, HostAlertFact, IncidentFact,
-    MainNotice, Moved, SessionFact, SubjectAlert, SubjectFact, UnrecordedFact, alert_line, alerts,
+    Alert, AlertFacts, AlertKind, BackupFact, BackupScheduleFact, HostAlertFact, MainNotice, Moved,
+    SessionFact, SubjectAlert, SubjectFact, UnrecordedFact, alert_line, alerts,
 };
 use crate::swarm::hung::HungKind;
 use crate::vocab::{Say, TermId, Vocabulary, a_word, word};
@@ -27,20 +27,6 @@ fn subject_alert(kind: &str, since: Option<&str>, detail: &str) -> SubjectAlert 
 fn each_fact_becomes_one_alert_keyed_by_its_episode_in_the_order_the_panel_draws_them() {
     let v = Vocabulary::default();
     let facts = AlertFacts {
-        incidents: vec![
-            IncidentFact {
-                session: "Ann".to_owned(),
-                model: Some("m1".to_owned()),
-                error: "429 rate limited".to_owned(),
-                since: Some("2026-12-06T10:15:00Z".to_owned()),
-            },
-            IncidentFact {
-                session: "Bob".to_owned(),
-                model: None,
-                error: "no key".to_owned(),
-                since: None,
-            },
-        ],
         sessions: vec![
             SessionFact {
                 name: "Ann".to_owned(),
@@ -86,8 +72,6 @@ fn each_fact_becomes_one_alert_keyed_by_its_episode_in_the_order_the_panel_draws
     assert_eq!(
         keys,
         [
-            "incident:Ann:2026-12-06T10:15:00Z",
-            "incident:Bob:",
             "pane:Cy",
             "unrecorded:Ghost",
             "subject:fix:stall:2026-12-06T09:30:00Z",
@@ -102,8 +86,6 @@ fn each_fact_becomes_one_alert_keyed_by_its_episode_in_the_order_the_panel_draws
     assert_eq!(
         kinds,
         [
-            AlertKind::Incident,
-            AlertKind::Incident,
             AlertKind::Pane,
             AlertKind::Unrecorded,
             AlertKind::Stall,
@@ -118,8 +100,6 @@ fn each_fact_becomes_one_alert_keyed_by_its_episode_in_the_order_the_panel_draws
     assert_eq!(
         notices,
         [
-            MainNotice::None,
-            MainNotice::None,
             MainNotice::Notice,
             MainNotice::None,
             MainNotice::Notice,
@@ -129,52 +109,42 @@ fn each_fact_becomes_one_alert_keyed_by_its_episode_in_the_order_the_panel_draws
             MainNotice::Notice,
             MainNotice::Notice,
         ],
-        "the supervisor and the panel tell theirs, and a ticket that has not started yet warns only the panel"
+        "a session with no record, the checkout and a ticket that has not started yet warn only the panel"
     );
 
-    let stuck = word(&v, TermId::AlertStuck, Say::ONE);
-    assert_eq!(found[0].what, format!("Ann {stuck} m1"));
+    assert_eq!(found[1].what, "Ghost runs with no session record");
     assert_eq!(
-        found[0].why,
-        format!("429 rate limited since {}", wall("2026-12-06T10:15:00Z"))
-    );
-    assert_eq!(found[1].what, format!("Bob {stuck} its model"));
-    assert_eq!(found[1].why, "no key");
-    assert_eq!(found[0].session.as_deref(), Some("Ann"));
-
-    assert_eq!(found[3].what, "Ghost runs with no session record");
-    assert_eq!(
-        found[3].why,
+        found[1].why,
         "its sessions row was deleted, so it can do nothing: every call it makes is refused"
     );
-    assert_eq!(found[3].session, None, "no list of the workspace names it");
+    assert_eq!(found[1].session, None, "no list of the workspace names it");
 
     let stalled = word(&v, TermId::AlertStalled, Say::ONE);
-    assert_eq!(found[4].what, format!("Ann {stalled} fix"));
+    assert_eq!(found[2].what, format!("Ann {stalled} fix"));
     assert_eq!(
-        found[4].why,
+        found[2].why,
         format!("since {}", wall("2026-12-06T09:30:00Z"))
     );
     let no_turn = word(&v, TermId::AlertNoTurn, Say::ONE);
-    assert_eq!(found[5].what, format!("Ann {no_turn} fix"));
-    assert_eq!(found[5].why, "never started");
-    assert_eq!(found[6].what, "fix a wait released");
-    assert_eq!(found[6].why, "");
-    assert_eq!(found[6].subject.as_deref(), Some("fix"));
+    assert_eq!(found[3].what, format!("Ann {no_turn} fix"));
+    assert_eq!(found[3].why, "never started");
+    assert_eq!(found[4].what, "fix a wait released");
+    assert_eq!(found[4].why, "");
+    assert_eq!(found[4].subject.as_deref(), Some("fix"));
 
-    assert_eq!(found[7].what, "panel on the installed overlord");
-    assert_eq!(found[7].why, "the CLI refused its read");
-    assert_eq!(found[8].what, "off-host backup failing");
+    assert_eq!(found[5].what, "panel on the installed overlord");
+    assert_eq!(found[5].why, "the CLI refused its read");
+    assert_eq!(found[6].what, "off-host backup failing");
     assert_eq!(
-        found[8].why,
+        found[6].why,
         format!(
             "3 runs in a row since {}: rsync: timeout",
             wall("2026-12-06T08:00:00Z")
         )
     );
-    assert_eq!(found[9].what, "off-host backup not scheduled");
-    assert_eq!(found[9].why, "the hourly backup schedule is switched off");
-    assert!(found[9].since.is_none() && found[9].session.is_none());
+    assert_eq!(found[7].what, "off-host backup not scheduled");
+    assert_eq!(found[7].why, "the hourly backup schedule is switched off");
+    assert!(found[7].since.is_none() && found[7].session.is_none());
 }
 
 #[test]

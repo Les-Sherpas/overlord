@@ -848,10 +848,6 @@
       "one": "stalled on",
       "many": "stalled on"
     },
-    "alert.stuck": {
-      "one": "stuck on",
-      "many": "stuck on"
-    },
     "alert.pane-gone": {
       "one": "pane gone",
       "many": "pane gone"

@@ -57,6 +57,7 @@ function openPanel({ alerts, state, watcher, waiting, progress, node }: Patch = 
           hrefOf={() => "#"}
           hrefOfTicket={() => "#"}
           now={NOW}
+          readAt={NOW}
           onView={vi.fn()}
           open={vi.fn()}
           project="/test/workspace"
