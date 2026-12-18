@@ -38,7 +38,8 @@ export const lightColors: readonly TokenGroup[] = [
   },
   { values: { ring: "rgb(10 110 125)" } },
   {
-    comment: "Hover and tinted fills derived from the palette; declared per theme so they recompute from that theme's colours.",
+    comment:
+      "Hover and tinted fills derived from the palette; declared per theme so they recompute from that theme's colours.",
     values: {
       "secondary-hover": "color-mix(in oklch, var(--secondary), var(--foreground) 5%)",
       "muted-hover": "color-mix(in oklch, var(--muted), var(--foreground) 5%)",
@@ -125,7 +126,8 @@ code sits on a faint inset. Outside the chat, prose links and code keep the app'
 /** The same layout with the semantic layer swapped; what it does not name keeps its light value. */
 export const darkColors: readonly TokenGroup[] = [
   {
-    comment: "Hover and tinted fills derived from the palette; declared per theme so they recompute from that theme's colours.",
+    comment:
+      "Hover and tinted fills derived from the palette; declared per theme so they recompute from that theme's colours.",
     values: {
       "secondary-hover": "color-mix(in oklch, var(--secondary), var(--foreground) 5%)",
       "muted-hover": "color-mix(in oklch, var(--muted), var(--foreground) 5%)",

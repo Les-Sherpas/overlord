@@ -138,7 +138,8 @@ own stacking context. Utilities: \`z-float\`, \`z-pane-popover\`, \`z-chrome\`, 
       ),
     },
     {
-      comment: "Letter spacing: `caps` and `caps-tight` for uppercase labels, `title` and `title-tight` for headings.",
+      comment:
+        "Letter spacing: `caps` and `caps-tight` for uppercase labels, `title` and `title-tight` for headings.",
       values: {
         "tracking-caps": "0.08em",
         "tracking-caps-tight": "0.025em",
