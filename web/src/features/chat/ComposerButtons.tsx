@@ -19,6 +19,9 @@ export function CitedList({
         <li key={citation.id}>
           <Cited
             citation={citation}
+            onComment={(comment) =>
+              setCited((now) => now.map((c) => (c.id === citation.id ? { ...c, comment } : c)))
+            }
             remove={() => setCited((now) => now.filter((c) => c.id !== citation.id))}
           />
         </li>
