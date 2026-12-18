@@ -284,7 +284,7 @@ export const Composer = memo(function Composer({
       >
         <CitedList cited={cited} setCited={setCited} />
         {images.length === 0 && files.length === 0 ? null : (
-          <div className="flex w-full flex-col gap-1.5 px-2 pt-2">
+          <div className="flex max-h-[10dvh] w-full flex-col gap-1.5 overflow-y-auto px-2 pt-2">
             <ImageChips
               images={images}
               remove={attachments.removeImage}

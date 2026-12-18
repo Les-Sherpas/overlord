@@ -19,7 +19,10 @@ export function CitedList({
     return null;
   }
   return (
-    <ul aria-label="Cited in the next message" className="flex w-full flex-col gap-2 px-4 pt-3">
+    <ul
+      aria-label="Cited in the next message"
+      className="flex max-h-[20dvh] min-h-0 w-full flex-col gap-2 overflow-y-auto px-4 pt-3"
+    >
       {cited.map((citation) => (
         <li key={citation.id}>
           <Cited
