@@ -24,6 +24,9 @@ pub enum Case {
     OverlordLive,
     DatetimeReached,
     WindowOpened,
+    /// The holder's own omp work settles: no sub-agent (omp `task` child) of its session runs and omp reports no
+    /// background job pending (`get_state.hasPendingAsyncWork`).
+    LocalJobsDone,
     Probe(String),
 }
 
@@ -35,6 +38,8 @@ pub enum Family {
     Merge,
     Infra,
     Time,
+    /// The holder session's own omp state.
+    Session,
     Probe,
 }
 
@@ -51,7 +56,7 @@ const PROBE_PREFIX: &str = "probe:";
 
 impl Case {
     /// The built-in names without `wait-`, in the spec's table order.
-    pub const BUILT_IN: [&'static str; 11] = [
+    pub const BUILT_IN: [&'static str; 12] = [
         "pr-checks-done",
         "trunk-checks-done",
         "run-done",
@@ -63,6 +68,7 @@ impl Case {
         "overlord-live",
         "datetime-reached",
         "window-opened",
+        "local-jobs-done",
     ];
 
     /// `pr-checks-done` is [`Case::PrChecksDone`]; `probe:<name>` is [`Case::Probe`]. Anything else is refused,
@@ -89,6 +95,7 @@ impl Case {
             "overlord-live" => Case::OverlordLive,
             "datetime-reached" => Case::DatetimeReached,
             "window-opened" => Case::WindowOpened,
+            "local-jobs-done" => Case::LocalJobsDone,
             other => {
                 return Err(Error::refused(format!(
                     "no wait case `{other}`: the cases are {}, or `probe:<name>` for your own check",
@@ -112,6 +119,7 @@ impl Case {
             Case::OverlordLive => "overlord-live".to_owned(),
             Case::DatetimeReached => "datetime-reached".to_owned(),
             Case::WindowOpened => "window-opened".to_owned(),
+            Case::LocalJobsDone => "local-jobs-done".to_owned(),
             Case::Probe(name) => format!("{PROBE_PREFIX}{name}"),
         }
     }
@@ -131,6 +139,7 @@ impl Case {
             Case::PrMerged | Case::OutsidePrMerged => Family::Merge,
             Case::NodeOnline | Case::OverlordLive => Family::Infra,
             Case::DatetimeReached | Case::WindowOpened => Family::Time,
+            Case::LocalJobsDone => Family::Session,
             Case::Probe(_) => Family::Probe,
         }
     }
@@ -146,7 +155,10 @@ impl Case {
             | Case::OverlordLive
             | Case::DatetimeReached
             | Case::WindowOpened => TargetRule::Required,
-            Case::PoolReviewDone | Case::PrMerged | Case::Probe(_) => TargetRule::None,
+            // The verb fills the target itself: the pid of the omp child the jobs run in.
+            Case::PoolReviewDone | Case::PrMerged | Case::LocalJobsDone | Case::Probe(_) => {
+                TargetRule::None
+            }
         }
     }
 
@@ -166,7 +178,9 @@ impl Case {
             Case::WindowOpened => {
                 "a window: 2026-12-20T02:00+01:00/2026-12-20T04:00+01:00, or Mon-Thu 09:00-17:00 Europe/Paris"
             }
-            Case::PoolReviewDone | Case::PrMerged | Case::Probe(_) => "nothing",
+            Case::PoolReviewDone | Case::PrMerged | Case::LocalJobsDone | Case::Probe(_) => {
+                "nothing"
+            }
         }
     }
 }
@@ -239,7 +253,9 @@ pub fn check_target(case: &Case, target: Option<&str>, now: f64) -> Result<Optio
             }
             target.to_owned()
         }
-        Case::PoolReviewDone | Case::PrMerged | Case::Probe(_) => return Ok(None),
+        Case::PoolReviewDone | Case::PrMerged | Case::LocalJobsDone | Case::Probe(_) => {
+            return Ok(None);
+        }
     };
     Ok(Some(stored))
 }

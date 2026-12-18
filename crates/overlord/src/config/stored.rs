@@ -333,6 +333,10 @@ pub const PROBE_TIMEOUT_SECONDS: i64 = 60;
 /// Consecutive broken runs after which a probe's card shows broken.
 pub const PROBE_BROKEN_RUNS_SETTING: &str = "idleness.probe-broken-runs";
 pub const PROBE_BROKEN_RUNS: i64 = 2;
+/// A `wait-local-jobs-done` card still waiting this long opens an alert naming the sub-agents and background jobs that
+/// still run.
+pub const LOCAL_JOBS_BOUND_SETTING: &str = "idleness.local-jobs-bound-minutes";
+pub const LOCAL_JOBS_BOUND_MINUTES: i64 = 120;
 /// The model patterns a broken-agent ladder's second rung moves a session to, first available first: the newest live
 /// catalog model matching one. Empty skips the rung.
 pub const RESCUE_MODELS_SETTING: &str = "idleness.rescue-models";
@@ -1671,6 +1675,19 @@ pub const STORED: &[StoredSpec] = &[
             PROBE_BROKEN_RUNS_SETTING,
             Section::Supervision,
             int(PROBE_BROKEN_RUNS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| {
+            "Own jobs: minutes a session may wait on its sub-agents and background jobs".to_owned()
+        },
+        note: |_| {
+            "A wait-local-jobs-done card still waiting this long turns into an alert naming the sub-agents and background jobs still running. 120 min.".to_owned()
+        },
+        ..plain(
+            LOCAL_JOBS_BOUND_SETTING,
+            Section::Supervision,
+            int(LOCAL_JOBS_BOUND_MINUTES, 1),
         )
     },
     flag_spec!(PanelFlag::Roles),

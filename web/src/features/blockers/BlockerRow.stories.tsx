@@ -2,7 +2,7 @@ import type { BlockerJson } from "@overlord/api/client/types.gen";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { withPanel } from "../../../.storybook/app";
 import { BlockerRow } from "./BlockerRow";
-import { BLOCKERS } from "./fixtures";
+import { BLOCKERS, LOCAL_JOBS_WAIT } from "./fixtures";
 
 const KIND = (kind: string): BlockerJson => {
   const blocker = BLOCKERS.find((b) => b.kind === kind);
@@ -34,6 +34,9 @@ export const WaitTask: Story = {};
 
 /** A wait with its probe. */
 export const Wait: Story = { args: { blocker: KIND("wait") } };
+
+/** A wait on the session's own sub-agents and background jobs: each sub-agent in the detail. */
+export const WaitOnOwnJobs: Story = { args: { blocker: LOCAL_JOBS_WAIT } };
 
 /** A refusing rule: its refused call in mono, the warn tone. */
 export const Rule: Story = { args: { blocker: KIND("rule") } };

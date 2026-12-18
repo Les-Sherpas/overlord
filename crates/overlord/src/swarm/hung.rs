@@ -509,9 +509,16 @@ pub async fn hung_idle(
             continue;
         };
         let path = session_file_now(ops, db, key, &w.name, &pane);
-        let state = path.map_or_else(SessionState::default, |p| {
+        let mut state = path.map_or_else(SessionState::default, |p| {
             session_state(Path::new(&p), now, clocks)
         });
+        // A session that ended its turn on its own sub-agents or background jobs (`wait-local-jobs-done`) reads
+        // working while they run and its file does not grow: it waits, it is not stalled. A stuck tool call is still one.
+        if state.hung.is_some_and(|h| h.kind == HungKind::Stalled)
+            && crate::idleness::local_jobs::waits_on_local_jobs(&lock(db), key, &w.name)?
+        {
+            state.hung = None;
+        }
         match decide(episode, pane.status.as_deref(), state, clocks, now) {
             Step::Leave => {}
             Step::Recover => {

@@ -69,6 +69,7 @@ describe("clearsLabel", () => {
       "the window Mon-Thu 09:00-17:00 Europe/Paris opens",
     );
     expect(label("probe", "staging-green")).toBe("probe staging-green passes");
+    expect(label("local-jobs", "Ann")).toBe("Ann's sub-agents and background jobs settle");
   });
 
   it("names the task a link waits on in the workspace's word for a ticket", () => {

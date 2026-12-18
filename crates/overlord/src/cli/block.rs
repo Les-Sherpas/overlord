@@ -29,6 +29,7 @@ use crate::idleness::cases::{
     Case, Interpreter, TargetRule, check_probe, check_target, parse_datetime, parse_every,
     parse_window,
 };
+use crate::idleness::local_jobs::{self, LocalJobs};
 use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::sha_in_overlord;
 use crate::idleness::records::{Clearer, clear_entry, may_clear};
@@ -208,6 +209,7 @@ fn prose_of(case: &Case, target: Option<&str>) -> String {
         Case::OverlordLive => format!("Waits for Overlord commit {t} to be live"),
         Case::DatetimeReached => format!("Waits until {t}"),
         Case::WindowOpened => format!("Waits for the window {t} to open"),
+        Case::LocalJobsDone => "Waits for its sub-agents and background jobs to settle".to_owned(),
         Case::Probe(name) => format!("Waits for {name}"),
     }
 }
@@ -683,6 +685,77 @@ fn named(
     Ok(card(id, fresh))
 }
 
+/// `subject block --case local-jobs-done`, before the agent is asked: the holder of `slug` and its pane.
+fn local_jobs_holder(ctx: &Ctx, slug: &str) -> Result<(String, String), Error> {
+    if ctx.args.str("target").is_some_and(|t| !t.trim().is_empty()) {
+        return Err(Error::refused(
+            "wait-local-jobs-done takes no --target: drop it, overlord reads your own sub-agents and jobs",
+        ));
+    }
+    let (db, key) = (ctx.db()?, ctx.key()?);
+    let holder = record_of(db, key, slug)?.session.ok_or_else(|| {
+        Error::refused(format!(
+            "{slug} has no session: no sub-agent or job of its runs"
+        ))
+    })?;
+    let pane = find_session(db, &holder, Some(key))?
+        .and_then(|a| a.pane)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| {
+            Error::refused(format!(
+                "{holder} has no running agent: no sub-agent or job of its runs"
+            ))
+        })?;
+    Ok((holder, pane))
+}
+
+/// `subject block --case local-jobs-done`: the holder's own omp work (its sub-agents, its background jobs), as its
+/// agent reported it (`jobs`), is what the card names; it keeps the pid of the child they run in (`target`), so a
+/// relaunch reads as its jobs dying. Refused when nothing runs: there is nothing to wait on.
+fn local_jobs_raise(
+    ctx: &Ctx,
+    who: &Actor,
+    slug: &str,
+    holder: &str,
+    jobs: &LocalJobs,
+) -> Result<Output, Error> {
+    let (db, key) = (ctx.db()?, ctx.key()?);
+    let LocalJobs::Live {
+        pid,
+        subagents,
+        background,
+    } = jobs
+    else {
+        return Err(Error::refused(format!(
+            "{holder}'s omp child does not run: no sub-agent or job of its can be waited on"
+        )));
+    };
+    if !jobs.pending() {
+        return Err(Error::refused(format!(
+            "nothing of {holder}'s runs now: omp lists no running sub-agent and no pending background job. The wait is over: take your next step, or declare what you wait on instead"
+        )));
+    }
+    let target = pid.map(|p| p.to_string());
+    let (id, fresh) = blockers::raise(
+        db,
+        key,
+        &NewBlocker {
+            slug,
+            kind: BlockerKind::Wait,
+            name: &Case::LocalJobsDone.name(),
+            target: target.as_deref(),
+            prose: &local_jobs::prose(subagents, *background),
+            detail: Some(&local_jobs::detail(subagents, *background, ctx.now)),
+            owner: None,
+            raised_by: &who.name,
+            next_ts: None,
+            every_s: None,
+        },
+        ctx.now,
+    )?;
+    Ok(card(id, fresh))
+}
+
 /// `subject block`.
 async fn block(ctx: Ctx) -> Result<Output, Error> {
     // Before the db is borrowed for the turn: the sha check awaits the app's token.
@@ -739,6 +812,12 @@ async fn block(ctx: Ctx) -> Result<Output, Error> {
                 None => None,
             };
             probe_raise(&ctx, &who, slug, &watch, run.as_ref())
+        }
+        "local-jobs-done" => {
+            let (holder, pane) = local_jobs_holder(&ctx, slug)?;
+            let rpc = ctx.rpc()?;
+            let jobs = local_jobs::read(rpc.as_ref(), &pane).await?;
+            local_jobs_raise(&ctx, &who, slug, &holder, &jobs)
         }
         name => {
             let sha_known = |sha: &str| sha_in_overlord(ctx.exec.as_ref(), app.as_ref(), sha);
@@ -1264,6 +1343,62 @@ mod tests {
             Value::Null,
             "a ticket no session holds tells nobody"
         );
+    }
+
+    /// `name`'s agent runs in its pane (its name) with `subagents` sub-agents and, with `background`, a pending job.
+    fn own_work(s: &Suite, name: &str, subagents: usize, background: bool) {
+        let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE sessions SET pane=?2 WHERE workspace=?1 AND name=?2",
+                rusqlite::params![KEY, name],
+            )
+            .unwrap();
+        let mut rpc = s.rpc.lock().unwrap();
+        let child = rpc.child(name);
+        child.pid = std::process::id();
+        child.settled = Some(false);
+        child.subagents = subagents;
+        child.background = background;
+    }
+
+    #[test]
+    fn a_local_jobs_wait_names_what_runs_and_is_refused_when_nothing_does() {
+        let s = Suite::new();
+        let args = ["--slug", "ann-work", "--case", "local-jobs-done"];
+        own_work(&s, "Ann", 0, false);
+        let idle = s.verb("Ann", "block", &args);
+        assert!(
+            idle.error().contains("nothing of Ann's runs now"),
+            "{}{}",
+            idle.out,
+            idle.err
+        );
+        let targeted = s.verb("Ann", "block", &[&args[..], &["--target", "x"]].concat());
+        assert!(
+            targeted.error().contains("takes no --target"),
+            "{}",
+            targeted.out
+        );
+        own_work(&s, "Ann", 2, true);
+        let r = s.verb("Ann", "block", &args);
+        assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+        let cards = stored_cards(&s, "ann-work");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].name, "local-jobs-done");
+        assert_eq!(
+            cards[0].prose,
+            "Waits for its 2 sub-agents and background jobs to settle"
+        );
+        let detail = cards[0].detail.clone().unwrap();
+        assert!(
+            detail.contains("sub-agent 0-Task (task, running"),
+            "{detail}"
+        );
+        assert!(detail.contains("sub-agent 1-Task"), "{detail}");
+        assert!(detail.contains("background jobs pending"), "{detail}");
+        assert_eq!(cards[0].target, Some(std::process::id().to_string()));
     }
 
     fn stored_cards(s: &Suite, slug: &str) -> Vec<crate::store::blockers::BlockerRow> {
