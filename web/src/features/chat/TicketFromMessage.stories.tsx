@@ -48,7 +48,7 @@ export const Button: Story = {};
 export const Open: Story = {
   play: async ({ canvasElement }) => {
     await userEvent.click(
-      await within(canvasElement).findByRole("button", { name: "Spin off as ticket" }),
+      await within(canvasElement).findByRole("button", { name: "Spin off as task" }),
     );
     await expect(await within(document.body).findByRole("dialog")).toBeTruthy();
   },

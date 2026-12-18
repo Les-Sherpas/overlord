@@ -74,11 +74,11 @@ beforeEach(() => {
 });
 
 async function open() {
-  await userEvent.click(await screen.findByRole("button", { name: "Spin off as ticket" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Spin off as task" }));
   return await screen.findByRole("dialog");
 }
 
-describe("Spin off as ticket", () => {
+describe("Spin off as task", () => {
   it("cuts the title to the first line, at most 60 characters", () => {
     expect(titleOf(`\n  ${"x".repeat(90)}\nrest`)).toBe("x".repeat(60));
   });
@@ -93,7 +93,7 @@ describe("Spin off as ticket", () => {
 
   it("posts the entry key, the text and the title, then links the new ticket", async () => {
     await open();
-    await userEvent.click(screen.getByRole("button", { name: "Start ticket" }));
+    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
     await waitFor(() =>
       expect(calls.find((c) => c.method === "POST")).toMatchObject({
         body: {
@@ -116,7 +116,7 @@ describe("Spin off as ticket", () => {
   it("shows the daemon's refusal in the dialog", async () => {
     refusal = "a ticket needs a title";
     await open();
-    await userEvent.click(screen.getByRole("button", { name: "Start ticket" }));
+    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
     expect((await screen.findByRole("alert")).textContent).toBe("a ticket needs a title");
   });
 });

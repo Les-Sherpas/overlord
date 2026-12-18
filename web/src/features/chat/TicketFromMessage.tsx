@@ -1,5 +1,7 @@
 import { messageOf } from "@overlord/api/errors";
 import { useTicketFromMessage } from "@overlord/core/chat/useTicketFromMessage";
+import { vocabQuery, word } from "@overlord/core/vocab";
+import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { GitBranchPlusIcon } from "lucide-react";
 import { useState } from "react";
@@ -49,20 +51,23 @@ export function TicketFromMessageButton({
 }) {
   const dock = useDockOrNull();
   const [open, setOpen] = useState(false);
+  const vocab = useQuery({ ...vocabQuery(dock?.project ?? ""), enabled: false }).data;
+  const ticket = word(vocab ?? {}, "ticket");
   if (dock === null) {
     return null;
   }
+  const spinOff = `Spin off as ${ticket}`;
   return (
     <>
       <Button
-        aria-label="Spin off as ticket"
+        aria-label={spinOff}
         className={cn(
           "opacity-0 group-focus-within/msg:opacity-100 group-hover/msg:opacity-100 pointer-coarse:hidden",
           className,
         )}
         onClick={() => setOpen(true)}
         size="icon-xs"
-        title="Spin off as ticket"
+        title={spinOff}
         variant="outline"
       >
         <GitBranchPlusIcon />
@@ -76,6 +81,7 @@ export function TicketFromMessageButton({
           project={dock.project}
           session={session}
           text={text}
+          ticket={ticket}
         />
       ) : null}
     </>
@@ -89,6 +95,7 @@ function TicketFromMessageDialog({
   at,
   text,
   project,
+  ticket,
   onClose,
 }: {
   readonly session: string;
@@ -97,6 +104,7 @@ function TicketFromMessageDialog({
   readonly at: number | null;
   readonly text: string;
   readonly project: string;
+  readonly ticket: string;
   readonly onClose: () => void;
 }) {
   const [title, setTitle] = useState(() => titleOf(text));
@@ -108,9 +116,9 @@ function TicketFromMessageDialog({
     <Dialog onOpenChange={(next) => (next ? undefined : onClose())} open>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Spin off as ticket</DialogTitle>
+          <DialogTitle>Spin off as {ticket}</DialogTitle>
           <DialogDescription>
-            A new ticket and session start from this message, with where it came from.
+            A new {ticket} and session start from this message, with where it came from.
           </DialogDescription>
         </DialogHeader>
         {started === undefined ? (
@@ -190,7 +198,7 @@ function TicketFromMessageDialog({
               form="ticket-from-message"
               type="submit"
             >
-              Start ticket
+              Start {ticket}
             </Button>
           ) : null}
         </DialogFooter>
