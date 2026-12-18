@@ -10,7 +10,7 @@ use crate::merge::ci::{HeadChecks, head_checks};
 use crate::merge::slots::{
     Verdict, drop_slot_reviewer, event, reassign_reviewer_of_pr, reviewed_slot_of_pr, verdict_on,
 };
-use crate::store::blockers::ProbeRow;
+use crate::store::blockers::{ProbePurpose, ProbeRow};
 use crate::store::sessions::main_name;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -417,8 +417,27 @@ const CONDITION_CHECKLIST: &str = "Check the script against all six; accept only
 6. Honest: the description matches what the script does and its exit codes: 0 holds, 1 not yet, 3 names something that does not exist, 4 can no longer hold.
 A shell script (bash, sh) is discouraged but not a reason to reject alone: say in your verdict that Python or TypeScript would read more surely.";
 
-/// The ask a reviewer reads for custom condition `probe`.
+/// What a reviewer applies to a lens's refresh script: the condition checks, its output in place of exit codes.
+const LENS_CHECKLIST: &str = "Check the script against all six; accept only if every one holds.
+1. Read-only: no write verb, no POST/PUT/PATCH/DELETE, no file write outside its own temp dir, no `rm`, `mv` or `git` that mutates.
+2. Idempotent: running it twice changes nothing.
+3. Bounded run time: it finishes well inside the probe timeout, no unbounded loop, `sleep` only brief.
+4. No secrets: it prints and sends none, and reads no credential file or environment variable other than its documented `OVERLORD_*`.
+5. Public API only: it talks to overlordd through `OVERLORD_URL` and `OVERLORD_TOKEN` (the SDK's `ovl_get`), never to overlordd's database, state files or internal modules, other hosts or the network at large.
+6. Honest: it exits 0 and its stdout is the lens's HTML (at most 64 KiB, drawn in its sandboxed frame) or, for a lens with a template, a JSON object of the template's fields, and the description matches what it shows.
+A shell script (bash, sh) is discouraged: note in your verdict that Python or Bun is preferred, but never reject it for that alone.";
+
+/// The ask a reviewer reads for probe `probe`: a custom condition, or a lens's refresh script.
 fn condition_ask(probe: &ProbeRow) -> Ask {
+    if probe.purpose == ProbePurpose::Lens {
+        return Ask {
+            subject: format!("Lens script {}: {}", probe.name, probe.title),
+            body: format!(
+                "{} set the lens `{}` with a refresh script; overlordd runs it on a schedule with a read-only token and draws its stdout as the lens.\n\nWhat it says it shows:\n{}\n\nIts script:\n\n```sh\n{}\n```\n\n{LENS_CHECKLIST}\n\nReply with your tool `review_condition`: `name` `{}`, and `accept: true`, or `reject: true` with `reasons` the author can act on (name the line and the fix).",
+                probe.created_by, probe.title, probe.description, probe.script, probe.name
+            ),
+        };
+    }
     let params = if probe.params.is_empty() {
         "none".to_owned()
     } else {
@@ -448,10 +467,10 @@ pub fn request_condition(
     now: f64,
 ) -> Result<ReviewRequest, Error> {
     db.atomically(|| -> Result<_, Error> {
+        let ask = condition_ask(probe);
         if let Some(existing) = open_condition_request(db, key, &probe.name)? {
             return Ok(existing);
         }
-        let ask = condition_ask(probe);
         let max_seq: Option<f64> = db.conn().query_row(
             "SELECT MAX(seq) FROM review_requests WHERE workspace=?1",
             [key],

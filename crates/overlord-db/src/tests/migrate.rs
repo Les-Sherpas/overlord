@@ -5387,3 +5387,44 @@ fn step_121_adds_the_trunk_checks_of_a_link() {
         assert!(c.execute(bad, []).is_err(), "{bad}");
     }
 }
+
+/// Step 123: a probe is a condition unless it says otherwise, and a lens is stored per workspace by id, a chat lens
+/// naming its session and a dashboard lens none.
+#[test]
+fn step_123_adds_lenses_and_probe_purposes() {
+    let c = two_tickets(122);
+    c.execute_batch(
+        "INSERT INTO probes (workspace, name, description, script, created_by, created_ts)
+           VALUES ('/w', 'skill-published', 'The skill is out.', '#!/bin/sh\nexit 1', 'Ada', 1);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..123]).unwrap();
+    assert_eq!(version(&c), 123);
+    assert_eq!(rows_of(&c, "SELECT purpose FROM probes"), ["condition"]);
+    assert!(
+        c.execute("UPDATE probes SET purpose = 'other'", [])
+            .is_err()
+    );
+    c.execute(
+        "INSERT INTO lenses (workspace, id, placement, title, body, set_by, set_ts, created_ts)
+           VALUES ('/w', 'deploys', 'dashboard', 'Deploys', '<p>3</p>', 'Ada', 1, 1)",
+        [],
+    )
+    .unwrap();
+    for refused in [
+        "INSERT INTO lenses (workspace, id, placement, title, set_by, set_ts, created_ts)
+           VALUES ('/w', 'deploys', 'dashboard', 'Again', 'Ada', 2, 2)",
+        "INSERT INTO lenses (workspace, id, placement, title, set_by, set_ts, created_ts)
+           VALUES ('/w', 'c1', 'chat', 'No session', 'Ada', 2, 2)",
+        "INSERT INTO lenses (workspace, id, placement, session, title, set_by, set_ts, created_ts)
+           VALUES ('/w', 'd1', 'dashboard', 'Ada', 'A session', 'Ada', 2, 2)",
+    ] {
+        assert!(c.execute(refused, []).is_err(), "{refused}");
+    }
+    c.execute(
+        "INSERT INTO lenses (workspace, id, placement, session, title, set_by, set_ts, created_ts)
+           VALUES ('/w', 'c1', 'chat', 'Ada', 'Ada''s', 'Ada', 2, 2)",
+        [],
+    )
+    .unwrap();
+}

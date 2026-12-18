@@ -44,6 +44,7 @@ pub const SKILLS: &str = "skills";
 pub const MIMIC: &str = "mimic";
 pub const ARTIFACTS: &str = "artifacts";
 pub const CHANTIERS: &str = "chantiers";
+pub const LENSES: &str = "lenses";
 pub const NODE_APPROVALS: &str = "node-approvals";
 pub const APPROVALS: &str = "approvals";
 
@@ -101,6 +102,16 @@ fn chantiers_print(deps: &ApiDeps, project: &str) -> u64 {
         })
     });
     fingerprint(&files.map_err(ApiError::from))
+}
+
+/// The `lenses` topic's print: the lenses as `/api/lenses` answers them, which a set, a removal, a
+/// script's run or its review moves.
+fn lenses_print(deps: &ApiDeps, project: &str) -> u64 {
+    let shown =
+        crate::lenses::store::lenses(&deps.db(), project, crate::lenses::store::Filter::default())
+            .map_err(ApiError::from)
+            .and_then(|v| serde_json::to_value(v).map_err(ApiError::from));
+    fingerprint(&shown)
 }
 
 /// The topics of each plugin the last `/api/plugins` or `/api/plugin/v1` read listed: `plugin:<id>` over what it stores
@@ -345,6 +356,7 @@ pub(crate) async fn workspace_prints(
     out.extend(artifact_prints(deps, project, now));
     out.push((ARTIFACTS.to_owned(), artifacts_print(deps, project)));
     out.push((CHANTIERS.to_owned(), chantiers_print(deps, project)));
+    out.push((LENSES.to_owned(), lenses_print(deps, project)));
     out.extend(plugin_prints(deps, project));
     if due(tick, PROCESSES_EVERY) {
         let read = processes_view(deps, processes, project)

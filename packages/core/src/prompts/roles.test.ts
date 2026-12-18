@@ -330,6 +330,24 @@ describe("the Roles section's settings rows", () => {
     expect(roleOverridesToFix(rows)).toEqual([]);
   });
 
+  it("gives the worker and the documentalist their lenses switch, labelled, after the server browser", () => {
+    const rows = [
+      row("sessions.lenses.worker"),
+      row("sessions.browser.worker"),
+      row("sessions.lenses.documentalist"),
+    ];
+    expect(roleSettings(rows, "worker").map((s) => [s.row.id, s.label])).toEqual([
+      ["sessions.lenses.worker", "Lenses"],
+      ["sessions.browser.worker", "Server browser"],
+    ]);
+    expect(roleSettings(rows, "documentalist").map((s) => s.label)).toEqual(["Lenses"]);
+    expect(roleOfSetting("sessions.lenses.documentalist")).toEqual({
+      role: "documentalist",
+      view: "access",
+    });
+    expect(roleOverridesToFix(rows)).toEqual([]);
+  });
+
   it("keeps a part's override the parser refuses apart: it belongs to no one role", () => {
     const broken = {
       ...row("prompt.common"),

@@ -1400,6 +1400,12 @@ END;",
     // from the `blockers` id sequence so a card and a link never share a number, and `outcome` says why it ended, as a
     // card's does. Every link stored before gets its number, oldest first; a link declared again gets a new one.
     &task_dep_cards_step,
+    // 123: lenses (`overlord::lenses`): HTML a session sets with `lens set`, shown on the dashboard (`placement`
+    // `dashboard`, `session` null) or in one session's chat (`chat`, `session` its name). `body` is drawn until its
+    // refresh script (a probe of purpose `lens`, named `lens:<id>`, reviewed like a custom condition) has run, then its
+    // last output (`shown`); `template` names the registry entry that renders `body` and each output from fields.
+    // `error` is the last failed run's, cleared by a success.
+    &|c: &Connection| c.execute_batch(LENSES),
 ];
 
 /// Step 122: number every task link in the `blockers` id sequence.
@@ -1480,6 +1486,31 @@ const GUARD_RULE_GRANT: &str = "
       CHECK ((scope = 'minutes') = (expires_ts IS NOT NULL))
     );
     CREATE INDEX guard_rule_grant_open ON guard_rule_grant (workspace, session) WHERE ended_ts IS NULL;";
+
+
+/// Step 123's table and column.
+const LENSES: &str = "
+    ALTER TABLE probes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'condition'
+      CHECK (purpose IN ('condition','lens'));
+    CREATE TABLE lenses (
+      workspace  TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+      id         TEXT NOT NULL,
+      placement  TEXT NOT NULL CHECK (placement IN ('dashboard','chat')),
+      session    TEXT,
+      title      TEXT NOT NULL,
+      template   TEXT,
+      body       TEXT,
+      every_s    INTEGER,
+      shown      TEXT,
+      shown_ts   REAL,
+      error      TEXT,
+      run_ts     REAL,
+      set_by     TEXT NOT NULL,
+      set_ts     REAL NOT NULL,
+      created_ts REAL NOT NULL,
+      PRIMARY KEY (workspace, id),
+      CHECK ((placement = 'chat') = (session IS NOT NULL))
+    ) WITHOUT ROWID;";
 
 /// Step 119: condition tokens, reviewed custom conditions and condition review requests.
 fn conditions_step(c: &Connection) -> rusqlite::Result<()> {

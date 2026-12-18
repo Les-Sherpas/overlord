@@ -61,11 +61,11 @@ describe("the dashboard's numbers", () => {
       ...withSubjects([]),
       status: { ...SNAPSHOT.status, merge_slots: [] },
     } as typeof SNAPSHOT;
-    expect(dashboardCards(quiet, [], NOW, undefined)).toEqual([]);
+    expect(dashboardCards(quiet, [], NOW, undefined, [])).toEqual([]);
   });
 
   it("gives each card a `%` handle and its facts", () => {
-    const refs = dashboardCards(SNAPSHOT, [], NOW, undefined).map((c) => c.item.ref);
+    const refs = dashboardCards(SNAPSHOT, [], NOW, undefined, []).map((c) => c.item.ref);
     expect(refs[0]).toBe("tasks");
   });
 
@@ -79,7 +79,7 @@ describe("the dashboard's numbers", () => {
       titles: ["SEO"],
       week_start: "wednesday",
     };
-    const cards = dashboardCards(SNAPSHOT, [], NOW, view);
+    const cards = dashboardCards(SNAPSHOT, [], NOW, view, []);
     expect(cards[0]?.item).toEqual({
       facts: ["SEO: 1 to do"],
       kind: "card",
@@ -87,12 +87,44 @@ describe("the dashboard's numbers", () => {
       title: "Chantiers",
     });
     const refs = (v: Parameters<typeof dashboardCards>[3]) =>
-      dashboardCards(SNAPSHOT, [], NOW, v).map((c) => c.item.ref);
+      dashboardCards(SNAPSHOT, [], NOW, v, []).map((c) => c.item.ref);
     expect(refs({ ...view, configured: false })).not.toContain("chantiers");
     expect(refs({ ...view, chantiers: [] })).toContain("chantiers");
     expect(cards.find((c) => c.item.ref === "weekly")?.item.facts).toEqual([
       "done this week, SEO: b",
     ]);
     expect(refs({ ...view, error: "No such file" })).not.toContain("weekly");
+  });
+
+  it("draws an agent's lens as a card `lens:<id>`, after Overlord's own, saying what its script is up to", () => {
+    const lens = {
+      placement: "dashboard" as const,
+      session: null,
+      template: null,
+      html: "<p>12</p>",
+      id: "deploys",
+      script: {
+        error: null,
+        every_s: 300,
+        reasons: "it reads ~/.ssh",
+        refreshed_ts: null,
+        review: "rejected" as const,
+      },
+      set_by: "builder-3",
+      set_ts: 1_800_000_000,
+      title: "Deploys this week",
+    };
+    const cards = dashboardCards(SNAPSHOT, [], NOW, undefined, [lens]);
+    const last = cards.at(-1);
+    expect(last?.kind).toBe("lens");
+    expect(last?.item).toEqual({
+      facts: ["a lens set by builder-3", "Its refresh script was rejected: it reads ~/.ssh"],
+      kind: "card",
+      ref: "lens:deploys",
+      title: "Deploys this week",
+    });
+    expect(cards[0]?.item.ref).toBe("tasks");
+    const quiet = dashboardCards(SNAPSHOT, [], NOW, undefined, [{ ...lens, script: null }]);
+    expect(quiet.at(-1)?.item.facts).toEqual(["a lens set by builder-3"]);
   });
 });

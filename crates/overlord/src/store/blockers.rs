@@ -319,10 +319,36 @@ impl ProbeState {
     }
 }
 
-/// A stored custom condition.
+/// What a stored probe's script is for: a close condition cards watch, or a lens's refresh (its stdout is the
+/// item's HTML). Both are reviewed alike before they run; only a condition is named by a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbePurpose {
+    Condition,
+    Lens,
+}
+
+impl ProbePurpose {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProbePurpose::Condition => "condition",
+            ProbePurpose::Lens => "lens",
+        }
+    }
+
+    fn parse(s: &str) -> ProbePurpose {
+        if s == "lens" {
+            ProbePurpose::Lens
+        } else {
+            ProbePurpose::Condition
+        }
+    }
+}
+
+/// A stored custom condition, or a lens's refresh script ([`ProbePurpose`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProbeRow {
     pub name: String,
+    pub purpose: ProbePurpose,
     pub title: String,
     pub description: String,
     pub script: String,
@@ -369,13 +395,16 @@ pub fn put_probe(db: &Db, key: &str, new: &NewProbe<'_>, by: &str, now: f64) -> 
     })
 }
 
-const PROBE_COLUMNS: &str = "name, title, description, script, params, state, reasons, created_by";
+const PROBE_COLUMNS: &str =
+    "name, title, description, script, params, state, reasons, created_by, purpose";
 
 fn probe_of(r: &Row<'_>) -> rusqlite::Result<ProbeRow> {
     let params: String = r.get(4)?;
     let state: String = r.get(5)?;
+    let purpose: String = r.get(8)?;
     Ok(ProbeRow {
         name: r.get(0)?,
+        purpose: ProbePurpose::parse(&purpose),
         title: r.get(1)?,
         description: r.get(2)?,
         script: r.get(3)?,
@@ -406,6 +435,54 @@ pub fn pending_probes(db: &Db, key: &str) -> Result<Vec<ProbeRow>, Error> {
     ))?;
     let rows = stmt.query_map(params![key], probe_of)?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Store a lens's refresh script as probe `name` (purpose `lens`): a new or changed script is `pending`
+/// again, its earlier verdict gone; the same script keeps its verdict. True when it is pending after the call.
+pub fn put_lens_probe(
+    db: &Db,
+    key: &str,
+    new: &NewProbe<'_>,
+    by: &str,
+    now: f64,
+) -> Result<bool, Error> {
+    let NewProbe {
+        name,
+        title,
+        description,
+        script,
+        ..
+    } = *new;
+    db.atomically(|| -> Result<bool, Error> {
+        let conn = db.conn();
+        if let Some(stored) = probe(db, key, name)?
+            && stored.script == script
+        {
+            conn.execute(
+                "UPDATE probes SET title=?3, description=?4 WHERE workspace=?1 AND name=?2",
+                params![key, name, title, description],
+            )?;
+            return Ok(stored.state == ProbeState::Pending);
+        }
+        conn.execute(
+            "INSERT INTO probes (workspace, name, title, description, script, params, state, purpose, created_by, created_ts)
+             VALUES (?1, ?2, ?3, ?4, ?5, '[]', 'pending', 'lens', ?6, ?7)
+             ON CONFLICT (workspace, name) DO UPDATE SET title=excluded.title, description=excluded.description,
+               script=excluded.script, state='pending', reasons=NULL, reviewed_by=NULL, reviewed_ts=NULL,
+               created_by=excluded.created_by, created_ts=excluded.created_ts",
+            params![key, name, title, description, script, by, now],
+        )?;
+        Ok(true)
+    })
+}
+
+/// Forget probe `name`: an open review of it closes by itself (`reviewer::requests::settle`).
+pub fn remove_probe(db: &Db, key: &str, name: &str) -> Result<(), Error> {
+    db.conn().execute(
+        "DELETE FROM probes WHERE workspace=?1 AND name=?2",
+        params![key, name],
+    )?;
+    Ok(())
 }
 
 /// The reviewer's verdict on a `pending` probe. False when the probe is not pending (already reviewed, or none).

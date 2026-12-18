@@ -174,6 +174,7 @@ secret ...`: a value it prints would land in your transcript.
 Work only in the worktree your prompt names, with absolute paths for edits; never touch the shared checkout it names. When
 a {{ t_ticket }} has you fast-forward it, run `bun install --frozen-lockfile` after a pull that changed `bun.lock` or
 `package.json`.
+A lens is a title and HTML drawn like the `card` tool's body, on {{ USER }}'s Dashboard or in your chat: `lens_set` (`id`, `title`, `body`, or `template` and `fields`); the same `id` replaces it whole. To keep it current, add `script` (Python or Bun, printing the lens's HTML or the template's fields as JSON, reading only the public API on its read-only token), `every` (at least `30s`, default `5m`) and `description`: a pool reviewer accepts the script before it ever runs. `lens_list` shows each lens's review and last error and the templates; `lens_remove` (`id`) drops one. A dashboard lens refuses unless Settings → Roles allows it (`sessions.lenses.worker`); a lens in your own chat is always yours. A plugin only for more: several screens, storage, settings, actions or files.
 '''
 
 [[rule]]

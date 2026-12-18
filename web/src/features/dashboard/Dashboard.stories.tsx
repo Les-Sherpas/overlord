@@ -181,6 +181,55 @@ export const WithALargePluginCard: Story = {
   },
 };
 
+/** Two lenses agents set with `lens_set`: a number with its label, and a small table kept fresh by a script. */
+const LENSES = {
+  lenses: [
+    {
+      html: `<div style="display:flex;align-items:baseline;gap:.5rem"><span style="font-size:2rem;font-weight:600;color:var(--foreground)">14</span><span style="color:var(--muted-foreground)">deploys this week</span></div>`,
+      id: "deploys",
+      placement: "dashboard",
+      session: null,
+      template: null,
+      script: null,
+      set_by: "builder-2",
+      set_ts: 1_800_000_000,
+      title: "Deploys",
+    },
+    {
+      html: `<table style="width:100%;border-collapse:collapse;font-size:.85em"><thead><tr><th style="text-align:left">Service</th><th style="text-align:right">p95</th><th style="text-align:right">Errors</th></tr></thead><tbody><tr><td>api</td><td style="text-align:right">182 ms</td><td style="text-align:right">0.1%</td></tr><tr><td>front</td><td style="text-align:right">96 ms</td><td style="text-align:right">0%</td></tr><tr><td>worker</td><td style="text-align:right">1.4 s</td><td style="text-align:right">2.3%</td></tr></tbody></table>`,
+      id: "latency",
+      placement: "dashboard",
+      session: null,
+      template: null,
+      script: {
+        error: null,
+        every_s: 300,
+        reasons: null,
+        refreshed_ts: 1_800_000_000,
+        review: "pending",
+      },
+      set_by: "builder-2",
+      set_ts: 1_800_000_000,
+      title: "Latency by service",
+    },
+  ],
+};
+
+/** Lenses agents set: their HTML in the sandboxed lens frame, one still waiting for its script's review. */
+export const WithLens: Story = {
+  parameters: {
+    api: {
+      "GET /api/lenses": LENSES,
+      "GET /api/dashboard/layout": NO_LAYOUT,
+      "GET /api/plugins": PLUGINS_OFF,
+      "GET /api/snapshot": QUIET,
+    },
+  },
+};
+
+/** The lenses in the dark. */
+export const WithLensDark: Story = { ...WithLens, globals: { theme: "dark" } };
+
 /** Nothing to say yet: the invitation to have a card built. */
 export const Empty: Story = {
   parameters: {

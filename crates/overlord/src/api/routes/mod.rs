@@ -55,6 +55,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(blockers::router())
         .merge(commands::router())
         .merge(conditions::router())
+        .merge(lenses::router())
         .merge(events::router())
         .merge(stream::router())
         .merge(panel::router())

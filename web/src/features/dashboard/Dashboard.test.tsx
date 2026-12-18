@@ -1,5 +1,5 @@
 import { configureApi } from "@overlord/api/client";
-import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
+import { type Call, type Routes, serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { pluginRoutes } from "@overlord/api/testing/plugins";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -39,9 +39,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function renderDashboard(stored: unknown[]): Promise<Call[]> {
+async function renderDashboard(stored: unknown[], routes: Routes = {}): Promise<Call[]> {
   let layout = { cards: stored };
   const calls = serve({
+    ...routes,
     ...pluginRoutes({ overlord_version: "10.1.0", plugins: [], plugins_enabled: true }),
     "GET /api/dashboard/layout": () => layout,
     "GET /api/snapshot": () => SNAPSHOT,

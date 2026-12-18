@@ -33,7 +33,7 @@ pub enum ProbeRun {
 }
 
 /// The last [`TAIL_BYTES`] of `text`, cut at a character boundary.
-fn tail(text: &str) -> String {
+pub(crate) fn tail(text: &str) -> String {
     let text = text.trim_end();
     if text.len() <= TAIL_BYTES {
         return text.to_owned();
@@ -70,12 +70,17 @@ fn argv_of(interpreter: Interpreter) -> Vec<String> {
     words.iter().map(|w| (*w).to_owned()).collect()
 }
 
-/// Everything `stream` says, as lossy text.
+/// The most of one stream a run keeps; the rest is read and dropped, so a chatty script never blocks on a full pipe.
+const STREAM_KEEP: u64 = 1024 * 1024;
+
+/// What `stream` says, as lossy text: its first [`STREAM_KEEP`] bytes, the rest read and dropped.
 async fn drain(stream: Option<impl tokio::io::AsyncRead + Unpin>) -> String {
     let mut text = Vec::new();
-    if let Some(mut stream) = stream {
+    if let Some(stream) = stream {
+        let mut kept = stream.take(STREAM_KEEP);
         // A read that fails ends the output there.
-        let _ = stream.read_to_end(&mut text).await;
+        let _ = kept.read_to_end(&mut text).await;
+        let _ = tokio::io::copy(&mut kept.into_inner(), &mut tokio::io::sink()).await;
     }
     String::from_utf8_lossy(&text).into_owned()
 }
@@ -112,22 +117,45 @@ fn param_var(param: &str) -> String {
     format!("COND_{name}")
 }
 
-/// Run a condition `script` against overlordd's public API: on its shebang's interpreter, in a fresh empty directory
-/// that is also its `HOME`, with exactly `PATH`, `HOME`, `OVERLORD_URL`, `OVERLORD_TOKEN`, `OVERLORD_KEY`,
-/// `OVERLORD_SINCE` and one `COND_<PARAM>` per argument. Every script gets its interpreter's SDK prelude first (Python and TypeScript; shell is the discouraged fallback). Exit 0
-/// holds, 1 is not yet, 3 names nothing that exists, 4 can no longer hold, anything else is broken. The caller mints
-/// the token before and revokes it after.
-pub async fn run_condition(env: &Env, script: &str, call: &ConditionCall<'_>) -> ProbeRun {
+/// How a script run through [`run_api_script`] ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptEnd {
+    /// It exited (`code` none: killed by a signal), with what it wrote to each stream.
+    Exited {
+        code: Option<i32>,
+        stdout: String,
+        stderr: String,
+    },
+    /// It outlived its timeout, in seconds, and was killed with its process group.
+    TimedOut(u32),
+    /// It did not run, or its wait failed: why, with any output.
+    Failed(String),
+}
+
+/// A script that reads overlordd's public API: its workspace, its read-scoped token, the variables it gets on top of
+/// the common ones, and its time limit in seconds.
+#[derive(Debug, Clone, Copy)]
+pub struct ApiScriptCall<'a> {
+    pub key: &'a str,
+    pub token: &'a str,
+    pub vars: &'a [(String, String)],
+    pub timeout_s: u32,
+}
+
+/// Run `script` against overlordd's public API: on its shebang's interpreter, in a fresh empty directory that is also
+/// its `HOME`, with exactly `PATH`, `HOME`, `OVERLORD_URL`, `OVERLORD_TOKEN`, `OVERLORD_KEY` and `call.vars`. Every script gets its interpreter's SDK prelude first (shell is the discouraged fallback). The caller mints the token before and revokes it after. Close conditions
+/// ([`run_condition`]) and lens refresh scripts (`crate::lenses`) both run here.
+pub async fn run_api_script(env: &Env, script: &str, call: &ApiScriptCall<'_>) -> ScriptEnd {
     let interpreter = match interpreter_of(script) {
         Ok(i) => i,
-        Err(e) => return ProbeRun::Broken(e.message().to_owned()),
+        Err(e) => return ScriptEnd::Failed(e.message().to_owned()),
     };
     let dir = match tempfile::tempdir() {
         Ok(dir) => dir,
-        Err(e) => return ProbeRun::Broken(format!("cannot make a directory to run in: {e}")),
+        Err(e) => return ScriptEnd::Failed(format!("cannot make a directory to run in: {e}")),
     };
     let Some(cwd) = dir.path().to_str().map(str::to_owned) else {
-        return ProbeRun::Broken("the run directory is not UTF-8".to_owned());
+        return ScriptEnd::Failed("the run directory is not UTF-8".to_owned());
     };
     let mut vars = vec![
         (
@@ -138,16 +166,8 @@ pub async fn run_condition(env: &Env, script: &str, call: &ConditionCall<'_>) ->
         ("OVERLORD_URL".to_owned(), overlord_url(env)),
         ("OVERLORD_TOKEN".to_owned(), call.token.to_owned()),
         ("OVERLORD_KEY".to_owned(), call.key.to_owned()),
-        (
-            "OVERLORD_SINCE".to_owned(),
-            format!("{:.0}", call.since.floor()),
-        ),
     ];
-    vars.extend(
-        call.args
-            .iter()
-            .map(|(param, value)| (param_var(param), value.clone())),
-    );
+    vars.extend(call.vars.iter().cloned());
     let timeout_s = call.timeout_s.clamp(1, EXEC_TIMEOUT_MAX_S);
     let sdk = match interpreter {
         Interpreter::Python3 => SDK_PYTHON,
@@ -161,6 +181,35 @@ pub async fn run_condition(env: &Env, script: &str, call: &ConditionCall<'_>) ->
     run_script(interpreter, &text, &cwd, &vars, timeout_s).await
 }
 
+/// Run a condition `script` ([`run_api_script`]) with `OVERLORD_SINCE` and one `COND_<PARAM>` per argument on top. Exit
+/// 0 holds, 1 is not yet, 3 names nothing that exists, 4 can no longer hold, anything else is broken.
+pub async fn run_condition(env: &Env, script: &str, call: &ConditionCall<'_>) -> ProbeRun {
+    let mut vars = vec![(
+        "OVERLORD_SINCE".to_owned(),
+        format!("{:.0}", call.since.floor()),
+    )];
+    vars.extend(
+        call.args
+            .iter()
+            .map(|(param, value)| (param_var(param), value.clone())),
+    );
+    let api = ApiScriptCall {
+        key: call.key,
+        token: call.token,
+        vars: &vars,
+        timeout_s: call.timeout_s,
+    };
+    match run_api_script(env, script, &api).await {
+        ScriptEnd::Exited {
+            code,
+            stdout,
+            stderr,
+        } => outcome(code, false, &format!("{stdout}{stderr}")),
+        ScriptEnd::TimedOut(s) => ProbeRun::Broken(format!("timed out after {s}s")),
+        ScriptEnd::Failed(why) => ProbeRun::Broken(why),
+    }
+}
+
 /// The script on `interpreter`'s stdin with exactly `vars` as its environment, in its own process group in `cwd`,
 /// killed with its group at `timeout_s`.
 async fn run_script(
@@ -169,10 +218,10 @@ async fn run_script(
     cwd: &str,
     vars: &[(String, String)],
     timeout_s: u32,
-) -> ProbeRun {
+) -> ScriptEnd {
     let words = argv_of(interpreter);
     let Some((program, args)) = words.split_first() else {
-        return ProbeRun::Broken("no interpreter".to_owned());
+        return ScriptEnd::Failed("no interpreter".to_owned());
     };
     let spawned = tokio::process::Command::new(program)
         .args(args)
@@ -187,7 +236,7 @@ async fn run_script(
         .spawn();
     let mut child = match spawned {
         Ok(child) => child,
-        Err(e) => return ProbeRun::Broken(format!("cannot run {program} in {cwd}: {e}")),
+        Err(e) => return ScriptEnd::Failed(format!("cannot run {program} in {cwd}: {e}")),
     };
     let pid = child.id();
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
@@ -201,17 +250,23 @@ async fn run_script(
     let err = drain(stderr);
     let run = async {
         let ((), out, err, status) = tokio::join!(feed, out, err, child.wait());
-        (format!("{out}{err}"), status)
+        (out, err, status)
     };
     match tokio::time::timeout(Duration::from_secs(u64::from(timeout_s)), run).await {
-        Ok((output, Ok(status))) => outcome(status.code(), false, &output),
-        Ok((output, Err(e))) => ProbeRun::Broken(format!("{e}: {}", tail(&output))),
+        Ok((stdout, stderr, Ok(status))) => ScriptEnd::Exited {
+            code: status.code(),
+            stdout,
+            stderr,
+        },
+        Ok((out, err, Err(e))) => {
+            ScriptEnd::Failed(format!("{e}: {}", tail(&format!("{out}{err}"))))
+        }
         Err(_) => {
             if let Some(group) = pid.and_then(crate::processes::host::pid_of) {
                 // The group is gone already: nothing to kill.
                 let _ = kill_process_group(group, Signal::KILL);
             }
-            ProbeRun::Broken(format!("timed out after {timeout_s}s"))
+            ScriptEnd::TimedOut(timeout_s)
         }
     }
 }
