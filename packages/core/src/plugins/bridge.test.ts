@@ -113,7 +113,7 @@ describe("which message of a frame counts", () => {
 
 describe("the frames the host posts", () => {
   it("builds init with the kinds granted and those permissions in full, and a result by its outcome", () => {
-    const theme = themeTokensOf("dark", () => " #fff ", { mono: "m", sans: "s" });
+    const theme = themeTokensOf("dark", () => " #fff ", { mono: "m", sans: "s" }, 1);
     const host = { contract: { major: 1, minor: 0 }, overlord_version: "10.1.0" };
     const plugin = { id: "p@m", screen: "main", version: "1.0.0", workspace: { name: "overlord" } };
     const granted = initFrame({
@@ -166,8 +166,10 @@ describe("the frames the host posts", () => {
         return ` v:${property} `;
       },
       { mono: "m", sans: "s" },
+      1.25,
     );
     expect(Object.keys(theme.colours)).toEqual([...THEME_TOKENS]);
+    expect(theme.text_scale).toBe(1.25);
     expect(theme.colours["primary"]).toBe("v:--primary");
     expect(seen).toHaveLength(THEME_TOKENS.length);
     expect(theme.scheme).toBe("light");

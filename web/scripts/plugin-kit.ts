@@ -4,7 +4,41 @@
  * are not here: the kit sets each `--<token>` from the host's `init` and `theme` frames, so one stylesheet serves
  * every theme and scheme.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { faceCss } from "./artifact-kit.ts";
+
+const KIT_CSS = fileURLToPath(new URL("../src/kit/kit.css", import.meta.url));
+const TOKENS_CSS = fileURLToPath(new URL("../src/tokens.css", import.meta.url));
+/** The `:root` tokens that do not change with the scheme and that a frame takes as they are. */
+const SCHEME_FREE = ["radius", "type-scale", "motion-fast", "motion-duration", "motion-slow"];
+
+/** The body of `tokens.css`'s top-level `opener {` block. */
+function block(css: string, opener: string): string {
+  const start = css.indexOf(`\n${opener} {`);
+  if (start === -1) {
+    throw new Error(`web/src/tokens.css has no \`${opener} {\` block`);
+  }
+  return css.slice(start, css.indexOf("\n}", start + 1));
+}
+
+/**
+ * The tokens a frame declares in `plugin.css`, beside the colours its bridge sets per scheme: the fonts, the text scale
+ * with its line heights, the spacing unit, the radii, the easings (the `@theme inline` block less the utility layer's
+ * `--color-*`, `--shadow-*` and `--spacing-*` aliases), and the scheme-free `:root` values. `--ui-text-scale` comes from
+ * the bridge's theme.
+ */
+export function kitTokensCss(tokens: string): string {
+  const declarations = (body: string) =>
+    [...body.matchAll(/^\s*--([\w-]+):\s*([^;]+);/gmu)].map(
+      ([, name = "", value = ""]) => [name, value] as const,
+    );
+  const theme = declarations(block(tokens, "@theme inline")).filter(
+    ([name]) => !/^(color|shadow|spacing)-/u.test(name),
+  );
+  const root = declarations(block(tokens, ":root")).filter(([name]) => SCHEME_FREE.includes(name));
+  return `:root {\n${[...theme, ...root].map(([name, value]) => `  --${name}: ${value};`).join("\n")}\n}\n`;
+}
 
 const BASE = `*,
 *::before,
@@ -13,8 +47,11 @@ const BASE = `*,
 }
 
 html {
-  font-family: var(--font-sans, "Geist Variable", ui-sans-serif, system-ui, sans-serif);
-  font-size: 14px;
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-variant-ligatures: none;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "calt" 0;
   line-height: 1.5;
   -webkit-text-size-adjust: 100%;
 }
@@ -29,7 +66,7 @@ code,
 kbd,
 pre,
 samp {
-  font-family: var(--font-mono, "Geist Mono Variable", ui-monospace, monospace);
+  font-family: var(--font-mono);
 }
 
 :focus-visible {
@@ -82,7 +119,7 @@ samp {
 }
 `;
 
-/** `plugin.css`: the base reset, then the faces. */
+/** `plugin.css`: the tokens, the base reset, the kit's components, then the faces. */
 export function pluginCss(): string {
-  return `${BASE}\n${faceCss()}\n`;
+  return `${kitTokensCss(readFileSync(TOKENS_CSS, "utf8"))}\n${BASE}\n${readFileSync(KIT_CSS, "utf8")}\n${faceCss()}\n`;
 }

@@ -323,6 +323,7 @@ fn theme_of(scheme: Scheme) -> PluginThemeTokens {
             sans: theme.sans.clone(),
             mono: theme.mono.clone(),
         },
+        text_scale: Some(1.into()),
     }
 }
 

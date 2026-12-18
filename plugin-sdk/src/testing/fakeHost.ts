@@ -96,6 +96,7 @@ export const DEFAULT_THEME: PluginThemeTokens = {
   },
   fonts: { mono: "ui-monospace, monospace", sans: "system-ui, sans-serif" },
   scheme: "light",
+  text_scale: 1,
 };
 
 function initOf(options: FakeHostOptions, grants: readonly Permission[]): KitInit {

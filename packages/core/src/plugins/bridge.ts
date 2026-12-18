@@ -25,7 +25,7 @@ import type { ScreenBadge } from "../dock/state";
 export type HostMessage = z.infer<typeof zPluginBridgeToHost>;
 
 /** The contract this host serves. */
-export const CONTRACT = { major: 1, minor: 7 } as const;
+export const CONTRACT = { major: 1, minor: 8 } as const;
 
 /** The longest sub-title a tab keeps. */
 export const SUBTITLE_MAX = 40;
@@ -170,17 +170,20 @@ export function resultFrame(
 
 /**
  * The theme a frame is given: every colour token of the app by name with the value the page resolves now (`read` is
- * the page's computed value of the custom property `--<name>`), the scheme, and the font stacks.
+ * the page's computed value of the custom property `--<name>`), the scheme, the font stacks, and the interface text
+ * size (`--ui-text-scale`).
  */
 export function themeTokensOf(
   scheme: PluginThemeTokens["scheme"],
   read: (property: string) => string,
   fonts: PluginThemeTokens["fonts"],
+  textScale: number,
 ): PluginThemeTokens {
   return {
     colours: Object.fromEntries(THEME_TOKENS.map((token) => [token, read(`--${token}`).trim()])),
     fonts,
     scheme,
+    text_scale: textScale,
   };
 }
 

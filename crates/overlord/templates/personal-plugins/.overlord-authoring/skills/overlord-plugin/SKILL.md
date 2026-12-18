@@ -39,7 +39,7 @@ No build step and no dependencies: plain HTML, CSS and JavaScript, loaded as the
   "description": "Says hello to the workspace.",
   "extensions": {
     "com.les-sherpas.overlord": {
-      "contract": { "major": 1, "minor": 7 },
+      "contract": { "major": 1, "minor": 8 },
       "screens": [
         { "id": "hello", "title": "Hello", "icon": "sparkles", "entry": "web/index.html", "placement": "launcher" }
       ],
@@ -71,9 +71,11 @@ No build step and no dependencies: plain HTML, CSS and JavaScript, loaded as the
 
 ## The page
 
-The frame loads the screen's `entry`; Overlord injects the kit before it runs: `plugin.css` (a reset and the fonts; the
-body is `--card` on `--card-foreground`) and `window.overlordPlugin`, which sets every theme colour as a `--<token>` CSS
-variable and the fonts as `--font-sans` and `--font-mono`. The frame's CSP is `default-src 'none'; script-src 'self';
+The frame loads the screen's `entry`; Overlord injects the kit before it runs: `plugin.css` (a reset, the fonts, the
+design tokens and the kit's `ov-*` classes; the page is `--card` on `--card-foreground`, in `--font-mono`, on the
+browser's 16px root) and `window.overlordPlugin`, which sets every theme colour as a `--<token>` CSS variable. The
+theme's `text_scale` (contract 1.8) is the user's interface text size: the kit sets it as `--ui-text-scale`, which every
+`--text-<step>` reads, so sizes in tokens follow it. The frame's CSP is `default-src 'none'; script-src 'self';
 style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'`, in a sandbox that
 allows scripts and forms only. So:
 
@@ -82,11 +84,57 @@ allows scripts and forms only. So:
 - No network: no CDN, external font, image URL, `fetch`, `XMLHttpRequest`, WebSocket. Data comes only through
   `overlordPlugin.call`.
 - Inline `<style>` and `style.css` are fine. Images: files under `web/`, or `data:` URIs.
-- Colours only from the theme tokens, so light, dark and custom themes all work: `--background`, `--card`,
-  `--card-foreground`, `--foreground`, `--muted`, `--muted-foreground`, `--subtle-foreground`, `--border`,
-  `--border-strong`, `--primary`, `--primary-foreground`, `--accent`, `--accent-foreground`, `--ring`, `--destructive`,
-  and the status tones `--ok`, `--warn`, `--info` with their `-soft` and `-border` variants (`--danger-soft` and
-  `--danger-border` go with `--destructive`). No hex or rgb colour, no `font-family`, no emoji.
+- Strictly the design system. Every colour, face, size, space and radius is a token or a kit class, so light, dark,
+  custom themes and the user's text size all work; `overlord plugin lint` refuses anything else, as an error, naming
+  the token:
+  - Colours: `--background`, `--card`, `--card-foreground`, `--foreground`, `--muted`, `--muted-foreground`,
+    `--subtle-foreground`, `--border`, `--border-faint`, `--border-strong`, `--primary`, `--primary-foreground`,
+    `--accent`, `--accent-foreground`, `--ring`, `--destructive`, `--danger-soft`, `--danger-border`, `--danger-core`,
+    and the tones `--ok`, `--warn`, `--info`, `--purple` with `-soft`, `-border` and `-core` variants. Blend with
+    `color-mix(in oklab, var(--primary) 20%, transparent)`. No hex, `rgb()`, `hsl()`, `oklch()` or named colour
+    (`transparent`, `currentcolor` are fine), no emoji (`raw-colour`).
+  - Faces: `font-family` is only `var(--font-mono)` (the page's), `var(--font-sans)` or `inherit` (`font-family`).
+  - Sizes: `font-size` is `var(--text-2xs|xs|sm|base|lg|xl|2xl|...)` with `line-height: var(--text-<step>--line-height)`
+    or a unitless number, or `inherit` (`font-size`).
+  - Spacing: `calc(var(--spacing) * N)` (`--spacing` is 0.25rem; N may be a half), for margin, padding, gap, inset,
+    width, height and every other length; a radius is `var(--radius-sm|md|lg|xl|2xl|3xl|4xl)`; motion is
+    `var(--motion-fast|duration|slow)` and `var(--ease-out|ease-move)`. No px, rem or em literal except `0`, and `1px`
+    or `2px` in a border, outline or column rule. Percentages, `fr`, `vw`/`vh`, `deg`, `s`, `ms` and unitless numbers
+    are fine (`raw-length`).
+  - No `--*` property of your own: a copy of a token drifts (`custom-property`).
+- Draw with the kit's classes rather than your own CSS; layout-only rules (`display: grid`, `flex: 1`, `width: 100%`)
+  are fine beside them. Bar parts and swatches take `data-tone="ok|warn|info|destructive|primary|subtle"`; a badge takes
+  `data-tone="default|secondary|outline|ghost|link|accent|ok|warn|info|destructive|purple"`, `data-shape="pill"` and
+  `data-font="mono"`; `ov-badge ov-tag` is a bracketed word such as `[running]`. Classes: `ov-card`, `ov-card-head`,
+  `ov-card-title`, `ov-card-body`, `ov-section`, `ov-heading`, `ov-label`, `ov-label-count`, `ov-stat`,
+  `ov-stat-count`, `ov-stat-value`, `ov-bar`, `ov-bar-part`, `ov-legend`, `ov-legend-item`, `ov-legend-count`,
+  `ov-swatch`, `ov-list`, `ov-row`, `ov-row-title`, `ov-row-meta`, `ov-link`, `ov-badge`, `ov-tag`, `overlord-cite`.
+
+```html
+<main class="ov-card-body">
+  <section class="ov-section">
+    <h2 class="ov-label">Pull requests <span class="ov-label-count">12</span></h2>
+    <p class="ov-stat"><span class="ov-stat-count">7</span> open, <span class="ov-stat-value">3</span> waiting</p>
+    <div class="ov-bar">
+      <span class="ov-bar-part" data-tone="ok" style="flex-grow: 7"></span>
+      <span class="ov-bar-part" data-tone="warn" style="flex-grow: 3"></span>
+    </div>
+    <div class="ov-legend">
+      <span class="ov-legend-item"><span class="ov-swatch" data-tone="ok"></span><span class="ov-legend-count">7</span> merged</span>
+      <span class="ov-legend-item"><span class="ov-swatch" data-tone="warn"></span><span class="ov-legend-count">3</span> waiting</span>
+    </div>
+  </section>
+  <ul class="ov-list">
+    <li class="ov-row">
+      <span class="ov-badge ov-tag" data-tone="ok">running</span>
+      <span class="ov-row-title">Fix the login redirect</span>
+      <span class="ov-row-meta">2h</span>
+    </li>
+  </ul>
+  <a class="ov-link" href="#">Open the board</a>
+  <p class="ov-stat">Nothing queued.</p>
+</main>
+```
 
 `window.overlordPlugin` (the SDK's `OverlordPlugin` type, `plugin-sdk/src/kit.ts`):
 
@@ -124,16 +172,11 @@ allows scripts and forms only. So:
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Hello</title>
-    <style>
-      main { display: flex; flex-direction: column; gap: 8px; padding: 16px; }
-      h1 { margin: 0; font-size: 1rem; font-weight: 600; }
-      p { margin: 0; color: var(--muted-foreground); }
-    </style>
   </head>
   <body>
-    <main>
-      <h1>Hello from <span id="workspace">…</span></h1>
-      <p id="count"></p>
+    <main class="ov-card-body">
+      <h1 class="ov-heading">Hello from <span id="workspace">…</span></h1>
+      <p class="ov-stat" id="count"></p>
     </main>
     <script type="module" src="main.js"></script>
   </body>
@@ -169,10 +212,11 @@ the same `{dir}`), fix what they report, and run them again until they pass. Nev
 
 1. `overlord plugin check <dir>`: `plugin.json` against the Agent Plugins 1.0.0 schema, the Overlord block against
    the manifest schema, each `entry` a file inside `web/`. Its errors are JSON pointers into `plugin.json`.
-2. `overlord plugin lint <dir>`: the check, then the page against the sandbox and the theme. Errors (external URLs,
+2. `overlord plugin lint <dir>`: the check, then the page against the sandbox and the design system. Errors (external URLs,
    inline script or `on*` handlers, network calls without a `network` permission, `window.open`, emoji, files outside
-   `web/`, a `call` needing an undeclared permission, a `subscribe` to a topic outside the list above) fail it; fix the
-   warnings too (raw colours, px font sizes, `font-family`, a missing viewport meta or `lang`).
+   `web/`, a `call` needing an undeclared permission, a `subscribe` to a topic outside the list above, and every style rule above: `raw-colour`, `font-family`, `font-size`,
+   `raw-length`, `custom-property`, each naming the token to use) fail it; fix the warnings too (a missing viewport meta
+   or `lang`).
 3. `overlord plugin screenshot <dir>`: renders each screen as the dock would (`--screen <id>`,
    `--scheme light|dark|both`, `--width`, `--height`) and prints the PNG paths with the frame's console errors. Every
    `call` answers empty unless `--answers <file.json>` gives its operation a value (`{"tickets.list": [...]}`): use it
