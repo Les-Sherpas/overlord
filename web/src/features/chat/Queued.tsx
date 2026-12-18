@@ -312,12 +312,7 @@ function QueueRow({
         <Loader2Icon aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
       ) : (
         <span className="flex shrink-0 items-center max-md:ml-auto">
-          <StopAndSend
-            busy={busy}
-            disabled={pending !== null}
-            head={headOf(row.text)}
-            onDeliver={onDeliver}
-          />
+          <StopAndSend busy={busy} disabled={pending !== null} head={head} onDeliver={onDeliver} />
           <Button
             aria-busy={busy}
             aria-label={`Remove from the queue: ${head}`}

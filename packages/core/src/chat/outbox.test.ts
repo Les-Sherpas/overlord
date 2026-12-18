@@ -8,6 +8,7 @@ import {
   EMPTY,
   echoes,
   type Outbox,
+  queuedImages,
   retry,
   type Sent,
   sentOf,
