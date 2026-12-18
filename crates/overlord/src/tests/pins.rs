@@ -428,6 +428,72 @@ fn a_new_id_of_each_kind_is_one_hit_with_its_title() {
 }
 
 #[test]
+fn a_card_id_names_the_card_its_task_and_session_open_or_ended() {
+    use crate::store::blockers::{self, BlockerKind, NewBlocker};
+    let db = id_world();
+    subject(&db, "m1", "Ticket");
+    db.conn()
+        .execute(
+            "INSERT INTO sessions (workspace, name, profile, created_ts) VALUES (?1, 'Ann', 'worker', ?2)",
+            rusqlite::params![KEY, T0],
+        )
+        .unwrap();
+    db.conn()
+        .execute("UPDATE subjects SET session='Ann' WHERE slug='m1'", [])
+        .unwrap();
+    let card = NewBlocker {
+        slug: "m1",
+        kind: BlockerKind::Parked,
+        name: "parked",
+        target: None,
+        prose: "Loup says go",
+        detail: None,
+        owner: Some("user"),
+        raised_by: "Ann",
+        next_ts: None,
+        every_s: None,
+    };
+    let (n, _) = blockers::raise(&db, KEY, &card, T0).unwrap();
+    let id = format!("B{n}");
+    let hits = which_id(&db, KEY, &id).unwrap();
+    let card_hit = hits.iter().find(|h| h.kind == IdKind::Card).unwrap();
+    assert_eq!(
+        (
+            card_hit.key.as_str(),
+            card_hit.title.as_str(),
+            card_hit.session.as_deref(),
+            card_hit.state.as_deref()
+        ),
+        ("m1", "Loup says go", Some("Ann"), Some("open"))
+    );
+    blockers::clear(&db, KEY, n, "user", "cleared", T0 + 1.0).unwrap();
+    let hits = which_id(&db, KEY, &id).unwrap();
+    let ended = hits.iter().find(|h| h.kind == IdKind::Card).unwrap();
+    assert_eq!(ended.state.as_deref(), Some("cleared"));
+    assert_eq!(
+        refusal(which_id(&db, KEY, "B999")),
+        "no id 'B999' in workspace '/test/r'"
+    );
+    subject(&db, "m2", "Other");
+    crate::store::task_deps::declare(&db, KEY, "m1", "m2", "needs its schema", "Ann", T0).unwrap();
+    let link = &which_id(&db, KEY, "D:m1:m2").unwrap()[0];
+    assert_eq!(
+        (
+            link.kind,
+            link.key.as_str(),
+            link.title.as_str(),
+            link.session.as_deref()
+        ),
+        (
+            IdKind::Link,
+            "m1",
+            "Waits on m2: needs its schema",
+            Some("Ann")
+        )
+    );
+}
+
+#[test]
 fn an_old_id_two_rows_share_names_both() {
     let db = id_world();
     subject(&db, "m1", "");

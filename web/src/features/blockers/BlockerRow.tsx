@@ -2,7 +2,9 @@ import type { BlockerJson } from "@overlord/api/client/types.gen";
 import {
   ALLOW_SCOPES,
   allowBlocker,
+  byHandLabel,
   clearBlocker,
+  clearsLabel,
   grantLabel,
   kindLabel,
   revokeGuardGrant,
@@ -10,7 +12,15 @@ import {
 } from "@overlord/core/blockers/blockers";
 import { sessionLink, settingLink, ticketLink, usePanel } from "@overlord/core/panel/context";
 import { cn } from "cn";
-import { ChevronDownIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  GitPullRequestIcon,
+  HandIcon,
+  HourglassIcon,
+  type LucideIcon,
+  TicketIcon,
+  TimerIcon,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,9 +29,24 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { ClearsWhen, NoteId } from "@/features/notes/Note";
 import { Age, QuestionRowShell, type RowBar } from "@/features/questions/QuestionRows";
 
 const CHIP = { danger: "destructive", info: "info", warn: "warn" } as const;
+
+/** The ID chip's border, in the note chip's tones. */
+const ID_TONE = { danger: "danger", info: "quiet", warn: "warn" } as const;
+
+const CLEARS_ICONS: Readonly<Record<string, LucideIcon>> = {
+  checks: GitPullRequestIcon,
+  hand: HandIcon,
+  merged: GitPullRequestIcon,
+  "outside-pr": GitPullRequestIcon,
+  task: TicketIcon,
+  time: TimerIcon,
+  "trunk-checks": GitPullRequestIcon,
+  window: TimerIcon,
+};
 
 /** What the probe of a card says: what it is for, its script a press away, how often it ran, whether it runs at all. */
 function ProbeNote({ probe }: { readonly probe: NonNullable<BlockerJson["probe"]> }) {
@@ -188,7 +213,7 @@ export function BlockerRow({
   readonly now: number;
   readonly project: string;
 }) {
-  const { act, hrefOf, open } = usePanel();
+  const { act, hrefOf, open, vocab } = usePanel();
   const tone = toneOf(blocker);
   const bar: RowBar | undefined =
     tone === "danger" ? "danger" : blocker.probe?.broken === true ? "warn" : undefined;
@@ -212,15 +237,21 @@ export function BlockerRow({
       chip={<Badge variant={CHIP[tone]}>{kindLabel(blocker)}</Badge>}
       {...(blocker.detail === null ? {} : { detail: blocker.detail })}
       note={
-        blocker.probe === null && blocker.rung < 3 && blocker.rule === null ? undefined : (
-          <>
-            {blocker.probe === null ? null : <ProbeNote probe={blocker.probe} />}
-            {blocker.rule === null ? null : (
-              <RuleNote blocker={blocker} project={project} rule={blocker.rule} />
-            )}
-            {blocker.rung >= 3 ? <span>Told the user</span> : null}
-          </>
-        )
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <NoteId id={blocker.id} noun="card" tone={ID_TONE[tone]} />
+            <ClearsWhen
+              byHand={byHandLabel(blocker.clears)}
+              icon={CLEARS_ICONS[blocker.clears.kind] ?? HourglassIcon}
+              label={clearsLabel(blocker.clears, vocab)}
+            />
+          </div>
+          {blocker.probe === null ? null : <ProbeNote probe={blocker.probe} />}
+          {blocker.rule === null ? null : (
+            <RuleNote blocker={blocker} project={project} rule={blocker.rule} />
+          )}
+          {blocker.rung >= 3 ? <span>Told the user</span> : null}
+        </div>
       }
       summary={blocker.prose}
     >

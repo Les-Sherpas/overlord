@@ -4,7 +4,14 @@ import {
   postApiGuardGrantsByIdRevoke,
   postApiTaskDepsClear,
 } from "@overlord/api/client/sdk.gen";
-import type { AllowScope, BlockerJson, RuleGrant } from "@overlord/api/client/types.gen";
+import type {
+  AllowScope,
+  BlockerJson,
+  ClearsJson,
+  RuleGrant,
+} from "@overlord/api/client/types.gen";
+import type { Vocab } from "@overlord/api/vocab";
+import { word } from "@overlord/core/vocab";
 
 /** A card's tone, worst first: red (broken), amber (a refusing rule), blue (a wait or a park). */
 export type BlockerTone = "danger" | "warn" | "info";
@@ -50,6 +57,70 @@ export function kindLabel(b: Pick<BlockerJson, "kind" | "name">): string {
     default:
       return b.kind;
   }
+}
+
+/** `o/r#304` as `#304`, the way a pin names its pull request. */
+function prNumber(ref: string): string {
+  return `#${ref.split("#").at(-1) ?? ref}`;
+}
+
+/**
+ * What ends a card by itself, as its line says after "clears when": `checks on #304 finish`, `#304 merges`,
+ * `job db-migration closes`. Null for a card nothing machine-checked ends: it "clears only by hand".
+ */
+export function clearsLabel(clears: ClearsJson, vocab: Vocab): string | null {
+  const ref = clears.ref;
+  const session = ref ?? "the session";
+  switch (clears.kind) {
+    case "checks":
+      return ref === null ? "the PR's checks finish" : `checks on ${prNumber(ref)} finish`;
+    case "trunk-checks":
+      return ref === null
+        ? "checks on the merge commit finish"
+        : `checks on ${prNumber(ref)}'s merge commit finish`;
+    case "run":
+      return ref === null ? "the Actions run finishes" : `run ${ref.split("/").at(-1)} finishes`;
+    case "review":
+      return `${ref ?? "the reviewer"} finishes the review`;
+    case "pool-review":
+      return "the review comes back";
+    case "merged":
+      return ref === null ? "the PRs merge" : `${prNumber(ref)} merges`;
+    case "outside-pr":
+      return `${ref ?? "the PR"} merges or closes`;
+    case "node":
+      return ref === null ? "the node is online" : `node ${ref} is online`;
+    case "live":
+      return `${ref === null ? "the commit" : ref.slice(0, 7)} is live`;
+    case "time":
+      return `${ref ?? "the time"} passes`;
+    case "window":
+      return ref === null ? "the window opens" : `the window ${ref} opens`;
+    case "probe":
+      return ref === null ? "the probe passes" : `probe ${ref} passes`;
+    case "task":
+      return `${word(vocab, "ticket")}${ref === null ? "" : ` ${ref}`} closes`;
+    case "moved-on":
+      return `${session}'s next call passes or its turn ends`;
+    case "declared":
+      return `${session} records what it waits on`;
+    case "moves":
+      return `${session} takes a turn again`;
+    case "recovers":
+      return `${session}'s agent runs again`;
+    case "provider":
+      return "the model provider recovers";
+    default:
+      return null;
+  }
+}
+
+/** The line of a card nothing machine-checked ends, naming its owner when it has one: `clears only by hand (your call)`. */
+export function byHandLabel(clears: ClearsJson): string {
+  if (clears.ref === null) {
+    return "clears only by hand";
+  }
+  return `clears only by hand (${clears.ref === "user" ? "your" : `${clears.ref}'s`} call)`;
 }
 
 /** The Blockers button's accessible name: "1 blocker", "3 blockers". */
