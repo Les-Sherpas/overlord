@@ -1,0 +1,188 @@
+import type {
+  BlockerJson,
+  ClearsJson,
+  TableTicket,
+  WaitingKind,
+  WaitingOn,
+} from "@overlord/api/client/types.gen";
+import { describe, expect, it } from "vitest";
+import type { SubjectRow } from "./rows";
+import type { StatusKey } from "./status";
+import { statusFlash, type TaskStatusKey, taskStatusKeyOf, taskStatusOf } from "./taskStatus";
+
+const VOCAB = { ticket: { many: "tasks", one: "task" } };
+
+const SUBJECT: TableTicket = {
+  all_merged: false,
+  closed: null,
+  created: "2027-01-15T08:00:00Z",
+  id: "B",
+  level: "NONE",
+  links: [],
+  session: "w1",
+  slug: "fix-login",
+  title: "Fix the login redirect",
+} as unknown as TableTicket;
+
+function row(status: StatusKey, waiting?: WaitingOn): SubjectRow {
+  return {
+    activity: null,
+    asks: [],
+    held: false,
+    incident: null,
+    node: null,
+    state: null,
+    status,
+    subject: { ...SUBJECT, ...(waiting === undefined ? {} : { waiting }) },
+  };
+}
+
+function wait(kind: WaitingKind, extra: Partial<WaitingOn> = {}): WaitingOn {
+  return { detail: `detail of ${kind}`, kind, text: kind, ...extra };
+}
+
+function card(kind: string, clears: ClearsJson, extra: Partial<BlockerJson> = {}): BlockerJson {
+  return {
+    clears,
+    detail: null,
+    id: "B7",
+    kind,
+    name: kind === "wait" ? "wait-pr-merged" : kind,
+    owner: null,
+    probe: null,
+    prose: "",
+    raised: "2027-01-15T08:00:00Z",
+    raised_by: "w1",
+    rule: null,
+    rung: 0,
+    session: "w1",
+    slug: "fix-login",
+    target: null,
+    tone: "info",
+    ...extra,
+  } as BlockerJson;
+}
+
+const held = (c: BlockerJson) => row("between", wait("blocker", { card: c }));
+
+describe("taskStatusKeyOf", () => {
+  it("reads the session first: done, a stopped agent, a turn running", () => {
+    expect(taskStatusKeyOf(row("done"))).toBe("done");
+    expect(taskStatusKeyOf(row("stopped", wait("ci_running")))).toBe("stuck");
+    expect(taskStatusKeyOf(row("working", wait("ci_running")))).toBe("working");
+  });
+
+  it.each<[WaitingKind, TaskStatusKey]>([
+    ["unassigned", "not-started"],
+    ["starting", "not-started"],
+    ["queued", "not-started"],
+    ["session_gone", "stuck"],
+    ["ask", "you"],
+    ["merge_awaits_user", "you"],
+    ["dep", "task"],
+    ["ci_failing", "checks-red"],
+    ["ci_running", "checks"],
+    ["review_changes", "changes"],
+    ["review_waiting", "review"],
+    ["in_review", "review"],
+    ["merge_preparing", "merge"],
+    ["merge_call", "merge"],
+    ["merge_called", "merge"],
+    ["merge_expired", "merge"],
+    ["base_busy", "merge"],
+    ["unknown", "idle"],
+  ])("maps a ticket waiting on %s to %s", (kind, key) => {
+    expect(taskStatusKeyOf(row("between", wait(kind)))).toBe(key);
+    expect(taskStatusKeyOf(row("open", wait(kind)))).toBe(key);
+  });
+
+  it("maps a card by its kind, a named wait by what clears it", () => {
+    expect(taskStatusKeyOf(held(card("rule", { kind: "moved-on", ref: "w1" })))).toBe("guard");
+    expect(taskStatusKeyOf(held(card("parked", { kind: "hand", ref: "user" })))).toBe("parked");
+    expect(taskStatusKeyOf(held(card("broken-agent", { kind: "moves", ref: "w1" })))).toBe("stuck");
+    expect(taskStatusKeyOf(held(card("broken-infra", { kind: "hand", ref: null })))).toBe("stuck");
+    expect(taskStatusKeyOf(held(card("wait", { kind: "checks", ref: "o/r#3" })))).toBe("checks");
+    expect(taskStatusKeyOf(held(card("wait", { kind: "run", ref: "u" })))).toBe("checks");
+    expect(taskStatusKeyOf(held(card("wait", { kind: "pool-review", ref: null })))).toBe("review");
+    expect(taskStatusKeyOf(held(card("wait", { kind: "merged", ref: "o/r#306" })))).toBe("merge");
+    expect(taskStatusKeyOf(held(card("wait", { kind: "outside-pr", ref: "o/r#9" })))).toBe("merge");
+    expect(taskStatusKeyOf(held(card("wait", { kind: "probe", ref: "deploy-done" })))).toBe(
+      "condition",
+    );
+    expect(taskStatusKeyOf(held(card("wait", { kind: "time", ref: "2027-01-16" })))).toBe(
+      "condition",
+    );
+  });
+
+  it("reads idle when overlordd sent no fact for an open ticket nobody works", () => {
+    expect(taskStatusKeyOf(row("between"))).toBe("idle");
+  });
+});
+
+describe("taskStatusOf's condition", () => {
+  it("words a catalog condition with its argument", () => {
+    const status = taskStatusOf(held(card("wait", { kind: "merged", ref: "o/r#306" })), VOCAB);
+    expect(status.condition).toEqual({ hint: null, text: "#306 merges", ticket: null });
+    expect(status.detail).toBe("detail of blocker");
+  });
+
+  it("names a custom script with its description as the hint", () => {
+    const probe = {
+      broken: false,
+      checks: 2,
+      description: "the staging deploy reports green",
+      name: "staging-green",
+      next: null,
+      script: "#!/bin/sh\nexit 0",
+    } as BlockerJson["probe"];
+    const status = taskStatusOf(
+      held(card("wait", { kind: "probe", ref: "staging-green" }, { probe })),
+      VOCAB,
+    );
+    expect(status.condition).toEqual({
+      hint: "the staging deploy reports green",
+      text: "staging-green",
+      ticket: null,
+    });
+  });
+
+  it("links the ticket a dependency or a task card waits behind", () => {
+    expect(
+      taskStatusOf(row("between", wait("dep", { ticket: "db-migration" })), VOCAB).condition,
+    ).toEqual({ hint: null, text: "task db-migration closes", ticket: "db-migration" });
+    const status = taskStatusOf(held(card("wait", { kind: "task", ref: "api-v2" })), VOCAB);
+    expect(status.condition?.ticket).toBe("api-v2");
+  });
+
+  it("gives a parked card's written condition, who clears it as the hint", () => {
+    const status = taskStatusOf(
+      held(card("parked", { kind: "hand", ref: "user" }, { prose: "Loup signs the DPA" })),
+      VOCAB,
+    );
+    expect(status.key).toBe("parked");
+    expect(status.condition).toEqual({
+      hint: "clears only by hand (your call)",
+      text: "Loup signs the DPA",
+      ticket: null,
+    });
+  });
+
+  it("has none while the ticket is worked, done or waits on nothing named", () => {
+    expect(taskStatusOf(row("working", wait("ci_running")), VOCAB).condition).toBeNull();
+    expect(taskStatusOf(row("done"), VOCAB)).toEqual({
+      condition: null,
+      detail: null,
+      key: "done",
+    });
+    expect(taskStatusOf(row("between", wait("ci_running")), VOCAB).condition).toBeNull();
+  });
+});
+
+describe("statusFlash", () => {
+  it("flashes a fault red, a call on the owner amber, a merge green", () => {
+    expect(statusFlash("checks-red")).toBe("destructive");
+    expect(statusFlash("you")).toBe("warn");
+    expect(statusFlash("merge")).toBe("ok");
+    expect(statusFlash("working")).toBe("outline");
+  });
+});

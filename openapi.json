@@ -34157,8 +34157,6 @@
         "description": "One ticket's JSON state, as stored and as `subject show` prints it.",
         "required": [
           "updated_at",
-          "current_status",
-          "previous_status",
           "summary",
           "progress",
           "confidence"
@@ -34167,17 +34165,6 @@
           "updated_at": {
             "type": "string",
             "description": "Stamped by overlordd (`now`), never taken from the model."
-          },
-          "current_status": {
-            "type": "string"
-          },
-          "waiting_on": {
-            "type": "string",
-            "description": "What a `waiting` or `blocked` ticket waits on (`CI on #7`, `the user's answer`); empty for any other status, and in a\nstate stored before the field."
-          },
-          "previous_status": {
-            "type": "string",
-            "description": "The stored state's `current_status`, stamped by overlordd; `not started` for a first state."
           },
           "summary": {
             "type": "string"
@@ -36543,7 +36530,7 @@
       },
       "WaitingOn": {
         "type": "object",
-        "description": "One ticket's waiting fact: the few words under its status, the sentence its tooltip says, the ticket it waits\nbehind, when one does, and the object of the wait as the watcher's state names it.",
+        "description": "One ticket's waiting fact: the few words under its status, the sentence its tooltip says, the ticket it waits\nbehind, when one does, and the Blockers card that holds it, when one does.",
         "required": [
           "kind",
           "text",
@@ -36562,6 +36549,10 @@
           "ticket": {
             "type": "string",
             "description": "The slug of the ticket it waits behind, for a link."
+          },
+          "card": {
+            "$ref": "#/components/schemas/BlockerJson",
+            "description": "The Blockers card that holds it, as the Blockers list shows it (its kind, its close condition, its probe); only\non a `blocker` fact."
           }
         }
       },

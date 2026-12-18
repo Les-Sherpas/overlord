@@ -1388,7 +1388,22 @@ END;",
     // JSON array, the reviewer's `reasons`); every probe stored before is `pending` again, so it is reviewed against the
     // public API too. The review is a pool request of kind `condition` naming its probe (`review_requests.probe`).
     &conditions_step,
+    // 120: a watcher no longer writes a status (`overlord::watcher::state::TicketState`, which refuses unknown keys): a
+    // ticket's status is derived from overlord's own facts. Every stored state and history point drops
+    // `current_status`, `previous_status` and `waiting_on`.
+    &|c: &Connection| c.execute_batch(DROP_WATCHER_STATUS),
 ];
+
+/// Step 120: the status keys out of every stored watcher state and history point that holds one.
+const DROP_WATCHER_STATUS: &str = "
+    UPDATE watchers SET state = json_remove(state, '$.current_status', '$.previous_status', '$.waiting_on')
+     WHERE json_valid(state) AND json_type(state) = 'object'
+       AND (json_type(state, '$.current_status') IS NOT NULL OR json_type(state, '$.previous_status') IS NOT NULL
+            OR json_type(state, '$.waiting_on') IS NOT NULL);
+    UPDATE watcher_history SET state = json_remove(state, '$.current_status', '$.previous_status', '$.waiting_on')
+     WHERE json_valid(state) AND json_type(state) = 'object'
+       AND (json_type(state, '$.current_status') IS NOT NULL OR json_type(state, '$.previous_status') IS NOT NULL
+            OR json_type(state, '$.waiting_on') IS NOT NULL);";
 
 /// Step 118's table.
 const GUARD_RULE_GRANT: &str = "

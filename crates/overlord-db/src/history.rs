@@ -54,10 +54,9 @@ pub fn insert(
     Ok(rows == 1)
 }
 
-fn state_of(text: &str) -> Option<(String, String, f64)> {
+fn state_of(text: &str) -> Option<(String, f64)> {
     let v: Value = serde_json::from_str(text).ok()?;
     Some((
-        v.get("current_status")?.as_str()?.to_owned(),
         v.get("summary")?.as_str()?.to_owned(),
         v.get("progress").and_then(Value::as_f64).unwrap_or(0.0),
     ))
@@ -142,7 +141,7 @@ pub fn create_and_backfill(c: &Connection) -> rusqlite::Result<()> {
     )?);
 
     // Each revision is a patch against the state before it on the same ticket, so the rows read in ticket order.
-    let mut last: Option<(String, String, String, String, f64)> = None;
+    let mut last: Option<(String, String, String, f64)> = None;
     entries.extend(placed(
         c,
         "SELECT workspace, slug, ts, state FROM watcher_history ORDER BY workspace, slug, ts",
@@ -150,24 +149,22 @@ pub fn create_and_backfill(c: &Connection) -> rusqlite::Result<()> {
             let (workspace, slug): (String, String) = (r.get(0)?, r.get(1)?);
             let ts: f64 = r.get(2)?;
             let state: String = r.get(3)?;
-            let Some((status, summary, progress)) = state_of(&state) else {
+            let Some((summary, progress)) = state_of(&state) else {
                 return Ok(vec![]);
             };
             let prev = last
                 .as_ref()
                 .filter(|(w, s, ..)| *w == workspace && *s == slug)
-                .map(|(_, _, status, summary, progress)| SummaryState {
-                    status,
+                .map(|(_, _, summary, progress)| SummaryState {
                     summary,
                     progress: *progress,
                 });
             let next = SummaryState {
-                status: &status,
                 summary: &summary,
                 progress,
             };
             let entry = summary_entry(ts, prev.as_ref(), &next, format!("watcher:{ts}"));
-            last = Some((workspace.clone(), slug.clone(), status, summary, progress));
+            last = Some((workspace.clone(), slug.clone(), summary, progress));
             Ok(entry
                 .into_iter()
                 .map(|e| (workspace.clone(), slug.clone(), e))

@@ -10,6 +10,7 @@ use overlord_db::Db;
 use serde::Serialize;
 
 use crate::idleness::cases::Case;
+use crate::idleness::json::{BlockerJson, blocker_card_json};
 use crate::merge::ci::{link_verdict, names, slot_ci};
 use crate::merge::policy::{AutoMerge, auto_merge};
 use crate::merge::slots::{
@@ -71,8 +72,8 @@ pub enum WaitingKind {
 }
 
 /// One ticket's waiting fact: the few words under its status, the sentence its tooltip says, the ticket it waits
-/// behind, when one does, and the object of the wait as the watcher's state names it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+/// behind, when one does, and the Blockers card that holds it, when one does.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct WaitingOn {
     pub kind: WaitingKind,
     pub text: String,
@@ -81,19 +82,20 @@ pub struct WaitingOn {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub ticket: Option<String>,
-    /// What it waits on in a few words, for the watcher's `waiting_on` (`CI on #7`, `o/r#7 to merge`); empty where the
-    /// kind names no object of its own. Never on the wire.
-    #[serde(skip)]
-    pub object: String,
+    /// The Blockers card that holds it, as the Blockers list shows it (its kind, its close condition, its probe); only
+    /// on a `blocker` fact.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub card: Option<Box<BlockerJson>>,
 }
 
-fn fact(kind: WaitingKind, text: String, detail: String, object: String) -> WaitingOn {
+fn fact(kind: WaitingKind, text: String, detail: String) -> WaitingOn {
     WaitingOn {
         kind,
         text,
         detail,
         ticket: None,
-        object,
+        card: None,
     }
 }
 
@@ -174,9 +176,6 @@ fn ticket_rows(db: &Db, key: &str) -> Result<HashMap<String, Row>, Error> {
     }
     Ok(rows)
 }
-
-/// The object of a wait on the user (an ask).
-const USER_ANSWER: &str = "the user's answer";
 
 /// What the workspace's facts say once per read, shared by every ticket.
 struct Facts<'t> {
@@ -264,7 +263,6 @@ fn waiting_fact_of_ticket(
             WaitingKind::Unassigned,
             "Not given to a session yet".to_owned(),
             "Nobody holds it yet: it waits to be handed to a session.".to_owned(),
-            String::new(),
         ));
     };
     if let Some(gone) = session_gone(db, key, session, now)? {
@@ -280,7 +278,6 @@ fn waiting_fact_of_ticket(
             format!(
                 "Its start prompt waits for {session}'s turn to end: overlord sends it once that turn is over."
             ),
-            String::new(),
         ));
     }
     if facts.asking.contains(session) {
@@ -288,7 +285,6 @@ fn waiting_fact_of_ticket(
             WaitingKind::Ask,
             "Waiting on your answer".to_owned(),
             format!("{session} asked you something: answer its ask."),
-            USER_ANSWER.to_owned(),
         ));
     }
     if let Some(dep) = facts.deps.get(&t.slug) {
@@ -298,7 +294,6 @@ fn waiting_fact_of_ticket(
                 WaitingKind::Dep,
                 format!("Waits on {}", dep.on_slug),
                 dep.reason.clone(),
-                format!("{} to finish", dep.on_slug),
             )
         });
     }
@@ -307,12 +302,10 @@ fn waiting_fact_of_ticket(
             (BlockerKind::Wait, Ok(case)) => case.slug(),
             _ => card.kind.as_str().to_owned(),
         };
-        return Ok(fact(
-            WaitingKind::Blocker,
-            text.clone(),
-            card.prose.clone(),
-            text,
-        ));
+        return Ok(WaitingOn {
+            card: Some(Box::new(blocker_card_json(db, key, card.clone(), now)?)),
+            ..fact(WaitingKind::Blocker, text, card.prose.clone())
+        });
     }
     let newest = facts
         .live
@@ -329,7 +322,6 @@ fn waiting_fact_of_ticket(
             WaitingKind::CiFailing,
             format!("CI failing · {pr}"),
             format!("Checks fail on {pr}: {session} fixes them."),
-            format!("CI fix on {pr}"),
         ));
     }
     // An ordered slot holds no pull request yet: the ticket waits on its own session's work, not on the merge.
@@ -341,7 +333,6 @@ fn waiting_fact_of_ticket(
             WaitingKind::CiRunning,
             format!("CI running · {pr}"),
             format!("Checks still run on {pr}."),
-            format!("CI on {pr}"),
         ));
     }
     Ok(fact(
@@ -350,7 +341,6 @@ fn waiting_fact_of_ticket(
         format!(
             "Overlord can see no reason it waits: no task ahead of it, no question for you, nothing {session} said it waits for, no checks running and no merge in line. Ask {session} where it stands."
         ),
-        String::new(),
     ))
 }
 
@@ -384,7 +374,7 @@ fn queued_fact(
         text: format!("Queued behind {head_name} · {}", head.title),
         detail: format!("{session} runs {head_name} first: this one starts once it closes{place}."),
         ticket: Some(head.slug.clone()),
-        object: format!("{head_name} to close"),
+        card: None,
     }))
 }
 
@@ -421,7 +411,6 @@ fn slot_red_fact(
             names(&red),
             short(&m.head_sha)
         ),
-        format!("CI fix on {slot_pr}"),
     )))
 }
 
@@ -437,7 +426,6 @@ fn session_gone(db: &Db, key: &str, session: &str, now: f64) -> Result<Option<Wa
         WaitingKind::SessionGone,
         format!("Session {session} {why}"),
         format!("{session} {why}: it needs restarting, or handing to another session."),
-        String::new(),
     )))
 }
 
@@ -495,7 +483,6 @@ fn train_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<Waitin
                 slot.base,
                 short(&sha)
             ),
-            format!("merge of train {train}"),
         )));
     }
     let Some(train) = carrying_slot(db, key, slot.slot_no)? else {
@@ -520,7 +507,6 @@ fn train_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<Waitin
         } else {
             format!("{pr} rides merge train {name}: it merges when the train does.")
         },
-        format!("merge of train {name}"),
     )))
 }
 
@@ -545,7 +531,6 @@ fn auto_merge_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<W
             WaitingKind::MergeAwaitsUser,
             format!("Merge waits for you · {pr}"),
             detail,
-            "merge approval".to_owned(),
         )
     }))
 }
@@ -568,7 +553,6 @@ fn call_fact(slot: &Slot, pr: &str, session: &str, now: f64) -> Option<WaitingOn
                         .as_deref()
                         .map_or_else(String::new, |n| format!(" ({n})"))
                 ),
-                format!("merge of {pr}"),
             ))
         }
         SlotState::Expired => Some(fact(
@@ -578,7 +562,6 @@ fn call_fact(slot: &Slot, pr: &str, session: &str, now: f64) -> Option<WaitingOn
                 "Slot {}'s call ran out before {pr} merged: {session} marks it ready again to requeue it.",
                 slot.label()
             ),
-            format!("requeue of {pr}"),
         )),
         _ => None,
     }
@@ -601,7 +584,6 @@ fn review_fact(
             format!(
                 "The review asked for changes on {pr}'s head: {session} fixes them and asks again."
             ),
-            format!("review fixes on {pr}"),
         ))),
         ReviewState::Pending => {
             let request =
@@ -613,7 +595,6 @@ fn review_fact(
                         WaitingKind::InReview,
                         format!("Under review by {who} · {pr}"),
                         format!("{who} reviews {pr} at {}.", short(&slot.head_sha)),
-                        format!("review of {pr}"),
                     )
                 }
                 waiting => {
@@ -629,7 +610,6 @@ fn review_fact(
                         WaitingKind::ReviewWaiting,
                         format!("Waiting for a reviewer · {pr}"),
                         detail,
-                        format!("a reviewer for {pr}"),
                     )
                 }
             }))
@@ -648,7 +628,6 @@ fn turn_fact(slot: &Slot, pr: &str, session: &str, facts: &Facts) -> WaitingOn {
                 "{pr} is attached to slot {}: {session} marks it ready once its gate is green.",
                 slot.label()
             ),
-            format!("gate on {pr}"),
         );
     }
     let holder = facts.live.iter().find(|o| {
@@ -673,7 +652,7 @@ fn turn_fact(slot: &Slot, pr: &str, session: &str, facts: &Facts) -> WaitingOn {
                 slot.base
             ),
             ticket: Some(o.slug.clone()),
-            object: format!("merge base of {pr}"),
+            card: None,
         };
     }
     fact(
@@ -683,7 +662,6 @@ fn turn_fact(slot: &Slot, pr: &str, session: &str, facts: &Facts) -> WaitingOn {
             "Slot {} is ready: the orchestrator calls it in its turn (`merge_plan`).",
             slot.label()
         ),
-        format!("merge call for {pr}"),
     )
 }
 
@@ -958,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn the_watchers_object_names_the_wait_the_call_and_the_ci_run() {
+    fn one_tickets_read_matches_the_tables_for_a_wait_a_call_and_a_ci_run() {
         let db = fresh();
         ticket(&db, "w", "W", Some("Bob"), 0.0);
         crate::store::blockers::raise(
@@ -981,7 +959,7 @@ mod tests {
         .unwrap();
         let one = waiting_on_one(&db, KEY, "w", NOW).unwrap().unwrap();
         assert_eq!(
-            (one.kind, one.object.as_str()),
+            (one.kind, one.text.as_str()),
             (WaitingKind::Blocker, "wait-outside-pr-merged")
         );
         assert_eq!(one, of(&db, "w"), "the one ticket's read is the table's");
@@ -989,21 +967,16 @@ mod tests {
         requested(&db, "i");
         approve(&db);
         let called = waiting_on_one(&db, KEY, "i", NOW).unwrap().unwrap();
-        assert_eq!(
-            (called.kind, called.object.as_str()),
-            (WaitingKind::MergeCall, "merge call for #10")
-        );
+        assert_eq!(called.kind, WaitingKind::MergeCall);
+        assert_eq!(called, of(&db, "i"));
 
         ticket(&db, "c", "C", Some("Orch"), 0.0);
         checks(&db, "c", 7, Some(CheckState::Pending));
-        assert_eq!(of(&db, "c").object, "CI on #7");
-        assert!(
-            serde_json::to_value(of(&db, "c"))
-                .unwrap()
-                .get("object")
-                .is_none(),
-            "never on the wire"
+        assert_eq!(
+            waiting_on_one(&db, KEY, "c", NOW).unwrap().unwrap(),
+            of(&db, "c")
         );
+        assert_eq!(of(&db, "c").text, "CI running · #7");
         assert_eq!(waiting_on_one(&db, KEY, "missing", NOW).unwrap(), None);
     }
 
@@ -1123,7 +1096,6 @@ mod tests {
         let waiting = of(&db, "i");
         assert_eq!(waiting.kind, WaitingKind::CiFailing);
         assert_eq!(waiting.text, "CI red: linux-rust, linux-web · #10");
-        assert_eq!(waiting.object, "CI fix on #10");
 
         // Read on another head: that is the pull request's head now, red, though the slot has not settled on it yet.
         record_ci(

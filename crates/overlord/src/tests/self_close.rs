@@ -445,7 +445,7 @@ async fn a_ticket_its_session_closed_after_its_pull_request_merged_in_a_train_re
         )
         .unwrap();
     let state: serde_json::Value = serde_json::from_str(&state).unwrap();
-    assert_eq!(state["current_status"], "merged");
+    assert_eq!(state["progress"], 1.0);
     assert_eq!(state["summary"], "PR #9 merged in #30; closed by Lead.");
 }
 
