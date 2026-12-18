@@ -387,6 +387,7 @@ still open.
 | `idleness.gate-grace-seconds` | 20 |
 | `idleness.review-check-minutes` | 15 |
 | `idleness.review-nudges` | 3 |
+| `idleness.review-stuck-minutes` | 15: a held review whose ticket has no review card (it waits on `pr-merged`) is taken back from a reviewer quiet this long, its reviewer passed over, the review handed to another one, and the main session told; a late verdict from the passed-over reviewer is refused |
 | `idleness.probe-timeout-seconds` | 60 |
 | `idleness.probe-broken-runs` | 2 |
 | `idleness.rescue-models` | `deepseek*flash, glm*flash` |

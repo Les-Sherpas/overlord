@@ -42,6 +42,8 @@ pub struct UntoldTakeBack {
     pub what: String,
     pub reviewer: String,
     pub why: String,
+    /// The reviewer it was handed to at once; none while it waits at the head of the queue.
+    pub handed_to: Option<String>,
 }
 
 /// Tell the main session of each take-back of workspace `key` still untold; one whose send fails stays for the next
@@ -59,10 +61,9 @@ pub(crate) async fn flush_untold(
             continue;
         }
         let body = format!(
-            "{} held the review of {} with no verdict: {}. The review is back at the head of the queue, and {} is \
-             passed over for it while another reviewer is live. Look at {}'s session if it keeps ending its turn \
-             without a verdict.",
-            t.reviewer, t.what, t.why, t.reviewer, t.reviewer
+            "{} held the review of {} with no verdict: {}. {now_where}. Look at {}'s session if it keeps ending its \
+             turn without a verdict.",
+            t.reviewer, t.what, t.why, t.reviewer
         );
         let notice = Notice {
             tag: "reviewers",

@@ -21,7 +21,7 @@ use super::restore::restore_one;
 use crate::future::BoxFuture;
 use crate::notice::{Notice, OVERLORD, tell_main};
 use crate::profile::Profile;
-use crate::reviewer::requests::{describe_request, held_by, take_back_from};
+use crate::reviewer::requests::{describe_request, held_by, held_requests, take_back_silent};
 use crate::role_models::launch_model;
 use crate::session_files::session::SessionModel;
 use crate::session_host::{AgentProcess, Launch, PROGRAM, SessionPane, agent_pid, argv_model};
@@ -128,15 +128,13 @@ fn busy(db: &Db, key: &str, profile: Profile, session: &str) -> Result<Option<St
 fn cut(db: &Db, key: &str, profile: Profile, session: &str, now: f64) -> Result<(), Error> {
     match profile {
         Profile::Lead | Profile::Worker | Profile::Documentalist | Profile::Orchestrator => {}
-        // A relaunched agent has lost the review it was on: the request goes back to the head of the pool's queue.
+        // A relaunched agent has lost the review it was on: the request goes back to the head of the pool's queue, and
+        // the relaunched reviewer is passed over for it, so another one takes it and a verdict it sends late is refused.
         Profile::Reviewer => {
-            take_back_from(
-                db,
-                key,
-                session,
-                now,
-                &format!("{session} was relaunched mid-review"),
-            )?;
+            let why = format!("{session} was relaunched mid-review");
+            for held in held_requests(db, key, session)? {
+                take_back_silent(db, key, &held, now, &why)?;
+            }
         }
     }
     Ok(())
@@ -273,9 +271,13 @@ async fn bring_back(
     recording: Recording,
     why: &str,
 ) -> Result<Value, Error> {
-    if recording == Recording::Model {
-        persist(s, key, name, model, t)?;
-    }
+    record_or_cut(
+        s,
+        key,
+        name,
+        (recording == Recording::Model).then_some(model),
+        t,
+    )?;
     let out = match restore_one(s, key, name).await {
         Ok(out) => out,
         Err(Error::Refused { message, .. }) => {
@@ -396,7 +398,8 @@ async fn switch_in_place(
     temporary: bool,
 ) -> Result<Value, Error> {
     s.host.switch_model(&run.pane_id, want).await?;
-    // The switch keeps its process and its turn: nothing is cut, so a forced switch leaves the role's run open.
+    // A forced switch by hand over a review in flight releases it: the reviewer it was forced on is stuck, and its review
+    // goes to another one. The provider fallback's temporary switch keeps it: the same agent goes on with it.
     if !temporary {
         persist_model(
             &s.db(),
@@ -404,7 +407,7 @@ async fn switch_in_place(
             run.name,
             model,
             run.target.profile,
-            false,
+            run.target.cutting,
             s.now(),
         )?;
     }
@@ -443,9 +446,7 @@ async fn stop_and_relaunch(
         )));
     }
     assert_member(&s.db(), run.name, run.key)?;
-    if let Some(record) = record {
-        persist(s, run.key, run.name, record, &run.target)?;
-    }
+    record_or_cut(s, run.key, run.name, record, &run.target)?;
     let seat = Seat {
         key: run.key,
         name: run.name,
@@ -614,9 +615,11 @@ fn recorded_model(db: &Db, key: &str, name: &str, t: &Target, now: f64) -> Resul
     })
 }
 
-/// `overlord session restart`: relaunch a session whose agent is gone on the recorded session, without a live agent to
-/// stop. A pane where a session still runs is refused (that is `set-model`'s job). `model` none starts it on the model
-/// `restore` would and leaves its row alone; a given model is validated first and recorded on the row.
+/// `overlord session restart`: relaunch a session whose agent is gone on the recorded session. A pane where a session
+/// still runs is refused (that is `set-model`'s job) unless `force`, which stops that agent and starts it again on its
+/// session. `model` none starts it on the model it ran on (or `restore` would) and leaves its row alone; a given model is
+/// validated first and recorded on the row. A forced restart of a reviewer mid-review sends its review back to the
+/// head of the pool's queue.
 pub async fn restart_session(
     s: &Swarm,
     key: &str,
@@ -641,13 +644,59 @@ pub async fn restart_session(
                 pane,
             } => (target, pane_id, pane),
         };
-    let pid = agent_pid(s.host.as_ref(), &pane_id).await?.map(|r| r.pid);
+    let running = agent_pid(s.host.as_ref(), &pane_id).await?;
+    let pid = running.as_ref().map(|r| r.pid);
     if pid.is_some() || p.session.is_some() {
-        return Err(Error::refused(format!(
-            "{name}'s pane {pane_id} still runs an agent ({}, pid {}); use set-model",
-            quoted_or_none(p.session.as_deref()),
-            pid_or_none(pid)
-        )));
+        if !options.force {
+            return Err(Error::refused(format!(
+                "{name}'s pane {pane_id} still runs an agent ({}, pid {}); use set-model, or pass --force to stop \
+                 and relaunch it",
+                quoted_or_none(p.session.as_deref()),
+                pid_or_none(pid)
+            )));
+        }
+        let (Some(session), Some(running)) = (
+            p.env_session
+                .as_ref()
+                .and_then(|s| s.value.clone())
+                .filter(|s| !s.is_empty()),
+            running,
+        ) else {
+            return Err(Error::refused(format!(
+                "no session to keep in {pane_id} (agent {}, pid {})",
+                quoted_or_none(p.session.as_deref()),
+                pid_or_none(pid)
+            )));
+        };
+        let run = Running {
+            key,
+            name,
+            target,
+            pane_id,
+            session,
+            pid: running.pid,
+        };
+        // A model of none relaunches it on the one it runs now, recording nothing.
+        let launched = match model {
+            Some("") => inherited_model(&s.db(), key, name, &run.target)?.unwrap_or_default(),
+            Some(m) => m.to_owned(),
+            None => argv_model(&running.argv).map_or_else(
+                || recorded_model(&s.db(), key, name, &run.target, s.now()),
+                Ok,
+            )?,
+        };
+        let want = resolve_named(s, &launched).await?;
+        let stop: Arc<StopFn> = options.stop.clone().unwrap_or_else(|| Arc::new(sigterm));
+        return stop_and_relaunch(
+            s,
+            &run,
+            &launched,
+            want.as_ref(),
+            model,
+            options.timeout.unwrap_or_else(stop_timeout),
+            stop.as_ref(),
+        )
+        .await;
     }
     let session = match p.env_session.as_ref().and_then(|s| s.value.clone()) {
         Some(session) => Some(session),
@@ -664,9 +713,7 @@ pub async fn restart_session(
         None => recorded_model(&s.db(), key, name, &target, s.now())?,
     };
     let want = resolve_named(s, &launched).await?;
-    if let Some(model) = model {
-        persist(s, key, name, model, &target)?;
-    }
+    record_or_cut(s, key, name, model, &target)?;
     let timeout = options.timeout.unwrap_or_else(stop_timeout);
     let seat = Seat {
         key,

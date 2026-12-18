@@ -12,7 +12,7 @@ use overlord_core::Error;
 use overlord_db::{Db, testdb};
 use serde_json::json;
 
-use crate::merge::slots::{NewVerdict, Verdict, record_verdict};
+use crate::merge::slots::{NewVerdict, Verdict, record_verdict, reviewed_slot_of_pr};
 use crate::reviewer::held::watch_held;
 use crate::reviewer::pool::{PoolMemory, PoolOps};
 use crate::reviewer::requests::{
@@ -464,7 +464,7 @@ async fn the_check_interval_and_the_nudge_count_come_from_their_settings() {
 }
 
 #[tokio::test]
-async fn a_stopped_workspace_a_missing_card_or_an_unanswering_host_leaves_the_review_alone() {
+async fn a_stopped_workspace_or_an_unanswering_host_leaves_the_review_alone() {
     // Stopped.
     let fx = Fx::new();
     fx.db
@@ -479,11 +479,6 @@ async fn a_stopped_workspace_a_missing_card_or_an_unanswering_host_leaves_the_re
     let mut memory = PoolMemory::default();
     assert!(fx.tick(T0 + 10.0 * CHECK, &mut memory).await.is_empty());
     assert!(fx.told.sent().is_empty());
-    // No card: nothing counts the nudges.
-    let fx = Fx::new();
-    let id = fx.review_card().id;
-    blockers::clear(&fx.db.lock().unwrap(), KEY, id, "Lead", "cleared", T0).unwrap();
-    assert!(fx.tick(T0 + 10.0 * CHECK, &mut memory).await.is_empty());
     // Host down, or the pane gone: nothing is known, nothing is done.
     let fx = Fx::new();
     *fx.panes.down.lock().unwrap() = true;
@@ -497,6 +492,18 @@ async fn a_stopped_workspace_a_missing_card_or_an_unanswering_host_leaves_the_re
 
 fn stamp(ts: f64) -> String {
     overlord_core::state::iso_millis(ts).unwrap()
+}
+
+/// `s1`'s review card cleared: its ticket waits on `pr-merged`, as a ready slot's does, and no nudge is counted.
+fn without_card(fx: &Fx) {
+    let id = fx.review_card().id;
+    blockers::clear(&fx.db.lock().unwrap(), KEY, id, "Ann", "pr-merged", T0).unwrap();
+}
+
+fn slot_reviewer(fx: &Fx) -> Option<String> {
+    reviewed_slot_of_pr(&fx.db.lock().unwrap(), KEY, REPO, 1)
+        .unwrap()
+        .and_then(|s| s.reviewer)
 }
 
 #[tokio::test]

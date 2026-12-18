@@ -12,7 +12,7 @@ use crate::merge::slots::{
     tell_orchestrator, tell_worker,
 };
 use crate::notice::RpcNotify;
-use crate::reviewer::requests::fall_back_to_full;
+use crate::reviewer::requests::{describe_request, fall_back_to_full, open_merge_request};
 use crate::store::sessions::main_name;
 use crate::store::tickets::{ticket_held_by, ticket_pr_of, ticket_slug_of};
 
@@ -149,7 +149,7 @@ async fn verdict(mut ctx: Ctx) -> Result<Output, Error> {
         Choice::Record { verdict, severe } => (verdict, severe),
     };
 
-    let (caller, main_session, slug) = verdict_author(&k, &repo, pr, id.as_deref())?;
+    let (caller, main_session, slug) = verdict_author(&k, &repo, pr, &sha, id.as_deref())?;
     let (out, ticket) = {
         let db = k.db();
         if let Some(slug) = slug.as_deref()
@@ -199,13 +199,15 @@ fn verdict_author(
     k: &Keyed,
     repo: &str,
     pr: i64,
+    sha: &str,
     id: Option<&str>,
 ) -> Result<(String, String, Option<String>), Error> {
-    let (main_session, reviewer, slug) = {
+    let (main_session, reviewer, slug, request) = {
         let db = k.db();
         let main = main_name(&db, &k.key)?;
         let (reviewer, slug) = reviewer_for(&db, &k.key, repo, pr, id)?;
-        (main, reviewer, slug)
+        let request = open_merge_request(&db, &k.key, repo, pr, sha)?;
+        (main, reviewer, slug, request)
     };
     let who = match &reviewer {
         None => format!("only {main_session} records it while no reviewer is assigned"),
@@ -223,6 +225,18 @@ fn verdict_author(
         caller = require_main(&k.db, &k.key, &gate, &k.caller)?;
     }
     if Some(caller.as_str()) != reviewer.as_deref() && caller != main_session {
+        // The review was taken back from it (stuck, or relaunched mid-review) and requeued: one verdict per head, the
+        // holder's, so this late one is dropped.
+        if let Some(r) = request.filter(|r| r.passed_over.contains(&caller)) {
+            let now = match &r.reviewer {
+                Some(next) => format!("{next} holds it now"),
+                None => "it waits for another reviewer".to_owned(),
+            };
+            return Err(Error::refused(format!(
+                "your review of {} was taken back from you and {now}: your verdict is dropped; end your turn",
+                describe_request(&r)
+            )));
+        }
         return Err(Error::refused(format!("{who} (you are {caller})")));
     }
     Ok((caller, main_session, slug))
