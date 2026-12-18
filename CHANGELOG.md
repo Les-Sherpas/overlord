@@ -2,6 +2,33 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [13.7.0](https://github.com/Les-Sherpas/overlord/compare/v13.6.1...v13.7.0) (2026-12-18)
+
+
+### Features
+
+* **guard:** allow a refused call once, for 30 minutes, for the session or forever from its blocked-rule card ([#304](https://github.com/Les-Sherpas/overlord/issues/304)) ([4d4553c](https://github.com/Les-Sherpas/overlord/commit/4d4553c02f5053f8a5c24134472368156a749ef2))
+* **guard:** on/off switch per guard rule and Allow passes on blocked-rule cards ([#304](https://github.com/Les-Sherpas/overlord/issues/304)) ([4d4553c](https://github.com/Les-Sherpas/overlord/commit/4d4553c02f5053f8a5c24134472368156a749ef2))
+* **panel:** alert cards show a copyable ID and their clear condition ([#308](https://github.com/Les-Sherpas/overlord/issues/308)) ([d2246c6](https://github.com/Les-Sherpas/overlord/commit/d2246c6eaf3ec756e0ce37d94976dcf546df8934))
+* **plugins:** plugins draw with the design system's kit, and the lint refuses anything else ([#314](https://github.com/Les-Sherpas/overlord/issues/314)) ([554b74b](https://github.com/Les-Sherpas/overlord/commit/554b74b35a621c598f25fc72995c0119e3aa2a50))
+* **plugins:** plugins must use the design system; the kit is served to every plugin frame ([#314](https://github.com/Les-Sherpas/overlord/issues/314)) ([554b74b](https://github.com/Les-Sherpas/overlord/commit/554b74b35a621c598f25fc72995c0119e3aa2a50))
+* **reviewers:** requeue a stuck review and force session_restart ([#311](https://github.com/Les-Sherpas/overlord/issues/311)) ([a84a81d](https://github.com/Les-Sherpas/overlord/commit/a84a81d5fa8501cd121aaeb0409e13e17ccda18c))
+* **settings:** idleness.review-stuck-minutes hands a stuck review to another reviewer ([#311](https://github.com/Les-Sherpas/overlord/issues/311)) ([a84a81d](https://github.com/Les-Sherpas/overlord/commit/a84a81d5fa8501cd121aaeb0409e13e17ccda18c))
+
+
+### Bug Fixes
+
+* **alerts:** provider alerts clear by themselves and band alerts say what clears them ([#317](https://github.com/Les-Sherpas/overlord/issues/317)) ([e9701df](https://github.com/Les-Sherpas/overlord/commit/e9701df87909bcc54987ca20cbb08a004d313d02))
+* **backup:** backup.run with no backup.target is a skip, not a failed job ([#309](https://github.com/Les-Sherpas/overlord/issues/309)) ([9b45aa4](https://github.com/Les-Sherpas/overlord/commit/9b45aa425ae83facc37a70d411c1a63e60645cda))
+* **browser:** the user's clicks always land and any tab can be closed ([#303](https://github.com/Les-Sherpas/overlord/issues/303)) ([819e048](https://github.com/Les-Sherpas/overlord/commit/819e048b717b844957e8b214dc5863f603714925))
+* **chat:** per-cite comment takes the focus, composer boxes scroll inside a height cap ([#302](https://github.com/Les-Sherpas/overlord/issues/302)) ([bd6e55d](https://github.com/Les-Sherpas/overlord/commit/bd6e55d46c6be5452e37527386642aef546abc25))
+* **chat:** queued image-only messages show their thumbnails, Stop and send works ([#313](https://github.com/Les-Sherpas/overlord/issues/313)) ([c4012ba](https://github.com/Les-Sherpas/overlord/commit/c4012ba86b78bb5227bba4a88fe7507b5c6961af))
+* **chat:** returning to a chat draws its cached conversation at once ([#315](https://github.com/Les-Sherpas/overlord/issues/315)) ([1d4bde6](https://github.com/Les-Sherpas/overlord/commit/1d4bde64a1152aade62f19cbf2525adb62d087eb))
+* **prompts:** every prompt matches current overlord ([#305](https://github.com/Les-Sherpas/overlord/issues/305)) ([79305a5](https://github.com/Les-Sherpas/overlord/commit/79305a5a635243915ef4f3c701b3cf7b787d9b17))
+* **reviewer:** reviewer show says whether a waiting review waits on a reviewer or on its head's checks ([#318](https://github.com/Les-Sherpas/overlord/issues/318)) ([fb3afee](https://github.com/Les-Sherpas/overlord/commit/fb3afee1e0470dcfd7fa17f9e848e8437d925e3f))
+* **reviewer:** show whether a waiting review waits on a reviewer or on CI ([#318](https://github.com/Les-Sherpas/overlord/issues/318)) ([fb3afee](https://github.com/Les-Sherpas/overlord/commit/fb3afee1e0470dcfd7fa17f9e848e8437d925e3f))
+* **supervisor:** one dropped provider request no longer raises a "stuck" incident ([#317](https://github.com/Les-Sherpas/overlord/issues/317)) ([e9701df](https://github.com/Les-Sherpas/overlord/commit/e9701df87909bcc54987ca20cbb08a004d313d02))
+
 ## [13.6.1](https://github.com/Les-Sherpas/overlord/compare/v13.6.0...v13.6.1) (2026-12-18)
 
 
