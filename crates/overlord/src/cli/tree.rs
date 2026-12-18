@@ -211,7 +211,7 @@ Refused: itself, a closed ticket, an open duplicate, a cycle. `clear` drops a li
 
 Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot), ci-green-on-head (pr), release-tag-exists (repo, tag), credential-exists (scope, name), node-version-at-least (node, version), ticket-closed (ticket), session-turn-started (session). Your own: `script` (Python or Bun, read-only, public API; exit 0 done, 1 not yet, 3 missing, 4 never), `title`, `description`, `params`; a pool reviewer reads it first.
 
-`parked` takes `watch`, the condition showing its owner acted; only `owner` user may omit it (Done button). A condition already true or naming nothing is refused. Returns {id, new}, or {cleared}.", vec![
+`parked` takes `watch`, the condition showing its owner acted; only `owner` user may omit it (Done button). A condition already true or naming nothing is refused.", vec![
                 Opt::string("session").help("whose declaration: default your own; another only as the main session or the user"),
                 Opt::string("slug").required().help(TICKET_SLUG),
                 Opt::string("case").help("a built-in case name, `probe` or `parked`; required unless `clear`"),
