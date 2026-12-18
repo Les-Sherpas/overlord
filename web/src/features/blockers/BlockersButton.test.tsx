@@ -29,6 +29,12 @@ beforeEach(() => {
     "GET /api/snapshot": () => ({ ...fixture, blockers }),
     "POST /api/blockers/:id/clear": ({ params }) => ({ cleared: true, id: `B${params.id}` }),
     "POST /api/task-deps/clear": () => ({ cleared: true, id: "D:billing-v2:db-migration" }),
+    "POST /api/blockers/:id/allow": ({ params }) => ({
+      grant: null,
+      id: `B${params.id}`,
+      rule_on: true,
+    }),
+    "POST /api/guard-grants/:id/revoke": ({ params }) => ({ id: Number(params.id), revoked: true }),
   });
 });
 
@@ -144,5 +150,59 @@ describe("the Blockers list", () => {
         path: "/api/task-deps/clear",
       }),
     );
+  });
+
+  it("allows a refused call once from the split button, and longer from its menu", async () => {
+    renderButton();
+    const list = await openList();
+    await userEvent.click(
+      within(list).getByRole("button", { name: /^Allow once: The guard refused/u }),
+    );
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        body: { scope: "once" },
+        path: "/api/blockers/13/allow",
+        query: { project: PROJECT },
+      }),
+    );
+    await userEvent.click(
+      within(list).getByRole("button", { name: /^More ways to allow: The guard refused/u }),
+    );
+    expect(await screen.findByRole("menuitem", { name: /Allow forever/u })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Allow for this session" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Allow for 30 min" }));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "POST").at(-1)).toMatchObject({
+        body: { scope: "minutes" },
+        path: "/api/blockers/13/allow",
+      }),
+    );
+  });
+
+  it("shows a rule card's pass with Revoke and links to the rule's switch in Settings", async () => {
+    renderButton();
+    const list = await openList();
+    expect(list.textContent).toContain("Allowed for this session");
+    await userEvent.click(within(list).getByRole("button", { name: /^Revoke: /u }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        path: "/api/guard-grants/4/revoke",
+      }),
+    );
+    const link = within(list).getByRole("link", { name: /its switch in Settings/u });
+    expect(link.getAttribute("href")).toContain("/settings");
+    expect(link.getAttribute("href")).toContain("q=guard.rule.git-push-protected");
+  });
+
+  it("offers no Allow on a card whose rule is already off, nor on any other card", async () => {
+    const [first, second, rule, ...rest] = BLOCKERS;
+    if (rule?.rule == null || first === undefined || second === undefined) {
+      throw new Error("the fixture's third card is a rule card");
+    }
+    blockers = [first, second, { ...rule, rule: { ...rule.rule, grants: [], on: false } }, ...rest];
+    renderButton();
+    const list = await openList();
+    expect(within(list).queryByRole("button", { name: /^Allow once/u })).toBeNull();
+    expect(list.textContent).toContain("Rule off for every session");
   });
 });

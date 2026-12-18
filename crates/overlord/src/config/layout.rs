@@ -158,6 +158,7 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
         Section::Security,
         &[
             prefix("nodes.exec."),
+            prefix("guard.rule."),
             id("auth.google-client-id"),
             id("secret.key"),
             prefix("secret."),

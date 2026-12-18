@@ -99,6 +99,25 @@ fn guard_push_record(ctx: &Ctx) -> Result<Output, Error> {
     Ok(Output::Json(json!({ "recorded": true })))
 }
 
+/// `guard grant-spend`, on overlordd: the caller's guard let a refused call past its rule on a `once` pass the user gave
+/// ([`crate::guard::rule_grants::spend_once`]); the pass ends. Only the session the caller proves spends its own.
+fn guard_grant_spend(ctx: &Ctx) -> Result<Output, Error> {
+    let Some(session) = proven_spawned(&ctx.caller()) else {
+        return Ok(Output::Json(json!({ "spent": false })));
+    };
+    let rule = ctx.required("rule")?;
+    let call = ctx.required("call")?;
+    let spent = crate::guard::rule_grants::spend_once(
+        ctx.db()?,
+        ctx.key()?,
+        &session,
+        rule,
+        call,
+        ctx.now,
+    )?;
+    Ok(Output::Json(json!({ "spent": spent })))
+}
+
 fn guard_launches(ctx: &Ctx) -> Result<Output, Error> {
     let request = read_request("guard launches", &ctx.inputs)?;
     let value = serde_json::Value::Object(request);
@@ -471,6 +490,16 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
             Opt::string("branch").required(),
         ],
         Handler::sync(|ctx| guard_push_record(&ctx)),
+    )?;
+    registry.add_hidden(
+        "guard grant-spend",
+        LeafKind::Keyed,
+        "on overlordd: spend the caller's once pass past a guard rule for the refused call it let through (stdout: {spent})",
+        vec![
+            Opt::string("rule").required(),
+            Opt::string("call").required(),
+        ],
+        Handler::sync(|ctx| guard_grant_spend(&ctx)),
     )?;
     registry.add_hidden(
         "guard check",

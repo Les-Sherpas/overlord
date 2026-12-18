@@ -60,7 +60,7 @@ use self::shell::{ParseLimits, Script, Segment, parse};
 /// `GitControlWrite` a write to git hooks or git, gh or ssh config, or a git config key that runs a command;
 /// `OpaqueScript` a script, process substitution or wrapper the guard cannot read; `GuardUnavailable` the session's
 /// fallback when this checker fails on a call that names a guarded program.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Rule {
     GhPrMerge,
     GhApiMerge,
@@ -293,6 +293,11 @@ pub trait Probe {
     fn vault_scan(&self, _cwd: &str, _kind: ScanKind) -> Result<Vec<ScanHit>, ProbeError> {
         Ok(Vec::new())
     }
+    /// Whether `rule` refuses anything for the calling session now: its Settings switch (`guard.rule.<id>`) is on and no
+    /// grant of the user's lets the session past it. The default: every rule applies.
+    fn rule_applies(&self, _rule: Rule) -> bool {
+        true
+    }
     /// The MCP tool a session of `standing` calls in place of `overlord <words…>` (`words` its verb words): `None` when
     /// none of its tools is that verb. The default: none.
     fn overlord_tool(&self, standing: Option<&Standing>, words: &[String]) -> Option<String> {
@@ -513,7 +518,7 @@ fn traced_bash(
     if let (Some(seen), Some(trace)) = (seen, trace) {
         seen.into_trace(trace);
     }
-    bounded(call.command, check)
+    bounded(call.command, check, call.probe)
 }
 
 /// `check_bash`'s check, inside its bounds.
@@ -570,7 +575,7 @@ pub fn check_code(
     if let (Some(seen), Some(trace)) = (seen, trace) {
         seen.into_trace(trace);
     }
-    bounded(code, check)
+    bounded(code, check, probe)
 }
 
 /// Record what a command line that passed will run under the user's push ladder: its pushes to a protected branch,
@@ -595,7 +600,14 @@ const LIMIT_HEAD: usize = 200;
 
 /// `check`'s verdict, or `parse-limit` when a parse in it passed its bounds or did not parse, with the reason; a probe
 /// read that failed is the `Err`.
-fn bounded(text: &str, check: Check) -> Result<Option<Hit>, ProbeError> {
+fn bounded(text: &str, check: Check, probe: &dyn Probe) -> Result<Option<Hit>, ProbeError> {
+    if !probe.rule_applies(Rule::ParseLimit) {
+        return match check {
+            Ok(verdict) => Ok(verdict),
+            Err(Stop::Probe(error)) => Err(error),
+            Err(Stop::Parse(_)) => Ok(None),
+        };
+    }
     let error = match check {
         Ok(verdict) => return Ok(verdict),
         Err(Stop::Probe(error)) => return Err(error),

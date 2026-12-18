@@ -382,10 +382,14 @@ fn git_handed(args: &[String], ctx: &mut Ctx<'_>, mut handed: HandedConfig) -> C
     if sub == "help" || matches!(rest.first().map(String::as_str), Some("--help" | "-h")) {
         return Ok(None);
     }
-    if documentalist(ctx.who) && refused_to_documentalist(sub, &cwd, ctx)? {
+    if ctx.applies(Rule::DocumentalistDelivery)
+        && documentalist(ctx.who)
+        && refused_to_documentalist(sub, &cwd, ctx)?
+    {
         return Ok(Some(hit(Rule::DocumentalistDelivery, &git_words(args))));
     }
-    if outside_main(ctx.who)
+    if ctx.applies(Rule::GitControlWrite)
+        && outside_main(ctx.who)
         && (runs_command
             || option_runs_command(sub, rest)
             || (sub == "config" && config_write_runs_command(rest)))
@@ -471,7 +475,10 @@ fn subcommand(
             Ok(None)
         }
         "config" => {
-            if orchestrator(git_ctx.who) && orchestrator_config_write(rest, git_ctx)? {
+            if git_ctx.applies(Rule::OrchestratorPush)
+                && orchestrator(git_ctx.who)
+                && orchestrator_config_write(rest, git_ctx)?
+            {
                 return Ok(Some(hit(Rule::OrchestratorPush, &git_words(args))));
             }
             define_alias(rest, git_ctx)
@@ -495,7 +502,7 @@ fn subcommand(
 /// `secret-scan`, naming each `file:line` and what the value is, never the value. A command that is not a session's
 /// is not scanned.
 fn secret_scan(kind: ScanKind, git_ctx: &Ctx<'_>) -> Check {
-    if !git_ctx.who.is_session() {
+    if !git_ctx.who.is_session() || !git_ctx.applies(Rule::SecretScan) {
         return Ok(None);
     }
     let found = git_ctx.probe.vault_scan(&git_ctx.cwd, kind)?;
@@ -915,7 +922,10 @@ fn parse_push_args(args: &[String]) -> Option<PushArgs> {
 fn push(args: &[String], ctx: &Ctx<'_>, words: &[String]) -> Check {
     match parse_push_args(args) {
         Some(parsed) => {
-            if orchestrator(ctx.who) && orchestrator_push(args, &parsed, ctx, words)?.is_some() {
+            if ctx.applies(Rule::OrchestratorPush)
+                && orchestrator(ctx.who)
+                && orchestrator_push(args, &parsed, ctx, words)?.is_some()
+            {
                 return Ok(Some(hit(Rule::OrchestratorPush, words)));
             }
             judge_push(&parsed, ctx, words)
@@ -1157,7 +1167,7 @@ fn judge_push(
         return Ok(None);
     }
     if *all {
-        return Ok(Some(hit(Rule::GitPushAll, words)));
+        return Ok(ctx.applied(Some(hit(Rule::GitPushAll, words))));
     }
     let spelled: Vec<String> = if repo.is_none() {
         pos.get(1..).unwrap_or_default().to_vec()
@@ -1166,8 +1176,11 @@ fn judge_push(
     };
     let remote_name = push_remote_name(remote, ctx)?;
     let PushRefs::Specs(specs) = push_refs(&spelled, *del, &remote_name, ctx)? else {
-        return Ok(Some(hit(Rule::GitPushAll, words)));
+        return Ok(ctx.applied(Some(hit(Rule::GitPushAll, words))));
     };
+    if !ctx.applies(Rule::GitPushProtected) {
+        return Ok(None);
+    }
     // The protected branches this push updates, each with whether its refspec is no plain push: forced (`+`) or a
     // deletion (`:branch`, an empty source).
     let mut aims: Vec<(String, bool)> = Vec::new();

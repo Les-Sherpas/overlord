@@ -1,5 +1,10 @@
-import { postApiBlockersByIdClear, postApiTaskDepsClear } from "@overlord/api/client/sdk.gen";
-import type { BlockerJson } from "@overlord/api/client/types.gen";
+import {
+  postApiBlockersByIdAllow,
+  postApiBlockersByIdClear,
+  postApiGuardGrantsByIdRevoke,
+  postApiTaskDepsClear,
+} from "@overlord/api/client/sdk.gen";
+import type { AllowScope, BlockerJson, RuleGrant } from "@overlord/api/client/types.gen";
 
 /** A card's tone, worst first: red (broken), amber (a refusing rule), blue (a wait or a park). */
 export type BlockerTone = "danger" | "warn" | "info";
@@ -63,4 +68,48 @@ export async function clearBlocker(project: string, b: Pick<BlockerJson, "id">):
     return;
   }
   await postApiBlockersByIdClear({ path: { id: Number(b.id.slice(1)) }, query: { project } });
+}
+
+/** The Allow choices of a refused-call card, the split button's main one first. */
+export const ALLOW_SCOPES: readonly { readonly scope: AllowScope; readonly label: string }[] = [
+  { label: "Allow once", scope: "once" },
+  { label: "Allow for 30 min", scope: "minutes" },
+  { label: "Allow for this session", scope: "session" },
+  { label: "Allow forever", scope: "forever" },
+];
+
+/**
+ * Lets the refused session past the card's rule, as the user: `once` the refused call, `minutes` 30 minutes, `session`
+ * until it ends, `forever` the rule's Settings switch off for every session. The session is told it may retry.
+ */
+export async function allowBlocker(
+  project: string,
+  b: Pick<BlockerJson, "id">,
+  scope: AllowScope,
+): Promise<void> {
+  await postApiBlockersByIdAllow({
+    body: { scope },
+    path: { id: Number(b.id.slice(1)) },
+    query: { project },
+  });
+}
+
+/** Ends a pass past a guard rule early, as the user. */
+export async function revokeGuardGrant(project: string, g: Pick<RuleGrant, "id">): Promise<void> {
+  await postApiGuardGrantsByIdRevoke({ path: { id: g.id }, query: { project } });
+}
+
+/** What a pass says on its card: "Allowed once", "Allowed until 14:32", "Allowed for this session". */
+export function grantLabel(g: Pick<RuleGrant, "scope" | "expires_ts">): string {
+  switch (g.scope) {
+    case "once":
+      return "Allowed once";
+    case "minutes": {
+      const until = new Date((g.expires_ts ?? 0) * 1000);
+      const hhmm = until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      return `Allowed until ${hhmm}`;
+    }
+    default:
+      return "Allowed for this session";
+  }
 }

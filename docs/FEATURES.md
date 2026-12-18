@@ -84,6 +84,8 @@ This file lists the Overlord features a builder sees and uses, for builder tutor
 | "Alerts" band; each remedy asks the main session, after a confirm | "Switch Bob's model", "Restart Dov" → "Ask the main session to restart Dov?" | — | `web/src/features/workspace/Alerts.tsx`, `packages/core/src/workspace/alerts.ts:100-130` |
 | Host alerts: a process outside overlordd raises one over the API; Dismiss, no remedy | "builds paused: container memory at 82%" | — | `crates/overlord/src/api/routes/host_alerts.rs`, `packages/core/src/workspace/alerts.ts` |
 | Session chat with the "stopped" banner | `/sessions/Dov`: "Dov stopped", "Restart Dov" | — | `web/src/features/chat/Stopped.tsx` |
+| A call the guard refused leaves a "blocked by rule" card in Blockers; the user lets the session past that rule from it (the click is the approval, the session is told to retry): once for that exact call, for 30 minutes, until the session ends, or forever (the rule's switch off). Each pass shows on the card with Revoke; the card links to the rule's switch | "Allow once", "Allow for 30 min", "Allow for this session", "Allow forever", "Revoke", "…: its switch in Settings" | — | `web/src/features/blockers/BlockerRow.tsx`, `crates/overlord/src/guard/rule_grants.rs` |
+| One on/off switch per guard rule: off, no session's guard checks it (the main session's included), live; a session's change waits for the user's approval | Settings › Security › Guard rules | `guard.rule.<id>` (on) | `crates/overlord/src/config/guard_rule_rows.rs`, `crates/overlord-core/src/guard/mod.rs` |
 
 ## Messages page (/messages)
 

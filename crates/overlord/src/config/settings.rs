@@ -14,6 +14,7 @@ use overlord_core::{Env, Error};
 use overlord_db::Db;
 
 use super::daemon::{DaemonFile, DaemonRow, daemon_row, daemon_spec, write_daemon_row};
+use super::guard_rule_rows::{guard_rule_rows, is_guard_rule, write_guard_rule};
 use super::own_verb::OwnVerb;
 use super::panel::announce_section;
 use super::prompt_rows::prompt_rows;
@@ -437,6 +438,7 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
         .map(str::to_owned);
     rows.push(google);
     rows.extend(secret_rows(db, env)?);
+    rows.extend(guard_rule_rows(db, key)?);
     by_id(&mut rows, SECRET_AND_OTEL_ROWS)?;
     rows.extend(vocab_rows(db, key)?);
     by_id(&mut rows, UPGRADE_ROWS)?;
@@ -540,9 +542,13 @@ enum StaticRow {
     VigieWebhookKey,
     Daemon(&'static DaemonRow),
     Vocab,
+    GuardRule,
 }
 
 fn static_row(id: &str) -> Option<StaticRow> {
+    if is_guard_rule(id) {
+        return Some(StaticRow::GuardRule);
+    }
     if let Some(spec) = stored_spec(id) {
         return Some(StaticRow::Stored(spec));
     }
@@ -578,6 +584,7 @@ fn static_write(
         StaticRow::VigieWebhookKey => crate::vigie::config::write_webhook_key(env, value),
         StaticRow::Daemon(spec) => write_daemon_row(env, spec, value),
         StaticRow::Vocab => write_vocab(db, key, id, value, now),
+        StaticRow::GuardRule => write_guard_rule(db, key, id, value, now),
     })
 }
 
@@ -745,6 +752,8 @@ pub fn plan_unset(
     } else if vocab_term(id).is_some() {
         // Empty drops the stored word: the default's reads again.
         write_vocab(db, key, id, "", now)?;
+    } else if is_guard_rule(id) {
+        write_guard_rule(db, key, id, "on", now)?;
     } else if let Some(spec) = daemon_spec(id) {
         DaemonFile::of(env).write(spec.name, "")?;
     } else {

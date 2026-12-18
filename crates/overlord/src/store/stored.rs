@@ -8,7 +8,7 @@ use overlord_core::json::js_integer;
 use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
-fn value_of(db: &Db, key: &str, id: &str) -> Result<Option<String>, Error> {
+pub(crate) fn value_of(db: &Db, key: &str, id: &str) -> Result<Option<String>, Error> {
     Ok(db
         .conn()
         .query_row(

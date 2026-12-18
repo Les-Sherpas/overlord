@@ -8,7 +8,13 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::api::extract::{self, INT_MAX, Json, Path, Query};
-use crate::api::gate::audited;
+use overlord_core::guard::Rule;
+
+use crate::api::gate::{audited, read};
+use crate::config::guard_rule_rows::write_guard_rule;
+use crate::guard::rule_grants::{self, NewPass, RuleGrant, Scope, switch_id, switched_on};
+use crate::notice::{Notice, OVERLORD, tell};
+use crate::store::blockers::BlockerKind;
 use crate::api::http::{ApiError, Call, Params, Reply, Shared, Target, ok, param};
 use crate::api::schema::{self, Project};
 use crate::idleness::records::{Clearer, may_clear};
@@ -44,9 +50,60 @@ fn card_target(params: Params<'_>) -> String {
     format!("blocker B{}", param(params, "id"))
 }
 
+/// The body of `POST /blockers/{id}/allow`: how far the refused session may go past the card's rule.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AllowBody {
+    pub scope: AllowScope,
+}
+
+/// `once`: the refused call, one more time; `minutes`: the rule skipped for the session for 30 minutes; `session`: until
+/// the session ends; `forever`: the rule's Settings switch off, for every session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AllowScope {
+    Once,
+    Minutes,
+    Session,
+    Forever,
+}
+
+/// What allowing answers: the card, and the pass given (null for `forever`, which switches the rule off instead).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Allowed {
+    pub id: String,
+    #[schema(required = true)]
+    pub grant: Option<RuleGrant>,
+    /// Whether the rule's Settings switch is on now.
+    pub rule_on: bool,
+}
+
+/// A pass's path: its row id.
+#[derive(Debug, Deserialize)]
+struct GrantId {
+    #[serde(deserialize_with = "extract::int::<_, 1, INT_MAX>")]
+    id: i64,
+}
+
+/// What revoking a pass answers.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Revoked {
+    pub id: i64,
+    pub revoked: schema::True,
+}
+
+fn grant_target(params: Params<'_>) -> String {
+    format!("guard grant {}", param(params, "id"))
+}
+
 pub fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .routes(audited("blocker.clear", Target::Params(card_target)).on(routes!(blocker_clear)))
+        .routes(audited("blocker.allow", Target::Params(card_target)).on(routes!(blocker_allow)))
+        .routes(read().on(routes!(guard_grants_list)))
+        .routes(
+            audited("guard-grant.revoke", Target::Params(grant_target))
+                .on(routes!(guard_grant_revoke)),
+        )
         .routes(audited("task-dep.clear", Target::Fixed("task-dep")).on(routes!(task_dep_clear)))
 }
 

@@ -24,6 +24,9 @@ pub(crate) struct ApiScope<'s> {
     pub probe: &'s dyn Probe,
     pub cwd: &'s str,
     pub worker: bool,
+    /// The rule a merge or ref write is refused under when it is not the endpoint's own: `http-merge` for an HTTP
+    /// client's call. Its switch, not the endpoint's, decides whether it is checked.
+    pub merges_as: Option<Rule>,
 }
 
 impl<'s> ApiScope<'s> {
@@ -33,7 +36,17 @@ impl<'s> ApiScope<'s> {
             probe: ctx.probe,
             cwd: &ctx.cwd,
             worker: outside_main(ctx.who),
+            merges_as: None,
         }
+    }
+
+    /// Whether a refusal `classify` would answer as `rule` is checked at all ([`Probe::rule_applies`]).
+    fn applies(&self, rule: Rule) -> bool {
+        let refused_as = match self.merges_as {
+            Some(other) if rule != Rule::GhAdmin => other,
+            _ => rule,
+        };
+        self.probe.rule_applies(refused_as)
     }
 }
 
@@ -128,19 +141,20 @@ pub(crate) fn classify(
     } else {
         vec![raw.as_str(), path.as_str()]
     };
-    for reading in &readings {
-        if PULL_MERGE_PATH.is_match(reading) {
-            return Ok(Some(Rule::GhApiMerge));
-        }
+    let applies = |rule: Rule| scope.applies(rule);
+    if applies(Rule::GhApiMerge) && readings.iter().any(|r| PULL_MERGE_PATH.is_match(r)) {
+        return Ok(Some(Rule::GhApiMerge));
     }
-    for reading in &readings {
-        if let Some(rule) = ref_write(method, reading, body, fields, scope)? {
-            return Ok(Some(rule));
+    if applies(Rule::GhApiRef) {
+        for reading in &readings {
+            if let Some(rule) = ref_write(method, reading, body, fields, scope)? {
+                return Ok(Some(rule));
+            }
         }
     }
     let plain = raw.strip_suffix('/').unwrap_or(&raw);
     let may = path == plain && worker_may_write(method, plain);
-    Ok((scope.worker && !may).then_some(Rule::GhAdmin))
+    Ok((scope.worker && !may && applies(Rule::GhAdmin)).then_some(Rule::GhAdmin))
 }
 
 /// Whether an API path is GitHub's GraphQL endpoint.
@@ -276,10 +290,11 @@ fn classify_graphql(
     scope: &ApiScope<'_>,
 ) -> Result<Option<Rule>, Stop> {
     let texts = body_texts(body);
-    if texts.iter().any(|t| MERGE_MUTATION.is_match(t)) {
+    let graphql_on = scope.applies(Rule::GhApiGraphql);
+    if graphql_on && texts.iter().any(|t| MERGE_MUTATION.is_match(t)) {
         return Ok(Some(Rule::GhApiGraphql));
     }
-    if texts.iter().any(|t| REF_MUTATION.is_match(t)) {
+    if graphql_on && texts.iter().any(|t| REF_MUTATION.is_match(t)) {
         let mut repos: Vec<String> = origin_repo(scope)?.into_iter().collect();
         for text in &texts {
             repos.extend(
@@ -299,7 +314,9 @@ fn classify_graphql(
             return Ok(Some(Rule::GhApiGraphql));
         }
     }
-    let worker_refused = scope.worker && !worker_may_mutate(&graphql_document(body, fields));
+    let worker_refused = scope.worker
+        && scope.applies(Rule::GhAdmin)
+        && !worker_may_mutate(&graphql_document(body, fields));
     Ok(worker_refused.then_some(Rule::GhAdmin))
 }
 
@@ -963,7 +980,10 @@ pub fn http(name: &str, args: &[String], ctx: &Ctx<'_>) -> Check {
         .clone()
         .unwrap_or_else(|| if req.data.is_empty() { "GET" } else { "POST" }.to_owned());
     let body = req.data.join("\n");
-    let scope = ApiScope::of(ctx);
+    let scope = ApiScope {
+        merges_as: Some(Rule::HttpMerge),
+        ..ApiScope::of(ctx)
+    };
     for url in &req.urls {
         if !GITHUB_API_URL.is_match(url) {
             continue;
@@ -1033,6 +1053,7 @@ mod tests {
             probe: &Host,
             cwd: "/w",
             worker: false,
+            merges_as: None,
         };
         let c = |m: &str, e: &str, b: &str| classify(m, e, b, &none, &scope).ok().flatten();
         assert_eq!(c("GET", "repos/o/r/pulls/5/merge", ""), None);
