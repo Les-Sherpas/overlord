@@ -185,7 +185,9 @@ async fn answer(call: Call, RawBody(body): RawBody) -> Result<Reply, ApiError> {
             .unaudited(true))
         }
         "tools/call" => {
-            let answer = tracked_call_tool(&call, &params, session, role, catalogue).await?;
+            let answer =
+                tracked_call_tool(&call, &params, session, role, custom.as_ref(), catalogue)
+                    .await?;
             Ok(rpc(&id, tool_result(&answer.said, answer.failed))?
                 .refused(answer.failed)
                 .detail(answer.detail))

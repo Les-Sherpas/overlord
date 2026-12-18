@@ -11,9 +11,7 @@ use crate::cron::index::{CronRowInput, add as cron_add};
 use crate::cron::row::{find_row, format_row};
 use crate::cron::scheduler::FireDeps;
 use crate::cron::settings::cron_rows;
-use crate::cron::user::{
-    self, Author, SCHEDULE_ACTION, ScheduleChange, ScheduleDraft, ScheduleProfile,
-};
+use crate::cron::user::{self, Author, SCHEDULE_ACTION, ScheduleChange, ScheduleDraft};
 use crate::model::{OneShot, model_failed};
 use crate::rpc::BoxFuture;
 use crate::store::stored::store_value;

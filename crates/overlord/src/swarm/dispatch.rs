@@ -399,7 +399,10 @@ async fn session_for(
         inputs: d.placement,
         replica,
     };
-    match spawn_ticket_session(s, key, d.model, d.profile, Some(placing)).await {
+    let model = d
+        .model
+        .or_else(|| d.custom.and_then(|c| c.model.as_deref()));
+    match spawn_ticket_session(s, key, model, d.profile, d.custom, Some(placing)).await {
         Ok(spawned) => {
             let on_node = spawned.node.map(|node| NodePlace {
                 node,

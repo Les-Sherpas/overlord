@@ -16,9 +16,7 @@ use crate::api::http::{ApiError, Call, Reply, Shared, Target, ok};
 use crate::api::schema::{self, Project};
 use crate::cron::explain::{CronExplain, explain as explain_text};
 use crate::cron::scheduler::FireDeps;
-use crate::cron::user::{
-    self, Author, ScheduleChange, ScheduleDraft, ScheduleProfile, ScheduleRole, UserSchedule,
-};
+use crate::cron::user::{self, Author, ScheduleChange, ScheduleDraft, ScheduleRole, UserSchedule};
 use crate::model::{Omp, OneShot};
 use crate::store::workspaces::assert_workspace;
 

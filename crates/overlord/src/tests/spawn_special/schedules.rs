@@ -5,9 +5,7 @@
 use super::*;
 use crate::cron::dispatch::dispatch_schedule;
 use crate::cron::scheduler::FireDeps;
-use crate::cron::user::{
-    self, Author, SCHEDULE_ACTION, ScheduleDraft, ScheduleProfile, ScheduleRunStatus,
-};
+use crate::cron::user::{self, Author, SCHEDULE_ACTION, ScheduleDraft, ScheduleRunStatus};
 use crate::jobs::JobPayload;
 use overlord_core::FakeClock;
 use overlord_core::exec::FakeExec;

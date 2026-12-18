@@ -118,7 +118,20 @@ pub async fn spawn_ticket_session(
             instance: None,
             key: key.to_owned(),
             name: name.to_owned(),
-            label: session_label(profile, &workspace.workspace, name),
+            label: custom.map_or_else(
+                || session_label(profile, &workspace.workspace, name),
+                |c| {
+                    format!(
+                        "{} {} · {}",
+                        c.icon,
+                        workspace_label(
+                            &workspace.workspace.key,
+                            workspace.workspace.name.as_deref()
+                        ),
+                        kebab(name)
+                    )
+                },
+            ),
             model: Some(chosen.clone()),
             cwd: None,
             workspace: Some(workspace.workspace.clone()),
