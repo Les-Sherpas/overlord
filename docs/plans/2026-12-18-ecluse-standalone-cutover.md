@@ -51,6 +51,10 @@ Prerequisites: step 1 live; an Overlord release containing the client change (be
    It lands through the old path (the repo is still in `merge.ecluse-repos`). Within `discover_seconds` écluse serves the
    file's queue (it overrides the ConfigMap entry) and Overlord's label lane takes over: `merge_call` and the land refuse
    the repository, a ready slot gets the `queue` label.
+   The label lane judges a head's checks on the file's `admission_checks` (every check but écluse's own when none are
+   named), never on écluse's own `écluse` check run: an ejection or a queue-run outage leaves it red, and a slot marked
+   ready again on that head with a `ci_override` naming `écluse` is labelled again without a new push. A `ci_override`
+   covers only the checks it names.
 2. Drop `merge.ecluse-repos` and `merge.ecluse-url` for overlord once a label-lane PR has merged (not required: the file
    wins).
 
