@@ -111,6 +111,7 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "brief"
         | "guard facts"
         | "guard push-record"
+        | "guard grant-spend"
         | "guard queue-request"
         | "guard queue-state"
         | "guard queue-mark"

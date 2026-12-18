@@ -202,11 +202,13 @@ impl<'a> Guard<'a> {
         let who = Who::lazy(self.id.session.as_deref(), &resolve);
         let field = |name: &str| input.as_object().and_then(|o| o.get(name));
         let unread = |what: &str| {
-            Ok((!who.main()).then(|| Hit {
-                rule: Rule::ParseLimit,
-                matched: format!("{tool} with no {what} the guard can read"),
-                in_text: false,
-            }))
+            Ok(
+                (!who.main() && self.probe.rule_applies(Rule::ParseLimit)).then(|| Hit {
+                    rule: Rule::ParseLimit,
+                    matched: format!("{tool} with no {what} the guard can read"),
+                    in_text: false,
+                }),
+            )
         };
         match tool {
             "bash" | "run_process" => {

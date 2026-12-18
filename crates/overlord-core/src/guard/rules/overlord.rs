@@ -45,37 +45,43 @@ pub fn overlord(args: &[String], ctx: &Ctx<'_>) -> Check {
     let mut words = vec!["overlord".to_owned()];
     words.extend(args.iter().cloned());
     let pos = verb_words(args);
-    if ctx.probe.overlord_tool(ctx.who.standing(), &pos).is_some() {
+    if ctx.applies(Rule::OverlordTool)
+        && ctx.probe.overlord_tool(ctx.who.standing(), &pos).is_some()
+    {
         return Ok(Some(hit(Rule::OverlordTool, &words)));
     }
     if ctx.who.main() {
         return Ok(None);
     }
     let at = |n: usize| pos.get(n).map_or("", String::as_str);
-    if documentalist(ctx.who) && at(0) == "merge" {
+    if ctx.applies(Rule::DocumentalistDelivery) && documentalist(ctx.who) && at(0) == "merge" {
         return Ok(Some(hit(Rule::DocumentalistDelivery, &words)));
     }
     if at(0) == "config" && (at(1) == "set" || at(1) == "unset") {
         let id = option_value(args, "--id").unwrap_or_default();
-        return Ok(MAIN_ONLY
-            .iter()
-            .any(|(prefix, _)| id.starts_with(prefix))
-            .then(|| hit(Rule::OverlordSettings, &words)));
+        return Ok(ctx.applied(
+            MAIN_ONLY
+                .iter()
+                .any(|(prefix, _)| id.starts_with(prefix))
+                .then(|| hit(Rule::OverlordSettings, &words)),
+        ));
     }
+    let main_verb_on = ctx.applies(Rule::OverlordMainVerb);
     // The guard records a push to a protected branch it let through by calling this itself, outside any shell: a
     // session that types it forges that record, so the verb is the main session's alone to type.
-    if at(0) == "guard" && at(1) == "push-record" {
+    if main_verb_on && at(0) == "guard" && at(1) == "push-record" {
         return Ok(Some(hit(Rule::OverlordMainVerb, &words)));
     }
-    if MAIN_SWARM_VERBS.contains(&at(0))
-        || (at(0) == "subject" && MAIN_SUBJECT_VERBS.contains(&at(1)))
-        || (at(0) == "session" && RELAUNCH_VERBS.contains(&at(1)))
-        // Enrolling a client mints a token of the user's.
-        || (at(0) == "client" && at(1) == "enroll")
+    if main_verb_on
+        && (MAIN_SWARM_VERBS.contains(&at(0))
+            || (at(0) == "subject" && MAIN_SUBJECT_VERBS.contains(&at(1)))
+            || (at(0) == "session" && RELAUNCH_VERBS.contains(&at(1)))
+            // Enrolling a client mints a token of the user's.
+            || (at(0) == "client" && at(1) == "enroll"))
     {
         return Ok(Some(hit(Rule::OverlordMainVerb, &words)));
     }
-    if at(0) != "merge" {
+    if at(0) != "merge" || !ctx.applies(Rule::OverlordMergeForeign) {
         return Ok(None);
     }
     if !OWN_VERBS.contains(&at(1)) {

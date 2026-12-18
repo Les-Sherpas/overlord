@@ -29,7 +29,7 @@ export type Prompt = {
 export type PanelLink =
   | {
       readonly to: "/settings";
-      readonly search: { readonly project: string; readonly section: string };
+      readonly search: { readonly project: string; readonly section: string; readonly q?: string };
     }
   | {
       readonly to: "/sessions/$name";
@@ -49,6 +49,11 @@ export function sessionLink(name: string, project: string): PanelLink {
 /** The tasks' table in `project` with the ticket `slug`'s panel open. */
 export function ticketLink(slug: string, project: string): PanelLink {
   return { search: { project, task: slug }, to: "/tasks" };
+}
+
+/** The settings page at the row `id` of `section`: its search finds the row. */
+export function settingLink(id: string, section: string, project: string): PanelLink {
+  return { search: { project, q: id, section }, to: "/settings" };
 }
 
 /** What every section reads: the workspace's words and the panel's actions and dialogs. Times read `@overlord/core/now`. */

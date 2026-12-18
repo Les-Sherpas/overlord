@@ -2,6 +2,14 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [13.6.1](https://github.com/Les-Sherpas/overlord/compare/v13.6.0...v13.6.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **blockers:** refusal cards end once the session moves on ([#298](https://github.com/Les-Sherpas/overlord/issues/298)) ([1493bbd](https://github.com/Les-Sherpas/overlord/commit/1493bbd85246d4f3e74ecead8a65390213d51b4a))
+* **mac-node:** the follow job finds sesame, and says so when a tool is missing ([#301](https://github.com/Les-Sherpas/overlord/issues/301)) ([d8ac3ba](https://github.com/Les-Sherpas/overlord/commit/d8ac3bad86cd621b1f3dbe17e3302ed6ce2a153c))
+
 ## [13.6.0](https://github.com/Les-Sherpas/overlord/compare/v13.5.0...v13.6.0) (2026-12-18)
 
 

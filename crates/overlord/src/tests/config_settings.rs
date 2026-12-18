@@ -2112,3 +2112,60 @@ fn backup_keep_keeps_two_days_of_hourlies_at_most_and_one_daily_per_day_it_cover
         }
     );
 }
+
+#[test]
+fn every_refusing_guard_rule_has_a_switch_on_by_default_that_config_set_turns_off_and_unset_back_on()
+ {
+    use overlord_core::guard::Rule;
+    let ws = Ws::new();
+    let rows = ws.rows();
+    let switches: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.id.starts_with("guard.rule."))
+        .map(|r| r.id.as_str())
+        .collect();
+    let expected: Vec<String> = Rule::refusing()
+        .map(|r| format!("guard.rule.{}", r.as_str()))
+        .collect();
+    assert_eq!(switches, expected);
+    assert!(!switches.contains(&"guard.rule.process-queue"));
+    let row = ws.row("guard.rule.opaque-script");
+    assert_eq!(row.section, Section::Security);
+    assert_eq!(row.part.as_deref(), Some("Guard rules"));
+    assert_eq!(row.control, Control::Switch);
+    assert_eq!(
+        (row.value.as_deref(), row.default.as_deref()),
+        (Some("on"), Some("on"))
+    );
+    assert!(row.note.contains("opaque-script"), "{}", row.note);
+    assert!(crate::config::user_decides(&row.id));
+    assert!(
+        MAIN_ONLY
+            .iter()
+            .any(|(prefix, _)| row.id.starts_with(prefix))
+    );
+
+    assert_eq!(
+        ws.set("guard.rule.opaque-script", "off")
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("off")
+    );
+    assert_eq!(
+        crate::guard::rule_grants::switched_off(&ws.db, KEY).unwrap(),
+        vec![Rule::OpaqueScript]
+    );
+    assert!(ws.set("guard.rule.opaque-script", "maybe").is_err());
+    assert_eq!(
+        ws.unset("guard.rule.opaque-script")
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("on")
+    );
+    assert_eq!(
+        crate::guard::rule_grants::switched_off(&ws.db, KEY).unwrap(),
+        Vec::<Rule>::new()
+    );
+}

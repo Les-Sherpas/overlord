@@ -101,7 +101,7 @@ pub(crate) fn run_text(text: &str, ctx: &Ctx<'_>) -> Check {
 }
 
 fn run_command(cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
-    if let Some(refused) = expands_vault_session(cmd) {
+    if let Some(refused) = ctx.applied(expands_vault_session(cmd)) {
         return Ok(Some(refused));
     }
     // Substitutions run before the command that holds them, process substitutions in redirections too.
@@ -179,21 +179,24 @@ fn run_outer(cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
     if let Some(refused) = redirect_reads(cmd, &words, ctx)? {
         return Ok(Some(refused));
     }
-    if assigned
-        .iter()
-        .any(|(name, _)| IDENTITY.contains(&name.as_str()))
+    if ctx.applies(Rule::IdentityForge)
+        && assigned
+            .iter()
+            .any(|(name, _)| IDENTITY.contains(&name.as_str()))
     {
         return Ok(Some(hit(Rule::IdentityForge, &words)));
     }
     // A variable that hands git config, set for one command or for the shell (which keeps it for the session's
     // later calls, exported or not): the guard never reads the config it gives a push.
-    if assigned.iter().any(|(name, _)| injects_git_config(name)) {
+    if ctx.applies(Rule::GitConfigInjected)
+        && assigned.iter().any(|(name, _)| injects_git_config(name))
+    {
         return Ok(Some(hit(Rule::GitConfigInjected, &words)));
     }
     if let Some(refused) = assigned_verdict(&assigned, &words, ctx)? {
         return Ok(Some(refused));
     }
-    if let Some(refused) = assigns_vault_session(&assigned) {
+    if let Some(refused) = ctx.applied(assigns_vault_session(&assigned)) {
         return Ok(Some(refused));
     }
     if start == words.len() {
@@ -243,9 +246,10 @@ fn redirect_reads(cmd: &Command, words: &[String], ctx: &Ctx<'_>) -> Check {
         return Ok(None);
     }
     let files = host_files(ctx.probe)?;
-    if read
-        .iter()
-        .any(|path| names_host_file(path, &ctx.cwd, &files))
+    if ctx.applies(Rule::SessionHostReach)
+        && read
+            .iter()
+            .any(|path| names_host_file(path, &ctx.cwd, &files))
         && host_barred(ctx.who)
     {
         let shown: Vec<String> = words
@@ -262,7 +266,10 @@ fn redirect_reads(cmd: &Command, words: &[String], ctx: &Ctx<'_>) -> Check {
 /// A redirection into `path` for a session outside main: refused when it writes git hooks or git, gh or ssh config;
 /// otherwise remembered as written on this line, with `printed` as its text when it is known.
 fn redirected_write(path: &str, printed: Option<String>, words: &[String], ctx: &Ctx<'_>) -> Check {
-    if outside_main(ctx.who) && controls_git(path, &ctx.cwd, ctx.probe)? {
+    if ctx.applies(Rule::GitControlWrite)
+        && outside_main(ctx.who)
+        && controls_git(path, &ctx.cwd, ctx.probe)?
+    {
         let shown: Vec<String> = words
             .iter()
             .cloned()
@@ -299,7 +306,10 @@ fn writing_program(name: &str, rest: &[String], words: &[String], ctx: &Ctx<'_>)
         if target == "-" {
             continue;
         }
-        if outside_main(ctx.who) && controls_git(&target, &ctx.cwd, ctx.probe)? {
+        if ctx.applies(Rule::GitControlWrite)
+            && outside_main(ctx.who)
+            && controls_git(&target, &ctx.cwd, ctx.probe)?
+        {
             return Ok(Some(hit(Rule::GitControlWrite, words)));
         }
         if !matches!(name, "chmod" | "touch") {
@@ -314,7 +324,10 @@ fn writing_program(name: &str, rest: &[String], words: &[String], ctx: &Ctx<'_>)
 /// itself refused.
 fn assigned_verdict(pairs: &[(String, String)], words: &[String], ctx: &Ctx<'_>) -> Check {
     for (name, value) in pairs {
-        if relocates_git(name) && ctx.probe.env(name)?.as_deref() != Some(value.as_str()) {
+        if ctx.applies(Rule::GitConfigInjected)
+            && relocates_git(name)
+            && ctx.probe.env(name)?.as_deref() != Some(value.as_str())
+        {
             return Ok(Some(hit(Rule::GitConfigInjected, words)));
         }
     }
@@ -364,18 +377,21 @@ fn unresolved(head: &str, rest: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Chec
 
 fn declare_builtin(rest: &[String], words: &[String], ctx: &Ctx<'_>) -> Check {
     let pairs: Vec<Option<(String, String)>> = rest.iter().map(|a| assignment(a)).collect();
-    if pairs
-        .iter()
-        .flatten()
-        .any(|(name, _)| IDENTITY.contains(&name.as_str()))
+    if ctx.applies(Rule::IdentityForge)
+        && pairs
+            .iter()
+            .flatten()
+            .any(|(name, _)| IDENTITY.contains(&name.as_str()))
     {
         return Ok(Some(hit(Rule::IdentityForge, words)));
     }
     // `export GIT_DIR` exports a value set before as much as `export GIT_DIR=x` does.
-    if rest.iter().zip(&pairs).any(|(word, pair)| match pair {
-        Some((name, _)) => injects_git_config(name),
-        None => injects_git_config(word),
-    }) {
+    if ctx.applies(Rule::GitConfigInjected)
+        && rest.iter().zip(&pairs).any(|(word, pair)| match pair {
+            Some((name, _)) => injects_git_config(name),
+            None => injects_git_config(word),
+        })
+    {
         return Ok(Some(hit(Rule::GitConfigInjected, words)));
     }
     let assigned: Vec<(String, String)> = pairs.into_iter().flatten().collect();
@@ -433,11 +449,11 @@ fn builtin(
         }
         "export" | "declare" | "typeset" | "local" | "readonly" => {
             declare_builtin(rest, words, ctx)
-                .map(|verdict| verdict.or_else(|| sets_vault_session(name, rest)))
+                .map(|verdict| verdict.or_else(|| ctx.applied(sets_vault_session(name, rest))))
         }
         // A variable read from found PIDs, or looping over them, holds them.
         "read" => read_builtin(rest, cmd, ctx)
-            .map(|verdict| verdict.or_else(|| sets_vault_session(name, rest))),
+            .map(|verdict| verdict.or_else(|| ctx.applied(sets_vault_session(name, rest)))),
         "for" => {
             bind_loop_variable(rest, ctx);
             Ok(None)
@@ -452,7 +468,7 @@ fn builtin(
             Ok(None)
         }
         "set" => {
-            let refused = sets_vault_session(name, rest);
+            let refused = ctx.applied(sets_vault_session(name, rest));
             if refused.is_none() {
                 set_positional(rest, ctx);
             }
@@ -547,7 +563,8 @@ fn expand_definition(head: &str, rest: &[String], ctx: &Ctx<'_>) -> Result<Readi
     }
     // An rc definition that does not parse: what it runs is unknown, so a call to it is refused, unless the session
     // defined the name again since.
-    if !ctx.defs.borrow().functions.contains_key(head)
+    if ctx.applies(Rule::ParseLimit)
+        && !ctx.defs.borrow().functions.contains_key(head)
         && let Some(why) = ctx.rc.unreadable.get(head)
     {
         return Ok(Reading::Verdict(Some(Hit {
@@ -619,7 +636,10 @@ fn dispatch(words: &[String], cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
     }
     // Unsetting an identity variable grants nothing overlord checks, but a session harness started without one starts
     // with no guard: it reads those same variables.
-    if starts_harness(&name) && !ctx.defs.borrow().stripped.is_empty() {
+    if ctx.applies(Rule::IdentityForge)
+        && starts_harness(&name)
+        && !ctx.defs.borrow().stripped.is_empty()
+    {
         return Ok(Some(hit(Rule::IdentityForge, words)));
     }
     if let Reading::Verdict(verdict) = tool_command(head, &name, rest, ctx)? {
@@ -643,15 +663,16 @@ fn dispatch(words: &[String], cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
         }
         return http(&name, rest, ctx);
     }
-    if forges_identity(&name, rest)
-        || (ctx.who.is_session() && launches_unseen(&name, rest, cmd, ctx)?)
+    if ctx.applies(Rule::IdentityForge)
+        && (forges_identity(&name, rest)
+            || (ctx.who.is_session() && launches_unseen(&name, rest, cmd, ctx)?))
     {
         return Ok(Some(hit(Rule::IdentityForge, words)));
     }
-    if sets_git_config(&name, rest) {
+    if ctx.applies(Rule::GitConfigInjected) && sets_git_config(&name, rest) {
         return Ok(Some(hit(Rule::GitConfigInjected, words)));
     }
-    if let Some(refused) = sets_vault_session(&name, rest) {
+    if let Some(refused) = ctx.applied(sets_vault_session(&name, rest)) {
         return Ok(Some(refused));
     }
     if name == "xargs" {
@@ -704,10 +725,10 @@ fn run_program(
     cmd: &Command,
     ctx: &mut Ctx<'_>,
 ) -> Check {
-    if let Some(refused) = vault_habit(name, rest) {
+    if let Some(refused) = ctx.applied(vault_habit(name, rest)) {
         return Ok(Some(refused));
     }
-    if kills_by_pattern(name, rest) {
+    if ctx.applies(Rule::KillPattern) && kills_by_pattern(name, rest) {
         let shown: Vec<String> = words.iter().map(|w| shown(w)).collect();
         return Ok(Some(hit(Rule::KillPattern, &shown)));
     }
@@ -825,7 +846,8 @@ fn unknown_wrapper(name: &str, rest: &[String], cmd: &Command, ctx: &Ctx<'_>) ->
 
 /// A script nobody can read, refused for a session outside main (`opaque-script`).
 fn opaque_script(shown_path: &str, ctx: &Ctx<'_>) -> Option<Hit> {
-    outside_main(ctx.who).then(|| hit(Rule::OpaqueScript, &[shown(shown_path)]))
+    (ctx.applies(Rule::OpaqueScript) && outside_main(ctx.who))
+        .then(|| hit(Rule::OpaqueScript, &[shown(shown_path)]))
 }
 
 /// What a script path holds, as this command line sees it.

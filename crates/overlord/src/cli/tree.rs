@@ -817,7 +817,7 @@ A built-in case beats a probe. Another ticket's pull request is `subject_depend`
         ("config", group("settings: every runtime setting, and how each one changes", vec![
             ("get", keyed_verb("Read every runtime setting: its id, value, where it lives, whether a change applies live or at restart, and the verb that changes it; secrets read null.", vec![])),
             ("set", keyed_verb(&format!("Change one runtime setting that no dedicated verb covers, by its id from `config_get`.\n\nMain session only for {}; a setting a dedicated verb changes is refused naming that verb, and a secret setting is refused unless the main session sets one of the secrets overlord reads itself with the user's authorization (`overlord secret authorize`, one per change, 15 minutes between changes); the user sets any other from a shell. Returns the setting, never its value.", main_only_list()), vec![
-                Opt::string("id").required().help("the setting's id as `config_get` lists it, e.g. capacity.scale-in"),
+                Opt::string("id").required().help("the setting's id as `config_get` lists it, e.g. capacity.scale-in, or guard.rule.<rule> (on|off) for one guard rule's switch"),
                 Opt::string("value").help("the new value; empty clears a free-text one"),
                 Opt::flag("stdin").help("read the value from stdin instead (a secret setting)"),
             ])),

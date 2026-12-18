@@ -247,6 +247,19 @@ pub struct Ctx<'a> {
     pub run_text: fn(&str, &Ctx<'_>) -> Check,
 }
 
+impl Ctx<'_> {
+    /// Whether `rule` refuses anything for this caller now ([`Probe::rule_applies`]): off, its check is skipped as if
+    /// the rule did not exist.
+    pub fn applies(&self, rule: Rule) -> bool {
+        self.probe.rule_applies(rule)
+    }
+
+    /// `verdict`, unless its rule does not apply ([`Ctx::applies`]).
+    pub fn applied(&self, verdict: Option<Hit>) -> Option<Hit> {
+        verdict.filter(|hit| self.applies(hit.rule))
+    }
+}
+
 impl fmt::Debug for Ctx<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Ctx")

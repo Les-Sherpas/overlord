@@ -26,13 +26,20 @@ const STATE: BrowserState = {
 
 function show(state: BrowserState, session: string | null = null) {
   const onOpen = vi.fn();
+  const onClose = vi.fn();
   const onShowAll = vi.fn();
   render(
     <SidebarProvider>
-      <BrowserPage onOpen={onOpen} onShowAll={onShowAll} session={session} state={state} />
+      <BrowserPage
+        onClose={onClose}
+        onOpen={onOpen}
+        onShowAll={onShowAll}
+        session={session}
+        state={state}
+      />
     </SidebarProvider>,
   );
-  return { onOpen, onShowAll };
+  return { onClose, onOpen, onShowAll };
 }
 
 describe("the Browser page", () => {
@@ -44,8 +51,17 @@ describe("the Browser page", () => {
     expect(
       within(zed)
         .getAllByRole("button")
-        .map((b) => b.textContent),
+        .map((b) => b.textContent)
+        .filter((text) => text !== ""),
     ).toEqual(["Z pagehttps://example.test/2Held by you", "Untitled tabhttps://example.test/4"]);
+  });
+
+  it("closes any tab from its row, whoever drives it, without opening it", async () => {
+    const { onClose, onOpen } = show(STATE);
+    await userEvent.click(screen.getByRole("button", { name: "Close A page" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close untitled tab" }));
+    expect(onClose.mock.calls.map(([closed]) => closed.id)).toEqual(["3", "4"]);
+    expect(onOpen).not.toHaveBeenCalled();
   });
 
   it("opens the tab clicked with its id and title", async () => {

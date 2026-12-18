@@ -144,13 +144,14 @@ fn gh_command(args: &[String], ctx: &Ctx<'_>, words: &[String], command_path: bo
     let pos = positionals(args, &GH_VALUES);
     let sub = pos.first().map(String::as_str);
     let verb = pos.get(1).map(String::as_str);
-    if documentalist(ctx.who)
+    if ctx.applies(Rule::DocumentalistDelivery)
+        && documentalist(ctx.who)
         && sub == Some("pr")
         && verb.is_some_and(|v| !READ_PR_VERBS.contains(&v))
     {
         return Ok(Some(hit(Rule::DocumentalistDelivery, words)));
     }
-    if sub == Some("pr") && verb == Some("merge") {
+    if ctx.applies(Rule::GhPrMerge) && sub == Some("pr") && verb == Some("merge") {
         return Ok(Some(hit(Rule::GhPrMerge, words)));
     }
     if sub == Some("alias") && verb == Some("set") {
@@ -166,6 +167,7 @@ fn gh_command(args: &[String], ctx: &Ctx<'_>, words: &[String], command_path: bo
         && command_path
         && !sub.contains(OPAQUE)
         && !verb.is_some_and(|v| v.contains(OPAQUE))
+        && ctx.applies(Rule::GhAdmin)
         && outside_main(ctx.who)
         && !worker_may_run(sub, verb)
         && !names_gh_alias(sub, ctx)?
@@ -238,10 +240,10 @@ pub fn hub(args: &[String], ctx: &mut Ctx<'_>) -> Check {
         .iter()
         .find(|a| !a.starts_with('-'))
         .map(String::as_str);
-    if sub == Some("merge") && !args.iter().any(|a| a == "--help") {
+    if ctx.applies(Rule::HubMerge) && sub == Some("merge") && !args.iter().any(|a| a == "--help") {
         return Ok(Some(hit(Rule::HubMerge, &prefixed("hub", args))));
     }
-    if outside_main(ctx.who) && hub_admin(args) {
+    if ctx.applies(Rule::GhAdmin) && outside_main(ctx.who) && hub_admin(args) {
         return Ok(Some(hit(Rule::GhAdmin, &prefixed("hub", args))));
     }
     if sub == Some("api") {
@@ -418,13 +420,17 @@ fn api(args: &[String], ctx: &Ctx<'_>, words: &[String]) -> Check {
     let graphql_read = endpoint == "graphql"
         && !unknown
         && !bodies.iter().any(|b| b.to_lowercase().contains("mutation"));
-    if documentalist(ctx.who) && verb != "GET" && !graphql_read {
+    if ctx.applies(Rule::DocumentalistDelivery)
+        && documentalist(ctx.who)
+        && verb != "GET"
+        && !graphql_read
+    {
         return Ok(Some(hit(Rule::DocumentalistDelivery, words)));
     }
     let scope = ApiScope::of(ctx);
     let rule = match classify(&verb, endpoint, &bodies.join("\n"), &field_map, &scope)? {
         Some(rule) => Some(rule),
-        None if unknown => blind_write(endpoint),
+        None if unknown => blind_write(endpoint).filter(|rule| ctx.applies(*rule)),
         None => None,
     };
     Ok(rule.map(|rule| hit(rule, words)))

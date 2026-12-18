@@ -1,6 +1,6 @@
 import type { BrowserState, BrowserTab } from "@overlord/api/browser/browser";
 import { groupByOwner } from "@overlord/core/browser/live";
-import { GlobeIcon, TriangleAlertIcon } from "lucide-react";
+import { GlobeIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { PageHeader } from "@/components/page/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,14 +9,16 @@ import { Code, TableEmpty } from "@/features/table/TableEmpty";
 function TabRow({
   tab,
   onOpen,
+  onClose,
 }: {
   readonly tab: BrowserTab;
   readonly onOpen: (tab: BrowserTab) => void;
+  readonly onClose: (tab: BrowserTab) => void;
 }) {
   return (
-    <li>
+    <li className="flex items-center gap-2">
       <button
-        className="flex w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-card px-3 py-2 text-left transition-colors hover:border-border-strong hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:min-h-11"
+        className="flex w-full min-w-0 flex-1 items-center gap-3 rounded-lg border border-border bg-card px-3 py-2 text-left transition-colors hover:border-border-strong hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:min-h-11"
         onClick={() => onOpen(tab)}
         type="button"
       >
@@ -29,6 +31,15 @@ function TabRow({
         </span>
         {tab.held ? <Badge variant="warn">Held by you</Badge> : null}
       </button>
+      <Button
+        aria-label={`Close ${tab.title === "" ? "untitled tab" : tab.title}`}
+        onClick={() => onClose(tab)}
+        size="icon"
+        title="Close this tab, whoever drives it"
+        variant="outline"
+      >
+        <XIcon aria-hidden="true" />
+      </Button>
     </li>
   );
 }
@@ -92,11 +103,14 @@ export function BrowserPage({
   state,
   session = null,
   onOpen,
+  onClose,
   onShowAll,
 }: {
   readonly state: BrowserState;
   readonly session?: string | null;
   readonly onOpen: (tab: BrowserTab) => void;
+  /** Closes a tab whoever drives it. */
+  readonly onClose: (tab: BrowserTab) => void;
   /** Drops the session filter. */
   readonly onShowAll: () => void;
 }) {
@@ -125,7 +139,7 @@ export function BrowserPage({
               </h2>
               <ul className="flex flex-col gap-2">
                 {group.tabs.map((tab) => (
-                  <TabRow key={tab.id} onOpen={onOpen} tab={tab} />
+                  <TabRow key={tab.id} onClose={onClose} onOpen={onOpen} tab={tab} />
                 ))}
               </ul>
             </section>

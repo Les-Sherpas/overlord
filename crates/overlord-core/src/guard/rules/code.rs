@@ -162,10 +162,15 @@ fn hit(rule: Rule, matched: String) -> Hit {
 }
 
 pub(crate) fn code_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
-    if code_reaches_host(code, ctx.probe)? && host_barred(ctx.who) {
+    if ctx.applies(Rule::SessionHostReach)
+        && code_reaches_host(code, ctx.probe)?
+        && host_barred(ctx.who)
+    {
         return Ok(Some(hit(Rule::SessionHostReach, js_trim(code).to_owned())));
     }
-    if let Some(write) = fancy_find(&IDENTITY_WRITE, code)? {
+    if ctx.applies(Rule::IdentityForge)
+        && let Some(write) = fancy_find(&IDENTITY_WRITE, code)?
+    {
         return Ok(Some(hit(
             Rule::IdentityForge,
             line_at(code, write.start()).to_owned(),
@@ -176,7 +181,7 @@ pub(crate) fn code_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
         (&GIT_CONFIG_WRITE, true),
         (&GIT_RELOCATE_WRITE, relocation_matters),
     ] {
-        if !applies {
+        if !applies || !ctx.applies(Rule::GitConfigInjected) {
             continue;
         }
         if let Some(write) = fancy_find(pattern, code)? {
@@ -186,7 +191,8 @@ pub(crate) fn code_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
             )));
         }
     }
-    if outside_main(ctx.who)
+    if ctx.applies(Rule::GitControlWrite)
+        && outside_main(ctx.who)
         && let Some(path) = CONTROL_PATH.find(code)
         && FILE_WRITE.is_match(code)
     {
@@ -196,7 +202,9 @@ pub(crate) fn code_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
         )));
     }
     // The write, never its line: the line may hold the key.
-    if let Some(write) = fancy_find(&VAULT_SESSION_WRITE, code)? {
+    if ctx.applies(Rule::VaultHabit)
+        && let Some(write) = fancy_find(&VAULT_SESSION_WRITE, code)?
+    {
         return Ok(Some(code_sets_vault_session(write.as_str())));
     }
     if let Some(verdict) = process_call_verdict(code, ctx)? {
@@ -205,7 +213,7 @@ pub(crate) fn code_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
     if let Some(verdict) = tagged_verdict(code, ctx)? {
         return Ok(Some(verdict));
     }
-    Ok(http_merge_hit(code))
+    Ok(ctx.applied(http_merge_hit(code)))
 }
 
 /// Whether the code, or the arguments it is run with, names git or gh: only then does moving HOME (or another
@@ -227,7 +235,7 @@ fn process_call_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
     for m in PROCESS_CALL.find_iter(code) {
         let at = m.end();
         let args = call_args(code, at);
-        if fancy_find(&IDENTITY_KEY, args)?.is_some() {
+        if ctx.applies(Rule::IdentityForge) && fancy_find(&IDENTITY_KEY, args)?.is_some() {
             return Ok(Some(hit(Rule::IdentityForge, line_at(code, at).to_owned())));
         }
         if let Some(command) = call_command(code, at) {
