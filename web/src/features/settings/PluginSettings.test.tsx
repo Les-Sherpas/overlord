@@ -1,13 +1,14 @@
 import { configureApi } from "@overlord/api/client";
 import type { PluginsView, SettingDecl } from "@overlord/api/plugins/query";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
-import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
+import { MARKETPLACES_VIEW, REFERENCE_VIEW } from "@overlord/api/testing/plugins";
+import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { webPlatform } from "@/platform";
-import { PluginSettingsPane } from "./PluginsPane";
+import { PluginsPane } from "./PluginsPane";
 
 const SETTINGS: SettingDecl[] = [
   { key: "board", pattern: "^[^/]+/[0-9]+$", title: "Board", type: "text" },
@@ -25,6 +26,8 @@ const writes = (calls: readonly Call[]) => calls.filter((call) => call.method ==
 function routes(settings: SettingDecl[], values: Record<string, unknown>) {
   return {
     "GET /api/plugins": () => view(settings),
+    "GET /api/plugins/marketplaces": () => MARKETPLACES_VIEW,
+    "GET /api/settings": () => ({ ...STORY_SETTINGS, rows: [] }),
     "GET /api/plugins/:id/settings": () => ({ values }),
     "PUT /api/plugins/:id/settings/:key": () => ({ values }),
   };
@@ -35,7 +38,7 @@ function mount() {
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <PluginSettingsPane project="/test/workspace" />
+      <PluginsPane onSection={() => undefined} project="/test/workspace" />
     </QueryClientProvider>,
   );
 }
@@ -45,7 +48,7 @@ beforeAll(() => {
 });
 afterEach(cleanup);
 
-describe("PluginSettingsPane", () => {
+describe("Settings → Plugins' settings of each plugin", () => {
   it("shows each declared setting with its value and writes a changed text, a switch and a choice", async () => {
     const calls = serve(routes(SETTINGS, { board: "org/1", dense: false, sort: null }));
     mount();

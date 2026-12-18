@@ -36,13 +36,13 @@ import {
 } from "@overlord/plugin-sdk/grants";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { type FrameKey, SandboxFrame } from "@/components/SandboxFrame";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
-import { useScheme } from "@/components/useScheme";
-import { type CiteInMain, useCiteInMain } from "@/features/dashboard/CiteItem";
+import { Button } from "@/components/atoms/Button";
+import { type FrameKey, SandboxFrame } from "@/components/atoms/SandboxFrame";
+import { Skeleton } from "@/components/atoms/Skeleton";
 import { useDock } from "@/features/dock/DockProvider";
 import { useColourThemes } from "@/features/theme/colourTheme";
+import { type CiteInMain, useCiteInMain } from "@/lib/cite/useCiteInMain";
+import { useScheme } from "@/lib/useScheme";
 import { ConsentDialog } from "./ConsentDialog";
 
 /** The frame's sandbox (README section 3): scripts and forms, and nothing that opens a window or downloads. */

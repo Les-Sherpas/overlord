@@ -1,7 +1,7 @@
 import type { NoticeEntry } from "@overlord/core/notify/notify";
 import { cn } from "cn";
 import { Undo2Icon, XIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import { notifications } from "@/lib/notify";
 import { NoticeMark } from "./NoticeMark";
 import { useCountdown } from "./useCountdown";

@@ -1,8 +1,8 @@
 import { messageOf } from "@overlord/api/errors";
 import { type PluginView, useAllowPlugin } from "@overlord/api/plugins/query";
 import { consentLines } from "@overlord/core/plugins/consent";
-import { ErrorLine } from "@/components/ErrorLine";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
 import {
   Dialog,
   DialogContent,
@@ -10,7 +10,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
+} from "@/components/molecules/Dialog";
 
 const HEADING = "font-medium text-foreground text-sm";
 const LIST = "m-0 flex list-none flex-col gap-1 p-0 text-sm";

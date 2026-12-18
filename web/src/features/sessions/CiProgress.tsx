@@ -2,8 +2,8 @@ import type { LinkChecks, RunState } from "@overlord/api/client/types.gen";
 import { useNow } from "@overlord/core/now";
 import { ciProgress } from "@overlord/core/sessions/ciProgress";
 import { cn } from "cn";
-import { Badge } from "@/components/ui/badge";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Badge } from "@/components/atoms/Badge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { useReducedMotion } from "@/lib/motion";
 
 /**

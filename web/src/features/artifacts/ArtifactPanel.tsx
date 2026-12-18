@@ -13,23 +13,28 @@ import { useCiting } from "@overlord/core/artifacts/useCiting";
 import { vocabQuery } from "@overlord/core/vocab";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
-import { AppWindowIcon, MousePointerClickIcon, RotateCwIcon } from "lucide-react";
+import { AppWindowIcon, MousePointerClickIcon, RotateCwIcon, TextQuoteIcon } from "lucide-react";
 import { type ReactNode, useCallback, useRef, useState } from "react";
-import { focusComposer, focusSend } from "@/components/cite/composerFocus";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Toggle } from "@/components/ui/toggle";
-import { useScheme } from "@/components/useScheme";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
+import { DockRow } from "@/components/atoms/DockRow";
+import { Toggle } from "@/components/atoms/Toggle";
+import { CiteActions } from "@/components/molecules/CiteActions";
 import { DockFullScreen } from "@/features/dock/DockFullScreen";
 import { useCiteSink, useDock, useFocusRequest } from "@/features/dock/DockProvider";
-import { DockRow } from "@/features/dock/DockRow";
+import { focusComposer, focusSend } from "@/lib/cite/composerFocus";
+import { placeOfPick } from "@/lib/cite/geometry";
 import { postFailure } from "@/lib/notify";
-import { ArtifactCite } from "./ArtifactCite";
+import { useScheme } from "@/lib/useScheme";
 import { ArtifactFrameView } from "./ArtifactFrameView";
 import { EndReviewButton } from "./EndReviewButton";
 import { useOpenChat } from "./openChat";
 import { closedWords, type Failure, failureOf, openAlone, STATE_BADGE } from "./states";
 import { useFrameResize } from "./useFrameResize";
+
+/** The Cite row's width to keep inside the frame: Cite alone, or the wider offer to open the chat. */
+const CITE_WIDTH = 80;
+const OFFER_WIDTH = 200;
 
 /**
  * An artifact a session published (spec §4), as the body of the right dock's Artifacts tab: the dock's `DockRow` (the
@@ -75,6 +80,8 @@ export function ArtifactPanel({
   });
   useFrameResize(frame, citing.pick?.seq, citing.frameResized);
   const openChat = useOpenChat(artifact?.session);
+  /** The session whose chat must open before a pick can be cited there: it is not mounted. */
+  const offer = citing.chatless && artifact !== undefined ? artifact.session : null;
   const reveal = useReveal(artifactId);
   const { onMessage: onCite } = citing;
   const onMessage = useCallback(
@@ -254,19 +261,22 @@ export function ArtifactPanel({
             title={`Artifact: ${title ?? view.frame.title}`}
           />
           {citing.pick === null ? null : (
-            <ArtifactCite
-              chat={
-                citing.chatless && artifact !== undefined
-                  ? { open: openChat, session: artifact.session }
-                  : null
-              }
+            <CiteActions
               key={citing.pick.seq}
+              {...placeOfPick(citing.pick, offer === null ? CITE_WIDTH : OFFER_WIDTH)}
+              actions={[
+                offer === null
+                  ? { icon: TextQuoteIcon, label: "Cite", onPress: citing.cite }
+                  : {
+                      icon: TextQuoteIcon,
+                      label: `Open ${offer}'s chat to cite`,
+                      onPress: openChat,
+                    },
+              ]}
               onCancel={() => {
                 citing.cancel();
                 root.current?.focus();
               }}
-              onCite={citing.cite}
-              pick={citing.pick}
             />
           )}
         </div>

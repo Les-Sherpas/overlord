@@ -41,11 +41,11 @@ import {
   SidebarMenuSubButton,
   SidebarMenuSubItem,
   SidebarRail,
-} from "@/components/ui/sidebar";
+} from "@/components/organisms/Sidebar";
 import { NotifyBell } from "@/features/notify/Bell";
 import { BrandZone, RAIL_HEAD } from "./BrandZone";
 import { MainHome } from "./MainHome";
-import { RailLinkCounts } from "./railIndicators";
+import { RailLinkCounts } from "./RailLinkCounts";
 
 /** The icon each rail page wears. */
 const RAIL_ICONS: Readonly<Record<RailLink["to"], LucideIcon>> = {

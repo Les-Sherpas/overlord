@@ -12,7 +12,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { DockProvider } from "@/features/dock/DockProvider";
 import { FakeEventSource } from "@/test/fakeEventSource";
 import { stubMatchMedia } from "@/test/matchMedia";

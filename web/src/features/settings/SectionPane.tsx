@@ -14,13 +14,17 @@ import {
 } from "@overlord/core/settings/rows";
 import { ChevronRightIcon } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/atoms/Collapsible";
+import { SectionHeading } from "@/components/atoms/SectionHeading";
 import { MarketplacesPane } from "./MarketplacesPane";
 import { McpServers } from "./McpServers";
 import { MimicCard } from "./MimicCard";
 import { PartList } from "./PartList";
 import { PluginsPane } from "./PluginsPane";
-import { PART_HEADING } from "./Row";
 import { type Reveal, RolesPane } from "./roles/RolesPane";
 import { Skills } from "./Skills";
 
@@ -52,9 +56,9 @@ function PartView({
   // Only a closed fold says how many rows it hides; an open heading's rows are there to count.
   return (
     <div className="flex flex-col gap-1.5">
-      <h3 className={`${PART_HEADING} before:text-primary before:content-['#_'_/_'']`}>
+      <SectionHeading marker size="2xs" tracking="wide">
         {part.title}
-      </h3>
+      </SectionHeading>
       {list}
     </div>
   );
@@ -105,7 +109,9 @@ function holdsMimic(part: Part): boolean {
 function Drawn({ title, children }: { readonly title: string; readonly children: ReactNode }) {
   return (
     <section aria-label={title} className="flex flex-col gap-2">
-      <h3 className={`${PART_HEADING} before:text-primary before:content-['#_'_/_'']`}>{title}</h3>
+      <SectionHeading marker size="2xs" tracking="wide">
+        {title}
+      </SectionHeading>
       {children}
     </section>
   );
@@ -135,7 +141,7 @@ export function SectionPane({
         <RolesPane group={group} onSection={onSection} project={project} reveal={reveal} />
       ) : null}
       {group.note === null ? null : (
-        <p className="max-w-[65ch] font-sans text-pretty text-muted-foreground text-sm">
+        <p className="max-w-measure font-sans text-pretty text-muted-foreground text-sm">
           {group.note}
         </p>
       )}

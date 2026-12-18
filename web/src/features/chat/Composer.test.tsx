@@ -17,7 +17,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { focusingCite } from "@/components/cite/composerFocus";
+import { focusingCite } from "@/lib/cite/composerFocus";
 import { Composer } from "./Composer";
 import { composerDrafts } from "./drafts";
 

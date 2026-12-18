@@ -6,6 +6,7 @@ import {
   type Tint,
 } from "@overlord/core/usage/mimic-status";
 import type { CSSProperties } from "react";
+import { MeterBar } from "@/components/atoms/MeterBar";
 import { clamp } from "@/lib/clamp";
 
 /**
@@ -60,13 +61,12 @@ function PartView({ part, index }: { readonly part: Part; readonly index: number
         className="inline-flex items-center gap-1.5 font-semibold"
         style={gaugeTone(100 - left)}
       >
-        <span
-          aria-hidden="true"
-          className="inline-block h-1.5 w-16 overflow-hidden rounded-[1px] bg-foreground/10 max-md:w-8"
+        <MeterBar
+          className="inline-block h-1.5 w-16 bg-foreground/10 max-md:w-8"
           data-testid="usage-gauge"
-        >
-          <span className="block h-full bg-current" style={{ width: `${left}%` }} />
-        </span>
+          fillClassName="bg-current"
+          share={left / 100}
+        />
         {part.text}
       </span>
     );

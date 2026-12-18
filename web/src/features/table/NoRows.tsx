@@ -1,8 +1,8 @@
 import { hiddenBy } from "@overlord/core/table/filters";
 import type { View } from "@overlord/core/table/view";
 import { FilterXIcon, XIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { TableEmpty, type TableEmptyContent } from "./TableEmpty";
+import { Button } from "@/components/atoms/Button";
+import { EmptyState, type EmptyStateContent } from "../../components/molecules/EmptyState";
 
 /**
  * The table's place with no row drawn: the page's own empty state when no row exists, else how many rows the search
@@ -17,7 +17,7 @@ export function NoRows({
   onView,
   remote,
 }: {
-  readonly empty: TableEmptyContent;
+  readonly empty: EmptyStateContent;
   /** The columns with a filter menu: a remote list's other filters are its page's own. */
   readonly filterable: readonly string[];
   readonly total: number;
@@ -28,7 +28,7 @@ export function NoRows({
   readonly remote?:
     | {
         readonly empty?: boolean;
-        readonly none?: TableEmptyContent | undefined;
+        readonly none?: EmptyStateContent | undefined;
         readonly defaults?: View["filters"] | undefined;
       }
     | undefined;
@@ -36,10 +36,10 @@ export function NoRows({
   const defaults = remote?.defaults;
   const { by, own, searched } = hiddenBy(view, filterable, remote !== undefined, defaults);
   if (total === 0 && (by === "" || remote?.empty === true)) {
-    return <TableEmpty {...(remote?.empty !== true && remote?.none ? remote.none : empty)} />;
+    return <EmptyState {...(remote?.empty !== true && remote?.none ? remote.none : empty)} />;
   }
   return (
-    <TableEmpty
+    <EmptyState
       action={
         by === "" ? undefined : (
           <Button

@@ -14,8 +14,8 @@ import {
   useState,
 } from "react";
 import { expect, userEvent, waitFor, within } from "storybook/test";
-import { PAGE_MARGIN } from "@/components/page/PageHeader";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/atoms/Popover";
+import { PAGE_MARGIN } from "@/components/organisms/PageHeader";
 import { FLASH } from "../flash";
 import { Legend } from "./kinds";
 import { LOOK_LABELS } from "./looks";
@@ -321,8 +321,11 @@ function panelAt(width: number): StoryObj {
   };
 }
 
+/** `parameters.chat`: the log the story's navigator runs beside (`Chat`'s props). */
+type ChatParameters = { readonly chat: Parameters<typeof Chat>[0] };
+
 const meta = {
-  component: Chat,
+  component: Navigator,
   parameters: {
     api: {
       "POST /api/sessions/Lead/titles": {
@@ -333,15 +336,16 @@ const meta = {
     },
     layout: "centered",
   },
-  title: "Features/Chat/Navigator",
-} satisfies Meta<typeof Chat>;
+  render: (_args, { parameters }) => <Chat {...(parameters as ChatParameters).chat} />,
+  title: "Organisms/Chat/Navigator",
+} satisfies Meta<typeof Navigator>;
 
 export default meta;
-type Story = StoryObj<typeof meta>;
+type Story = StoryObj<typeof Navigator>;
 
 /** The table of contents in the gutter: sections and their moments, each in its kind's colour and icon. */
 export const Contents: Story = {
-  args: { entries: sampleEntries(), mode: "contents", width: 1100 },
+  parameters: { chat: { entries: sampleEntries(), mode: "contents", width: 1100 } },
   play: async ({ canvasElement }) => {
     const nav = within(canvasElement).getByRole("navigation", { name: "Conversation navigator" });
     await expect(
@@ -353,7 +357,7 @@ export const Contents: Story = {
 
 /** The minimap: every row a bar at its place, the box over what the log shows, at its widest beside the text. */
 export const Minimap: Story = {
-  args: { entries: longEntries(30), mode: "minimap", width: 1100 },
+  parameters: { chat: { entries: longEntries(30), mode: "minimap", width: 1100 } },
   play: async ({ canvasElement }) => {
     const { edge, gap, nav } = await gapsOf(canvasElement);
     await expect(nav.getBoundingClientRect().width).toBe(MINIMAP_MAX);
@@ -370,7 +374,7 @@ export const Minimap: Story = {
  * text. Any narrower and the sheet's button takes its place.
  */
 export const MinimapNarrowest: Story = {
-  args: { entries: longEntries(30), mode: "minimap", width: 776 },
+  parameters: { chat: { entries: longEntries(30), mode: "minimap", width: 776 } },
   play: async ({ canvasElement }) => {
     const { edge, gap, nav } = await gapsOf(canvasElement);
     const width = nav.getBoundingClientRect().width;
@@ -392,7 +396,7 @@ export const MinimapPanel1600 = panelAt(1600);
  * always on screen.
  */
 export const MinimapLong: Story = {
-  args: { entries: longEntries(150), mode: "minimap", width: 1100 },
+  parameters: { chat: { entries: longEntries(150), mode: "minimap", width: 1100 } },
   play: async ({ canvasElement }) => {
     const { log, nav } = await settledMap(canvasElement);
     const cursor = within(nav).getByRole("slider");
@@ -406,11 +410,11 @@ export const MinimapLong: Story = {
  * column, and no more, while the reader stays at the end.
  */
 export const MinimapLongPartlyLoaded: Story = {
-  args: { entries: longEntries(150), mode: "minimap", page: 6, width: 1100 },
-  play: async ({ args, canvasElement }) => {
+  parameters: { chat: { entries: longEntries(150), mode: "minimap", page: 6, width: 1100 } },
+  play: async ({ canvasElement, parameters }) => {
     const { held, log, nav } = await settledMap(canvasElement);
     await expect(fills(log, nav)).toBe(true);
-    await expect(held).toBeLessThan(args.entries.length);
+    await expect(held).toBeLessThan((parameters as ChatParameters).chat.entries.length);
     // The reader still reads the end: the last row is in view.
     const last = [...log.querySelectorAll("[data-nav-key]")].at(-1) as Element;
     await expect(last.getBoundingClientRect().bottom).toBeLessThanOrEqual(
@@ -421,7 +425,7 @@ export const MinimapLongPartlyLoaded: Story = {
 
 /** The column grows taller (a taller window): the minimap reads more pages above to fill it. */
 export const MinimapGrowsTaller: Story = {
-  args: { entries: longEntries(150), mode: "minimap", page: 6, width: 1100 },
+  parameters: { chat: { entries: longEntries(150), mode: "minimap", page: 6, width: 1100 } },
   play: async ({ canvasElement }) => {
     const before = await settledMap(canvasElement);
     const panel = canvasElement.querySelector<HTMLElement>('[data-testid="panel"]') as HTMLElement;
@@ -434,15 +438,15 @@ export const MinimapGrowsTaller: Story = {
 
 /** A short conversation: drawn at the top at the same scale, blank below. */
 export const MinimapShort: Story = {
-  args: { entries: sampleEntries(), mode: "minimap", width: 1100 },
+  parameters: { chat: { entries: sampleEntries(), mode: "minimap", width: 1100 } },
 };
 
 /** A short conversation held a page at a time: the minimap reads every page above, then stays blank below. */
 export const MinimapShortInPages: Story = {
-  args: { entries: sampleEntries(), mode: "minimap", page: 3, width: 1100 },
-  play: async ({ args, canvasElement }) => {
+  parameters: { chat: { entries: sampleEntries(), mode: "minimap", page: 3, width: 1100 } },
+  play: async ({ canvasElement, parameters }) => {
     const { held, log, nav } = await settledMap(canvasElement);
-    await expect(held).toBe(args.entries.length);
+    await expect(held).toBe((parameters as ChatParameters).chat.entries.length);
     await expect(fills(log, nav)).toBe(false);
   },
 };
@@ -513,7 +517,7 @@ export const PopoverOverMap: StoryObj = {
  * moments hung under it, the reader's section tinted whole, its kind and title beside an icon on hover.
  */
 export const ContentsInIcons: Story = {
-  args: { entries: sampleEntries(), mode: "contents", width: 900 },
+  parameters: { chat: { entries: sampleEntries(), mode: "contents", width: 900 } },
   play: async ({ canvasElement }) => {
     const nav = await within(canvasElement).findByRole("navigation", {
       name: "Conversation navigator",
@@ -547,7 +551,7 @@ export const ContentsInIcons: Story = {
 
 /** A gutter a column of titles fits in: the same spine, each title beside its node, across all the gutter. */
 export const ContentsTitled: Story = {
-  args: { entries: longEntries(30), mode: "contents", width: 1400 },
+  parameters: { chat: { entries: longEntries(30), mode: "contents", width: 1400 } },
   play: async ({ canvasElement }) => {
     const nav = await within(canvasElement).findByRole("navigation", {
       name: "Conversation navigator",
@@ -577,7 +581,7 @@ export const MinimapLooks: StoryObj = {
 
 /** Too narrow for a gutter, or a phone: a button opens the contents in a sheet. */
 export const Phone: Story = {
-  args: { entries: sampleEntries(), mode: "contents", width: 390 },
+  parameters: { chat: { entries: sampleEntries(), mode: "contents", width: 390 } },
   play: async ({ canvasElement }) => {
     await userEvent.click(
       await within(canvasElement).findByRole("button", { name: "Contents of the conversation" }),
@@ -587,7 +591,7 @@ export const Phone: Story = {
 
 /** A thousand sections: the contents draw only the lines in view. */
 export const Long: Story = {
-  args: { entries: longEntries(1000), mode: "contents", width: 1100 },
+  parameters: { chat: { entries: longEntries(1000), mode: "contents", width: 1100 } },
 };
 
 export const WhatTheColoursMean: StoryObj = {

@@ -1,33 +1,31 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { Sidebar, SidebarContent, SidebarHeader, SidebarProvider } from "@/components/ui/sidebar";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarHeader,
+  SidebarProvider,
+} from "@/components/organisms/Sidebar";
 import { BrandZone, RAIL_HEAD } from "./BrandZone";
 
-/** The head as the shell draws it: open or folded to the icon rail, with a workspace named or only keyed. */
-function InRail({
-  open,
-  workspace,
-}: {
-  readonly open: boolean;
-  readonly workspace: string | undefined;
-}) {
-  return (
-    <SidebarProvider className="min-h-64" defaultOpen={open}>
-      <Sidebar collapsible="icon">
-        <SidebarHeader className={RAIL_HEAD}>
-          <BrandZone project="/test/workspace" workspace={workspace} />
-        </SidebarHeader>
-        <SidebarContent />
-      </Sidebar>
-    </SidebarProvider>
-  );
-}
-
+/** The head as the shell draws it: open or folded to the icon rail (`parameters.open: false`). */
 const meta = {
-  args: { open: true, workspace: "Perso" },
-  component: InRail,
+  args: { project: "/test/workspace", workspace: "Perso" },
+  component: BrandZone,
+  decorators: [
+    (Story, { parameters }) => (
+      <SidebarProvider className="min-h-64" defaultOpen={parameters.open !== false}>
+        <Sidebar collapsible="icon">
+          <SidebarHeader className={RAIL_HEAD}>
+            <Story />
+          </SidebarHeader>
+          <SidebarContent />
+        </Sidebar>
+      </SidebarProvider>
+    ),
+  ],
   parameters: { docs: { story: { inline: false } }, layout: "fullscreen" },
-  title: "Features/Shell/BrandZone",
-} satisfies Meta<typeof InRail>;
+  title: "Molecules/Shell/BrandZone",
+} satisfies Meta<typeof BrandZone>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -43,4 +41,4 @@ export const LongWorkspaceName: Story = {
 };
 
 /** Folded to the icon rail: the mark alone, the button that unfolds the rail. */
-export const Collapsed: Story = { args: { open: false } };
+export const Collapsed: Story = { parameters: { open: false } };

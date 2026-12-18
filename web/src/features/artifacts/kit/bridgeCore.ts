@@ -23,7 +23,7 @@ import {
   SELECTION,
   UNSELECT,
 } from "@overlord/core/artifacts/kit/messages";
-import { forwardAppShortcuts, fromParent, setSchemeAttribute } from "../../../components/frameKit";
+import { forwardAppShortcuts, fromParent, setSchemeAttribute } from "../../../lib/frameKit";
 
 /** The most characters a report quotes. */
 const MAX_TEXT = 2000;

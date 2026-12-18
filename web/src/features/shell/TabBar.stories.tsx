@@ -1,8 +1,8 @@
 import type { MainState } from "@overlord/core/shell/mainState";
 import type { RailLink } from "@overlord/core/shell/useShell";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { SidebarProvider } from "@/components/ui/sidebar";
-import { TabBar } from "./Shell";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
+import { TabBar } from "./TabBar";
 
 const MAIN: MainState = { asks: 2, name: "Lead", state: "Working", tone: "working" };
 
@@ -31,8 +31,9 @@ const meta = {
     section: "/tasks",
     todosOn: true,
   },
-  parameters: { layout: "fullscreen", viewport: { defaultViewport: "mobile1" } },
-  title: "Features/Shell/TabBar",
+  globals: { viewport: { isRotated: false, value: "mobile1" } },
+  parameters: { layout: "fullscreen" },
+  title: "Organisms/Shell/TabBar",
 } satisfies Meta<typeof TabBar>;
 
 export default meta;
@@ -45,4 +46,6 @@ export const OnTasks: Story = {};
 export const OnChat: Story = { args: { home: true, pathname: "/", section: "/" } };
 
 /** The dark theme. */
-export const Dark: Story = { globals: { theme: "dark" } };
+export const Dark: Story = {
+  globals: { theme: "dark", viewport: { isRotated: false, value: "mobile1" } },
+};

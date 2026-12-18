@@ -12,7 +12,7 @@ import { Announce } from "@overlord/core/settings/announce";
 import { sourceLabel } from "@overlord/core/sources";
 import { PencilIcon } from "lucide-react";
 import { useContext, useRef } from "react";
-import { SourceGlyph } from "@/components/SourceMark";
+import { SourceGlyph } from "@/components/atoms/SourceGlyph";
 import { ACCEPTED, base64Of, checkPick, rasterize } from "./rasterize";
 
 export function SourceIconButton({

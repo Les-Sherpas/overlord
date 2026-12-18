@@ -4,15 +4,15 @@ import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { type SessionState, statusWord, whyLines } from "@overlord/core/sessions/status";
 import { word } from "@overlord/core/vocab";
 import { MessageCircleQuestionIcon } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { Badge } from "@/components/atoms/Badge";
 import {
   Popover,
   PopoverContent,
   type PopoverHandle,
   PopoverTrigger,
-} from "@/components/ui/popover";
-import { NodeLine } from "@/features/sessions/NodeBadge";
-import { StatusBadge } from "@/features/sessions/StatusBadge";
+} from "@/components/atoms/Popover";
+import { StatusBadge } from "@/components/molecules/StatusBadge";
+import { NodeLine } from "@/features/sessions/NodeLine";
 import { NOT_LIVE_WHY } from "./NotLive";
 import { TaskLink } from "./TaskLink";
 

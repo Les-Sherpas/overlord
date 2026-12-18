@@ -5,9 +5,9 @@ import { GENERATED, rolePromptView } from "@overlord/core/prompts/finalPrompt";
 import { useQuery } from "@tanstack/react-query";
 import { RotateCwIcon } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { CopyButton } from "@/components/molecules/CopyButton";
 import {
-  CopyButton,
   META,
   PromptPieceList,
   piecesWithTools,
@@ -96,7 +96,9 @@ export function RoleFinalPrompt({
           <span className={META}>Preview · Overlord's part, for a stand-in session</span>
           <SizeLine text={view.text} />
           <span className="ml-auto">
-            <CopyButton text={view.text} what={`The ${roleId} role's prompt`} />
+            <CopyButton label={`the ${roleId} role's prompt`} size="sm" text={view.text}>
+              Copy
+            </CopyButton>
           </span>
         </div>
         <p className={META}>

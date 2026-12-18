@@ -3,6 +3,7 @@
  * it reads the part (each with its include, exclude or fork), then the part's text in the same editor a role's stack
  * opens in place, under the same blast-radius panel and confirm. A part the workspace made can be deleted.
  */
+
 import type { PartSummaryV1, Profile, RoleV1 } from "@overlord/api/client/types.gen";
 import { DraftsContext } from "@overlord/core/prompts/drafts";
 import {
@@ -24,9 +25,10 @@ import {
 } from "@overlord/core/prompts/sharedParts";
 import { ordinal } from "@overlord/core/roles/board";
 import { useContext } from "react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { PART_HEADING, ROW_LIST } from "../Row";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
+import { SectionHeading } from "@/components/atoms/SectionHeading";
+import { ROW_LIST } from "../Row";
 import { type StartChange, useChangeFlow } from "./ChangeFlow";
 import { PartEditor } from "./PartEditor";
 import { readersOf } from "./RoleStack";
@@ -177,7 +179,9 @@ export function SharedPartPage({
         </p>
       </div>
       <section aria-label="Roles reading it" className="flex flex-col gap-1.5">
-        <h4 className={PART_HEADING}>Used by</h4>
+        <SectionHeading as="h4" className="px-1" size="2xs" tracking="wide">
+          Used by
+        </SectionHeading>
         <ul className={ROW_LIST}>
           {roles.map((r) => (
             <ReaderRow
@@ -193,7 +197,9 @@ export function SharedPartPage({
         {flow.problem}
       </section>
       <section aria-label="Its text" className="flex flex-col gap-1.5">
-        <h4 className={PART_HEADING}>Text</h4>
+        <SectionHeading as="h4" className="px-1" size="2xs" tracking="wide">
+          Text
+        </SectionHeading>
         <div className={ROW_LIST}>
           <PartEditor id={part.id} off={[]} project={project} readers={readers} />
         </div>

@@ -1,11 +1,10 @@
 import { agentCountsQuery } from "@overlord/api/agentCounts/query";
 import { agentCountWords } from "@overlord/core/agentCounts/words";
 import { useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
 import { BotIcon } from "lucide-react";
 import { Fragment } from "react";
-import { SHEET_ROW, STRIP_CELL } from "@/components/page/strip";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { StripCell } from "@/components/atoms/StripCell";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 
 /**
  * Every workspace's sessions, their running agents and those agents' running subagents: the host's counts, as the usage
@@ -27,10 +26,9 @@ export function AgentCounts({
   const words = agentCountWords(counts);
   if (variant === "sheet") {
     return (
-      <div className={cn(SHEET_ROW, "tabular-nums")}>
-        <BotIcon aria-hidden="true" />
+      <StripCell icon={BotIcon} variant="sheet">
         <span className="truncate">{words.line}</span>
-      </div>
+      </StripCell>
     );
   }
   return (
@@ -38,14 +36,14 @@ export function AgentCounts({
       <TooltipTrigger
         render={
           // A button, so the keyboard reaches the tooltip too; pressing it does nothing else.
-          <button
+          <StripCell
             aria-label={words.line}
-            className={cn(STRIP_CELL, "shrink-0 cursor-default tabular-nums")}
-            type="button"
+            className="cursor-default"
+            icon={BotIcon}
+            render={<button type="button" />}
           />
         }
       >
-        <BotIcon aria-hidden="true" className="size-3.5" />
         <span aria-hidden="true">
           {words.parts.map((part, index) => (
             <Fragment key={part.noun}>

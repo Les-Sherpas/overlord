@@ -2,14 +2,14 @@ import type { ReactNode } from "react";
 
 /**
  * The toolbar's two widths, read off its own container: from `@3xl` (768px of toolbar) every control is drawn in
- * full; under it every control is a borderless icon, each a 44px target on touch, and search is one of them until it
+ * full; under it every control is an icon in the header icon button's bordered box, each a 44px target on touch, and search is one of them until it
  * opens. On touch a folded icon is drawn 36px wide and its target widened to 44px by an invisible band of 4px each
  * side; a margin of 3px each side, with the bar's 2px gap, keeps two neighbours 44px apart, so neither band covers the
- * other's, and the icons and a page title still fit a 320px phone. The band starts inside the button's 1px transparent
+ * other's, and the icons and a page title still fit a 320px phone. The band starts inside the button's 1px
  * border, so it reaches 5px past the padding edge. A page's own tools use it too, so they fold the same way.
  */
 export const COMPACT_ICON =
-  "relative @max-3xl/toolbar:size-header-control @max-3xl/toolbar:gap-0 @max-3xl/toolbar:px-0 @max-3xl/toolbar:border-transparent @max-3xl/toolbar:bg-transparent @max-3xl/toolbar:shadow-none pointer-coarse:@max-3xl/toolbar:mx-[3px] pointer-coarse:@max-3xl/toolbar:w-9 pointer-coarse:@max-3xl/toolbar:after:absolute pointer-coarse:@max-3xl/toolbar:after:-inset-x-[5px] pointer-coarse:@max-3xl/toolbar:after:inset-y-0";
+  "relative @max-3xl/toolbar:size-header-control @max-3xl/toolbar:gap-0 @max-3xl/toolbar:px-0 pointer-coarse:@max-3xl/toolbar:mx-[3px] pointer-coarse:@max-3xl/toolbar:w-9 pointer-coarse:@max-3xl/toolbar:after:absolute pointer-coarse:@max-3xl/toolbar:after:-inset-x-[5px] pointer-coarse:@max-3xl/toolbar:after:inset-y-0";
 
 /**
  * A page tool that can step aside: drawn as a header button (the label from `@3xl`, an icon under it) where the toolbar

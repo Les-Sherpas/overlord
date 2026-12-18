@@ -3,8 +3,8 @@ import { RadioGroup } from "@base-ui/react/radio-group";
 import { DEFAULT_READING, type Reading } from "@overlord/core/reading/reading";
 import { RotateCcwIcon } from "lucide-react";
 import { useId } from "react";
-import { Markdown, NoImage } from "@/components/Markdown";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { Markdown, NoImage } from "@/components/organisms/Markdown";
 import { resetReading, setReading, useReading } from "./reading";
 
 type Option<V extends string> = {
@@ -129,7 +129,10 @@ function Segments<V extends string>({
         <span className="font-medium text-sm" id={`${id}-label`}>
           {label}
         </span>
-        <p className="max-w-[32rem] text-pretty text-muted-foreground text-xs" id={`${id}-hint`}>
+        <p
+          className="max-w-measure-hint text-pretty text-muted-foreground text-xs"
+          id={`${id}-hint`}
+        >
           {hint}
         </p>
       </div>

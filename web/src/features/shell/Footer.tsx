@@ -25,7 +25,6 @@ import {
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useState } from "react";
-import { STRIP_CELL } from "@/components/page/strip";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -39,11 +38,13 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
+} from "@/components/atoms/DropdownMenu";
+import { StatusDot } from "@/components/atoms/StatusDot";
+import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/organisms/Sidebar";
 import { UpgradeDialog } from "@/features/upgrade/UpgradeDialog";
 import { setSingleKeys, useSingleKeys } from "@/lib/keys";
 import { postFailure } from "@/lib/notify";
+import { STRIP_CELL } from "@/lib/strip";
 import { clearOnSignOut } from "@/lib/visitState";
 import { RestartDialog } from "./RestartDialog";
 
@@ -61,12 +62,6 @@ const LINE: Record<FooterTone, string> = {
   ok: "text-muted-foreground",
 };
 
-/** The dot says whether overlordd answers, nothing else. */
-const DOT: Record<"answering" | "silent", string> = {
-  answering: "bg-ok-core",
-  silent: "bg-warn-core",
-};
-
 export function Footer({
   onSettings,
   variant = "strip",
@@ -82,7 +77,7 @@ export function Footer({
   const signOutCall = useSignOut();
   const [upgrading, setUpgrading] = useState(false);
   const [restarting, setRestarting] = useState(false);
-  const dot = DOT[silent ? "silent" : "answering"];
+  const dotTone = silent ? "warn" : "ok";
   const signOut = async () => {
     try {
       await signOutCall();
@@ -100,7 +95,7 @@ export function Footer({
         aria-label={`${name}: ${status.line}. Actions`}
         className={cn(STRIP_CELL, "shrink-0 data-popup-open:bg-accent")}
       >
-        <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", dot)} />
+        <StatusDot tone={dotTone} />
         <span className="font-medium text-foreground">overlord</span>{" "}
         {version === null ? null : <span className="font-mono text-2xs">{version}</span>}{" "}
         {filled ? (
@@ -126,11 +121,9 @@ export function Footer({
           )}
         >
           {filled ? <CircleArrowUpIcon /> : <ServerIcon />}
-          <span
-            className={cn(
-              "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-sidebar",
-              dot,
-            )}
+          <StatusDot
+            className="absolute -right-0.5 -bottom-0.5 size-2.5 ring-2 ring-sidebar"
+            tone={dotTone}
           />
         </span>
         <span className="grid min-w-0 flex-1 text-left leading-tight">

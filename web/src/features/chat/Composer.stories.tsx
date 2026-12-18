@@ -6,18 +6,18 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { type ComponentProps, useState } from "react";
 import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 import { NEVER_ANSWERED, NOW } from "../../../.storybook/app";
+import { withReading } from "../../../.storybook/frame";
 import { Composer } from "./Composer";
 import { Queued } from "./Queued";
 
 const SESSION = "LumpyLavoisier";
 
-/** The composer with the page's citation state around it, as the chat page holds it. */
+/** The composer with the page's citation state around it, as the chat page holds it: `cited` is where it starts. */
 function WithCitations({
-  initialCited = [],
+  cited: initialCited,
+  setCited: _,
   ...props
-}: Omit<ComponentProps<typeof Composer>, "cited" | "setCited"> & {
-  readonly initialCited?: readonly PendingCitation[];
-}) {
+}: ComponentProps<typeof Composer>) {
   const [cited, setCited] = useState<readonly PendingCitation[]>(initialCited);
   return <Composer {...props} cited={cited} setCited={setCited} />;
 }
@@ -48,6 +48,7 @@ const meta = {
     session: SESSION,
     busy: false,
     chat: null,
+    cited: [],
     compact: fn(async () => undefined),
     deliver: fn(async () => undefined),
     onRewound: fn(),
@@ -56,16 +57,11 @@ const meta = {
     prompt: fn(async () => undefined),
     startNew: fn(async () => undefined),
     stopped: false,
+    setCited: fn(),
     ticket: null,
   },
-  component: WithCitations,
-  decorators: [
-    (Story) => (
-      <div className="reading w-[min(48rem,90vw)]">
-        <Story />
-      </div>
-    ),
-  ],
+  component: Composer,
+  decorators: [withReading("wide")],
   parameters: {
     // The box is a combobox over its completions, as ARIA 1.2 allows a textarea to be; axe 4 still flags the role.
     a11y: {
@@ -91,8 +87,9 @@ const meta = {
       "GET /api/settings": { rows: [], sections: [] },
     },
   },
-  title: "Features/Chat/Composer",
-} satisfies Meta<typeof WithCitations>;
+  title: "Organisms/Chat/Composer",
+  render: (args) => <WithCitations {...args} />,
+} satisfies Meta<typeof Composer>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -119,7 +116,7 @@ export const Idle: Story = {};
 /** Two cited passages, each with its own note field; the first already holds a note. */
 export const CitedWithNotes: Story = {
   args: {
-    initialCited: [
+    cited: [
       {
         comment: "Why this approach and not a queue?",
         excerpt: "I moved the retry into the land step so a red check requeues the slot.",

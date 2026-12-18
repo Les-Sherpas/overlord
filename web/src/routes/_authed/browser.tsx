@@ -2,7 +2,7 @@ import { browserQuery, useCloseBrowserTab } from "@overlord/api/browser/browser"
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { z } from "zod";
-import { QueryWait } from "@/components/RouteError";
+import { QueryWait } from "@/components/organisms/RouteError";
 import { BrowserPage } from "@/features/browser/BrowserPage";
 import { useDock } from "@/features/dock/DockProvider";
 

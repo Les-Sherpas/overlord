@@ -12,7 +12,7 @@ import {
   DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+} from "@/components/atoms/DropdownMenu";
 import type { ListColumn, ListTable } from "./listTypes";
 
 /** A value as a column's menus and chips name it. */

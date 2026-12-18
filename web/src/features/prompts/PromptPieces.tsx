@@ -1,4 +1,3 @@
-import { messageOf } from "@overlord/api/errors";
 import {
   groupsOf,
   type PromptPiece,
@@ -8,12 +7,9 @@ import {
   shownPieces,
   useShownGroups,
 } from "@overlord/core/prompts/finalPrompt";
-import { CopyIcon } from "lucide-react";
 import { useState } from "react";
-import { Button } from "@/components/ui/button";
-import { Toggle } from "@/components/ui/toggle";
-import { copyText } from "@/lib/copy";
-import { postNotice } from "@/lib/notify";
+import { Button } from "@/components/atoms/Button";
+import { Toggle } from "@/components/atoms/Toggle";
 
 /** A piece longer than `FOLD_OVER` lines shows its first `FOLDED_LINES` and offers the rest: omp's base prompt alone runs to hundreds. */
 const FOLD_OVER = 20;
@@ -164,26 +160,5 @@ export function SizeLine({ text }: { readonly text: string }) {
     <span className={`${META} tabular-nums`}>
       {lines} lines · {(bytes / 1024).toFixed(1)} KB
     </span>
-  );
-}
-
-/** Copies `text`, saying so, or saying why not (no clipboard outside a secure context). */
-export function CopyButton({ text, what }: { readonly text: string; readonly what: string }) {
-  const copy = () =>
-    void copyText(text).then(
-      () => postNotice({ area: "Prompts", kind: "success", title: `${what} copied` }),
-      (error: unknown) =>
-        postNotice({
-          area: "Prompts",
-          body: messageOf(error),
-          kind: "error",
-          title: `Couldn't copy ${what}`,
-        }),
-    );
-  return (
-    <Button className="text-muted-foreground" onClick={copy} size="sm" variant="outline">
-      <CopyIcon aria-hidden="true" />
-      Copy
-    </Button>
   );
 }

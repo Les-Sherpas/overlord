@@ -10,7 +10,7 @@ import type { Act } from "@overlord/core/panel/actions";
 import { usePanel } from "@overlord/core/panel/context";
 import { word } from "@overlord/core/vocab";
 import { EllipsisIcon, ScrollTextIcon, SquareTerminalIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,7 +22,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+} from "@/components/atoms/DropdownMenu";
 import { useDockPromptsOrNull } from "@/features/dock/DockProvider";
 import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
 

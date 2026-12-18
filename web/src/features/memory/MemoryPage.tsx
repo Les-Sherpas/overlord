@@ -21,27 +21,20 @@ import { agoOrDay, fullDateTime, msOf } from "@overlord/core/time";
 import { cn } from "cn";
 import { BrainIcon, SearchIcon, Trash2Icon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
-import { ErrorLine } from "@/components/ErrorLine";
-import { PageHeader } from "@/components/page/PageHeader";
-import { TAP_BAND_MIN_W } from "@/components/tapTarget";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Spinner } from "@/components/ui/spinner";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { WorkspacePage } from "@/features/asks/WorkspacePage";
-import { TableEmpty } from "@/features/table/TableEmpty";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
+import { Input } from "@/components/atoms/Input";
+import { Spinner } from "@/components/atoms/Spinner";
+import { ToggleGroup, ToggleGroupItem } from "@/components/atoms/ToggleGroup";
+import { EmptyState } from "@/components/molecules/EmptyState";
+import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
+import { FeatureOff } from "@/components/organisms/FeatureOff";
+import { PageHeader } from "@/components/organisms/PageHeader";
+import { WorkspacePage } from "@/features/workspace/WorkspacePage";
 import { followInApp } from "@/lib/links";
 import { isOneOf } from "@/lib/oneOf";
+import { TAP_BAND_MIN_W } from "@/lib/tapTarget";
 
 /** A text control drawn at its text, hit at 44px on touch by an invisible `after` (the row above and below are never reached). */
 const TAP = `relative w-fit text-xs text-muted-foreground underline-offset-4 hover:underline ${TAP_BAND_MIN_W}`;
@@ -110,7 +103,7 @@ function MemoryRowView({
           ) : null}
         </span>
       </div>
-      <p className="max-w-[75ch] text-sm break-words whitespace-pre-wrap">
+      <p className="max-w-measure text-sm break-words whitespace-pre-wrap">
         {open ? row.text : shown}
       </p>
       {cut || kept !== null ? (
@@ -316,16 +309,7 @@ function MemoryUnavailable({
   readonly open: (link: PanelLink) => void;
 }) {
   return (
-    <TableEmpty
-      action={
-        <a
-          className={buttonVariants({ variant: "outline" })}
-          href={hrefOf(settings)}
-          onClick={(event) => followInApp(event, () => open(settings))}
-        >
-          Change in Settings
-        </a>
-      }
+    <FeatureOff
       description={
         <>
           {unavailableSentence(page.backend)}
@@ -333,6 +317,9 @@ function MemoryUnavailable({
         </>
       }
       icon={<BrainIcon />}
+      hrefOf={hrefOf}
+      open={open}
+      settings={settings}
       title={page.backend === "off" ? "Memory is off" : "Memory lives in Hindsight"}
     />
   );
@@ -444,7 +431,7 @@ export function MemoryPage({
                   Loading memory…
                 </p>
               ) : (
-                <TableEmpty
+                <EmptyState
                   action={<RetryButton onRetry={model.retry} retrying={model.retrying} />}
                   description={<FailureText failure={model.failure} retrying={model.retrying} />}
                   icon={<TriangleAlertIcon />}
@@ -469,43 +456,24 @@ export function MemoryPage({
       <p aria-live="polite" className="sr-only" role="status">
         {model.notice}
       </p>
-      <AlertDialog
-        onOpenChange={(next) => (next || model.deleting ? undefined : model.ask(null))}
+      <ConfirmDialog
+        cancelLabel="Keep it"
+        confirmLabel="Delete row"
+        description="It leaves memory for good: no recall or search returns it again."
+        destructive
+        onConfirm={() => void model.confirmDelete()}
+        onOpenChange={(next) => (next ? undefined : model.ask(null))}
         open={model.asking !== null}
+        pending={model.deleting}
+        title="Delete this memory row?"
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete this memory row?</AlertDialogTitle>
-            <AlertDialogDescription>
-              It leaves memory for good: no recall or search returns it again.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          {model.asking === null ? null : (
-            <p className="line-clamp-4 rounded-md bg-muted px-3 py-2 text-sm break-words">
-              {excerpt(model.asking.text, 200).shown}
-            </p>
-          )}
-          {model.deleteFailure === null ? null : <ErrorLine>{model.deleteFailure}</ErrorLine>}
-          {/* While the delete runs both stay focusable, so focus never leaves the open dialog; the dialog refuses to
-              close and the hook refuses a second delete. */}
-          <AlertDialogFooter>
-            <AlertDialogCancel aria-disabled={model.deleting} className={BUSY_FOCUSABLE}>
-              Keep it
-            </AlertDialogCancel>
-            <Button
-              aria-busy={model.deleting}
-              className={BUSY_FOCUSABLE}
-              disabled={model.deleting}
-              focusableWhenDisabled
-              onClick={() => void model.confirmDelete()}
-              variant="destructive"
-            >
-              {model.deleting ? <Spinner aria-hidden="true" /> : null}
-              Delete row
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        {model.asking === null ? null : (
+          <p className="line-clamp-4 rounded-md bg-muted px-3 py-2 text-sm break-words">
+            {excerpt(model.asking.text, 200).shown}
+          </p>
+        )}
+        {model.deleteFailure === null ? null : <ErrorLine>{model.deleteFailure}</ErrorLine>}
+      </ConfirmDialog>
     </WorkspacePage>
   );
 }
@@ -571,7 +539,7 @@ function MemoryList({
         </div>
       )}
       {rows.length === 0 ? (
-        <TableEmpty
+        <EmptyState
           action={
             model.filtered ? (
               <Button onClick={clearFilters} variant="outline">

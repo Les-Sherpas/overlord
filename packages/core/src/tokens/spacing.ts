@@ -8,6 +8,7 @@ export const baseRadius = "0.25rem";
 
 /** The theme's radii: size name -> multiple of the base radius (1 is the base itself). */
 export const radiusScale: Readonly<Record<string, number>> = {
+  xs: 0.25,
   sm: 0.5,
   md: 0.75,
   lg: 1,

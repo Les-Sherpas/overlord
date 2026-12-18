@@ -26,8 +26,8 @@ import {
   PencilLineIcon,
   ShieldAlertIcon,
 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Badge } from "@/components/atoms/Badge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { followInApp, type InAppLink } from "@/lib/links";
 
 const ICONS: Readonly<Record<TaskStatusKey, LucideIcon>> = {

@@ -15,7 +15,7 @@ import { useRoleAllowance } from "@overlord/core/settings/accessCatalog";
 import type { Shown } from "@overlord/core/settings/rows";
 import { cn } from "cn";
 import { type ReactNode, useId, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import { ROW_LIST, Row } from "../Row";
 
 /** Past this many names, a list shows its first ones and a button for the rest. */
@@ -157,7 +157,7 @@ export function RoleAccess({
   const failed = access.error !== null;
   return (
     <div className="flex flex-col gap-4">
-      <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
+      <p className="max-w-measure text-pretty text-muted-foreground text-sm">
         What a {role.word}'s sessions start with, name by name. A change applies at a session's next
         start, a restart of Overlord included; a running session keeps what it started with until
         then.
@@ -173,7 +173,7 @@ export function RoleAccess({
         </div>
       )}
       {access.awaitingRestart.length === 0 ? null : (
-        <p className="max-w-[65ch] text-muted-foreground text-sm [overflow-wrap:break-word]">
+        <p className="max-w-measure text-muted-foreground text-sm [overflow-wrap:break-word]">
           Still on the access they started with: {access.awaitingRestart.join(", ")}. They get this
           one at their next start.
         </p>
@@ -203,7 +203,7 @@ export function RoleAccess({
       <ul aria-label="Overlord's verbs" className={ROW_LIST}>
         <li className="flex flex-col gap-0.5 px-4 py-3">
           <span className="font-semibold">Overlord's verbs</span>
-          <span className="max-w-[40rem] font-sans text-pretty text-(length:--text-sm) text-muted-foreground leading-snug">
+          <span className="max-w-measure-note font-sans text-pretty text-(length:--text-sm) text-muted-foreground leading-snug">
             The tools of Overlord's own MCP server, which every session loads. The role sets them:
             no setting changes them.
           </span>
@@ -243,7 +243,7 @@ export function RoleAccess({
         </li>
         <li className="flex flex-col gap-0.5 px-4 py-3">
           <span className="font-semibold">omp's own tools</span>
-          <span className="max-w-[40rem] font-sans text-pretty text-(length:--text-sm) text-muted-foreground leading-snug">
+          <span className="max-w-measure-note font-sans text-pretty text-(length:--text-sm) text-muted-foreground leading-snug">
             All of them: reading, editing and running files and commands. No setting filters them by
             role; Overlord's guard still checks each shell command a session runs.
           </span>

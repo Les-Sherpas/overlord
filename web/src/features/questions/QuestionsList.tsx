@@ -8,7 +8,8 @@ import {
   type QuestionsWaiting,
   userApprovalRef,
 } from "@overlord/core/questions/waiting";
-import { ApprovalRow, AskRow } from "./QuestionRows";
+import { ApprovalRow } from "./ApprovalRow";
+import { AskAnswerRow } from "./AskAnswerRow";
 
 /**
  * What waits on the owner, as the Questions button's list: the asks (the main session's first), then the approvals,
@@ -39,7 +40,7 @@ export function QuestionsList({
   return (
     <ul className="flex min-w-0 shrink-0 flex-col">
       {waiting.asks.map((ask) => (
-        <AskRow
+        <AskAnswerRow
           ask={ask}
           asker={askerName(ask.session, main, vocab, ask.slug)}
           item={askItem(ask, main, vocab, now)}

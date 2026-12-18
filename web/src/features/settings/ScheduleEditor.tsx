@@ -16,8 +16,10 @@ import {
 import { description } from "@overlord/core/settings/rows";
 import { capitalise } from "@overlord/core/text";
 import { useId } from "react";
-import { Callout } from "@/components/panel/Callout";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { Input } from "@/components/atoms/Input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/atoms/Tabs";
+import { Callout } from "@/components/molecules/Callout";
 import {
   Dialog,
   DialogContent,
@@ -25,9 +27,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+} from "@/components/molecules/Dialog";
 import { isOneOf } from "@/lib/oneOf";
 import { ScheduleBuilder } from "./ScheduleBuilder";
 

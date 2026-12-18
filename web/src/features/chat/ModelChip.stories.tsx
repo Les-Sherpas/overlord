@@ -1,0 +1,93 @@
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { createRef } from "react";
+import { fn } from "storybook/test";
+import { ModelChip } from "./ModelChip";
+
+const SESSION = "Ann";
+
+const meta = {
+  args: {
+    composer: createRef<HTMLTextAreaElement>(),
+    disabled: false,
+    live: "claude-sonnet-4-5",
+    onClose: fn(),
+    onOpen: fn(),
+    open: false,
+    project: "/test/workspace",
+    query: "",
+    served: { mode: "chosen", served: null },
+    session: SESSION,
+    setQuery: fn(),
+    thinking: {
+      choose: fn(),
+      current: "medium",
+      error: null,
+      levels: ["off", "low", "medium", "high"],
+      pending: false,
+    },
+  },
+  component: ModelChip,
+  decorators: [
+    (Story) => (
+      <div className="@container flex h-96 w-[min(40rem,90vw)] items-end">
+        <Story />
+      </div>
+    ),
+  ],
+  parameters: {
+    api: {
+      [`GET /api/sessions/${SESSION}/models`]: {
+        recent: 1,
+        rows: [
+          { id: "claude-sonnet-4-5", name: "Sonnet 4.5", provider: "anthropic" },
+          {
+            id: "claude-opus-4-1",
+            name: "Opus 4.1",
+            provider: "anthropic",
+            roles: [{ label: "plan" }],
+          },
+          { id: "auto", name: "Auto", provider: "mimic", role: "smol", roles: [{ label: "" }] },
+          { id: "gpt-5", overContext: true, provider: "openai", thinkingLevel: "high" },
+        ],
+        total: 4,
+      },
+    },
+  },
+  title: "Organisms/Chat/ModelChip",
+} satisfies Meta<typeof ModelChip>;
+
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+/** The session's own model and thinking level. */
+export const Chosen: Story = {};
+
+/** Open: the search, the models (Recent first) and the thinking levels. */
+export const Open: Story = { args: { open: true } };
+
+/** Mimic's auto router, before it served a request: the accent fill and the selector. */
+export const AutoUnserved: Story = {
+  args: { live: "mimic/auto", served: { mode: "auto", served: null } },
+};
+
+/** Mimic's auto router after a request: what served it, at what effort. */
+export const AutoServed: Story = {
+  args: {
+    live: "mimic/auto",
+    served: { mode: "auto", served: { effort: "high", model: "opus-4-1", provider: null } },
+  },
+};
+
+/** A fallback provider answered the last request: the info fill. */
+export const Fallback: Story = {
+  args: {
+    live: "mimic/auto",
+    served: { mode: "fallback", served: { effort: null, model: "gpt-5", provider: "OpenAI" } },
+  },
+};
+
+/** Nothing to switch while the session cannot take it. */
+export const Disabled: Story = { args: { disabled: true } };
+
+/** The dark theme. */
+export const ChosenDark: Story = { globals: { theme: "dark" } };

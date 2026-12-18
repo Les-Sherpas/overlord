@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { withReading } from "../../../.storybook/frame";
 import { ToolCall } from "./ToolCall";
 
 const PIXEL =
@@ -15,14 +16,8 @@ const meta = {
     sent: null,
   },
   component: ToolCall,
-  decorators: [
-    (Story) => (
-      <div className="reading w-[min(40rem,90vw)]">
-        <Story />
-      </div>
-    ),
-  ],
-  title: "Features/Chat/ToolCall",
+  decorators: [withReading("text")],
+  title: "Molecules/Chat/ToolCall",
 } satisfies Meta<typeof ToolCall>;
 
 export default meta;

@@ -4,8 +4,8 @@ import type { PartEdit } from "@overlord/api/prompts/roles";
 import { usePromptSave } from "@overlord/core/prompts/promptSave";
 import { editWords, namedRoles, problemText } from "@overlord/core/prompts/roles";
 import { useId } from "react";
-import { Callout } from "@/components/panel/Callout";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { Callout } from "@/components/molecules/Callout";
 import { ConfirmChange } from "./ConfirmChange";
 import { sessionsWord } from "./sessionsWord";
 

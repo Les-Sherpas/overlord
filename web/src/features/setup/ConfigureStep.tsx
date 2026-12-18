@@ -6,8 +6,8 @@ import { word } from "@overlord/core/vocab";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleAlert } from "lucide-react";
-import { buttonVariants } from "@/components/ui/button";
-import { TechnicalDetail } from "./Detail";
+import { buttonVariants } from "@/components/atoms/Button";
+import { TechnicalDetail } from "./TechnicalDetail";
 
 /**
  * A create that stopped after the workspace was recorded: that it exists, what the snapshot records it has so far, and

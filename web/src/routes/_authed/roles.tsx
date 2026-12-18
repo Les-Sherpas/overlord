@@ -3,7 +3,7 @@ import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { viewSearch } from "@overlord/core/table/view";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { QueryWait } from "@/components/RouteError";
+import { QueryWait } from "@/components/organisms/RouteError";
 import { ROLES_VIEW, RolesPage } from "@/features/roles/RolesPage";
 import { useTableRoute } from "@/features/table/route";
 

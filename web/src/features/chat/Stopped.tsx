@@ -6,9 +6,9 @@ import { downSessions, stoppedRemedy, stoppedWhy } from "@overlord/core/workspac
 import { useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
 import { TriangleAlertIcon } from "lucide-react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { WorkspacePage } from "@/features/asks/WorkspacePage";
+import { Alert, AlertDescription, AlertTitle } from "@/components/atoms/Alert";
 import { AskMain } from "@/features/workspace/Alerts";
+import { WorkspacePage } from "@/features/workspace/WorkspacePage";
 
 /**
  * A stopped session's chat says what the Sessions panel's banner and the home's strip say: why it stopped, what that means, and the

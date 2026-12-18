@@ -7,7 +7,7 @@ import type {
 import { StreamStateContext } from "@overlord/api/shell/useChangeStream";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, within } from "storybook/test";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { StatusStrip } from "./StatusStrip";
 
 const PROJECT = "/test/workspace";
@@ -116,29 +116,22 @@ const API = {
   "GET /api/usage/status": MIMIC,
 };
 
-/** The strip at the foot of a window-wide frame, as the shell draws it. */
-function Framed({
-  project,
-  session,
-}: {
-  readonly project: string | null;
-  readonly session: string | null;
-}) {
-  return (
-    <StreamStateContext.Provider value={{ lostSince: null }}>
-      <SidebarProvider className="min-h-64 flex-col justify-end">
-        <StatusStrip onSettings={fn()} project={project} session={session} />
-      </SidebarProvider>
-    </StreamStateContext.Provider>
-  );
-}
-
+/** The strip at the foot of the shell, under a stream that answers. */
 const meta = {
-  args: { project: PROJECT, session: "Lead" },
-  component: Framed,
+  args: { onSettings: fn(), project: PROJECT, session: "Lead" },
+  component: StatusStrip,
+  decorators: [
+    (Story) => (
+      <StreamStateContext.Provider value={{ lostSince: null }}>
+        <SidebarProvider className="min-h-64 flex-col justify-end">
+          <Story />
+        </SidebarProvider>
+      </StreamStateContext.Provider>
+    ),
+  ],
   parameters: { api: API, docs: { story: { inline: false } }, layout: "fullscreen" },
-  title: "Features/Shell/StatusStrip",
-} satisfies Meta<typeof Framed>;
+  title: "Organisms/Shell/StatusStrip",
+} satisfies Meta<typeof StatusStrip>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;

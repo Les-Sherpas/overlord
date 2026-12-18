@@ -7,12 +7,12 @@ import { agoPast } from "@overlord/core/time";
 import { useQuery } from "@tanstack/react-query";
 import { FileTextIcon, LayoutPanelTopIcon, type LucideIcon, PinIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { AnimatedItem, AnimatedList, useListMotion } from "@/components/ui/animated-list";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { AnimatedItem, AnimatedList, useListMotion } from "@/components/atoms/AnimatedList";
+import { ToggleGroup, ToggleGroupItem } from "@/components/atoms/ToggleGroup";
 import { useDock } from "@/features/dock/DockProvider";
 import { isOneOf } from "@/lib/oneOf";
 import { LIST, MarkDone, NOTE_FOCUS } from "./MarkDone";
-import { NoteRow } from "./Note";
+import { NoteRow } from "./NoteRow";
 
 const SHOWN_KINDS: readonly ShownKind[] = ["all", "note", "doc"];
 

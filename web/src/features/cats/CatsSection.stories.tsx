@@ -9,7 +9,7 @@ const meta = {
     resetCatsRoster();
   },
   component: CatsSection,
-  title: "Features/Cats/CatsSection",
+  title: "Organisms/Cats/CatsSection",
 } satisfies Meta<typeof CatsSection>;
 
 export default meta;

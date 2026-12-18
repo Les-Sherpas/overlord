@@ -3,9 +3,9 @@ import { IrcNamesContext, recipientOf } from "@overlord/core/chat/ircNames";
 import { useNow } from "@overlord/core/now";
 import { CircleXIcon, ListTreeIcon } from "lucide-react";
 import { memo, use } from "react";
-import { Spinner } from "@/components/ui/spinner";
+import { Spinner } from "@/components/atoms/Spinner";
+import { When } from "@/components/atoms/When";
 import { EventLine } from "./EventLine";
-import { When } from "./Message";
 import { Thinking } from "./Thinking";
 import { ToolCall } from "./ToolCall";
 

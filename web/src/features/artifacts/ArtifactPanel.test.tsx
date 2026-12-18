@@ -15,7 +15,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useState } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { READY_MS } from "@/components/SandboxFrame";
+import { READY_MS } from "@/components/atoms/SandboxFrame";
 import { DockProvider, useDock } from "@/features/dock/DockProvider";
 import { webPlatform } from "@/platform";
 import { ArtifactPanel } from "./ArtifactPanel";
@@ -46,7 +46,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => navigate,
 }));
-vi.mock("@/components/cite/composerFocus", () => ({
+vi.mock("@/lib/cite/composerFocus", () => ({
   focusComposer: () => focusComposer(),
   focusSend: () => focusSend(),
 }));

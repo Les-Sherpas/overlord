@@ -26,37 +26,30 @@ import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { EllipsisIcon, Trash2Icon } from "lucide-react";
 import { useId, useState } from "react";
-import { ErrorLine } from "@/components/ErrorLine";
-import { Callout } from "@/components/panel/Callout";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
+} from "@/components/atoms/DropdownMenu";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
+import { Input } from "@/components/atoms/Input";
+import { SectionHeading } from "@/components/atoms/SectionHeading";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+} from "@/components/atoms/Select";
+import { Switch } from "@/components/atoms/Switch";
+import { Callout } from "@/components/molecules/Callout";
+import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
 import { ConsentDialog } from "@/features/plugins/ConsentDialog";
 import { ManageMarketplaces } from "./MarketplacesPane";
-import { PART_HEADING, ROW_LIST } from "./Row";
+import { ROW_LIST } from "./Row";
 
 function PluginsFilter({
   sources,
@@ -269,7 +262,7 @@ export function PluginsPane({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
-        <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
+        <p className="max-w-measure text-pretty text-muted-foreground text-sm">
           Plugins are shared with every omp you run.
         </p>
         <ManageMarketplaces count={marketplaces?.marketplaces.length} onSection={onSection} />
@@ -285,9 +278,9 @@ export function PluginsPane({
         </Callout>
       )}
       <section aria-labelledby="plugins-list" className="flex flex-col gap-2">
-        <h3 className={PART_HEADING} id="plugins-list">
+        <SectionHeading as="h3" className="px-1" size="2xs" tracking="wide" id="plugins-list">
           Plugins
-        </h3>
+        </SectionHeading>
         {page.pluginsError === null ? null : (
           <Callout title="Plugins not read" tone="fault">
             {page.pluginsError}
@@ -338,37 +331,24 @@ export function PluginsPane({
           plugin={reviewed}
         />
       )}
-      <AlertDialog
+      <ConfirmDialog
+        cancelLabel="Keep it"
+        confirmLabel="Remove"
+        description="omp uninstalls the plugin for every omp you run, and Overlord forgets its consent, settings and hidden places. Its skills and MCP servers stop loading in sessions."
+        destructive
+        onConfirm={() => {
+          const target = removing;
+          setRemoving(null);
+          if (target !== null) {
+            void page.remove(target.id);
+          }
+        }}
         onOpenChange={(open) => {
           if (!open) setRemoving(null);
         }}
         open={removing !== null}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Remove {removing?.name}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              omp uninstalls the plugin for every omp you run, and Overlord forgets its consent,
-              settings and hidden places. Its skills and MCP servers stop loading in sessions.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep it</AlertDialogCancel>
-            <Button
-              onClick={() => {
-                const target = removing;
-                setRemoving(null);
-                if (target !== null) {
-                  void page.remove(target.id);
-                }
-              }}
-              variant="destructive"
-            >
-              Remove
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        title={`Remove ${removing?.name}?`}
+      />
       <PluginSettingsPane project={project} />
     </div>
   );
@@ -507,7 +487,7 @@ function PluginSettings({
 }
 
 /** The settings of each installed plugin that declares some; nothing when none does. */
-export function PluginSettingsPane({ project }: { readonly project: string }) {
+function PluginSettingsPane({ project }: { readonly project: string }) {
   const plugins = useQuery(pluginsQuery(project));
   const declaring = (plugins.data?.plugins ?? []).filter(
     (plugin) => plugin.state.kind === "ok" && plugin.settings.length > 0,
@@ -517,9 +497,9 @@ export function PluginSettingsPane({ project }: { readonly project: string }) {
   }
   return (
     <section aria-labelledby="plugins-settings" className="flex flex-col gap-4">
-      <h3 className={PART_HEADING} id="plugins-settings">
+      <SectionHeading as="h3" className="px-1" size="2xs" tracking="wide" id="plugins-settings">
         Plugin settings
-      </h3>
+      </SectionHeading>
       {declaring.map((plugin) => (
         <PluginSettings key={plugin.id} plugin={plugin} project={project} />
       ))}

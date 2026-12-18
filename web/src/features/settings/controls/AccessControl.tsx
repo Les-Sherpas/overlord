@@ -12,6 +12,13 @@ import { useAccessCatalog } from "@overlord/core/settings/accessCatalog";
 import { type ControlProps, useField } from "@overlord/core/settings/control";
 import { useId } from "react";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/atoms/Select";
+import {
   Combobox,
   ComboboxChip,
   ComboboxChips,
@@ -21,14 +28,7 @@ import {
   ComboboxItem,
   ComboboxList,
   useComboboxAnchor,
-} from "@/components/ui/combobox";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+} from "@/components/organisms/Combobox";
 
 type Choice = { readonly name: string; readonly typed?: true };
 

@@ -1,53 +1,19 @@
-import { describeSchedule, formatRun, SCHEDULE_ZONE } from "@overlord/core/schedules/cron";
-import type {
-  LastRun,
-  ScheduleKind,
-  ScheduleState,
-  ScheduleTableRow,
-} from "@overlord/core/schedules/rows";
+import { formatRun, SCHEDULE_ZONE } from "@overlord/core/schedules/cron";
+import type { LastRun, ScheduleKind, ScheduleTableRow } from "@overlord/core/schedules/rows";
 import { ago } from "@overlord/core/time";
 import { cn } from "cn";
-import { Badge, BRACKET_TAG } from "@/components/ui/badge";
 import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import { followInApp, type InAppLink } from "@/lib/links";
-import { ScheduleMenu } from "./actions";
+import { Runs } from "./Runs";
+import { ScheduleMenu } from "./ScheduleMenu";
+import { ScheduleStateTag, stateWord } from "./ScheduleStateTag";
 
 const KINDS: readonly ScheduleKind[] = ["user", "system"];
 
 /** A group row's name for whose rows it holds. */
 export function kindLabel(kind: string): string {
   return kind === "user" ? "Yours" : "System";
-}
-
-/** A state as the row's tag says it. */
-export function stateWord(state: string): string {
-  return state === "to-enable" ? "to enable" : state;
-}
-
-const STATE_TONES: Readonly<Record<ScheduleState, "ok" | "ghost" | "info">> = {
-  on: "ok",
-  paused: "ghost",
-  "to-enable": "info",
-};
-
-/** A row's state as a bracketed tag: `[on]` ok, `[paused]` quiet, `[to enable]` info for an agent's proposal. */
-export function StateTag({ state }: { readonly state: ScheduleState }) {
-  return (
-    <Badge className={BRACKET_TAG} variant={STATE_TONES[state]}>
-      {stateWord(state)}
-    </Badge>
-  );
-}
-
-/** A cron expression in words, else as written in mono. */
-export function Runs({ expression }: { readonly expression: string }) {
-  const words = describeSchedule(expression);
-  return words === null ? (
-    <code className="font-mono text-muted-foreground text-xs">{expression}</code>
-  ) : (
-    <span className="text-muted-foreground">{words}</span>
-  );
 }
 
 /** What a row runs: a user schedule's role and model, a system row's queued action. */
@@ -168,7 +134,7 @@ export function scheduleColumns({
     },
     {
       accessorFn: (r) => r.state,
-      cell: ({ row }) => <StateTag state={row.original.state} />,
+      cell: ({ row }) => <ScheduleStateTag state={row.original.state} />,
       filterFn: oneOf,
       id: "state",
       meta: { aside: true, filter: true, label: "State", valueLabel: stateWord },

@@ -7,17 +7,16 @@ import type { SettingRow } from "@overlord/api/client/types.gen";
 import { loses } from "@overlord/core/settings/rows";
 import { SECRET_SCOPES, useAddSecret, useSecretControl } from "@overlord/core/settings/secret";
 import { type ReactNode, useId, useState } from "react";
-import { Callout } from "@/components/panel/Callout";
+import { Button } from "@/components/atoms/Button";
+import { Input } from "@/components/atoms/Input";
 import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/atoms/Select";
+import { Callout } from "@/components/molecules/Callout";
 import {
   Dialog,
   DialogClose,
@@ -26,15 +25,8 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+} from "@/components/molecules/Dialog";
+import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
 
 type Sealed = NonNullable<SettingRow["sealed"]>;
 
@@ -59,25 +51,22 @@ function DeleteDialog({
   readonly onDelete: () => void;
 }) {
   return (
-    <AlertDialog onOpenChange={onOpenChange} open={open}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Delete {named}</AlertDialogTitle>
-          <AlertDialogDescription>{loses(sealed)} Its history stays.</AlertDialogDescription>
-        </AlertDialogHeader>
-        {error === null ? null : (
-          <Callout className="max-w-none" title="Not deleted" tone="fault">
-            {error}
-          </Callout>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <Button disabled={pending} onClick={onDelete} variant="destructive">
-            Delete
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmDialog
+      confirmLabel="Delete"
+      description={`${loses(sealed)} Its history stays.`}
+      destructive
+      onConfirm={onDelete}
+      onOpenChange={onOpenChange}
+      open={open}
+      pending={pending}
+      title={`Delete ${named}`}
+    >
+      {error === null ? null : (
+        <Callout className="max-w-none" title="Not deleted" tone="fault">
+          {error}
+        </Callout>
+      )}
+    </ConfirmDialog>
   );
 }
 

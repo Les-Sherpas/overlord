@@ -14,18 +14,18 @@ import {
   useSkillsPage,
 } from "@overlord/core/settings/skills";
 import { useState } from "react";
-import { Callout } from "@/components/panel/Callout";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
+import { Input } from "@/components/atoms/Input";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+} from "@/components/atoms/Select";
+import { Switch } from "@/components/atoms/Switch";
+import { Callout } from "@/components/molecules/Callout";
 import { ManageMarketplaces } from "./MarketplacesPane";
 import { ROW_LIST } from "./Row";
 
@@ -163,7 +163,7 @@ export function Skills({ onSection }: { readonly onSection: (id: string) => void
   ].sort();
   return (
     <div className="flex flex-col gap-3">
-      <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
+      <p className="max-w-measure text-pretty text-muted-foreground text-sm">
         Skills come from omp: its marketplaces, the cross-agent folder <code>~/.agents/skills</code>
         , and its built-in skills. Turn off a skill you do not want; a change reaches the sessions
         started from now on. Add a skill with <code>npx skills add</code> (into{" "}

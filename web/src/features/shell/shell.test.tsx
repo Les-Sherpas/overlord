@@ -15,7 +15,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { ThemeProvider } from "next-themes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { TooltipProvider } from "@/components/atoms/Tooltip";
 import { FakeEventSource } from "@/test/fakeEventSource";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { Shell } from "./Shell";

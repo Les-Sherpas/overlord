@@ -12,27 +12,27 @@ import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { CheckCheckIcon, InboxIcon, MailCheckIcon, PlusIcon } from "lucide-react";
 import { useRef } from "react";
-import { ErrorLine } from "@/components/ErrorLine";
-import { PageHeader } from "@/components/page/PageHeader";
-import { usePanelActions } from "@/components/panel/actions";
-import { useListMotion } from "@/components/ui/animated-list";
-import { Button } from "@/components/ui/button";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { WorkspacePage } from "@/features/asks/WorkspacePage";
+import { useListMotion } from "@/components/atoms/AnimatedList";
+import { Button } from "@/components/atoms/Button";
+import { DropdownMenuItem } from "@/components/atoms/DropdownMenu";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
+import { InlineCode } from "@/components/atoms/InlineCode";
+import { PageHeader } from "@/components/organisms/PageHeader";
 import { useDockLayoutOrNull } from "@/features/dock/DockProvider";
 import { useDockSheet } from "@/features/dock/dockSheet";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
+import type { AttentionTone } from "@/features/table/BodyRow";
 import { COMPACT_ICON } from "@/features/table/compact";
 import { Pager } from "@/features/table/Pager";
 import { usePanelFocus, usePanelSteps } from "@/features/table/panelParts";
-import type { AttentionTone } from "@/features/table/rows";
-import { Code } from "@/features/table/TableEmpty";
 import { useDataTable } from "@/features/table/useDataTable";
+import { WorkspacePage } from "@/features/workspace/WorkspacePage";
 import type { InAppLink } from "@/lib/links";
+import { usePanelActions } from "@/lib/panelActions";
 import { BulkTodoActions } from "./BulkTodoActions";
 import { todoColumns } from "./columns";
-import { InboxFilters } from "./filters";
-import { InboxGlance } from "./Glance";
+import { InboxFilters } from "./InboxFilters";
+import { InboxGlance } from "./InboxGlance";
 import { TodoPanel } from "./TodoPanel";
 
 /** How loudly a todo's row calls for the owner: a failed one is down, one that asks a question waits on them. */
@@ -195,8 +195,8 @@ export function InboxPage({
       description: (
         <>
           Add one with New {noun}…, tell the {word(vocab, "main-session")} in chat and it adds it
-          with <Code>overlord todo add</Code>, or let the {word(vocab, "scout", { many: true })}{" "}
-          watch your sources: what they find lands here.
+          with <InlineCode>overlord todo add</InlineCode>, or let the{" "}
+          {word(vocab, "scout", { many: true })} watch your sources: what they find lands here.
         </>
       ),
       icon: <InboxIcon />,

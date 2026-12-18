@@ -43,9 +43,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { FileOpener } from "@/components/fileLinks";
-import { useIsMobile } from "@/components/ui/use-mobile";
+import { FileOpener } from "@/components/atoms/FileLink";
 import { browserStore } from "@/lib/storage";
+import { useIsMobile } from "@/lib/useIsMobile";
 import { useWidth } from "@/lib/useWidth";
 
 /** The dock's state is remembered in this browser's storage. */

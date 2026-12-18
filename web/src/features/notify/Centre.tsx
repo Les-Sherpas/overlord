@@ -7,9 +7,10 @@ import { agoPast } from "@overlord/core/time";
 import { useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useState } from "react";
-import { Button } from "@/components/ui/button";
-import { AskRow } from "@/features/asks/AskRow";
-import { WorkspacePage } from "@/features/asks/WorkspacePage";
+import { Button } from "@/components/atoms/Button";
+import { SectionHeading } from "@/components/atoms/SectionHeading";
+import { AskPointerRow } from "@/features/asks/AskPointerRow";
+import { WorkspacePage } from "@/features/workspace/WorkspacePage";
 import { notifications, useNotifications } from "@/lib/notify";
 import { Details } from "./Details";
 import { NoticeMark } from "./NoticeMark";
@@ -20,8 +21,7 @@ const FILTERS: readonly { readonly value: CentreFilter; readonly label: string }
   { label: "Needs you", value: "needs" },
 ];
 
-const SECTION =
-  "flex items-center gap-1.5 px-3 pt-3 pb-1 text-2xs font-semibold tracking-wide text-muted-foreground uppercase";
+const SECTION = "flex items-center gap-1.5 px-3 pt-3 pb-1";
 const GROUP = "mx-2 mt-1.5 overflow-hidden rounded-xl border border-border bg-card";
 
 /** One notification: its mark, title, age, two lines of body, Details and buttons; read once it has been pointed at or focused. */
@@ -132,10 +132,10 @@ function NeedsYouSection({
 }) {
   return (
     <>
-      <h3 className={cn(SECTION, "text-purple")}>
+      <SectionHeading className={SECTION} size="2xs" tone="attention">
         <NoticeMark className="size-3.5" kind="decision" />
         Needs you
-      </h3>
+      </SectionHeading>
       <div className={GROUP}>
         {asks}
         {decisions.length === 0 ? null : (
@@ -174,7 +174,7 @@ export function Centre({ project }: { readonly project: string }) {
       >
         <ul className="divide-y divide-border-faint px-2.5 text-sm">
           {asks.map((ask, i) => (
-            <AskRow ask={ask} first={i === 0} key={ask.id} />
+            <AskPointerRow ask={ask} first={i === 0} key={ask.id} />
           ))}
         </ul>
       </WorkspacePage>
@@ -209,7 +209,9 @@ export function Centre({ project }: { readonly project: string }) {
         )}
         {centre.sections.map((section) => (
           <div key={section.label}>
-            <h3 className={SECTION}>{section.label}</h3>
+            <SectionHeading className={SECTION} size="2xs">
+              {section.label}
+            </SectionHeading>
             {section.groups.map((group) => (
               <Group group={group} key={`${group.session}\n${group.ticket}`} now={now} />
             ))}

@@ -5,7 +5,7 @@ import { titleId } from "@overlord/core/chat/navigator/useTitles";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { PAGE_MARGIN } from "@/components/page/PageHeader";
+import { PAGE_MARGIN } from "@/components/organisms/PageHeader";
 import { Contents, LINE, lineTitle, WINDOW_FROM } from "./Contents";
 import { MINIMAP_MAX, MINIMAP_MIN } from "./Minimap";
 import {

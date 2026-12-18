@@ -2,9 +2,9 @@ import type { ExampleKindV1, RuleV1 } from "@overlord/api/client/types.gen";
 import { pickedPlace, placeKey, placeOptions, type RuleDraft } from "@overlord/core/prompts/roles";
 import { cn } from "cn";
 import { useId } from "react";
-import { Button } from "@/components/ui/button";
-import { NATIVE_SELECT } from "@/components/ui/native-select";
-import { Textarea } from "@/components/ui/textarea";
+import { Button } from "@/components/atoms/Button";
+import { Textarea } from "@/components/atoms/Textarea";
+import { NATIVE_SELECT } from "@/lib/nativeSelect";
 import { FIELD } from "./partFields";
 
 const KIND_LABEL: Readonly<Record<ExampleKindV1, string>> = {

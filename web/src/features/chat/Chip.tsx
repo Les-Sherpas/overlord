@@ -19,72 +19,28 @@ import {
   SquareTerminalIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
+import { CHIP_INK, type ChipToneName, chipTone } from "./chipTone";
 import { TaskChip } from "./TaskChip";
 
-/**
- * A chip's look: its icon, the icon's colour, its fill, its edge, and its frame in the composer, where it can take no
- * padding (its label must sit where the textarea draws it): a halo of its fill, then its edge.
- */
-type Tone = {
-  readonly icon: LucideIcon;
-  readonly ink: string;
-  readonly fill: string;
-  readonly edge: string;
-  readonly frame: string;
-};
+/** A chip's look: its icon and its tone (`chipTone`). */
+type Look = { readonly icon: LucideIcon; readonly tone: ChipToneName };
 
-const TONES = {
-  command: {
-    edge: "ring-border",
-    fill: "bg-muted",
-    frame: "shadow-[0_0_0_2px_var(--muted),0_0_0_3px_var(--border)]",
-    icon: SquareTerminalIcon,
-    ink: "text-muted-foreground",
-  },
-  file: {
-    edge: "ring-border",
-    fill: "bg-muted",
-    frame: "shadow-[0_0_0_2px_var(--muted),0_0_0_3px_var(--border)]",
-    icon: FileIcon,
-    ink: "text-muted-foreground",
-  },
-  folder: {
-    edge: "ring-border",
-    fill: "bg-muted",
-    frame: "shadow-[0_0_0_2px_var(--muted),0_0_0_3px_var(--border)]",
-    icon: FolderIcon,
-    ink: "text-muted-foreground",
-  },
-  missing: {
-    edge: "ring-warn-border",
-    fill: "bg-warn-soft",
-    frame: "shadow-[0_0_0_2px_var(--warn-soft),0_0_0_3px_var(--warn-border)]",
-    icon: TriangleAlertIcon,
-    ink: "text-warn",
-  },
-  skill: {
-    edge: "ring-info-border",
-    fill: "bg-info-soft",
-    frame: "shadow-[0_0_0_2px_var(--info-soft),0_0_0_3px_var(--info-border)]",
-    icon: SparklesIcon,
-    ink: "text-info",
-  },
-  task: {
-    edge: "ring-accent-border",
-    fill: "bg-accent",
-    frame: "shadow-[0_0_0_2px_var(--accent),0_0_0_3px_var(--accent-border)]",
-    icon: ListTodoIcon,
-    ink: "text-accent-foreground",
-  },
-} as const satisfies Record<string, Tone>;
+const LOOKS = {
+  command: { icon: SquareTerminalIcon, tone: "neutral" },
+  file: { icon: FileIcon, tone: "neutral" },
+  folder: { icon: FolderIcon, tone: "neutral" },
+  missing: { icon: TriangleAlertIcon, tone: "warn" },
+  skill: { icon: SparklesIcon, tone: "info" },
+  task: { icon: ListTodoIcon, tone: "accent" },
+} as const satisfies Record<string, Look>;
 
 /** How `chip` looks, a skill the session does not have drawn as a warning, a folder (its path ends in `/`) as one. */
-export function chipTone(chip: Chip, catalog: Catalog | null): Tone {
+export function chipLook(chip: Chip, catalog: Catalog | null): Look {
   if (missingSkill(chip, catalog)) {
-    return TONES.missing;
+    return LOOKS.missing;
   }
-  return chip.kind === "file" && chip.path.endsWith("/") ? TONES.folder : TONES[chip.kind];
+  return chip.kind === "file" && chip.path.endsWith("/") ? LOOKS.folder : LOOKS[chip.kind];
 }
 
 /**
@@ -95,8 +51,8 @@ function InlineChip({ catalog, chip }: { readonly catalog: Catalog | null; reado
   if (chip.kind === "task") {
     return <TaskChip task={chip.task} />;
   }
-  const tone = chipTone(chip, catalog);
-  const Icon = tone.icon;
+  const look = chipLook(chip, catalog);
+  const Icon = look.icon;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -105,15 +61,17 @@ function InlineChip({ catalog, chip }: { readonly catalog: Catalog | null; reado
           <button
             aria-label={chipSpoken(chip, catalog)}
             className={cn(
-              "inline cursor-default rounded-md px-1.5 py-px text-foreground ring-1 ring-inset [box-decoration-break:clone] focus-visible:outline-2 focus-visible:outline-ring",
-              tone.fill,
-              tone.edge,
+              "inline cursor-default rounded-md px-1.5 py-px text-foreground [box-decoration-break:clone] focus-visible:outline-2 focus-visible:outline-ring",
+              chipTone({ tone: look.tone }),
             )}
             type="button"
           />
         }
       >
-        <Icon aria-hidden="true" className={cn("mr-1 inline size-3.5 align-[-0.15em]", tone.ink)} />
+        <Icon
+          aria-hidden="true"
+          className={cn("mr-1 inline size-3.5 align-[-0.15em]", CHIP_INK[look.tone])}
+        />
         {chipName(chip)}
       </TooltipTrigger>
       <TooltipContent>{chipHint(chip, catalog)}</TooltipContent>

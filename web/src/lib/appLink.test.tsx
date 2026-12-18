@@ -9,7 +9,7 @@ import {
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { Markdown, NoImage } from "@/components/Markdown";
+import { Markdown, NoImage } from "@/components/organisms/Markdown";
 
 /** A message with a link to an artifact on this origin, one to an API route of it, and one elsewhere, over two pages. */
 async function openMessage() {

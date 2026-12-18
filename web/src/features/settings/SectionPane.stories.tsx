@@ -4,7 +4,7 @@ import { settingsSections } from "@overlord/core/settings/sections";
 import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fn, userEvent, within } from "storybook/test";
+import { fn } from "storybook/test";
 import { SectionPane } from "./SectionPane";
 
 const PROJECT = "/story/workspace";
@@ -33,7 +33,7 @@ const ROW_STATES: Group = {
 };
 
 const meta = {
-  title: "Settings/SectionPane",
+  title: "Organisms/Settings/SectionPane",
   component: SectionPane,
   args: { group: group("merge"), onSection: fn(), project: PROJECT, reveal: null },
   decorators: [
@@ -64,45 +64,3 @@ export const RowStates: Story = { args: { group: ROW_STATES } };
 
 /** The schedules, one line each: name and what it queues, the schedule in words and as written, next runs, switch, Edit. */
 export const Schedules: Story = { args: { group: group("automation") } };
-
-/** Edit open on a daily schedule: the builder, what it means and the next runs. */
-export const ScheduleEditorBuilder: Story = {
-  args: { group: group("automation") },
-  play: async ({ canvasElement }) => {
-    await userEvent.click(
-      await within(canvasElement).findByRole("button", { name: "Edit schedule artifacts-clean" }),
-    );
-  },
-};
-
-/** Edit open on a schedule the builder cannot show: it opens on the raw expression. */
-export const ScheduleEditorAdvanced: Story = {
-  args: { group: group("automation") },
-  play: async ({ canvasElement }) => {
-    await userEvent.click(
-      await within(canvasElement).findByRole("button", { name: "Edit schedule quarter-report" }),
-    );
-  },
-};
-
-/** Edit open on a weekly schedule: the days as toggles, the time beside them. */
-export const ScheduleEditorWeekly: Story = {
-  args: { group: group("automation") },
-  play: async ({ canvasElement }) => {
-    await userEvent.click(
-      await within(canvasElement).findByRole("button", { name: "Edit schedule digest" }),
-    );
-  },
-};
-
-/** Edit open on a schedule no preset says whole: a picker for each of the five fields. */
-export const ScheduleEditorCustom: Story = {
-  args: { group: group("automation") },
-  play: async ({ canvasElement }) => {
-    await userEvent.click(
-      await within(canvasElement).findByRole("button", {
-        name: "Edit schedule working-hours-scan",
-      }),
-    );
-  },
-};

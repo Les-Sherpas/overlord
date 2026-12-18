@@ -18,16 +18,16 @@ import {
 } from "@overlord/core/schedules/cronFields";
 import type { ScheduleEditorState } from "@overlord/core/schedules/useCronEditor";
 import { useId, useState } from "react";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Input } from "@/components/atoms/Input";
+import { Label } from "@/components/atoms/Label";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+} from "@/components/atoms/Select";
+import { ToggleGroup, ToggleGroupItem } from "@/components/atoms/ToggleGroup";
 import { isOneOf } from "@/lib/oneOf";
 
 const WEEKDAYS: readonly (readonly [number, string])[] = [

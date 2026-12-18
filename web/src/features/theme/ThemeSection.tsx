@@ -10,8 +10,7 @@ import {
 } from "@overlord/core/theme/themeYaml";
 import { DownloadIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
-import { Callout } from "@/components/panel/Callout";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import {
   Select,
   SelectContent,
@@ -20,7 +19,8 @@ import {
   SelectLabel,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
+} from "@/components/atoms/Select";
+import { Callout } from "@/components/molecules/Callout";
 import { useAnnouncer } from "@/lib/announce";
 import { revokingUrl } from "@/lib/blobUrl";
 import {
@@ -126,7 +126,10 @@ export function ThemeSection() {
           <span className="font-medium" id={`${id}-label`}>
             Colour theme
           </span>
-          <p className="max-w-[32rem] text-pretty text-muted-foreground text-sm" id={`${id}-hint`}>
+          <p
+            className="max-w-measure-hint text-pretty text-muted-foreground text-sm"
+            id={`${id}-hint`}
+          >
             Five themes are built in. A theme is a YAML file: export one to see every colour, edit
             it in a text editor and import it back.
           </p>

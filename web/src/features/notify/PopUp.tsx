@@ -2,7 +2,7 @@ import { KIND_WORD, type NoticeEntry, popOf } from "@overlord/core/notify/notify
 import { cn } from "cn";
 import { XIcon } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import { createListeners } from "@/lib/listeners";
 import { notifications, useNotifications } from "@/lib/notify";
 import { Details } from "./Details";

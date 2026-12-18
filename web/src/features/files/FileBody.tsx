@@ -10,11 +10,11 @@ import { sizeWords } from "@overlord/core/files/size";
 import { fullDateTime } from "@overlord/core/time";
 import { DownloadIcon, ImageOffIcon } from "lucide-react";
 import { memo, type RefObject, useEffect, useMemo, useRef, useState } from "react";
-import { Tokens } from "@/components/highlight/Tokens";
-import { useHighlight } from "@/components/highlight/useHighlight";
-import { ViewableImage } from "@/components/ImageViewer";
-import { Markdown, type MarkdownImage } from "@/components/Markdown";
-import { buttonVariants } from "@/components/ui/button";
+import { buttonVariants } from "@/components/atoms/Button";
+import { Tokens } from "@/components/atoms/Tokens";
+import { ViewableImage } from "@/components/molecules/ImageViewer";
+import { Markdown, type MarkdownImage } from "@/components/organisms/Markdown";
+import { useHighlight } from "@/lib/highlight/useHighlight";
 import { useObjectUrl } from "./useObjectUrl";
 
 /**

@@ -2,7 +2,7 @@ import { withThemeByClassName } from "@storybook/addon-themes";
 import type { Decorator, Preview, ReactRenderer } from "@storybook/react-vite";
 import { LazyMotion, MotionConfig } from "motion/react";
 import { ThemeProvider } from "next-themes";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { TooltipProvider } from "@/components/atoms/Tooltip";
 import { loadMotionFeatures } from "@/lib/motion";
 import { withApp } from "./app";
 import "@/index.css";

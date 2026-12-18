@@ -17,7 +17,7 @@ const meta = {
     write: fn(),
   },
   component: ChoiceControl,
-  title: "Features/Settings/ChoiceControl",
+  title: "Molecules/Settings/ChoiceControl",
 } satisfies Meta<typeof ChoiceControl>;
 
 export default meta;

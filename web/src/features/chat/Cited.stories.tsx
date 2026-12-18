@@ -12,7 +12,7 @@ const plan: Citation = {
 };
 
 const meta = {
-  title: "Features/Chat/Cited",
+  title: "Organisms/Chat/Cited",
   component: Cited,
   args: { citation: { ...plan, comment: "Agreed, but say what the user has to provide once." } },
   decorators: [

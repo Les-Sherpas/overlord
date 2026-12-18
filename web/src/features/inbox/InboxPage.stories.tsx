@@ -8,7 +8,7 @@ import { todosCounts, todosPage } from "@overlord/api/testing/todos";
 import { TODOS_PAGE } from "@overlord/api/todos";
 import { INBOX_VIEW, NEEDS_REPLY_VIEW } from "@overlord/core/inbox/view";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { expect, fn, screen, userEvent, waitFor, within } from "storybook/test";
 import { withPage } from "../../../.storybook/app";
 import { withDock, withDockFrame } from "../../../.storybook/dock";
@@ -19,45 +19,47 @@ const SNAPSHOT: Snapshot = snapshotOf(fixture);
 const FEW: readonly TodoListed[] = zTodos.parse(fixture.todos);
 const MANY: readonly TodoListed[] = zTodos.parse(many);
 
-/** The page with its view held in state, as the route holds it in the URL, and one page of the server's answer. */
-function Page({
-  items,
-  error,
-  open = null,
-  total,
-  counts,
-  page = 1,
-  initial = INBOX_VIEW,
-}: {
-  readonly initial?: typeof INBOX_VIEW;
-  readonly items: readonly TodoListed[];
-  readonly error: string | null;
-  readonly open?: string | null;
-  readonly total: number;
-  readonly counts: TodoCounts | undefined;
-  readonly page?: number;
-}) {
-  const [view, setView] = useState(initial);
-  const [shown, show] = useState<string | null>(open);
+type Props = ComponentProps<typeof InboxPage>;
+
+/** The page with its view and open panel held in state, as the route holds them in the URL. */
+function Held(props: Props) {
+  const [view, setView] = useState(props.view);
+  const [shown, show] = useState(props.panel.shown);
   return (
-    <InboxPage
-      hrefOf={() => "#"}
-      now={NOW}
-      onView={setView}
-      open={fn()}
-      panel={{ hrefOf: (id) => `/messages?todo=${id}`, show, shown }}
-      project="/test/workspace"
-      snapshot={SNAPSHOT}
-      todos={{
-        counts,
-        error,
-        paging: { loading: false, onPage: fn(), onSize: fn(), page, size: TODOS_PAGE },
-        rows: items,
-        total,
-      }}
-      view={view}
-    />
+    <InboxPage {...props} onView={setView} panel={{ ...props.panel, show, shown }} view={view} />
   );
+}
+
+/** One page of the server's answer, as the route hands it to the page. */
+function listed(
+  {
+    items,
+    total,
+    counts,
+  }: {
+    readonly items: readonly TodoListed[];
+    readonly total: number;
+    readonly counts: TodoCounts | undefined;
+  },
+  { error = null, page = 1 }: { readonly error?: string | null; readonly page?: number } = {},
+): Props["todos"] {
+  return {
+    counts,
+    error,
+    paging: { loading: false, onPage: fn(), onSize: fn(), page, size: TODOS_PAGE },
+    rows: items,
+    total,
+  };
+}
+
+/** Every one of `items`, counted, on one page. */
+function all(items: readonly TodoListed[]): Props["todos"] {
+  return listed({ counts: todosCounts(items), items, total: items.length });
+}
+
+/** The panel showing the todo `shown`. */
+function panelAt(shown: string | null): Props["panel"] {
+  return { hrefOf: (id) => `/messages?todo=${id}`, show: fn(), shown };
 }
 
 const MANY_PAGE = todosPage(MANY, { band: "needs,hand,later" });
@@ -65,16 +67,22 @@ const THIRD_PAGE = todosPage(MANY, { band: "needs,hand,later", offset: String(2 
 
 const meta = {
   args: {
-    counts: MANY_PAGE.counts,
-    error: null,
-    items: MANY_PAGE.items,
-    total: MANY_PAGE.total,
+    hrefOf: () => "#",
+    now: NOW,
+    onView: fn(),
+    open: fn(),
+    panel: panelAt(null),
+    project: "/test/workspace",
+    snapshot: SNAPSHOT,
+    todos: listed(MANY_PAGE),
+    view: INBOX_VIEW,
   },
-  component: Page,
+  component: InboxPage,
   decorators: [withPage],
   parameters: { layout: "fullscreen" },
-  title: "Features/Inbox/InboxPage",
-} satisfies Meta<typeof Page>;
+  render: (args) => <Held {...args} />,
+  title: "Pages/Inbox/InboxPage",
+} satisfies Meta<typeof InboxPage>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -160,7 +168,7 @@ export const StateMenuOnAPhone: Story = {
 /** The side panel's actions in the dark theme: the same groups as buttons, Hand off the main one. */
 export const TodoOpenDark: Story = {
   decorators: [withDockFrame, withDock],
-  args: { counts: todosCounts(FEW), items: FEW, open: "F", total: FEW.length },
+  args: { panel: panelAt("F"), todos: all(FEW) },
   globals: { theme: "dark" },
 };
 
@@ -186,7 +194,7 @@ export const SelectionOnAPhone: Story = {
 
 /** A page in the middle of the list: the pager's current page among its neighbours, First and Previous live. */
 export const ThirdPage: Story = {
-  args: { items: THIRD_PAGE.items, page: 3 },
+  args: { todos: listed({ ...MANY_PAGE, items: THIRD_PAGE.items }, { page: 3 }) },
 };
 
 /** On a phone: the filters scroll sideways, the pager keeps its steps and says the page as `1 / 3`. */
@@ -206,7 +214,7 @@ export const InTheScrollerOnAPhone: Story = {
 /** A todo open as a tab of the right dock (on a phone, in its sheet). */
 export const TodoOpen: Story = {
   decorators: [withDockFrame, withDock],
-  args: { counts: todosCounts(FEW), items: FEW, open: "F", total: FEW.length },
+  args: { panel: panelAt("F"), todos: all(FEW) },
 };
 
 /** The message a commitment rests on: the user's own, three days before the page's now; the scout recorded it 4m ago. */
@@ -250,7 +258,7 @@ const WITH_MADE: readonly TodoListed[] = [MADE, ...FEW];
  */
 export const MadeCommitmentOpen: Story = {
   decorators: [withDockFrame, withDock],
-  args: { counts: todosCounts(WITH_MADE), items: WITH_MADE, open: "M1", total: WITH_MADE.length },
+  args: { panel: panelAt("M1"), todos: all(WITH_MADE) },
 };
 
 export const MadeCommitmentOpenDark: Story = { ...MadeCommitmentOpen, globals: { theme: "dark" } };
@@ -262,26 +270,33 @@ export const MadeCommitmentOpenOnAPhone: Story = {
 
 /** The fixture snapshot's own few todos, every one drawn. */
 export const Few: Story = {
-  args: { counts: todosCounts(FEW), items: FEW, total: FEW.length },
+  args: { todos: all(FEW) },
 };
 
 /** No todo at all: the page says how one gets here, with New todo… under it. */
 export const Empty: Story = {
-  args: { counts: todosCounts([]), items: [], total: 0 },
+  args: { todos: all([]) },
 };
 
 /** Every todo closed: nothing to act on, and the count says how many the default hides. */
 export const NothingToActOn: Story = {
   args: {
-    counts: todosCounts(FEW.map((t) => ({ ...t, band: "closed" as const }))),
-    items: [],
-    total: 0,
+    todos: listed({
+      counts: todosCounts(FEW.map((t) => ({ ...t, band: "closed" as const }))),
+      items: [],
+      total: 0,
+    }),
   },
 };
 
 /** The todos could not be read: the page says why. */
 export const ReadFailed: Story = {
-  args: { counts: undefined, error: "overlordd answered 503: unavailable", items: [], total: 0 },
+  args: {
+    todos: listed(
+      { counts: undefined, items: [], total: 0 },
+      { error: "overlordd answered 503: unavailable" },
+    ),
+  },
 };
 
 /**
@@ -320,7 +335,7 @@ const VARIED: readonly TodoListed[] = MANY.slice(0, 12).map((t, i) => {
 
 /** Committed badges, accents, a long word, a long excerpt and an empty one: every row two lines, none taller. */
 export const Varied: Story = {
-  args: { counts: todosCounts(VARIED), items: VARIED, total: VARIED.length },
+  args: { todos: all(VARIED) },
 };
 
 /** The varied rows in the dark theme. */
@@ -332,7 +347,7 @@ export const VariedOnAPhone: Story = { ...Varied, globals: { viewport: { value: 
 /** A todo open in the dock beside the varied rows: the narrowed table keeps every cell inside its column. */
 export const VariedPanelOpen: Story = {
   decorators: [withDockFrame, withDock],
-  args: { ...Varied.args, open: VARIED[1]?.id ?? null },
+  args: { ...Varied.args, panel: panelAt(VARIED[1]?.id ?? null) },
 };
 
 /** The panel open beside the varied rows, in the dark theme. */
@@ -345,8 +360,7 @@ const REPLY_PAGE = todosPage(MANY, {
 
 /** The Needs reply chip on: the inbound messages waiting on a reply, grouped by where each stands on it, the chip tinted. */
 export const NeedsReply: Story = {
-  args: { counts: REPLY_PAGE.counts, items: REPLY_PAGE.items, total: REPLY_PAGE.total },
-  render: (args) => <Page {...args} initial={NEEDS_REPLY_VIEW} />,
+  args: { todos: listed(REPLY_PAGE), view: NEEDS_REPLY_VIEW },
 };
 
 /** Needs reply in the dark theme on a phone. */

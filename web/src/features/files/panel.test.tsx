@@ -15,8 +15,8 @@ import {
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { FileLinksProvider, FileOpener } from "@/components/fileLinks";
-import { Markdown, type MarkdownImage } from "@/components/Markdown";
+import { FileLinksProvider, FileOpener } from "@/components/atoms/FileLink";
+import { Markdown, type MarkdownImage } from "@/components/organisms/Markdown";
 import { DockFrame } from "@/features/dock/Dock";
 import { DockProvider, useDock } from "@/features/dock/DockProvider";
 import { stubMatchMedia } from "@/test/matchMedia";

@@ -23,17 +23,18 @@ import {
   XIcon,
 } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
-import { HEADER_BAR, HEADER_INSET } from "@/components/page/PageHeader";
-import { SourceMark } from "@/components/SourceMark";
-import { Button } from "@/components/ui/button";
-import { Count } from "@/components/ui/count";
+import { Button } from "@/components/atoms/Button";
+import { Count } from "@/components/atoms/Count";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { SheetClose } from "@/components/ui/sheet";
+} from "@/components/atoms/DropdownMenu";
+import { HeaderIconButton } from "@/components/molecules/HeaderIconButton";
+import { SheetClose } from "@/components/molecules/Sheet";
+import { SourceMark } from "@/components/molecules/SourceMark";
+import { HEADER_BAR, HEADER_INSET } from "@/components/organisms/PageHeader";
 import { SCREEN_ICONS } from "@/features/plugins/screenIcons";
 import { postFailure } from "@/lib/notify";
 import { type DockApi, useDock, useFocusRequest } from "./DockProvider";
@@ -251,17 +252,9 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
-                <Button
-                  aria-label="Open a screen"
-                  className="text-muted-foreground"
-                  size="icon-header"
-                  title="Open a screen"
-                  variant="ghost"
-                />
+                <HeaderIconButton icon={<PlusIcon aria-hidden="true" />} label="Open a screen" />
               }
-            >
-              <PlusIcon aria-hidden="true" />
-            </DropdownMenuTrigger>
+            />
             <DropdownMenuContent align="end">
               {launchable.map((entry) => {
                 const Icon = SCREEN_ICONS[entry.icon];
@@ -276,16 +269,12 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
           </DropdownMenu>
         )}
         {edge === "fold" ? (
-          <Button
-            aria-label="Hide panel"
-            className="text-muted-foreground"
+          <HeaderIconButton
+            icon={<PanelRightCloseIcon aria-hidden="true" />}
+            label="Hide panel"
             onClick={dock.hide}
-            size="icon-header"
-            title={`Hide panel (${DOCK_SHORTCUT})`}
-            variant="ghost"
-          >
-            <PanelRightCloseIcon aria-hidden="true" />
-          </Button>
+            tooltip={`Hide panel (${DOCK_SHORTCUT})`}
+          />
         ) : (
           <SheetClose
             render={

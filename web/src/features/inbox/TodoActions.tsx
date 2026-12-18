@@ -12,14 +12,15 @@ import { usePanel } from "@overlord/core/panel/context";
 import { word } from "@overlord/core/vocab";
 import { EllipsisIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { ActionGroups, ActionMenuItems } from "./actionGroups";
-import { FollowupDialog, FollowupMenuItems } from "./followups";
+} from "@/components/atoms/DropdownMenu";
+import { ActionGroups, ActionMenuItems } from "./ActionGroups";
+import { FollowupDialog } from "./FollowupDialog";
+import { FollowupMenuItems } from "./FollowupMenuItems";
 
 /**
  * - `row`: the Inbox table's and the Brief's, one always-drawn `⋯` button at the row's end opening the actions menu,

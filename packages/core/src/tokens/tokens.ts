@@ -137,7 +137,63 @@ own stacking context. Utilities: \`z-float\`, \`z-pane-popover\`, \`z-chrome\`, 
         m === 1 ? "var(--radius)" : `calc(var(--radius) * ${m})`,
       ),
     },
+    {
+      comment: "Letter spacing: `caps` and `caps-tight` for uppercase labels, `title` and `title-tight` for headings.",
+      values: {
+        "tracking-caps": "0.08em",
+        "tracking-caps-tight": "0.025em",
+        "tracking-title": "-0.01em",
+        "tracking-title-tight": "-0.005em",
+      },
+    },
+    {
+      comment:
+        "Line lengths: `max-w-measure` for running prose, `max-w-measure-note` for a settings row's description, `max-w-measure-hint` for the hint under a control.",
+      values: {
+        "container-measure": "65ch",
+        "container-measure-note": "40rem",
+        "container-measure-hint": "32rem",
+      },
+    },
+    {
+      comment:
+        "A ticket's history: its entry glyph's column (`size-history-glyph`), and the panel width under which its time column folds into the meta line (`@max-history-narrow`).",
+      values: {
+        "spacing-history-glyph": "22px",
+        "container-history-narrow": "380px",
+      },
+    },
     { values: scale("shadow", shadowScale, (name) => `var(--${name})`) },
+    {
+      comment:
+        "The current item's bar (`active-bar` on a rail item's left, `active-bar-top` on a phone tab's top), a row's tone bar (`bar-danger`, `bar-warn`, `bar-info`), the rail's edge, and a chip's halo (`--chip-fill` then `--chip-edge`, set by `chipTone`).",
+      values: {
+        "shadow-active-bar": "inset 2px 0 0 var(--primary)",
+        "shadow-active-bar-top": "inset 0 2px 0 var(--primary)",
+        "shadow-bar-danger": "inset 2px 0 0 var(--danger-core)",
+        "shadow-bar-warn": "inset 2px 0 0 var(--warn-core)",
+        "shadow-bar-info": "inset 2px 0 0 var(--info-core)",
+        "shadow-chip-halo": "0 0 0 2px var(--chip-fill), 0 0 0 3px var(--chip-edge)",
+        "shadow-sidebar-edge": "0 0 0 1px var(--sidebar-border)",
+        "shadow-sidebar-edge-hover": "0 0 0 1px var(--sidebar-accent)",
+      },
+    },
+    {
+      comment: "The sign-in card hangs from a fixed offset under the top of the screen (`Gate`).",
+      values: {
+        "spacing-gate-top": "12svh",
+        "spacing-gate-top-sm": "18svh",
+        "container-dialog": "30rem",
+      },
+    },
+    {
+      comment:
+        "The composer's bar as it narrows (`@max-composer-tight`: the chips drop their chevrons and padding; `@max-composer-narrow`: the lines under it drop their secondary words).",
+      values: {
+        "container-composer-tight": "495px",
+        "container-composer-narrow": "540px",
+      },
+    },
     {
       values: {
         "ease-out": cubic(MOTION_EASE),

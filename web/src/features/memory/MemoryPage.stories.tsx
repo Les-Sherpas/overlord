@@ -164,7 +164,7 @@ const meta = {
     docs: { story: { inline: false, height: "48rem" } },
     layout: "fullscreen",
   },
-  title: "Features/Memory/MemoryPage",
+  title: "Pages/Memory/MemoryPage",
 } satisfies Meta<typeof MemoryPage>;
 
 export default meta;

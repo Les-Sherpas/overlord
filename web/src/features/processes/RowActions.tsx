@@ -11,16 +11,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { useState } from "react";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,7 +19,8 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+} from "@/components/atoms/DropdownMenu";
+import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
 import type { InAppLink } from "@/lib/links";
 
 /** What a row's actions do to its process; each is the page's own write. */
@@ -217,33 +209,25 @@ export function RowActions({
           </DropdownMenuContent>
         </DropdownMenu>
       </span>
-      <AlertDialog
+      <ConfirmDialog
+        cancelLabel="Keep it"
+        confirmLabel={ask.verb}
+        description={
+          <>
+            {command} {ask.description}
+          </>
+        }
+        destructive={asking === "cancel"}
+        onConfirm={() => {
+          setAsking(null);
+          if (asking !== null) {
+            actions[asking](entry);
+          }
+        }}
         onOpenChange={(open) => (open ? undefined : setAsking(null))}
         open={asking !== null}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{ask.title}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {command} {ask.description}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep it</AlertDialogCancel>
-            <Button
-              onClick={() => {
-                setAsking(null);
-                if (asking !== null) {
-                  actions[asking](entry);
-                }
-              }}
-              variant={asking === "cancel" ? "destructive" : "default"}
-            >
-              {ask.verb}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        title={ask.title}
+      />
     </>
   );
 }

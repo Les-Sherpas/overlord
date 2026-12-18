@@ -12,8 +12,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
+import { Button } from "@/components/atoms/Button";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
+import { Textarea } from "@/components/atoms/Textarea";
 import { clamp } from "@/lib/clamp";
 import { Cited } from "./Cited";
 import { Message } from "./Message";
@@ -238,14 +239,14 @@ export function SpinoffWindow({
             ) : null,
           )}
           {error === null ? null : (
-            <p className="text-destructive text-sm" role="alert">
+            <ErrorLine>
               {error}{" "}
               {ready ? null : (
                 <button className="underline" onClick={retry} type="button">
                   Try again
                 </button>
               )}
-            </p>
+            </ErrorLine>
           )}
         </div>
         <div className="flex flex-col gap-1.5 border-t px-3 py-2">

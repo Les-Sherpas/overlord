@@ -31,7 +31,7 @@ const meta = {
       "GET /api/workspaces": [],
     },
   },
-  title: "Features/Setup/SetupPage",
+  title: "Pages/Setup/SetupPage",
 } satisfies Meta<typeof SetupPage>;
 
 export default meta;

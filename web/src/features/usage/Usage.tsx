@@ -17,22 +17,14 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { useRef, useState } from "react";
-import { ErrorLine } from "@/components/ErrorLine";
-import { SHEET_ROW, STRIP_CELL } from "@/components/page/strip";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
-import { Switch } from "@/components/ui/switch";
+import { Button } from "@/components/atoms/Button";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
+import { Input } from "@/components/atoms/Input";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/atoms/Popover";
+import { Switch } from "@/components/atoms/Switch";
+import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
 import { openLoginTab } from "@/lib/loginTab";
+import { SHEET_ROW, STRIP_CELL } from "@/lib/strip";
 import { AddAccountDialog } from "./AddAccountDialog";
 import { UsageForecast } from "./UsageForecast";
 import { gaugeTone, UsageLine } from "./UsageLine";
@@ -402,31 +394,20 @@ export function Usage({
         </PopoverContent>
       </Popover>
       <AddAccountDialog accounts={accounts} />
-      <AlertDialog onOpenChange={(next) => !next && setRemoving(null)} open={removing !== null}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Remove {removing?.label} from Mimic?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Mimic deletes the account and its credential. Adding it back takes a new sign-in. To
-              stop using it for a while, switch it off instead.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <Button
-              onClick={() => {
-                if (removing?.id) {
-                  accounts.remove(removing.id);
-                }
-                setRemoving(null);
-              }}
-              variant="destructive"
-            >
-              Remove
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        confirmLabel="Remove"
+        description="Mimic deletes the account and its credential. Adding it back takes a new sign-in. To stop using it for a while, switch it off instead."
+        destructive
+        onConfirm={() => {
+          if (removing?.id) {
+            accounts.remove(removing.id);
+          }
+          setRemoving(null);
+        }}
+        onOpenChange={(next) => !next && setRemoving(null)}
+        open={removing !== null}
+        title={`Remove ${removing?.label} from Mimic?`}
+      />
     </>
   );
 }

@@ -1,6 +1,6 @@
 import { usePanel } from "@overlord/core/panel/context";
 import type { SubjectRow } from "@overlord/core/sessions/rows";
-import { Badge } from "@/components/ui/badge";
+import { Badge } from "@/components/atoms/Badge";
 
 /**
  * A task's pending ask, as a chip that opens it: the Questions list at it, as the task menu's "Open …'s ask" does (the panel's

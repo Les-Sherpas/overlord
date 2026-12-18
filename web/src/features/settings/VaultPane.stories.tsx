@@ -84,7 +84,7 @@ const EMPTY: VaultView = {
 };
 
 const meta = {
-  title: "Features/Settings/VaultPane",
+  title: "Organisms/Settings/VaultPane",
   component: VaultPane,
   parameters: {
     api: {

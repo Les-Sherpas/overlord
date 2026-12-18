@@ -26,13 +26,13 @@ const meta = {
   },
   component: Asks,
   decorators: [withPanel],
-  title: "Features/Workspace/Asks",
+  title: "Organisms/Workspace/Asks",
 } satisfies Meta<typeof Asks>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Two asks, oldest first: its Answer is the page's filled button, and names the A key. */
+/** Two asks, oldest first: its Open is the page's filled button, and names the A key. */
 export const Two: Story = {};
 
 export const One: Story = { args: { asks: [ask(1, "Leda", "Ship it?", 3)] } };

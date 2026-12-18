@@ -100,7 +100,7 @@ const meta = {
     ),
   ],
   parameters: { layout: "fullscreen" },
-  title: "Features/Chat/Transcript",
+  title: "Organisms/Chat/Transcript",
 } satisfies Meta<typeof Transcript>;
 
 export default meta;

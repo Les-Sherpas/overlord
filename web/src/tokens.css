@@ -51,6 +51,11 @@
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar: var(--sidebar);
   --color-ring: var(--ring);
+  --color-scrim: var(--scrim);
+  --color-secondary-hover: var(--secondary-hover);
+  --color-muted-hover: var(--muted-hover);
+  --color-primary-tint: var(--primary-tint);
+  --color-primary-tint-hover: var(--primary-tint-hover);
   --color-input: var(--input);
   --color-field: var(--field);
   --color-border: var(--border);
@@ -99,6 +104,7 @@
   --color-nav-done: var(--nav-done);
   --color-nav-update: var(--nav-update);
 
+  --radius-xs: calc(var(--radius) * 0.25);
   --radius-sm: calc(var(--radius) * 0.5);
   --radius-md: calc(var(--radius) * 0.75);
   --radius-lg: var(--radius);
@@ -107,10 +113,44 @@
   --radius-3xl: calc(var(--radius) * 2.25);
   --radius-4xl: calc(var(--radius) * 2.75);
 
+  /* Letter spacing: `caps` and `caps-tight` for uppercase labels, `title` and `title-tight` for headings. */
+  --tracking-caps: 0.08em;
+  --tracking-caps-tight: 0.025em;
+  --tracking-title: -0.01em;
+  --tracking-title-tight: -0.005em;
+
+  /* Line lengths: `max-w-measure` for running prose, `max-w-measure-note` for a settings row's description, `max-w-measure-hint` for the hint under a control. */
+  --container-measure: 65ch;
+  --container-measure-note: 40rem;
+  --container-measure-hint: 32rem;
+
+  /* A ticket's history: its entry glyph's column (`size-history-glyph`), and the panel width under which its time column folds into the meta line (`@max-history-narrow`). */
+  --spacing-history-glyph: 22px;
+  --container-history-narrow: 380px;
+
   --shadow-xs: var(--elevation-1);
   --shadow-sm: var(--elevation-1);
   --shadow-md: var(--elevation-2);
   --shadow-lg: var(--elevation-3);
+
+  /* The current item's bar (`active-bar` on a rail item's left, `active-bar-top` on a phone tab's top), a row's tone bar (`bar-danger`, `bar-warn`, `bar-info`), the rail's edge, and a chip's halo (`--chip-fill` then `--chip-edge`, set by `chipTone`). */
+  --shadow-active-bar: inset 2px 0 0 var(--primary);
+  --shadow-active-bar-top: inset 0 2px 0 var(--primary);
+  --shadow-bar-danger: inset 2px 0 0 var(--danger-core);
+  --shadow-bar-warn: inset 2px 0 0 var(--warn-core);
+  --shadow-bar-info: inset 2px 0 0 var(--info-core);
+  --shadow-chip-halo: 0 0 0 2px var(--chip-fill), 0 0 0 3px var(--chip-edge);
+  --shadow-sidebar-edge: 0 0 0 1px var(--sidebar-border);
+  --shadow-sidebar-edge-hover: 0 0 0 1px var(--sidebar-accent);
+
+  /* The sign-in card hangs from a fixed offset under the top of the screen (`Gate`). */
+  --spacing-gate-top: 12svh;
+  --spacing-gate-top-sm: 18svh;
+  --container-dialog: 30rem;
+
+  /* The composer's bar as it narrows (`@max-composer-tight`: the chips drop their chevrons and padding; `@max-composer-narrow`: the lines under it drop their secondary words). */
+  --container-composer-tight: 495px;
+  --container-composer-narrow: 540px;
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-move: cubic-bezier(0.4, 0, 0.2, 1);
@@ -185,6 +225,15 @@
   --field: rgb(120 130 144);
 
   --ring: rgb(10 110 125);
+
+  /* Hover and tinted fills derived from the palette; declared per theme so they recompute from that theme's colours. */
+  --secondary-hover: color-mix(in oklch, var(--secondary), var(--foreground) 5%);
+  --muted-hover: color-mix(in oklch, var(--muted), var(--foreground) 5%);
+  --primary-tint: oklch(from var(--primary) 0.93 calc(c * 0.4) h);
+  --primary-tint-hover: oklch(from var(--primary) 0.88 calc(c * 0.5) h);
+
+  /* The veil behind a dialog or a phone sheet. */
+  --scrim: rgb(22 26 33 / 0.4);
 
   --ok: rgb(30 110 50);
   --ok-soft: rgb(222 241 226);
@@ -269,6 +318,12 @@
 }
 
 .dark {
+  /* Hover and tinted fills derived from the palette; declared per theme so they recompute from that theme's colours. */
+  --secondary-hover: color-mix(in oklch, var(--secondary), var(--foreground) 5%);
+  --muted-hover: color-mix(in oklch, var(--muted), var(--foreground) 5%);
+  --primary-tint: oklch(from var(--primary) 0.3 calc(c * 0.4) h);
+  --primary-tint-hover: oklch(from var(--primary) 0.35 calc(c * 0.5) h);
+
   --background: rgb(14 16 20);
   --foreground: rgb(212 217 225);
   --card: rgb(26 29 36);
@@ -296,6 +351,7 @@
   --input: rgb(44 49 58);
   --field: rgb(110 120 135);
   --ring: rgb(94 202 216);
+  --scrim: rgb(0 0 0 / 0.6);
 
   --ok: rgb(138 214 144);
   --ok-soft: rgb(24 46 30);
