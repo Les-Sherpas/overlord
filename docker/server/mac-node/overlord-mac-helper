@@ -48,7 +48,7 @@ answer() {
 # refuse <why>: exit 64 after draining what the client still sends, so it reads the answer instead of a reset.
 refuse() {
   # At most 2 s: a client that never closes its side must not hold this process.
-  IFS= read -r -t 2 -n 1048576 _ 2>/dev/null
+  IFS= read -r -t 2 -n 1048576 -d '' _ 2>/dev/null
   printf 'overlord-mac-helper: %s\n' "$1" >"$tmp/err"
   answer 64 "" "$tmp/err"
 }
