@@ -55,6 +55,7 @@ mod api_auth_guards;
 mod api_blockers;
 mod api_chantiers;
 mod api_commands;
+mod api_conditions;
 mod api_dashboard;
 mod api_events;
 mod api_files;

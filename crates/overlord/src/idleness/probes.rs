@@ -1,24 +1,18 @@
-//! Running a `wait-<name>` probe (spec "Probe contract"): the script on the interpreter's stdin, in the ticket's
-//! worktree, within `idleness.probe-timeout-seconds`. A node-placed session's probe runs on its node ([`NodeExec`]); a
-//! central session's runs here, as overlordd's user, which is the user its sessions run as. Its environment is the one
-//! the session host composes sessions from ([`Swarm::env`]): `HOME`, `PATH` and the `gh` account selection.
-//! Slice W of docs/plans/2026-12-17-agent-idleness.md owns this file.
+//! Running a close condition: a script that answers "is it done?" through overlordd's public API ([`run_condition`]),
+//! on a read-scoped token, in a fresh empty directory, with a sterile environment, within
+//! `idleness.probe-timeout-seconds`. It runs here, never on a node: it needs only the API.
 
+use std::collections::BTreeMap;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use overlord_node_proto::{EXEC_TIMEOUT_MAX_S, ExecBody, ExecResultBody};
+use overlord_core::Env;
+use overlord_node_proto::EXEC_TIMEOUT_MAX_S;
 use rustix::process::{Signal, kill_process_group};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use crate::bind::overlord_url;
 use crate::idleness::cases::{Interpreter, interpreter_of};
-use crate::node::link::Links;
-use crate::rpc::backend::BoxFuture;
-use crate::store::blockers::ProbeRow;
-use crate::store::sessions::node_of_pane;
-use crate::store::tickets::record_of;
-use crate::swarm::Swarm;
 
 /// The most output a run keeps.
 const TAIL_BYTES: usize = 2048;
@@ -30,19 +24,12 @@ pub enum ProbeRun {
     Held(String),
     /// Exit 1: not yet. The output's tail.
     NotYet(String),
+    /// Exit 3: the condition names something that does not exist. The output's tail.
+    Missing(String),
+    /// Exit 4: it can no longer hold, so the holder must act. The output's tail.
+    Failed(String),
     /// Any other exit, a timeout, a signal or a script that did not run. The output's tail, or why.
     Broken(String),
-}
-
-/// Where a node-placed session's probe runs: the node's direct command ([`Links::exec`]).
-pub trait NodeExec: Send + Sync {
-    fn exec<'a>(&'a self, node: &'a str, body: ExecBody) -> BoxFuture<'a, ExecResultBody>;
-}
-
-impl NodeExec for Links {
-    fn exec<'a>(&'a self, node: &'a str, body: ExecBody) -> BoxFuture<'a, ExecResultBody> {
-        Box::pin(Links::exec(self, node, body))
-    }
 }
 
 /// The last [`TAIL_BYTES`] of `text`, cut at a character boundary.
@@ -58,13 +45,15 @@ fn tail(text: &str) -> String {
     text.get(from..).unwrap_or(text).to_owned()
 }
 
-/// What an exit code says: 0 held, 1 not yet, anything else (124 and 137 among them: a timeout) broken.
+/// What an exit code says: 0 held, 1 not yet, 3 missing, 4 failed, anything else (124 and 137 among them: a timeout) broken.
 fn outcome(code: Option<i32>, timed_out: bool, output: &str) -> ProbeRun {
     let out = tail(output);
     match (code, timed_out) {
         (_, true) | (Some(124 | 137), false) => ProbeRun::Broken(format!("timed out: {out}")),
         (Some(0), false) => ProbeRun::Held(out),
         (Some(1), false) => ProbeRun::NotYet(out),
+        (Some(3), false) => ProbeRun::Missing(out),
+        (Some(4), false) => ProbeRun::Failed(out),
         (Some(code), false) => ProbeRun::Broken(format!("exit {code}: {out}")),
         (None, false) => ProbeRun::Broken(format!("killed by a signal: {out}")),
     }
@@ -91,74 +80,88 @@ async fn drain(stream: Option<impl tokio::io::AsyncRead + Unpin>) -> String {
     String::from_utf8_lossy(&text).into_owned()
 }
 
-static REQUESTS: AtomicU64 = AtomicU64::new(0);
+/// What a condition run is given: the workspace, the read-scoped token, the argument per param, and when the card
+/// was raised.
+#[derive(Debug, Clone, Copy)]
+pub struct ConditionCall<'a> {
+    pub key: &'a str,
+    pub token: &'a str,
+    pub args: &'a BTreeMap<String, String>,
+    /// The card's `raised_ts`, seconds since the epoch: `OVERLORD_SINCE` (whole seconds).
+    pub since: f64,
+    pub timeout_s: u32,
+}
 
-/// Run `probe` for ticket `slug`: on its session's node, else here.
-pub async fn run_probe(
-    s: &Swarm,
-    nodes: &dyn NodeExec,
-    key: &str,
-    slug: &str,
-    probe: &ProbeRow,
-    timeout_s: u32,
-) -> ProbeRun {
-    let interpreter = match interpreter_of(&probe.script) {
+/// The shell prelude every `bash`/`sh` condition starts with.
+const SDK: &str = include_str!("../../conditions/sdk.sh");
+
+/// The environment variable that carries param `param`: `COND_` and the name upper-cased, `-` as `_`.
+fn param_var(param: &str) -> String {
+    let name: String = param
+        .chars()
+        .map(|c| {
+            if c == '-' {
+                '_'
+            } else {
+                c.to_ascii_uppercase()
+            }
+        })
+        .collect();
+    format!("COND_{name}")
+}
+
+/// Run a condition `script` against overlordd's public API: on its shebang's interpreter, in a fresh empty directory
+/// that is also its `HOME`, with exactly `PATH`, `HOME`, `OVERLORD_URL`, `OVERLORD_TOKEN`, `OVERLORD_KEY`,
+/// `OVERLORD_SINCE` and one `COND_<PARAM>` per argument. A `bash` or `sh` script gets the SDK prelude first. Exit 0
+/// holds, 1 is not yet, 3 names nothing that exists, 4 can no longer hold, anything else is broken. The caller mints
+/// the token before and revokes it after.
+pub async fn run_condition(env: &Env, script: &str, call: &ConditionCall<'_>) -> ProbeRun {
+    let interpreter = match interpreter_of(script) {
         Ok(i) => i,
         Err(e) => return ProbeRun::Broken(e.message().to_owned()),
     };
-    let (worktree, node) = {
-        let db = s.db();
-        let record = match record_of(&db, key, slug) {
-            Ok(r) => r,
-            Err(e) => return ProbeRun::Broken(e.message().to_owned()),
-        };
-        let node = match record
-            .session
-            .as_deref()
-            .map(|name| node_of_pane(&db, name))
-        {
-            Some(Ok(node)) => node,
-            Some(Err(e)) => return ProbeRun::Broken(e.message().to_owned()),
-            None => None,
-        };
-        (record.worktree, node)
+    let dir = match tempfile::tempdir() {
+        Ok(dir) => dir,
+        Err(e) => return ProbeRun::Broken(format!("cannot make a directory to run in: {e}")),
     };
-    let Some(cwd) = worktree else {
-        return ProbeRun::Broken(format!("{slug} has no worktree to run the probe in"));
+    let Some(cwd) = dir.path().to_str().map(str::to_owned) else {
+        return ProbeRun::Broken("the run directory is not UTF-8".to_owned());
     };
-    let timeout_s = timeout_s.clamp(1, EXEC_TIMEOUT_MAX_S);
-    match node {
-        Some(node) => {
-            let body = ExecBody {
-                request: format!(
-                    "probe-{}-{}",
-                    s.now().to_bits(),
-                    REQUESTS.fetch_add(1, Ordering::Relaxed)
-                ),
-                argv: argv_of(interpreter),
-                cwd: Some(cwd),
-                timeout_s,
-                stdin: Some(probe.script.clone()),
-            };
-            match nodes.exec(&node, body).await {
-                Ok(done) => outcome(
-                    done.exit_code,
-                    done.timed_out,
-                    &format!("{}{}", done.stdout, done.stderr),
-                ),
-                Err(e) => ProbeRun::Broken(e.message().to_owned()),
-            }
-        }
-        None => run_here(s, interpreter, &probe.script, &cwd, timeout_s).await,
-    }
+    let mut vars = vec![
+        (
+            "PATH".to_owned(),
+            env.get("PATH").unwrap_or("/usr/bin:/bin").to_owned(),
+        ),
+        ("HOME".to_owned(), cwd.clone()),
+        ("OVERLORD_URL".to_owned(), overlord_url(env)),
+        ("OVERLORD_TOKEN".to_owned(), call.token.to_owned()),
+        ("OVERLORD_KEY".to_owned(), call.key.to_owned()),
+        (
+            "OVERLORD_SINCE".to_owned(),
+            format!("{:.0}", call.since.floor()),
+        ),
+    ];
+    vars.extend(
+        call.args
+            .iter()
+            .map(|(param, value)| (param_var(param), value.clone())),
+    );
+    let timeout_s = call.timeout_s.clamp(1, EXEC_TIMEOUT_MAX_S);
+    let text = match interpreter {
+        Interpreter::Bash | Interpreter::Sh => format!("{SDK}\n{script}"),
+        Interpreter::Python3 | Interpreter::Bun => script.to_owned(),
+    };
+    // `dir` lives to here: the directory is removed when the run is over.
+    run_script(interpreter, &text, &cwd, &vars, timeout_s).await
 }
 
-/// The script on `interpreter`'s stdin, in its own process group in `cwd`, killed with its group at `timeout_s`.
-async fn run_here(
-    s: &Swarm,
+/// The script on `interpreter`'s stdin with exactly `vars` as its environment, in its own process group in `cwd`,
+/// killed with its group at `timeout_s`.
+async fn run_script(
     interpreter: Interpreter,
     script: &str,
     cwd: &str,
+    vars: &[(String, String)],
     timeout_s: u32,
 ) -> ProbeRun {
     let words = argv_of(interpreter);
@@ -168,7 +171,7 @@ async fn run_here(
     let spawned = tokio::process::Command::new(program)
         .args(args)
         .env_clear()
-        .envs(s.env.vars())
+        .envs(vars.iter().map(|(k, v)| (k, v)))
         .current_dir(cwd)
         .process_group(0)
         .kill_on_drop(true)
@@ -216,23 +219,6 @@ async fn run_here(
 )]
 mod tests {
     use super::*;
-    use crate::idleness::engine::fixture::{Fixture, KEY};
-
-    struct NoNodes;
-    impl NodeExec for NoNodes {
-        fn exec<'a>(&'a self, _: &'a str, _: ExecBody) -> BoxFuture<'a, ExecResultBody> {
-            Box::pin(async { panic!("a central session's probe runs here") })
-        }
-    }
-
-    fn row(script: &str) -> ProbeRow {
-        ProbeRow {
-            name: "x-done".to_owned(),
-            description: "d".to_owned(),
-            script: script.to_owned(),
-            created_by: "Ann".to_owned(),
-        }
-    }
 
     #[test]
     fn exit_codes_are_held_not_yet_or_broken_and_the_tail_is_bounded() {
@@ -257,47 +243,76 @@ mod tests {
         assert!(t.len() <= TAIL_BYTES && t.ends_with("end"));
     }
 
-    #[tokio::test]
-    async fn a_script_runs_in_the_worktree_and_its_exit_code_is_the_answer() {
-        let w = Fixture::new();
-        for (script, want) in [
-            ("#!/bin/bash\npwd\nexit 0", "held"),
-            ("#!/bin/bash\necho not yet\nexit 1", "not-yet"),
-            ("#!/bin/bash\necho boom >&2\nexit 2", "broken"),
-        ] {
-            let ran = run_probe(&w.swarm, &NoNodes, KEY, "a", &row(script), 10).await;
-            let got = match &ran {
-                ProbeRun::Held(_) => "held",
-                ProbeRun::NotYet(_) => "not-yet",
-                ProbeRun::Broken(_) => "broken",
-            };
-            assert_eq!(got, want, "{ran:?}");
+    fn call(args: &BTreeMap<String, String>, timeout_s: u32) -> ConditionCall<'_> {
+        ConditionCall {
+            key: "acme",
+            token: "ovl_c_secret",
+            args,
+            since: 1234.9,
+            timeout_s,
         }
-        let ran = run_probe(&w.swarm, &NoNodes, KEY, "a", &row("#!/bin/bash\npwd"), 10).await;
-        let ProbeRun::Held(out) = ran else {
-            panic!("{ran:?}")
-        };
-        assert!(
-            std::fs::canonicalize(&w.worktree)
-                .unwrap()
-                .ends_with(out.rsplit('/').next().unwrap()),
-            "{out}"
+    }
+
+    #[test]
+    fn exit_three_and_four_are_missing_and_failed() {
+        assert_eq!(
+            outcome(Some(3), false, "no such pr"),
+            ProbeRun::Missing("no such pr".into())
+        );
+        assert_eq!(
+            outcome(Some(4), false, "closed"),
+            ProbeRun::Failed("closed".into())
         );
     }
 
     #[tokio::test]
-    async fn a_script_past_its_timeout_is_broken_and_killed() {
-        let w = Fixture::new();
+    async fn a_condition_sees_exactly_the_contract_environment() {
+        let args = BTreeMap::from([
+            ("pr".to_owned(), "https://x/1".to_owned()),
+            ("min-version".to_owned(), "1.2".to_owned()),
+        ]);
+        // overlordd's own environment (cargo sets CARGO_PKG_NAME for every test) and the session's identity never
+        // reach a condition; only the listed variables do.
+        let env = Env::for_tests()
+            .with("OVERLORD_SESSION", "Ann")
+            .with("OVERLORD_URL", "http://127.0.0.1:9/");
+        let script = "#!/bin/sh\nenv | cut -d= -f1 | grep -E '^(PATH|HOME|OVERLORD_.*|COND_.*|CARGO_PKG_NAME|GIT_.*)$' | sort | tr '\\n' ' '\necho\necho \"$OVERLORD_URL $OVERLORD_TOKEN $OVERLORD_KEY $OVERLORD_SINCE $COND_PR $COND_MIN_VERSION [$OVERLORD_SESSION]\"\npwd\necho \"$HOME\"";
+        let ran = run_condition(&env, script, &call(&args, 10)).await;
+        let ProbeRun::Held(out) = ran else {
+            panic!("{ran:?}")
+        };
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines[0],
+            "COND_MIN_VERSION COND_PR HOME OVERLORD_KEY OVERLORD_SINCE OVERLORD_TOKEN OVERLORD_URL PATH "
+        );
+        assert_eq!(
+            lines[1],
+            "http://127.0.0.1:9 ovl_c_secret acme 1234 https://x/1 1.2 []"
+        );
+        assert_eq!(lines[2], lines[3], "HOME is the working directory");
+    }
+
+    #[tokio::test]
+    async fn the_run_directory_is_fresh_and_removed_afterwards() {
+        let args = BTreeMap::new();
+        let env = Env::for_tests();
+        let script = "#!/bin/sh\nls -A | wc -l\ntouch left-behind\npwd";
+        let first = run_condition(&env, script, &call(&args, 10)).await;
+        let second = run_condition(&env, script, &call(&args, 10)).await;
+        let (ProbeRun::Held(a), ProbeRun::Held(b)) = (first, second) else {
+            panic!("both hold")
+        };
+        let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+        assert_eq!((a[0].trim(), b[0].trim()), ("0", "0"));
+        assert!(!std::path::Path::new(a[1]).exists());
+    }
+
+    #[tokio::test]
+    async fn a_condition_that_outlives_its_timeout_is_broken_and_killed() {
+        let args = BTreeMap::new();
         let started = std::time::Instant::now();
-        let ran = run_probe(
-            &w.swarm,
-            &NoNodes,
-            KEY,
-            "a",
-            &row("#!/bin/bash\nsleep 30"),
-            1,
-        )
-        .await;
+        let ran = run_condition(&Env::for_tests(), "#!/bin/sh\nsleep 30", &call(&args, 1)).await;
         assert!(
             matches!(&ran, ProbeRun::Broken(m) if m.contains("timed out")),
             "{ran:?}"
@@ -306,17 +321,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_script_with_a_foreign_shebang_is_broken_before_it_runs() {
-        let w = Fixture::new();
-        let ran = run_probe(
-            &w.swarm,
-            &NoNodes,
-            KEY,
-            "a",
-            &row("#!/usr/bin/env node\n1"),
-            5,
-        )
-        .await;
+    async fn exit_codes_of_a_condition_map_and_exit_two_is_broken() {
+        let args = BTreeMap::new();
+        let env = Env::for_tests();
+        for (script, want) in [
+            ("#!/bin/sh\necho yes", "held"),
+            ("#!/bin/bash\necho later\nexit 1", "not-yet"),
+            ("#!/bin/sh\necho gone\nexit 3", "missing"),
+            ("#!/bin/sh\necho over\nexit 4", "failed"),
+            ("#!/bin/sh\necho boom >&2\nexit 2", "broken"),
+            ("#!/bin/sh\nexit 7", "broken"),
+        ] {
+            let ran = run_condition(&env, script, &call(&args, 10)).await;
+            let got = match &ran {
+                ProbeRun::Held(_) => "held",
+                ProbeRun::NotYet(_) => "not-yet",
+                ProbeRun::Missing(_) => "missing",
+                ProbeRun::Failed(_) => "failed",
+                ProbeRun::Broken(_) => "broken",
+            };
+            assert_eq!(got, want, "{script}: {ran:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_sdk_is_defined_for_shell_scripts_and_a_foreign_shebang_is_broken() {
+        let args = BTreeMap::new();
+        let env = Env::for_tests();
+        let ran = run_condition(&env, "#!/bin/bash\novl_since", &call(&args, 10)).await;
+        assert_eq!(ran, ProbeRun::Held("1234".into()));
+        let ran = run_condition(&env, "#!/usr/bin/env node\n1", &call(&args, 10)).await;
         assert!(matches!(ran, ProbeRun::Broken(_)));
     }
 }

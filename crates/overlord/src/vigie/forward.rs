@@ -134,7 +134,7 @@ pub fn caller_of(call: &Call) -> Caller {
         Some(Principal::Bearer | Principal::User { .. } | Principal::Session { .. }) => {
             Caller::User
         }
-        None => Caller::Service,
+        Some(Principal::Condition { .. }) | None => Caller::Service,
     }
 }
 

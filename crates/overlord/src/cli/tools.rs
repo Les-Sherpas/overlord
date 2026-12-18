@@ -37,7 +37,7 @@ impl Role {
                 "These tools are your overlord verbs: your ticket's notes, title, waits and close, and the workspace's memory. You have no merge slot and no delivery tools: your ticket has no pull request. Call them; never run `overlord` in a shell. A refusal's text says why and what to do instead."
             }
             Role::Reviewer => {
-                "These tools are your overlord verbs, a pool reviewer's: the ticket and merge slot reads, and `review_verdict`. Call them; never run `overlord` in a shell. A refusal's text says why."
+                "These tools are your overlord verbs, a pool reviewer's: the ticket and merge slot reads, `review_verdict` and `review_condition`. Call them; never run `overlord` in a shell. A refusal's text says why."
             }
             Role::Orchestrator => {
                 "These tools are your overlord verbs, the merge orchestrator's: the merge slots (`merge_plan`, `merge_status`, `merge_call`, `merge_extend`, `merge_revoke`, `merge_waive`, `merge_train_declare`, `merge_train_add`, `merge_train_drop`, `merge_train_end`), the reviews and the board's reads. Call them; never run `overlord` in a shell, never merge, push or edit code. A refusal's text says why."
@@ -204,6 +204,7 @@ const TABLE: &[Entry] = &[
     entry("merge train drop", TRAIN_EDITORS),
     entry("reviewer show", REVIEW_READS),
     entry("review verdict", &[Role::Reviewer]),
+    entry("review condition", &[Role::Reviewer]),
     // Todos, on Vigie.
     vigie(
         "todo list",

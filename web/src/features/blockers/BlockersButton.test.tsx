@@ -162,6 +162,25 @@ describe("the Blockers list", () => {
     );
   });
 
+  it("offers Done only on a parked card nothing can watch", async () => {
+    renderButton();
+    const list = await openList();
+    expect(
+      within(list).getByRole("button", { name: /^Done: Parked until the user/u }),
+    ).toBeTruthy();
+    expect(
+      within(list).queryByRole("button", { name: /^Clear: Parked until the user/u }),
+    ).toBeNull();
+    await userEvent.click(
+      within(list).getByRole("button", { name: /^Done: Parked until the user/u }),
+    );
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        path: "/api/blockers/15/clear",
+      }),
+    );
+  });
+
   it("links each row to its task's session chat by the task name, not the agent's", async () => {
     renderButton();
     const list = await openList();

@@ -50,6 +50,17 @@ const CLEARS_ICONS: Readonly<Record<string, LucideIcon>> = {
   window: TimerIcon,
 };
 
+/** The line under a condition: its review while it has none, else how often it ran. */
+function probeStatus(probe: NonNullable<BlockerJson["probe"]>): string {
+  if (probe.review === "pending") {
+    return "waiting for a reviewer to read the script before it runs";
+  }
+  if (probe.review === "rejected") {
+    return `rejected by its reviewer: ${probe.reasons ?? "no reasons recorded"}`;
+  }
+  return `checked ${probe.checks}×${probe.broken ? ", the script does not run" : ""}`;
+}
+
 /** What the probe of a card says: what it is for, its script a press away, how often it ran, whether it runs at all. */
 function ProbeNote({ probe }: { readonly probe: NonNullable<BlockerJson["probe"]> }) {
   return (
@@ -58,11 +69,16 @@ function ProbeNote({ probe }: { readonly probe: NonNullable<BlockerJson["probe"]
       data-slot="blocker-probe"
     >
       <span>
-        <span className="font-medium">{probe.name}</span>: {probe.description}
+        <span className="font-medium">{probe.title}</span>: {probe.description}
       </span>
-      <span className="tabular-nums">
-        checked {probe.checks}×{probe.broken ? ", the script does not run" : ""}
-      </span>
+      {Object.keys(probe.args).length === 0 ? null : (
+        <span className="font-mono text-xs break-all">
+          {Object.entries(probe.args)
+            .map(([param, value]) => `${param}=${value}`)
+            .join(" ")}
+        </span>
+      )}
+      <span className="tabular-nums">{probeStatus(probe)}</span>
       <details>
         <summary className="w-fit cursor-pointer rounded-sm font-medium text-primary focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
           Script
@@ -201,6 +217,40 @@ function AllowButton({
 }
 
 /**
+ * Clear, or Done for a parked card nothing can watch. A parked card a condition watches clears itself, so it has no
+ * button unless its condition does not run.
+ */
+function ClearButton({
+  blocker,
+  project,
+}: {
+  readonly blocker: BlockerJson;
+  readonly project: string;
+}) {
+  const { act } = usePanel();
+  if (blocker.kind === "parked" && !blocker.done_button && blocker.probe?.broken !== true) {
+    return null;
+  }
+  const word = blocker.done_button ? "Done" : "Clear";
+  return (
+    <Button
+      aria-label={`${word}: ${blocker.prose}`}
+      onClick={() =>
+        act({
+          failed: `clear ${blocker.id}`,
+          label: `${blocker.done_button ? "Done" : "Cleared"} ${blocker.id}`,
+          run: () => clearBlocker(project, blocker),
+        })
+      }
+      size="xs"
+      variant="destructive"
+    >
+      {word}
+    </Button>
+  );
+}
+
+/**
  * One open Blockers entry: its kind as a chip in its tone, the task held, the age, the sentence, the detail in mono (a
  * refused call, a probe's output), the probe when it has one, a `provider-incident` card's remedy (asking `main` to
  * switch the session's model, while the workspace has a main session), and Clear. The whole row opens the task's session chat,
@@ -218,7 +268,7 @@ export function BlockerRow({
   readonly now: number;
   readonly project: string;
 }) {
-  const { act, hrefOf, open, vocab } = usePanel();
+  const { hrefOf, open, vocab } = usePanel();
   const remedy = providerIncidentRemedy(blocker);
   const tone = toneOf(blocker);
   const bar: RowBar | undefined =
@@ -263,20 +313,7 @@ export function BlockerRow({
     >
       {blocker.rule?.on === true ? <AllowButton blocker={blocker} project={project} /> : null}
       {main === null || remedy === null ? null : <AskMain main={main} remedy={remedy} />}
-      <Button
-        aria-label={`Clear: ${blocker.prose}`}
-        onClick={() =>
-          act({
-            failed: `clear ${blocker.id}`,
-            label: `Cleared ${blocker.id}`,
-            run: () => clearBlocker(project, blocker),
-          })
-        }
-        size="xs"
-        variant="destructive"
-      >
-        Clear
-      </Button>
+      <ClearButton blocker={blocker} project={project} />
     </QuestionRowShell>
   );
 }
