@@ -1098,6 +1098,72 @@ fn auto_merge_ask_calls_a_slot_only_once_the_user_approved_it_and_asks_again_aft
     );
 }
 
+/// `merge.deploys` set to `patterns`, after [`ready_under`] stored `deploys-ask`.
+fn deploys_listing(s: &Suite, patterns: &str) {
+    crate::store::stored::store_value(&s.db(), KEY, "merge.deploys", patterns, T0).unwrap();
+}
+
+#[test]
+fn deploys_ask_calls_a_slot_of_a_repo_merge_deploys_does_not_list_without_an_approval() {
+    let (s, slot) = ready_under("deploys-ask");
+    deploys_listing(&s, "alice-dev/other, bob/*");
+    let called = s.call(slot);
+    assert_eq!(called.code, 0, "{}{}", called.out, called.err);
+    assert_eq!(s.slot(slot).state.as_str(), "called");
+}
+
+#[test]
+fn deploys_ask_holds_a_slot_of_a_repo_merge_deploys_names_until_the_user_approved_it() {
+    let (s, slot) = ready_under("deploys-ask");
+    deploys_listing(&s, STORED);
+    let asked = s.call(slot);
+    assert_eq!(asked.code, 1, "{}", asked.err);
+    assert!(
+        asked.error().starts_with(&format!(
+            "merge.auto-merge is deploys-ask and merge.deploys lists its repository: slot #1 is called once the user \
+             approved it; message the main session a `QUESTION:` naming {STORED}#5, its base main and a merge there \
+             deploys"
+        )),
+        "{}",
+        asked.err
+    );
+    assert_eq!(s.slot(slot).state.as_str(), "ready");
+    assert!(crate::merge::slots::ready_held_by_policy(&s.db(), KEY, slot).unwrap());
+    let approved = s.merge_approved(Some(MAIN), "approve", &["--slot", &slot.to_string()]);
+    assert_eq!(approved.code, 0, "{}{}", approved.out, approved.err);
+    let called = s.call(slot);
+    assert_eq!(called.code, 0, "{}{}", called.out, called.err);
+}
+
+#[test]
+fn deploys_ask_holds_every_repo_of_an_owner_merge_deploys_lists_with_a_star() {
+    let (s, slot) = ready_under("deploys-ask");
+    deploys_listing(&s, "Alice-Dev/*");
+    let asked = s.call(slot);
+    assert_eq!(asked.code, 1, "{}", asked.err);
+    assert!(
+        asked.error().starts_with("merge.auto-merge is deploys-ask"),
+        "{}",
+        asked.err
+    );
+    assert_eq!(s.slot(slot).state.as_str(), "ready");
+}
+
+#[test]
+fn under_deploys_ask_an_approval_is_refused_for_a_repo_that_does_not_deploy() {
+    let (s, slot) = ready_under("deploys-ask");
+    let refused = s.merge_approved(Some(MAIN), "approve", &["--slot", &slot.to_string()]);
+    assert_eq!(refused.code, 1, "{}", refused.err);
+    assert_eq!(
+        refused.error(),
+        format!(
+            "merge.auto-merge is deploys-ask and merge.deploys does not list {STORED}: its slots are called \
+             without an approval"
+        )
+    );
+    assert!(!crate::merge::slots::ready_held_by_policy(&s.db(), KEY, slot).unwrap());
+}
+
 #[test]
 fn an_approval_is_refused_unless_auto_merge_is_ask_and_the_slot_is_ready() {
     let (s, slot) = ready_under("yes");

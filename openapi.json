@@ -21127,7 +21127,8 @@
         "enum": [
           "yes",
           "no",
-          "ask"
+          "ask",
+          "deploys-ask"
         ]
       },
       "Axis": {

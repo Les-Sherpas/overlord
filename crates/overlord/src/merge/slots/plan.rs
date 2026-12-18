@@ -235,7 +235,8 @@ fn preparing_waiting(db: &Db, key: &str, slot: &Slot, now: f64) -> Result<String
     })
 }
 
-/// The plan line of a callable `ready` slot: whether `merge.auto-merge` makes the orchestrator ask first, and any
+/// The plan line of a callable `ready` slot: whether `merge.auto-merge` makes the orchestrator ask first (`ask`, or
+/// `deploys-ask` on a repository `merge.deploys` lists), and any
 /// `unattached` slot of its queue (label, areas) that declares an area it touches.
 fn ready_waiting(
     db: &Db,
@@ -255,9 +256,10 @@ fn ready_waiting(
         ),
         None => String::from("ready to call"),
     };
-    if mode == AutoMerge::Ask && !approved(db, key, slot)? {
+    if mode.for_repo(db, key, &slot.repo)? == AutoMerge::Ask && !approved(db, key, slot)? {
         return Ok(format!(
-            "ready; merge.auto-merge is ask: the orchestrator asks the user first ({})",
+            "ready; {}: the orchestrator asks the user first ({})",
+            mode.asks_because(),
             deploy_effect(db, key, slot)?
         ));
     }

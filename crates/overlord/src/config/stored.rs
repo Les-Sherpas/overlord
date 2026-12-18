@@ -256,8 +256,13 @@ const AUTO_MERGE_OPTIONS: &[StoredOption] = &[
         label: "Ask",
         description: "The orchestrator asks you before calling each slot, with its pull request, base and whether it deploys, and calls it only on your yes.",
     },
+    StoredOption {
+        value: "deploys-ask",
+        label: "Ask for deploys",
+        description: "The orchestrator calls a ready slot on its own, except on a repository whose merge deploys (below): there it asks you first, as under Ask.",
+    },
 ];
-const AUTO_MERGE_CHOICES: [&str; 3] = ["yes", "no", "ask"];
+const AUTO_MERGE_CHOICES: [&str; 4] = ["yes", "no", "ask", "deploys-ask"];
 pub const FALLBACK_SETTING: &str = "model.fallback";
 pub const PANEL_INTERVAL: &str = "panel.interval";
 pub const USAGE_RESET: &str = "panel.usage-reset";
@@ -1016,7 +1021,7 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |_| "Auto-merge".to_owned(),
         note: |_| {
-            "Whether the orchestrator calls a ready merge slot: yes, for any repository and base; no, never (each slot waits for you); ask, only after you approved that slot. Applies from the next call.".to_owned()
+            "Whether the orchestrator calls a ready merge slot: yes, for any repository and base; no, never (each slot waits for you); ask, only after you approved that slot; deploys-ask, as yes except on the repositories whose merge deploys, where it asks as under ask. Applies from the next call.".to_owned()
         },
         options: AUTO_MERGE_OPTIONS,
         ..plain(

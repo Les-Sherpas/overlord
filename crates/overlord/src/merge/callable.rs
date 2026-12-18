@@ -29,7 +29,7 @@ use rusqlite::{OptionalExtension as _, params};
 
 use super::ci::{admission_ci, slot_ci, verdict_over};
 use super::ecluse::{Lane, Lanes};
-use super::policy::{AutoMerge, auto_merge};
+use super::policy::{AutoMerge, auto_merge, auto_merge_for};
 use super::sequenced::Sequenced;
 use super::slots::{
     ReviewState, Slot, SlotState, Verdict, approved, counted_verdict, deploy_effect, event,
@@ -51,7 +51,8 @@ pub const TOLD: &str = "callable-told";
 pub const NUDGED: &str = "callable-nudged";
 /// The main session's Keep in mind pin was raised about the slot left uncalled on that head.
 pub const PINNED: &str = "callable-pinned";
-/// `merge.auto-merge` is `ask`: the user was asked, by a HIGH pin, whether the slot may be called on that head.
+/// `merge.auto-merge` asks for the slot (`ask`, or `deploys-ask` on a repository that deploys): the user was asked, by
+/// a HIGH pin, whether the slot may be called on that head.
 pub const ASKED: &str = "callable-asked";
 
 /// A callable slot's two idle windows (`merge.callable-nudge-seconds`, `merge.callable-pin-seconds`), read once
@@ -224,7 +225,8 @@ async fn tell_one(
     let review = review_lets_merge(&s.db(), key, &t, &lane)?;
     let pinned = event_logged(&s.db(), key, slot_no, PINNED, &t.head_sha)?;
     let base_busy = base_has_call(&s.db(), key, &t)?;
-    let awaiting = auto_merge(&s.db(), key)? == AutoMerge::Ask && !approved(&s.db(), key, &t)?;
+    let awaiting =
+        auto_merge_for(&s.db(), key, &t.repo)? == AutoMerge::Ask && !approved(&s.db(), key, &t)?;
     let asked = awaiting && event_logged(&s.db(), key, slot_no, ASKED, &t.head_sha)?;
     let keep_pin = (pinned && !base_busy) || asked;
     let Some(read) = read.filter(|r| r.head == t.head_sha) else {
@@ -304,8 +306,9 @@ async fn tell_one(
     Ok(keep_pin)
 }
 
-/// `merge.auto-merge` is `ask` and the user has not approved this callable slot: raise the HIGH pin that asks them (once
-/// per head) and tell the orchestrator to wait for the approval. True while the pin should stay open.
+/// `merge.auto-merge` asks for this callable slot (`ask`, or `deploys-ask` on a repository that deploys) and the user
+/// has not approved it: raise the HIGH pin that asks them (once per head) and tell the orchestrator to wait for the
+/// approval. True while the pin should stay open.
 async fn ask_user(s: &Swarm, slot: &Slot, why: &str, lane: &Lane, now: f64) -> Result<bool, Error> {
     let key = &slot.workspace;
     if !event_logged(&s.db(), key, slot.slot_no, ASKED, &slot.head_sha)? {
@@ -319,10 +322,11 @@ async fn ask_user(s: &Swarm, slot: &Slot, why: &str, lane: &Lane, now: f64) -> R
             "you are told once they approved it, then call it. Do not call it before"
         };
         let body = format!(
-            "slot {} ({}) is ready to call: {why}. merge.auto-merge is ask: overlord asked the user (a HIGH note naming \
+            "slot {} ({}) is ready to call: {why}. {}: overlord asked the user (a HIGH note naming \
              its pull request, base {} and {effect}); {then}.",
             slot.label(),
             slot.name(),
+            auto_merge(&s.db(), key)?.asks_because(),
             slot.base
         );
         tell(s, slot, &body, "ask").await;

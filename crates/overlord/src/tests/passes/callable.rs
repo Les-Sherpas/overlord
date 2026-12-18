@@ -373,6 +373,56 @@ async fn under_ask_a_callable_slot_raises_a_high_note_for_the_user_once_and_is_t
 }
 
 #[tokio::test]
+async fn under_deploys_ask_a_slot_of_a_repo_that_deploys_raises_the_high_note_like_under_ask() {
+    let fx = Fx::new();
+    set_auto_merge(&fx, "deploys-ask");
+    crate::store::stored::store_value(&fx.db(), KEY, "merge.deploys", "Alice-Dev/*", T0).unwrap();
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    approve(&fx, HEAD_A, T0);
+    open_with_checks(&fx, HEAD_A, "SUCCESS");
+    round(&fx, T0 + 1.0).await;
+    let told = told_orch(&fx);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains(
+            "merge.auto-merge is deploys-ask and merge.deploys lists its repository: overlord asked the user"
+        ) && told[0].contains("Do not call it before"),
+        "{}",
+        told[0]
+    );
+    let pins = Pins::new(&fx.db(), KEY).list(false).unwrap();
+    assert_eq!(pins.len(), 1, "one note for the user");
+    assert_eq!(pins[0].level, overlord_core::levels::Level::High);
+    assert!(
+        pins[0].text.contains("a merge there deploys"),
+        "{}",
+        pins[0].text
+    );
+}
+
+#[tokio::test]
+async fn under_deploys_ask_a_slot_of_a_repo_that_does_not_deploy_is_told_to_call_like_under_yes() {
+    let fx = Fx::new();
+    set_auto_merge(&fx, "deploys-ask");
+    crate::store::stored::store_value(
+        &fx.db(),
+        KEY,
+        "merge.deploys",
+        "acme/*, alice-dev/other",
+        T0,
+    )
+    .unwrap();
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    approve(&fx, HEAD_A, T0);
+    open_with_checks(&fx, HEAD_A, "SUCCESS");
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(told_orch(&fx), [ready_to_call(HEAD_A)]);
+    assert_eq!(uncalled_pins(&fx), Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn under_no_a_ready_slot_tells_nobody_and_raises_no_note() {
     let fx = Fx::new();
     set_auto_merge(&fx, "no");
