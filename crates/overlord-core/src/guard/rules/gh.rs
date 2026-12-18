@@ -240,7 +240,7 @@ pub fn hub(args: &[String], ctx: &mut Ctx<'_>) -> Check {
         .iter()
         .find(|a| !a.starts_with('-'))
         .map(String::as_str);
-    if sub == Some("merge") && !args.iter().any(|a| a == "--help") {
+    if ctx.applies(Rule::HubMerge) && sub == Some("merge") && !args.iter().any(|a| a == "--help") {
         return Ok(Some(hit(Rule::HubMerge, &prefixed("hub", args))));
     }
     if ctx.applies(Rule::GhAdmin) && outside_main(ctx.who) && hub_admin(args) {

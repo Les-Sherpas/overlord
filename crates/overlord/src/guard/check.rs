@@ -325,4 +325,75 @@ mod tests {
         let pass = pass_reply(SessionState::default());
         assert!(pass.get("rule").is_none() && pass.get("call").is_none());
     }
+
+    /// A checker that refuses `./run.sh` under `opaque-script`, then `pkill node` under `kill-pattern`, each only while
+    /// its rule was not passed.
+    fn checker(passed: &RefCell<Vec<Rule>>, command: &str) -> Result<Option<Hit>, ProbeError> {
+        let refuse = |rule: Rule, matched: &str| {
+            (!passed.borrow().contains(&rule)).then(|| Hit {
+                rule,
+                matched: matched.to_owned(),
+                in_text: false,
+            })
+        };
+        Ok(command
+            .contains("./run.sh")
+            .then(|| refuse(Rule::OpaqueScript, "./run.sh"))
+            .flatten()
+            .or_else(|| {
+                command
+                    .contains("pkill")
+                    .then(|| refuse(Rule::KillPattern, "pkill node"))
+                    .flatten()
+            }))
+    }
+
+    fn once(rule: &str, call: &str) -> OncePass {
+        OncePass {
+            rule: rule.to_owned(),
+            call: call.to_owned(),
+        }
+    }
+
+    fn run(command: &str, passes: Vec<OncePass>) -> (Option<Rule>, Vec<OncePass>) {
+        let skipped = RefCell::new(Vec::new());
+        let (verdict, used) = with_once_passes(
+            &|| passes.clone(),
+            &|rule| skipped.borrow_mut().push(rule),
+            || checker(&skipped, command),
+        );
+        (verdict.unwrap().map(|hit| hit.rule), used)
+    }
+
+    #[test]
+    fn a_once_pass_lets_its_exact_call_past_its_rule_alone() {
+        let pass = once("opaque-script", "./run.sh");
+        assert_eq!(
+            run("./run.sh", vec![pass.clone()]),
+            (None, vec![pass.clone()])
+        );
+        assert_eq!(
+            run("./run.sh && pkill node", vec![pass]),
+            (
+                Some(Rule::KillPattern),
+                vec![once("opaque-script", "./run.sh")]
+            )
+        );
+    }
+
+    #[test]
+    fn a_once_pass_for_another_call_or_rule_lets_nothing_through() {
+        assert_eq!(
+            run("./run.sh", vec![once("opaque-script", "./other.sh")]),
+            (Some(Rule::OpaqueScript), Vec::new())
+        );
+        assert_eq!(
+            run("./run.sh", vec![once("kill-pattern", "./run.sh")]),
+            (Some(Rule::OpaqueScript), Vec::new())
+        );
+        assert_eq!(
+            run("./run.sh", Vec::new()),
+            (Some(Rule::OpaqueScript), Vec::new())
+        );
+    }
 }

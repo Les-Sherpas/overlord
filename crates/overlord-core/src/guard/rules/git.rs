@@ -485,7 +485,8 @@ fn subcommand(
         }
         "push" | "send-pack" => {
             let words = git_words(args);
-            if injected || holds_git_config(git_ctx)? {
+            if git_ctx.applies(Rule::GitConfigInjected) && (injected || holds_git_config(git_ctx)?)
+            {
                 return Ok(Some(hit(Rule::GitConfigInjected, &words)));
             }
             match push(rest, git_ctx, &words)? {
