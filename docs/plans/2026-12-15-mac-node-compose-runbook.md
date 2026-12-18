@@ -218,3 +218,64 @@ cd <overlord-ansible checkout> && ansible-playbook site.yml --limit loup-laptop 
 Before step (f) the native node is untouched, so rollback of the trial is `overlord-mac-node uninstall` plus
 `overlord node revoke loup-laptop-docker` on the central. The container node's data is the Docker volume
 `overlord-node-home` (`docker volume rm overlord-node-home` discards it).
+
+## (h) A Chrome the node's sessions drive
+
+The node's sessions drive a Chrome on the Mac over CDP, omp's `browser.cdpUrl`: no omp extension or relay (omp's relay
+listens on a port the OS picks, which a container cannot name). It is a dedicated profile, not Loup's everyday one:
+Chrome refuses remote debugging on its default user data directory, so the sites a session needs are signed in once in
+this profile, by hand, and stay signed in.
+
+The Mac runs it as a LaunchAgent (started at login, restarted after a crash, left closed after Cmd-Q):
+
+```bash
+mkdir -p "$HOME/Library/Application Support/Overlord Chrome"
+cat > ~/Library/LaunchAgents/io.spare-cycles.overlord.mac-chrome.plist <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>io.spare-cycles.overlord.mac-chrome</string>
+  <key>ProgramArguments</key><array>
+    <string>/Applications/Google Chrome.app/Contents/MacOS/Google Chrome</string>
+    <string>--user-data-dir=$HOME/Library/Application Support/Overlord Chrome</string>
+    <string>--remote-debugging-port=47823</string>
+    <string>--no-first-run</string>
+    <string>--no-default-browser-check</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+</dict></plist>
+EOF
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.spare-cycles.overlord.mac-chrome.plist
+lsof -nP -iTCP:47823 -sTCP:LISTEN            # Google Chrome on 127.0.0.1:47823 only, never *:47823
+```
+
+Sign in to each site the sessions need in the window it opens (github.com first). Then point the node's omp at it, by
+IP: Chrome answers its CDP endpoint only to a `Host` that is an IP address or `localhost`, so `host.docker.internal`
+by name gets an HTTP 500. The file is the node's omp settings (its agent dir's `config.yml`); the command refuses to
+overwrite one that exists:
+
+```bash
+mc exec -T -u overlord node sh -ec '
+  ip=$(getent ahostsv4 host.docker.internal | awk "NR==1{print \$1}")
+  curl -fsS "http://$ip:47823/json/version"
+  f=/var/lib/overlord/.local/share/overlord/agent/config.yml
+  if [ -e "$f" ]; then cat "$f"; echo "$f exists: add browser.cdpUrl: http://$ip:47823 to it by hand"; exit 1; fi
+  printf "browser:\n  cdpUrl: http://%s:47823\n" "$ip" > "$f"; cat "$f"'
+```
+
+Sessions started after it open their pages in that Chrome (`browser.targets()` lists its tabs; a plain
+`browser.open` drives it). Proof, a session on the node: `overlord node spawn loup-laptop chrome-proof --prompt
+"browser.targets(), then open https://github.com and read meta[name=user-login]"`: the tabs are listed and the login is
+Loup's.
+
+Limits:
+- Anything on the Mac, and any container OrbStack runs, can drive this Chrome: CDP has no token, only loopback. The LAN
+  cannot (127.0.0.1). Keep in this profile only the sign-ins sessions need.
+- Every session on the node gets it as its default browser (`browser.cdpUrl`); one wanting a private headless browser
+  passes `app: "own"`.
+- The IP is `host-gateway`'s on OrbStack's network: if OrbStack changes it, rerun the command above with the file
+  removed.
+- Removal: `launchctl bootout gui/$(id -u)/io.spare-cycles.overlord.mac-chrome`, delete the plist, the profile
+  directory and `browser.cdpUrl` from the node's `config.yml`.
