@@ -406,6 +406,13 @@ impl SessionHost for RpcHost {
         self.backend.homes()
     }
 
+    /// The agent's `get_subagents` and `get_state.hasPendingAsyncWork`.
+    fn local_jobs<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, LocalJobs> {
+        Box::pin(
+            async move { crate::idleness::local_jobs::read(self.backend.as_ref(), pane).await },
+        )
+    }
+
     /// The agent's `get_state`: the model the child runs, `provider/id`.
     fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {

@@ -1033,8 +1033,6 @@ mod tests {
         rpc: Arc<Mutex<FakeRpc>>,
         /// The public API a condition's first run reads: a stand-in on a loopback port.
         api: String,
-        /// The fake session host's agents.
-        rpc: Arc<Mutex<FakeRpc>>,
     }
 
     /// A public API stand-in: `ticket-states/{slug}` and `sessions/{name}/turn` answer for the seeded names, every
@@ -1115,7 +1113,6 @@ mod tests {
                 world,
                 rpc,
                 api: fake_api().0,
-                rpc,
             };
             assert_eq!(
                 s.run("", &["init", "--project", KEY, "--main", "Q"]).code,
@@ -1346,6 +1343,62 @@ mod tests {
             Value::Null,
             "a ticket no session holds tells nobody"
         );
+    }
+
+    /// `name`'s agent runs in its pane (its name) with `subagents` sub-agents and, with `background`, a pending job.
+    fn own_work(s: &Suite, name: &str, subagents: usize, background: bool) {
+        let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE sessions SET pane=?2 WHERE workspace=?1 AND name=?2",
+                rusqlite::params![KEY, name],
+            )
+            .unwrap();
+        let mut rpc = s.rpc.lock().unwrap();
+        let child = rpc.child(name);
+        child.pid = std::process::id();
+        child.settled = Some(false);
+        child.subagents = subagents;
+        child.background = background;
+    }
+
+    #[test]
+    fn a_local_jobs_wait_names_what_runs_and_is_refused_when_nothing_does() {
+        let s = Suite::new();
+        let args = ["--slug", "ann-work", "--case", "local-jobs-done"];
+        own_work(&s, "Ann", 0, false);
+        let idle = s.verb("Ann", "block", &args);
+        assert!(
+            idle.error().contains("nothing of Ann's runs now"),
+            "{}{}",
+            idle.out,
+            idle.err
+        );
+        let targeted = s.verb("Ann", "block", &[&args[..], &["--target", "x"]].concat());
+        assert!(
+            targeted.error().contains("takes no --target"),
+            "{}",
+            targeted.out
+        );
+        own_work(&s, "Ann", 2, true);
+        let r = s.verb("Ann", "block", &args);
+        assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+        let cards = stored_cards(&s, "ann-work");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].name, "local-jobs-done");
+        assert_eq!(
+            cards[0].prose,
+            "Waits for its 2 sub-agents and background jobs to settle"
+        );
+        let detail = cards[0].detail.clone().unwrap();
+        assert!(
+            detail.contains("sub-agent 0-Task (task, running"),
+            "{detail}"
+        );
+        assert!(detail.contains("sub-agent 1-Task"), "{detail}");
+        assert!(detail.contains("background jobs pending"), "{detail}");
+        assert_eq!(cards[0].target, Some(std::process::id().to_string()));
     }
 
     fn stored_cards(s: &Suite, slug: &str) -> Vec<crate::store::blockers::BlockerRow> {

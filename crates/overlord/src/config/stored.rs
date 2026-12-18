@@ -1657,6 +1657,19 @@ pub const STORED: &[StoredSpec] = &[
             int(PROBE_BROKEN_RUNS, 1),
         )
     },
+    StoredSpec {
+        label: |_| {
+            "Own jobs: minutes a session may wait on its sub-agents and background jobs".to_owned()
+        },
+        note: |_| {
+            "A wait-local-jobs-done card still waiting this long turns into an alert naming the sub-agents and background jobs still running. 120 min.".to_owned()
+        },
+        ..plain(
+            LOCAL_JOBS_BOUND_SETTING,
+            Section::Supervision,
+            int(LOCAL_JOBS_BOUND_MINUTES, 1),
+        )
+    },
     flag_spec!(PanelFlag::Roles),
     flag_spec!(PanelFlag::Pins),
     flag_spec!(PanelFlag::Todos),
