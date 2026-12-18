@@ -25,6 +25,7 @@ use crate::ci_main::github::{Check, Commit, main_history};
 use crate::ci_main::pass::{BRANCH, REPO_SETTING};
 use crate::sha::short;
 use crate::store::stored::stored_text;
+use crate::store::task_link_checks::{TrunkCiKind, record_trunk};
 use crate::store::task_links::{MergedLink, merged_since};
 use crate::swarm::Swarm;
 
@@ -137,6 +138,7 @@ pub async fn watch_post_merge(
             }
         };
         for link in &links {
+            record_main_ci(s, key, link, &history, now);
             for red in reds_of(&history, &link.merge_sha) {
                 let told = tell_red(
                     s,
@@ -161,6 +163,31 @@ pub async fn watch_post_merge(
         }
     }
     Ok(())
+}
+
+/// Record the gate checks `history` shows on `link`'s merge commit as its `main` trunk CI; nothing when that commit is
+/// older than what was read. A failure to record is logged.
+fn record_main_ci(s: &Swarm, key: &str, link: &MergedLink, history: &[Commit], now: f64) {
+    let Some(commit) = history.iter().find(|c| c.sha == link.merge_sha) else {
+        return;
+    };
+    let reads: Vec<_> = commit.checks.iter().map(Check::read).collect();
+    if let Err(e) = record_trunk(
+        &s.db(),
+        key,
+        link.link_id,
+        TrunkCiKind::Main,
+        &commit.sha,
+        &reads,
+        now,
+    ) {
+        tracing::warn!(
+            "overlordd: post-merge CI {key}: {}#{}: main CI: {}",
+            link.repo,
+            link.pr,
+            e.message()
+        );
+    }
 }
 
 /// Tell `red` to `link`'s holder, else to the orchestrator (not for the base `ci_main` watches); logged once told, so it

@@ -174,17 +174,32 @@ function ProgressCell({
   );
 }
 
-/** The links of an open ticket whose checks run or failed: their progress goes under the chip. */
-function ciLinks(row: PanelRow) {
-  return isOpen(row.subject)
-    ? row.subject.links.filter((link) => ciRunning(link.checks) || ciFailed(link.checks))
-    : [];
+/**
+ * The CI bars of an open ticket whose checks run or failed, each link's branch CI first, then its trunk CI (main CI on
+ * its merge commit, the queue build of its candidate): their progress goes under the chip.
+ */
+function ciBars(row: PanelRow) {
+  if (!isOpen(row.subject)) {
+    return [];
+  }
+  return row.subject.links.flatMap((link) => {
+    const title = linkDetail(link).title;
+    const branch =
+      ciRunning(link.checks) || ciFailed(link.checks)
+        ? [{ checks: link.checks, key: `${link.link}`, kind: "branch" as const, title }]
+        : [];
+    const trunk = link.trunk
+      .filter((ci) => ciRunning(ci.checks) || ciFailed(ci.checks))
+      .map((ci) => ({ checks: ci.checks, key: `${link.link}-${ci.kind}`, kind: ci.kind, title }));
+    return [...branch, ...trunk];
+  });
 }
 
 /**
  * The Status cell: a pending ask first (`AskChip`, a chip that opens it) and the watcher's behind-or-failing mark when
  * the Progress column that carries it is hidden (`staleMark`); then the status chip (`taskStatusOf`, overlordd's facts
- * only), under it what ends its wait, then the CI progress of each pull request whose checks run or failed.
+ * only), under it what ends its wait, then the CI progress of each pull request's branch, main CI or queue build that
+ * runs or failed.
  */
 function StatusCell({
   row,
@@ -216,8 +231,8 @@ function StatusCell({
       {status.condition === null ? null : (
         <TaskConditionLine condition={status.condition} ticketLink={ticketLink} />
       )}
-      {ciLinks(row).map((link) => (
-        <CiProgress checks={link.checks} compact key={link.link} reason={linkDetail(link).title} />
+      {ciBars(row).map((bar) => (
+        <CiProgress checks={bar.checks} compact key={bar.key} kind={bar.kind} reason={bar.title} />
       ))}
     </span>
   );

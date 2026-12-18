@@ -344,7 +344,9 @@ describe("the Tasks page", () => {
     renderPanel(withRuns([run("lint", "passed"), run("rust", "running")]));
     let row = within(rowOf("Bust the asset cache"));
     const progress = row.getByRole("button", { name: /^overlord #117/u });
-    expect(progress.getAttribute("aria-label")).toContain("CI 1/2 done · 1 passed, 1 running");
+    expect(progress.getAttribute("aria-label")).toContain(
+      "branch CI · CI 1/2 done · 1 passed, 1 running",
+    );
     expect(progress.textContent).toContain("1/2");
     const chip = row.getByLabelText("Waiting on review");
     expect(chip.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -359,6 +361,67 @@ describe("the Tasks page", () => {
     expect(row.queryByRole("button", { name: /CI \d+\/\d+ done/u })).toBeNull();
   });
 
+  it("draws a ticket's main CI and queue build under its branch CI, told apart by label", () => {
+    const run = (name: string, state: string) => ({
+      finished: null,
+      name,
+      started: Math.floor(Date.now() / 1000) - 60,
+      state,
+      usual: null,
+    });
+    const checks = (runs: unknown[]) => ({
+      fail: [],
+      head: "h1",
+      ignored: 0,
+      pass: 0,
+      pending: runs.length,
+      runs,
+    });
+    renderPanel(
+      snapshotOf({
+        ...fixture,
+        table: {
+          ...fixture.table,
+          subjects: fixture.table.subjects.map((s) =>
+            s.slug === "cache-bust"
+              ? {
+                  ...s,
+                  links: [
+                    {
+                      ...s.links[0],
+                      checks: checks([run("lint", "running")]),
+                      pr: 117,
+                      state: "merged",
+                      trunk: [
+                        {
+                          checks: checks([run("main / rust", "running")]),
+                          kind: "main",
+                          sha: "m1",
+                        },
+                        {
+                          checks: checks([run("main / rust", "running")]),
+                          kind: "queue",
+                          sha: "q1",
+                        },
+                      ],
+                    },
+                  ],
+                }
+              : s,
+          ),
+        },
+      }),
+    );
+    const row = within(rowOf("Bust the asset cache"));
+    const bars = row.getAllByRole("button", { name: /CI 0\/1 done/u });
+    expect(bars.map((bar) => bar.getAttribute("data-kind"))).toEqual(["branch", "main", "queue"]);
+    expect(bars.map((bar) => bar.querySelector('[data-slot="ci-kind"]')?.textContent)).toEqual([
+      "branch CI",
+      "main CI",
+      "queue build",
+    ]);
+  });
+
   it("lists a ticket's pull requests in its panel, every failed check with its step and log", async () => {
     renderPanel();
     await userEvent.click(within(table()).getByText("Fix the login redirect"));
@@ -367,7 +430,9 @@ describe("the Tasks page", () => {
     expect(links.getByText("Merge slot #88 called to merge")).toBeTruthy();
     expect(links.getByText("Review approved (6df827f)")).toBeTruthy();
     expect(
-      links.getByRole("button", { name: "CI 12/13 done · 11 passed, 1 failed, 1 running" }),
+      links.getByRole("button", {
+        name: "branch CI · CI 12/13 done · 11 passed, 1 failed, 1 running",
+      }),
     ).toBeTruthy();
     expect(links.getByText("2 ignored")).toBeTruthy();
     const failed = within(links.getByRole("list", { name: "Failed checks of overlord #1077" }));

@@ -400,10 +400,11 @@ fn in_ecluse_lane(fx: &Fx) {
     fx.exec.on("branches/main --jq", Ran::ok(""));
 }
 
-/// écluse's API, in process at `http://ecluse.test`: answers each `POST /v1/entries` with `{"id": 41}` and keeps the
-/// bodies it got.
+/// écluse's API, in process at `http://ecluse.test`: answers `GET /v1/queues` with `queues` and each
+/// `POST /v1/entries` with `{"id": 41}`, keeping the bodies it was posted.
 fn fake_ecluse(
     fx: &Fx,
+    queues: serde_json::Value,
 ) -> (
     String,
     std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
@@ -413,6 +414,12 @@ fn fake_ecluse(
     fx.world.env.http_routes().serve(
         "http://ecluse.test",
         overlord_core::http::HttpRoute::from_fn(move |req: http::Request<Vec<u8>>| {
+            if req.method() == http::Method::GET {
+                return http::Response::builder()
+                    .status(200)
+                    .body(queues.to_string().into_bytes())
+                    .unwrap();
+            }
             kept.lock()
                 .unwrap()
                 .push(serde_json::from_slice(req.body()).unwrap());
@@ -425,6 +432,71 @@ fn fake_ecluse(
     ("http://ecluse.test".to_owned(), got)
 }
 
+/// One écluse queue on `MERGE_REPO`'s main holding `entries`.
+fn queue_of(entries: &serde_json::Value) -> serde_json::Value {
+    json!([{
+        "repo": MERGE_REPO, "base": "main", "depth": 1, "configured_depth": 1, "paused": false, "halted": null,
+        "reds": 0, "health": null, "entries": entries, "recent": [],
+    }])
+}
+
+#[tokio::test]
+async fn a_queued_entrys_candidate_checks_are_recorded_as_its_links_queue_build() {
+    let fx = Fx::new();
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    approve(&fx, HEAD_A, T0);
+    open_with_checks(&fx, HEAD_A, "SUCCESS");
+    let candidate = "c".repeat(40);
+    let (url, _) = fake_ecluse(
+        &fx,
+        queue_of(&json!([{
+            "id": 41, "pr": 5, "head_sha": HEAD_A, "title": "fix: x (#5)", "requested_by": "slot #1 (Ann)",
+            "state": "building", "candidate": candidate, "build_started": T0, "eject_reason": null, "detail": null,
+            "created": T0, "updated": T0,
+            "checks": [
+                {"name": "main / rust", "status": "pending", "url": "https://ci.example/1"},
+                {"name": "main / web", "status": "success", "url": null},
+            ],
+        }])),
+    );
+    in_ecluse_lane(&fx);
+    crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::URL, &url, T0).unwrap();
+    std::fs::write(fx.state().join("ecluse-token"), "tok\n").unwrap();
+    round(&fx, T0 + 1.0).await;
+    let links = crate::swarm::links::task_links(&fx.db(), KEY, &["fix".to_owned()]).unwrap();
+    let trunk = &links["fix"].links[0].trunk;
+    assert_eq!(trunk.len(), 1, "{trunk:?}");
+    assert_eq!(
+        (trunk[0].kind, trunk[0].sha.as_str()),
+        (
+            crate::store::task_link_checks::TrunkCiKind::Queue,
+            candidate.as_str()
+        )
+    );
+    let runs: Vec<(&str, crate::swarm::links::RunState, Option<f64>)> = trunk[0]
+        .checks
+        .runs
+        .iter()
+        .map(|r| (r.name.as_str(), r.state, r.started))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            (
+                "main / rust",
+                crate::swarm::links::RunState::Running,
+                Some(T0)
+            ),
+            (
+                "main / web",
+                crate::swarm::links::RunState::Passed,
+                Some(T0)
+            ),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_callable_slot_of_a_repository_ecluse_lands_is_queued_there_once_and_never_offered_for_a_call()
  {
@@ -433,7 +505,7 @@ async fn a_callable_slot_of_a_repository_ecluse_lands_is_queued_there_once_and_n
     orchestrator(&fx);
     approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
-    let (url, got) = fake_ecluse(&fx);
+    let (url, got) = fake_ecluse(&fx, json!([]));
     in_ecluse_lane(&fx);
     crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::URL, &url, T0).unwrap();
     std::fs::write(fx.state().join("ecluse-token"), "tok\n").unwrap();

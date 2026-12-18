@@ -27,3 +27,11 @@ One invented task per status (the Working row also carries a pending ask):
 ![Every chip, light](tasks-status-chips/chips-light.png)
 
 ![Every chip, dark](tasks-status-chips/chips-dark.png)
+
+## Branch CI, main CI and queue builds
+
+Every CI bar carries a label chip, and its running segments take the same tone: **branch CI** (info) for the pull request's head, **main CI** (accent) for the push pipeline on its merge commit, **queue build** (purple) for écluse's build of its merge-queue candidate. Passed and failed segments keep their own colours. The Tasks table and the ticket panel draw the same bar.
+
+![CI kinds, light](tasks-status-chips/ci-kinds-light.png)
+
+![CI kinds, dark](tasks-status-chips/ci-kinds-dark.png)

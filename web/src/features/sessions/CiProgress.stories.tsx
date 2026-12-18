@@ -31,7 +31,7 @@ function checksOf(runs: CheckRun[]): LinkChecks {
 const meta = {
   title: "Features/Sessions/CiProgress",
   component: CiProgress,
-  args: { checks: checksOf([]) },
+  args: { checks: checksOf([]), kind: "branch" },
 } satisfies Meta<typeof CiProgress>;
 
 export default meta;
@@ -117,7 +117,7 @@ export const RunningDark: Story = {
 export const Compact: Story = {
   render: () => (
     <div className="flex flex-col gap-2">
-      <CiProgress {...ESTIMATED} compact />
+      <CiProgress {...ESTIMATED} compact kind="branch" />
       <CiProgress
         checks={checksOf([
           run("fmt", "passed"),
@@ -126,11 +126,24 @@ export const Compact: Story = {
           run("web", "passed"),
         ])}
         compact
+        kind="branch"
       />
       <CiProgress
         checks={checksOf([run("fmt", "passed"), run("rust", "running"), run("web", "queued")])}
         compact
+        kind="branch"
       />
+    </div>
+  ),
+};
+
+/** The three CIs a task shows, told apart by their label and running tone: the branch's, main's after the merge, the queue's build. */
+export const Kinds: Story = {
+  render: () => (
+    <div className="flex flex-col gap-2">
+      {(["branch", "main", "queue"] as const).map((kind) => (
+        <CiProgress {...ESTIMATED} key={kind} kind={kind} />
+      ))}
     </div>
   ),
 };

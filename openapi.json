@@ -33749,7 +33749,8 @@
           "slot",
           "slot_state",
           "review",
-          "checks"
+          "checks",
+          "trunk"
         ],
         "properties": {
           "link": {
@@ -33817,6 +33818,13 @@
           },
           "checks": {
             "$ref": "#/components/schemas/LinkChecks"
+          },
+          "trunk": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrunkCi"
+            },
+            "description": "Its trunk CI once it reached the trunk: the push pipeline of its merge commit (`main`), écluse's build of its\nmerge-queue candidate (`queue`); `main` first."
           }
         }
       },
@@ -35545,6 +35553,35 @@
         "type": "boolean",
         "enum": [
           true
+        ]
+      },
+      "TrunkCi": {
+        "type": "object",
+        "description": "One trunk CI of a link: the commit it runs on and its checks, read like the head's.",
+        "required": [
+          "kind",
+          "sha",
+          "checks"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/TrunkCiKind"
+          },
+          "sha": {
+            "type": "string",
+            "description": "The merge commit (`main`) or the merge-queue candidate (`queue`)."
+          },
+          "checks": {
+            "$ref": "#/components/schemas/LinkChecks"
+          }
+        }
+      },
+      "TrunkCiKind": {
+        "type": "string",
+        "description": "Which trunk CI a link's trunk checks are: `main` the push pipeline of its merge commit on its base, `queue` écluse's\nbuild of its merge-queue candidate.",
+        "enum": [
+          "main",
+          "queue"
         ]
       },
       "UnrecordedSession": {

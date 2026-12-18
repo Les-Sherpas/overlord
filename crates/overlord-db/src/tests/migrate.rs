@@ -5320,3 +5320,35 @@ fn step_120_drops_the_status_keys_from_stored_watcher_states() {
         ["{}", "not json"]
     );
 }
+
+/// Step 121: `task_link_trunk_checks` holds one row per link, kind and check name, and refuses a kind or state it does
+/// not know.
+#[test]
+fn step_121_adds_the_trunk_checks_of_a_link() {
+    let c = two_tickets(120);
+    migrate(&c, &MIGRATIONS[..121]).unwrap();
+    assert_eq!(version(&c), 121);
+    c.execute_batch(
+        "INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, since)
+           VALUES ('/w', 1, 'main', 'm1', 'main / rust', 'pending', 10),
+                  ('/w', 1, 'queue', 'q1', 'main / rust', 'fail', 10);",
+    )
+    .unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT kind || ' ' || sha || ' ' || state || ' ' || queued FROM task_link_trunk_checks ORDER BY kind"
+        ),
+        ["main m1 pending 0", "queue q1 fail 0"]
+    );
+    for bad in [
+        "INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, since)
+           VALUES ('/w', 1, 'branch', 's', 'n', 'pass', 0)",
+        "INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, since)
+           VALUES ('/w', 1, 'main', 's', 'n', 'red', 0)",
+        "INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, since)
+           VALUES ('/w', 1, 'main', 'm2', 'main / rust', 'pass', 0)",
+    ] {
+        assert!(c.execute(bad, []).is_err(), "{bad}");
+    }
+}

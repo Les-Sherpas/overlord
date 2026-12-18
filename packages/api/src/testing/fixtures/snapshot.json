@@ -352,7 +352,8 @@
                   "usual": null
                 }
               ]
-            }
+            },
+            "trunk": []
           }
         ],
         "all_merged": false
@@ -437,7 +438,8 @@
               "fail": [],
               "ignored": 0,
               "runs": []
-            }
+            },
+            "trunk": []
           }
         ],
         "all_merged": false
@@ -583,7 +585,8 @@
                   "usual": null
                 }
               ]
-            }
+            },
+            "trunk": []
           }
         ],
         "all_merged": true

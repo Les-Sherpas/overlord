@@ -2,18 +2,19 @@ import type { LinkChecks, RunState } from "@overlord/api/client/types.gen";
 import { useNow } from "@overlord/core/now";
 import { ciProgress } from "@overlord/core/sessions/ciProgress";
 import { cn } from "cn";
+import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useReducedMotion } from "@/lib/motion";
 
 /**
  * A segment's fill by its check's state, told apart by more than colour: the count and the list say the same. Passed and
- * failed are the tones they name; a running check is the primary under a sweep; a queued one is an empty rule.
+ * failed are the tones they name; a running check is its kind's tone under a sweep (`KIND`); a queued one is an empty
+ * rule.
  */
-const SEGMENT: Readonly<Record<RunState, string>> = {
+const SEGMENT: Readonly<Record<Exclude<RunState, "running">, string>> = {
   failed: "bg-destructive-core",
   passed: "bg-ok-core",
   queued: "bg-border-strong/60",
-  running: "bg-primary/35",
 };
 
 /** The list's dot by state, on the tooltip's inverted ground. */
@@ -22,6 +23,51 @@ const DOT: Readonly<Record<RunState, string>> = {
   passed: "bg-ok-core",
   queued: "border border-background/40",
   running: "border-[1.5px] border-background",
+};
+
+/**
+ * Which CI a bar shows: the pull request's head (`branch`), the push pipeline of its merge commit on the trunk (`main`),
+ * or écluse's build of its merge-queue candidate (`queue`).
+ */
+export type CiKind = "branch" | "main" | "queue";
+
+/**
+ * Each kind's label chip and running tone: branch keeps the primary sweep under an info chip, main CI the accent, the
+ * queue build purple. Passed and failed segments keep the tones they name whatever the kind.
+ */
+const KIND: Readonly<
+  Record<
+    CiKind,
+    {
+      readonly label: string;
+      readonly badge: "info" | "accent" | "purple";
+      readonly running: string;
+      readonly runningStill: string;
+      readonly sweep: string;
+    }
+  >
+> = {
+  branch: {
+    badge: "info",
+    label: "branch CI",
+    running: "bg-primary/35",
+    runningStill: "bg-primary/70",
+    sweep: "bg-primary",
+  },
+  main: {
+    badge: "accent",
+    label: "main CI",
+    running: "bg-accent-foreground/35",
+    runningStill: "bg-accent-foreground/70",
+    sweep: "bg-accent-foreground",
+  },
+  queue: {
+    badge: "purple",
+    label: "queue build",
+    running: "bg-purple/35",
+    runningStill: "bg-purple/70",
+    sweep: "bg-purple",
+  },
 };
 
 /** How far apart, in ms, each running segment's sweep starts, so several read as one wave. */
@@ -34,15 +80,18 @@ const SWEEP_STAGGER_MS = 140;
  * state and duration, `reason` (why the ticket waits) first when given. `still` draws it without movement whatever the
  * reader's motion setting; a reader who asked for less motion gets that by default, with the same information.
  * `compact` (the Status column's one line): a shorter meter, the time left when known else the time elapsed, never both,
- * and a failure as the failing check's name; the tooltip keeps everything.
+ * and a failure as the failing check's name; the tooltip keeps everything. `kind` puts its label chip ahead of the bar
+ * and tints the running segments (`KIND`), so a branch's CI never reads as the trunk's.
  */
 export function CiProgress({
   checks,
+  kind,
   reason = null,
   still = false,
   compact = false,
 }: {
   readonly checks: LinkChecks;
+  readonly kind: CiKind;
   readonly reason?: string | null;
   readonly still?: boolean;
   readonly compact?: boolean;
@@ -61,17 +110,28 @@ export function CiProgress({
       ? `${failedName} failed`
       : `${view.failed} failed`;
   const time = compact ? (view.left ?? view.elapsed) : view.elapsed;
+  const tone = KIND[kind];
+  const label = [reason, tone.label, view.summary].filter((part) => part !== null).join(" · ");
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <button
-            aria-label={reason === null ? view.summary : `${reason} · ${view.summary}`}
-            className="inline-flex max-w-full min-w-0 cursor-default items-center gap-1.5 rounded-sm text-xs tabular-nums focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            aria-label={label}
+            className={cn(
+              "inline-flex max-w-full min-w-0 cursor-default items-center gap-x-1.5 rounded-sm text-xs tabular-nums focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
+              // The Status column is narrow: the label chip takes its own line above the meter.
+              compact && "flex-wrap gap-y-1",
+            )}
+            data-kind={kind}
             data-slot="ci-progress"
             data-verdict={view.verdict}
             type="button"
           >
+            <Badge aria-hidden="true" data-slot="ci-kind" variant={tone.badge}>
+              {tone.label}
+            </Badge>
+            {compact ? <span aria-hidden="true" className="h-0 basis-full" /> : null}
             <span
               aria-hidden="true"
               className={cn("flex h-1.5 shrink-0 gap-px", compact ? "w-14" : "w-20")}
@@ -83,7 +143,11 @@ export function CiProgress({
                   <span
                     className={cn(
                       "relative min-w-px flex-1 overflow-hidden rounded-[1px]",
-                      state === "running" && !moving ? "bg-primary/70" : SEGMENT[state],
+                      state === "running"
+                        ? moving
+                          ? tone.running
+                          : tone.runningStill
+                        : SEGMENT[state],
                     )}
                     data-state={state}
                     // biome-ignore lint/suspicious/noArrayIndexKey: segments are positions, redrawn whole
@@ -91,7 +155,10 @@ export function CiProgress({
                   >
                     {sweep ? (
                       <span
-                        className="absolute inset-y-0 left-0 w-1/2 animate-progress-slide bg-primary motion-reduce:animate-none"
+                        className={cn(
+                          "absolute inset-y-0 left-0 w-1/2 animate-progress-slide motion-reduce:animate-none",
+                          tone.sweep,
+                        )}
                         style={{ animationDelay: `${delay}ms` }}
                       />
                     ) : null}
@@ -124,6 +191,7 @@ export function CiProgress({
       />
       <TooltipContent className="flex-col items-stretch gap-1">
         {reason === null ? null : <span className="font-medium">{reason}</span>}
+        <span className="font-medium">{tone.label}</span>
         <span>{view.summary}</span>
         <ul className="flex flex-col gap-0.5 tabular-nums">
           {view.lines.map((line) => (
