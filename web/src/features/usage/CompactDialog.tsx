@@ -1,4 +1,5 @@
 import type { Compact } from "@overlord/core/chat/useCompact";
+import { Button } from "@/components/atoms/Button";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -7,8 +8,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+} from "@/components/molecules/AlertDialog";
 
 /** The yes a `/compact` waits on, naming what the summary keeps. */
 export function CompactDialog({

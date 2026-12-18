@@ -12,6 +12,7 @@ export const THEME_TOKEN_GROUPS = [
       "background",
       "card",
       "popover",
+      "scrim",
       "secondary",
       "muted",
       "surface-3",

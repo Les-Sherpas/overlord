@@ -18,7 +18,7 @@ const meta = {
     write: fn(),
   },
   component: VocabControl,
-  title: "Features/Settings/VocabControl",
+  title: "Molecules/Settings/VocabControl",
 } satisfies Meta<typeof VocabControl>;
 
 export default meta;

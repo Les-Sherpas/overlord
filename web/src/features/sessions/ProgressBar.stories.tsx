@@ -1,8 +1,8 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { ProgressBar } from "./progress";
+import { ConfidenceInfo, ProgressBar } from "./ProgressBar";
 
 const meta = {
-  title: "Features/Sessions/ProgressBar",
+  title: "Molecules/Sessions/ProgressBar",
   component: ProgressBar,
   args: { confidence: 0.8, progress: 0.42 },
 } satisfies Meta<typeof ProgressBar>;
@@ -30,3 +30,17 @@ export const Held: Story = { args: { tone: "held" } };
 
 /** A bar that has not started draws no marker. */
 export const Zero: Story = { args: { progress: 0 } };
+
+/** The info icon beside the panel's bar: why the watcher is as sure as it is, on hover, tap or Enter. */
+export const WithConfidenceInfo: Story = {
+  render: (args) => (
+    <span className="inline-flex items-center gap-1">
+      <ProgressBar {...args} />
+      <ConfidenceInfo
+        confidence={args.confidence}
+        progress={args.progress}
+        reason="The turns name the file and the failing test."
+      />
+    </span>
+  ),
+};

@@ -6,7 +6,7 @@ import {
 } from "@overlord/core/chat/delivery";
 import { cn } from "cn";
 import { ChevronDownIcon, ClockIcon, CornerDownRightIcon, SquareIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -14,7 +14,8 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+} from "@/components/atoms/DropdownMenu";
+import { POPOVER_HEADING } from "./PopoverSurface";
 
 /** A destination's glyph, in the order the bar draws them. */
 const SEGMENTS = [
@@ -54,7 +55,7 @@ export function RouteControl({
     <div
       aria-disabled={disabled ? "true" : undefined}
       aria-label="Where this message goes"
-      className="inline-flex shrink-0 items-center gap-px rounded-md border border-border bg-muted p-0.5 @max-[495px]:p-px"
+      className="inline-flex shrink-0 items-center gap-px rounded-md border border-border bg-muted p-0.5 @max-composer-tight:p-px"
       onKeyDown={(event) => {
         if (disabled) {
           return;
@@ -159,14 +160,12 @@ export function RouteChooser({
         {/* Under 430px the chevron goes, as the model chip's does: its room is the model's name. */}
         <ChevronDownIcon
           aria-hidden="true"
-          className="size-3 text-muted-foreground @max-[495px]:hidden"
+          className="size-3 text-muted-foreground @max-composer-tight:hidden"
         />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72 rounded-md p-1" side="top">
         <DropdownMenuRadioGroup onValueChange={(next: Delivery) => onChange(next)} value={checked}>
-          <DropdownMenuLabel className="px-2 pt-1.5 pb-1 text-(length:--text-2xs) font-semibold tracking-[0.025em] uppercase">
-            Where this message goes
-          </DropdownMenuLabel>
+          <DropdownMenuLabel className={POPOVER_HEADING}>Where this message goes</DropdownMenuLabel>
           {SEGMENTS.map(({ icon: SegmentIcon, value: destination }) => (
             <DropdownMenuRadioItem
               className={cn("items-start gap-2", destination === "stop" && "text-destructive")}

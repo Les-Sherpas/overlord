@@ -2,9 +2,8 @@ import { processesQuery } from "@overlord/api/processes/query";
 import { queueSummary } from "@overlord/core/processes/queue";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { CpuIcon } from "lucide-react";
-import { SHEET_ROW, STRIP_CELL } from "@/components/page/strip";
+import { StripCell } from "@/components/atoms/StripCell";
 
 /**
  * The processing queue: `2 running · 3 queued`, or `no process running`, a link to the Processes page. A cell of the
@@ -24,14 +23,12 @@ export function ProcessCount({
   }
   const said = queueSummary(queue.entries);
   return (
-    <Link
-      className={cn(variant === "strip" ? cn(STRIP_CELL, "shrink-0") : SHEET_ROW, "tabular-nums")}
-      search={{ project }}
-      title={said}
-      to="/processes"
+    <StripCell
+      icon={CpuIcon}
+      render={<Link search={{ project }} title={said} to="/processes" />}
+      variant={variant}
     >
-      <CpuIcon aria-hidden="true" className={variant === "strip" ? "size-3.5" : undefined} />
       <span className="truncate">{said}</span>
-    </Link>
+    </StripCell>
   );
 }

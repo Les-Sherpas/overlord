@@ -13,14 +13,16 @@ import { capitalise } from "@overlord/core/text";
 import { ago, instant } from "@overlord/core/time";
 import { CalendarClockIcon, PencilIcon, PlayIcon, Trash2Icon } from "lucide-react";
 import { type ReactNode, type Ref, useId, useState } from "react";
-import { Badge, BRACKET_TAG } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { DockRow } from "@/features/dock/DockRow";
+import { Badge, BRACKET_TAG } from "@/components/atoms/Badge";
+import { Button, buttonVariants } from "@/components/atoms/Button";
+import { DockRow } from "@/components/atoms/DockRow";
+import { SectionHeading } from "@/components/atoms/SectionHeading";
 import { useFocusedRef } from "@/lib/focusedRef";
 import { followInApp, type InAppLink } from "@/lib/links";
-import { useScheduleActions } from "./actions";
-import { Runs, StateTag } from "./columns";
+import { Runs } from "./Runs";
 import { ScheduleForm } from "./ScheduleForm";
+import { useScheduleActions } from "./ScheduleMenu";
+import { ScheduleStateTag } from "./ScheduleStateTag";
 
 /** Lines of a prompt shown before "Show all". */
 const PROMPT_LINES = 8;
@@ -29,12 +31,9 @@ function Section({ title, children }: { readonly title: string; readonly childre
   const id = useId();
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2">
-      <h3
-        className="border-b border-border-faint pb-1 font-semibold text-muted-foreground text-xs uppercase tracking-wider"
-        id={id}
-      >
+      <SectionHeading id={id} rule>
         {title}
-      </h3>
+      </SectionHeading>
       {children}
     </section>
   );
@@ -199,7 +198,7 @@ function UserView({
         }
         facts={
           <>
-            <StateTag state={proposal ? "to-enable" : schedule.enabled ? "on" : "paused"} />
+            <ScheduleStateTag state={proposal ? "to-enable" : schedule.enabled ? "on" : "paused"} />
           </>
         }
       />
@@ -263,7 +262,7 @@ function SystemView({
       <DockRow
         facts={
           <>
-            <StateTag state={row.state} />
+            <ScheduleStateTag state={row.state} />
             <span className="min-w-0 truncate">System schedule</span>
           </>
         }

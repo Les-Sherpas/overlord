@@ -7,14 +7,14 @@ import {
   ChevronsRightIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
+} from "@/components/atoms/Select";
 import { usePageKeys } from "@/lib/keys";
 
 /** Keys that hold their own left and right: a tab strip's arrows move between its tabs. */

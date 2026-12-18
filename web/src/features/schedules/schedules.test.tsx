@@ -14,7 +14,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { SCHEDULES_VIEW, SchedulesPage } from "./SchedulesPage";
 
 afterEach(cleanup);

@@ -1,20 +1,20 @@
 import type { TaskLink } from "@overlord/api/client/types.gen";
 import { type LinkChip, type LinkCi, linkChip, NO_LINKS } from "@overlord/core/sessions/links";
-import { cn } from "cn";
 import { CircleDashedIcon } from "lucide-react";
-import { CopyText } from "@/components/CopyText";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { CopyText } from "@/components/atoms/CopyText";
+import { StatusDot } from "@/components/atoms/StatusDot";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 
 /**
  * The CI verdict as a 6px dot, told apart by shape as well as colour: failed and passed filled, still running a hollow
  * ring, nothing read an empty slot that keeps the chips aligned. Only a failure takes a tone (DESIGN.md, "Stay quiet
  * until called"): green CI and a run in progress are the screen at rest.
  */
-const CI_DOT: Readonly<Record<LinkCi, string>> = {
-  fail: "bg-destructive-core",
-  none: "",
-  pass: "bg-subtle-foreground",
-  pending: "border border-subtle-foreground",
+const CI_DOT: Readonly<Record<LinkCi, "destructive" | "hollow" | "muted" | "none">> = {
+  fail: "destructive",
+  none: "none",
+  pass: "muted",
+  pending: "hollow",
 };
 
 /**
@@ -27,10 +27,7 @@ function Chip({ chip }: { readonly chip: LinkChip }) {
       <TooltipTrigger
         render={
           <span className="inline-flex max-w-full min-w-0 items-center gap-1 font-mono text-xs text-muted-foreground">
-            <span
-              aria-hidden="true"
-              className={cn("size-1.5 shrink-0 rounded-full", CI_DOT[chip.ci])}
-            />
+            <StatusDot size="sm" tone={CI_DOT[chip.ci]} />
             <span className="min-w-[4ch] truncate">{chip.repo}</span>
             {chip.url === null ? (
               <span className="min-w-0 truncate">{chip.label}</span>

@@ -1,9 +1,9 @@
 import { type Citation, type CiteSource, useComposer } from "@overlord/core/chat/cite";
 import { GitForkIcon, TextQuoteIcon } from "lucide-react";
 import { type RefObject, useEffect, useState } from "react";
-import { BUTTON_ROOM, CLIP, clamp } from "@/components/cite/geometry";
-import { Button } from "@/components/ui/button";
-import { useIsMobile } from "@/components/ui/use-mobile";
+import { CiteActions } from "@/components/molecules/CiteActions";
+import { BUTTON_ROOM, CITE_GAP, clamp } from "@/lib/cite/geometry";
+import { useIsMobile } from "@/lib/useIsMobile";
 
 type Picked = {
   readonly excerpt: string;
@@ -100,48 +100,24 @@ export function CiteSelection({
     return null;
   }
   const below = picked.room >= BUTTON_ROOM;
+  const take = (to: (quote: Citation) => void) => () => {
+    to({ excerpt: picked.excerpt, source: picked.source });
+    document.getSelection()?.removeAllRanges();
+    setPicked(null);
+  };
   return (
-    <div className={CLIP}>
-      <div
-        className="pointer-events-auto absolute flex -translate-x-1/2 gap-1.5"
-        data-slot="cite-actions"
-        style={{
-          left: clamp(picked.centre, 80, picked.width),
-          top: below ? picked.bottom + 6 : picked.top - 38,
-        }}
-      >
-        <Button
-          className="shadow-md pointer-coarse:h-11"
-          onClick={() => {
-            cite({ excerpt: picked.excerpt, source: picked.source });
-            document.getSelection()?.removeAllRanges();
-            setPicked(null);
-          }}
-          // Pressing it must not drop the selection before the click reads it.
-          onPointerDown={(event) => event.preventDefault()}
-          size="sm"
-          variant="outline"
-        >
-          <TextQuoteIcon aria-hidden="true" />
-          Cite
-        </Button>
-        {onSpinoff === undefined || phone ? null : (
-          <Button
-            className="shadow-md"
-            onClick={() => {
-              onSpinoff({ excerpt: picked.excerpt, source: picked.source });
-              document.getSelection()?.removeAllRanges();
-              setPicked(null);
-            }}
-            onPointerDown={(event) => event.preventDefault()}
-            size="sm"
-            variant="outline"
-          >
-            <GitForkIcon aria-hidden="true" />
-            Spin-off
-          </Button>
-        )}
-      </div>
-    </div>
+    <CiteActions
+      actions={[
+        { icon: TextQuoteIcon, label: "Cite", onPress: take(cite) },
+        ...(onSpinoff === undefined || phone
+          ? []
+          : [{ icon: GitForkIcon, label: "Spin-off", onPress: take(onSpinoff) }]),
+      ]}
+      holdSelection={true}
+      place={{
+        left: clamp(picked.centre, 80, picked.width),
+        top: below ? picked.bottom + CITE_GAP : picked.top - BUTTON_ROOM + CITE_GAP,
+      }}
+    />
   );
 }

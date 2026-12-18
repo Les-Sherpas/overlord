@@ -12,7 +12,7 @@ const RUNNING: MimicState = {
 };
 
 const meta = {
-  title: "Features/Settings/MimicCard",
+  title: "Organisms/Settings/MimicCard",
   component: MimicCard,
   args: { project: "/test/workspace" },
   parameters: { api: { "GET /api/mimic": RUNNING } },

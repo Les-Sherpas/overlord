@@ -15,7 +15,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { ThemeProvider } from "next-themes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { TooltipProvider } from "@/components/atoms/Tooltip";
 import { FakeEventSource } from "@/test/fakeEventSource";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { Shell } from "./Shell";
@@ -304,7 +304,7 @@ describe("the signed-in shell", () => {
     const running = within(tasks).getByText("2");
     expect(running.className).toContain("text-muted-foreground");
     const alarm = within(tasks).getByText("1");
-    expect(alarm.closest(".text-destructive")).not.toBeNull();
+    expect(alarm.closest('[data-tone="destructive"]')).not.toBeNull();
     // The words name them both; the digits are not said twice.
     expect(running.closest("[aria-hidden]")?.getAttribute("aria-hidden")).toBe("true");
   });
@@ -596,7 +596,7 @@ describe("the signed-in shell", () => {
       name: /^Tasks, 1 running · 1 agent needs attention$/u,
     });
     // The running count on the icon, in the danger tone while a session needs attention.
-    expect(within(tasks).getByText("1").className).toContain("bg-destructive-soft");
+    expect(within(tasks).getByText("1").getAttribute("data-tone")).toBe("destructive");
     // The connection is a state, not a page: it is said at the foot of the rail's sheet, not in a tab.
     expect(within(tabs).queryByText(/Connected|Not answering/u)).toBeNull();
     // The one tab that is no page: More, which opens the rail's sheet with the other pages.

@@ -14,8 +14,9 @@ import {
   sharedPositions,
 } from "@overlord/core/prompts/sharedParts";
 import { useContext, useId, useState } from "react";
-import { Callout } from "@/components/panel/Callout";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { Input } from "@/components/atoms/Input";
+import { Callout } from "@/components/molecules/Callout";
 import {
   Dialog,
   DialogContent,
@@ -23,8 +24,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+} from "@/components/molecules/Dialog";
 import { useChangeFlow } from "./ChangeFlow";
 
 const CHOICE =

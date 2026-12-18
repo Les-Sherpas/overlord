@@ -1,6 +1,6 @@
 import type { ControlProps } from "@overlord/core/settings/control";
 import { switchOn } from "@overlord/core/settings/rows";
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@/components/atoms/Switch";
 
 /**
  * On or off, said in words after the switch; the switch shows the stored state until the write lands. The switch comes

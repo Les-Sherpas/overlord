@@ -1,5 +1,6 @@
 import { UPLOAD_MAX } from "@overlord/core/chat/files";
 import type { Builtins } from "@overlord/core/chat/useBuiltins";
+import { cn } from "cn";
 import {
   EllipsisIcon,
   FileIcon,
@@ -14,7 +15,7 @@ import {
   SquareTerminalIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -24,12 +25,13 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+} from "@/components/atoms/DropdownMenu";
+import { Kbd } from "@/components/atoms/Kbd";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
 import { ALT } from "./keys";
 import { useNavigatorSwitch } from "./navigator/NavigatorToggle";
-import { PopoverKey } from "./PopoverSurface";
+import { POPOVER_HEADING } from "./PopoverSurface";
 
 /** The popup of the bar's two doors: the bar's own surface (10px, hairline ring), rows 32px. */
 const POPUP = "w-72 rounded-md p-1 ring-foreground/8";
@@ -76,11 +78,11 @@ export function AttachMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className={POPUP} side="top">
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="flex items-center justify-between px-2 pt-1.5 pb-1 text-(length:--text-2xs) font-semibold tracking-[0.025em] uppercase">
+          <DropdownMenuLabel className={cn("flex items-center justify-between", POPOVER_HEADING)}>
             Attach
             <span className="flex gap-1 font-normal tracking-normal normal-case">
-              <PopoverKey>{ALT}</PopoverKey>
-              <PopoverKey>A</PopoverKey>
+              <Kbd variant="hint">{ALT}</Kbd>
+              <Kbd variant="hint">A</Kbd>
             </span>
           </DropdownMenuLabel>
           <Row icon={<ImageIcon />} note="PNG, JPEG, GIF, WebP" onClick={() => onPick("image")}>
@@ -125,8 +127,6 @@ function Row({
 /** A switch row of the view group: the checkbox item's own right padding keeps its tick clear of the label. */
 const SWITCH_ROW =
   "min-h-8 gap-2 rounded-md text-(length:--text-sm) [&_svg:not([class*='size-'])]:size-3.75";
-const HEADING =
-  "px-2 pt-1.5 pb-1 text-(length:--text-2xs) font-semibold tracking-[0.025em] uppercase";
 
 /**
  * The chat's view, rows of the "…" door at every size: Details, the Navigator and the system prompt, and the Terminal
@@ -153,7 +153,7 @@ export function ChatViewItems({
   const main = dock?.main;
   return (
     <DropdownMenuGroup>
-      <DropdownMenuLabel className={HEADING}>This chat</DropdownMenuLabel>
+      <DropdownMenuLabel className={POPOVER_HEADING}>This chat</DropdownMenuLabel>
       <DropdownMenuCheckboxItem
         checked={details}
         className={SWITCH_ROW}
@@ -237,7 +237,7 @@ export function MoreMenu({
         {stopped ? null : (
           <>
             <DropdownMenuGroup>
-              <DropdownMenuLabel className={HEADING}>Conversation</DropdownMenuLabel>
+              <DropdownMenuLabel className={POPOVER_HEADING}>Conversation</DropdownMenuLabel>
               <DropdownMenuItem
                 className={ROW}
                 disabled={!live}

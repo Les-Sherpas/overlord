@@ -11,8 +11,8 @@ import {
   stateOf,
 } from "@overlord/core/processes/rows";
 import { spanShort } from "@overlord/core/time";
-import { CopyText } from "@/components/CopyText";
-import { Badge, BRACKET_TAG } from "@/components/ui/badge";
+import { Badge, BRACKET_TAG } from "@/components/atoms/Badge";
+import { CopyText } from "@/components/atoms/CopyText";
 import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";

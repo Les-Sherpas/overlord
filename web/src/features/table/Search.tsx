@@ -4,8 +4,8 @@ import { cn } from "cn";
 import { SearchIcon, XIcon } from "lucide-react";
 import { useRef } from "react";
 import { flushSync } from "react-dom";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Button } from "@/components/atoms/Button";
+import { Input } from "@/components/atoms/Input";
 import { usePageKeys, useSingleKeys } from "@/lib/keys";
 import { useMediaQuery } from "@/lib/media";
 import { COMPACT_ICON } from "./compact";
@@ -57,7 +57,7 @@ export function Search({
         onClick={openAndFocus}
         ref={magnifier}
         size="icon-header"
-        variant="ghost"
+        variant="outline"
       >
         <SearchIcon />
       </Button>
@@ -120,7 +120,7 @@ export function Search({
         onPointerDown={(e) => e.preventDefault()}
         tabIndex={-1}
         size="icon-header"
-        variant="ghost"
+        variant="outline"
       >
         <XIcon />
       </Button>

@@ -11,6 +11,7 @@ import { useEffect } from "react";
 import { expect, screen } from "storybook/test";
 import { useDock } from "@/features/dock/DockProvider";
 import { withDock, withDockFrame } from "../../../.storybook/dock";
+import { SessionPromptTab } from "./SessionPromptTab";
 
 const API = {
   "GET /api/roles/worker/assembly": SAMPLE_ASSEMBLY,
@@ -19,19 +20,24 @@ const API = {
   "GET /api/snapshot": snapshot,
 };
 
-/** A page with the dock beside it, `Quill-7c1e`'s Prompt tab opened as the chat's Prompt button opens it. */
-function PromptDock() {
+/**
+ * A page with the dock beside it, `session`'s Prompt tab opened as the chat's Prompt button opens it: the dock draws
+ * `SessionPromptTab` in its column, as it does live.
+ */
+function PromptDock({ session }: { readonly session: string }) {
   const open = useDock().prompts.open;
-  useEffect(() => open(SAMPLE_SESSION), [open]);
-  return <p className="text-sm text-muted-foreground">The chat with {SAMPLE_SESSION}.</p>;
+  useEffect(() => open(session), [open, session]);
+  return <p className="text-sm text-muted-foreground">The chat with {session}.</p>;
 }
 
 const meta = {
-  component: PromptDock,
+  args: { session: SAMPLE_SESSION },
+  component: SessionPromptTab,
   decorators: [withDockFrame, withDock],
   parameters: { api: API, layout: "fullscreen" },
-  title: "Features/Prompts/SessionPromptTab",
-} satisfies Meta<typeof PromptDock>;
+  render: (args) => <PromptDock session={args.session} />,
+  title: "Organisms/Prompts/SessionPromptTab",
+} satisfies Meta<typeof SessionPromptTab>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;

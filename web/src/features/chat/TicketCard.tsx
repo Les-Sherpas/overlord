@@ -24,49 +24,25 @@ import {
   GitPullRequestArrowIcon,
   GitPullRequestIcon,
   LoaderCircleIcon,
-  type LucideIcon,
 } from "lucide-react";
 import { memo, useState } from "react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { type StateLook, StateTag } from "@/components/molecules/StateTag";
 import { UpgradeDialog } from "@/features/upgrade/UpgradeDialog";
 import { TaskChip } from "./TaskChip";
 
-type Tone = "purple" | "ok" | "warn" | "info" | "outline";
-
-const TICKET_BADGE: Readonly<
-  Record<TicketStatus, { readonly tone: Tone; readonly icon: LucideIcon; readonly word: string }>
-> = {
+const TICKET_BADGE: Readonly<Record<TicketStatus, StateLook>> = {
   closed: { icon: CircleCheckIcon, tone: "ok", word: "Closed" },
   draft: { icon: CircleDashedIcon, tone: "outline", word: "No pull request yet" },
   pr: { icon: GitPullRequestArrowIcon, tone: "purple", word: "Pull request open" },
 };
 
-const UPGRADE_BADGE: Readonly<
-  Record<UpgradeBadge, { readonly tone: Tone; readonly icon: LucideIcon; readonly word: string }>
-> = {
+const UPGRADE_BADGE: Readonly<Record<UpgradeBadge, StateLook>> = {
   failed: { icon: CircleAlertIcon, tone: "warn", word: "Upgrade failed" },
   upgrade: { icon: CircleArrowUpIcon, tone: "info", word: "Waiting for an upgrade" },
   upgraded: { icon: CircleCheckIcon, tone: "ok", word: "Upgraded" },
   upgrading: { icon: LoaderCircleIcon, tone: "info", word: "Upgrading" },
 };
-
-function StateBadge({
-  icon: Icon,
-  tone,
-  word,
-}: {
-  readonly icon: LucideIcon;
-  readonly tone: Tone;
-  readonly word: string;
-}) {
-  return (
-    <Badge variant={tone}>
-      <Icon aria-hidden="true" />
-      {word}
-    </Badge>
-  );
-}
 
 /** The pull request, linked to GitHub when its address is known. */
 function PrLink({ pr }: { readonly pr: { readonly number: number; readonly url: string | null } }) {
@@ -107,7 +83,7 @@ function Unknown({ slug, vocab }: { readonly slug: string; readonly vocab: Vocab
       aria-label={`${word(vocab, "ticket", { sentence: true })} ${slug}`}
       className={cn(SHELL, "flex-row flex-wrap items-center gap-2")}
     >
-      <StateBadge icon={CircleHelpIcon} tone="outline" word={`Unknown ${ticket}`} />
+      <StateTag icon={CircleHelpIcon} tone="outline" word={`Unknown ${ticket}`} />
       <code className="font-mono text-xs text-muted-foreground">{slug}</code>
       <span className="text-xs text-muted-foreground">
         {`no ${ticket} by that slug in this ${word(vocab, "workspace")}`}
@@ -134,7 +110,7 @@ export function TicketCardView({
       className={SHELL}
     >
       <header className="flex items-center gap-2">
-        <StateBadge {...TICKET_BADGE[view.status]} />
+        <StateTag {...TICKET_BADGE[view.status]} />
         {view.pr === null ? null : (
           <span className="ml-auto">
             <PrLink pr={view.pr} />
@@ -171,7 +147,7 @@ export function UpgradeCardView({
   return (
     <section aria-label="Upgrade" className={SHELL}>
       <header className="flex flex-wrap items-center gap-2">
-        <StateBadge {...UPGRADE_BADGE[view.badge]} />
+        <StateTag {...UPGRADE_BADGE[view.badge]} />
         <span className="text-xs text-muted-foreground">{view.line}</span>
         {view.action ? button(false) : null}
       </header>

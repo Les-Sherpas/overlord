@@ -4,8 +4,8 @@ import { editable } from "@overlord/core/settings/control";
 import { displayValue } from "@overlord/core/settings/rows";
 import { keyboardOf, useTextField } from "@overlord/core/settings/textField";
 import { useId } from "react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Button } from "@/components/atoms/Button";
+import { Input } from "@/components/atoms/Input";
 
 /**
  * A free value: text, a whole number with its minimum, or a secret setting typed into a masked field and never shown.

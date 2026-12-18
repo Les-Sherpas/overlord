@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import {
   canPromptInstall,
   isIos,
@@ -8,7 +8,7 @@ import {
   subscribeInstallPrompt,
 } from "@/pwa";
 
-const TEXT = "max-w-[75ch] text-muted-foreground text-sm text-pretty";
+const TEXT = "max-w-measure text-muted-foreground text-sm text-pretty";
 
 /**
  * Settings' Install app pane, the one place the app mentions installing: the browser's own install dialog where it

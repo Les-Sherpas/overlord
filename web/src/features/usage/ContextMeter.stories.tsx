@@ -31,7 +31,7 @@ const meta = {
     ),
   ],
   parameters: { docs: { story: { inline: false } }, layout: "padded" },
-  title: "Features/Usage/ContextMeter",
+  title: "Organisms/Usage/ContextMeter",
 } satisfies Meta<typeof ContextMeter>;
 
 export default meta;

@@ -37,7 +37,7 @@ const meta = {
     write: fn(),
   },
   component: PromptControl,
-  title: "Features/Settings/PromptControl",
+  title: "Organisms/Settings/PromptControl",
 } satisfies Meta<typeof PromptControl>;
 
 export default meta;

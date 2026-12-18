@@ -1,9 +1,9 @@
-import type { Snapshot, UserSchedule } from "@overlord/api/client/types.gen";
+import type { UserSchedule } from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { SCHEDULE_ROLES, scheduleRun, userSchedule } from "@overlord/api/testing/schedules";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { fn } from "storybook/test";
 import { withPage } from "../../../.storybook/app";
 import { withDock, withDockFrame } from "../../../.storybook/dock";
@@ -98,35 +98,45 @@ const MINE: readonly UserSchedule[] = [
   }),
 ];
 
-type Args = {
-  readonly snapshot: Snapshot;
-  readonly schedules: readonly UserSchedule[];
-  readonly error?: string | null;
-  readonly open?: string | null;
-};
+type Props = ComponentProps<typeof SchedulesPage>;
 
 /** The page with its view and its open row held in state, as the route holds them in the URL. */
-function Page({ snapshot, schedules, error = null, open = null }: Args) {
-  const [view, setView] = useState(SCHEDULES_VIEW);
-  const [shown, show] = useState<string | null>(open);
+function Held(props: Props) {
+  const [view, setView] = useState(props.view);
+  const [shown, show] = useState(props.panel.shown);
   return (
     <SchedulesPage
-      hrefOf={() => "#"}
-      mine={{ error, retry: fn(), roles: [...SCHEDULE_ROLES], schedules }}
-      now={NOW}
+      {...props}
       onView={setView}
-      open={fn()}
-      panel={{ hrefOf: (id) => `/schedules?schedule=${id}`, show, shown }}
-      project="/test/workspace"
-      snapshot={snapshot}
+      panel={{ ...props.panel, show, shown }}
       view={view}
     />
   );
 }
 
+/** The user's own schedules, as the route reads them, or the error it got. */
+function mine(schedules: readonly UserSchedule[], error: string | null = null): Props["mine"] {
+  return { error, retry: fn(), roles: [...SCHEDULE_ROLES], schedules };
+}
+
+/** The panel showing the row `shown`. */
+function panelAt(shown: string | null): Props["panel"] {
+  return { hrefOf: (id) => `/schedules?schedule=${id}`, show: fn(), shown };
+}
+
 const meta = {
-  args: { schedules: MINE, snapshot: snapshotOf({ ...fixture, crons: SYSTEM }) },
-  component: Page,
+  args: {
+    hrefOf: () => "#",
+    mine: mine(MINE),
+    now: NOW,
+    onView: fn(),
+    open: fn(),
+    panel: panelAt(null),
+    project: "/test/workspace",
+    snapshot: snapshotOf({ ...fixture, crons: SYSTEM }),
+    view: SCHEDULES_VIEW,
+  },
+  component: SchedulesPage,
   decorators: [withPage],
   parameters: {
     api: {
@@ -137,8 +147,9 @@ const meta = {
     },
     layout: "fullscreen",
   },
-  title: "Features/Schedules/SchedulesPage",
-} satisfies Meta<typeof Page>;
+  render: (args) => <Held {...args} />,
+  title: "Pages/Schedules/SchedulesPage",
+} satisfies Meta<typeof SchedulesPage>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -147,33 +158,33 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
 
 /** Nothing of the user's yet: the quiet block with its example and Add schedule, above the System rows. */
-export const Empty: Story = { args: { schedules: [] } };
+export const Empty: Story = { args: { mine: mine([]) } };
 
 /** No row at all: the table's own empty state, with Add schedule. */
 export const NoRows: Story = {
-  args: { schedules: [], snapshot: snapshotOf({ ...fixture, crons: [] }) },
+  args: { mine: mine([]), snapshot: snapshotOf({ ...fixture, crons: [] }) },
 };
 
 /** The user's schedules could not be read: a fault line with Retry; the System rows still draw. */
 export const ListError: Story = {
-  args: { error: "database is locked", schedules: [] },
+  args: { mine: mine([], "database is locked") },
 };
 
 /** A user schedule open as a tab of the right dock. */
 export const UserOpen: Story = {
-  args: { open: "user:morning-digest" },
+  args: { panel: panelAt("user:morning-digest") },
   decorators: [withDockFrame, withDock],
 };
 
 /** An agent's proposal open: Enable first, the note that it waits on the user. */
 export const ProposalOpen: Story = {
-  args: { open: "user:stale-branches" },
+  args: { panel: panelAt("user:stale-branches") },
   decorators: [withDockFrame, withDock],
 };
 
 /** A system row open: read-only, with the way to Settings → Schedules. */
 export const SystemOpen: Story = {
-  args: { open: "system:backup" },
+  args: { panel: panelAt("system:backup") },
   decorators: [withDockFrame, withDock],
 };
 
@@ -181,4 +192,7 @@ export const SystemOpen: Story = {
 export const OnAPhone: Story = { globals: { viewport: { value: "mobile1" } } };
 
 /** The form for a new schedule open in the dock. */
-export const NewOpen: Story = { args: { open: "new" }, decorators: [withDockFrame, withDock] };
+export const NewOpen: Story = {
+  args: { panel: panelAt("new") },
+  decorators: [withDockFrame, withDock],
+};

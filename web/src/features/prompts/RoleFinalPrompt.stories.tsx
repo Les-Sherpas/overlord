@@ -15,7 +15,7 @@ const meta = {
     ),
   ],
   parameters: { api: { "GET /api/roles/worker/assembly": SAMPLE_ASSEMBLY } },
-  title: "Features/Prompts/RoleFinalPrompt",
+  title: "Organisms/Prompts/RoleFinalPrompt",
 } satisfies Meta<typeof RoleFinalPrompt>;
 
 export default meta;

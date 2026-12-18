@@ -1,7 +1,7 @@
 import type { PinView } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
 import { toPending } from "../chat/cite";
-import { isNoteQueued, noteCitation, noteQueueKey, queuedKeys } from "./noteCitation";
+import { noteCitation, noteQueueKey, queuedKeys } from "./noteCitation";
 
 const bare: PinView = {
   cmd: null,
@@ -73,13 +73,11 @@ describe("noteCitation", () => {
 });
 
 describe("a note's queue key", () => {
-  it("tells whether a citation of the note waits, among the composer's", () => {
+  it("is the key the composer lists a waiting citation of the note under", () => {
     const waiting = queuedKeys([
       { ...toPending(noteCitation(bare)), queueKey: noteQueueKey(bare) },
       toPending(noteCitation({ ...bare, id: "Z" })),
     ]);
     expect(waiting).toEqual(["note:H"]);
-    expect(isNoteQueued(new Set(waiting), bare)).toBe(true);
-    expect(isNoteQueued(new Set(waiting), { id: "Z" })).toBe(false);
   });
 });

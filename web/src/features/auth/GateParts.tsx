@@ -6,9 +6,9 @@
 import type { AuthTrouble } from "@overlord/core/auth/trouble";
 import { cn } from "cn";
 import type { ReactNode } from "react";
-import { Alert } from "@/components/ui/alert";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
+import { Alert } from "@/components/atoms/Alert";
+import { Button, buttonVariants } from "@/components/atoms/Button";
+import { Spinner } from "@/components/atoms/Spinner";
 
 /** A full-width action whose label wraps rather than clips under large text on a narrow phone. */
 export const ACTION =

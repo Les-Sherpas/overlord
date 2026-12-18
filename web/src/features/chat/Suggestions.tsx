@@ -2,10 +2,11 @@ import type { FileNotice } from "@overlord/core/chat/FileMention";
 import type { Suggestion } from "@overlord/core/chat/suggestion";
 import { cn } from "cn";
 import { type CSSProperties, Fragment } from "react";
+import { PopoverSurface } from "./PopoverSurface";
 
-/** A completion popup's surface and placement: under or over the line, at the word, full width on a phone. */
-const POPUP =
-  "absolute z-pane-popover max-w-full rounded-lg bg-popover text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 max-sm:left-0! max-sm:w-full";
+/** A completion popup's placement: under or over the line, at the word, full width on a phone. */
+const AT_WORD =
+  "absolute top-(--popup-top) bottom-(--popup-bottom) left-(--popup-left) w-90 max-w-full text-sm max-sm:left-0! max-sm:w-full";
 
 /**
  * Where the completions sit, in px within the box that holds the textarea: their left edge, and either their top (below
@@ -52,14 +53,10 @@ export function Suggestions({
   readonly choose: (item: Suggestion) => void;
 }) {
   return (
-    <div
-      aria-label={label}
-      className={cn(
-        POPUP,
-        "left-(--popup-left) top-(--popup-top) bottom-(--popup-bottom) max-h-64 w-90 overflow-y-auto",
-        anchor === null && "invisible",
-      )}
+    <PopoverSurface
+      className={cn(AT_WORD, "max-h-64 overflow-y-auto", anchor === null && "invisible")}
       id={id}
+      label={label}
       role="listbox"
       style={atAnchor(anchor)}
     >
@@ -96,7 +93,7 @@ export function Suggestions({
           </div>
         </Fragment>
       ))}
-    </div>
+    </PopoverSurface>
   );
 }
 
@@ -109,10 +106,10 @@ export function SuggestionsNotice({
   readonly notice: FileNotice;
 }) {
   return (
-    <div
+    <PopoverSurface
       className={cn(
-        POPUP,
-        "left-(--popup-left) top-(--popup-top) bottom-(--popup-bottom) w-90 px-3 py-2",
+        AT_WORD,
+        "px-3 py-2",
         notice.kind === "error" ? "text-destructive" : "text-muted-foreground",
         anchor === null && "invisible",
       )}
@@ -120,6 +117,6 @@ export function SuggestionsNotice({
       style={atAnchor(anchor)}
     >
       {notice.text}
-    </div>
+    </PopoverSurface>
   );
 }

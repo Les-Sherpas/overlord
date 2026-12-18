@@ -5,8 +5,15 @@ import { SUMMARY_SPLIT_KEY } from "@overlord/core/sessions/summarySplit";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect, useState } from "react";
 import { expect, fn, userEvent, within } from "storybook/test";
+import { HeaderEdgeContext } from "@/components/organisms/PageHeader";
+import { BlockersButton } from "@/features/blockers/BlockersButton";
+import { BLOCKERS } from "@/features/blockers/fixtures";
+import { DockToggle } from "@/features/dock/DockToggle";
+import { NotifyBell } from "@/features/notify/Bell";
+import { QuestionsButton } from "@/features/questions/QuestionsButton";
 import { withPage } from "../../../.storybook/app";
 import { withDock, withDockFrame } from "../../../.storybook/dock";
+import { HISTORY, LINKS_BY_SLUG, LONG_HISTORY, taskLink, withRuns } from "./fixtures";
 import { TICKETS_VIEW, TicketsPage } from "./TicketsPage";
 
 /** The fixture's own clock, so every "ago" is stable. */
@@ -20,7 +27,7 @@ function Page({
 }: {
   readonly snapshot: Snapshot;
   /** The ticket whose panel opens first, by slug. */
-  readonly initial?: string;
+  readonly initial?: string | undefined;
 }) {
   const [view, setView] = useState(TICKETS_VIEW);
   const [shown, setShown] = useState<string | null>(initial ?? null);
@@ -79,120 +86,21 @@ function LivePage() {
   );
 }
 
-/** `fix-login`'s history, the shape `GET /api/tickets/{slug}/history` answers: newest first, milestones and summmary
- * revisions with the patch that made them. */
-const HISTORY = {
-  entries: [
-    {
-      at: "2027-01-15T08:00:05Z",
-      data: {
-        patch: {
-          add: [
-            "Reproduced the bounce on a fresh session; the guard runs before the cookie is parsed.",
-          ],
-          del: ["Read the router and the session cookie path."],
-        },
-        progress: [0.42, 0.68],
-        status: "implementing",
-      },
-      id: 9,
-      kind: "summary",
-      text: "Reproduced the bounce on a fresh session; the guard runs before the cookie is parsed.",
-      tier: "milestone",
-    },
-    {
-      at: "2027-01-15T08:00:04Z",
-      by: "Ann",
-      detail:
-        "Moved the check after the cookie is parsed, and wrote a test for the redirect loop. Next: the CI run, then the merge ticket.",
-      id: 8,
-      kind: "note",
-      text: "Guard moved after the cookie parse; a test now pins the loop.",
-      tier: "milestone",
-    },
-    {
-      at: "2027-01-15T07:59:30Z",
-      data: { on: "the main session", kind: "main", target: "" },
-      id: 7,
-      kind: "unblocked",
-      text: "No longer waiting on the main session: Lead answered.",
-      tier: "routine",
-    },
-    {
-      at: "2027-01-15T07:58:02Z",
-      data: { on: "the main session", kind: "main", target: "" },
-      id: 6,
-      kind: "blocked",
-      text: "Waiting on the main session.",
-      tier: "milestone",
-    },
-    {
-      at: "2027-01-15T07:57:40Z",
-      data: { pr: 889, repo: "acme/app" },
-      id: 5,
-      kind: "pr_opened",
-      text: "acme/app #889 opened.",
-      tier: "milestone",
-    },
-    {
-      at: "2027-01-14T16:20:00Z",
-      data: { pr: 889, repo: "acme/app" },
-      id: 4,
-      kind: "merge_ticket",
-      text: "Merge requested for acme/app #889.",
-      tier: "routine",
-    },
-    {
-      at: "2027-01-14T16:18:00Z",
-      data: { pr: 887, repo: "acme/app" },
-      id: 3,
-      kind: "pr_merged",
-      text: "acme/app #887 merged.",
-      tier: "milestone",
-    },
-    {
-      at: "2027-01-13T09:12:00Z",
-      by: "Ann",
-      id: 2,
-      kind: "note",
-      text: "Route and handler read; the bounce only shows on a fresh session.",
-      tier: "milestone",
-    },
-    {
-      at: "2027-01-13T09:00:00Z",
-      id: 1,
-      kind: "created",
-      text: "Task created.",
-      tier: "milestone",
-    },
-  ],
-  head: 9,
-  next_before: null,
-};
-
-/** The long history: four days, so the list scrolls back to its first entry. */
-const LONG_HISTORY = {
-  ...HISTORY,
-  entries: [
-    ...HISTORY.entries,
-    ...Array.from({ length: 18 }, (_, i) => ({
-      at: `2027-01-${String(12 - Math.floor(i / 6)).padStart(2, "0")}T${String(20 - (i % 6)).padStart(2, "0")}:10:00Z`,
-      by: "Ann",
-      id: 100 + i,
-      kind: i % 3 === 0 ? "summary" : "note",
-      text:
-        i % 3 === 0
-          ? `Summary revision ${i + 1}: the guard test is written, the CI run still pending.`
-          : `Milestone ${i + 1}: read another part of the auth path and wrote the case down.`,
-      tier: i % 4 === 0 ? "routine" : "milestone",
-    })),
-  ],
-  head: 140,
-};
-
 const meta = {
-  args: { snapshot: SNAPSHOT },
-  component: Page,
+  args: {
+    hrefOf: () => "#",
+    hrefOfTicket: () => "#",
+    now: NOW,
+    onView: fn(),
+    open: fn(),
+    project: "/test/workspace",
+    readAt: NOW,
+    show: fn(),
+    shown: null,
+    snapshot: SNAPSHOT,
+    view: TICKETS_VIEW,
+  },
+  component: TicketsPage,
   decorators: [withDockFrame, withPage, withDock],
   parameters: {
     api: {
@@ -204,8 +112,10 @@ const meta = {
     },
     layout: "fullscreen",
   },
-  title: "Features/Sessions/TicketsPage",
-} satisfies Meta<typeof Page>;
+  // The view and the open panel live in the URL on the route: the story holds them in state, `shown` its first panel.
+  render: ({ shown, snapshot }) => <Page initial={shown ?? undefined} snapshot={snapshot} />,
+  title: "Pages/Sessions/TicketsPage",
+} satisfies Meta<typeof TicketsPage>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -219,6 +129,32 @@ export const ClosedShown: Story = {
     const canvas = within(canvasElement);
     await userEvent.click(canvas.getByRole("button", { name: /^Closed tasks/u }));
     await expect(canvas.getByText("Tidy the log rotation")).toBeTruthy();
+  },
+};
+
+/** The header bar as the shell draws it: the toolbar, then Questions, Blockers and the dock's button at its edge. */
+export const WithHeaderEdge: Story = {
+  decorators: [
+    (Story) => (
+      <HeaderEdgeContext
+        value={{
+          bell: <NotifyBell variant="header" />,
+          blockers: <BlockersButton />,
+          dockToggle: <DockToggle />,
+          questions: <QuestionsButton />,
+        }}
+      >
+        <Story />
+      </HeaderEdgeContext>
+    ),
+  ],
+  parameters: {
+    api: {
+      ...meta.parameters.api,
+      "GET /api/approvals": { approvals: [] },
+      "GET /api/node-approvals": { approvals: [] },
+      "GET /api/snapshot": { ...fixture, blockers: BLOCKERS },
+    },
   },
 };
 
@@ -330,6 +266,8 @@ const DEE_ASK = {
   html: '<form><p>Which tone for the release notes?</p><label><input type="radio" name="tone" value="warm" checked> Warm</label><label><input type="radio" name="tone" value="plain"> Plain</label></form>',
   id: 2,
   session: "Dee",
+  slug: "asks",
+  urgent: null,
 };
 
 const ACTIVITY_SNAPSHOT: Snapshot = snapshotOf({
@@ -382,7 +320,7 @@ export const HeldTicketsKeepTheirLastState: Story = {
 
 /** A parked ticket's panel: its last state, as of when and before it parked, under what it waits on. */
 export const ParkedTicketPanel: Story = {
-  args: { initial: "docs-sweep", snapshot: HELD_SNAPSHOT },
+  args: { shown: "docs-sweep", snapshot: HELD_SNAPSHOT },
   play: async ({ canvasElement }) => {
     const panel = await within(canvasElement).findByRole("region", { name: "Sweep the README" });
     await expect(panel.textContent).toMatch(/before it parked/u);
@@ -394,131 +332,6 @@ export const Dark: Story = { globals: { theme: "dark" } };
 
 /** The same page on a phone. */
 export const OnAPhone: Story = { globals: { viewport: { value: "mobile1" } } };
-
-const NO_CHECKS = { fail: [], head: null, ignored: 0, pass: 0, pending: 0, runs: [] };
-
-/** Epoch seconds a few minutes before the story opens, so a running check's time reads as it would live. */
-const NOW_S = Math.floor(Date.now() / 1000);
-
-/**
- * `checks` with one run per check it counts: `pass` passed, `pending` running (the last `queued` of them not started),
- * each failed one; running ones started 4m ago and usually take 9m.
- */
-function withRuns(checks: {
-  readonly pass: number;
-  readonly pending: number;
-  readonly fail: readonly {
-    readonly name: string;
-    readonly step: string | null;
-    readonly url: string;
-    readonly log: string | null;
-  }[];
-  readonly queued?: number;
-}) {
-  const queued = checks.queued ?? 0;
-  const runs = [
-    ...Array.from({ length: checks.pass }, (_, i) => ({
-      finished: NOW_S - 120,
-      name: `check-${i + 1}`,
-      started: NOW_S - 400,
-      state: "passed",
-      usual: null,
-    })),
-    ...checks.fail.map((f) => ({
-      finished: NOW_S - 60,
-      name: f.name,
-      started: NOW_S - 300,
-      state: "failed",
-      usual: null,
-    })),
-    ...Array.from({ length: checks.pending }, (_, i) => {
-      const waits = i >= checks.pending - queued;
-      return {
-        finished: null,
-        name: `job-${i + 1}`,
-        started: waits ? null : NOW_S - 250 + i * 30,
-        state: waits ? "queued" : "running",
-        usual: 540,
-      };
-    }),
-  ];
-  return { ...NO_CHECKS, ...checks, runs };
-}
-
-/** A link of `repo` (owner/name), open with no slot unless `over` says otherwise. */
-function taskLink(link: number, repo: string, over: Record<string, unknown> = {}) {
-  const pr = over.pr === undefined ? 1000 + link : (over.pr as number | null);
-  return {
-    base: "main",
-    branch: `feat/item-${link}`,
-    checks: NO_CHECKS,
-    link,
-    merge_sha: null,
-    pr,
-    repo,
-    review: null,
-    slot: null,
-    slot_state: null,
-    state: "open",
-    url: pr === null ? null : `https://github.com/${repo}/pull/${pr}`,
-    ...over,
-  };
-}
-
-/**
- * The PR column's links, one ticket each: a pending branch with its slot ordered, two repositories at once (one CI
- * failed, one running), an open pull request whose checks passed over its called slot, a merged one, and none planned.
- */
-const LINKS_BY_SLUG: Readonly<Record<string, unknown[]>> = {
-  "cache-bust": [
-    taskLink(21, "les-sherpas/overlord", {
-      pr: null,
-      slot: 86,
-      slot_state: "ordered",
-      state: "pending",
-    }),
-  ],
-  "docs-sweep": [
-    taskLink(22, "les-sherpas/overlord", {
-      checks: withRuns({
-        fail: [
-          {
-            log: null,
-            name: "lint",
-            step: "biome",
-            url: "https://ci.example/9",
-          },
-        ],
-        pass: 8,
-        pending: 0,
-      }),
-      pr: 1080,
-      review: "waiting for a reviewer",
-      slot: 87,
-      slot_state: "preparing",
-    }),
-    taskLink(23, "acme/web", {
-      checks: withRuns({ fail: [], pass: 4, pending: 3, queued: 1 }),
-      pr: 412,
-    }),
-  ],
-  "fix-login": [
-    taskLink(24, "les-sherpas/overlord", {
-      checks: { ...withRuns({ fail: [], pass: 12, pending: 0 }), ignored: 2 },
-      pr: 1077,
-      review: "approved (6df827f)",
-      slot: 88,
-      slot_state: "called",
-    }),
-  ],
-  "tidy-logs": [
-    taskLink(25, "les-sherpas/overlord", {
-      checks: withRuns({ fail: [], pass: 14, pending: 0 }),
-      pr: 1076,
-      state: "merged",
-    }),
-  ],
-};
 
 /** A ticket with no pull request planned, drawn beside the four the fixture has. */
 const NO_PR = {
@@ -810,7 +623,7 @@ export const StatusColumnOnAPhone: Story = {
 
 /** A ticket's pull requests in its panel: two repositories, one with a failed check and its step. */
 export const TicketPanelPullRequests: Story = {
-  args: { initial: "docs-sweep", snapshot: LINKS_SNAPSHOT },
+  args: { shown: "docs-sweep", snapshot: LINKS_SNAPSHOT },
   play: async ({ canvasElement }) => {
     const panel = await within(canvasElement).findByRole("region", { name: "Pull requests" });
     await expect(within(panel).getByRole("link", { name: /^overlord #1080/u })).toBeTruthy();
@@ -820,7 +633,7 @@ export const TicketPanelPullRequests: Story = {
 
 /** A closed ticket whose every pull request merged: the panel says so. */
 export const TicketPanelAllMerged: Story = {
-  args: { initial: "tidy-logs", snapshot: LINKS_SNAPSHOT },
+  args: { shown: "tidy-logs", snapshot: LINKS_SNAPSHOT },
 };
 
 /** A watcher summary far longer than its cell. */
@@ -909,7 +722,7 @@ export const LongTitleOnAPhone: Story = {
  * table's right from its top, never stacked under the list.
  */
 export const TicketPanelOpen: Story = {
-  args: { initial: "fix-login" },
+  args: { shown: "fix-login" },
   parameters: {
     api: {
       "GET /api/artifacts": [
@@ -953,62 +766,16 @@ function panelWith(state: Record<string, unknown> | null): Story {
   );
   return {
     args: {
-      initial: "fix-login",
+      shown: "fix-login",
       snapshot: snapshotOf({ ...fixture, table: { ...fixture.table, subjects } }),
     },
   };
 }
 
-/** A dense one-paragraph note, as sessions wrote them: paragraphs and wrapping, no syntax shown in the row. */
-export const TicketPanelDenseNote: Story = panelWith({
-  summary:
-    "Cutover prep done earlier; C1 PRs handled (#157 merged, #593 rebased/force-pushed). #593's merge call was briefly re-called then revoked, and the orchestrator clarified the base moved.",
-});
-
-/** A structured note: headline, bullets, code, a link and a hash with no break point. */
-export const TicketPanelStructuredNote: Story = panelWith({
-  summary:
-    "## Woodpecker cutover prepared\n\n- **State**: #157 merged, #593 rebased and force-pushed.\n- **Verified**: `just check` green on `4f9c2d1a7b3e`; [PR #593](https://github.com/Les-Sherpas/overlord/pull/593).\n- **Blocked** on the orchestrator: merge call revoked.\n\n1. Wait for the call.\n2. Rebase, gate, merge.\n\n```sh\njust web-gate\n```\n\nhttps://example.com/a/very/long/url/with/no/break/points/at/all/0123456789abcdef0123456789abcdef0123456789abcdef",
-});
-
-/** An empty note leaves no gap. */
-export const TicketPanelEmptyNote: Story = panelWith({ summary: "" });
-
-/** High confidence: a narrow band around the progress. */
-export const TicketPanelHighConfidence: Story = panelWith({
-  confidence: { reason: "The turns name the file and the failing test.", value: 0.95 },
-  progress: 0.6,
-});
-
-/** Low confidence: a wide band; the info icon opens from the keyboard with its reason. */
-export const TicketPanelLowConfidence: Story = {
-  ...panelWith({
-    confidence: { reason: "The turns say little about what is left.", value: 0.25 },
-    progress: 0.5,
-  }),
-  play: async ({ canvasElement }) => {
-    const icon = within(canvasElement).getByRole("button", { name: "Why this confidence" });
-    icon.focus();
-    await userEvent.keyboard("{Enter}");
-    await expect(
-      await within(document.body).findByText(/say little about what is left/u),
-    ).toBeTruthy();
-  },
-};
-
-/** The watcher's last error, as a danger card; the ticket whose watcher failed. */
-export const TicketPanelWithError: Story = {
-  args: { initial: "cache-bust" },
-  play: async ({ canvasElement }) => {
-    const panel = await within(canvasElement).findByRole("complementary", { name: "Side panel" });
-    await expect((await within(panel).findByRole("alert")).textContent).toContain("429 overloaded");
-  },
-};
-
 /** A ticket whose watcher never wrote a state because every call fails: its panel says so, with the last failure. */
 export const WatcherFailingBeforeAnyState: Story = {
   args: {
-    initial: "fix-login",
+    shown: "fix-login",
     snapshot: snapshotOf({
       ...fixture,
       table: {
@@ -1039,7 +806,7 @@ export const WatcherFailingBeforeAnyState: Story = {
 
 /** A ticket's history in its panel: milestones and summary revisions newest first, a patch one click away. */
 export const TicketPanelHistory: Story = {
-  args: { initial: "fix-login" },
+  args: { shown: "fix-login" },
   play: async ({ canvasElement }) => {
     const panel = await within(canvasElement).findByRole("complementary", { name: "Side panel" });
     const list = await within(panel).findByRole("region", { name: /History/u });
@@ -1051,7 +818,7 @@ export const TicketPanelHistory: Story = {
 
 /** A long history, scrolled to the reader's first entry. */
 export const TicketPanelHistoryStart: Story = {
-  args: { initial: "fix-login" },
+  args: { shown: "fix-login" },
   parameters: {
     api: { "GET /api/tickets/fix-login/history": LONG_HISTORY },
   },
@@ -1070,7 +837,7 @@ const LIVE_FIXTURE = { ...LONG_HISTORY, entries: [...LONG_HISTORY.entries] };
 
 /** A reader scrolled down while an entry arrives: they keep their place and read the "new entry" pill. */
 export const TicketPanelHistoryLiveEntry: Story = {
-  args: { initial: "fix-login" },
+  args: { shown: "fix-login" },
   parameters: {
     api: { "GET /api/tickets/fix-login/history": LIVE_FIXTURE },
   },
@@ -1089,13 +856,13 @@ export const TicketPanelHistoryLiveEntry: Story = {
 
 /** The history in the dark. */
 export const TicketPanelHistoryDark: Story = {
-  args: { initial: "fix-login" },
+  args: { shown: "fix-login" },
   globals: { theme: "dark" },
 };
 
 /** The history docked at its narrowest: the time column moves into the meta line. */
 export const TicketPanelHistoryNarrow: Story = {
-  args: { initial: "fix-login" },
+  args: { shown: "fix-login" },
   globals: { viewport: { value: "mobile1" } },
 };
 
@@ -1118,7 +885,7 @@ const SPLIT_SNAPSHOT: Snapshot = snapshotOf({
 
 /** The split stories open on the summary's own height: no height a story before chose. */
 const splitStory = {
-  args: { initial: "fix-login", snapshot: SPLIT_SNAPSHOT },
+  args: { shown: "fix-login", snapshot: SPLIT_SNAPSHOT },
   beforeEach: () => window.localStorage.removeItem(SUMMARY_SPLIT_KEY),
   parameters: { api: { "GET /api/tickets/fix-login/history": LONG_HISTORY } },
 } satisfies Story;
@@ -1187,16 +954,7 @@ export const TicketPanelNarrow: Story = {
 
 /** The panel on a phone, in the dock's sheet. */
 export const TicketPanelOpenOnAPhone: Story = {
-  args: { initial: "fix-login" },
-  globals: { viewport: { value: "mobile1" } },
-};
-
-/** The panel docked narrow with the experimental progress flag off: no progress bar, nothing left in its place. */
-export const TicketPanelProgressOff: Story = {
-  args: {
-    initial: "fix-login",
-    snapshot: snapshotOf({ ...fixture, sections: { ...fixture.sections, progress: false } }),
-  },
+  args: { shown: "fix-login" },
   globals: { viewport: { value: "mobile1" } },
 };
 
@@ -1252,7 +1010,7 @@ const NODE_SNAPSHOT: Snapshot = snapshotOf({
 /** Node sessions: each wears its node's badge beside its task's title, a parked one `node asleep`; the open panel says
  * where its session runs and its node's last load. */
 export const NodeSessions: Story = {
-  args: { initial: "cache-bust", snapshot: NODE_SNAPSHOT },
+  args: { shown: "cache-bust", snapshot: NODE_SNAPSHOT },
   play: async ({ canvasElement }) => {
     const panel = await within(canvasElement).findByRole("region", {
       name: "Bust the asset cache",

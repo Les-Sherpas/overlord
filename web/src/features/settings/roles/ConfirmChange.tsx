@@ -9,8 +9,10 @@ import {
   sessionsText,
 } from "@overlord/core/prompts/roles";
 import { useId, useState } from "react";
-import { Callout } from "@/components/panel/Callout";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { Fact } from "@/components/atoms/Fact";
+import { Input } from "@/components/atoms/Input";
+import { Callout } from "@/components/molecules/Callout";
 import {
   Dialog,
   DialogContent,
@@ -18,17 +20,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-
-function Fact({ term, children }: { readonly term: string; readonly children: React.ReactNode }) {
-  return (
-    <div className="contents">
-      <dt className="text-muted-foreground text-xs leading-5">{term}</dt>
-      <dd className="min-w-0 text-pretty text-sm">{children}</dd>
-    </div>
-  );
-}
+} from "@/components/molecules/Dialog";
 
 function idList(ids: readonly string[]): string {
   return ids.length === 0 ? "none" : ids.join(", ");
@@ -89,10 +81,10 @@ export function ConfirmChange({
             </Callout>
           )}
           <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2">
-            <Fact term="Roles">
+            <Fact split={true} label="Roles">
               {roles.length === 0 ? "No role's prompt changes." : namedRoles(roles, titles)}
             </Fact>
-            <Fact term="Sessions">
+            <Fact split={true} label="Sessions">
               {sessionsText(blast)}
               {blast.sessions.toldNow.length === 0 ? null : (
                 <span className="block text-muted-foreground text-xs">
@@ -100,11 +92,11 @@ export function ConfirmChange({
                 </span>
               )}
             </Fact>
-            <Fact term="Rules">
+            <Fact split={true} label="Rules">
               changed: {idList(rules.changed)} · added: {idList(rules.added)} · removed:{" "}
               {idList(rules.removed)}
             </Fact>
-            <Fact term="Checks">
+            <Fact split={true} label="Checks">
               {blast.problems.length === 0 ? (
                 "No problem in any role's prompt."
               ) : (

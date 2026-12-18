@@ -29,8 +29,8 @@ import {
 import { agoOrDay, fullDateTime, msOf } from "@overlord/core/time";
 import { cn } from "cn";
 import { useState } from "react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
 import { useChangeFlow } from "./ChangeFlow";
 
 /** A diff of two texts, its kept lines folded away from the changes; "Same as now" when they do not differ. */
@@ -116,8 +116,7 @@ function EntryList({
               aria-pressed={current}
               className={cn(
                 "flex w-full flex-col items-start gap-0.5 px-3 py-2 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
-                current &&
-                  "bg-sidebar-accent shadow-[inset_2px_0_0_var(--primary)] hover:bg-sidebar-accent",
+                current && "bg-sidebar-accent shadow-active-bar hover:bg-sidebar-accent",
               )}
               onClick={() => onPick(revision.rev)}
               type="button"

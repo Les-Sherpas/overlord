@@ -55,7 +55,7 @@ describe("the web table", () => {
   it("groups a feature by its directory and the rest by their first directory", () => {
     expect(webUnitOf("/w/web/src/features/chat/ui/Row.tsx")).toBe("src/features/chat");
     expect(webUnitOf("/w/web/src/features/chat/fold.ts")).toBe("src/features/chat");
-    expect(webUnitOf("/w/web/src/components/ui/button.tsx")).toBe("src/components");
+    expect(webUnitOf("/w/web/src/components/atoms/Button.tsx")).toBe("src/components");
     expect(webUnitOf("/w/web/src/pwa.ts")).toBe("src/pwa.ts");
     expect(webUnitOf("/w/web/../packages/core/src/chat/fold.ts")).toBe("packages/core/chat");
     expect(webUnitOf("/w/packages/api/src/auth.ts")).toBe("packages/api/auth.ts");

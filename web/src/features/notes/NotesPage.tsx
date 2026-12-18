@@ -4,12 +4,13 @@ import type { PanelLink } from "@overlord/core/panel/context";
 import { word } from "@overlord/core/vocab";
 import { NotebookPenIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { PageHeader } from "@/components/page/PageHeader";
-import { WorkspacePage } from "@/features/asks/WorkspacePage";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
+import { EmptyState } from "@/components/molecules/EmptyState";
+import { FeatureOff } from "@/components/organisms/FeatureOff";
+import { PageHeader } from "@/components/organisms/PageHeader";
 import { useDock } from "@/features/dock/DockProvider";
-import { TableEmpty } from "@/features/table/TableEmpty";
-import { DonePins } from "./Done";
-import { EMPTY } from "./MarkDone";
+import { WorkspacePage } from "@/features/workspace/WorkspacePage";
+import { DonePins } from "./DonePins";
 import { Pinned } from "./Pinned";
 
 /**
@@ -38,23 +39,26 @@ export function NotesPage({
   if (!notes.on) {
     const pinned = word(vocab, "pinned", { many: true, sentence: true });
     body = (
-      <TableEmpty
+      <FeatureOff
         description={`Show them again with "Show ${pinned}" in the Panel section of the settings.`}
         icon={<NotebookPenIcon />}
+        hrefOf={hrefOf}
+        open={open}
+        settings={{ search: { project, section: "panel" }, to: "/settings" }}
         title="Notes are off"
       />
     );
   } else if (notes.open === null) {
     body = (
-      <p className={EMPTY} role="alert">
+      <ErrorLine className="py-2" muted>
         Can't read the notes right now.
-      </p>
+      </ErrorLine>
     );
   } else {
     body = (
       <div className="flex w-full max-w-3xl min-w-0 flex-col gap-2">
         {notes.open.length === 0 ? (
-          <TableEmpty
+          <EmptyState
             description={`Notes and documents the ${word(vocab, "main-session")} pins for you appear here, the most urgent on top.`}
             icon={<NotebookPenIcon />}
             title="Nothing to keep in mind"

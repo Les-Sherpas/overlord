@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import { useDock } from "@/features/dock/DockProvider";
-import { withDock, withDockFrame } from "../../../.storybook/dock";
+import { withDock, withDockFrame, withDockTab } from "../../../.storybook/dock";
 import { FilePanel } from "./FilePanel";
 
 /** A file overlordd would answer with: its kind, its body, and whether the view is cut. */
@@ -117,11 +117,7 @@ const withServed: Decorator = (Story, { args, parameters }) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return (
     <QueryClientProvider client={queryClient}>
-      <div
-        className={parameters.host === "page" ? "h-screen w-full" : "h-[36rem] w-[40rem] border"}
-      >
-        <Story />
-      </div>
+      <Story />
     </QueryClientProvider>
   );
 };
@@ -132,9 +128,9 @@ const meta = {
     path: "/Users/octocat/.local/state/overlord/shared/merge-graph-research.md",
   },
   component: FilePanel,
-  decorators: [withServed, withDock],
+  decorators: [withDockTab, withServed, withDock],
   parameters: { docs: { story: { inline: false } }, layout: "fullscreen" },
-  title: "Features/Files/FilePanel",
+  title: "Organisms/Files/FilePanel",
 } satisfies Meta<typeof FilePanel>;
 
 export default meta;

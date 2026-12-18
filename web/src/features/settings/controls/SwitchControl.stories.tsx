@@ -13,7 +13,7 @@ const ROW = settingRow({
 const meta = {
   args: { disabled: false, landed: 0, reset: null, row: ROW, write: fn() },
   component: SwitchControl,
-  title: "Features/Settings/SwitchControl",
+  title: "Molecules/Settings/SwitchControl",
 } satisfies Meta<typeof SwitchControl>;
 
 export default meta;

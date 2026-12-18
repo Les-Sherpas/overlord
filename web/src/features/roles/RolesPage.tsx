@@ -5,10 +5,10 @@ import { boardSlots, type RoleRow, roleRows } from "@overlord/core/roles/rows";
 import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { BriefcaseBusinessIcon } from "lucide-react";
-import { PageHeader } from "@/components/page/PageHeader";
-import { WorkspacePage } from "@/features/asks/WorkspacePage";
-import type { AttentionTone } from "@/features/table/rows";
+import { PageHeader } from "@/components/organisms/PageHeader";
+import type { AttentionTone } from "@/features/table/BodyRow";
 import { useDataTable } from "@/features/table/useDataTable";
+import { WorkspacePage } from "@/features/workspace/WorkspacePage";
 import { roleColumns } from "./columns";
 import { SlotBoard } from "./SlotBoard";
 

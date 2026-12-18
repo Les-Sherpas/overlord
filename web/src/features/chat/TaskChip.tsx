@@ -1,6 +1,8 @@
 import type { ChipTask } from "@overlord/core/chat/tasks";
 import { Link, useSearch } from "@tanstack/react-router";
+import { cn } from "cn";
 import { ListTodoIcon } from "lucide-react";
+import { CHIP_INK, chipTone } from "./chipTone";
 
 /**
  * A task a message or a card names, as an inline chip: its title then its id (none for a task from before ids).
@@ -10,7 +12,11 @@ export function TaskChip({ task }: { readonly task: ChipTask }) {
   const { project } = useSearch({ strict: false });
   return (
     <Link
-      className="inline rounded-md bg-accent px-1.5 py-px text-accent-foreground ring-1 ring-accent-border ring-inset [box-decoration-break:clone] hover:ring-primary/50 focus-visible:outline-2 focus-visible:outline-ring"
+      className={cn(
+        "inline rounded-md px-1.5 py-px [box-decoration-break:clone] hover:ring-primary/50 focus-visible:outline-2 focus-visible:outline-ring",
+        chipTone({ tone: "accent" }),
+        CHIP_INK.accent,
+      )}
       search={{ ...(project === undefined ? {} : { project }), task: task.slug }}
       title={`Open ${task.slug}'s panel`}
       to="/tasks"

@@ -18,7 +18,7 @@ const meta = {
       </div>
     ),
   ],
-  title: "Features/Reading/ReadingSection",
+  title: "Organisms/Reading/ReadingSection",
 } satisfies Meta<typeof ReadingSection>;
 
 export default meta;

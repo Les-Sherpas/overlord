@@ -1,7 +1,8 @@
 import { type Catalog, type RefRange, SPACER } from "@overlord/core/chat/chips";
 import { cn } from "cn";
 import type { RefObject } from "react";
-import { chipTone } from "./Chip";
+import { chipLook } from "./Chip";
+import { CHIP_INK, chipTone } from "./chipTone";
 import { COMPOSER_TEXT } from "./text";
 
 /**
@@ -27,15 +28,14 @@ export function RefCards({
   const parts: React.ReactNode[] = [];
   let at = 0;
   refs.forEach((r, index) => {
-    const tone = chipTone(r.chip, catalog);
-    const Icon = tone.icon;
+    const look = chipLook(r.chip, catalog);
+    const Icon = look.icon;
     parts.push(text.slice(at, r.start));
     parts.push(
       <mark
         className={cn(
           "relative rounded-sm text-transparent [box-decoration-break:clone]",
-          tone.fill,
-          tone.frame,
+          chipTone({ frame: "halo", tone: look.tone }),
         )}
         data-chip={r.chip.kind}
         key={r.start}
@@ -48,7 +48,7 @@ export function RefCards({
           {SPACER}
           <Icon
             aria-hidden="true"
-            className={cn("absolute top-1/2 left-0 size-3 -translate-y-1/2", tone.ink)}
+            className={cn("absolute top-1/2 left-0 size-3 -translate-y-1/2", CHIP_INK[look.tone])}
           />
         </span>
         {text.slice(r.start + SPACER.length, r.end)}

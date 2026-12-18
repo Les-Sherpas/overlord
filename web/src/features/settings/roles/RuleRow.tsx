@@ -13,9 +13,9 @@ import {
 } from "@overlord/core/prompts/roles";
 import { cn } from "cn";
 import { type ReactNode, useState } from "react";
-import { Callout } from "@/components/panel/Callout";
-import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
+import { Button } from "@/components/atoms/Button";
+import { Switch } from "@/components/atoms/Switch";
+import { Callout } from "@/components/molecules/Callout";
 import { RuleHistory } from "./PartHistory";
 import { DraftMoved, type Readers, SharedPanel, useField } from "./partFields";
 import { RuleFields } from "./RuleFields";

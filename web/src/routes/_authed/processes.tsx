@@ -5,7 +5,7 @@ import { fallbacksOf } from "@overlord/core/processes/fallbacks";
 import { viewSearch } from "@overlord/core/table/view";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { QueryWait } from "@/components/RouteError";
+import { QueryWait } from "@/components/organisms/RouteError";
 import { PROCESSES_VIEW, ProcessesPage } from "@/features/processes/ProcessesPage";
 import { useCancelProcess, useForceProcess, useUntrackProcess } from "@/features/processes/verbs";
 import { useTableRoute } from "@/features/table/route";

@@ -5,13 +5,15 @@ import { queuedImages, type Sent } from "@overlord/core/chat/outbox";
 import { plainTaskRefs } from "@overlord/core/chat/tasks";
 import { MOTION_DURATION_S, MOTION_EASE_MOVE, MOTION_FAST_S } from "@overlord/core/tokens/motion";
 import { cn } from "cn";
-import { ImageIcon, InfoIcon, ListEndIcon, Loader2Icon, SquareIcon, XIcon } from "lucide-react";
+import { ImageIcon, InfoIcon, ListEndIcon, SquareIcon, XIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState } from "react";
-import { ImageStrip, numbered } from "@/components/ImageThumb";
-import { AnimatedItem, AnimatedList } from "@/components/ui/animated-list";
-import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AnimatedItem, AnimatedList } from "@/components/atoms/AnimatedList";
+import { Button } from "@/components/atoms/Button";
+import { sectionHeading } from "@/components/atoms/SectionHeading";
+import { Spinner } from "@/components/atoms/Spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
+import { ImageStrip, numbered } from "@/components/organisms/ImageThumb";
 import { useReducedMotion } from "@/lib/motion";
 import { postFailure } from "@/lib/notify";
 
@@ -156,7 +158,12 @@ export function Queued({
             aria-label="Queued messages"
             className="mx-auto mb-2 flex w-full max-w-(--measure) min-w-0 flex-col overflow-hidden rounded-md border border-border bg-card"
           >
-            <div className="flex items-center gap-1.5 border-b border-border-faint px-2.25 py-1.25 text-(length:--text-2xs) font-semibold tracking-[0.08em] text-muted-foreground uppercase">
+            <div
+              className={cn(
+                "flex items-center gap-1.5 border-b border-border-faint px-2.25 py-1.25",
+                sectionHeading({ size: "2xs", tracking: "wide" }),
+              )}
+            >
               <ListEndIcon aria-hidden="true" className="size-3" />
               <span>Queue</span>
               <span className="tabular-nums">{rows.length}</span>
@@ -309,7 +316,7 @@ function QueueRow({
           </Button>
         </span>
       ) : row.state === "sending" ? (
-        <Loader2Icon aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+        <Spinner aria-hidden="true" className="size-3.5 shrink-0" />
       ) : (
         <span className="flex shrink-0 items-center max-md:ml-auto">
           <StopAndSend busy={busy} disabled={pending !== null} head={head} onDeliver={onDeliver} />
@@ -392,7 +399,7 @@ function StopAndSend({
           }
         >
           {busy ? (
-            <Loader2Icon aria-hidden="true" className="animate-spin" />
+            <Spinner aria-hidden="true" />
           ) : (
             <SquareIcon aria-hidden="true" className={armed ? "fill-current" : undefined} />
           )}

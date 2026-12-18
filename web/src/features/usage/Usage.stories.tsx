@@ -76,7 +76,7 @@ const meta = {
     docs: { story: { inline: false } },
     layout: "padded",
   },
-  title: "Features/Usage/Usage",
+  title: "Organisms/Usage/Usage",
 } satisfies Meta<typeof Usage>;
 
 export default meta;

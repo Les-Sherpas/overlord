@@ -38,6 +38,20 @@ export const lightColors: readonly TokenGroup[] = [
   },
   { values: { ring: "rgb(10 110 125)" } },
   {
+    comment:
+      "Hover and tinted fills derived from the palette; declared per theme so they recompute from that theme's colours.",
+    values: {
+      "secondary-hover": "color-mix(in oklch, var(--secondary), var(--foreground) 5%)",
+      "muted-hover": "color-mix(in oklch, var(--muted), var(--foreground) 5%)",
+      "primary-tint": "oklch(from var(--primary) 0.93 calc(c * 0.4) h)",
+      "primary-tint-hover": "oklch(from var(--primary) 0.88 calc(c * 0.5) h)",
+    },
+  },
+  {
+    comment: "The veil behind a dialog or a phone sheet.",
+    values: { scrim: "rgb(22 26 33 / 0.4)" },
+  },
+  {
     values: {
       ok: "rgb(30 110 50)",
       "ok-soft": "rgb(222 241 226)",
@@ -112,6 +126,16 @@ code sits on a faint inset. Outside the chat, prose links and code keep the app'
 /** The same layout with the semantic layer swapped; what it does not name keeps its light value. */
 export const darkColors: readonly TokenGroup[] = [
   {
+    comment:
+      "Hover and tinted fills derived from the palette; declared per theme so they recompute from that theme's colours.",
+    values: {
+      "secondary-hover": "color-mix(in oklch, var(--secondary), var(--foreground) 5%)",
+      "muted-hover": "color-mix(in oklch, var(--muted), var(--foreground) 5%)",
+      "primary-tint": "oklch(from var(--primary) 0.3 calc(c * 0.4) h)",
+      "primary-tint-hover": "oklch(from var(--primary) 0.35 calc(c * 0.5) h)",
+    },
+  },
+  {
     values: {
       background: "rgb(14 16 20)",
       foreground: "rgb(212 217 225)",
@@ -140,6 +164,7 @@ export const darkColors: readonly TokenGroup[] = [
       input: "rgb(44 49 58)",
       field: "rgb(110 120 135)",
       ring: "rgb(94 202 216)",
+      scrim: "rgb(0 0 0 / 0.6)",
     },
   },
   {

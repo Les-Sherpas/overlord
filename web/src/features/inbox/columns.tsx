@@ -1,105 +1,24 @@
-import type { TableTicket, Todo } from "@overlord/api/client/types.gen";
+import type { TableTicket } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
 import type { RowHooks } from "@overlord/core/inbox/marks";
 import type { TodoRow } from "@overlord/core/inbox/rows";
-import {
-  agedFrom,
-  ageTitle,
-  askedWord,
-  COMMITTED_TITLES,
-  dateTime,
-  dueOf,
-} from "@overlord/core/inbox/todoAge";
+import { agedFrom } from "@overlord/core/inbox/todoAge";
 import { MESSAGE_STATE_LABELS, type MessageState } from "@overlord/core/messages/rows";
 import { sourceLabel } from "@overlord/core/sources";
-import { agoOrDay, msOf, spanShort } from "@overlord/core/time";
+import { msOf } from "@overlord/core/time";
 import { stateWord, word } from "@overlord/core/vocab";
 import { cn } from "cn";
-import { CornerDownRightIcon, HandshakeIcon } from "lucide-react";
-import { SourceMark, SourceMarks } from "@/components/SourceMark";
-import { Badge } from "@/components/ui/badge";
-import { useIsMobile } from "@/components/ui/use-mobile";
-import { StatusBadge } from "@/features/sessions/StatusBadge";
+import { CornerDownRightIcon } from "lucide-react";
+import { SourceMark, SourceMarks } from "@/components/molecules/SourceMark";
+import { StatusBadge } from "@/components/molecules/StatusBadge";
 import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import { followInApp, type InAppLink } from "@/lib/links";
-import { LevelPicker, StatePicker } from "./pickers";
+import { CommittedBadge } from "./CommittedBadge";
+import { LevelPicker } from "./LevelPicker";
+import { StatePicker } from "./StatePicker";
 import { TodoActions } from "./TodoActions";
-
-/**
- * A todo the user committed to: they accepted what its sender asked of them, or said themself they would do it. `narrow` draws it
- * as its mark alone once the title cell it sits in (the `@container/title` around it) is narrower than 24rem, so it
- * never pushes past its column; its word stays for a screen reader and its tooltip says it.
- */
-export function CommittedBadge({
-  commitment,
-  narrow = false,
-}: {
-  readonly commitment: NonNullable<Todo["commitment"]>;
-  readonly narrow?: boolean;
-}) {
-  return (
-    <Badge
-      className={narrow ? "@max-sm/title:px-1.5" : undefined}
-      title={`Committed: ${COMMITTED_TITLES[commitment]}`}
-      variant="accent"
-    >
-      <HandshakeIcon aria-hidden="true" data-icon="inline-start" />
-      <span className={narrow ? "@max-sm/title:sr-only" : undefined}>Committed</span>
-    </Badge>
-  );
-}
-
-/**
- * A todo's age wherever it shows (the Inbox's Age column, its panel, the Brief): when it was requested, the message it
- * rests on, never when overdue or the scout recorded it; `2h ago` under a week and `30 Oct` past it. With `verb` (the
- * panel, the Brief) it says who: `asked 3d ago`, `you said 3d ago` for a commitment the user made themself. A todo resting
- * on no dated message says when it was added instead (`added 2h ago`). An open commitment with a deadline says when it
- * is due (`due tomorrow`), and an overdue one stands out in the destructive triplet (`overdue 2d`); with `verb` its
- * request's age follows. The exact instants and the channel are in its tooltip.
- */
-export function TodoAge({
-  todo,
-  now,
-  verb = false,
-}: {
-  readonly todo: Todo;
-  readonly now: number;
-  readonly verb?: boolean;
-}) {
-  const title = ageTitle(todo);
-  const phone = useIsMobile();
-  const from = msOf(agedFrom(todo));
-  // A phone's second line has room for the age alone: `3d`, not `asked 3d ago`.
-  const since = phone && !verb ? spanShort(Math.max(0, now - from)) : agoOrDay(from, now);
-  const age = (
-    <span className="text-xs text-muted-foreground tabular-nums" title={title}>
-      {verb ? (todo.cited_ts === null ? `added ${since}` : `${askedWord(todo)} ${since}`) : since}
-    </span>
-  );
-  const due = dueOf(todo, now);
-  if (due === null || todo.due_ts === null) {
-    return age;
-  }
-  const dueTitle = `Due ${dateTime(todo.due_ts)}. ${title}`;
-  const deadline = due.overdue ? (
-    <Badge className="tabular-nums" title={dueTitle} variant="destructive">
-      {due.text}
-    </Badge>
-  ) : (
-    <span className="text-xs text-foreground tabular-nums" title={dueTitle}>
-      {due.text}
-    </span>
-  );
-  return verb ? (
-    <>
-      {deadline}
-      {age}
-    </>
-  ) : (
-    deadline
-  );
-}
+import { TodoAge } from "./TodoAge";
 
 /** The channels a todo came from: their marks, and their names once the column is wide enough. */
 function SourceCell({ channels }: { readonly channels: TodoRow["channels"] }) {
@@ -140,7 +59,7 @@ function TitleCell({ todo }: { readonly todo: TodoRow["todo"] }) {
           // one left edge whether the todo is seen or not.
           <span
             aria-hidden="true"
-            className="absolute top-[0.5lh] -left-2.5 size-1.5 -translate-y-1/2 rounded-[1px] bg-primary max-md:-left-2"
+            className="absolute top-[0.5lh] -left-2.5 size-1.5 -translate-y-1/2 rounded-xs bg-primary max-md:-left-2"
             title="Not seen yet"
           />
         ) : null}

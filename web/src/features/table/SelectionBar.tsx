@@ -6,8 +6,8 @@ import {
 } from "@overlord/core/tokens/motion";
 import { AnimatePresence, m } from "motion/react";
 import type { ReactNode } from "react";
-import { Button } from "@/components/ui/button";
-import { Count } from "@/components/ui/count";
+import { Button } from "@/components/atoms/Button";
+import { Count } from "@/components/atoms/Count";
 
 /** What the floating selection bar says and offers while rows are checked. */
 export type SelectionBarState = {

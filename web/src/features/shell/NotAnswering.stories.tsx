@@ -14,7 +14,7 @@ const meta = {
     ),
   ],
   parameters: { docs: { story: { inline: false } }, layout: "padded" },
-  title: "Features/Shell/NotAnswering",
+  title: "Organisms/Shell/NotAnswering",
 } satisfies Meta<typeof NotAnswering>;
 
 export default meta;

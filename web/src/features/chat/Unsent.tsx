@@ -1,6 +1,6 @@
 import type { Sent } from "@overlord/core/chat/outbox";
 import { cn } from "cn";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import { Message } from "./Message";
 
 /**

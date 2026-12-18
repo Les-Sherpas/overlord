@@ -48,7 +48,7 @@ const meta = {
     docs: { story: { height: "40rem", inline: false } },
     layout: "fullscreen",
   },
-  title: "Features/Chat/TreeDialog",
+  title: "Organisms/Chat/TreeDialog",
 } satisfies Meta<typeof TreeDialog>;
 
 export default meta;

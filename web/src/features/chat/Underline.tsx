@@ -7,8 +7,8 @@ import {
 import { cn } from "cn";
 import { InfoIcon, PlayIcon, TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { Kbd } from "@/components/atoms/Kbd";
 import { DELIVERY_ICONS } from "./ActionButton";
-import { HintKey } from "./ComposerHint";
 import { INVERT } from "./keys";
 
 const LINE = "flex min-w-0 items-center gap-2 px-1 pt-1.5 text-xs text-muted-foreground";
@@ -101,8 +101,10 @@ export function Underline({
                 <span className="pointer-coarse:hidden">Enter </span>
                 <span className="hidden pointer-coarse:inline">Sending </span>
                 <b className="font-semibold text-foreground">
-                  <span className="pointer-fine:@max-[540px]:hidden">{DELIVERY_SAID[route]}</span>
-                  <span className="hidden pointer-fine:@max-[540px]:inline">
+                  <span className="pointer-fine:@max-composer-narrow:hidden">
+                    {DELIVERY_SAID[route]}
+                  </span>
+                  <span className="hidden pointer-fine:@max-composer-narrow:inline">
                     {DELIVERY_SHORT[route]}
                   </span>
                 </b>
@@ -116,7 +118,7 @@ export function Underline({
       {notice !== null ? null : (
         <span
           className={cn(
-            "flex shrink-0 items-center gap-1 text-subtle-foreground @max-[540px]:hidden",
+            "flex shrink-0 items-center gap-1 text-subtle-foreground @max-composer-narrow:hidden",
             // A running turn's sentence says where Enter goes; its key legend waits until the line has room for both.
             route !== null && "@max-[736px]:hidden",
           )}
@@ -125,9 +127,9 @@ export function Underline({
             idleKeys
           ) : (
             <>
-              <HintKey>{INVERT}Enter</HintKey>{" "}
+              <Kbd variant="hint">{INVERT}Enter</Kbd>{" "}
               {route === "queue" ? "steers instead" : "queues instead"}
-              <span aria-hidden="true">·</span> <HintKey>Esc</HintKey> twice stops
+              <span aria-hidden="true">·</span> <Kbd variant="hint">Esc</Kbd> twice stops
             </>
           )}
         </span>

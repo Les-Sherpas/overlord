@@ -3,9 +3,9 @@ import type { AttachedImage } from "@overlord/core/chat/useAttachedImages";
 import { sizeWords } from "@overlord/core/files/size";
 import { cn } from "cn";
 import { FileIcon, FileVideoIcon, RotateCwIcon, XIcon } from "lucide-react";
-import { ViewableImage } from "@/components/ImageViewer";
-import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
+import { Button } from "@/components/atoms/Button";
+import { Spinner } from "@/components/atoms/Spinner";
+import { ViewableImage } from "@/components/molecules/ImageViewer";
 
 /** The files a paste, a drop or the picker carries: images ride in the prompt, any other file is uploaded. */
 export function splitFiles(files: readonly File[]): { images: File[]; others: File[] } {

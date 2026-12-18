@@ -1,9 +1,9 @@
-import type { Decorator, Meta, StoryObj } from "@storybook/react-vite";
+import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect } from "react";
 import { expect, within } from "storybook/test";
 import { useDock } from "@/features/dock/DockProvider";
 import { NEVER_ANSWERED } from "../../../.storybook/app";
-import { withDock, withDockFrame } from "../../../.storybook/dock";
+import { withDock, withDockFrame, withDockTab } from "../../../.storybook/dock";
 import { ArtifactPanel } from "./ArtifactPanel";
 
 const ID = "art-k3j9x2qd";
@@ -56,27 +56,12 @@ function served(state: State, src = PAGE) {
   };
 }
 
-/**
- * A tab body's box: the dock's default column (384px) is the narrowest it is drawn in, a sheet on a tablet 30rem. With
- * `parameters.host: "page"` the story draws the whole window, the dock beside a page.
- */
-const column: Decorator = (Story, { parameters }) =>
-  parameters.host === "page" ? (
-    <div className="flex h-screen w-full flex-col">
-      <Story />
-    </div>
-  ) : (
-    <div className="flex h-[36rem] w-96 flex-col border">
-      <Story />
-    </div>
-  );
-
 const meta = {
   args: { artifactId: ID, project: "/test/workspace" },
   component: ArtifactPanel,
-  decorators: [column, withDock],
+  decorators: [withDockTab, withDock],
   parameters: { api: served("open"), docs: { story: { inline: false } }, layout: "fullscreen" },
-  title: "Features/Artifacts/ArtifactPanel",
+  title: "Organisms/Artifacts/ArtifactPanel",
 } satisfies Meta<typeof ArtifactPanel>;
 
 export default meta;

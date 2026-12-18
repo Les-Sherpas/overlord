@@ -1,8 +1,8 @@
 import { defaultCatAt, MAX_CATS, type RosterCat } from "@spare-cycles/cats";
 import { PlusIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
+import { Button } from "@/components/atoms/Button";
+import { Input } from "@/components/atoms/Input";
+import { Switch } from "@/components/atoms/Switch";
 import { resetCatsRoster, setCats, setCatsRoster, useCats, useCatsRoster } from "./store";
 
 /** The longest name tag the package draws. */
@@ -33,7 +33,10 @@ export function CatsSection() {
       <div className="flex items-start justify-between gap-4 py-1">
         <div className="flex min-w-0 flex-col gap-0.5">
           <span className="font-medium">Cats along the bottom</span>
-          <p className="max-w-[32rem] text-pretty text-muted-foreground text-sm" id="cats-desc">
+          <p
+            className="max-w-measure-hint text-pretty text-muted-foreground text-sm"
+            id="cats-desc"
+          >
             Pixel-art cats walk the bottom of every page, in this browser only.
           </p>
         </div>

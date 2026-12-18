@@ -16,21 +16,14 @@ import {
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { agoPast, clockTime, MINUTE_MS, msOf } from "@overlord/core/time";
 import { useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
 import { useState } from "react";
-import { Callout } from "@/components/panel/Callout";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { LIST_ITEM, PART_HEADING, ROW_LIST } from "./Row";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
+import { SectionHeading } from "@/components/atoms/SectionHeading";
+import { StatusDot } from "@/components/atoms/StatusDot";
+import { Callout } from "@/components/molecules/Callout";
+import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
+import { LIST_ITEM, ROW_LIST } from "./Row";
 
 /** Each password manager's name as its maker writes it; a capability this page does not know reads as sent. */
 const PROVIDER_NAMES: Readonly<Record<string, string>> = {
@@ -78,7 +71,7 @@ function GrantRow({
           <span className="text-muted-foreground text-xs">on {grant.node_name}</span>
         </span>
         {/* The agent's own words: they may hold a path or a URL with no break in it. */}
-        <span className="max-w-[65ch] text-pretty wrap-anywhere">{grant.reason}</span>
+        <span className="max-w-measure text-pretty wrap-anywhere">{grant.reason}</span>
         <span className="text-muted-foreground text-xs">
           Asked by <span className="font-mono">{grant.session}</span>
           {" · "}opened {agoPast(msOf(grant.opened_ts), now)}
@@ -109,13 +102,7 @@ function GrantRow({
 function OnlineMark({ online }: { readonly online: boolean }) {
   return (
     <span className="inline-flex items-center gap-1.5 font-normal text-muted-foreground text-xs">
-      <span
-        aria-hidden="true"
-        className={cn(
-          "inline-flex size-2 shrink-0 rounded-full",
-          online ? "bg-ok-core" : "border border-subtle-foreground",
-        )}
-      />
+      <StatusDot tone={online ? "ok" : "hollow"} />
       {online ? "Online" : "Offline"}
     </span>
   );
@@ -148,7 +135,7 @@ function ReleaseLine({ node }: { readonly node: VaultNodeView }) {
       </span>
       {upgrade?.state === "failed" ? (
         // The node's own words: a URL or a path may have no break in it.
-        <span className="max-w-[65ch] text-pretty text-warn wrap-anywhere">
+        <span className="max-w-measure text-pretty text-warn wrap-anywhere">
           Could not move to {upgrade.version}: {upgrade.detail ?? "no detail"}. It takes no session
           and tries again on its next connection.
         </span>
@@ -181,15 +168,15 @@ function NodeRow({ node }: { readonly node: VaultNodeView }) {
   );
 }
 
-const NOTE = "max-w-[65ch] px-1 text-pretty text-muted-foreground text-sm";
+const NOTE = "max-w-measure px-1 text-pretty text-muted-foreground text-sm";
 
 /** Each node with its vaults, and how a node comes to offer one while none does. */
 function NodesSection({ nodes }: { readonly nodes: readonly VaultNodeView[] }) {
   return (
     <section aria-labelledby="vault-nodes" className="flex flex-col gap-2">
-      <h3 className={PART_HEADING} id="vault-nodes">
+      <SectionHeading as="h3" className="px-1" size="2xs" tracking="wide" id="vault-nodes">
         Nodes
-      </h3>
+      </SectionHeading>
       {nodes.length === 0 ? (
         <p className={NOTE}>No node is enrolled yet.</p>
       ) : (
@@ -224,33 +211,26 @@ function RevokeDialog({
 }) {
   const provider = grant === null ? "" : providerName(grant.provider);
   return (
-    <AlertDialog onOpenChange={onOpenChange} open={open}>
-      <AlertDialogContent size="sm">
-        <AlertDialogHeader>
-          <AlertDialogTitle>
-            Revoke the {provider} grant on {grant?.node_name}?
-          </AlertDialogTitle>
-          <AlertDialogDescription>
-            {grant?.node_name} drops its {provider} session now, and no agent can use this grant any
-            more. An agent that needs it again asks again, and you approve again with Touch ID.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <Button
-            onClick={() => {
-              if (grant !== null) {
-                onRevoke(grant.grant);
-              }
-              onOpenChange(false);
-            }}
-            variant="destructive"
-          >
-            Revoke
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmDialog
+      confirmLabel="Revoke"
+      description={
+        <>
+          {grant?.node_name} drops its {provider} session now, and no agent can use this grant any
+          more. An agent that needs it again asks again, and you approve again with Touch ID.
+        </>
+      }
+      destructive
+      onConfirm={() => {
+        if (grant !== null) {
+          onRevoke(grant.grant);
+        }
+        onOpenChange(false);
+      }}
+      onOpenChange={onOpenChange}
+      open={open}
+      size="sm"
+      title={`Revoke the ${provider} grant on ${grant?.node_name}?`}
+    />
   );
 }
 
@@ -263,7 +243,7 @@ export function VaultPane() {
   const data = vault.data;
   return (
     <div className="flex flex-col gap-4">
-      <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
+      <p className="max-w-measure text-pretty text-muted-foreground text-sm">
         An agent asks for a vault with <code className="font-mono">credential_grant</code>, for 1 to
         6 hours, and you approve it with Touch ID on the Mac node. The node signs in and keeps the
         session; agents get the values they use, never the password.
@@ -289,9 +269,9 @@ export function VaultPane() {
       ) : (
         <>
           <section aria-labelledby="vault-grants" className="flex flex-col gap-2">
-            <h3 className={PART_HEADING} id="vault-grants">
+            <SectionHeading as="h3" className="px-1" size="2xs" tracking="wide" id="vault-grants">
               Open grants
-            </h3>
+            </SectionHeading>
             {data.grants.length === 0 ? (
               <p className={NOTE}>
                 No grant is open. One opens when you approve an agent's ask on a Mac node, and

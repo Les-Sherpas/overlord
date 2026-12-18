@@ -40,8 +40,8 @@ import {
   VaultIcon,
 } from "lucide-react";
 import { type KeyboardEvent, type Ref, useContext } from "react";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-import { Kbd } from "@/components/ui/kbd";
+import { Kbd } from "@/components/atoms/Kbd";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/molecules/InputGroup";
 
 /** Each section's icon, by the section's id in the URL. */
 const ICONS: Readonly<Record<string, LucideIcon>> = {
@@ -101,7 +101,7 @@ function Entry({
       className={cn(
         "flex h-8 w-full items-center gap-2.5 rounded-sm px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-11",
         current &&
-          "bg-sidebar-accent font-medium text-sidebar-accent-foreground rounded-l-none shadow-[inset_2px_0_0_var(--primary)] hover:bg-sidebar-accent",
+          "bg-sidebar-accent font-medium text-sidebar-accent-foreground rounded-l-none shadow-active-bar hover:bg-sidebar-accent",
       )}
       onClick={onPick}
       type="button"
@@ -130,7 +130,7 @@ function Entry({
 
 function GroupLabel({ children }: { readonly children: string }) {
   return (
-    <p className="px-2 pt-3 pb-1 font-semibold text-subtle-foreground text-2xs uppercase tracking-[0.08em] before:text-primary before:content-['#_'_/_'']">
+    <p className="px-2 pt-3 pb-1 font-semibold text-subtle-foreground text-2xs uppercase tracking-caps before:text-primary before:content-['#_'_/_'']">
       {children}
     </p>
   );

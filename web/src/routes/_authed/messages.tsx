@@ -8,7 +8,7 @@ import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { readView, type View, writeView } from "@overlord/core/table/view";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
-import { QueryWait } from "@/components/RouteError";
+import { QueryWait } from "@/components/organisms/RouteError";
 import { InboxPage } from "@/features/inbox/InboxPage";
 import { TodosOff } from "@/features/inbox/TodosOff";
 import { usePanelSearch } from "@/features/table/panelRoute";
@@ -60,7 +60,15 @@ function Messages() {
     return <QueryWait query={snapshot} />;
   }
   if (!on) {
-    return <TodosOff project={project} vigie={snapshot.data.vigie} vocab={snapshot.data.vocab} />;
+    return (
+      <TodosOff
+        hrefOf={table.hrefOf}
+        open={table.open}
+        project={project}
+        vigie={snapshot.data.vigie}
+        vocab={snapshot.data.vocab}
+      />
+    );
   }
   return (
     <InboxPage

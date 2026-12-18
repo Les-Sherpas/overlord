@@ -15,14 +15,15 @@ import { type Outcome, titleOf } from "@overlord/core/setup/steps";
 import { word } from "@overlord/core/vocab";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Loader2, Shuffle } from "lucide-react";
+import { Shuffle } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef } from "react";
-import { ErrorLine } from "@/components/ErrorLine";
-import { PageHeader } from "@/components/page/PageHeader";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Button } from "@/components/atoms/Button";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
+import { Input } from "@/components/atoms/Input";
+import { Spinner } from "@/components/atoms/Spinner";
+import { Field } from "@/components/molecules/Field";
+import { PageHeader } from "@/components/organisms/PageHeader";
 import { ConfigureStep } from "./ConfigureStep";
-import { Field } from "./Field";
 import { ModelPart } from "./ModelPart";
 
 type SetupSearch = { readonly project: string };
@@ -207,10 +208,7 @@ function SetupForm({
           >
             {creating ? (
               <>
-                <Loader2
-                  aria-hidden
-                  className="size-4 shrink-0 animate-spin motion-reduce:animate-none"
-                />
+                <Spinner aria-hidden="true" className="shrink-0" />
                 <span>
                   {elapsed < SLOW_S
                     ? `Starting the ${main}; this can take a minute.`

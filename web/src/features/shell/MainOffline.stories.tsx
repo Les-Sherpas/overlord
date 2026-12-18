@@ -19,7 +19,7 @@ const meta = {
     ),
   ],
   parameters: { layout: "padded" },
-  title: "Features/Shell/MainOffline",
+  title: "Organisms/Shell/MainOffline",
 } satisfies Meta<typeof MainOffline>;
 
 export default meta;

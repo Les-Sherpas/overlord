@@ -13,7 +13,7 @@ import {
   ComboboxItem,
   ComboboxList,
   useComboboxAnchor,
-} from "@/components/ui/combobox";
+} from "@/components/organisms/Combobox";
 
 /**
  * An allowlist: its chats as chips, each with its ✕; typing searches the source's other chats, read by overlordd

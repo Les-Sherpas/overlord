@@ -9,14 +9,14 @@ import { settingsQuery } from "@overlord/api/settings/query";
 import { tokenChoices, tokenValue } from "@overlord/core/plugins/marketplaceToken";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
+} from "@/components/atoms/Select";
 
 /** The token select: no token, or one of the stored secrets; `current` stays listed once its secret is unset. */
 export function TokenSelect({

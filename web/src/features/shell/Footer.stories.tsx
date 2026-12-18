@@ -2,7 +2,7 @@ import type { UpgradeStatus } from "@overlord/api/client/types.gen";
 import { StreamStateContext } from "@overlord/api/shell/useChangeStream";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { fn } from "storybook/test";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { Footer } from "./Footer";
 
 const PROJECT = "/test/workspace";
@@ -32,39 +32,32 @@ const AVAILABLE: UpgradeStatus = {
 const CURRENT: UpgradeStatus = { ...AVAILABLE, state: "current", target: null };
 
 /**
- * overlordd's cell as the shell draws it, under a stream down since `lostSince`: at the left end of the footer strip,
- * or as the last row of a phone's rail sheet.
+ * overlordd's cell as the shell draws it, under a stream down since `parameters.lostSince`: at the left end of the
+ * footer strip, or as the last row of a phone's rail sheet.
  */
-function Placed({
-  variant,
-  lostSince = null,
-}: {
-  readonly variant: "strip" | "sheet";
-  readonly lostSince?: number | null;
-}) {
-  return (
-    <StreamStateContext.Provider value={{ lostSince }}>
-      <SidebarProvider className="min-h-96 items-end">
-        {variant === "strip" ? (
-          <footer className="box-border flex h-7 w-full items-stretch border-t bg-sidebar px-2 text-xs text-muted-foreground">
-            <Footer onSettings={fn()} />
-          </footer>
-        ) : (
-          <div className="w-72 bg-sidebar p-2">
-            <Footer onSettings={fn()} variant="sheet" />
-          </div>
-        )}
-      </SidebarProvider>
-    </StreamStateContext.Provider>
-  );
-}
-
 const meta = {
-  args: { variant: "strip" },
-  component: Placed,
+  args: { onSettings: fn(), variant: "strip" },
+  component: Footer,
+  decorators: [
+    (Story, { args, parameters }) => (
+      <StreamStateContext.Provider value={{ lostSince: parameters.lostSince ?? null }}>
+        <SidebarProvider className="min-h-96 items-end">
+          {args.variant === "sheet" ? (
+            <div className="w-72 bg-sidebar p-2">
+              <Story />
+            </div>
+          ) : (
+            <footer className="box-border flex h-7 w-full items-stretch border-t bg-sidebar px-2 text-xs text-muted-foreground">
+              <Story />
+            </footer>
+          )}
+        </SidebarProvider>
+      </StreamStateContext.Provider>
+    ),
+  ],
   parameters: { docs: { story: { inline: false } }, layout: "fullscreen" },
-  title: "Features/Shell/Footer",
-} satisfies Meta<typeof Placed>;
+  title: "Organisms/Shell/Footer",
+} satisfies Meta<typeof Footer>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -94,8 +87,7 @@ export const Failed: Story = {
 };
 
 export const NotAnswering: Story = {
-  args: { lostSince: Date.now() - 5 * 60_000 },
-  parameters: { api: { "GET /api/upgrade": CURRENT } },
+  parameters: { api: { "GET /api/upgrade": CURRENT }, lostSince: Date.now() - 5 * 60_000 },
 };
 
 /** A phone's rail sheet: the cell becomes the sheet's last row. */

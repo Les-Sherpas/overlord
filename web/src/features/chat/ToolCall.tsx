@@ -4,8 +4,8 @@ import { IrcNamesContext, recipientOf } from "@overlord/core/chat/ircNames";
 import { cn } from "cn";
 import { CircleXIcon, WrenchIcon } from "lucide-react";
 import { memo, use } from "react";
-import { ImageStrip, numbered } from "@/components/ImageThumb";
-import { Spinner } from "@/components/ui/spinner";
+import { Spinner } from "@/components/atoms/Spinner";
+import { ImageStrip, numbered } from "@/components/organisms/ImageThumb";
 import { EventLine } from "./EventLine";
 import { IrcLine } from "./IrcLine";
 

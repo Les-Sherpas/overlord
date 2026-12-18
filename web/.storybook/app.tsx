@@ -17,7 +17,7 @@ import {
 } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { fn } from "storybook/test";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
 
 /** The instant pure components are drawn at, so a story's times never drift. */
 export const NOW: number = Date.parse("2026-11-27T09:00:00Z");

@@ -16,8 +16,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { ThemeProvider } from "next-themes";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SidebarProvider } from "@/components/ui/sidebar";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { TooltipProvider } from "@/components/atoms/Tooltip";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { composerDrafts } from "@/features/chat/drafts";
 import { pageKey } from "@/lib/keys";
 import { FakeEventSource } from "@/test/fakeEventSource";

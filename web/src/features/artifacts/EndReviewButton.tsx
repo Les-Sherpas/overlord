@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 
 /** How long the first press stays armed before the button goes back to "End review". */
 export const END_REVIEW_CONFIRM_MS = 4000;

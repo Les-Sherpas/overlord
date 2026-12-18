@@ -24,8 +24,8 @@ import {
   Undo2Icon,
 } from "lucide-react";
 import { type Ref, useId } from "react";
-import { SourceMarks } from "@/components/SourceMark";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { DockRow } from "@/components/atoms/DockRow";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -33,18 +33,21 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { useIsMobile } from "@/components/ui/use-mobile";
-import { DockRow } from "@/features/dock/DockRow";
-import { StatusBadge } from "@/features/sessions/StatusBadge";
-import { Fact } from "@/features/table/panelParts";
+} from "@/components/atoms/DropdownMenu";
+import { Fact } from "@/components/atoms/Fact";
+import { SourceMarks } from "@/components/molecules/SourceMark";
+import { StatusBadge } from "@/components/molecules/StatusBadge";
 import { useFocusedRef } from "@/lib/focusedRef";
 import { followInApp, type InAppLink } from "@/lib/links";
-import { PhoneMore, PrimaryPair, Tip } from "./actionGroups";
-import { CommittedBadge, TodoAge } from "./columns";
-import { FollowupList } from "./followups";
-import { LevelPicker, StatePicker } from "./pickers";
+import { useIsMobile } from "@/lib/useIsMobile";
+import { PhoneMore, PrimaryPair } from "./ActionGroups";
+import { CommittedBadge } from "./CommittedBadge";
+import { FollowupList } from "./FollowupList";
+import { LevelPicker } from "./LevelPicker";
+import { StatePicker } from "./StatePicker";
+import { Tip } from "./Tip";
 import { TodoActions } from "./TodoActions";
+import { TodoAge } from "./TodoAge";
 
 /** An instant as the reader's locale writes a date and a time. */
 const DATE_TIME = new Intl.DateTimeFormat(LOCALE, { dateStyle: "medium", timeStyle: "short" });

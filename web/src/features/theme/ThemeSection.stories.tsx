@@ -25,7 +25,7 @@ const meta = {
       </div>
     ),
   ],
-  title: "Features/Theme/ThemeSection",
+  title: "Organisms/Theme/ThemeSection",
 } satisfies Meta<typeof ThemeSection>;
 
 export default meta;

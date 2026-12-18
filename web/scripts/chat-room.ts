@@ -114,8 +114,16 @@ async function keyboardUp(page: Page): Promise<string[]> {
 const QUESTIONS_WAITING = 4;
 
 const CASES: readonly Case[] = [
-  { sizes: PHONES, story: "features-shell-home--on-a-phone-everything-at-once", touch: true },
-  { sizes: DESKS, story: "features-shell-home--at-the-desk-everything-at-once", touch: false },
+  {
+    sizes: PHONES,
+    story: "pages-chat-sessionchat--home-on-a-phone-everything-at-once",
+    touch: true,
+  },
+  {
+    sizes: DESKS,
+    story: "pages-chat-sessionchat--home-at-the-desk-everything-at-once",
+    touch: false,
+  },
 ];
 
 /** What the page measures of the thread and the message box, in CSS pixels. */

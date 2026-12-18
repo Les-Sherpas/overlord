@@ -1,5 +1,5 @@
 import { Maximize2Icon, Minimize2Icon } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import { useDock } from "./DockProvider";
 
 /**

@@ -1,9 +1,9 @@
 import { useMimicSignIn } from "@overlord/core/usage/accounts";
 import { useId, useState } from "react";
-import { ErrorLine } from "@/components/ErrorLine";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Button } from "@/components/atoms/Button";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
+import { Input } from "@/components/atoms/Input";
+import { Label } from "@/components/atoms/Label";
 import { openLoginTab } from "@/lib/loginTab";
 
 /**
@@ -28,7 +28,7 @@ export function ConnectClaudeAccount({ project }: { readonly project: string }) 
         <h3 className="font-medium" id={headingId}>
           Connect your Claude account
         </h3>
-        <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
+        <p className="max-w-measure text-pretty text-muted-foreground text-sm">
           Mimic answers, but has no Claude account to make model calls with. Sign in to one in a new
           tab; the page ends on a code to paste here.
         </p>

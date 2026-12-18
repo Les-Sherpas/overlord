@@ -16,10 +16,10 @@ import { ArrowDownIcon, ArrowUpIcon, ArrowUpToLineIcon, MessagesSquareIcon } fro
 import { AnimatePresence, m } from "motion/react";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Button } from "@/components/atoms/Button";
+import { Skeleton } from "@/components/atoms/Skeleton";
+import { EmptyState } from "@/components/molecules/EmptyState";
 import { useReading } from "@/features/reading/reading";
-import { TableEmpty } from "@/features/table/TableEmpty";
 import { scrollBehavior } from "@/lib/motion";
 import { ActionCard } from "./ActionCard";
 import { CiteSelection } from "./CiteSelection";
@@ -409,7 +409,7 @@ export function Transcript({
                 <Skeleton className="h-16 w-3/5" />
               </div>
             ) : blank ? (
-              <TableEmpty
+              <EmptyState
                 description={empty}
                 icon={<MessagesSquareIcon aria-hidden />}
                 title="No messages yet"

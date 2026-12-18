@@ -1,6 +1,5 @@
 import type { ScheduleRole, UserSchedule } from "@overlord/api/client/types.gen";
 import { modelsQuery } from "@overlord/api/models";
-import { groupModels, modelName } from "@overlord/core/models";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { formatRun, SCHEDULE_ZONE } from "@overlord/core/schedules/cron";
 import { TITLE_MAX } from "@overlord/core/schedules/form";
@@ -8,47 +7,15 @@ import { type ScheduleFormState, useScheduleForm } from "@overlord/core/schedule
 import { capitalise } from "@overlord/core/text";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
-import { type ReactNode, useId } from "react";
-import { Callout } from "@/components/panel/Callout";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Spinner } from "@/components/ui/spinner";
-import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
-
-/** The select's value for "the role's default model". */
-const DEFAULT_MODEL = "default";
-
-function Field({
-  label,
-  htmlFor,
-  help,
-  children,
-}: {
-  readonly label: string;
-  readonly htmlFor?: string;
-  readonly help?: ReactNode;
-  readonly children: ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <label className="font-mono text-foreground text-xs" htmlFor={htmlFor}>
-        {label}
-      </label>
-      {children}
-      {help === undefined ? null : <p className="text-muted-foreground text-2xs">{help}</p>}
-    </div>
-  );
-}
+import { useId } from "react";
+import { Button } from "@/components/atoms/Button";
+import { Input } from "@/components/atoms/Input";
+import { Spinner } from "@/components/atoms/Spinner";
+import { Switch } from "@/components/atoms/Switch";
+import { Textarea } from "@/components/atoms/Textarea";
+import { Callout } from "@/components/molecules/Callout";
+import { Field } from "@/components/molecules/Field";
+import { ModelPicker } from "@/components/organisms/ModelPicker";
 
 /** The two roles as bordered rows of one radio group, each with what it does. */
 function RoleField({
@@ -88,61 +55,6 @@ function RoleField({
         </label>
       ))}
     </fieldset>
-  );
-}
-
-function ModelField({
-  id,
-  value,
-  fallback,
-  onChange,
-}: {
-  readonly id: string;
-  readonly value: string | null;
-  /** The role's default model, said in the first choice. */
-  readonly fallback: string;
-  readonly onChange: (model: string | null) => void;
-}) {
-  const models = useQuery(modelsQuery);
-  const listed = models.data?.models ?? [];
-  const groups = groupModels(
-    value === null || listed.includes(value) ? listed : [value, ...listed],
-  );
-  const first = `Default model (${fallback})`;
-  const items = [
-    { label: first, value: DEFAULT_MODEL },
-    ...groups.flatMap((g) => g.items.map((m) => ({ label: modelName(m), value: m }))),
-  ];
-  return (
-    <Select
-      items={items}
-      onValueChange={(next) => {
-        if (typeof next === "string") {
-          onChange(next === DEFAULT_MODEL ? null : next);
-        }
-      }}
-      value={value ?? DEFAULT_MODEL}
-    >
-      <SelectTrigger className="w-full font-mono text-xs" id={id}>
-        <SelectValue className="min-w-0 truncate" />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectGroup>
-          <SelectItem value={DEFAULT_MODEL}>{first}</SelectItem>
-        </SelectGroup>
-        {groups.map((group) => (
-          <SelectGroup key={group.label}>
-            {group.label === "" ? null : <SelectLabel>{group.label}</SelectLabel>}
-            {group.items.map((m) => (
-              <SelectItem key={m} value={m}>
-                <span>{modelName(m)}</span>
-                <span className="font-mono text-muted-foreground text-xs">{m}</span>
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        ))}
-      </SelectContent>
-    </Select>
   );
 }
 
@@ -206,14 +118,8 @@ export function ScheduleForm({
   readonly onCancel: () => void;
 }) {
   const form = useScheduleForm({ onSaved, project, schedule });
-  const ids = {
-    enabled: useId(),
-    error: useId(),
-    model: useId(),
-    prompt: useId(),
-    title: useId(),
-    when: useId(),
-  };
+  const models = useQuery(modelsQuery);
+  const enabledId = useId();
   const hint = useId();
   const { draft } = form;
   const role = roles.find((r) => r.id === draft.profile);
@@ -233,84 +139,85 @@ export function ScheduleForm({
       }}
     >
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 text-sm">
-        <Field htmlFor={ids.title} label="Title">
-          <Input
-            autoComplete="off"
-            id={ids.title}
-            maxLength={TITLE_MAX}
-            onChange={(event) => form.set({ title: event.target.value })}
-            required
-            value={draft.title}
-          />
+        <Field label="Title">
+          {(attrs) => (
+            <Input
+              {...attrs}
+              autoComplete="off"
+              maxLength={TITLE_MAX}
+              onChange={(event) => form.set({ title: event.target.value })}
+              required
+              value={draft.title}
+            />
+          )}
         </Field>
         <RoleField
           onChange={(next) => form.set({ profile: next.id })}
           roles={roles}
           value={draft.profile}
         />
-        <Field htmlFor={ids.model} label="Model">
-          <ModelField
-            fallback={role?.default_model ?? "role default"}
-            id={ids.model}
-            onChange={(model) => form.set({ model })}
-            value={draft.model}
-          />
-        </Field>
-        <Field htmlFor={ids.when} label="When">
-          <div className="flex items-start gap-2">
-            <Input
-              aria-describedby={form.explainError === null ? hint : `${hint} ${ids.error}`}
-              aria-invalid={form.explainError !== null}
-              autoComplete="off"
-              id={ids.when}
-              onChange={(event) => form.set({ when: event.target.value })}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
-                  event.preventDefault();
-                  form.explain();
-                }
-              }}
-              placeholder="every weekday at 9am · tous les lundis à 8h · 0 9 * * 1-5"
-              value={draft.when}
+        <Field label="Model" optional>
+          {(attrs) => (
+            <ModelPicker
+              attrs={attrs}
+              fallback={`Default model (${role?.default_model ?? "role default"})`}
+              listed={models.data?.models}
+              onPick={(model) => form.set({ model })}
+              pending={models.isPending}
+              value={draft.model}
             />
-            <Button
-              disabled={draft.when.trim() === "" || form.explaining}
-              onClick={form.explain}
-              type="button"
-              variant="outline"
-            >
-              {form.explaining ? <Spinner aria-label="Reading" /> : null}
-              {form.explaining ? "Reading…" : "Explain"}
-            </Button>
-          </div>
-          {form.explainError === null ? null : (
-            <p className="text-destructive text-xs" id={ids.error} role="alert">
-              {form.explainError}
-            </p>
           )}
-          <PreviewCard form={form} id={hint} />
         </Field>
-        <Field
-          htmlFor={ids.prompt}
-          label="Prompt"
-          help="What the role is asked to do each time it runs."
-        >
-          <Textarea
-            className="min-h-24 font-mono text-xs"
-            id={ids.prompt}
-            onChange={(event) => form.set({ prompt: event.target.value })}
-            required
-            value={draft.prompt}
-          />
+        <Field announced={true} describedBy={hint} error={form.explainError} label="When">
+          {(attrs) => (
+            <>
+              <div className="flex items-start gap-2">
+                <Input
+                  {...attrs}
+                  autoComplete="off"
+                  onChange={(event) => form.set({ when: event.target.value })}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
+                      event.preventDefault();
+                      form.explain();
+                    }
+                  }}
+                  placeholder="every weekday at 9am · tous les lundis à 8h · 0 9 * * 1-5"
+                  value={draft.when}
+                />
+                <Button
+                  disabled={draft.when.trim() === "" || form.explaining}
+                  onClick={form.explain}
+                  type="button"
+                  variant="outline"
+                >
+                  {form.explaining ? <Spinner aria-label="Reading" /> : null}
+                  {form.explaining ? "Reading…" : "Explain"}
+                </Button>
+              </div>
+              <PreviewCard form={form} id={hint} />
+            </>
+          )}
+        </Field>
+        <Field hint="What the role is asked to do each time it runs." label="Prompt">
+          {(attrs) => (
+            <Textarea
+              {...attrs}
+              className="min-h-24 font-mono text-xs"
+              onChange={(event) => form.set({ prompt: event.target.value })}
+              required
+              value={draft.prompt}
+            />
+          )}
         </Field>
         <div className="flex items-center gap-2 font-mono text-xs">
           <Switch
             checked={draft.enabled}
             className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring focus-visible:ring-0"
-            id={ids.enabled}
+            id={enabledId}
             onCheckedChange={(enabled) => form.set({ enabled })}
           />
-          <label htmlFor={ids.enabled}>Start enabled</label>
+          <label htmlFor={enabledId}>Start enabled</label>
         </div>
       </div>
       <div className="flex shrink-0 flex-col gap-2 border-t border-border-faint bg-sidebar px-4 py-3">

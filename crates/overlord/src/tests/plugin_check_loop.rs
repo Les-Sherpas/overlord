@@ -514,6 +514,8 @@ fn the_screenshot_theme_has_every_token_the_app_hands_a_frame_and_a_dark_scheme_
     }
     assert_ne!(theme.light["background"], theme.dark["background"]);
     assert_eq!(nearest_token("#161a21").as_deref(), Some("--foreground"));
+    // The scrim shares #161a21's rgb at 40% alpha: a translucent token is never the suggestion.
+    assert_ne!(nearest_token("#161a21").as_deref(), Some("--scrim"));
 }
 
 // ── Screenshot ──────────────────────────────────────────────────────────────────────────────────────────────────────

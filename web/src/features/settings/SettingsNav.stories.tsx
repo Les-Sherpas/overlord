@@ -7,7 +7,7 @@ import { SettingsNav } from "./SettingsNav";
 const sections = settingsSections(STORY_SETTINGS);
 
 const meta = {
-  title: "Settings/SettingsNav",
+  title: "Organisms/Settings/SettingsNav",
   component: SettingsNav,
   args: {
     changed: 0,

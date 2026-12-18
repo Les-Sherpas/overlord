@@ -39,7 +39,7 @@ const meta = {
   args: { alerts: [STOPPED], main: "Leda", now: Date.now(), readAt: Date.now() - 4_000 },
   component: Alerts,
   decorators: [withPanel],
-  title: "Features/Workspace/Alerts",
+  title: "Organisms/Workspace/Alerts",
 } satisfies Meta<typeof Alerts>;
 
 export default meta;

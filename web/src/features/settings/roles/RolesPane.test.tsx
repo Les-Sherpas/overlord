@@ -24,7 +24,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { SettingsPage } from "../SettingsPage";
 
 const PROJECT = "/test/workspace";
@@ -783,10 +783,13 @@ describe("Settings → Roles", () => {
       return role;
     }
 
-    /** What picker `name` shows chosen. */
-    const shown = (role: HTMLElement, name: string) =>
-      within(role).getByRole("combobox", { name }).querySelector('[data-slot="select-value"]')
-        ?.textContent;
+    /** What picker `name` shows chosen: the model's searchable field, the effort's select. */
+    const shown = (role: HTMLElement, name: string) => {
+      const picker = within(role).getByRole("combobox", { name });
+      return picker instanceof HTMLInputElement
+        ? picker.value
+        : picker.querySelector('[data-slot="select-value"]')?.textContent;
+    };
 
     /** The role model writes sent, each its path and body. */
     const modelWrites = () =>

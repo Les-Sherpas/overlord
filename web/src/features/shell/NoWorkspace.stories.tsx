@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { NoWorkspace } from "./NoWorkspace";
 
 const meta = {
@@ -14,7 +14,7 @@ const meta = {
     ),
   ],
   parameters: { layout: "padded" },
-  title: "Features/Shell/NoWorkspace",
+  title: "Organisms/Shell/NoWorkspace",
 } satisfies Meta<typeof NoWorkspace>;
 
 export default meta;
