@@ -14,7 +14,7 @@ pub struct CatalogTool {
     pub description: &'static str,
     /// The params it takes, all required.
     pub params: &'static [&'static str],
-    /// The `#!/bin/sh` script, run after the SDK prelude.
+    /// The `#!/usr/bin/env python3` script, run after the Python SDK prelude.
     pub script: &'static str,
 }
 
@@ -26,7 +26,7 @@ pub const CATALOG: &[CatalogTool] = &[
         description: "Passes when the pull request is merged. Not yet while it is open. Fails if it was closed \
             without merging. `pr` is the pull request's URL, https://github.com/<owner>/<repo>/pull/<number>.",
         params: &["pr"],
-        script: include_str!("../../conditions/pr-merged.sh"),
+        script: include_str!("../../conditions/pr-merged.py"),
     },
     CatalogTool {
         name: "slot-ready",
@@ -34,7 +34,7 @@ pub const CATALOG: &[CatalogTool] = &[
         description: "Passes when the merge slot is ready, called, landing or merged. Not yet while it is still \
             ordered or preparing. Fails if the slot was cancelled or expired. `slot` is the slot's number.",
         params: &["slot"],
-        script: include_str!("../../conditions/slot-ready.sh"),
+        script: include_str!("../../conditions/slot-ready.py"),
     },
     CatalogTool {
         name: "ci-green-on-head",
@@ -43,7 +43,7 @@ pub const CATALOG: &[CatalogTool] = &[
             checks are pending or none have started. Fails when a check failed, naming it. `pr` is the pull \
             request's URL, https://github.com/<owner>/<repo>/pull/<number>.",
         params: &["pr"],
-        script: include_str!("../../conditions/ci-green-on-head.sh"),
+        script: include_str!("../../conditions/ci-green-on-head.py"),
     },
     CatalogTool {
         name: "release-tag-exists",
@@ -51,7 +51,7 @@ pub const CATALOG: &[CatalogTool] = &[
         description: "Passes when the repository has the tag. Not yet while it does not. `repo` is \
             <owner>/<name>, `tag` the tag's name, for instance v1.4.0.",
         params: &["repo", "tag"],
-        script: include_str!("../../conditions/release-tag-exists.sh"),
+        script: include_str!("../../conditions/release-tag-exists.py"),
     },
     CatalogTool {
         name: "credential-exists",
@@ -59,7 +59,7 @@ pub const CATALOG: &[CatalogTool] = &[
         description: "Passes when overlord holds a value for the credential; it never reads the value. Not yet \
             while it holds none. `scope` is the credential's scope and `name` its name.",
         params: &["scope", "name"],
-        script: include_str!("../../conditions/credential-exists.sh"),
+        script: include_str!("../../conditions/credential-exists.py"),
     },
     CatalogTool {
         name: "node-version-at-least",
@@ -68,14 +68,14 @@ pub const CATALOG: &[CatalogTool] = &[
             while it is offline or older. `node` is the node's name, `version` the lowest release wanted, for \
             instance 0.9.2.",
         params: &["node", "version"],
-        script: include_str!("../../conditions/node-version-at-least.sh"),
+        script: include_str!("../../conditions/node-version-at-least.py"),
     },
     CatalogTool {
         name: "ticket-closed",
         title: "Ticket closed",
         description: "Passes when the ticket is closed. Not yet while it is open. `ticket` is the ticket's slug.",
         params: &["ticket"],
-        script: include_str!("../../conditions/ticket-closed.sh"),
+        script: include_str!("../../conditions/ticket-closed.py"),
     },
     CatalogTool {
         name: "session-turn-started",
@@ -83,7 +83,7 @@ pub const CATALOG: &[CatalogTool] = &[
         description: "Passes when the session started a turn after this card was raised, so it has seen what \
             happened since. Not yet while its latest turn is older. `session` is the session's name.",
         params: &["session"],
-        script: include_str!("../../conditions/session-turn-started.sh"),
+        script: include_str!("../../conditions/session-turn-started.py"),
     },
 ];
 
@@ -468,15 +468,19 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), CATALOG.len());
         for t in CATALOG {
-            assert!(t.script.starts_with("#!/bin/sh\n"), "{}", t.name);
+            assert!(
+                t.script.starts_with("#!/usr/bin/env python3\n"),
+                "{}",
+                t.name
+            );
             assert!(
                 !t.title.is_empty() && !t.description.is_empty() && !t.params.is_empty(),
                 "{}",
                 t.name
             );
             for p in t.params {
-                let var = format!("COND_{}", p.to_ascii_uppercase().replace('-', "_"));
-                assert!(t.script.contains(&var), "{} never reads {var}", t.name);
+                let read = format!("ovl_arg(\"{p}\")");
+                assert!(t.script.contains(&read), "{} never reads {read}", t.name);
             }
         }
         assert!(tool("pr-merged").is_some() && tool("nope").is_none());

@@ -24,7 +24,8 @@ use crate::conditions::watch::{
 };
 use crate::config::stored::{PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING};
 use crate::idleness::cases::{
-    Case, TargetRule, check_probe, check_target, parse_datetime, parse_every, parse_window,
+    Case, Interpreter, TargetRule, check_probe, check_target, parse_datetime, parse_every,
+    parse_window,
 };
 use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::sha_in_overlord;
@@ -1354,7 +1355,7 @@ mod tests {
             "--description",
             "the flag is at 100%",
             "--script",
-            "#!/bin/sh\nexit 1",
+            "#!/usr/bin/env python3\nraise SystemExit(1)",
             "--every",
             "15m",
         ];
@@ -1365,7 +1366,7 @@ mod tests {
         let stored = crate::store::blockers::probe(&db, KEY, "flag-is-live")
             .unwrap()
             .unwrap();
-        assert_eq!(stored.script, "#!/bin/sh\nexit 1");
+        assert_eq!(stored.script, "#!/usr/bin/env python3\nraise SystemExit(1)");
         assert_eq!(stored.state, crate::store::blockers::ProbeState::Pending);
         let cards = crate::store::blockers::open_of(&db, KEY, "ann-work").unwrap();
         assert_eq!(cards.len(), 1);
@@ -1402,7 +1403,7 @@ mod tests {
                 "--name",
                 "flag-is-live",
                 "--script",
-                "#!/bin/sh\nexit 0",
+                "#!/usr/bin/env python3\nraise SystemExit(0)",
             ],
         );
         assert!(
@@ -1436,6 +1437,31 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_proposal_is_nudged_once_toward_python_and_passes_when_the_proposer_keeps_shell() {
+        let s = Suite::new();
+        let mut propose = vec![
+            "--slug",
+            "ann-work",
+            "--case",
+            "probe",
+            "--name",
+            "flag-is-live",
+            "--title",
+            "Flag live",
+            "--description",
+            "the flag is at 100%",
+            "--script",
+            "#!/bin/sh\nexit 1",
+        ];
+        let nudged = s.verb("Ann", "block", &propose);
+        assert!(nudged.error().contains("Python"), "{}", nudged.out);
+        assert!(nudged.error().contains("--shell"), "{}", nudged.out);
+        propose.push("--shell");
+        let kept = s.verb("Ann", "block", &propose);
+        assert_eq!(kept.code, 0, "{}{}", kept.out, kept.err);
+    }
+
+    #[test]
     fn a_rejected_condition_is_refused_with_the_reviewers_reasons() {
         let s = Suite::new();
         let propose = [
@@ -1450,7 +1476,7 @@ mod tests {
             "--description",
             "the flag is at 100%",
             "--script",
-            "#!/bin/sh\nrm -rf /tmp/x\nexit 1",
+            "#!/usr/bin/env python3\nimport shutil\nshutil.rmtree('/tmp/x')\nraise SystemExit(1)",
         ];
         assert_eq!(s.verb("Ann", "block", &propose).code, 0);
         let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
@@ -1531,7 +1557,7 @@ mod tests {
             "--arg",
             "ticket=open-t",
             "--script",
-            "#!/bin/sh\nexit 1",
+            "#!/usr/bin/env python3\nraise SystemExit(1)",
         ]);
         assert!(
             script_on_catalog.error().contains("exists"),
@@ -1593,7 +1619,7 @@ mod tests {
                 "--name",
                 name,
                 "--script",
-                "#!/bin/sh\nexit 1",
+                "#!/usr/bin/env python3\nraise SystemExit(1)",
                 "--every",
                 "15m",
             ];

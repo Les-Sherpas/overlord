@@ -65,7 +65,8 @@ Every stop leaves exactly one record, then you end your turn:
   passes (`name`, one `arg` per param as `param=value`, `every` `5m` to `24h`, default `5m`). The catalog: `pr-merged` (`pr`),
   `slot-ready` (`slot`), `ci-green-on-head` (`pr`), `release-tag-exists` (`repo`, `tag`), `credential-exists` (`scope`,
   `name`), `node-version-at-least` (`node`, `version`), `ticket-closed` (`ticket`), `session-turn-started` (`session`).
-  None fits: propose your own with `script` (shebang `bash`, `sh`, `python3` or `bun`), `title`, `description` and `params`;
+  None fits: propose your own with `script` (shebang `python3` or `bun`, with the SDK's `ovl_get`/`ovlGet`; shell is discouraged and
+  passes only with `shell` after the nudge), `title`, `description` and `params`;
   it reads overlord only through its public API with a read-only token (GET only; a write or a path outside the public API
   is refused), is idempotent and ends in seconds (exit 0 the wait is over, 1 not yet, 3 it names something that does not
   exist, 4 it can no longer hold). A pool reviewer reads it before it runs; accepted, it is stored and any later card names

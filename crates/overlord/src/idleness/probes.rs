@@ -92,8 +92,10 @@ pub struct ConditionCall<'a> {
     pub timeout_s: u32,
 }
 
-/// The shell prelude every `bash`/`sh` condition starts with.
-const SDK: &str = include_str!("../../conditions/sdk.sh");
+/// The SDK prelude a condition starts with, by its interpreter: `ovl_get`/`ovlGet` and friends over the public API.
+const SDK_PYTHON: &str = include_str!("../../conditions/sdk.py");
+const SDK_BUN: &str = include_str!("../../conditions/sdk.ts");
+const SDK_SHELL: &str = include_str!("../../conditions/sdk.sh");
 
 /// The environment variable that carries param `param`: `COND_` and the name upper-cased, `-` as `_`.
 fn param_var(param: &str) -> String {
@@ -112,7 +114,7 @@ fn param_var(param: &str) -> String {
 
 /// Run a condition `script` against overlordd's public API: on its shebang's interpreter, in a fresh empty directory
 /// that is also its `HOME`, with exactly `PATH`, `HOME`, `OVERLORD_URL`, `OVERLORD_TOKEN`, `OVERLORD_KEY`,
-/// `OVERLORD_SINCE` and one `COND_<PARAM>` per argument. A `bash` or `sh` script gets the SDK prelude first. Exit 0
+/// `OVERLORD_SINCE` and one `COND_<PARAM>` per argument. Every script gets its interpreter's SDK prelude first (Python and TypeScript; shell is the discouraged fallback). Exit 0
 /// holds, 1 is not yet, 3 names nothing that exists, 4 can no longer hold, anything else is broken. The caller mints
 /// the token before and revokes it after.
 pub async fn run_condition(env: &Env, script: &str, call: &ConditionCall<'_>) -> ProbeRun {
@@ -147,10 +149,14 @@ pub async fn run_condition(env: &Env, script: &str, call: &ConditionCall<'_>) ->
             .map(|(param, value)| (param_var(param), value.clone())),
     );
     let timeout_s = call.timeout_s.clamp(1, EXEC_TIMEOUT_MAX_S);
-    let text = match interpreter {
-        Interpreter::Bash | Interpreter::Sh => format!("{SDK}\n{script}"),
-        Interpreter::Python3 | Interpreter::Bun => script.to_owned(),
+    let sdk = match interpreter {
+        Interpreter::Python3 => SDK_PYTHON,
+        Interpreter::Bun => SDK_BUN,
+        Interpreter::Bash | Interpreter::Sh => SDK_SHELL,
     };
+    // The shebang stays the first line: Bun refuses one anywhere else.
+    let (shebang, body) = script.split_once('\n').unwrap_or((script, ""));
+    let text = format!("{shebang}\n{sdk}\n{body}");
     // `dir` lives to here: the directory is removed when the run is over.
     run_script(interpreter, &text, &cwd, &vars, timeout_s).await
 }
@@ -345,9 +351,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_sdk_is_defined_for_shell_scripts_and_a_foreign_shebang_is_broken() {
-        let args = BTreeMap::new();
+    async fn the_sdk_is_defined_for_python_bun_and_shell_and_a_foreign_shebang_is_broken() {
+        let args = BTreeMap::from([("pr".to_owned(), "x".to_owned())]);
         let env = Env::for_tests();
+        let ran = run_condition(
+            &env,
+            "#!/usr/bin/env python3\nprint(int(ovl_since()), ovl_arg('pr'))",
+            &call(&args, 10),
+        )
+        .await;
+        assert_eq!(ran, ProbeRun::Held("1234 x".into()));
+        let ran = run_condition(
+            &env,
+            "#!/usr/bin/env bun\nconsole.log(Math.floor(ovlSince()), ovlArg(\"pr\"));",
+            &call(&args, 10),
+        )
+        .await;
+        assert_eq!(ran, ProbeRun::Held("1234 x".into()));
         let ran = run_condition(&env, "#!/bin/bash\novl_since", &call(&args, 10)).await;
         assert_eq!(ran, ProbeRun::Held("1234".into()));
         let ran = run_condition(&env, "#!/usr/bin/env node\n1", &call(&args, 10)).await;

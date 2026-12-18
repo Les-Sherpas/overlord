@@ -413,8 +413,9 @@ const CONDITION_CHECKLIST: &str = "Check the script against all six; accept only
 2. Idempotent: running it twice changes nothing.
 3. Bounded run time: it finishes well inside the probe timeout, no unbounded loop, `sleep` only brief.
 4. No secrets: it prints and sends none, and reads no credential file or environment variable other than its documented `OVERLORD_*` and `COND_*`.
-5. Public API only: it talks to overlordd through `OVERLORD_URL` and `OVERLORD_TOKEN` (the SDK's `ovl_get`), never to overlordd's database, state files or internal modules, other hosts or the network at large (GitHub reads go through the public API's pull and tag routes).
-6. Honest: the description matches what the script does and its exit codes: 0 holds, 1 not yet, 3 names something that does not exist, 4 can no longer hold.";
+5. Public API only: it talks to overlordd through `OVERLORD_URL` and `OVERLORD_TOKEN` (the SDK's `ovl_get` in Python, `ovlGet` in TypeScript), never to overlordd's database, state files or internal modules, other hosts or the network at large (GitHub reads go through the public API's pull and tag routes).
+6. Honest: the description matches what the script does and its exit codes: 0 holds, 1 not yet, 3 names something that does not exist, 4 can no longer hold.
+A shell script (bash, sh) is discouraged but not a reason to reject alone: say in your verdict that Python or TypeScript would read more surely.";
 
 /// The ask a reviewer reads for custom condition `probe`.
 fn condition_ask(probe: &ProbeRow) -> Ask {
