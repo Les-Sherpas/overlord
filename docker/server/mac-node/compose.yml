@@ -136,6 +136,9 @@ services:
         chmod +x /tmp/relay-dial
         exec socat "TCP-LISTEN:$${RELAY_PORT},bind=127.0.0.1,reuseaddr,fork" EXEC:/tmp/relay-dial
     command: []
+    # In node's network namespace, which dies with node's container: recreated whenever node is, as hub-forward.
+    depends_on:
+      node: { condition: service_started, restart: true }
 
   helper-bridge:
     image: ${OVERLORD_SERVER_IMAGE}
