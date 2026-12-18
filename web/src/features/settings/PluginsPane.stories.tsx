@@ -13,7 +13,7 @@ import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fn } from "storybook/test";
-import { PluginSettingsPane, PluginsPane } from "./PluginsPane";
+import { PluginsPane } from "./PluginsPane";
 
 const PROJECT = "/story/workspace";
 
@@ -187,9 +187,6 @@ export const Phone: Story = {
 export const BoardPicker: Story = {
   decorators: [
     (Story) => {
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-      });
       const chantiers: PluginsView = {
         ...REFERENCE_VIEW,
         plugins:
@@ -214,7 +211,7 @@ export const BoardPicker: Story = {
                 },
               ],
       };
-      queryClient.setQueryData(pluginsQuery(PROJECT).queryKey, chantiers);
+      const queryClient = seeded(chantiers, { marketplaces: [OVERLORD], offered: null });
       queryClient.setQueryData(pluginSettingsQuery(PROJECT, "chantiers@overlord").queryKey, {
         values: { board: "acme-co/4" },
       });
@@ -233,12 +230,10 @@ export const BoardPicker: Story = {
       return (
         <QueryClientProvider client={queryClient}>
           <div className="min-h-80 w-full max-w-[52rem] bg-popover p-6 max-md:p-4">
-            <PluginSettingsPane project={PROJECT} />
             <Story />
           </div>
         </QueryClientProvider>
       );
     },
   ],
-  render: () => <></>,
 };

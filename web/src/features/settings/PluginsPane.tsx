@@ -37,14 +37,6 @@ import { useId, useState } from "react";
 import { Badge } from "@/components/atoms/Badge";
 import { Button } from "@/components/atoms/Button";
 import {
-  Combobox,
-  ComboboxContent,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-} from "@/components/ui/combobox";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -62,6 +54,14 @@ import {
 } from "@/components/atoms/Select";
 import { Switch } from "@/components/atoms/Switch";
 import { Callout } from "@/components/molecules/Callout";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/organisms/Combobox";
 import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
 import { ConsentDialog } from "@/features/plugins/ConsentDialog";
 import { ManageMarketplaces } from "./MarketplacesPane";
