@@ -86,10 +86,100 @@ fn login_shell(env: &Env) -> String {
         .map_or_else(|| "/bin/sh".to_owned(), str::to_owned)
 }
 
+/// What a terminal runs first in its login shell, the shell staying open after it: a closed list, each argv built here,
+/// never text a client wrote. omp owns the flows; the terminal only starts them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OmpCommand {
+    /// `omp login [provider]`: omp's own login, its provider picker when none is named.
+    Login { provider: Option<ProviderId> },
+    /// `omp`: an interactive omp, where the user types `/logout` (omp has no logout command line).
+    Interactive,
+    /// `omp -r <session file>`: the session's conversation, resumed in omp's own terminal UI.
+    Resume { session_file: String },
+}
+
+/// An OAuth provider's id as omp names one (`anthropic`, `openai-codex`): lowercase letters, digits, `.`, `_`, `-`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderId(String);
+
+impl ProviderId {
+    /// Refuses anything but 1 to 64 of `[a-z0-9._-]`, starting with a letter or digit.
+    pub fn parse(text: &str) -> Result<ProviderId, Error> {
+        let fits = (1..=64).contains(&text.len())
+            && text.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && text.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')
+            });
+        if fits {
+            Ok(ProviderId(text.to_owned()))
+        } else {
+            Err(Error::refused(format!(
+                "provider {text:?} is not an omp provider id: 1 to 64 of a-z, 0-9, '.', '_', '-'"
+            )))
+        }
+    }
+}
+
+impl OmpCommand {
+    /// Its argv, `omp` first.
+    pub fn argv(&self) -> Vec<String> {
+        let mut argv = vec!["omp".to_owned()];
+        match self {
+            OmpCommand::Login { provider } => {
+                argv.push("login".to_owned());
+                if let Some(ProviderId(id)) = provider {
+                    argv.push(id.clone());
+                }
+            }
+            OmpCommand::Interactive => {}
+            OmpCommand::Resume { session_file } => {
+                argv.push("-r".to_owned());
+                argv.push(session_file.clone());
+            }
+        }
+        argv
+    }
+
+    /// The tab's title for it at `place`.
+    pub fn title(&self, place: &Place) -> String {
+        match self {
+            OmpCommand::Login { .. } => format!("{} · omp login", place.title),
+            OmpCommand::Interactive => format!("{} · omp", place.title),
+            OmpCommand::Resume { .. } => format!("{} · omp resume", place.title),
+        }
+    }
+}
+
+/// The login shell's arguments running `argv` first and then itself again: `argv` reaches the script as its positional
+/// parameters, never as text inside it. fish names them `$argv`, every POSIX shell `"$@"`.
+fn run_then_stay(program: &str, argv: &[String]) -> Vec<String> {
+    let fish = std::path::Path::new(program)
+        .file_name()
+        .is_some_and(|name| name == "fish");
+    let script = if fish {
+        "$argv; exec $SHELL -l"
+    } else {
+        "\"$@\"; exec \"$SHELL\" -l"
+    };
+    let mut words = vec!["-l".to_owned(), "-c".to_owned(), script.to_owned()];
+    // POSIX shells take the first word after the script as `$0`; fish takes every word as `$argv`.
+    if !fish {
+        words.push("overlord-terminal".to_owned());
+    }
+    words.extend(argv.iter().cloned());
+    words
+}
+
 /// The shell a terminal at `place` runs: the user's login shell (`-l`) in `place.cwd`, with the [`PASSED`] variables,
 /// an xterm's `TERM`, and `OVERLORD_WORKSPACE`, `OVERLORD_SESSION`, `OVERLORD_TICKET` and `OVERLORD_BRANCH` for what
-/// it was opened from.
-pub fn shell_spec(env: &Env, place: &Place, cols: u16, rows: u16) -> ShellSpec {
+/// it was opened from. With a `command`, the shell runs it first and stays open after it.
+pub fn shell_spec(
+    env: &Env,
+    place: &Place,
+    command: Option<&OmpCommand>,
+    cols: u16,
+    rows: u16,
+) -> ShellSpec {
     let program = login_shell(env);
     let mut vars: Vec<(String, String)> = PASSED
         .iter()
@@ -110,9 +200,13 @@ pub fn shell_spec(env: &Env, place: &Place, cols: u16, rows: u16) -> ShellSpec {
             vars.push((name.to_owned(), value.clone()));
         }
     }
+    let args = match command {
+        Some(command) => run_then_stay(&program, &command.argv()),
+        None => vec!["-l".to_owned()],
+    };
     ShellSpec {
         program,
-        args: vec!["-l".to_owned()],
+        args,
         cwd: PathBuf::from(&place.cwd),
         env: vars,
         cols,

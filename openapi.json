@@ -9922,7 +9922,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The user's login shell started in the place's directory; attach to it at /terminals/{id}/socket within two minutes",
+            "description": "The user's login shell started in the place's directory, running the `command` first when one is given; attach to it at /terminals/{id}/socket within two minutes",
             "content": {
               "application/json": {
                 "schema": {
@@ -32995,6 +32995,62 @@
           }
         }
       },
+      "TerminalCommand": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "`omp login [provider]`: omp's provider picker when no provider is named.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "provider": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "login"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`omp`, interactive: where the user types `/logout`. A struct variant: serde refuses unknown keys only there.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "omp"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`omp -r <session file>`: the place's session's conversation, resumed in omp's terminal UI.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "resume"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "A program a terminal runs first, from a closed list: overlordd builds its argv (`terminal::OmpCommand`)."
+      },
       "TerminalOpenBody": {
         "type": "object",
         "description": "Where to open a terminal: the ticket's worktree, else the session's, else (neither named) the main session's home.",
@@ -33032,6 +33088,17 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 1000
+          },
+          "command": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TerminalCommand",
+                "description": "What the shell runs first, staying open after it; none: the shell alone."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
