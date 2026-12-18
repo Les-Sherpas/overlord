@@ -231,8 +231,6 @@ function held(progress: number) {
     stale: false,
     state: {
       confidence: { reason: "The turns name the pull request.", value: 0.8 },
-      current_status: "blocked",
-      previous_status: "testing",
       progress,
       summary: "Opened PR #889; waits for #887 to merge.",
       updated_at: "2027-01-15T07:59:00Z",
@@ -365,7 +363,7 @@ export const EveryActivity: Story = { args: { snapshot: ACTIVITY_SNAPSHOT } };
 
 /**
  * Open tickets nobody is on: one parked on a wait, one queued behind the current one of whoever runs it. Each keeps its
- * last state tag, progress and summary, dimmed and marked "as of …", beside what it waits on.
+ * last progress and summary, dimmed and marked "as of …", beside its status chip.
  */
 export const HeldTicketsKeepTheirLastState: Story = {
   args: { snapshot: HELD_SNAPSHOT },
@@ -571,34 +569,26 @@ const BASE_SUBJECT = fixture.table.subjects.find(
   (s) => s.slug === "cache-bust",
 ) as (typeof fixture.table.subjects)[number];
 
-/** A row of the Status column story: `state` the watcher's tag and reason, `waiting` overlordd's fact, `links` its PRs. */
+/** A row of the Status column story: `progress` and `summary` the watcher's state, `waiting` overlordd's fact, `links` its PRs. */
 function statusRow(
   id: string,
   slug: string,
   title: string,
   over: {
     readonly session?: string | null;
-    readonly tag?: string;
-    readonly reason?: string;
-    readonly waiting?: {
-      readonly kind: string;
-      readonly text: string;
-      readonly detail: string;
-    } | null;
+    readonly waiting?: Record<string, unknown> | null;
     readonly links?: unknown[];
     readonly progress?: number;
     readonly summary?: string;
   },
 ) {
   const state =
-    over.tag === undefined || BASE_SUBJECT.watcher?.state == null
+    over.progress === undefined || BASE_SUBJECT.watcher?.state == null
       ? null
       : {
           ...BASE_SUBJECT.watcher.state,
-          current_status: over.tag,
-          progress: over.progress ?? 0.5,
+          progress: over.progress,
           summary: over.summary ?? BASE_SUBJECT.watcher.state.summary,
-          ...(over.reason === undefined ? {} : { waiting_on: over.reason }),
         };
   const { waiting: _, ...rest } = BASE_SUBJECT;
   return {
@@ -619,9 +609,42 @@ function statusRow(
   };
 }
 
+/** A waiting fact held by a Blockers card of `kind`, ending on `clears`. */
+function cardWait(
+  kind: string,
+  clears: { readonly kind: string; readonly ref: string | null },
+  extra: Record<string, unknown> = {},
+) {
+  return {
+    card: {
+      clears,
+      detail: null,
+      id: "B57",
+      kind,
+      name: kind === "wait" ? "wait-pr-merged" : kind,
+      owner: null,
+      probe: null,
+      prose: "",
+      raised: "2027-01-15T08:00:00Z",
+      raised_by: "Bob",
+      done_button: false,
+      rule: null,
+      rung: 0,
+      session: "Bob",
+      slug: "x",
+      target: null,
+      tone: "info",
+      ...extra,
+    },
+    detail: "A Blockers card holds it.",
+    kind: "blocker",
+    text: kind,
+  };
+}
+
 /**
- * The Status column's every kind of row: waiting to be called, CI running 3/6, CI failed, researching (worked now), idle
- * between turns, and one nobody holds yet.
+ * The Status column's every kind of row: ready for its merge call, CI running 3/6, CI failed, working, idle between turns,
+ * one nobody holds yet, and the card waits (a merge, a custom probe, the guard, a park), an ask and a dependency.
  */
 const STATUS_SNAPSHOT: Snapshot = snapshotOf({
   ...fixture,
@@ -642,9 +665,7 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
           }),
         ],
         progress: 0.85,
-        reason: "ready to be called, #117",
         summary: "Pushed the guard; the gate is green on the head.",
-        tag: "waiting",
         waiting: {
           detail: "#117 is ready and waits for the orchestrator to call it.",
           kind: "merge_call",
@@ -661,9 +682,7 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
           }),
         ],
         progress: 0.75,
-        reason: "Merge called · #118",
         summary: "Backoff in place; the slot is called and CI runs.",
-        tag: "waiting",
         waiting: {
           detail: "#118's checks run on its head.",
           kind: "ci_running",
@@ -685,7 +704,6 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
         ],
         progress: 0.7,
         summary: "Capped the buffer; lint fails on an unused import.",
-        tag: "testing",
         waiting: {
           detail: "#119's lint check failed: biome.",
           kind: "ci_failing",
@@ -696,13 +714,11 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
         progress: 0.2,
         session: "Ann",
         summary: "Reading the cache keys and the CDN logs.",
-        tag: "researching",
       }),
       statusRow("R5", "idle-docs", "Document the node approval flow", {
         progress: 0.4,
         session: "Cy",
         summary: "Drafted the section; ended its turn.",
-        tag: "implementing",
         waiting: {
           detail:
             "Cy finished its turn and holds the ticket; nothing runs and nothing it said it waits for.",
@@ -716,6 +732,66 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
           detail: "Nobody holds it yet: it waits to be handed to a session.",
           kind: "unassigned",
           text: "Not given to a session yet",
+        },
+      }),
+      statusRow("R7", "merge-306", "Relay the Mac's Chrome to node sessions", {
+        progress: 0.9,
+        summary: "Ready and approved; the slot waits for its call.",
+        waiting: cardWait("wait", { kind: "merged", ref: "Les-Sherpas/overlord#306" }),
+      }),
+      statusRow("R8", "staging-probe", "Ship the invoice export to staging", {
+        progress: 0.8,
+        summary: "Deployed; waits for staging to report green.",
+        waiting: cardWait(
+          "wait",
+          { kind: "probe", ref: "staging-green" },
+          {
+            probe: {
+              broken: false,
+              checks: 4,
+              description: "The staging deploy of the export reports green on /health.",
+              name: "staging-green",
+              next: null,
+              script: "#!/bin/sh\ncurl -fsS https://staging.example/health",
+              args: {},
+              reasons: null,
+              review: "accepted",
+              title: "the staging deploy is green",
+            },
+          },
+        ),
+      }),
+      statusRow("R9", "guard-push", "Push the hotfix to main", {
+        progress: 0.6,
+        summary: "The guard refused a push to main.",
+        waiting: cardWait("rule", { kind: "moved-on", ref: "Bob" }, { tone: "warn" }),
+      }),
+      statusRow("R10", "parked-dpa", "Turn on the EU data residency", {
+        progress: 0.5,
+        summary: "Code ready behind a flag; parked until the DPA is signed.",
+        waiting: cardWait(
+          "parked",
+          { kind: "hand", ref: "user" },
+          { owner: "user", prose: "the DPA with the host is signed" },
+        ),
+      }),
+      statusRow("R11", "ask-copy", "Reword the onboarding email", {
+        progress: 0.3,
+        summary: "Drafted two versions; asked which one to send.",
+        waiting: {
+          detail: "Bob asked you something: answer its ask.",
+          kind: "ask",
+          text: "Waiting on your answer",
+        },
+      }),
+      statusRow("R12", "dep-api", "Call the new billing API", {
+        progress: 0.4,
+        summary: "Client written; waits on the API task.",
+        waiting: {
+          detail: "Needs the billing API live first.",
+          kind: "dep",
+          text: "Waits on review-117",
+          ticket: "review-117",
         },
       }),
     ],
@@ -888,30 +964,6 @@ function panelWith(state: Record<string, unknown> | null): Story {
   };
 }
 
-/** A waiting state: before → now, then what it waits on, after the colon. */
-export const TicketPanelWaiting: Story = panelWith({
-  current_status: "waiting",
-  previous_status: "testing",
-  waiting_on: "CI on vigie PRs",
-});
-
-/** A blocked state with no reason stored says so. */
-export const TicketPanelBlocked: Story = panelWith({
-  current_status: "blocked",
-  previous_status: "implementing",
-  waiting_on: "",
-});
-
-/** No state before: only the current tag. */
-export const TicketPanelNoPreviousState: Story = panelWith({ previous_status: "" });
-
-/** A reason longer than the line is cut, the whole of it in the tooltip. */
-export const TicketPanelLongReason: Story = panelWith({
-  current_status: "waiting",
-  waiting_on:
-    "the merge call for slot #7 once the base frees and the base turns green again, then CI on every Vigie pull request",
-});
-
 /** A dense one-paragraph note, as sessions wrote them: paragraphs and wrapping, no syntax shown in the row. */
 export const TicketPanelDenseNote: Story = panelWith({
   summary:
@@ -958,9 +1010,10 @@ export const TicketPanelWithError: Story = {
   },
 };
 
-/** A ticket whose watcher never wrote a state because every call fails: the row says so, with the last failure. */
+/** A ticket whose watcher never wrote a state because every call fails: its panel says so, with the last failure. */
 export const WatcherFailingBeforeAnyState: Story = {
   args: {
+    initial: "fix-login",
     snapshot: snapshotOf({
       ...fixture,
       table: {
@@ -982,9 +1035,10 @@ export const WatcherFailingBeforeAnyState: Story = {
     }),
   },
   play: async ({ canvasElement }) => {
-    await expect(
-      await within(canvasElement).findByText(/^Watcher failing: Mimic at /u),
-    ).toBeTruthy();
+    const panel = await within(canvasElement).findByRole("region", {
+      name: "Fix the login redirect",
+    });
+    await expect((await within(panel).findByRole("alert")).textContent).toContain("api_error");
   },
 };
 
@@ -1130,12 +1184,9 @@ export const TicketPanelSplitOnAPhone: Story = {
   },
 };
 
-/** The panel docked at its narrowest: the state line cuts, the header zone wraps. */
+/** The panel docked at its narrowest: the header zone wraps. */
 export const TicketPanelNarrow: Story = {
-  ...panelWith({
-    current_status: "waiting",
-    waiting_on: "the merge call for slot #7 once the base frees",
-  }),
+  ...panelWith({}),
   globals: { viewport: { value: "mobile1" } },
 };
 

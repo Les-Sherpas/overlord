@@ -99,7 +99,7 @@ fn a_note_appends_one_milestone_entry_and_keeps_the_whole_note_in_its_detail() {
 fn a_summary_revision_is_the_patch_against_the_state_before_it() {
     let db = base_db();
     watcher(&db);
-    let before = state("implementing", 0.6, "Cutover C1 done. Data intact.");
+    let before = state(0.6, "Cutover C1 done. Data intact.");
     crate::watcher::store::record_success(
         &db,
         KEY,
@@ -120,7 +120,7 @@ fn a_summary_revision_is_the_patch_against_the_state_before_it() {
     assert_eq!(first.len(), 1, "{first:?}");
     assert_eq!(first[0].0, "summary");
 
-    let after = state("implementing", 0.9, "Data intact. Queue unpaused.");
+    let after = state(0.9, "Data intact. Queue unpaused.");
     crate::watcher::store::record_success(
         &db,
         KEY,
@@ -177,20 +177,17 @@ fn a_summary_revision_is_the_patch_against_the_state_before_it() {
 }
 
 /// A watcher's reading of a ticket, at `progress` and with `summary`.
-fn state(status: &str, progress: f64, summary: &str) -> TicketState {
+fn state(progress: f64, summary: &str) -> TicketState {
     TicketState {
         confidence: Confidence {
             reason: "Read from the turns.".to_owned(),
             value: 0.8,
         },
-        current_status: status.to_owned(),
-        previous_status: "implementing".to_owned(),
         progress,
         remaining: "the review".to_owned(),
         remaining_minutes: Some(10.0),
         summary: summary.to_owned(),
         updated_at: "2026-12-08T10:00:00Z".to_owned(),
-        waiting_on: String::new(),
     }
 }
 
@@ -352,8 +349,8 @@ fn backfilled_from(done: usize) -> (Vec<String>, rusqlite::Connection) {
          INSERT INTO subject_notes (workspace, slug, session, text, ts) VALUES ('{KEY}', 't', 'Ann', 'A note.', 10);
          INSERT INTO watchers (workspace, slug) VALUES ('{KEY}', 't');
          INSERT INTO watcher_history (workspace, slug, ts, state) VALUES
-           ('{KEY}', 't', 20, '{{\"current_status\":\"working\",\"summary\":\"Read the router.\",\"progress\":0.2}}'),
-           ('{KEY}', 't', 30, '{{\"current_status\":\"working\",\"summary\":\"Wrote the test.\",\"progress\":0.5}}');
+           ('{KEY}', 't', 20, '{{\"summary\":\"Read the router.\",\"progress\":0.2}}'),
+           ('{KEY}', 't', 30, '{{\"summary\":\"Wrote the test.\",\"progress\":0.5}}');
          INSERT INTO waits (workspace, slug, session, kind, target, declared_ts, released_ts, evidence)
            VALUES ('{KEY}', 't', 'Ann', 'main', '', 22, 25, 'Lead answered');
          INSERT INTO merge_event (workspace, repo, pr, ts, kind, detail) VALUES ('{KEY}', 'acme/app', 7, 35, 'merged', 'abc');

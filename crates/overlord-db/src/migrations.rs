@@ -1388,7 +1388,15 @@ END;",
     // JSON array, the reviewer's `reasons`); every probe stored before is `pending` again, so it is reviewed against the
     // public API too. The review is a pool request of kind `condition` naming its probe (`review_requests.probe`).
     &conditions_step,
-    // 120: the reviewer pool is gone: an agent reviews its own work and records it on its slot's exact head
+    // 120: a watcher no longer writes a status (`overlord::watcher::state::TicketState`, which refuses unknown keys): a
+    // ticket's status is derived from overlord's own facts. Every stored state and history point drops
+    // `current_status`, `previous_status` and `waiting_on`.
+    &|c: &Connection| c.execute_batch(DROP_WATCHER_STATUS),
+    // 121: a link's trunk CI (`overlord::store::task_link_checks::record_trunk`): the checks of the commit it reached the
+    // trunk as, by kind: `main` the merge commit's push pipeline on its base, `queue` écluse's build of its merge-queue
+    // candidate. One sha per link and kind; a newer sha replaces every row of that kind.
+    &|c: &Connection| c.execute_batch(TRUNK_CHECKS),
+    // 122: the reviewer pool is gone: an agent reviews its own work and records it on its slot's exact head
     // (`merge_self_reviews`, `overlord::merge::slots::record_self_review`). The pool's verdicts, requests, slot columns,
     // the head facts' clean-rebase carry, its sessions, role rows, settings and Blockers cases go ([`REVIEWER_POOL_GONE`]).
     // `sessions.instance` (a reviewer's slot, a scout's source) goes with it: every standing profile left is one live
@@ -1402,12 +1410,40 @@ END;",
             "sessions",
             "'triager','reviewer','orchestrator'",
             "'triager','orchestrator'",
-            120,
+            122,
         )
     },
 ];
 
-/// Step 120's rows, columns and tables. The self-review of a head is a row of `merge_self_reviews`: the holder's own
+/// Step 121: `task_link_trunk_checks`.
+const TRUNK_CHECKS: &str = "
+    CREATE TABLE task_link_trunk_checks (
+        workspace TEXT NOT NULL,
+        link_id INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('main','queue')),
+        sha TEXT NOT NULL,
+        name TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('pass','fail','pending')),
+        url TEXT NOT NULL DEFAULT '',
+        since REAL NOT NULL,
+        queued INTEGER NOT NULL DEFAULT 0 CHECK (queued IN (0,1)),
+        started REAL,
+        finished REAL,
+        PRIMARY KEY (workspace, link_id, kind, name)
+    );";
+
+/// Step 120: the status keys out of every stored watcher state and history point that holds one.
+const DROP_WATCHER_STATUS: &str = "
+    UPDATE watchers SET state = json_remove(state, '$.current_status', '$.previous_status', '$.waiting_on')
+     WHERE json_valid(state) AND json_type(state) = 'object'
+       AND (json_type(state, '$.current_status') IS NOT NULL OR json_type(state, '$.previous_status') IS NOT NULL
+            OR json_type(state, '$.waiting_on') IS NOT NULL);
+    UPDATE watcher_history SET state = json_remove(state, '$.current_status', '$.previous_status', '$.waiting_on')
+     WHERE json_valid(state) AND json_type(state) = 'object'
+       AND (json_type(state, '$.current_status') IS NOT NULL OR json_type(state, '$.previous_status') IS NOT NULL
+            OR json_type(state, '$.waiting_on') IS NOT NULL);";
+
+/// Step 122's rows, columns and tables. The self-review of a head is a row of `merge_self_reviews`: the holder's own
 /// `omp-review` or `ocr` run, the findings it left open and what it found and fixed.
 const REVIEWER_POOL_GONE: &str = "
     CREATE TABLE merge_self_reviews (
@@ -4526,7 +4562,7 @@ const PROMPT_LAYER_TABLES: &str = "
 
 /// The ruled parts step 87 reads a layer over, and the text the binary running it ships for each: the layer is a
 /// delta over that text, so it is the running binary's whatever release runs the step. The sweeper's and the
-/// reviewer's parts are gone: their overrides stay in `prompt_overrides` until steps 110 and 120 delete them.
+/// reviewer's parts are gone: their overrides stay in `prompt_overrides` until steps 110 and 122 delete them.
 const SHIPPED_RULED: [(&str, &str); 6] = [
     (
         "common",

@@ -72,12 +72,10 @@ fn sentences_split_after_terminal_punctuation_and_keep_versions_whole() {
 #[test]
 fn a_summary_revision_is_a_patch_against_the_summary_before_it() {
     let before = SummaryState {
-        status: "implementing",
         summary: "Cutover C1/C2 done. Data intact.",
         progress: 0.6,
     };
     let after = SummaryState {
-        status: "implementing",
         summary: "Data intact. Queue unpaused with 8 workers.",
         progress: 0.66,
     };
@@ -99,7 +97,6 @@ fn a_summary_revision_is_a_patch_against_the_summary_before_it() {
     let small = SummaryState {
         progress: 0.62,
         summary: "Data intact. Queue unpaused with 8 workers, one idle.",
-        status: "implementing",
     };
     assert_eq!(
         summary_entry(10.0, Some(&after), &small, "watcher:10")
@@ -121,7 +118,6 @@ fn a_summary_revision_is_a_patch_against_the_summary_before_it() {
 #[test]
 fn a_first_summary_is_a_milestone_of_its_own_sentences() {
     let first = SummaryState {
-        status: "working",
         summary: "Read the router. Wrote the test.",
         progress: 0.1,
     };

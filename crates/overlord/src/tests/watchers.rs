@@ -1,7 +1,7 @@
 //! The watchers' tick against a fake HTTP transport and a real (temp) session file: a new state and its cursor, a
-//! skip with no model call, a rejected answer keeping the previous state, the stamped `previous_status`, the prompt's
-//! previous state, the model row read each run, the route each model takes (Mimic, with its key), the newest-first
-//! window, and a rewritten session restarting the cursor.
+//! skip with no model call, a rejected answer keeping the previous state, the prompt's previous state, the model row
+//! read each run, the route each model takes (Mimic, with its key), the newest-first window, and a rewritten session
+//! restarting the cursor.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -65,11 +65,9 @@ impl Gateway {
 }
 
 /// One state the model answers, as the tool's input.
-fn input(status: &str, previous: &str, summary: &str, progress: f64) -> Value {
+fn input(summary: &str, progress: f64) -> Value {
     json!({
         "updated_at": "1999-01-01T00:00:00Z",
-        "current_status": status,
-        "previous_status": previous,
         "summary": summary,
         "progress": progress,
         "remaining": "the review and the merge",
@@ -106,14 +104,12 @@ impl Transport for Gateway {
             "body": body.as_deref().map_or(Value::Null, |b| serde_json::from_str(b).unwrap()),
         });
         self.requests.lock().unwrap().push(seen);
-        let reply = self.answers.lock().unwrap().pop_front().unwrap_or_else(|| {
-            answer(&input(
-                "in progress",
-                "not started",
-                "Built the watchers.",
-                0.5,
-            ))
-        });
+        let reply = self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| answer(&input("Built the watchers.", 0.5)));
         Box::pin(std::future::ready(Ok(Reply {
             status: 200,
             retry_after: None,
@@ -253,7 +249,6 @@ async fn a_new_state_is_written_and_the_cursor_moves() {
     world.tick(&deps, T0 + 10.0).await;
     let state = world.state().unwrap();
     assert_eq!(state["summary"], "Built the watchers.");
-    assert_eq!(state["previous_status"], "not started");
     let row = world.row();
     assert!(row.cursor.is_some());
     assert!(row.cursor.as_deref().unwrap().contains("\"offset\""));
@@ -366,7 +361,7 @@ async fn a_confidence_written_as_a_string_is_still_rejected() {
     world.append("m1", "user", "Start.", "2026-12-01T12:00:00Z");
     let gateway = Arc::new(Gateway::default());
     let deps = world.deps(&gateway);
-    let mut state = input("in progress", "not started", "Working.", 0.5);
+    let mut state = input("Working.", 0.5);
     state["confidence"] = json!("\n<parameter name=\"value\">0.7");
     gateway.answer(answer(&state));
     world.tick(&deps, T0 + 10.0).await;
@@ -440,12 +435,7 @@ async fn an_invalid_answer_keeps_the_previous_state_and_backs_off() {
     assert_eq!(row.next_run_ts, Some(T0 + 10.0 + 60.0), "interval × 2");
     // A valid answer clears it.
     world.append("m2", "assistant", "Done.", "2026-12-01T12:00:01Z");
-    gateway.answer(answer(&input(
-        "in progress",
-        "not started",
-        "Built it.",
-        0.5,
-    )));
+    gateway.answer(answer(&input("Built it.", 0.5)));
     world.tick(&deps, T0 + 80.0).await;
     let row = world.row();
     assert_eq!(row.error, None);
@@ -453,44 +443,20 @@ async fn an_invalid_answer_keeps_the_previous_state_and_backs_off() {
 }
 
 #[tokio::test]
-async fn a_sentence_for_a_status_is_refused_and_the_state_kept() {
-    let world = World::new();
-    world.append("m1", "user", "Do the thing.", "2026-12-01T12:00:00Z");
-    let gateway = Arc::new(Gateway::default());
-    let deps = world.deps(&gateway);
-    gateway.answer(answer(&input("researching", "x", "Read the code.", 0.2)));
-    world.tick(&deps, T0 + 10.0).await;
-    world.append("m2", "assistant", "Working.", "2026-12-01T12:00:01Z");
-    gateway.answer(answer(&input(
-        "Working on the redirect guard",
-        "x",
-        "Fixed it.",
-        0.6,
-    )));
-    world.tick(&deps, T0 + 45.0).await;
-    let state = world.state().unwrap();
-    assert_eq!(state["current_status"], "researching");
-    let error = world.row().error.unwrap();
-    assert!(error.contains("status tag"), "{error}");
-}
-
-#[tokio::test]
-async fn the_previous_state_is_carried_into_the_next_prompt_and_stamped() {
+async fn the_previous_state_is_carried_into_the_next_prompt() {
     let world = World::new();
     world.append("m1", "user", "Start.", "2026-12-01T12:00:00Z");
     let gateway = Arc::new(Gateway::default());
     let deps = world.deps(&gateway);
-    gateway.answer(answer(&input("opened", "junk", "Opened.", 0.1)));
+    gateway.answer(answer(&input("Opened.", 0.1)));
     world.tick(&deps, T0 + 10.0).await;
-    assert_eq!(world.state().unwrap()["previous_status"], "not started");
     world.append("m2", "assistant", "Working.", "2026-12-01T12:00:01Z");
-    gateway.answer(answer(&input("in progress", "junk", "Working.", 0.4)));
+    gateway.answer(answer(&input("Working.", 0.4)));
     world.tick(&deps, T0 + 45.0).await;
     let state = world.state().unwrap();
-    assert_eq!(state["current_status"], "in progress");
-    assert_eq!(state["previous_status"], "opened");
+    assert_eq!(state["summary"], "Working.");
     let prompt = &gateway.prompts()[1];
-    assert!(prompt.contains("\"current_status\":\"opened\""), "{prompt}");
+    assert!(prompt.contains("\"summary\":\"Opened.\""), "{prompt}");
 }
 
 #[tokio::test]
@@ -512,159 +478,6 @@ async fn the_model_row_is_read_each_tick() {
     );
 }
 
-/// One state the model answers with what it waits on.
-fn waiting_input(status: &str, on: &str) -> Value {
-    let mut state = input(status, "x", "Opened the pull request.", 0.66);
-    state["waiting_on"] = json!(on);
-    state
-}
-
-fn status_and_object(state: &Value) -> (&str, &str) {
-    (
-        state["current_status"].as_str().unwrap(),
-        state["waiting_on"].as_str().unwrap_or_default(),
-    )
-}
-
-#[tokio::test]
-async fn a_declared_wait_reads_waiting_on_its_fact_whatever_the_model_said() {
-    let world = World::new();
-    world
-        .db
-        .conn()
-        .execute(
-            "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts) VALUES (?, ?, 'wait', 'outside-pr-merged', 'https://github.com/o/vigie/pull/2', 'Waits for o/vigie#2 to merge', ?, ?)",
-            rusqlite::params![KEY, SLUG, SESSION, T0],
-        )
-        .unwrap();
-    world.append(
-        "m1",
-        "assistant",
-        "Waiting on vigie#2.",
-        "2026-12-01T12:00:00Z",
-    );
-    let gateway = Arc::new(Gateway::default());
-    let deps = world.deps(&gateway);
-    gateway.answer(answer(&input("implementing", "x", "Wrote V6.", 0.6)));
-    world.tick(&deps, T0 + 10.0).await;
-    let state = world.state().unwrap();
-    assert_eq!(
-        status_and_object(&state),
-        ("waiting", "wait-outside-pr-merged")
-    );
-}
-
-/// A ticket whose records say only someone else moves it reads `blocked`, whatever the model said and with no
-/// `BLOCKED:` line in the turns: a parked card, then a link to another ticket.
-#[tokio::test]
-async fn a_parked_card_or_a_link_to_another_ticket_reads_blocked() {
-    let world = World::new();
-    world
-        .db
-        .conn()
-        .execute(
-            "INSERT INTO blockers (workspace, slug, kind, name, prose, owner, raised_by, raised_ts) VALUES (?, ?, 'parked', 'parked', 'the user picks the branch', 'user', ?, ?)",
-            rusqlite::params![KEY, SLUG, SESSION, T0],
-        )
-        .unwrap();
-    world.append(
-        "m1",
-        "assistant",
-        "Parked on the user.",
-        "2026-12-01T12:00:00Z",
-    );
-    let gateway = Arc::new(Gateway::default());
-    let deps = world.deps(&gateway);
-    gateway.answer(answer(&input("implementing", "x", "Wrote V6.", 0.6)));
-    world.tick(&deps, T0 + 10.0).await;
-    assert_eq!(world.state().unwrap()["current_status"], "blocked");
-    world
-        .db
-        .conn()
-        .execute_batch(&format!(
-            "UPDATE blockers SET cleared_ts = {T0} WHERE workspace = '{KEY}';
-             INSERT INTO subjects (workspace, slug, created_ts) VALUES ('{KEY}', 'other', {T0});
-             INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts)
-               VALUES ('{KEY}', '{SLUG}', 'other', 'needs its API', '{SESSION}', {T0});"
-        ))
-        .unwrap();
-    world.append(
-        "m2",
-        "assistant",
-        "Waiting on other.",
-        "2026-12-01T12:00:01Z",
-    );
-    gateway.answer(answer(&waiting_input("blocked", "other's API")));
-    world.tick(&deps, T0 + 45.0).await;
-    assert_eq!(world.state().unwrap()["current_status"], "blocked");
-}
-
-/// A wait card on an outside event reads `waiting` though a newer parked card sits beside it, and a parked card its own
-/// session owns is no one else's to end: neither reads `blocked`.
-#[tokio::test]
-async fn an_older_wait_card_or_a_self_owned_parked_card_reads_waiting() {
-    let world = World::new();
-    world
-        .db
-        .conn()
-        .execute_batch(&format!(
-            "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts)
-               VALUES ('{KEY}', '{SLUG}', 'wait', 'outside-pr-merged', 'https://github.com/o/vigie/pull/2',
-                       'Waits for o/vigie#2 to merge', '{SESSION}', {T0});
-             INSERT INTO blockers (workspace, slug, kind, name, prose, owner, raised_by, raised_ts)
-               VALUES ('{KEY}', '{SLUG}', 'parked', 'parked', 'my own hold', '{SESSION}', '{SESSION}', {T0} + 1);"
-        ))
-        .unwrap();
-    world.append(
-        "m1",
-        "assistant",
-        "Waiting on vigie#2.",
-        "2026-12-01T12:00:00Z",
-    );
-    let gateway = Arc::new(Gateway::default());
-    let deps = world.deps(&gateway);
-    gateway.answer(answer(&input("implementing", "x", "Wrote V6.", 0.6)));
-    world.tick(&deps, T0 + 10.0).await;
-    assert_eq!(
-        status_and_object(&world.state().unwrap()),
-        ("waiting", "wait-outside-pr-merged")
-    );
-}
-
-#[tokio::test]
-async fn a_ready_merge_slot_reads_waiting_on_its_call_not_blocked() {
-    let world = World::new();
-    ready_slot(
-        &world.db,
-        KEY,
-        &ReadySlot {
-            repo: "o/vigie",
-            base: "main",
-            pr: 7,
-            slug: SLUG,
-            session: SESSION,
-            head: "1111111111111111111111111111111111111111",
-        },
-        T0,
-    );
-    world.append(
-        "m1",
-        "assistant",
-        "CI runs are queued on the Hetzner runners; waiting for them and the merge.",
-        "2026-12-01T12:00:00Z",
-    );
-    let gateway = Arc::new(Gateway::default());
-    let deps = world.deps(&gateway);
-    gateway.answer(answer(&waiting_input("blocked", "CI and merges")));
-    world.tick(&deps, T0 + 10.0).await;
-    let state = world.state().unwrap();
-    assert_eq!(status_and_object(&state).0, "waiting");
-    assert!(
-        status_and_object(&state).1.contains("#7"),
-        "{state}: the object names the pull request"
-    );
-}
-
 #[tokio::test]
 async fn the_milestones_cap_what_the_model_claims() {
     // The model says 97% with no pull request; the band for a ticket with none is 0.8.
@@ -672,7 +485,7 @@ async fn the_milestones_cap_what_the_model_claims() {
     world.append("m1", "assistant", "Wrote it.", "2026-12-01T12:00:00Z");
     let gateway = Arc::new(Gateway::default());
     let deps = world.deps(&gateway);
-    gateway.answer(answer(&input("implementing", "x", "Wrote it.", 0.97)));
+    gateway.answer(answer(&input("Wrote it.", 0.97)));
     world.tick(&deps, T0 + 10.0).await;
     assert_eq!(world.state().unwrap()["progress"], 0.8);
 
@@ -691,7 +504,7 @@ async fn the_milestones_cap_what_the_model_claims() {
         T0,
     );
     world.append("m2", "assistant", "Opened #7.", "2026-12-01T12:00:01Z");
-    gateway.answer(answer(&input("in progress", "x", "Opened #7.", 0.97)));
+    gateway.answer(answer(&input("Opened #7.", 0.97)));
     world.tick(&deps, T0 + 45.0).await;
     assert_eq!(world.state().unwrap()["progress"], 0.85);
 }
@@ -716,56 +529,9 @@ async fn a_merged_ticket_reads_a_hundred_while_the_model_still_hedges() {
     world.append("m1", "assistant", "Merged.", "2026-12-01T12:00:00Z");
     let gateway = Arc::new(Gateway::default());
     let deps = world.deps(&gateway);
-    gateway.answer(answer(&input("in progress", "x", "Merged, closing.", 0.9)));
+    gateway.answer(answer(&input("Merged, closing.", 0.9)));
     world.tick(&deps, T0 + 30.0).await;
     assert_eq!(world.state().unwrap()["progress"], 1.0);
-}
-
-#[tokio::test]
-async fn a_models_blocked_stands_only_when_the_session_said_blocked() {
-    let world = World::new();
-    world.append(
-        "m1",
-        "assistant",
-        "Waiting for the CI runs.",
-        "2026-12-01T12:00:00Z",
-    );
-    let gateway = Arc::new(Gateway::default());
-    let deps = world.deps(&gateway);
-    gateway.answer(answer(&waiting_input("blocked", "CI on vigie PRs")));
-    world.tick(&deps, T0 + 10.0).await;
-    assert_eq!(
-        status_and_object(&world.state().unwrap()),
-        ("waiting", "CI on vigie PRs")
-    );
-    world.append(
-        "m2",
-        "assistant",
-        "BLOCKED: the deploy key is missing; the user must add it.",
-        "2026-12-01T12:00:01Z",
-    );
-    gateway.answer(answer(&waiting_input("blocked", "the user's deploy key")));
-    world.tick(&deps, T0 + 45.0).await;
-    assert_eq!(
-        status_and_object(&world.state().unwrap()),
-        ("blocked", "the user's deploy key")
-    );
-}
-
-#[tokio::test]
-async fn a_blocked_answer_without_its_reason_is_refused_and_the_state_kept() {
-    let world = World::new();
-    world.append("m1", "user", "Do the thing.", "2026-12-01T12:00:00Z");
-    let gateway = Arc::new(Gateway::default());
-    let deps = world.deps(&gateway);
-    gateway.answer(answer(&input("researching", "x", "Read the code.", 0.2)));
-    world.tick(&deps, T0 + 10.0).await;
-    world.append("m2", "assistant", "Stuck.", "2026-12-01T12:00:01Z");
-    gateway.answer(answer(&waiting_input("blocked", "")));
-    world.tick(&deps, T0 + 45.0).await;
-    assert_eq!(world.state().unwrap()["current_status"], "researching");
-    let error = world.row().error.unwrap();
-    assert!(error.contains("needs waiting_on"), "{error}");
 }
 
 #[tokio::test]
@@ -798,7 +564,7 @@ async fn a_rewritten_session_restarts_the_cursor() {
     assert_eq!(gateway.requests.lock().unwrap().len(), 1);
     // The file shrank under the cursor: a fresh session, read from its tail.
     world.append("again", "user", "A new beginning.", "2026-12-01T12:05:00Z");
-    gateway.answer(answer(&input("opened", "not started", "Restarted.", 0.1)));
+    gateway.answer(answer(&input("Restarted.", 0.1)));
     world.tick(&deps, T0 + 45.0).await;
     assert_eq!(gateway.requests.lock().unwrap().len(), 2);
     assert_eq!(world.state().unwrap()["summary"], "Restarted.");
@@ -1210,28 +976,6 @@ async fn an_empty_model_row_calls_the_default_model() {
 }
 
 #[tokio::test]
-async fn a_question_marked_by_the_session_lets_the_models_blocked_stand() {
-    let world = World::new();
-    world.append(
-        "m1",
-        "assistant",
-        "QUESTION: which branch should carry this?",
-        "2026-12-01T12:00:00Z",
-    );
-    let gateway = Arc::new(Gateway::default());
-    let deps = world.deps(&gateway);
-    gateway.answer(answer(&waiting_input(
-        "blocked",
-        "the user's branch choice",
-    )));
-    world.tick(&deps, T0 + 10.0).await;
-    assert_eq!(
-        status_and_object(&world.state().unwrap()),
-        ("blocked", "the user's branch choice")
-    );
-}
-
-#[tokio::test]
 async fn a_session_file_that_shrank_under_the_cursor_is_read_again_from_its_tail_and_logged() {
     let world = World::new();
     world.append("m1", "user", "Start the work.", "2026-12-01T12:00:00Z");
@@ -1247,7 +991,7 @@ async fn a_session_file_that_shrank_under_the_cursor_is_read_again_from_its_tail
     std::fs::write(&world.session, "").unwrap();
     world.append("n1", "user", "Fresh.", "2026-12-01T12:05:00Z");
     let (_log, logs) = capture();
-    gateway.answer(answer(&input("opened", "not started", "Restarted.", 0.1)));
+    gateway.answer(answer(&input("Restarted.", 0.1)));
     world.tick(&deps, T0 + 45.0).await;
     let text = logs.text();
     assert!(

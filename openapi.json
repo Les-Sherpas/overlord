@@ -33691,7 +33691,8 @@
           "slot",
           "slot_state",
           "self_review",
-          "checks"
+          "checks",
+          "trunk"
         ],
         "properties": {
           "link": {
@@ -33763,6 +33764,13 @@
           },
           "checks": {
             "$ref": "#/components/schemas/LinkChecks"
+          },
+          "trunk": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrunkCi"
+            },
+            "description": "Its trunk CI once it reached the trunk: the push pipeline of its merge commit (`main`), écluse's build of its\nmerge-queue candidate (`queue`); `main` first."
           }
         }
       },
@@ -34170,8 +34178,6 @@
         "description": "One ticket's JSON state, as stored and as `subject show` prints it.",
         "required": [
           "updated_at",
-          "current_status",
-          "previous_status",
           "summary",
           "progress",
           "confidence"
@@ -34180,17 +34186,6 @@
           "updated_at": {
             "type": "string",
             "description": "Stamped by overlordd (`now`), never taken from the model."
-          },
-          "current_status": {
-            "type": "string"
-          },
-          "waiting_on": {
-            "type": "string",
-            "description": "What a `waiting` or `blocked` ticket waits on (`CI on #7`, `the user's answer`); empty for any other status, and in a\nstate stored before the field."
-          },
-          "previous_status": {
-            "type": "string",
-            "description": "The stored state's `current_status`, stamped by overlordd; `not started` for a first state."
           },
           "summary": {
             "type": "string"
@@ -35573,6 +35568,35 @@
           true
         ]
       },
+      "TrunkCi": {
+        "type": "object",
+        "description": "One trunk CI of a link: the commit it runs on and its checks, read like the head's.",
+        "required": [
+          "kind",
+          "sha",
+          "checks"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/TrunkCiKind"
+          },
+          "sha": {
+            "type": "string",
+            "description": "The merge commit (`main`) or the merge-queue candidate (`queue`)."
+          },
+          "checks": {
+            "$ref": "#/components/schemas/LinkChecks"
+          }
+        }
+      },
+      "TrunkCiKind": {
+        "type": "string",
+        "description": "Which trunk CI a link's trunk checks are: `main` the push pipeline of its merge commit on its base, `queue` écluse's\nbuild of its merge-queue candidate.",
+        "enum": [
+          "main",
+          "queue"
+        ]
+      },
       "UnrecordedSession": {
         "allOf": [
           {
@@ -36553,7 +36577,7 @@
       },
       "WaitingOn": {
         "type": "object",
-        "description": "One ticket's waiting fact: the few words under its status, the sentence its tooltip says, the ticket it waits\nbehind, when one does, and the object of the wait as the watcher's state names it.",
+        "description": "One ticket's waiting fact: the few words under its status, the sentence its tooltip says, the ticket it waits\nbehind, when one does, and the Blockers card that holds it, when one does.",
         "required": [
           "kind",
           "text",
@@ -36572,6 +36596,10 @@
           "ticket": {
             "type": "string",
             "description": "The slug of the ticket it waits behind, for a link."
+          },
+          "card": {
+            "$ref": "#/components/schemas/BlockerJson",
+            "description": "The Blockers card that holds it, as the Blockers list shows it (its kind, its close condition, its probe); only\non a `blocker` fact."
           }
         }
       },

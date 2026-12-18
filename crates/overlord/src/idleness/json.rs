@@ -275,6 +275,17 @@ fn card_json(
     })
 }
 
+/// One open card as the Blockers list shows it: what the Tasks table's status reads for a ticket a card holds.
+pub fn blocker_card_json(
+    db: &Db,
+    key: &str,
+    row: BlockerRow,
+    now: f64,
+) -> Result<BlockerJson, Error> {
+    let broken_after = stored_int(db, key, PROBE_BROKEN_RUNS_SETTING, PROBE_BROKEN_RUNS)?;
+    card_json(db, key, row, broken_after, now)
+}
+
 /// Every open card and every open link of the workspace, oldest first.
 pub fn blockers_json(db: &Db, key: &str, now: f64) -> Result<Vec<BlockerJson>, Error> {
     let broken_after = stored_int(db, key, PROBE_BROKEN_RUNS_SETTING, PROBE_BROKEN_RUNS)?;

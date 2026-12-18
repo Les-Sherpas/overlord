@@ -24,10 +24,7 @@ use crate::prompts;
 use crate::session_files::cursor::{Cursor, ReadEntry, read_session};
 use crate::session_files::entry::entry_ts;
 use crate::session_files::transcript::{Role, blob_dir, entries_of};
-use crate::store::asks::pending_asks;
-use crate::store::blockers::{self, BlockerKind, BlockerRow};
-use crate::store::{sessions, task_deps, tickets};
-use crate::swarm::waiting_on::{WaitingKind, WaitingOn, waiting_on_one};
+use crate::store::{sessions, tickets};
 
 /// How long one structured call may take.
 pub const MODEL_TIMEOUT: Duration = Duration::from_secs(90);
@@ -119,35 +116,10 @@ pub async fn tick(
         Turns::Unchanged(cursor) => return skip(Some(cursor.as_str())),
         Turns::Read(lines, cursor) => (lines, cursor),
     };
-    let previous = row
-        .state
-        .as_deref()
-        .and_then(|text| serde_json::from_str::<TicketState>(text).ok());
-    let (mut value, model) = match infer(&db, &run, &lines, previous.as_ref()).await {
+    let (mut value, model) = match infer(&db, &run, &lines).await {
         Ok(inferred) => inferred,
         Err(err) => return run.fail(&db, &err),
     };
-    // Overlord's own facts beat the model's guess; a store that fails to read leaves the model's state as it is.
-    let held = match held_by_someone_else(&db, key, slug, &session) {
-        Ok(held) => held,
-        Err(err) => {
-            tracing::warn!("watchers: {key}/{slug}: idleness records unread: {err}");
-            Held::default()
-        }
-    };
-    let fact = match waiting_on_one(&db, key, slug, now) {
-        Ok(fact) => fact.as_ref().and_then(|on| fact_of(on, held.first_card)),
-        Err(err) => {
-            tracing::warn!("watchers: {key}/{slug}: waiting fact unread: {err}");
-            None
-        }
-    };
-    state::settle(
-        &mut value,
-        fact.as_ref(),
-        held.any || blocked_marked(&lines),
-        previous.as_ref(),
-    );
     // Overlord's own milestones set the band the number may live in, whatever the model claimed: a ticket with no pull
     // request cannot read 90%, and only a merged or closed one reads 100%.
     if let Ok(stage) = progress::stage(&db, key, slug) {
@@ -300,13 +272,12 @@ fn read_turns<'a>(
 }
 
 /// The model's reading of `lines`: the rendered prompt, the workspace's model, one structured call and its answer
-/// validated against `previous`; with the model it came from. Any step's error is the run's failure. The db is read
+/// validated; with the model it came from. Any step's error is the run's failure. The db is read
 /// before the future starts, so the future holds no borrow of it across the call.
 fn infer<'a>(
     db: &Db,
     run: &'a Tick<'a>,
     lines: &[String],
-    previous: Option<&'a TicketState>,
 ) -> impl Future<Output = Result<(TicketState, String), Error>> + 'a {
     let asked = (|| -> Result<_, Error> {
         let prompt = prompt(db, run.row, &window(lines), run.now)?;
@@ -326,80 +297,9 @@ fn infer<'a>(
             MODEL_TIMEOUT,
         )
         .await?;
-        let state = state::parse(run.slug, value, previous, run.now)?;
+        let state = state::parse(run.slug, value, run.now)?;
         Ok((state, model))
     }
-}
-
-/// What the ticket's idleness records say of who moves it (docs/specs/2026-12-17-agent-idleness.md).
-#[derive(Debug, Default, Clone, Copy)]
-struct Held {
-    /// Only someone else moves it: its session's open ask to the user, an open link to another ticket
-    /// (`subject_depend`), or an open `parked` card another session or the user owns.
-    any: bool,
-    /// Its oldest open card, the one its Blockers fact names, is such a `parked` card.
-    first_card: bool,
-}
-
-fn held_by_someone_else(db: &Db, key: &str, slug: &str, session: &str) -> Result<Held, Error> {
-    let cards = blockers::open_of(db, key, slug)?;
-    let others =
-        |c: &&BlockerRow| c.kind == BlockerKind::Parked && c.owner.as_deref() != Some(session);
-    let first_card = cards.first().as_ref().is_some_and(others);
-    let any = first_card
-        || cards.iter().any(|c| others(&c))
-        || !task_deps::open_of(db, key, slug)?.is_empty()
-        || !pending_asks(db, &[session.to_owned()])?.is_empty();
-    Ok(Held { any, first_card })
-}
-
-/// The state a waiting fact sets (`state::Fact`). Strong: the session stopped for it (queued behind its head, a dependency or
-/// Blockers card, the user's ask, `merge.auto-merge` keeping a ready slot, a ready merge slot waiting for its call). Weak: it only names a wait the model
-/// saw (checks running). None where the session works on (a failing check, a called or expired
-/// slot, an attached slot whose gate runs) or nothing explains it. A wait on the user is `blocked`, and so
-/// are a link to another ticket and a `parked` card someone else owns (`parked`: the fact's card is one); a wait on the
-/// session's own work or an outside event is `waiting`.
-fn fact_of(on: &WaitingOn, parked: bool) -> Option<state::Fact> {
-    let (status, strong) = match on.kind {
-        WaitingKind::Blocker if parked => (state::BLOCKED, true),
-        WaitingKind::Queued
-        | WaitingKind::Blocker
-        | WaitingKind::BaseBusy
-        | WaitingKind::MergeCall => (state::WAITING, true),
-        WaitingKind::Ask | WaitingKind::MergeAwaitsUser | WaitingKind::Dep => {
-            (state::BLOCKED, true)
-        }
-        WaitingKind::CiRunning => (state::WAITING, false),
-        WaitingKind::Unassigned
-        | WaitingKind::SessionGone
-        | WaitingKind::Starting
-        | WaitingKind::CiFailing
-        | WaitingKind::MergeCalled
-        | WaitingKind::MergeExpired
-        | WaitingKind::MergePreparing
-        | WaitingKind::Unknown => return None,
-    };
-    Some(state::Fact {
-        status,
-        object: on.object.clone(),
-        strong,
-    })
-}
-
-/// Whether the turns show a real block (the records' is [`held_by_someone_else`]): the session's own `BLOCKED:` or
-/// `QUESTION:` (older briefs' markers for a message the main session must act on), or a merge refused for want of a
-/// called slot. A prompt or message the session received never counts: the
-/// markers are read only from its own text, tool calls and their results.
-fn blocked_marked(lines: &[String]) -> bool {
-    lines.iter().any(|line| {
-        let mut parts = line.splitn(3, ' ');
-        let (_, role, text) = (parts.next(), parts.next(), parts.next().unwrap_or_default());
-        match role {
-            Some("assistant" | "tool") => text.contains("BLOCKED:") || text.contains("QUESTION:"),
-            Some("result") => text.contains("merge slot") && text.to_lowercase().contains("refus"),
-            _ => false,
-        }
-    })
 }
 
 /// The lines one session entry contributes: user and assistant text, a tool's line, a result (thinking, asks, cards

@@ -21,10 +21,12 @@
 //! [`queues`] reads écluse's queues back (`GET /v1/queues`) for plugins (`ecluse.queues`, `api::routes::plugin_v1`): the
 //! browser never talks to écluse, which sits behind an IP allowlist and this token.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use overlord_core::conventional::{MergedPr, required_for, squash_message};
+use overlord_core::github::{CheckRead, CheckState, CiCheck};
 use overlord_core::http::HttpClient;
 use overlord_core::{Env, Error, Exec};
 use overlord_db::Db;
@@ -42,6 +44,7 @@ use super::slots::{
     Slot, SlotState, event, event_logged, set_state, slot_of_no, tell_orchestrator, tell_worker,
 };
 use crate::store::stored::stored_text;
+use crate::store::task_link_checks::TrunkCiKind;
 use crate::swarm::Swarm;
 
 /// `merge.ecluse-repos`: the repositories écluse lands (`owner/repo`, comma separated; empty for none).
@@ -416,6 +419,27 @@ pub enum EcluseCheckStatus {
     Failure,
 }
 
+impl EcluseCheck {
+    /// This check as a link's check reads it; `build_started`, when the candidate's build started, is when every
+    /// check of it started.
+    pub fn read(&self, build_started: Option<f64>) -> CheckRead {
+        CheckRead {
+            check: CiCheck {
+                name: self.name.clone(),
+                url: self.url.clone().unwrap_or_default(),
+            },
+            state: match self.status {
+                EcluseCheckStatus::Pending => CheckState::Pending,
+                EcluseCheckStatus::Success => CheckState::Pass,
+                EcluseCheckStatus::Failure => CheckState::Fail,
+            },
+            queued: false,
+            started: build_started,
+            finished: None,
+        }
+    }
+}
+
 /// `GET {url}/v1/queues`, through `env`'s HTTP routes (a test answers it in process). Unreachable, a status other than
 /// 200 and an answer that does not fit are [`Error::Unavailable`], in words the user can act on.
 pub async fn queues(env: &Env, url: &str, token: &str) -> Result<Vec<EcluseQueue>, Error> {
@@ -486,6 +510,93 @@ pub async fn workspace_queues(
         ),
         Err(e) => WorkspaceQueues::Unreadable(e.message().to_owned()),
     })
+}
+
+/// How long a queue build still running is read after its slot left: écluse keeps a finished entry in `recent` for a
+/// while, and the bar should end on its verdict.
+const QUEUE_BUILD_WATCH_SECONDS: f64 = 86_400.0;
+
+/// Whether this round reads écluse for workspace `key`: one of `slots` (its live slots) is of a repository in the lane,
+/// or a link's queue build recorded within [`QUEUE_BUILD_WATCH_SECONDS`] still runs. Never with no lane at all.
+pub fn queue_builds_watched(db: &Db, key: &str, slots: &[Slot], now: f64) -> Result<bool, Error> {
+    let repos = list(&stored_text(db, key, REPOS, "")?);
+    if repos.is_empty() {
+        return Ok(false);
+    }
+    if slots
+        .iter()
+        .any(|t| repos.iter().any(|r| r.eq_ignore_ascii_case(&t.repo)))
+    {
+        return Ok(true);
+    }
+    crate::store::task_link_checks::trunk_running(
+        db,
+        key,
+        TrunkCiKind::Queue,
+        now - QUEUE_BUILD_WATCH_SECONDS,
+    )
+}
+
+/// Read workspace `key`'s écluse queues once and record, for each pull request with a candidate, its candidate's
+/// checks as its link's `queue` trunk CI: an entry still in the queue over a finished one of the same pull request, a
+/// newer finished one over an older. A queue écluse could not be read leaves every row as it was, and is logged.
+pub async fn record_queue_builds(s: &Swarm, key: &str, now: f64) {
+    let queues = match workspace_queues(&s.db, &s.env, key).await {
+        Ok(WorkspaceQueues::Read(queues)) => queues,
+        Ok(WorkspaceQueues::NotConfigured) => return,
+        Ok(WorkspaceQueues::Unreadable(why)) => {
+            tracing::info!("overlordd: slots {key}: écluse queue builds: {why}");
+            return;
+        }
+        Err(e) => {
+            tracing::info!(
+                "overlordd: slots {key}: écluse queue builds: {}",
+                e.message()
+            );
+            return;
+        }
+    };
+    let mut latest: BTreeMap<(String, u64), &EcluseEntry> = BTreeMap::new();
+    for q in &queues {
+        // `recent` is newest first: walked oldest first, so a newer finished build, then a live entry, overwrites it.
+        for entry in q.recent.iter().rev().chain(&q.entries) {
+            if entry.candidate.is_some() {
+                latest.insert((q.repo.to_lowercase(), entry.pr), entry);
+            }
+        }
+    }
+    let db = s.db();
+    for ((repo, pr), entry) in latest {
+        let Some(candidate) = entry.candidate.as_deref() else {
+            continue;
+        };
+        let recorded = i64::try_from(pr)
+            .map_err(Error::internal)
+            .and_then(|pr| crate::store::task_links::link_of_pr(&db, key, &repo, pr, None))
+            .and_then(|link| {
+                let Some(link_id) = link else { return Ok(()) };
+                let reads: Vec<CheckRead> = entry
+                    .checks
+                    .iter()
+                    .map(|c| c.read(entry.build_started))
+                    .collect();
+                crate::store::task_link_checks::record_trunk(
+                    &db,
+                    key,
+                    link_id,
+                    TrunkCiKind::Queue,
+                    candidate,
+                    &reads,
+                    now,
+                )
+            });
+        if let Err(e) = recorded {
+            tracing::warn!(
+                "overlordd: slots {key}: écluse queue build of {repo}#{pr}: {}",
+                e.message()
+            );
+        }
+    }
 }
 
 #[cfg(test)]

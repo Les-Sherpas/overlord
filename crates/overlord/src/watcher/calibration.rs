@@ -447,8 +447,6 @@ fn previous_state(ticket: &Ticket, t: f64) -> String {
         |p| {
             serde_json::json!({
                 "updated_at": "",
-                "current_status": "in progress",
-                "previous_status": "not started",
                 "summary": "",
                 "progress": p.progress,
                 "confidence": {"value": 0.5, "reason": ""},
@@ -498,8 +496,6 @@ mod tests {
     fn state(progress: f64) -> String {
         serde_json::json!({
             "updated_at": "2026-12-01T00:00:00Z",
-            "current_status": "implementing",
-            "previous_status": "not started",
             "summary": "Working.",
             "progress": progress,
             "confidence": {"value": 0.8, "reason": "Read the turns."},

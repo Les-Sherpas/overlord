@@ -2393,6 +2393,36 @@ async fn a_push_pipeline_red_on_a_merge_commit_is_told_to_its_holder_once() {
 }
 
 #[tokio::test]
+async fn the_merge_commits_push_pipeline_is_recorded_as_the_links_main_ci() {
+    let fx = Fx::new();
+    orchestrator(&fx);
+    merged_with_red_push(&fx);
+    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    let links = crate::swarm::links::task_links(&fx.db(), KEY, &["fix".to_owned()]).unwrap();
+    let link = &links["fix"].links[0];
+    assert_eq!(link.trunk.len(), 1, "{:?}", link.trunk);
+    let main = &link.trunk[0];
+    assert_eq!(
+        (main.kind, main.sha.as_str()),
+        (crate::store::task_link_checks::TrunkCiKind::Main, HEAD_B)
+    );
+    let runs: Vec<(&str, crate::swarm::links::RunState)> = main
+        .checks
+        .runs
+        .iter()
+        .map(|r| (r.name.as_str(), r.state))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("main / rust", crate::swarm::links::RunState::Failed),
+            ("main / web", crate::swarm::links::RunState::Passed),
+        ]
+    );
+    assert_eq!(link.checks.runs.len(), 0, "the head's checks stay its own");
+}
+
+#[tokio::test]
 async fn a_link_merged_more_than_a_day_ago_is_not_watched_though_it_was_read_since() {
     let fx = Fx::new();
     orchestrator(&fx);

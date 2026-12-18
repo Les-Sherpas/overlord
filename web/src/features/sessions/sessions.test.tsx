@@ -311,7 +311,7 @@ describe("the Tasks page", () => {
     expect(within(rowOf("Sweep the README")).getByText("No pull request planned")).toBeTruthy();
   });
 
-  it("shows a pull request's running or failed checks as the row's first line, the reason under it, and the reason leading again once they pass", () => {
+  it("shows a pull request's running or failed checks under the status chip, and only the chip once they pass", () => {
     const run = (name: string, state: string) => ({
       finished: state === "running" ? null : 1_800_000_010,
       name,
@@ -341,24 +341,85 @@ describe("the Tasks page", () => {
           ),
         },
       });
-    const reason = "Preparing · #12";
     renderPanel(withRuns([run("lint", "passed"), run("rust", "running")]));
     let row = within(rowOf("Bust the asset cache"));
-    const progress = row.getByRole("button", { name: /^overlord #117 · Preparing/u });
-    expect(progress.getAttribute("aria-label")).toContain("CI 1/2 done · 1 passed, 1 running");
+    const progress = row.getByRole("button", { name: /^overlord #117/u });
+    expect(progress.getAttribute("aria-label")).toContain(
+      "branch CI · CI 1/2 done · 1 passed, 1 running",
+    );
     expect(progress.textContent).toContain("1/2");
-    const under = row.getByText(reason);
-    expect(progress.compareDocumentPosition(under) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const chip = row.getByLabelText("Waiting on merge");
+    expect(chip.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     cleanup();
     renderPanel(withRuns([run("lint", "failed"), run("rust", "running")]));
     row = within(rowOf("Bust the asset cache"));
     expect(row.getByRole("button", { name: /CI 1\/2 done/u }).textContent).toContain("lint failed");
-    expect(row.getByText(reason)).toBeTruthy();
     cleanup();
     renderPanel(withRuns([run("lint", "passed"), run("rust", "passed")]));
     row = within(rowOf("Bust the asset cache"));
-    expect(row.getByText(reason)).toBeTruthy();
+    expect(row.getByLabelText("Waiting on merge")).toBeTruthy();
     expect(row.queryByRole("button", { name: /CI \d+\/\d+ done/u })).toBeNull();
+  });
+
+  it("draws a ticket's main CI and queue build under its branch CI, told apart by label", () => {
+    const run = (name: string, state: string) => ({
+      finished: null,
+      name,
+      started: Math.floor(Date.now() / 1000) - 60,
+      state,
+      usual: null,
+    });
+    const checks = (runs: unknown[]) => ({
+      fail: [],
+      head: "h1",
+      ignored: 0,
+      pass: 0,
+      pending: runs.length,
+      runs,
+    });
+    renderPanel(
+      snapshotOf({
+        ...fixture,
+        table: {
+          ...fixture.table,
+          subjects: fixture.table.subjects.map((s) =>
+            s.slug === "cache-bust"
+              ? {
+                  ...s,
+                  links: [
+                    {
+                      ...s.links[0],
+                      checks: checks([run("lint", "running")]),
+                      pr: 117,
+                      state: "merged",
+                      trunk: [
+                        {
+                          checks: checks([run("main / rust", "running")]),
+                          kind: "main",
+                          sha: "m1",
+                        },
+                        {
+                          checks: checks([run("main / rust", "running")]),
+                          kind: "queue",
+                          sha: "q1",
+                        },
+                      ],
+                    },
+                  ],
+                }
+              : s,
+          ),
+        },
+      }),
+    );
+    const row = within(rowOf("Bust the asset cache"));
+    const bars = row.getAllByRole("button", { name: /CI 0\/1 done/u });
+    expect(bars.map((bar) => bar.getAttribute("data-kind"))).toEqual(["branch", "main", "queue"]);
+    expect(bars.map((bar) => bar.querySelector('[data-slot="ci-kind"]')?.textContent)).toEqual([
+      "branch CI",
+      "main CI",
+      "queue build",
+    ]);
   });
 
   it("lists a ticket's pull requests in its panel, every failed check with its step and log", async () => {
@@ -369,7 +430,9 @@ describe("the Tasks page", () => {
     expect(links.getByText("Merge slot #88 called to merge")).toBeTruthy();
     expect(links.getByText("self-review: 2 open")).toBeTruthy();
     expect(
-      links.getByRole("button", { name: "CI 12/13 done · 11 passed, 1 failed, 1 running" }),
+      links.getByRole("button", {
+        name: "branch CI · CI 12/13 done · 11 passed, 1 failed, 1 running",
+      }),
     ).toBeTruthy();
     expect(links.getByText("2 ignored")).toBeTruthy();
     const failed = within(links.getByRole("list", { name: "Failed checks of overlord #1077" }));
@@ -436,14 +499,13 @@ describe("the Tasks page", () => {
     expect(table()).toBeTruthy();
   });
 
-  it("opens a ticket's panel on a row click, with its state line, the watcher's progress and summary", async () => {
+  it("opens a ticket's panel on a row click, with its status chip, the watcher's progress and summary", async () => {
     renderPanel();
     const link = screen.getByRole("link", { name: /Fix the login redirect/u });
     await userEvent.click(within(link).getByText("Fix the login redirect"));
     const panel = screen.getByRole("region", { name: "Fix the login redirect" });
     const state = panel.querySelector("[data-slot=ticket-state]")?.textContent ?? "";
-    expect(state).toContain("researching");
-    expect(state).toContain("implementing");
+    expect(state).toBe("Working");
     expect(within(panel).queryByText("Before")).toBeNull();
     expect(within(panel).queryByText("Confidence")).toBeNull();
     expect(within(panel).queryByText(/Watcher status/u)).toBeNull();
@@ -478,7 +540,7 @@ describe("the Tasks page", () => {
     // The flag covers the progress bar alone: the status chip, the summary under the title and the reason it waits on
     // all stay, and the empty column leaves no gap.
     expect(rows.getByRole("columnheader", { name: /^Status/u })).toBeTruthy();
-    expect(within(rowOf("Fix the login redirect")).getByText("implementing")).toBeTruthy();
+    expect(within(rowOf("Fix the login redirect")).getByText("Working")).toBeTruthy();
     const failing = rowOf("Bust the asset cache");
     expect(within(failing).getByText("Cleared the stale keys", { exact: false })).toBeTruthy();
     expect(failing.textContent).not.toContain("70%");
@@ -498,8 +560,6 @@ describe("the Tasks page", () => {
       stale: false,
       state: {
         confidence: { reason: "The turns name the file.", value: 0.8 },
-        current_status: "blocked",
-        previous_status: "testing",
         progress,
         summary: "Opened PR #889; waits for #887 to merge.",
         updated_at: "2027-01-15T07:59:00Z",
@@ -544,17 +604,13 @@ describe("the Tasks page", () => {
         },
       }),
     );
-    for (const [title, percent, waits] of [
-      ["Reword the login page", "51%", "Queued behind F"],
-      ["Sweep the README", "98%", "Waiting on #887 to merge"],
+    for (const [title, percent, chip] of [
+      ["Reword the login page", "51%", "Queued"],
+      ["Sweep the README", "98%", "Waiting"],
     ] as const) {
       const row = rowOf(title);
       expect(row.textContent).toContain(percent);
-      expect(row.textContent).toContain(waits);
-      // Greyed: "blocked" would read red on a ticket a session is on.
-      const tag = within(row).getByText("blocked").parentElement;
-      expect(tag?.className).toContain("text-muted-foreground");
-      expect(tag?.className).not.toContain("text-destructive");
+      expect(within(row).getByText(chip)).toBeTruthy();
       const summary = within(row).getByText("Opened PR #889; waits for #887 to merge.");
       expect(summary.className).toContain("italic");
       expect(within(row).getByText(/^as of /u)).toBeTruthy();
@@ -572,7 +628,7 @@ describe("the Tasks page", () => {
     expect(parked.querySelector("[data-slot=ticket-summary]")?.textContent).toBe(
       "Opened PR #889; waits for #887 to merge.",
     );
-    expect(within(parked).getAllByText("Waiting on #887 to merge").length).toBeGreaterThan(0);
+    expect(within(parked).getByText("A card holds it for #887 to merge.")).toBeTruthy();
     // "No state yet." only where the watcher never wrote one.
     await userEvent.click(within(rowOf("Bust the asset cache")).getByText("Bust the asset cache"));
     const never = screen.getByRole("region", { name: "Bust the asset cache" });
@@ -580,125 +636,102 @@ describe("the Tasks page", () => {
     expect(never.textContent).not.toContain("Last state");
   });
 
-  it("says a watcher is failing, with its last error, on a ticket it never wrote a state for", () => {
-    const error = "Mimic at http://127.0.0.1:8080 answered 500 api_error: internal error";
+  it("draws the status as a chip with, beside it, the card's close condition, in the row and the panel", async () => {
+    const card = {
+      clears: { kind: "merged", ref: "Les-Sherpas/overlord#306" },
+      detail: null,
+      id: "B57",
+      kind: "wait",
+      name: "wait-pr-merged",
+      owner: null,
+      probe: null,
+      prose: "Waits on its pull request to merge.",
+      raised: "2027-01-15T08:00:00Z",
+      raised_by: "Bob",
+      done_button: false,
+      rule: null,
+      rung: 0,
+      session: "Bob",
+      slug: "cache-bust",
+      target: null,
+      tone: "info",
+    };
     renderPanel(
-      snapshotOf({
-        ...fixture,
-        table: {
-          ...fixture.table,
-          subjects: fixture.table.subjects.flatMap((s): Record<string, unknown>[] => {
-            if (s.slug !== "tidy-logs") {
-              return [s];
-            }
-            return [{ ...s, closed: null, watcher: { ...s.watcher, error } }];
-          }),
+      withTickets({
+        "cache-bust": {
+          waiting: { card, detail: "A card holds it.", kind: "blocker", text: "wait-pr-merged" },
         },
       }),
     );
-    const failing = rowOf("Tidy the log rotation");
-    const line = within(failing).getByText(`Watcher failing: ${error}`);
-    expect(line.getAttribute("title")).toBe(error);
-    expect(failing.textContent).not.toContain("no state yet");
-    // What it waits on still reads under it.
-    expect(within(failing).getByText("Waiting on: unknown")).toBeTruthy();
-    // A watcher failing after a state keeps its state; its error stays in the progress tooltip.
-    expect(within(rowOf("Bust the asset cache")).queryByText(/^Watcher failing/u)).toBeNull();
-  });
-
-  it("says what a waiting ticket waits on beside its state, in its row and its panel", async () => {
-    renderPanel(
-      snapshotOf({
-        ...fixture,
-        table: {
-          ...fixture.table,
-          subjects: fixture.table.subjects.map((s) =>
-            s.slug === "fix-login" && s.watcher !== undefined && s.watcher.state !== null
-              ? {
-                  ...s,
-                  watcher: {
-                    ...s.watcher,
-                    state: {
-                      ...s.watcher.state,
-                      current_status: "waiting",
-                      waiting_on: "CI on vigie PRs",
-                    },
-                  },
-                }
-              : s,
-          ),
-        },
-      }),
-    );
-    const row = rowOf("Fix the login redirect");
-    const chip = within(row).getByText("waiting").parentElement;
-    expect(chip?.className).not.toContain("text-destructive");
-    expect(within(row).getByText("CI on vigie PRs")).toBeTruthy();
-    await userEvent.click(within(row).getByText("Fix the login redirect"));
-    const panel = screen.getByRole("region", { name: "Fix the login redirect" });
+    const row = rowOf("Bust the asset cache");
+    const chip = row.querySelector("[data-slot=task-status]");
+    expect(chip?.getAttribute("data-status")).toBe("merge");
+    expect(chip?.getAttribute("aria-label")).toBe("Waiting on merge");
+    expect(chip?.textContent).toBe("Merge");
+    const condition = row.querySelector("[data-slot=task-condition]");
+    expect(condition?.textContent).toBe("until #306 merges");
+    expect(chip?.closest("td")).toBe(condition?.closest("td"));
+    expect(row.textContent).not.toContain("waiting");
+    await userEvent.click(within(row).getByText("Bust the asset cache"));
+    const panel = screen.getByRole("region", { name: "Bust the asset cache" });
     const state = panel.querySelector("[data-slot=ticket-state]")?.textContent ?? "";
-    expect(state).toContain("waiting");
-    expect(state).toContain("CI on vigie PRs");
+    expect(state).toContain("Merge");
+    expect(state).toContain("#306 merges");
+    expect(state).toContain("A card holds it.");
   });
 
-  it("says under the Status chip why a blocked ticket does not progress, and says so when no reason was stored", () => {
-    const blocked = (waiting_on: string) =>
-      snapshotOf({
-        ...fixture,
-        table: {
-          ...fixture.table,
-          subjects: fixture.table.subjects.map((s) =>
-            s.slug === "fix-login" && s.watcher !== undefined && s.watcher.state !== null
-              ? {
-                  ...s,
-                  watcher: {
-                    ...s.watcher,
-                    state: { ...s.watcher.state, current_status: "blocked", waiting_on },
-                  },
-                }
-              : s,
-          ),
-        },
-      });
-    const { rerender } = renderPanel(blocked("the user's answer"));
-    const chip = within(rowOf("Fix the login redirect")).getByText("blocked");
-    const reason = within(rowOf("Fix the login redirect")).getByText("the user's answer");
-    expect(reason.closest("td")).toBe(chip.closest("td"));
-    expect(reason.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
-    rerender(blocked(""));
-    expect(within(rowOf("Fix the login redirect")).getByText("no reason recorded")).toBeTruthy();
-  });
-
-  it("draws a ticket's state tag in a column of its own, and an old free-text state whole", () => {
+  it("names a custom condition's script beside the chip, its description on hover", async () => {
+    const probe = {
+      broken: false,
+      checks: 3,
+      description: "the staging deploy of the PR reports green",
+      name: "staging-green",
+      next: null,
+      script: "#!/bin/sh\nexit 1",
+      args: {},
+      reasons: null,
+      review: "accepted",
+      title: "the staging deploy is green",
+    };
     renderPanel(
-      snapshotOf({
-        ...fixture,
-        table: {
-          ...fixture.table,
-          subjects: fixture.table.subjects.map((s) =>
-            s.slug === "fix-login" && s.watcher !== undefined && s.watcher.state !== null
-              ? {
-                  ...s,
-                  watcher: {
-                    ...s.watcher,
-                    state: {
-                      ...s.watcher.state,
-                      current_status: "Working on the redirect guard",
-                      previous_status: "Opened",
-                    },
-                  },
-                }
-              : s,
-          ),
+      withTickets({
+        "cache-bust": {
+          waiting: {
+            card: {
+              clears: { kind: "probe", ref: "staging-green" },
+              detail: null,
+              id: "B58",
+              kind: "wait",
+              name: "wait-staging-green",
+              owner: null,
+              probe,
+              prose: "",
+              raised: "2027-01-15T08:00:00Z",
+              raised_by: "Bob",
+              done_button: false,
+              rule: null,
+              rung: 0,
+              session: "Bob",
+              slug: "cache-bust",
+              target: null,
+              tone: "info",
+            },
+            detail: "A probe holds it.",
+            kind: "blocker",
+            text: "wait-staging-green",
+          },
         },
       }),
     );
-    const rows = within(table());
-    expect(rows.getByRole("columnheader", { name: /^Status/u })).toBeTruthy();
-    const tag = within(rowOf("Bust the asset cache")).getByText("testing");
-    expect(tag.closest("td")).not.toBe(rows.getByText("Bust the asset cache").closest("td"));
-    const old = within(rowOf("Fix the login redirect")).getByText("Working on the redirect guard");
-    expect(old.getAttribute("title")).toBe("Working on the redirect guard");
+    const row = rowOf("Bust the asset cache");
+    expect(row.querySelector("[data-slot=task-status]")?.textContent).toBe("Waiting");
+    const condition = row.querySelector<HTMLElement>("[data-slot=task-condition]");
+    expect(condition?.textContent).toBe("until staging-green");
+    if (condition === null) {
+      throw new Error("no condition");
+    }
+    await userEvent.hover(condition);
+    expect(await screen.findByText("the staging deploy of the PR reports green")).toBeTruthy();
   });
 
   it("keeps a ticket row's one control its panel", () => {
@@ -736,7 +769,7 @@ describe("the Tasks page", () => {
     expect(writeText).toHaveBeenCalledWith("B");
     expect(await within(row).findByText("id B copied")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Fix the login redirect" })).toBeNull();
-    await user.click(within(row).getByText("implementing"));
+    await user.click(within(row).getByText("Working"));
     expect(screen.getByRole("region", { name: "Fix the login redirect" })).toBeTruthy();
   });
 
@@ -792,19 +825,21 @@ describe("the Tasks page", () => {
     expect(within(table()).queryByText("Fix the login redirect")).toBeNull();
   });
 
-  it("names a closed task's activity closed, and its missing state no state, in the filter, never none or a blank", async () => {
+  it("names a closed task's activity closed, and each status by its chip's words, in the filter, never none or a blank", async () => {
     renderPanel();
     await userEvent.click(screen.getByRole("button", { name: "Filter" }));
     const items = await screen.findAllByRole("menuitemcheckbox");
     expect(items.filter((i) => !/[a-z]/iu.test(i.textContent ?? ""))).toEqual([]);
     expect(items.some((i) => /^closed/iu.test(i.textContent ?? ""))).toBe(true);
-    expect(items.some((i) => /^no state(?! yet)/iu.test(i.textContent ?? ""))).toBe(true);
+    expect(items.some((i) => /^Waiting on merge/u.test(i.textContent ?? ""))).toBe(true);
   });
 
-  it("filters by status, which is the watcher's tag", async () => {
+  it("filters by status, the chip's fixed set", async () => {
     renderPanel();
     await userEvent.click(screen.getByRole("button", { name: "Filter Status" }));
-    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: /testing/u }));
+    await userEvent.click(
+      await screen.findByRole("menuitemcheckbox", { name: /Waiting on merge/u }),
+    );
     await userEvent.keyboard("{Escape}");
     expect(within(table()).getByText("Bust the asset cache")).toBeTruthy();
     expect(within(table()).queryByText("Fix the login redirect")).toBeNull();
@@ -1080,14 +1115,20 @@ function withTickets(
 }
 
 describe("what a ticket waits on", () => {
-  it("says it under the status of every ticket nobody works, never on one in a turn", () => {
+  /** The status chip of the row titled `title`: its key and its words in full. */
+  const chipOf = (title: string) => {
+    const chip = rowOf(title).querySelector("[data-slot=task-status]");
+    return [chip?.getAttribute("data-status"), chip?.getAttribute("aria-label")];
+  };
+
+  it("reads it from overlordd's fact on every ticket nobody works, and Working on one in a turn", () => {
     renderPanel();
-    expect(rowOf("Bust the asset cache").textContent).toContain("Preparing · #12");
-    expect(rowOf("Sweep the README").textContent).toContain("Not given to a session yet");
-    expect(rowOf("Fix the login redirect").textContent).not.toContain("Waiting on");
+    expect(chipOf("Bust the asset cache")).toEqual(["merge", "Waiting on merge"]);
+    expect(chipOf("Sweep the README")).toEqual(["not-started", "Not started"]);
+    expect(chipOf("Fix the login redirect")).toEqual(["working", "Working"]);
   });
 
-  it("reads unknown in the warning colour when overlordd says nothing explains it, or sends no fact", () => {
+  it("reads idle in the warning colour when overlordd says nothing explains it, or sends no fact", () => {
     renderPanel(
       withTickets({
         "cache-bust": { waiting: undefined },
@@ -1097,82 +1138,47 @@ describe("what a ticket waits on", () => {
       }),
     );
     for (const title of ["Bust the asset cache", "Sweep the README"]) {
-      const line = within(rowOf(title)).getByText("Waiting on: unknown");
-      expect(line.closest(".text-warn")).not.toBeNull();
+      expect(chipOf(title)).toEqual(["idle", "Idle"]);
+      expect(rowOf(title).querySelector("[data-slot=task-status]")?.getAttribute("data-tone")).toBe(
+        "warn",
+      );
     }
   });
 
-  it("links the ticket a queued one waits behind to its panel", async () => {
+  it("links the ticket a queued or dependent one waits behind to its panel", async () => {
+    const behind = (slug: string, waiting: Record<string, unknown>) => ({
+      ...fixture.table.subjects[2],
+      created: "2027-01-15T08:00:09Z",
+      id: slug,
+      slug,
+      title: `Ticket ${slug}`,
+      waiting,
+      watcher: undefined,
+    });
     renderPanel(
       withTickets({}, [
-        {
-          ...fixture.table.subjects[2],
-          created: "2027-01-15T08:00:09Z",
-          id: "N",
-          slug: "row-wrap",
-          title: "Wrap the row summary",
-          waiting: {
-            detail: "Bob runs D first: this one starts once it closes.",
-            kind: "queued",
-            text: "Queued behind D · Bust the asset cache",
-            ticket: "cache-bust",
-          },
-          watcher: undefined,
-        },
+        behind("row-wrap", {
+          detail: "Bob runs D first: this one starts once it closes.",
+          kind: "queued",
+          text: "Queued behind D · Bust the asset cache",
+          ticket: "cache-bust",
+        }),
+        behind("row-dep", {
+          detail: "Needs the migration first.",
+          kind: "dep",
+          text: "Waits on cache-bust",
+          ticket: "cache-bust",
+        }),
       ]),
     );
-    const row = rowOf("Wrap the row summary");
-    expect(within(row).getByRole("img", { name: "Session: No session" })).toBeTruthy();
-    await userEvent.click(within(row).getByRole("link", { name: /Queued behind D/u }));
+    expect(chipOf("Ticket row-dep")).toEqual(["task", "Waiting on task"]);
+    expect(chipOf("Ticket row-wrap")).toEqual(["not-started", "Not started"]);
+    const dep = rowOf("Ticket row-dep");
+    await userEvent.click(within(dep).getByRole("link", { name: /task cache-bust closes/u }));
     expect(screen.getByRole("region", { name: "Bust the asset cache" })).toBeTruthy();
   });
 
-  it("links the task a dependency waits on, and says a Blockers card in its words", async () => {
-    renderPanel(
-      withTickets(
-        {
-          "docs-sweep": {
-            waiting: {
-              detail: "Needs the migration first.",
-              kind: "blocker",
-              text: "pr-checks-done",
-            },
-          },
-        },
-        [
-          {
-            ...fixture.table.subjects[2],
-            created: "2027-01-15T08:00:09Z",
-            id: "N",
-            slug: "row-wrap",
-            title: "Wrap the row summary",
-            waiting: {
-              detail: "Needs the migration first.",
-              kind: "dep",
-              text: "Waits on cache-bust",
-              ticket: "cache-bust",
-            },
-            watcher: undefined,
-          },
-        ],
-      ),
-    );
-    const row = rowOf("Wrap the row summary");
-    await userEvent.click(within(row).getByRole("link", { name: /Waits on cache-bust/u }));
-    expect(screen.getByRole("region", { name: "Bust the asset cache" })).toBeTruthy();
-    expect(rowOf("Sweep the README").textContent).toContain("pr-checks-done");
-  });
-
-  it("says it with its reason on the ticket's panel", async () => {
-    renderPanel();
-    await userEvent.click(within(table()).getByText("Sweep the README"));
-    const panel = screen.getByRole("region", { name: "Sweep the README" });
-    const fact = panel.querySelector("[data-slot=ticket-waiting]");
-    expect(fact?.textContent).toContain("Not given to a session yet");
-    expect(fact?.textContent).toContain("it waits to be handed to a session");
-  });
-
-  it("finds a ticket by what it waits on", async () => {
+  it("finds a ticket by its status words", async () => {
     renderPanel();
     await userEvent.type(screen.getByRole("textbox", { name: "Search" }), "prepar");
     expect(within(table()).getByText("Bust the asset cache")).toBeTruthy();
@@ -1231,32 +1237,22 @@ describe("a list page's view in the URL", () => {
   });
 });
 
-/** The fixture with the ticket `slug`'s watcher state tag set to `tag`. */
-function withTag(slug: string, tag: string): Snapshot {
-  return snapshotOf({
-    ...fixture,
-    table: {
-      ...fixture.table,
-      subjects: fixture.table.subjects.map((s) =>
-        s.slug === slug && s.watcher !== undefined && s.watcher.state !== null
-          ? { ...s, watcher: { ...s.watcher, state: { ...s.watcher.state, current_status: tag } } }
-          : s,
-      ),
-    },
-  });
+/** The fixture with the waiting fact of `cache-bust` (Bob, between turns) of `kind`. */
+function waitingKind(kind: string): Snapshot {
+  return withTickets({ "cache-bust": { waiting: { detail: "d", kind, text: kind } } });
 }
 
 describe("the Tasks page under a live update", () => {
-  it("marks a row whose state changed, crossfading its chip from the old one, and never on the first draw", () => {
-    const { rerender } = renderPanel(withTag("fix-login", "testing"));
+  it("marks a row whose status changed in its new chip's tone, and never on the first draw", () => {
+    const { rerender } = renderPanel(waitingKind("ci_running"));
     expect(table().querySelectorAll("[data-changed]")).toHaveLength(0);
-    rerender(withTag("fix-login", "merged"));
-    const row = rowOf("Fix the login redirect");
-    expect(row.getAttribute("data-changed")).toBe("ok");
-    expect(within(row).getAllByText("testing")).toHaveLength(1);
-    expect(within(row).getByText("testing").closest("[aria-hidden]")).not.toBeNull();
-    expect(within(row).getByText("merged")).toBeTruthy();
+    rerender(waitingKind("merge_call"));
+    const row = rowOf("Bust the asset cache");
+    expect(row.getAttribute("data-changed")).toBe("outline");
+    expect(within(row).getByLabelText("Waiting on merge")).toBeTruthy();
     expect(table().querySelectorAll("[data-changed]")).toHaveLength(1);
+    rerender(waitingKind("ci_failing"));
+    expect(rowOf("Bust the asset cache").getAttribute("data-changed")).toBe("destructive");
   });
 });
 
