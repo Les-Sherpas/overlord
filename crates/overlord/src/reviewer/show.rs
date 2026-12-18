@@ -130,13 +130,23 @@ pub fn pool_view(db: &Db, key: &str, now: f64) -> Result<PoolView, Error> {
     let waiting = open
         .iter()
         .filter(|r| r.state == RequestState::Waiting)
-        .map(|r| WaitingView {
-            id: r.id,
-            kind: kind_word(r.kind),
-            pinned: r.pinned.clone(),
-            since: iso(Some(r.created_ts)),
-            waited_minutes: waited_minutes(r, now),
-            what: describe_request(r),
+        .map(|r| {
+            let wait = review_wait(db, key, r, now)?;
+            Ok(WaitingView {
+                id: r.id,
+                kind: kind_word(r.kind),
+                pinned: r.pinned.clone(),
+                reviewer_minutes: match wait {
+                    ReviewWait::Reviewer { minutes } => Some(minutes),
+                    ReviewWait::ChecksRunning
+                    | ReviewWait::ChecksRed
+                    | ReviewWait::ChecksUnread => None,
+                },
+                since: iso(Some(r.created_ts)),
+                waited_minutes: waited_minutes(r, now),
+                waits_on: wait.word(),
+                what: describe_request(r),
+            })
         })
         .collect::<Result<_, Error>>()?;
     Ok(PoolView { reviewers, waiting })

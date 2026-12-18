@@ -481,6 +481,51 @@ pub fn due_for_escalation(
     Ok(due)
 }
 
+/// What a `waiting` request waits on now: an idle reviewer ([`assign`] hands it to the next one), or its head's checks
+/// ([`assign`] skips it until they are green, however many reviewers are idle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewWait {
+    /// Its head is green: it waits for a reviewer, `minutes` whole minutes so far ([`waited_for_reviewer`]).
+    Reviewer {
+        minutes: i64,
+    },
+    ChecksRunning,
+    ChecksRed,
+    ChecksUnread,
+}
+
+impl ReviewWait {
+    /// The word readers show: `reviewer`, `checks-running`, `checks-red`, `checks-unread`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Reviewer { .. } => "reviewer",
+            Self::ChecksRunning => "checks-running",
+            Self::ChecksRed => "checks-red",
+            Self::ChecksUnread => "checks-unread",
+        }
+    }
+}
+
+/// What the `waiting` request `r` waits on ([`ReviewWait`]).
+pub fn review_wait(db: &Db, key: &str, r: &ReviewRequest, now: f64) -> Result<ReviewWait, Error> {
+    let (Some(repo), Some(pr), Some(sha)) = (r.repo.as_deref(), r.pr, r.sha.as_deref()) else {
+        return Ok(ReviewWait::Reviewer {
+            minutes: waited_minutes(r, now),
+        });
+    };
+    Ok(match head_checks(db, key, repo, pr, sha, now)? {
+        HeadChecks::Green { since } => {
+            let asked = r.requeued_ts.unwrap_or(r.created_ts);
+            ReviewWait::Reviewer {
+                minutes: whole_minutes(now - since.map_or(asked, |s| s.max(asked))),
+            }
+        }
+        HeadChecks::Running => ReviewWait::ChecksRunning,
+        HeadChecks::Red => ReviewWait::ChecksRed,
+        HeadChecks::Unread => ReviewWait::ChecksUnread,
+    })
+}
+
 /// Whole minutes a `waiting` request has waited for a reviewer: since its head's checks turned green, or since it was
 /// asked or went back to the queue when that is later. `None` while its head is not green: it waits on CI, not on the
 /// pool.
