@@ -453,6 +453,36 @@ pub async fn land_slot(
     }
 }
 
+/// Called slot `slot_no`'s land step failed (`why`): its note says so, and the first time this head fails for this
+/// cause a [`FAILED`] event is logged and the orchestrator told. A slot no longer called is left alone.
+async fn failed(s: &Swarm, key: &str, slot_no: i64, why: &str, now: f64) -> Result<(), Error> {
+    let (slot, first) = {
+        let db = s.db();
+        let Some(slot) = slot_of_no(&db, key, slot_no)?.filter(|t| t.state == SlotState::Called)
+        else {
+            return Ok(());
+        };
+        note_step(&db, &slot, &format!("failed: {why}"), now)?;
+        let detail = format!("{} {why}", slot.head_sha);
+        let first = !super::slots::event_logged(&db, key, slot_no, FAILED, &detail)?;
+        if first {
+            event(&db, key, slot_no, now, FAILED, &detail)?;
+        }
+        (slot, first)
+    };
+    if first {
+        let body = format!(
+            "slot {} (`{}`): its land failed on {}: {why}. Overlord tries again each round until its call runs out; \
+             `merge_revoke` it if the cause will not clear.",
+            slot.label(),
+            slot.name(),
+            short(&slot.head_sha)
+        );
+        tell_orchestrator(&s.db, s.notify.as_ref(), &slot, None, &body).await?;
+    }
+    Ok(())
+}
+
 /// What a land step reads of a called slot before it talks to GitHub.
 struct LandInputs {
     slot: Slot,

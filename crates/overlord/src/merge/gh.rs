@@ -1186,6 +1186,36 @@ mod tests {
             required_checks(&unread, &[], "o/r", "main").is_err(),
             "a base whose protection was not read is never taken for one that requires nothing"
         );
+        let rulesets_unread = FakeExec::new()
+            .on(
+                "rules/branches/main",
+                exit1(String::new(), "gh: Bad credentials (HTTP 401)\n"),
+            )
+            .on("branches/main", Ran::ok("rust\n"));
+        assert!(
+            required_checks(&rulesets_unread, &[], "o/r", "main").is_err(),
+            "rulesets that were not read are never taken for none"
+        );
+    }
+
+    #[test]
+    fn a_private_repository_whose_plan_has_no_rulesets_requires_only_its_classic_protections_checks()
+     {
+        // GitHub's answer on a private repository of a personal account on GitHub Free (Ephasme/iac-platform).
+        let exec = FakeExec::new()
+            .on(
+                "rules/branches/main",
+                exit1(
+                    r#"{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}"#
+                        .to_owned(),
+                    "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)\n",
+                ),
+            )
+            .on("branches/main", Ran::ok("rust\n"));
+        assert_eq!(
+            required_checks(&exec, &[], "o/r", "main").unwrap(),
+            ["rust"]
+        );
     }
 
     #[test]
