@@ -146,6 +146,16 @@ describe("readAlerts orders by severity", () => {
         sessions: fixture.status.sessions.map((a) =>
           a.name === "Ann" ? { ...a, pane_gone: true } : { ...a, pane_gone: false },
         ),
+        unrecorded: [
+          {
+            name: "Ghost",
+            reason: "absent",
+            agent: "overlord",
+            bound: true,
+            status: "idle",
+            pane_gone: false,
+          },
+        ],
       },
     });
     expect(readAlerts(panel, NOW).map((a) => a.short)).toEqual([

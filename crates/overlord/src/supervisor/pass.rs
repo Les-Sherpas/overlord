@@ -26,7 +26,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::incidents::{
-    Found, IncidentChange, classify, from_restart, incident_of, process_boot_ts, record,
+    Found, IncidentChange, classify, from_restart, incident_of, persistent, process_boot_ts, record,
 };
 use super::push::{PushDeps, send_due};
 use super::stagnation::{StagnationDeps, check};

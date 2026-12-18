@@ -3,8 +3,8 @@
 
 use crate::store::sessions::NoRecord;
 use crate::swarm::alerts::{
-    Alert, AlertFacts, AlertKind, BackupFact, BackupScheduleFact, HostAlertFact, IncidentFact,
-    MainNotice, Moved, SessionFact, SubjectAlert, SubjectFact, UnrecordedFact, alert_line, alerts,
+    Alert, AlertFacts, AlertKind, BackupFact, BackupScheduleFact, HostAlertFact, MainNotice, Moved,
+    SessionFact, SubjectAlert, SubjectFact, UnrecordedFact, alert_line, alerts,
 };
 use crate::swarm::hung::HungKind;
 use crate::vocab::{Say, TermId, Vocabulary, a_word, word};

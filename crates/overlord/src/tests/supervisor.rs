@@ -383,10 +383,7 @@ async fn tells_each_incident_and_none_of_their_recoveries() {
     let second = failing(t0 + 300.0, "429 rate limit exceeded");
     write_session(
         &fx.session,
-        &[
-            turn(t0 + 90.0),
-            error_entry(t0 + 300.0, "429 rate limit exceeded"),
-        ],
+        &[vec![turn(t0 + 90.0)], second.clone()].concat(),
     );
     fx.pass(t0 + 330.0).await;
     write_session(&fx.session, &[second, vec![turn(t0 + 360.0)]].concat());
@@ -423,7 +420,77 @@ async fn finds_the_error_under_a_keepalive_written_after_it() {
 async fn one_transient_error_is_no_incident_no_card_and_no_notice() {
     let fx = Fixture::new();
     let t0 = t0();
+    write_session(
+        &fx.session,
+        &[
+            turn(t0),
+            error_entry(t0 + 30.0, "stream closed before completion"),
+        ],
+    );
+    let out = fx.pass(t0 + 90.0).await;
+    assert!(out.incidents.is_empty());
+    assert!(fx.live("AgentA").is_none());
+    assert!(
+        !cards_of_a(&fx)
+            .iter()
+            .any(|(_, n)| n == "provider-incident")
+    );
+    assert!(fx.alerts().is_empty());
+}
+
+#[tokio::test]
+async fn two_failures_spanning_the_minimum_failing_time_are_an_incident() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    write_session(
+        &fx.session,
+        &[
+            error_entry(t0, DARKPINE),
+            error_entry(t0 + INCIDENT_MIN_SECONDS, DARKPINE),
+        ],
+    );
+    let out = fx.pass(t0 + INCIDENT_MIN_SECONDS + 30.0).await;
+    assert_eq!(Fixture::changes(&out), ["new"]);
+    assert_eq!(fx.live("AgentA").unwrap().retries, 2);
+}
+
+#[tokio::test]
+async fn a_live_incident_under_the_threshold_recovers_on_the_next_pass_and_its_card_clears() {
+    let fx = Fixture::new();
+    let t0 = t0();
     write_session(&fx.session, &[error_entry(t0 + 30.0, DARKPINE)]);
+    exec(
+        &fx,
+        "INSERT INTO supervisor_incidents (workspace, session, profile, model, error, retries, since_ts, notified_ts)
+         VALUES (?, 'AgentA', 'worker', 'perso/main', ?, 1, ?, ?)",
+        &[&KEY, &DARKPINE, &(t0 + 30.0), &(t0 + 40.0)],
+    );
+    exec(
+        &fx,
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, owner, raised_by, raised_ts)
+         VALUES (?, 'a', 'broken-infra', 'provider-incident', 'AgentA is stuck', NULL, 'overlord', 0)",
+        &[&KEY],
+    );
+    assert!(
+        cards_of_a(&fx)
+            .iter()
+            .any(|(_, n)| n == "provider-incident")
+    );
+    let out = fx.pass(t0 + 60.0).await;
+    assert_eq!(Fixture::changes(&out), ["recovered"]);
+    assert!(fx.live("AgentA").is_none());
+    assert!(
+        !cards_of_a(&fx)
+            .iter()
+            .any(|(_, n)| n == "provider-incident")
+    );
+}
+
+#[tokio::test]
+async fn records_nothing_when_the_notice_is_refused_so_the_next_pass_tells_it_again() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    write_session(&fx.session, &failing(t0 + 30.0, DARKPINE));
     fx.told.refuse(Some("rpc Lead is not running"));
     let down = fx.pass(t0 + 60.0).await;
     assert!(down.incidents.is_empty());

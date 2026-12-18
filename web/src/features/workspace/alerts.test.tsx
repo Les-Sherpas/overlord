@@ -121,10 +121,8 @@ describe("Alerts", () => {
         .getByText(/oldest build keeps running/u)
         .closest("[hidden]"),
     ).toBeNull();
-    expect(
-      within(first).getByText("The model's provider keeps failing its requests, so it can't work."),
-    ).toBeTruthy();
-    expect(within(first).getByText("429 rate limited")).toBeTruthy();
+    expect(within(first).getByText("Memory at 82%: the oldest build keeps running.")).toBeTruthy();
+    expect(within(first).getByText("rss 14.2 GiB of 16 GiB")).toBeTruthy();
     // The second alert stays folded behind the band's control, named on its one line.
     expect(within(band).getByRole("button", { name: "Show every alert" })).toBeTruthy();
     expect(within(band).getByText("builds paused · Fay stopped")).toBeTruthy();
