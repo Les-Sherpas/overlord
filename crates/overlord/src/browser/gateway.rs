@@ -38,6 +38,7 @@ enum Cmd {
     Take(ViewerId),
     Release(ViewerId),
     Input(ViewerId, Input),
+    Close(String),
 }
 
 /// An omp connection to Chrome: its id, and what Chrome says to it. The receiver closes when Chrome goes away or the
@@ -170,6 +171,10 @@ impl Browser {
 
     pub async fn input(&self, viewer: ViewerId, input: Input) {
         let _ = self.tx.send(Cmd::Input(viewer, input)).await;
+    }
+
+    pub async fn close(&self, tab: &str) {
+        let _ = self.tx.send(Cmd::Close(tab.to_owned())).await;
     }
 
     /// Ticks whenever a tab, its title, its owner or its holder changed.
@@ -331,6 +336,7 @@ fn command(cmd: Cmd, mux: &mut Mux, sinks: &mut Sinks) -> Vec<Out> {
         Cmd::Take(viewer) => mux.take(viewer),
         Cmd::Release(viewer) => mux.release(viewer),
         Cmd::Input(viewer, input) => mux.input(viewer, input),
+        Cmd::Close(tab) => mux.close_by_user(&tab),
     }
 }
 

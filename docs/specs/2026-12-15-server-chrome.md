@@ -104,6 +104,20 @@ and documentalists, off for reviewers and the orchestrator. Under `sessions.*`, 
 - The web app: a Browser page lists the tabs by session; each opens as a right-zone dock tab (`browser:<id>`) with the
   stream, the owner, and Take over / Hand back. A session's page links to its tabs.
 
+The user's input must always land. Every page tab has a **guard**, the gateway's own CDP session on it for the tab's whole
+life (not only while watched), and the gateway refuses the methods that would let a session swallow input:
+
+- WebAuthn: the guard enables the `WebAuthn` domain and adds a virtual authenticator that never answers a presence check. A
+  page's `navigator.credentials.get` then waits unanswered, as on a machine with no key, and Chrome opens no native
+  "use your security key" dialog (which the screencast does not show and which swallows every click). Sessions cannot call
+  `WebAuthn.*`, and `Input.setIgnoreInputEvents` and `Overlay.setInspectMode` are refused.
+- JavaScript dialogs (alert, confirm, prompt, leave-page): the guard reports the open dialog on the tab (`dialog` in the tab
+  list and the `state` message) and the user answers it with `{"type":"dialog","accept":bool,"promptText":…}`.
+- A page paused in the debugger is resumed when the user takes the tab, and on every pause while held; a script that never
+  yields ends on the user's `{"type":"stop"}` (`Runtime.terminateExecution`).
+- The user closes any tab, whoever drives it, with `POST /api/browser/tabs/{id}/close` (`Target.closeTarget`). The owner's
+  calls waiting on the held tab, and its later calls on the tab or its page session, fail with "tab … was closed by the user".
+
 The gateway's own CDP session on a watched tab turns on focus emulation (the page acts focused while watched) and
 restarts `Page.startScreencast` when the page finishes loading, as Chrome refuses it on a page still loading.
 

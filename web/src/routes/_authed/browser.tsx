@@ -1,4 +1,4 @@
-import { browserQuery } from "@overlord/api/browser/browser";
+import { browserQuery, useCloseBrowserTab } from "@overlord/api/browser/browser";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { z } from "zod";
@@ -21,11 +21,13 @@ function Browser() {
   const navigate = useNavigate();
   const { browsers } = useDock();
   const browser = useQuery(browserQuery);
+  const close = useCloseBrowserTab();
   if (browser.data === undefined) {
     return <QueryWait query={browser} />;
   }
   return (
     <BrowserPage
+      onClose={(tab) => close.mutate(tab.id)}
       onOpen={(tab) => browsers.open(tab.id, tab.title)}
       onShowAll={() =>
         void navigate({ search: (prev) => ({ ...prev, session: undefined }), to: "." })

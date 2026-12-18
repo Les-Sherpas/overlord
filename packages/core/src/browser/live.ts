@@ -8,6 +8,7 @@ import type { BrowserTab } from "@overlord/api/browser/browser";
 import { z } from "zod";
 
 const tab = z.object({
+  dialog: z.object({ defaultPrompt: z.string(), kind: z.string(), message: z.string() }).nullish(),
   held: z.boolean(),
   id: z.string(),
   owner: z.string().nullish(),
@@ -75,6 +76,14 @@ export function modifiersOf(keys: ModifierKeys): number {
 
 export const TAKE = JSON.stringify({ type: "take" });
 export const RELEASE = JSON.stringify({ type: "release" });
+
+/** Ends the script the page runs, so a page whose script never yields takes input again. */
+export const STOP = JSON.stringify({ type: "stop" });
+
+/** The answer to the page's JavaScript dialog (alert, confirm, prompt, leave-page). */
+export function dialogFrame(accept: boolean, promptText?: string): string {
+  return JSON.stringify({ accept, promptText, type: "dialog" });
+}
 
 /** Where a pointer is on the page, in the page's CSS pixels: the shown image's offset scaled up to the frame's size. */
 export function pagePoint(

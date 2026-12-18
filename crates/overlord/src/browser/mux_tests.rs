@@ -682,3 +682,140 @@ fn what_a_connection_sends_before_its_browser_session_exists_waits_for_it() {
         (Some("Target.setDiscoverTargets"), Some("BROWSER-A"))
     );
 }
+
+/// Chrome announces page `target` to the discovery session; what the multiplexer sends, with the guard's attach answered.
+fn announce_page(rig: &mut Rig, target: &str, guard: &str) -> Vec<Out> {
+    let outs = rig.mux.upstream(json!({
+        "method": "Target.targetCreated", "sessionId": "DISCOVERY",
+        "params": { "targetInfo": target_info(target, "page") }
+    }));
+    let attach = upstream(&outs)
+        .into_iter()
+        .find(|m| m["method"] == "Target.attachToTarget" && m["params"]["targetId"] == target)
+        .unwrap();
+    assert_eq!(attach["sessionId"], "DISCOVERY");
+    rig.mux
+        .upstream(json!({ "id": attach["id"], "result": { "sessionId": guard } }))
+}
+
+#[test]
+fn every_page_gets_a_guard_with_a_virtual_security_key() {
+    let mut rig = Rig::new();
+    let outs = announce_page(&mut rig, "T1", "GUARD1");
+    let methods: Vec<String> = upstream(&outs)
+        .iter()
+        .map(|m| m["method"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "Page.enable",
+            "WebAuthn.enable",
+            "WebAuthn.addVirtualAuthenticator"
+        ]
+    );
+    let key = &upstream(&outs)[2]["params"]["options"];
+    assert_eq!(
+        (
+            key["isUserVerified"].as_bool(),
+            key["automaticPresenceSimulation"].as_bool()
+        ),
+        (Some(false), Some(false)),
+        "the key never answers a user-presence check, so a page's request waits without a native dialog"
+    );
+    let again = rig.mux.upstream(json!({
+        "method": "Target.targetInfoChanged", "sessionId": "DISCOVERY",
+        "params": { "targetInfo": target_info("T1", "page") }
+    }));
+    assert!(
+        upstream(&again).is_empty(),
+        "a page has one guard for its whole life"
+    );
+}
+
+#[test]
+fn a_session_cannot_make_the_page_ignore_the_users_input_or_use_webauthn() {
+    for method in [
+        "Input.setIgnoreInputEvents",
+        "Overlay.setInspectMode",
+        "WebAuthn.enable",
+        "WebAuthn.addVirtualAuthenticator",
+    ] {
+        assert!(refusal(method).is_some(), "{method} must be refused");
+    }
+}
+
+#[test]
+fn a_dialog_the_page_opens_shows_on_its_tab_until_it_closes() {
+    let mut rig = Rig::new();
+    announce_page(&mut rig, "T1", "GUARD1");
+    rig.mux.upstream(json!({
+        "method": "Page.javascriptDialogOpening", "sessionId": "GUARD1",
+        "params": { "type": "confirm", "message": "sure?", "defaultPrompt": "" }
+    }));
+    let dialog = rig.mux.tab("T1").unwrap().dialog.unwrap();
+    assert_eq!(
+        (dialog.kind.as_str(), dialog.message.as_str()),
+        ("confirm", "sure?")
+    );
+    rig.mux.upstream(json!({
+        "method": "Page.javascriptDialogClosed", "sessionId": "GUARD1", "params": { "result": true }
+    }));
+    assert_eq!(rig.mux.tab("T1").unwrap().dialog, None);
+}
+
+#[test]
+fn closing_a_tab_by_the_user_answers_the_owners_held_call_and_later_calls_with_the_reason() {
+    let mut rig = Rig::new();
+    let (ann, ann_sid) = rig.connect("Ann");
+    rig.create_tab(ann, &ann_sid, "T1");
+    let outs = rig.mux.client(
+        ann,
+        json!({ "id": 2, "method": "Target.attachToTarget", "params": { "targetId": "T1", "flatten": true } }),
+    );
+    let attach = only(upstream(&outs));
+    rig.mux
+        .upstream(json!({ "id": attach["id"], "result": { "sessionId": "PAGE" } }));
+    let (viewer, outs) = rig.mux.watch("T1").unwrap();
+    let view_attach = only(upstream(&outs));
+    rig.mux
+        .upstream(json!({ "id": view_attach["id"], "result": { "sessionId": "VIEW" } }));
+    rig.mux.take(viewer);
+    let outs = rig.mux.client(
+        ann,
+        json!({ "id": 9, "method": "Runtime.evaluate", "sessionId": "PAGE", "params": { "expression": "1" } }),
+    );
+    assert!(
+        outs.is_empty(),
+        "the call waits while the user holds the tab"
+    );
+
+    let outs = rig.mux.close_by_user("T1");
+    assert_eq!(only(upstream(&outs))["method"], "Target.closeTarget");
+    let outs = rig.mux.upstream(json!({
+        "method": "Target.targetDestroyed", "sessionId": "DISCOVERY", "params": { "targetId": "T1" }
+    }));
+    let held = only(to_client(&outs, ann));
+    assert_eq!(held["id"], 9, "the error carries the owner's own id");
+    assert!(
+        held["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("closed by the user")
+    );
+
+    rig.mux.upstream(json!({
+        "method": "Target.detachedFromTarget", "sessionId": "BROWSER-Ann", "params": { "sessionId": "PAGE" }
+    }));
+    let outs = rig.mux.client(
+        ann,
+        json!({ "id": 10, "method": "Runtime.evaluate", "sessionId": "PAGE", "params": { "expression": "1" } }),
+    );
+    assert!(error_of(&outs, ann).contains("closed by the user"));
+}
+
+#[test]
+fn only_an_open_page_can_be_closed_by_the_user() {
+    let mut rig = Rig::new();
+    assert!(rig.mux.close_by_user("nope").is_empty());
+}
