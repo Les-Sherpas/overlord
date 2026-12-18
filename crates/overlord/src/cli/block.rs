@@ -374,7 +374,13 @@ fn check_param_names(params: &[String]) -> Result<(), Error> {
 /// when `--script` comes with it: the script is stored `pending` and a pool reviewer is asked to read it; the card
 /// waits for the verdict without running. A rejected condition, a catalog tool given a script, another script under
 /// a stored name, and arguments that are not the condition's params are refused.
-fn resolve_watch(ctx: &Ctx, who: &Actor, name: &str, every_default: &str) -> Result<Watch, Error> {
+fn resolve_watch(
+    ctx: &Ctx,
+    who: &Actor,
+    slug: &str,
+    name: &str,
+    every_default: &str,
+) -> Result<Watch, Error> {
     let (db, key) = (ctx.db()?, ctx.key()?);
     let script = ctx.args.str("script");
     let every = ctx
@@ -550,8 +556,23 @@ fn parked_watch(ctx: &Ctx, who: &Actor, slug: &str) -> Result<Option<Watch>, Err
         .map(str::trim)
         .filter(|w| !w.is_empty())
     {
-        Some(name) => resolve_watch(ctx, who, name, "5m").map(Some),
-        None if owner == "user" => Ok(None),
+        Some(name) => resolve_watch(ctx, who, slug, name, "5m").map(Some),
+        // Parking on the user is discouraged, not refused: one nudge per session and ticket, and the next park passes.
+        // The user parking a ticket on themselves is not nudged.
+        None if owner == "user" && who.user => Ok(None),
+        None if owner == "user" => nudge_once(
+            db,
+            key,
+            &who.name,
+            slug,
+            Nudge::ParkOnUser,
+            || format!(
+                "parking {slug} on the user is the surest way to let it rot and be forgotten. If anything else can hold it, choose that: your own check script (`--case probe` with `--script`: a release containing a commit, a node's version, a DNS record resolving), a catalog condition ({}, as `--watch` or `--case probe`), `subject_depend` on the ticket that must finish, or doing the step yourself. If parking really is the only option, park again: this nudge comes once",
+                catalog_names()
+            ),
+            ctx.now,
+        )
+        .map(|()| None),
         None => Err(Error::refused(format!(
             "a parked hold owned by {owner} needs `--watch <condition>` (with `--arg`): what that session does must be something Overlord can check, and a free-text condition is refused. The catalog has {}; `session-turn-started` fits \"{owner} must look at this first\". Only a step the user takes, that no condition can see, parks without `--watch` (`--owner user`, shown with a Done button)",
             catalog_names()
@@ -596,9 +617,9 @@ fn parked_raise(
 }
 
 /// `--case probe`, up to its condition.
-fn probe_watch(ctx: &Ctx, who: &Actor) -> Result<Watch, Error> {
+fn probe_watch(ctx: &Ctx, who: &Actor, slug: &str) -> Result<Watch, Error> {
     let name = require(ctx, "name", "probe")?;
-    resolve_watch(ctx, who, name, "5m")
+    resolve_watch(ctx, who, slug, name, "5m")
 }
 
 /// Raise the wait card of a condition.
@@ -729,7 +750,7 @@ async fn block(ctx: Ctx) -> Result<Output, Error> {
             parked_raise(&ctx, &who, slug, watch.as_ref(), run.as_ref())
         }
         "probe" => {
-            let watch = probe_watch(&ctx, &who)?;
+            let watch = probe_watch(&ctx, &who, slug)?;
             let run = match plan_first_run(&ctx, &watch)? {
                 Some(plan) => {
                     let run = run_first(&plan, &watch).await;
@@ -1690,7 +1711,7 @@ mod tests {
     #[test]
     fn a_shell_proposal_is_nudged_once_toward_python_and_passes_when_the_proposer_keeps_shell() {
         let s = Suite::new();
-        let mut propose = vec![
+        let propose = [
             "--slug",
             "ann-work",
             "--case",
@@ -1978,20 +1999,19 @@ mod tests {
             ("probe:session-turn-started", Some("Bob"))
         );
         assert_eq!(cards[0].prose, "when Bob says");
-        let user = s.verb(
-            "Bob",
-            "block",
-            &[
-                "--slug",
-                "bob-work",
-                "--case",
-                "parked",
-                "--owner",
-                "user",
-                "--condition",
-                "Loup signs the form",
-            ],
-        );
+        let park_on_user = [
+            "--slug",
+            "bob-work",
+            "--case",
+            "parked",
+            "--owner",
+            "user",
+            "--condition",
+            "Loup signs the form",
+        ];
+        let nudged = s.verb("Bob", "block", &park_on_user);
+        assert!(nudged.error().contains("park again"), "{}", nudged.out);
+        let user = s.verb("Bob", "block", &park_on_user);
         assert_eq!(user.code, 0, "{}{}", user.out, user.err);
         let listed = crate::idleness::json::blockers_json(&db, KEY, 0.0).unwrap();
         let by_slug = |slug: &str| listed.iter().find(|b| b.slug == slug).unwrap();
