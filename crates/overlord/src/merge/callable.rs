@@ -260,10 +260,6 @@ async fn tell_one(
             super::ecluse::label(s, exec, &t, file, &read.branch, &read.sequenced, now).await?;
             return Ok(false);
         }
-        Lane::Post => {
-            super::ecluse::enqueue(s, exec, &t, now).await?;
-            return Ok(false);
-        }
         Lane::Land => {}
     }
     let Some(told_ts) = event_ts(&s.db(), key, slot_no, TOLD, &t.head_sha)? else {

@@ -237,28 +237,6 @@ async fn a_land_that_fails_says_why_on_the_slot_and_tells_the_orchestrator_once_
 }
 
 #[tokio::test]
-async fn a_called_slot_of_a_repository_that_joined_the_ecluse_lane_is_never_merged_by_overlord() {
-    let fx = Fx::new();
-    called(&fx);
-    open(
-        &fx,
-        HEAD_A,
-        "MERGEABLE",
-        "CLEAN",
-        &[("pr / rust", Some("SUCCESS"))],
-    );
-    crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::REPOS, MERGE_REPO, T0)
-        .unwrap();
-    let mut pass = SlotsPass::new(fx.exec());
-    round(&fx, &mut pass, T0 + 1.0).await;
-    assert_eq!(merges(&fx), Vec::<String>::new());
-    assert_eq!(
-        merge_slot_now(&fx).note.as_deref(),
-        Some("landing: écluse lands this repository: this call ends unmerged")
-    );
-}
-
-#[tokio::test]
 async fn a_called_slot_of_a_repository_with_an_ecluse_file_on_its_default_branch_is_never_merged_by_overlord()
  {
     let fx = Fx::new();

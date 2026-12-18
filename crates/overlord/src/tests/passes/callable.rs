@@ -386,56 +386,18 @@ async fn under_no_a_ready_slot_tells_nobody_and_raises_no_note() {
     assert_eq!(uncalled_pins(&fx), Vec::<String>::new());
 }
 
-/// A slot of a repository écluse lands: `merge.ecluse-repos` names it, and its head keeps the repository's tree (the
-/// mass-deletion gate reads the trees of its head and base first).
-fn in_ecluse_lane(fx: &Fx) {
-    crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::REPOS, MERGE_REPO, T0)
-        .unwrap();
-    fx.exec.on(
-        "git/trees/",
-        Ran::ok(
-            json!({"truncated": false, "tree": [{"path": "src/a.rs", "type": "blob"}]}).to_string(),
-        ),
-    );
-    fx.exec.on("branches/main --jq", Ran::ok(""));
-}
-
-/// écluse's API, in process at `http://ecluse.test`: answers `GET /v1/queues` with `queues` and each
-/// `POST /v1/entries` with `{"id": 41}`, keeping the bodies it was posted.
-fn fake_ecluse(
-    fx: &Fx,
-    queues: serde_json::Value,
-) -> (
-    String,
-    std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
-) {
-    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let kept = std::sync::Arc::clone(&got);
-    let gh = Arc::clone(&fx.exec);
+/// écluse's API, in process at `http://ecluse.test`: answers `GET /v1/queues` with `queues`.
+fn fake_ecluse(fx: &Fx, queues: serde_json::Value) -> String {
     fx.world.env.http_routes().serve(
         "http://ecluse.test",
-        overlord_core::http::HttpRoute::from_fn(move |req: http::Request<Vec<u8>>| {
-            if req.method() == http::Method::GET {
-                return http::Response::builder()
-                    .status(200)
-                    .body(queues.to_string().into_bytes())
-                    .unwrap();
-            }
-            assert_eq!(
-                gh.calls("event=APPROVE").len(),
-                1,
-                "overlordd's App approved the head before écluse got it"
-            );
-            kept.lock()
-                .unwrap()
-                .push(serde_json::from_slice(req.body()).unwrap());
+        overlord_core::http::HttpRoute::from_fn(move |_req: http::Request<Vec<u8>>| {
             http::Response::builder()
-                .status(201)
-                .body(b"{\"id\": 41, \"state\": \"queued\"}".to_vec())
+                .status(200)
+                .body(queues.to_string().into_bytes())
                 .unwrap()
         }),
     );
-    ("http://ecluse.test".to_owned(), got)
+    "http://ecluse.test".to_owned()
 }
 
 /// overlordd's own GitHub App, installed on `MERGE_REPO`: the identity that approves and labels for écluse. Keep the
@@ -471,13 +433,10 @@ fn queue_of(entries: &serde_json::Value) -> serde_json::Value {
 
 #[tokio::test]
 async fn a_queued_entrys_candidate_checks_are_recorded_as_its_links_queue_build() {
-    let fx = Fx::new();
-    merge_slot(&fx, "ready");
-    orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
-    open_with_checks(&fx, HEAD_A, "SUCCESS");
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx, "");
     let candidate = "c".repeat(40);
-    let (url, _) = fake_ecluse(
+    let url = fake_ecluse(
         &fx,
         queue_of(&json!([{
             "id": 41, "pr": 5, "head_sha": HEAD_A, "title": "fix: x (#5)", "requested_by": "slot #1 (Ann)",
@@ -489,10 +448,10 @@ async fn a_queued_entrys_candidate_checks_are_recorded_as_its_links_queue_build(
             ],
         }])),
     );
-    in_ecluse_lane(&fx);
     crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::URL, &url, T0).unwrap();
     std::fs::write(fx.state().join("ecluse-token"), "tok\n").unwrap();
     round(&fx, T0 + 1.0).await;
+    round(&fx, T0 + 2.0).await;
     let links = crate::swarm::links::task_links(&fx.db(), KEY, &["fix".to_owned()]).unwrap();
     let trunk = &links["fix"].links[0].trunk;
     assert_eq!(trunk.len(), 1, "{trunk:?}");
@@ -524,108 +483,6 @@ async fn a_queued_entrys_candidate_checks_are_recorded_as_its_links_queue_build(
             ),
         ]
     );
-}
-
-#[tokio::test]
-async fn a_callable_slot_of_a_repository_ecluse_lands_is_queued_there_once_and_never_offered_for_a_call()
- {
-    let mut fx = Fx::new();
-    let _app = app_installed(&mut fx);
-    merge_slot(&fx, "ready");
-    orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
-    open_with_checks(&fx, HEAD_A, "SUCCESS");
-    github_takes_reviews_and_labels(&fx, "");
-    let (url, got) = fake_ecluse(&fx, json!([]));
-    in_ecluse_lane(&fx);
-    crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::URL, &url, T0).unwrap();
-    std::fs::write(fx.state().join("ecluse-token"), "tok\n").unwrap();
-    round(&fx, T0 + 1.0).await;
-    round(&fx, T0 + 2.0).await;
-    let sent = got.lock().unwrap().clone();
-    assert_eq!(sent.len(), 1, "queued once per head: {sent:?}");
-    let reviews = fx.exec.calls("/pulls/5/reviews");
-    assert_eq!(reviews.len(), 1, "{reviews:?}");
-    assert!(
-        reviews[0].contains("event=APPROVE") && reviews[0].contains(&format!("commit_id={HEAD_A}")),
-        "{reviews:?}"
-    );
-    assert_eq!(
-        fx.exec.tokens("/pulls/5/reviews"),
-        [Some("ghs_app".to_owned())]
-    );
-    assert_eq!(
-        (
-            sent[0]["repo"].as_str(),
-            sent[0]["pr"].as_i64(),
-            sent[0]["head_sha"].as_str()
-        ),
-        (Some(MERGE_REPO), Some(5), Some(HEAD_A))
-    );
-    assert_eq!(sent[0]["title"], "fix: x (#5)");
-    assert_eq!(
-        told_orch(&fx),
-        Vec::<String>::new(),
-        "the orchestrator is never asked to call it"
-    );
-}
-
-/// overlord#310, 18/12: slot #801 was ready on c4013d8, a head no Actions run ever built. A stale ready like that is
-/// checked again before écluse queues it, and goes back to its session.
-#[tokio::test]
-async fn a_ready_slot_whose_head_no_check_ran_on_is_not_queued_in_ecluse_and_goes_back_to_its_session()
- {
-    let fx = Fx::new();
-    merge_slot(&fx, "ready");
-    orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
-    fx.exec.on("gh auth token", Ran::ok("token"));
-    fx.exec.on(
-        "gh pr view",
-        Ran::ok(
-            json!({
-                "state": "OPEN", "title": "fix: x", "headRefOid": HEAD_A, "headRefName": "fix",
-                "baseRefName": "main", "baseRefOid": "b".repeat(40), "mergeable": "MERGEABLE",
-                "additions": 1, "deletions": 0, "changedFiles": 1,
-                "statusCheckRollup": [],
-            })
-            .to_string(),
-        ),
-    );
-    let (url, got) = fake_ecluse(&fx, json!([]));
-    in_ecluse_lane(&fx);
-    crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::URL, &url, T0).unwrap();
-    std::fs::write(fx.state().join("ecluse-token"), "tok\n").unwrap();
-    round(&fx, T0 + 1.0).await;
-    assert_eq!(got.lock().unwrap().len(), 0, "never queued");
-    let slot = merge_slot_now(&fx);
-    assert_eq!(slot.state, SlotState::Preparing);
-    assert_eq!(
-        slot.note.as_deref(),
-        Some("not queued in écluse: no check ran on aaaaaaa")
-    );
-    let told = told_orch(&fx);
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(
-        told[0].contains("was ready but not queued in écluse"),
-        "{}",
-        told[0]
-    );
-}
-
-#[tokio::test]
-async fn without_its_token_a_slot_ecluse_lands_is_reported_once_to_the_orchestrator() {
-    let fx = Fx::new();
-    merge_slot(&fx, "ready");
-    orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
-    open_with_checks(&fx, HEAD_A, "SUCCESS");
-    in_ecluse_lane(&fx);
-    round(&fx, T0 + 1.0).await;
-    round(&fx, T0 + 2.0).await;
-    let told = told_orch(&fx);
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].contains("ecluse-token is missing"), "{}", told[0]);
 }
 
 /// `#5`'s repository is in écluse's label lane: `.github/ecluse.toml` on `main` names the label `queue`. Its head keeps

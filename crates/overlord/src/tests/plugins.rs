@@ -1951,7 +1951,7 @@ async fn ecluse_queues_reads_every_queue_ecluse_s_token_sees_with_the_hosts_toke
             .map(|q| q["repo"].as_str().unwrap())
             .collect::<Vec<_>>(),
         ["Les-Sherpas/overlord", "Les-Sherpas/mimic"],
-        "every queue écluse's token sees, no merge.ecluse-repos needed: {body}"
+        "every queue écluse's token sees: {body}"
     );
     let q = &queues[0];
     assert_eq!(

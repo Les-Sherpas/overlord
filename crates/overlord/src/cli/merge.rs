@@ -939,7 +939,6 @@ async fn call(mut ctx: Ctx) -> Result<Output, Error> {
             "`{}` on its default branch",
             crate::merge::ecluse::LANE_FILE
         )),
-        crate::merge::ecluse::Lane::Post => Some("`merge.ecluse-repos`".to_owned()),
         crate::merge::ecluse::Lane::Land => None,
     };
     if let Some(by) = by {

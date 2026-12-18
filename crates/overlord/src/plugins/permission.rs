@@ -94,7 +94,7 @@ pub enum Permission {
     /// Read the workspace's artifacts.
     #[serde(rename = "artifacts.read")]
     ArtifactsRead,
-    /// Read the queues of écluse, the merge queue, for the workspace's `merge.ecluse-repos` (contract 1.7).
+    /// Read the queues of écluse, the merge queue: every queue écluse's token sees (contract 1.7).
     #[serde(rename = "ecluse.read")]
     EcluseRead,
     /// Read what the GitHub account of each owner can read.
