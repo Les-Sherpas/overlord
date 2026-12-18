@@ -232,7 +232,7 @@ connection, dials the newest endpoint file whose port answers on `host.docker.in
 port and nothing else: no state, no watcher. The node's omp setting `browser.relayUrl: http://127.0.0.1:47824` names it.
 No omp code is changed.
 
-**On the Mac, once (Loup):**
+**On the Mac, once (Loup); skip to step 3 when step 2's check already shows a live host:**
 
 1. Install the extension and register the native host, with the Mac's omp: `omp browser-relay install`. It loads the
    extension into Chrome and may restart Chrome; with Chrome already running the extension, `omp browser-relay install
