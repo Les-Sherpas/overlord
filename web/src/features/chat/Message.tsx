@@ -13,11 +13,13 @@ import { FileLinksProvider, useResolved } from "@/components/atoms/FileLink";
 import { When } from "@/components/atoms/When";
 import { ImageStrip, ImageThumb, numbered } from "@/components/organisms/ImageThumb";
 import { Markdown } from "@/components/organisms/Markdown";
+import { PinMessageButton } from "@/features/pins/PinMessageButton";
 import { ChipText } from "./Chip";
 import { Cited } from "./Cited";
 import { EventLine } from "./EventLine";
 import { FLASH } from "./flash";
 import { IrcLine } from "./IrcLine";
+import { TicketFromMessageButton } from "./TicketFromMessage";
 import { CHAT_TEXT } from "./text";
 
 /**
@@ -114,6 +116,50 @@ function CiteWhole({
     >
       <TextQuoteIcon />
     </Button>
+  );
+}
+
+/**
+ * What can be done with a whole message: cite it, pin it, spin it off as a ticket. A message with no entry key (one not
+ * yet persisted) can only be cited: a pin and a ticket name the message by it.
+ */
+function MessageActions({
+  className,
+  buttonClassName = "",
+  excerpt,
+  session,
+  source,
+}: {
+  readonly className?: string;
+  readonly buttonClassName?: string;
+  readonly excerpt: string;
+  readonly session: string;
+  readonly source: CiteSource;
+}) {
+  return (
+    <div className={cn("flex items-center gap-1", className)}>
+      <CiteWhole className={buttonClassName} excerpt={excerpt} source={source} />
+      {source.key === null ? null : (
+        <>
+          <PinMessageButton
+            at={source.at}
+            author={source.author}
+            className={buttonClassName}
+            entryKey={source.key}
+            session={session}
+            text={excerpt}
+          />
+          <TicketFromMessageButton
+            at={source.at}
+            author={source.author}
+            className={buttonClassName}
+            entryKey={source.key}
+            session={session}
+            text={excerpt}
+          />
+        </>
+      )}
+    </div>
   );
 }
 
@@ -217,7 +263,7 @@ export const Message = memo(function Message({
         ) : null}
         {/* In the gap under the bubble, out of the flow: a row that only shows on hover leaves no dead space. */}
         <div className="absolute top-full right-0 mt-0.5 flex items-center gap-1">
-          {body === "" ? null : <CiteWhole excerpt={body} source={source} />}
+          {body === "" ? null : <MessageActions excerpt={body} session={session} source={source} />}
           <Said at={entry.at ?? null} show="time" who={`To ${session}`} />
         </div>
       </article>
@@ -238,9 +284,11 @@ export const Message = memo(function Message({
       <div data-cite-text="">
         <SessionText session={session} streaming={streaming} text={entry.text} />
       </div>
-      <CiteWhole
-        className="absolute -top-2 right-0 bg-card shadow-xs"
+      <MessageActions
+        buttonClassName="bg-card shadow-xs"
+        className="absolute -top-2 right-0"
         excerpt={entry.text}
+        session={session}
         source={source}
       />
       <Said at={entry.at ?? null} show={opens ? "time" : "none"} who={session} />

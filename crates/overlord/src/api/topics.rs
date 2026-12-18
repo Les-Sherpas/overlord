@@ -45,6 +45,7 @@ pub const MIMIC: &str = "mimic";
 pub const ARTIFACTS: &str = "artifacts";
 pub const CHANTIERS: &str = "chantiers";
 pub const LENSES: &str = "lenses";
+pub const MESSAGE_PINS: &str = "message-pins";
 pub const NODE_APPROVALS: &str = "node-approvals";
 pub const APPROVALS: &str = "approvals";
 
@@ -357,6 +358,10 @@ pub(crate) async fn workspace_prints(
     out.push((ARTIFACTS.to_owned(), artifacts_print(deps, project)));
     out.push((CHANTIERS.to_owned(), chantiers_print(deps, project)));
     out.push((LENSES.to_owned(), lenses_print(deps, project)));
+    out.push((
+        MESSAGE_PINS.to_owned(),
+        fingerprint(&crate::store::message_pins::all(&deps.db(), project).map_err(ApiError::from)),
+    ));
     out.extend(plugin_prints(deps, project));
     if due(tick, PROCESSES_EVERY) {
         let read = processes_view(deps, processes, project)

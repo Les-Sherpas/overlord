@@ -19,7 +19,13 @@ function api(blockers: readonly BlockerJson[]) {
 function Head() {
   return (
     <HeaderEdgeContext
-      value={{ bell: null, blockers: <BlockersButton />, dockToggle: null, questions: null }}
+      value={{
+        bell: null,
+        blockers: <BlockersButton />,
+        dockToggle: null,
+        messagePins: null,
+        questions: null,
+      }}
     >
       <div className="h-[36rem] overflow-hidden p-4">
         <PageHeader title="Tasks" />

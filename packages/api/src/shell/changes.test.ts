@@ -3,6 +3,7 @@ import { agentCountsQuery } from "../agentCounts/query";
 import { userApprovalsQuery } from "../approvals/approvals";
 import { artifactsKey, frameKey } from "../artifacts/api";
 import { chantiersQuery } from "../chantiers/query";
+import { messagePinsKey } from "../chat/messagePins";
 import { sessionLastRequestQuery, sessionStatusQuery } from "../chat/query";
 import { titlesKey } from "../chat/titles";
 import { lensesKey } from "../lenses/query";
@@ -44,6 +45,7 @@ describe("a change's topics", () => {
     expect(topicKeys(P, "skills")).toEqual([skillsQuery().queryKey]);
     expect(topicKeys(P, "node-approvals")).toEqual([nodeApprovalsQuery.queryKey]);
     expect(topicKeys(P, "approvals")).toEqual([userApprovalsQuery.queryKey]);
+    expect(topicKeys(P, "message-pins")).toEqual([messagePinsKey(P)]);
     expect(topicKeys(P, "chantiers")).toEqual([chantiersQuery(P).queryKey]);
     expect(topicKeys(P, "lenses")).toEqual([lensesKey(P)]);
     expect(topicKeys(P, "todos")).toEqual([todosKey(P)]);

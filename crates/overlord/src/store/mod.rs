@@ -7,6 +7,7 @@ pub mod dashboard;
 pub mod history;
 pub mod host_alerts;
 pub mod job_state;
+pub mod message_pins;
 pub mod notes;
 pub mod overrides;
 pub mod sessions;

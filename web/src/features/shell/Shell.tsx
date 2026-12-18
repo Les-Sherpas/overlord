@@ -15,6 +15,7 @@ import { DockToggle } from "@/features/dock/DockToggle";
 import { ShellDock } from "@/features/dock/ShellDock";
 import { NotifyBell } from "@/features/notify/Bell";
 import { NotifyShell } from "@/features/notify/NotifyShell";
+import { MessagePinsButton } from "@/features/pins/MessagePinsButton";
 import { ProcessCount } from "@/features/processes/ProcessCount";
 import { QuestionsButton } from "@/features/questions/QuestionsButton";
 import { Usage } from "@/features/usage/Usage";
@@ -46,6 +47,7 @@ export const HEADER_EDGE = {
   bell: <NotifyBell variant="header" />,
   blockers: <BlockersButton />,
   dockToggle: <DockToggle />,
+  messagePins: <MessagePinsButton />,
   questions: <QuestionsButton />,
 };
 

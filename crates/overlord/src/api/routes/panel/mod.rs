@@ -14,14 +14,16 @@ mod cells;
 mod followups;
 mod pins;
 mod processes;
+mod ticket_from_message;
 mod tickets;
 mod todos;
 
 use std::sync::Arc;
 
 use axum::Extension;
-use overlord_core::Error;
+use overlord_core::exec::Exec;
 use overlord_core::state::StateDir;
+use overlord_core::{Env, Error, RealExec};
 use serde::Deserialize;
 use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
 use utoipa_axum::routes;
@@ -44,12 +46,23 @@ pub type FootprintRunning = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 pub struct PanelSeams {
     /// The footprint runner's view of its running analyses; `None` reads none running.
     pub footprint_running: Option<FootprintRunning>,
+    /// What a ticket started from a message runs its git and gh reads through; `None` runs the real ones.
+    pub exec: Option<Arc<dyn Exec>>,
+}
+
+impl PanelSeams {
+    pub fn exec(&self, env: &Env) -> Arc<dyn Exec> {
+        self.exec
+            .clone()
+            .unwrap_or_else(|| Arc::new(RealExec::new(env.clone())))
+    }
 }
 
 impl std::fmt::Debug for PanelSeams {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PanelSeams")
             .field("footprint_running", &self.footprint_running.is_some())
+            .field("exec", &self.exec.is_some())
             .finish()
     }
 }
@@ -98,6 +111,10 @@ pub fn router() -> OpenApiRouter<Shared> {
         )
         .routes(audited("ticket.delete", Target::Param("slug")).on(routes!(tickets::ticket_delete)))
         .routes(audited("ticket.aside", Target::Param("slug")).on(routes!(tickets::ticket_aside)))
+        .routes(
+            audited("tickets.from_message", Target::Param("id"))
+                .on(routes!(ticket_from_message::ticket_from_message)),
+        )
         .routes(audited("todo.state", Target::Params(todo_target)).on(routes!(todos::todo_state)))
         .routes(audited("todo.level", Target::Params(todo_target)).on(routes!(todos::todo_level)))
         .routes(

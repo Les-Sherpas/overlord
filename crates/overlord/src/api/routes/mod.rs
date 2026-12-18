@@ -20,6 +20,7 @@ pub mod mcp;
 pub mod mcp_auth;
 pub mod mcp_servers;
 pub mod memory;
+pub mod message_pins;
 pub mod node_approvals;
 pub mod panel;
 pub mod plugin_v1;
@@ -84,6 +85,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(mcp_auth::router())
         .merge(mcp_servers::router())
         .merge(memory::router())
+        .merge(message_pins::router())
         .merge(skills::router())
         .merge(plugins::router())
         .merge(plugin_v1::router())

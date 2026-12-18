@@ -1406,6 +1406,25 @@ END;",
     // last output (`shown`); `template` names the registry entry that renders `body` and each output from fields.
     // `error` is the last failed run's, cleared by a success.
     &|c: &Connection| c.execute_batch(LENSES),
+    // 124: the chat messages the user pinned (`overlord::store::message_pins`), one row per (session, entry key), with
+    // the text kept as it was said and the lens it carried, if any.
+    &|c: &Connection| {
+        c.execute_batch(
+            "CREATE TABLE message_pins (
+               workspace TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+               id TEXT NOT NULL,
+               session TEXT NOT NULL,
+               entry_key TEXT NOT NULL,
+               author TEXT NOT NULL,
+               said_ts REAL,
+               text TEXT NOT NULL,
+               lens_id TEXT,
+               pinned_ts REAL NOT NULL,
+               PRIMARY KEY (workspace, id),
+               UNIQUE (workspace, session, entry_key)
+             ) WITHOUT ROWID;",
+        )
+    },
 ];
 
 /// Step 122: number every task link in the `blockers` id sequence.

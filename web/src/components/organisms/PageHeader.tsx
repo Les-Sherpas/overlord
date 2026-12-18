@@ -25,6 +25,8 @@ type HeaderEdge = {
   readonly questions: ReactNode;
   /** The Blockers button: what holds the workspace's tasks, drawn right after Questions. */
   readonly blockers: ReactNode;
+  /** The Pins button: the messages the user pinned, drawn right after Blockers. */
+  readonly messagePins: ReactNode;
   /** The dock's button. */
   readonly dockToggle: ReactNode;
 };
@@ -34,6 +36,7 @@ export const HeaderEdgeContext = createContext<HeaderEdge>({
   bell: null,
   blockers: null,
   dockToggle: null,
+  messagePins: null,
   questions: null,
 });
 
@@ -127,6 +130,7 @@ export function PageHeader({
         {phone ? edge.bell : null}
         {edge.questions}
         {edge.blockers}
+        {edge.messagePins}
         {edge.dockToggle}
       </div>
     </header>

@@ -10,6 +10,7 @@ import { BlockersButton } from "@/features/blockers/BlockersButton";
 import { BLOCKERS } from "@/features/blockers/fixtures";
 import { DockToggle } from "@/features/dock/DockToggle";
 import { NotifyBell } from "@/features/notify/Bell";
+import { MessagePinsButton } from "@/features/pins/MessagePinsButton";
 import { QuestionsButton } from "@/features/questions/QuestionsButton";
 import { withPage } from "../../../.storybook/app";
 import { withDock, withDockFrame } from "../../../.storybook/dock";
@@ -141,6 +142,7 @@ export const WithHeaderEdge: Story = {
           bell: <NotifyBell variant="header" />,
           blockers: <BlockersButton />,
           dockToggle: <DockToggle />,
+          messagePins: <MessagePinsButton />,
           questions: <QuestionsButton />,
         }}
       >
