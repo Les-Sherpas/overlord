@@ -378,3 +378,121 @@ async fn closing_is_the_users_session_alone_and_ends_the_shell() {
     let again = send(&a.app, Method::DELETE, &path, &a.me(), None).await;
     assert_eq!(again.status, StatusCode::NOT_FOUND);
 }
+
+/// The shell's arguments for terminal `n`: the script and the argv it runs, after `-l -c`.
+fn shell_args(a: &Api, n: usize) -> Vec<String> {
+    a.pty.shell(n).spec.args.clone()
+}
+
+/// What a POSIX login shell is given to run `argv` and stay open: the argv as positional parameters, never as script text.
+fn runs(argv: &[&str]) -> Vec<String> {
+    let mut shell: Vec<String> = [
+        "-l",
+        "-c",
+        "\"$@\"; exec \"$SHELL\" -l",
+        "overlord-terminal",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    shell.extend(argv.iter().map(|w| (*w).to_owned()));
+    shell
+}
+
+#[tokio::test]
+async fn login_logout_and_resume_run_omp_in_the_places_shell_their_argv_built_by_overlord() {
+    let a = api();
+    let db = a.f.open_db();
+    crate::store::sessions::set_session_file(&db, KEY, "Ann", Some("/s/ann.jsonl")).unwrap();
+    crate::store::sessions::set_session_file(&db, KEY, "Lead", Some("/s/lead.jsonl")).unwrap();
+    let open = |command: Value, session: Option<&str>| {
+        let mut body = json!({ "project": KEY, "cols": 80, "rows": 24, "command": command });
+        if let Some(session) = session {
+            body["session"] = json!(session);
+        }
+        body
+    };
+    // `/login` with no provider: omp's own picker, in the main session's place.
+    let login = a
+        .open(&a.me(), &open(json!({ "kind": "login" }), None))
+        .await;
+    assert_eq!(login.status, StatusCode::OK, "{}", login.text);
+    assert_eq!(login.json()["cwd"], a.home.path().to_str().unwrap());
+    assert!(
+        login.json()["title"]
+            .as_str()
+            .unwrap()
+            .ends_with(" · omp login"),
+        "{}",
+        login.text
+    );
+    assert_eq!(shell_args(&a, 0), runs(&["omp", "login"]));
+    assert!(a.last_audit().2.unwrap().ends_with(": omp login"));
+    // `/login anthropic`.
+    let named = a
+        .open(
+            &a.me(),
+            &open(json!({ "kind": "login", "provider": "anthropic" }), None),
+        )
+        .await;
+    assert_eq!(named.status, StatusCode::OK, "{}", named.text);
+    assert_eq!(shell_args(&a, 1), runs(&["omp", "login", "anthropic"]));
+    // `/logout`: an interactive omp, where the user types `/logout`.
+    let logout = a.open(&a.me(), &open(json!({ "kind": "omp" }), None)).await;
+    assert_eq!(logout.status, StatusCode::OK, "{}", logout.text);
+    assert_eq!(shell_args(&a, 2), runs(&["omp"]));
+    // Resume: the session's own recorded conversation, in its own place.
+    let resume = a
+        .open(&a.me(), &open(json!({ "kind": "resume" }), Some("Ann")))
+        .await;
+    assert_eq!(resume.status, StatusCode::OK, "{}", resume.text);
+    assert_eq!(resume.json()["cwd"], a.worktree.path().to_str().unwrap());
+    assert_eq!(shell_args(&a, 3), runs(&["omp", "-r", "/s/ann.jsonl"]));
+    let main = a
+        .open(&a.me(), &open(json!({ "kind": "resume" }), None))
+        .await;
+    assert_eq!(main.status, StatusCode::OK, "{}", main.text);
+    assert_eq!(shell_args(&a, 4), runs(&["omp", "-r", "/s/lead.jsonl"]));
+    a.terminals.close_all().await;
+}
+
+#[tokio::test]
+async fn a_command_outside_the_closed_list_or_a_provider_that_is_no_id_starts_nothing() {
+    let a = api();
+    let body =
+        |command: Value| json!({ "project": KEY, "cols": 80, "rows": 24, "command": command });
+    for command in [
+        json!({ "kind": "bash" }),
+        json!(["rm", "-rf", "/"]),
+        json!("omp login"),
+        json!({ "kind": "omp", "argv": ["sh"] }),
+        json!({ "kind": "resume", "file": "/etc/passwd" }),
+    ] {
+        let res = a.open(&a.me(), &body(command.clone())).await;
+        assert_eq!(
+            res.status,
+            StatusCode::BAD_REQUEST,
+            "{command}: {}",
+            res.text
+        );
+    }
+    for provider in ["; rm -rf /", "$(id)", "Anthropic", "-x", "", "a b"] {
+        let res = a
+            .open(
+                &a.me(),
+                &body(json!({ "kind": "login", "provider": provider })),
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::CONFLICT, "{provider}: {}", res.text);
+    }
+    // A session with no conversation recorded has nothing to resume.
+    let res = a
+        .open(&a.me(), &json!({ "project": KEY, "session": "Ann", "cols": 80, "rows": 24, "command": { "kind": "resume" } }))
+        .await;
+    assert_eq!(res.status, StatusCode::CONFLICT, "{}", res.text);
+    assert!(
+        res.error().contains("no conversation recorded"),
+        "{}",
+        res.error()
+    );
+    assert_eq!(a.pty.started(), 0);
+}

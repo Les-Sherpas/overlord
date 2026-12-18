@@ -1,16 +1,28 @@
 import { deleteApiTerminalsById, postApiTerminals } from "../client/sdk.gen";
-import type { TerminalOpenBody, TerminalOpened } from "../client/types.gen";
+import type { TerminalCommand, TerminalOpenBody, TerminalOpened } from "../client/types.gen";
+
+export type { TerminalCommand };
 
 /** Where a terminal opens: a ticket's worktree, a session's, or (neither) the workspace's home. */
 export type TerminalPlace = Pick<TerminalOpenBody, "ticket" | "session">;
 
-/** Starts the user's login shell at `place`; throws overlordd's refusal (not the user's session, no directory…). */
+/**
+ * Starts the user's login shell at `place`, running `command` first when given (omp's login, omp itself, or the place's
+ * session resumed: overlordd builds the argv); throws overlordd's refusal (not the user's session, no directory…).
+ */
 export async function openTerminal(
   project: string,
   place: TerminalPlace,
   size: { readonly cols: number; readonly rows: number },
+  command?: TerminalCommand,
 ): Promise<TerminalOpened> {
-  const body: TerminalOpenBody = { project, ...place, cols: size.cols, rows: size.rows };
+  const body: TerminalOpenBody = {
+    project,
+    ...place,
+    cols: size.cols,
+    rows: size.rows,
+    ...(command === undefined ? {} : { command }),
+  };
   return (await postApiTerminals({ body, throwOnError: true })).data;
 }
 
