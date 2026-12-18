@@ -59,6 +59,7 @@ export const DEFAULT_WORDS: Readonly<Record<string, string>> = {
   a_ticket: "A ticket",
   t_main_session: "main session",
   t_orchestrator: "merge orchestrator",
+  t_reviewer: "reviewer",
   t_session: "session",
   t_session_many: "sessions",
   t_ticket: "ticket",
