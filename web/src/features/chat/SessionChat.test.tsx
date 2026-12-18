@@ -223,7 +223,11 @@ describe("SessionChat", () => {
       "A reply",
     );
     expect(screen.queryByRole("button", { name: "Cite" })).toBeNull();
-    await waitFor(async () => expect(document.activeElement).toBe(await messageBox()));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("textbox", { name: /Your note on the citation of/u }),
+      ),
+    );
     await userEvent.click(screen.getByRole("button", { name: "Go to Bob" }));
     await waitFor(() =>
       expect(screen.queryByRole("list", { name: "Cited in the next message" })).toBeNull(),

@@ -46,4 +46,17 @@ describe("focusingCite", () => {
       expect(document.activeElement?.getAttribute("aria-label")).toBe("Message"),
     );
   });
+
+  it("focuses the note of the citation the cite added, not an older one nor the box", async () => {
+    document.body.innerHTML =
+      '<textarea data-slot="cite-note" aria-label="old"></textarea><textarea role="combobox" aria-label="Message"></textarea>';
+    const cite = vi.fn(() => {
+      document.body.insertAdjacentHTML(
+        "afterbegin",
+        '<textarea data-slot="cite-note" aria-label="new"></textarea>',
+      );
+    });
+    focusingCite(cite)({ excerpt: "this", source: { at: null, author: "Lead", key: null } }, "key");
+    await vi.waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("new"));
+  });
 });

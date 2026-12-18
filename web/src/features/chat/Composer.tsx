@@ -19,9 +19,7 @@ import {
   type Dispatch,
   memo,
   type ReactNode,
-  type RefObject,
   type SetStateAction,
-  useEffect,
   useId,
   useRef,
   useState,
@@ -102,24 +100,6 @@ function placeholderOf(session: string, stopped: boolean, route: Delivery | null
     case "stop":
       return `Stop ${session}'s turn and send…`;
   }
-}
-
-/**
- * A citation added from the transcript or an artifact, or one that replaced its unsent answer: the user writes what it
- * is about next. Removing one moves nothing.
- */
-function useFocusOnNewCitation(
-  cited: readonly PendingCitation[],
-  input: RefObject<HTMLTextAreaElement | null>,
-): void {
-  const citedIds = useRef(new Set(cited.map((c) => c.id)));
-  useEffect(() => {
-    const added = cited.some((c) => !citedIds.current.has(c.id));
-    citedIds.current = new Set(cited.map((c) => c.id));
-    if (added) {
-      input.current?.focus();
-    }
-  }, [cited, input]);
 }
 
 /**
@@ -251,8 +231,6 @@ export const Composer = memo(function Composer({
     editor,
   );
 
-  useFocusOnNewCitation(cited, input);
-
   useSavedDraft(draft, {
     caret,
     cited,
@@ -306,7 +284,7 @@ export const Composer = memo(function Composer({
       >
         <CitedList cited={cited} setCited={setCited} />
         {images.length === 0 && files.length === 0 ? null : (
-          <div className="flex w-full flex-col gap-1.5 px-2 pt-2">
+          <div className="flex max-h-[10dvh] w-full flex-col gap-1.5 overflow-y-auto px-2 pt-2">
             <ImageChips
               images={images}
               remove={attachments.removeImage}
