@@ -60,43 +60,11 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** A ticket at work: its state, progress, note, links and history. */
+/** A ticket at work: its status chip, progress, note, links and history. */
 export const Default: Story = {};
 
 /** The same in the dark. */
 export const Dark: Story = { globals: { theme: "dark" } };
-
-/** A waiting state: before → now, then what it waits on, after the colon. */
-export const Waiting: Story = {
-  args: {
-    row: rowWith({
-      current_status: "waiting",
-      previous_status: "testing",
-      waiting_on: "CI on vigie PRs",
-    }),
-  },
-};
-
-/** A blocked state with no reason stored says so. */
-export const Blocked: Story = {
-  args: {
-    row: rowWith({ current_status: "blocked", previous_status: "implementing", waiting_on: "" }),
-  },
-};
-
-/** No state before: only the current tag. */
-export const NoPreviousState: Story = { args: { row: rowWith({ previous_status: "" }) } };
-
-/** A reason longer than the line is cut, the whole of it in the tooltip. */
-export const LongReason: Story = {
-  args: {
-    row: rowWith({
-      current_status: "waiting",
-      waiting_on:
-        "the merge call for slot #7 once the base frees and the base turns green again, then CI on every Vigie pull request",
-    }),
-  },
-};
 
 /** A dense one-paragraph note, as sessions wrote them. */
 export const DenseNote: Story = {

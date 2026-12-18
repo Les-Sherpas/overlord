@@ -19,14 +19,14 @@ import {
 import { agoPast, instant, spanShort } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
 import { TriangleAlertIcon } from "lucide-react";
-import { CopyText } from "@/components/atoms/CopyText";
 import { Badge } from "@/components/atoms/Badge";
+import { CopyText } from "@/components/atoms/CopyText";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";
-import { AskChip } from "./AskChip";
 import { ActivityDot } from "./ActivityDot";
+import { AskChip } from "./AskChip";
 import { CiProgress } from "./CiProgress";
 import { LinksCell } from "./LinksCell";
 import { NodeBadge } from "./NodeBadge";

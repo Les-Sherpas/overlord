@@ -102,6 +102,7 @@ export function taskLink(link: number, repo: string, over: Record<string, unknow
     slot: null,
     slot_state: null,
     state: "open",
+    trunk: [],
     url: pr === null ? null : `https://github.com/${repo}/pull/${pr}`,
     ...over,
   } as TaskLink;
