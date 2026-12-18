@@ -74,6 +74,63 @@ impl World {
     }
 }
 
+/// The first live overlord state a test process could reach through its own environment, as the variable to fix and
+/// the directory it found: `<HOME>/.local/state/overlord` or `<HOME>/.local/share/overlord` (the live state and agent
+/// dirs), or the same under `XDG_STATE_HOME` / `XDG_DATA_HOME`.
+pub fn live_state_reachable(
+    home: Option<&str>,
+    xdg_state_home: Option<&str>,
+    xdg_data_home: Option<&str>,
+) -> Option<(&'static str, PathBuf)> {
+    let candidates = [
+        (
+            "HOME",
+            home.map(|h| Path::new(h).join(".local/state/overlord")),
+        ),
+        (
+            "HOME",
+            home.map(|h| Path::new(h).join(".local/share/overlord")),
+        ),
+        (
+            "XDG_STATE_HOME",
+            xdg_state_home.map(|d| Path::new(d).join("overlord")),
+        ),
+        (
+            "XDG_DATA_HOME",
+            xdg_data_home.map(|d| Path::new(d).join("overlord")),
+        ),
+    ];
+    candidates
+        .into_iter()
+        .find_map(|(var, dir)| dir.filter(|d| d.exists()).map(|d| (var, d)))
+}
+
+/// Refuses to start a test world in a process whose `HOME` or `XDG_*` hold a live overlord state: a test that loses its
+/// own `Env` (a mutant, a bug) would write it.
+///
+/// # Panics
+///
+/// When such a state exists; the message names the variable to fix. Run the tests through `just test`,
+/// `cargo nextest run` (`.config/nextest.toml`) or `scripts/ci/isolated-env.sh <command>`, which give them a throwaway home.
+#[allow(clippy::panic)]
+pub fn refuse_live_process_home() {
+    static CHECKED: Once = Once::new();
+    CHECKED.call_once(|| {
+        let var = |name| std::env::var(name).ok();
+        if let Some((name, dir)) = live_state_reachable(
+            var("HOME").as_deref(),
+            var("XDG_STATE_HOME").as_deref(),
+            var("XDG_DATA_HOME").as_deref(),
+        ) {
+            panic!(
+                "this test process's {name} reaches a live overlord state ({}): tests must run with a throwaway {name}. \
+                 Run them through `just test`, `cargo nextest run` or `scripts/ci/isolated-env.sh <command>`",
+                dir.display()
+            );
+        }
+    });
+}
+
 /// A fresh origin for an in-process fake: `http://127.0.0.1:<port>`, a port no other fake of this process was given.
 /// Nothing listens on it; the fake's route on the test's network answers it.
 pub fn fake_origin() -> String {
