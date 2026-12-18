@@ -2,6 +2,21 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [13.6.0](https://github.com/Les-Sherpas/overlord/compare/v13.5.0...v13.6.0) (2026-12-18)
+
+
+### Features
+
+* **blockers:** link rows to their session, show full text, danger Clear ([#293](https://github.com/Les-Sherpas/overlord/issues/293)) ([5b21a67](https://github.com/Les-Sherpas/overlord/commit/5b21a670af2b05d021b353c58bf6951d847c28c3))
+* **chat:** note field in each composer cite block ([#295](https://github.com/Les-Sherpas/overlord/issues/295)) ([95477ac](https://github.com/Les-Sherpas/overlord/commit/95477acdee22e46eb6440555d4fe5102f812bbd1))
+
+
+### Bug Fixes
+
+* **browser:** sessions' browser.open attaches the page it creates ([#297](https://github.com/Les-Sherpas/overlord/issues/297)) ([651d28c](https://github.com/Les-Sherpas/overlord/commit/651d28cb303e3ef4d821e8db103fd0f938206c97))
+* **guard:** read a literal parameter default that is no command line as one word ([#291](https://github.com/Les-Sherpas/overlord/issues/291)) ([f25516d](https://github.com/Les-Sherpas/overlord/commit/f25516d898fcb753eda6e97aae6d73f4ed03655d))
+* **mac-node:** first join, helper bridge, models.yml retry ([#294](https://github.com/Les-Sherpas/overlord/issues/294)) ([f1b718f](https://github.com/Les-Sherpas/overlord/commit/f1b718f569ee87db59ae1ec95f66462c8d6dbac8))
+
 ## [13.5.0](https://github.com/Les-Sherpas/overlord/compare/v13.4.0...v13.5.0) (2026-12-17)
 
 
