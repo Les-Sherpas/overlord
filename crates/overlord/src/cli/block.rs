@@ -35,6 +35,7 @@ use crate::idleness::records::{Clearer, clear_entry, may_clear};
 use crate::notice::{Notice, RpcNotify, tell};
 use crate::reviewer::requests::request_condition;
 use crate::store::blockers::{self, BlockerKind, NewBlocker, NewProbe};
+use crate::store::nudges::{Nudge, nudge_once};
 use crate::store::sessions::{find_session, main_name, read_session};
 use crate::store::stored::stored_int;
 use crate::store::task_deps;
@@ -403,13 +404,21 @@ fn resolve_watch(
         }
         let description = require(ctx, "description", "probe")?;
         let spec = check_probe(name, description, script, None, every, ctx.now)?;
-        // Shell is discouraged, not refused: one nudge, and a proposer that keeps shell says so with `--shell`.
-        if matches!(spec.interpreter, Interpreter::Bash | Interpreter::Sh)
-            && !ctx.args.flag("shell")
-        {
-            return Err(Error::refused(format!(
-                "condition `{name}` is a shell script: write it in Python (`#!/usr/bin/env python3`, with `ovl_get`, `ovl_arg`, `ovl_since`) or TypeScript (`#!/usr/bin/env bun`, with `ovlGet`, `ovlArg`, `ovlSince`), which the reviewer reads more surely. To keep shell anyway, propose it again with `--shell`"
-            )));
+        // Shell is discouraged, not refused: one nudge per session and ticket, and the next proposal passes.
+        if matches!(spec.interpreter, Interpreter::Bash | Interpreter::Sh) {
+            nudge_once(
+                db,
+                key,
+                &who.name,
+                slug,
+                Nudge::ShellCondition,
+                || {
+                    format!(
+                        "condition `{name}` is a shell script: write it in Python (`#!/usr/bin/env python3`, with `ovl_get`, `ovl_arg`, `ovl_since`) or TypeScript (`#!/usr/bin/env bun`, with `ovlGet`, `ovlArg`, `ovlSince`), which the reviewer reads more surely. To keep shell anyway, propose it again: this nudge comes once"
+                    )
+                },
+                ctx.now,
+            )?;
         }
         let params = ctx.args.strs("params").unwrap_or_default();
         check_param_names(params)?;
@@ -1727,10 +1736,68 @@ mod tests {
         ];
         let nudged = s.verb("Ann", "block", &propose);
         assert!(nudged.error().contains("Python"), "{}", nudged.out);
-        assert!(nudged.error().contains("--shell"), "{}", nudged.out);
-        propose.push("--shell");
+        assert!(
+            nudged.error().contains("propose it again"),
+            "{}",
+            nudged.out
+        );
         let kept = s.verb("Ann", "block", &propose);
         assert_eq!(kept.code, 0, "{}{}", kept.out, kept.err);
+    }
+
+    #[test]
+    fn the_first_park_on_the_user_is_nudged_once_per_session_and_ticket_and_the_next_goes_through()
+    {
+        let s = Suite::new();
+        let park = || {
+            s.verb(
+                "Bob",
+                "block",
+                &[
+                    "--slug",
+                    "bob-work",
+                    "--case",
+                    "parked",
+                    "--owner",
+                    "user",
+                    "--condition",
+                    "Loup signs the form",
+                ],
+            )
+        };
+        let db = || {
+            overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
+                .unwrap()
+        };
+        let nudged = park();
+        assert_ne!(nudged.code, 0, "{}{}", nudged.out, nudged.err);
+        for words in [
+            "surest way to let it rot",
+            "--script",
+            "subject_depend",
+            "park again",
+        ] {
+            assert!(
+                nudged.error().contains(words),
+                "names {words}: {}",
+                nudged.error()
+            );
+        }
+        assert!(
+            crate::store::blockers::open_of(&db(), KEY, "bob-work")
+                .unwrap()
+                .is_empty(),
+            "a nudged park raises no card"
+        );
+        let parked = park();
+        assert_eq!(parked.code, 0, "{}{}", parked.out, parked.err);
+        assert_eq!(
+            crate::store::blockers::open_of(&db(), KEY, "bob-work")
+                .unwrap()
+                .len(),
+            1,
+            "the second park goes through"
+        );
     }
 
     #[test]
