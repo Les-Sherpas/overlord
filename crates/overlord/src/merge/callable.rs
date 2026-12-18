@@ -101,7 +101,7 @@ pub struct HeadRead {
 
 /// Tell the workspace's orchestrator of each slot that became callable, nudge it about one left uncalled, raise the main
 /// session's pin past that, and mark done the pins of slots no longer waiting; a slot of a repository écluse lands is
-/// labelled or queued there instead ([`super::ecluse`]), écluse's label comes off a slot no longer callable, and a
+/// labelled or queued there instead ([`super::ecluse`]), écluse's label comes off a slot no longer ready on its labelled head, and a
 /// `changes` verdict on such a slot's head is posted to GitHub. `read` holds this round's read of each slot's pull
 /// request: a slot GitHub could not be read for is left for the next round; `lanes` the pass's reads of each
 /// repository's lane. Every failure is logged.
@@ -129,7 +129,6 @@ pub async fn tell_callable(
         }
     };
     let mut waiting_pins = BTreeSet::new();
-    let mut keep_labels = BTreeSet::new();
     for slot_no in callable {
         let one = Callable {
             slot_no,
@@ -137,7 +136,7 @@ pub async fn tell_callable(
             now,
             clocks,
         };
-        match tell_one(s, exec, lanes, key, &one, &mut keep_labels).await {
+        match tell_one(s, exec, lanes, key, &one).await {
             Ok(true) => {
                 waiting_pins.insert(pin_source(slot_no));
             }
@@ -151,7 +150,7 @@ pub async fn tell_callable(
     if let Err(e) = close_pins(&s.db(), key, &waiting_pins, now) {
         tracing::info!("overlordd: slots {key}: uncalled pins: {}", e.message());
     }
-    super::ecluse::withdraw_labels(s, exec, lanes, key, &keep_labels, now).await;
+    super::ecluse::withdraw_labels(s, exec, lanes, key, now).await;
     post_changes_verdicts(s, exec, lanes, key).await;
 }
 
@@ -204,16 +203,13 @@ struct Callable<'a> {
 }
 
 /// One slot the plan lists callable: told, nudged or pinned as its time says, or labelled or queued in écluse. True
-/// while its pin should stay open (it was pinned on its head and still waits uncalled on a base with no call). A slot
-/// of the label lane whose label may stay joins `keep_labels`; so does one whose lane cannot be read this pass, whose
-/// label nothing touches until it can.
+/// while its pin should stay open (it was pinned on its head and still waits uncalled on a base with no call).
 async fn tell_one(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     lanes: &mut Lanes,
     key: &str,
     one: &Callable<'_>,
-    keep_labels: &mut BTreeSet<i64>,
 ) -> Result<bool, Error> {
     let Callable {
         slot_no,
@@ -224,17 +220,8 @@ async fn tell_one(
     let Some(t) = slot_of_no(&s.db(), key, slot_no)? else {
         return Ok(false);
     };
-    let lane = match lanes.of(&s.db, exec, &s.github, key, &t).await {
-        Ok(lane) => lane,
-        Err(e) => {
-            keep_labels.insert(slot_no);
-            return Err(e);
-        }
-    };
+    let lane = lanes.of(&s.db, exec, &s.github, key, &t).await?;
     let review = review_lets_merge(&s.db(), key, &t, &lane)?;
-    if matches!(lane, Lane::Label(_)) && review.is_some() {
-        keep_labels.insert(slot_no);
-    }
     let pinned = event_logged(&s.db(), key, slot_no, PINNED, &t.head_sha)?;
     let base_busy = base_has_call(&s.db(), key, &t)?;
     let awaiting = auto_merge(&s.db(), key)? == AutoMerge::Ask && !approved(&s.db(), key, &t)?;
