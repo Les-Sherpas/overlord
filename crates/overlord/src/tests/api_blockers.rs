@@ -118,8 +118,8 @@ async fn the_snapshot_carries_each_open_card_and_each_open_link_oldest_first() {
         seen,
         [
             ("B1", "wait", "info", "wait-pr-checks-done"),
-            ("B2", "broken-agent", "danger", "undeclared-stop"),
-            ("D:s1:s2", "wait-task", "info", "wait-task"),
+            ("B3", "broken-agent", "danger", "undeclared-stop"),
+            ("B2", "wait-task", "info", "wait-task"),
         ]
     );
     assert_eq!(list[0]["session"], "Ann");
@@ -170,21 +170,20 @@ async fn the_user_clears_a_card_once_and_a_bearer_or_unknown_card_is_refused() {
 }
 
 #[tokio::test]
-async fn the_user_clears_a_task_link_and_it_resolves_by_the_user() {
+async fn the_user_clears_a_task_link_by_its_number_and_it_resolves_by_the_user() {
     let t = T::new();
-    task_deps::declare(&t.db, KEY, "s1", "s2", "x", "Ann", T0).unwrap();
-    let body = json!({ "slug": "s1", "on_slug": "s2" });
-    let path = format!("/task-deps/clear?{P}");
-    let refused = post(&t.app, &format!("/api{path}"), &body).await;
+    let dep = task_deps::declare(&t.db, KEY, "s1", "s2", "x", "Ann", T0).unwrap();
+    let path = format!("/blockers/{}/clear?{P}", dep.card_id);
+    let refused = post(&t.app, &format!("/api{path}"), &json!({})).await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
     assert_eq!(task_deps::open_all(&t.db, KEY).unwrap().len(), 1);
 
-    let cleared = t.as_user(&path, &body).await;
+    let cleared = t.as_user(&path, &json!({})).await;
     assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.text);
     assert_eq!(cleared.json(), json!({ "id": "D:s1:s2", "cleared": true }));
     assert_eq!(task_deps::open_all(&t.db, KEY).unwrap().len(), 0);
     assert_eq!(t.snapshot().await["blockers"], json!([]));
-    let again = t.as_user(&path, &body).await;
+    let again = t.as_user(&path, &json!({})).await;
     assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.text);
 }
 

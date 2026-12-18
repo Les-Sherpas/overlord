@@ -475,8 +475,9 @@ fn a_card_id_names_the_card_its_task_and_session_open_or_ended() {
         "no id 'B999' in workspace '/test/r'"
     );
     subject(&db, "m2", "Other");
-    crate::store::task_deps::declare(&db, KEY, "m1", "m2", "needs its schema", "Ann", T0).unwrap();
-    let link = &which_id(&db, KEY, "D:m1:m2").unwrap()[0];
+    let dep = crate::store::task_deps::declare(&db, KEY, "m1", "m2", "needs its schema", "Ann", T0)
+        .unwrap();
+    let link = &which_id(&db, KEY, &format!("B{}", dep.card_id)).unwrap()[0];
     assert_eq!(
         (
             link.kind,

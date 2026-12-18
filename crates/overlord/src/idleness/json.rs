@@ -23,7 +23,7 @@ use crate::store::tickets::record_of;
 /// One entry of the Blockers list: a `blockers` card, or an open `task_deps` link drawn as a blue card.
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct BlockerJson {
-    /// `B12` for a card, `D:<slug>:<on_slug>` for a link.
+    /// `B12`: a card's or a task link's number, one sequence for both.
     pub id: String,
     /// `wait-task` (a link), `wait`, `parked`, `rule`, `broken-infra` or `broken-agent`.
     pub kind: String,
@@ -302,7 +302,7 @@ pub fn blockers_json(db: &Db, key: &str, now: f64) -> Result<Vec<BlockerJson>, E
         all.push((
             dep.declared_ts,
             BlockerJson {
-                id: format!("D:{}:{}", dep.slug, dep.on_slug),
+                id: format!("B{}", dep.card_id),
                 kind: "wait-task".to_owned(),
                 tone: "info".to_owned(),
                 slug: dep.slug,

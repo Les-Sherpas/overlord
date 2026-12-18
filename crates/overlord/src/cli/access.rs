@@ -168,6 +168,7 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "subject add"
         | "subject assign"
         | "subject reassign"
+        | "blocker clear"
         | "subject set-level"
         | "subject deallocate"
         | "subject rm"

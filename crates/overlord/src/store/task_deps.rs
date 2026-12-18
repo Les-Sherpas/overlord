@@ -1,6 +1,7 @@
 //! A task that waits on another task (spec 2b, `docs/specs/2026-12-17-agent-idleness.md`): one `task_deps` row per
-//! (waiter, target) pair, open while `resolved_ts` is null. The open rows are the dependency graph. Every write
-//! publishes [`DaemonEvent::BlockerMoved`].
+//! (waiter, target) pair, open while `resolved_ts` is null. The open rows are the dependency graph. A link is a Blockers
+//! entry like a card: `card_id` is its `B<n>`, from the cards' own sequence ([`blockers::next_card_id`]), new each time
+//! the pair is declared. Every write publishes [`DaemonEvent::BlockerMoved`].
 
 use std::collections::{HashMap, VecDeque};
 
@@ -9,11 +10,14 @@ use overlord_db::Db;
 use rusqlite::{Row, params};
 
 use crate::daemon::events::{DaemonEvent, publish};
+use crate::store::blockers;
 use crate::store::tickets::record_of;
 
 /// One link: `slug` waits on `on_slug` because `reason`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DepRow {
+    /// Its `B<n>` as the Blockers list shows it.
+    pub card_id: i64,
     pub slug: String,
     pub on_slug: String,
     pub reason: String,
@@ -21,22 +25,25 @@ pub struct DepRow {
     pub declared_ts: f64,
     pub resolved_ts: Option<f64>,
     pub resolved_by: Option<String>,
+    /// Why it ended when someone ended it by hand (`cleared`, `cleared: <reason>`); none while open or when its task closed.
+    pub outcome: Option<String>,
     pub woken_ts: Option<f64>,
 }
 
-const COLUMNS: &str =
-    "slug, on_slug, reason, declared_by, declared_ts, resolved_ts, resolved_by, woken_ts";
+const COLUMNS: &str = "card_id, slug, on_slug, reason, declared_by, declared_ts, resolved_ts, resolved_by, outcome, woken_ts";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<DepRow> {
     Ok(DepRow {
-        slug: r.get(0)?,
-        on_slug: r.get(1)?,
-        reason: r.get(2)?,
-        declared_by: r.get(3)?,
-        declared_ts: r.get(4)?,
-        resolved_ts: r.get(5)?,
-        resolved_by: r.get(6)?,
-        woken_ts: r.get(7)?,
+        card_id: r.get(0)?,
+        slug: r.get(1)?,
+        on_slug: r.get(2)?,
+        reason: r.get(3)?,
+        declared_by: r.get(4)?,
+        declared_ts: r.get(5)?,
+        resolved_ts: r.get(6)?,
+        resolved_by: r.get(7)?,
+        outcome: r.get(8)?,
+        woken_ts: r.get(9)?,
     })
 }
 
@@ -92,7 +99,7 @@ pub fn declare(
     }
     // The checks read inside the write transaction: another process cannot commit a duplicate or the opposite link
     // between them and the insert.
-    db.tx(|conn| -> Result<(), Error> {
+    let card_id = db.tx(|conn| -> Result<i64, Error> {
         for s in [slug, on_slug] {
             if !record_of(db, key, s)?.is_open() {
                 return Err(Error::refused(format!(
@@ -113,18 +120,20 @@ pub fn declare(
                 cycle.join(" → ")
             )));
         }
+        let card_id = blockers::next_card_id(conn)?;
         conn.execute(
-            "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts, card_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (workspace, slug, on_slug) DO UPDATE SET
-               reason=?4, declared_by=?5, declared_ts=?6,
-               resolved_ts=NULL, resolved_by=NULL, woken_ts=NULL",
-            params![key, slug, on_slug, reason, by, now],
+               reason=?4, declared_by=?5, declared_ts=?6, card_id=?7,
+               resolved_ts=NULL, resolved_by=NULL, outcome=NULL, woken_ts=NULL",
+            params![key, slug, on_slug, reason, by, now, card_id],
         )?;
-        Ok(())
+        Ok(card_id)
     })?;
     publish(db, DaemonEvent::BlockerMoved);
     Ok(DepRow {
+        card_id,
         slug: slug.to_owned(),
         on_slug: on_slug.to_owned(),
         reason: reason.to_owned(),
@@ -132,6 +141,7 @@ pub fn declare(
         declared_ts: now,
         resolved_ts: None,
         resolved_by: None,
+        outcome: None,
         woken_ts: None,
     })
 }
@@ -157,6 +167,42 @@ pub fn resolve(
         publish(db, DaemonEvent::BlockerMoved);
     }
     Ok(n > 0)
+}
+
+/// End the open link numbered `card_id` by hand, by `by` (a session or `user`), saying why in `outcome`. False when no
+/// such open link exists.
+pub fn clear_card(
+    db: &Db,
+    key: &str,
+    card_id: i64,
+    by: &str,
+    outcome: &str,
+    now: f64,
+) -> Result<bool, Error> {
+    let n = db.tx(|conn| {
+        conn.execute(
+            "UPDATE task_deps SET resolved_ts=?3, resolved_by=?4, outcome=?5
+             WHERE workspace=?1 AND card_id=?2 AND resolved_ts IS NULL",
+            params![key, card_id, now, by, outcome],
+        )
+    })?;
+    if n > 0 {
+        publish(db, DaemonEvent::BlockerMoved);
+    }
+    Ok(n > 0)
+}
+
+/// The link numbered `card_id`, open or ended.
+pub fn by_card(db: &Db, key: &str, card_id: i64) -> Result<Option<DepRow>, Error> {
+    use rusqlite::OptionalExtension as _;
+    Ok(db
+        .conn()
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM task_deps WHERE workspace=?1 AND card_id=?2"),
+            params![key, card_id],
+            row_of,
+        )
+        .optional()?)
 }
 
 fn select(db: &Db, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<DepRow>, Error> {

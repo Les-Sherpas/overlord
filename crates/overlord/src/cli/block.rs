@@ -17,7 +17,9 @@ use overlord_db::Db;
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Keyed, LeafKind, Output, Registry};
-use crate::caller::{Caller, Gate, proven_spawned, require_session, sender_of};
+use crate::caller::{
+    Caller, Gate, proven_spawned, require_main_or_user, require_session, sender_of,
+};
 use crate::conditions::catalog::CATALOG;
 use crate::conditions::watch::{
     Condition, Review, check_params, lookup, park_refusal, parse_args, run_with_token, target_of,
@@ -29,10 +31,11 @@ use crate::idleness::cases::{
 };
 use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::sha_in_overlord;
-use crate::idleness::records::{Clearer, may_clear};
+use crate::idleness::records::{Clearer, clear_entry, may_clear};
+use crate::notice::{Notice, RpcNotify, tell};
 use crate::reviewer::requests::request_condition;
 use crate::store::blockers::{self, BlockerKind, NewBlocker, NewProbe};
-use crate::store::sessions::{find_session, main_name};
+use crate::store::sessions::{find_session, main_name, read_session};
 use crate::store::stored::stored_int;
 use crate::store::task_deps;
 use crate::store::task_links;
@@ -108,6 +111,7 @@ fn require_declarer(db: &Db, key: &str, slug: &str, who: &Actor) -> Result<(), E
 
 fn dep_json(d: &task_deps::DepRow) -> Value {
     json!({
+        "id": format!("B{}", d.card_id),
         "slug": d.slug,
         "on_slug": d.on_slug,
         "reason": d.reason,
@@ -115,6 +119,7 @@ fn dep_json(d: &task_deps::DepRow) -> Value {
         "declared_ts": d.declared_ts,
         "resolved_ts": d.resolved_ts,
         "resolved_by": d.resolved_by,
+        "outcome": d.outcome,
         "woken_ts": d.woken_ts,
     })
 }
@@ -148,7 +153,7 @@ fn card_id(text: &str) -> Result<i64, Error> {
         .parse()
         .map_err(|_| {
             Error::refused(format!(
-                "--clear takes a card id as `subject_show` prints it, like B12, not `{text}`"
+                "a card id is written as `subject_show` prints it, like B12, not `{text}`"
             ))
         })
 }
@@ -834,6 +839,7 @@ async fn clear_rule(mut ctx: Ctx) -> Result<Output, Error> {
 }
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
+    registry.set("blocker clear", Handler::async_fn(blocker_clear))?;
     registry.set("subject depend", Handler::sync(|ctx| depend(&ctx)))?;
     registry.set("subject block", Handler::async_fn(block))?;
     registry.add_hidden(
@@ -865,6 +871,8 @@ mod tests {
     use serde_json::Value;
 
     use crate::rpc::fake::{FakeHost, FakeRpc};
+    use crate::store::blockers::{self, BlockerKind, NewBlocker};
+    use crate::store::task_deps;
     use crate::tests::verb_support;
     use overlord_testkit::World;
 
@@ -874,6 +882,8 @@ mod tests {
     struct Suite {
         _host: verb_support::Hosted,
         world: World,
+        /// The session host's fake: what it was told (`prompt <session> <text>` for a notice).
+        rpc: Arc<Mutex<FakeRpc>>,
         /// The public API a condition's first run reads: a stand-in on a loopback port.
         api: String,
     }
@@ -955,6 +965,7 @@ mod tests {
             let s = Suite {
                 _host: host,
                 world,
+                rpc,
                 api: fake_api().0,
             };
             assert_eq!(

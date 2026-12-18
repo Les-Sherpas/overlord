@@ -28,7 +28,6 @@ beforeEach(() => {
     "GET /api/node-approvals": () => ({ approvals: [] }),
     "GET /api/snapshot": () => ({ ...fixture, blockers }),
     "POST /api/blockers/:id/clear": ({ params }) => ({ cleared: true, id: `B${params.id}` }),
-    "POST /api/task-deps/clear": () => ({ cleared: true, id: "D:billing-v2:db-migration" }),
     "POST /api/blockers/:id/allow": ({ params }) => ({
       grant: null,
       id: `B${params.id}`,
@@ -131,7 +130,7 @@ describe("the Blockers list", () => {
     const list = await openList();
     const rows = within(list).getAllByRole("listitem");
     expect(rows.map((r) => r.querySelector('[data-slot="note-id"]')?.textContent)).toEqual([
-      "D:billing-v2:db-migration",
+      "B11",
       "B12",
       "B13",
       "B15",
@@ -189,14 +188,14 @@ describe("the Blockers list", () => {
     expect(within(list).queryByText(/Cy ·/u)).toBeNull();
   });
 
-  it("clears a task link through the task-deps route with its two slugs", async () => {
+  it("clears a task link by its number, through the cards' route", async () => {
     renderButton();
     const list = await openList();
     await userEvent.click(within(list).getByRole("button", { name: /^Clear: billing-v2 waits/u }));
     await waitFor(() =>
       expect(calls.find((c) => c.method === "POST")).toMatchObject({
-        body: { on_slug: "db-migration", slug: "billing-v2" },
-        path: "/api/task-deps/clear",
+        path: "/api/blockers/11/clear",
+        query: { project: PROJECT },
       }),
     );
   });
