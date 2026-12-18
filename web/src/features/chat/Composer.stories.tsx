@@ -185,6 +185,7 @@ export const RunningWithQueue: Story = {
       <Queued
         deliver={fn()}
         dismiss={fn()}
+        listed={[]}
         queue={args.chat?.queue ?? { followUp: [], steering: [] }}
         remove={fn()}
         resend={fn()}
@@ -233,6 +234,7 @@ export const Sending: Story = {
       <Queued
         deliver={fn()}
         dismiss={fn()}
+        listed={[]}
         queue={{ followUp: [], steering: [] }}
         remove={fn()}
         resend={fn()}
@@ -251,6 +253,7 @@ export const FailedSend: Story = {
       <Queued
         deliver={fn()}
         dismiss={fn()}
+        listed={[]}
         queue={{ followUp: [], steering: [] }}
         remove={fn()}
         resend={fn()}

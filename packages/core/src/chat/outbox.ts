@@ -22,11 +22,16 @@ export type Sent = {
 
 export type Outbox = {
   readonly sent: readonly Sent[];
+  /**
+   * The sends the agent's queue lists now, oldest first: its queue carries their text alone, so their pictures are
+   * drawn from here while it lists them.
+   */
+  readonly listed: readonly Sent[];
   /** The keys of the agent's messages already matched to a send: one message answers one send. */
   readonly claimed: ReadonlySet<string>;
 };
 
-export const EMPTY: Outbox = { claimed: new Set(), sent: [] };
+export const EMPTY: Outbox = { claimed: new Set(), listed: [], sent: [] };
 
 /** A skill at the start of a message, `/skill:<name>`, its name running to the first space: the agent's own reading. */
 const LEADING_SKILL = /^\/skill:(\S+)/u;
@@ -152,8 +157,12 @@ export function dismiss(box: Outbox, cid: string): Outbox {
  * refused one).
  */
 export function carry(box: Outbox, fresh: readonly TranscriptEntry[]): Outbox {
-  const answered = claimEntries({ claimed: new Set(), sent: box.sent }, fresh);
-  return { claimed: new Set(), sent: answered.sent.filter((s) => s.status !== "sent") };
+  const answered = claimEntries({ claimed: new Set(), listed: box.listed, sent: box.sent }, fresh);
+  return {
+    claimed: new Set(),
+    listed: box.listed,
+    sent: answered.sent.filter((s) => s.status !== "sent"),
+  };
 }
 
 function claimEntries(box: Outbox, entries: readonly TranscriptEntry[]): Outbox {
@@ -168,29 +177,59 @@ function claimEntries(box: Outbox, entries: readonly TranscriptEntry[]): Outbox 
       sent = sent.toSpliced(at, 1);
     }
   }
-  return claimed === box.claimed && sent === box.sent ? box : { claimed, sent };
+  return claimed === box.claimed && sent === box.sent ? box : { ...box, claimed, sent };
 }
 
-/** The sends the agent's `queue` now holds, which draw there from now on: each queued line answers one send. */
+/**
+ * The sends the agent's `queue` now holds, which draw there from now on: each queued line answers one send, the sends
+ * already listed first. A listed send the queue no longer holds left it.
+ */
 function dequeue(box: Outbox, queue: Queue): Outbox {
   const left = { followUp: [...queue.followUp], steering: [...queue.steering] };
-  const sent = box.sent.filter((s) => {
-    if (s.queue === null || s.status === "failed") {
-      return true;
+  const take = (s: Sent): boolean => {
+    if (s.queue === null) {
+      return false;
     }
     const at = left[s.queue].findIndex((m) => m.trim() === s.body.message.trim());
     if (at === -1) {
-      return true;
+      return false;
     }
     left[s.queue].splice(at, 1);
+    return true;
+  };
+  const listed = box.listed.filter(take);
+  const sent = box.sent.filter((s) => {
+    if (s.status === "failed" || !take(s)) {
+      return true;
+    }
+    listed.push(s);
     return false;
   });
-  return sent.length === box.sent.length ? box : { ...box, sent };
+  return sent.length === box.sent.length && listed.length === box.listed.length
+    ? box
+    : { ...box, listed, sent };
+}
+
+/** The pictures of each line of the agent's `queue` of `kind`, as its listed sends carried them; none for a line no send of this page answers. */
+export function queuedImages(
+  listed: readonly Sent[],
+  kind: keyof Queue,
+  texts: readonly string[],
+): readonly (PromptBody["images"] | undefined)[] {
+  const left = listed.filter((s) => s.queue === kind);
+  return texts.map((text) => {
+    const at = left.findIndex((s) => s.body.message.trim() === text.trim());
+    if (at === -1) {
+      return undefined;
+    }
+    const [s] = left.splice(at, 1);
+    return s?.body.images;
+  });
 }
 
 /** The box after `frame`: a message of the user's answers a send, the queue holding one ends its wait. */
 export function claim(box: Outbox, frame: SessionEventFrame): Outbox {
-  if (box.sent.length === 0) {
+  if (box.sent.length === 0 && box.listed.length === 0) {
     return box;
   }
   switch (frame.event) {

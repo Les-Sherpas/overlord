@@ -8,6 +8,7 @@ import {
   EMPTY,
   echoes,
   type Outbox,
+  queuedImages,
   retry,
   type Sent,
   sentOf,
@@ -193,6 +194,22 @@ describe("a message sent into a running turn", () => {
     box = claim(box, agent({ followUp: [], steering: ["steer"], type: "queue_update" }));
     expect(texts(box)).toEqual(["first", "third"]);
     expect(box.sent.map((s) => s.queue)).toEqual([null, null]);
+  });
+
+  it("keeps its pictures while the agent lists it, which its queue's text alone does not carry", () => {
+    const image = { data: "aGk=", mimeType: "image/png" };
+    let box = sends(
+      { images: [image], message: "", streamingBehavior: "followUp" },
+      { message: "later", streamingBehavior: "followUp" },
+    );
+    box = claim(box, agent({ followUp: ["", "later"], steering: [], type: "queue_update" }));
+    expect(box.sent).toEqual([]);
+    expect(queuedImages(box.listed, "followUp", ["", "later"])).toEqual([[image], undefined]);
+    // A queue holding a line no send of this page answers draws it without pictures.
+    expect(queuedImages(box.listed, "steering", [""])).toEqual([undefined]);
+    box = claim(box, agent({ followUp: ["later"], steering: [], type: "queue_update" }));
+    expect(queuedImages(box.listed, "followUp", ["later"])).toEqual([undefined]);
+    expect(box.listed.map((s) => s.body.message)).toEqual(["later"]);
   });
 
   it("is taken once the turn the queue fed has ended, when its queue update never named it", () => {

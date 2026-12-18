@@ -908,6 +908,53 @@ async fn deliver_queued_takes_the_message_out_then_aborts_and_prompts_it() {
 }
 
 #[tokio::test]
+async fn deliver_queued_sends_a_message_that_is_pictures_alone_with_its_pictures() {
+    let f = Fixture::new();
+    worker(&f.open_db(), KEY, "Cid");
+    {
+        let mut state = f.rpc.0.lock().unwrap();
+        state.commands.insert(
+            "remove_queued_message".to_owned(),
+            json!({
+                "removed": true,
+                "images": [{ "type": "image", "data": "aGk=", "mimeType": "image/png" }],
+            }),
+        );
+        state
+            .commands
+            .insert("abort_and_prompt".to_owned(), json!({}));
+    }
+    let (api, panel) = with_panel(&f, f.deps());
+    let sent = post_as(
+        &api,
+        &panel,
+        "/api/sessions/Cid/queued/deliver",
+        &json!({ "message": "", "queue": "followUp" }),
+    )
+    .await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text);
+    assert_eq!(
+        f.rpc.calls(),
+        vec![
+            json!([
+                "command",
+                "Cid",
+                { "message": "", "queue": "followUp", "type": "remove_queued_message" }
+            ]),
+            json!([
+                "command",
+                "Cid",
+                {
+                    "images": [{ "type": "image", "data": "aGk=", "mimeType": "image/png" }],
+                    "message": "",
+                    "type": "abort_and_prompt",
+                }
+            ]),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn deliver_queued_refuses_a_message_the_turn_already_took_and_leaves_the_turn_alone() {
     let f = Fixture::new();
     worker(&f.open_db(), KEY, "Cid");
@@ -980,16 +1027,6 @@ async fn remove_queued_takes_the_message_out_of_either_queue_and_says_whether_it
             &api,
             "/api/sessions/Cid/queued/remove",
             &json!({ "message": "x", "queue": "later" })
-        )
-        .await
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        post(
-            &api,
-            "/api/sessions/Cid/queued/remove",
-            &json!({ "message": "", "queue": "steering" })
         )
         .await
         .status,

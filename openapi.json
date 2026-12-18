@@ -28559,7 +28559,7 @@
         "properties": {
           "message": {
             "type": "string",
-            "minLength": 1
+            "description": "The message's queue text as the agent lists it: empty for a message that is pictures alone."
           },
           "queue": {
             "type": "string",
