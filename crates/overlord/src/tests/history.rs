@@ -251,7 +251,7 @@ fn a_slot_event_appends_the_entry_its_kind_names_to_its_ticket_and_skips_the_res
         1.0,
     );
     event(&db, KEY, slot.slot_no, 10.0, "called", "abc").unwrap();
-    event(&db, KEY, slot.slot_no, 11.0, "reviewer", "Ann").unwrap();
+    event(&db, KEY, slot.slot_no, 11.0, "train-formed", "Ann").unwrap();
     event(&db, KEY, slot.slot_no, 12.0, "merged", "abc").unwrap();
     let rows = texts(&db);
     // `ready_slot` logs its own ordered, attached and ready events, and its attach records the pull request's link,
@@ -268,51 +268,6 @@ fn a_slot_event_appends_the_entry_its_kind_names_to_its_ticket_and_skips_the_res
     );
     assert_eq!(rows[5].0, "pr_merged");
     assert!(slot_of_pr(&db, KEY, "acme/app", 7).unwrap().is_some());
-}
-
-#[test]
-fn a_review_verdict_on_a_slots_pull_request_lands_in_its_tickets_history() {
-    use crate::merge::slots::{NewVerdict, Verdict, record_verdict};
-    use crate::tests::slot_support::{ReadySlot, ready_slot};
-    let db = base_db();
-    ready_slot(
-        &db,
-        KEY,
-        &ReadySlot {
-            repo: "acme/app",
-            base: "main",
-            pr: 7,
-            slug: "fix-login",
-            session: "Ann",
-            head: "abc",
-        },
-        1.0,
-    );
-    record_verdict(
-        &db,
-        KEY,
-        &NewVerdict {
-            repo: "acme/app",
-            pr: 7,
-            sha: "abc",
-            reviewer: "Bob",
-            verdict: Verdict::Approved,
-            note: "ok",
-            severe: false,
-        },
-        20.0,
-    )
-    .unwrap();
-    let rows = texts(&db);
-    assert_eq!(
-        rows.last().cloned(),
-        Some((
-            "review".into(),
-            "milestone".into(),
-            "Review of acme/app #7: approved.".into()
-        )),
-        "{rows:?}"
-    );
 }
 
 #[test]

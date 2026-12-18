@@ -258,7 +258,7 @@ pub use overlord_core::levels::Level;
 
 /// Why an open ticket waits, first match wins: no session, its session gone, queued behind its session's head, its
 /// start prompt pending, an ask for the user, a task link or Blockers card, failing checks, its merge slot (held for the user, called, call
-/// expired, changes asked, waiting for a reviewer, under review, gate running, behind its base's call, waiting for its
+/// expired, gate running, behind its base's call, waiting for its
 /// call), running checks; `unknown` when nothing overlord holds explains it.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -274,9 +274,6 @@ pub enum WaitingKind {
     MergeAwaitsUser,
     MergeCalled,
     MergeExpired,
-    ReviewChanges,
-    ReviewWaiting,
-    InReview,
     BaseBusy,
     MergePreparing,
     MergeCall,
@@ -2651,7 +2648,7 @@ pub struct RoleVerb {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RoleAccessSession {
     pub name: String,
-    /// The role whose access it starts with: lead (the main session), orchestrator, reviewer or worker (a bare session too)
+    /// The role whose access it starts with: lead (the main session), orchestrator, documentalist or worker (a bare session too)
     pub role: Profile,
     /// It started with the servers and skills its role has saved now; false: it gets them at its next start
     pub current: bool,

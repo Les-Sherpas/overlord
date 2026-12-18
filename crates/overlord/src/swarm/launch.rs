@@ -38,7 +38,7 @@ pub struct Starting<'a> {
     pub restore: Option<String>,
 }
 
-/// What a session of workspace `key` named `name` renders its parts with, but its own instance: a part read from
+/// What a session of workspace `key` named `name` renders its parts with: a part read from
 /// its prompt file renders before any slot is known.
 fn session_fields<'a>(
     key: &'a str,
@@ -55,7 +55,6 @@ fn session_fields<'a>(
         workspace_label: Some(label),
         vocab,
         profile: role,
-        instance: None,
     }
 }
 

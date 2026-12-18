@@ -846,7 +846,6 @@ impl FallbackOps for SwarmFallback<'_> {
     fn move_to<'a>(&'a self, key: &'a str, name: &'a str, model: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let options = SetModelOptions {
-                force: true,
                 // Temporary: the session's row keeps its own model, and `model_overrides` says why it runs this one.
                 temporary: true,
                 catalog: Some(Arc::new(LiveCatalog {

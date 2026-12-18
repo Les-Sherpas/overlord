@@ -1,14 +1,11 @@
 //! The boot loop's `slots` pass: each round, each live merge slot settles on what GitHub says of its pull request and
 //! on the clock (`slots::settlement`), is recorded (`slots::settle`), and then the sessions that must act are told, best
 //! effort: the orchestrator of a base freed (merged, closed), of a call expired and of a head that moved; the slot's
-//! session of its call expired. A live slot's head has its changed files read once (`facts`), and a slot waiting on its
-//! review has it asked again until it has a verdict, its own or a rebased-over one. A merged pull request's reports pin
-//! themselves in the user's Documents (`report_pins`); one merged ahead of its review has its verdict acted on (`followup`).
-//! A head that changes a path its repository declares sequenced is checked against its base (`sequenced`). Each check
+//! session of its call expired. A live slot's head has its changed files read once (`facts`). A merged pull request's
+//! reports pin themselves in the user's Documents (`report_pins`). A head that changes a path its repository declares sequenced is checked against its base (`sequenced`). Each check
 //! that turns red on a live slot's head tells the orchestrator once (`ci_red`). A called slot is taken one step on its
 //! land (`land`): the head its own branch update or the orchestrator's renumber made is adopted before the settle reads
-//! it, and the land's step runs after the sequenced check, on what it found. A renumbered head has its review asked
-//! while it is called. Last, a slot that became callable tells the orchestrator, and one left uncalled is chased
+//! it, and the land's step runs after the sequenced check, on what it found. Last, a slot that became callable tells the orchestrator, and one left uncalled is chased
 //! (`callable`).
 
 use std::collections::BTreeMap;
@@ -22,15 +19,13 @@ use super::attach::repo_auth;
 use super::callable::{HeadRead, tell_callable};
 use super::ci::{ci_gating, record_ci, slot_ci, uncovered};
 use super::facts::{HeadOf, ensure_head_facts};
-use super::followup::act_on_late_verdicts;
 use super::gh::{PrView, call_checks, ignored_checks, read_pr};
 use super::gh_batch::{RepoAsk, RepoRead, read_repo_prs};
 use super::report_pins::{ReportDeps, pin_reports};
 use super::sequenced::{SequencedReads, check_slot};
 use super::slots::{
-    PrNow, ReviewState, Settled, Slot, SlotState, ask_review, live_slots, message_orchestrator,
-    review_gate, review_state, settle, settlement, slot_of_no, slot_of_pr, tell_orchestrator,
-    tell_worker,
+    PrNow, Settled, Slot, SlotState, live_slots, message_orchestrator, settle, settlement,
+    slot_of_no, slot_of_pr, tell_orchestrator, tell_worker,
 };
 use super::train::carried_prs;
 use super::train_pass::settle_trains;
@@ -109,9 +104,8 @@ pub(super) async fn pr_now(s: &Swarm, exec: &Arc<dyn Exec>, t: &Slot) -> Option<
 }
 
 /// Who hears a settle, once it is recorded: each notice is best effort (logged when it fails), so a settle is told once
-/// and never repeated. `carried`: the moved head is a carried one ([`head_moved_body`]); `train`: the pull requests
-/// the settled slot carried.
-async fn tell(s: &Swarm, slot: &Slot, settled: &Settled, carried: bool, train: &[i64]) {
+/// and never repeated. `train`: the pull requests the settled slot carried.
+async fn tell(s: &Swarm, slot: &Slot, settled: &Settled, train: &[i64]) {
     match settled {
         Settled::Merged { called } => {
             tell_orchestrator_logged(s, slot, &merged_body(slot, *called, train), "merged").await;
@@ -122,7 +116,7 @@ async fn tell(s: &Swarm, slot: &Slot, settled: &Settled, carried: bool, train: &
         }
         Settled::Expired => tell_expired(s, slot).await,
         Settled::HeadMoved { from, to } => {
-            let body = head_moved_body(slot, from, to, carried);
+            let body = head_moved_body(slot, from, to);
             tell_orchestrator_logged(s, slot, &body, "head moved").await;
         }
         // The same commit, now named in full: nothing anyone must act on. A red head's holder hears its red checks as
@@ -238,17 +232,11 @@ async fn tell_expired(s: &Swarm, slot: &Slot) {
     tell_orchestrator_logged(s, slot, &body, "expired").await;
 }
 
-/// The orchestrator's notice of a head that moved from `from` to `to`; `carried`: its approving verdict stands.
-fn head_moved_body(slot: &Slot, from: &str, to: &str, carried: bool) -> String {
-    let then = if carried {
-        "the new head changes what the reviewed one did, so its approving verdict stands: its session marks it ready \
-         once its gate is green on it"
-    } else {
-        "its review is asked again on the new head; its session marks it ready once its gate is green and the review \
-         approves it"
-    };
+/// The orchestrator's notice of a head that moved from `from` to `to`.
+fn head_moved_body(slot: &Slot, from: &str, to: &str) -> String {
     format!(
-        "slot {} (`{}`)'s head moved from {} to {}: {then}.",
+        "slot {} (`{}`)'s head moved from {} to {}: it is preparing again; its session self-reviews the new head and \
+         marks it ready once its gate and CI are green on it.",
         slot.label(),
         slot.name(),
         short(from),
@@ -280,36 +268,6 @@ async fn read_facts(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, slot_no: i64, no
             e.message()
         );
     }
-}
-
-/// Whether the slot's head has an approving verdict, its own or one carried over a rebase.
-fn carries_verdict(s: &Swarm, key: &str, slot_no: i64) -> bool {
-    let db = s.db();
-    let Ok(Some(t)) = slot_of_no(&db, key, slot_no) else {
-        return false;
-    };
-    review_gate(&db, key, &t.repo)
-        .and_then(|gate| review_state(&db, key, &t, gate))
-        .is_ok_and(|state| state == ReviewState::Approved)
-}
-
-/// Ask the review of a slot's head when none is asked yet: a head that moved, an ask that failed, or an attach that
-/// raced the pool. True when a request was made.
-fn ask_pending_review(s: &Swarm, key: &str, slot_no: i64, now: f64) -> Result<bool, Error> {
-    let db = s.db();
-    let Some(t) = slot_of_no(&db, key, slot_no)? else {
-        return Ok(false);
-    };
-    let asks = match t.state {
-        SlotState::Preparing | SlotState::Ready => true,
-        SlotState::Called => super::renumber::renumbered_head(&db, &t)?,
-        _ => false,
-    };
-    if !asks {
-        return Ok(false);
-    }
-    let gate = review_gate(&db, key, &t.repo)?;
-    ask_review(&db, key, &t, gate, now)
 }
 
 /// Pin the merged PR's reports, read as `auth`.
@@ -424,7 +382,7 @@ struct RoundReads {
 
 impl SlotsPass {
     /// One live slot of workspace `key`'s round. An ordered slot attaches its pull request; a slot riding a train is
-    /// the train pass's; any other is settled on its read and told, then checked, landed and asked its review. Its head
+    /// the train pass's; any other is settled on its read and told, then checked and landed. Its head
     /// as read joins `heads`, which the round's callable check reads.
     async fn run_slot(
         &mut self,
@@ -498,12 +456,11 @@ impl SlotsPass {
     }
 
     /// A settled-and-still-live slot's step after its settle: read what its head changes, check its sequenced paths,
-    /// take its land one step and ask its review.
+    /// and take its land one step.
     async fn check_and_land(&mut self, s: &Swarm, key: &str, t: &Slot, now: f64) {
         read_facts(s, &self.exec, key, t.slot_no, now).await;
         let sequenced = check_slot(s, &self.exec, &mut self.sequenced, key, t.slot_no, now).await;
         super::land::land_slot(s, &self.exec, key, t.slot_no, &sequenced, now).await;
-        ask_review_now(s, key, t, now).await;
     }
 }
 
@@ -619,8 +576,7 @@ async fn adopt_landing_head(
     }
 }
 
-/// Records slot `t`'s settlement and tells whom it concerns: a moved head has its facts read and says whether its
-/// verdict carries over; a merged pull request records its merge commit and pins its reports. False, logged, when the
+/// Records slot `t`'s settlement and tells whom it concerns: a moved head has its facts read; a merged pull request records its merge commit and pins its reports. False, logged, when the
 /// row changed as it settled: the next round reads it again.
 async fn settle_and_tell(
     s: &Swarm,
@@ -643,13 +599,10 @@ async fn settle_and_tell(
         return Ok(false);
     }
     tracing::info!("overlordd: slots {key}: {} {settled:?}", t.label());
-    let carried = if matches!(settled, Settled::HeadMoved { .. }) {
+    if matches!(settled, Settled::HeadMoved { .. }) {
         read_facts(s, exec, key, t.slot_no, now).await;
-        carries_verdict(s, key, t.slot_no)
-    } else {
-        false
-    };
-    tell(s, t, settled, carried, &train).await;
+    }
+    tell(s, t, settled, &train).await;
     if let (Settled::Merged { .. }, Some((view, auth))) = (settled, read) {
         if let Some(sha) = view.merge_sha.as_deref()
             && let Err(e) = crate::store::task_links::record_merge_sha(&s.db(), key, t.slot_no, sha)
@@ -663,31 +616,6 @@ async fn settle_and_tell(
         pin_merged(s, exec, t, view, auth, now).await;
     }
     Ok(true)
-}
-
-/// Asks slot `t`'s pending review again; one asked now is handed out at once, not on the pool's next tick, so an idle
-/// reviewer starts on it. Failures are logged.
-async fn ask_review_now(s: &Swarm, key: &str, t: &Slot, now: f64) {
-    match ask_pending_review(s, key, t.slot_no, now) {
-        Ok(false) => {}
-        Ok(true) => {
-            if let Err(e) =
-                crate::reviewer::dispatch::dispatch_reviews(&s.db, key, s.notify.as_ref(), now)
-                    .await
-            {
-                tracing::info!(
-                    "overlordd: slots {key}: {}: review dispatch: {}",
-                    t.label(),
-                    e.message()
-                );
-            }
-        }
-        Err(e) => tracing::info!(
-            "overlordd: slots {key}: {}: review ask: {}",
-            t.label(),
-            e.message()
-        ),
-    }
 }
 
 impl Pass for SlotsPass {
@@ -715,9 +643,6 @@ impl Pass for SlotsPass {
                 if let Err(e) = super::post_merge::watch_post_merge(s, &self.exec, &key, now).await
                 {
                     tracing::info!("overlordd: slots {key}: post-merge CI: {}", e.message());
-                }
-                if let Err(e) = act_on_late_verdicts(s, &self.exec, &key, now).await {
-                    tracing::info!("overlordd: slots {key}: late verdicts: {}", e.message());
                 }
                 tell_callable(s, &self.exec, &key, &heads, now).await;
             }

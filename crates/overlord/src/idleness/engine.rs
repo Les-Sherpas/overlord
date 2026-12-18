@@ -3,8 +3,7 @@
 //!
 //! 1. a closed ticket's open cards end (`ticket-closed`) and its links resolve, and nobody is woken; so do the cards of a
 //!    ticket whose session is retired or gone, and the rule cards such a session raised (`session-retired`);
-//! 2. Overlord opens the D3 cards its own `waiting_on` derives (`wait-pr-checks-done`, `wait-pool-review-done`,
-//!    `wait-pr-merged`);
+//! 2. Overlord opens the D3 cards its own `waiting_on` derives (`wait-pr-checks-done`, `wait-pr-merged`);
 //! 3. every open built-in `wait` card is decided from facts ([`decide`]); one that ended is cleared and its holder woken;
 //! 4. every due probe card runs its probe ([`super::probes`]);
 //! 5. every link whose target ticket closed resolves, and its waiter is woken.
@@ -70,10 +69,6 @@ pub struct CaseFacts {
     pub checks: Option<ChecksVerdict>,
     /// The Actions run (`run-done`).
     pub run: Option<RunStatus>,
-    /// The reviewer's current task, `Some(None)` for a reviewer with no task (`agent-review-done`).
-    pub reviewer_head: Option<Option<String>>,
-    /// A review request of the ticket is waiting or assigned (`pool-review-done`).
-    pub pool_open: Option<bool>,
     pub merge: Option<MergeFact>,
     /// The outside pull request's state and merge commit (`outside-pr-merged`).
     pub pr: Option<(PrState, Option<String>)>,
@@ -129,14 +124,6 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
             Some(RunStatus::Passed) => ended("passed"),
             Some(RunStatus::Failed(why)) => ended_with("failed", why.clone()),
             Some(RunStatus::Running) | None => Settled::Holds,
-        },
-        Case::AgentReviewDone => match &facts.reviewer_head {
-            Some(head) if head.as_deref() != Some(facts.slug.as_str()) => ended("reviewed"),
-            _ => Settled::Holds,
-        },
-        Case::PoolReviewDone => match facts.pool_open {
-            Some(false) => ended("reviewed"),
-            _ => Settled::Holds,
         },
         Case::PrMerged => match facts.merge {
             Some(MergeFact::Merged) => ended("merged"),
@@ -466,7 +453,6 @@ fn close_cards_of_retired(
 fn derived_case(kind: WaitingKind) -> Option<Case> {
     match kind {
         WaitingKind::CiRunning => Some(Case::PrChecksDone),
-        WaitingKind::ReviewWaiting | WaitingKind::InReview => Some(Case::PoolReviewDone),
         WaitingKind::MergePreparing | WaitingKind::MergeCalled | WaitingKind::BaseBusy => {
             Some(Case::PrMerged)
         }
@@ -588,18 +574,6 @@ async fn read_facts(
             {
                 facts.run = Some(ops.run_status(s, key, repo, run.run_id).await?);
             }
-        }
-        Case::AgentReviewDone => {
-            if let Some(reviewer) = target {
-                facts.reviewer_head = Some(readers::reviewer_head(&s.db(), key, reviewer)?);
-            }
-        }
-        Case::PoolReviewDone => {
-            facts.pool_open = Some(
-                crate::reviewer::requests::open_requests(&s.db(), key)?
-                    .iter()
-                    .any(|r| r.slug == card.slug),
-            );
         }
         Case::PrMerged => {
             let db = s.db();
@@ -1137,26 +1111,6 @@ mod tests {
             end("failed", Some("deploy cancelled"))
         );
         assert_eq!(decide(&run, &facts("a", None), T0), Settled::Holds);
-    }
-
-    #[test]
-    fn a_review_ends_when_the_reviewers_head_moves_or_the_request_settles() {
-        let agent = case("agent-review-done");
-        let head = |h: Option<&str>| CaseFacts {
-            reviewer_head: Some(h.map(str::to_owned)),
-            ..facts("a", Some("Rev"))
-        };
-        assert_eq!(decide(&agent, &head(Some("a")), T0), Settled::Holds);
-        assert_eq!(decide(&agent, &head(Some("z")), T0), end("reviewed", None));
-        assert_eq!(decide(&agent, &head(None), T0), end("reviewed", None));
-        assert_eq!(decide(&agent, &facts("a", Some("Rev")), T0), Settled::Holds);
-        let pool = case("pool-review-done");
-        let open = |o| CaseFacts {
-            pool_open: Some(o),
-            ..facts("a", None)
-        };
-        assert_eq!(decide(&pool, &open(true), T0), Settled::Holds);
-        assert_eq!(decide(&pool, &open(false), T0), end("reviewed", None));
     }
 
     #[test]

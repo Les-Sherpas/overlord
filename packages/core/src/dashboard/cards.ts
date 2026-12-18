@@ -141,7 +141,7 @@ export function dashboardCards(
     });
   }
   const merge = mergeMix(snapshot);
-  if (inQueue(merge) + merge.merged > 0 || (merge.reviews ?? 0) > 0) {
+  if (inQueue(merge) + merge.merged > 0) {
     cards.push({
       item: {
         facts: counted([
@@ -149,7 +149,6 @@ export function dashboardCards(
           [merge.ready, "ready"],
           [merge.merging, "merging"],
           [merge.merged, "merged"],
-          [merge.reviews ?? 0, "reviews waiting for a reviewer"],
         ]),
         kind: "card",
         ref: "merge",

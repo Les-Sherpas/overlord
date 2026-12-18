@@ -9,7 +9,6 @@
 //! Light ticket model: sessions have no role procedure, so a launch appends only the brief (TS's `rolePromptFor`
 //! answers nothing for a role-less session).
 
-use std::collections::BTreeMap;
 use std::fs::TryLockError;
 use std::path::Path;
 use std::time::Duration;
@@ -85,8 +84,6 @@ pub struct WorkspaceOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<SessionOutcome>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reviewers: Option<BTreeMap<String, SessionOutcome>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub orchestrator: Option<SessionOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main: Option<SessionOutcome>,
@@ -101,7 +98,6 @@ impl WorkspaceOutcome {
             key: key.to_owned(),
             skipped: Some(why),
             sessions: None,
-            reviewers: None,
             orchestrator: None,
             main: None,
             failed: None,
@@ -156,8 +152,6 @@ struct Session {
     home: Option<String>,
     brief: Option<String>,
     session: Option<String>,
-    /// A special session's instance (a reviewer's slot).
-    instance: Option<String>,
 }
 
 fn seed_path(dir: &Path) -> std::path::PathBuf {
@@ -359,7 +353,7 @@ fn home_label(db: &Db, key: &str, agent: &Session) -> Result<String, Error> {
         Profile::Worker | Profile::Documentalist => {
             session_label(agent.role, &workspace, &agent.name)
         }
-        role => profile_mark(role, &label, agent.instance.as_deref()),
+        role => profile_mark(role, &label),
     })
 }
 
@@ -520,7 +514,6 @@ fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sessio
                 pane: w.pane,
                 home: w.home,
                 brief: w.brief,
-                instance: None,
                 name: w.name,
             })
         })
@@ -541,7 +534,6 @@ fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sessio
                 home: a.home,
                 brief: a.brief,
                 session: a.session_file,
-                instance: a.instance,
             })
         })
         .collect::<Result<_, Error>>()?;
@@ -554,7 +546,6 @@ fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sessio
         pane: main.pane,
         home: main.home,
         brief: None,
-        instance: None,
     };
     Ok((sessions, special, main_session))
 }
@@ -625,18 +616,13 @@ pub async fn restore_workspace(s: &Swarm, key: &str) -> Result<WorkspaceOutcome,
     for a in &found {
         sessions.push(run_session(s, key, &cwd, a).await?);
     }
-    let mut reviewers: Option<BTreeMap<String, SessionOutcome>> = None;
     let mut orchestrator = None;
     let mut outcomes = Vec::new();
     for a in &special {
         let out = run_session(s, key, &cwd, a).await?;
         outcomes.push(out.clone());
-        let instance = a.instance.clone().unwrap_or_default();
         match a.role {
             Profile::Orchestrator => orchestrator = Some(out),
-            Profile::Reviewer => {
-                reviewers.get_or_insert_default().insert(instance, out);
-            }
             // A standing list never holds the others.
             Profile::Lead | Profile::Worker | Profile::Documentalist => {}
         }
@@ -653,7 +639,6 @@ pub async fn restore_workspace(s: &Swarm, key: &str) -> Result<WorkspaceOutcome,
         key: key.to_owned(),
         skipped: None,
         sessions: Some(sessions),
-        reviewers,
         orchestrator,
         main: Some(main_out),
         failed,

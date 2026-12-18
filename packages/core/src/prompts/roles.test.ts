@@ -298,7 +298,10 @@ describe("the Roles section's settings rows", () => {
   });
 
   it("puts each access row in its role's Access tab", () => {
-    expect(roleOfSetting("sessions.skills.reviewer")).toEqual({ role: "reviewer", view: "access" });
+    expect(roleOfSetting("sessions.skills.orchestrator")).toEqual({
+      role: "orchestrator",
+      view: "access",
+    });
     expect(roleOfSetting("sessions.browser.worker")).toEqual({ role: "worker", view: "access" });
     expect(roleOfSetting("sessions.mcp.nobody")).toBeNull();
     expect(roleOfSetting("model.fallback")).toBeNull();

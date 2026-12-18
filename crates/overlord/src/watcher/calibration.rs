@@ -3,7 +3,7 @@
 //!
 //! Read-only on a copy of the db (`just progress-extract` copies the live `state.db` into `target/` first), over the
 //! tables the watcher and the merge flow already write: `subjects`, `watcher_history`, `merge_slot`, `merge_event`,
-//! `merge_reviews`, `task_links` and `ticket_history`. Nothing here invents a number: every milestone is the timestamp of
+//! `task_links` and `ticket_history`. Nothing here invents a number: every milestone is the timestamp of
 //! a row, and a phase with no timestamp is reported as absent rather than guessed.
 
 use std::collections::BTreeMap;
@@ -27,9 +27,9 @@ pub struct Point {
 pub struct Milestones {
     /// The ticket began on its session: `subjects.started_ts`, else its creation.
     pub start: Option<f64>,
-    /// Its pull request reached the review: the first `review-asked` (or `attached`) event, else its `pr_opened`.
+    /// Its pull request was attached to its slot: the first `attached` event, else its `pr_opened`.
     pub pr: Option<f64>,
-    /// Its review approved the head the slot holds (`granted`).
+    /// Its holder recorded a self-review on the slot's head (`self-review`).
     pub reviewed: Option<f64>,
     /// Its merge slot was called (`called`).
     pub called: Option<f64>,
@@ -89,8 +89,8 @@ impl Ticket {
     }
 
     /// How long each phase took, in seconds, keyed by the phase's name; a phase whose ends are unknown is left out.
-    /// `write` is the work before the pull request, `review` the wait for its approval, `call` the wait for the merge
-    /// call after the approval, `merge` the call to the merge, `close` the merge to the close.
+    /// `write` is the work before the pull request, `review` the run up to its self-review, `call` the wait for the merge
+    /// call after it, `merge` the call to the merge, `close` the merge to the close.
     #[cfg(test)]
     pub fn phases(&self) -> BTreeMap<&'static str, f64> {
         let m = self.milestones;
@@ -239,11 +239,11 @@ fn milestones_of(
         .optional()?
         .flatten();
     let first_event = |kinds: &[&str]| slots::ticket_first_event_ts(db, key, slug, kinds);
-    let pr = first_event(&[event_kind::REVIEW_ASKED, event_kind::ATTACHED])?.or(opened);
+    let pr = first_event(&[event_kind::ATTACHED])?.or(opened);
     Ok(Milestones {
         start: Some(start),
         pr,
-        reviewed: first_event(&[event_kind::GRANTED])?,
+        reviewed: first_event(&[event_kind::SELF_REVIEW])?,
         called: first_event(&[event_kind::CALLED])?,
         merged: first_event(&event_kind::MERGED_KINDS)?,
         closed: Some(closed),
@@ -508,7 +508,7 @@ mod tests {
     }
 
     /// A ticket from 0 to 600 s that ran 0.1, 0.5 and 0.9 at 60, 300 and 540 s, its pull request attached at 480 s,
-    /// reviewed at 510 s, merged at 600 s and closed at 660 s.
+    /// self-reviewed at 510 s, merged at 600 s and closed at 660 s.
     fn world() -> Db {
         let db = overlord_db::testdb();
         db.conn()
@@ -541,8 +541,8 @@ mod tests {
             )
             .unwrap();
         for (ts, kind) in [
-            (480.0, "review-asked"),
-            (510.0, "granted"),
+            (480.0, "attached"),
+            (510.0, "self-review"),
             (600.0, "merged"),
         ] {
             db.conn()

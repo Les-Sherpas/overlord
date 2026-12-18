@@ -112,7 +112,7 @@ pub struct WorkspaceV1 {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SessionV1 {
     pub name: String,
-    /// Its profile (`lead`, `worker`, `reviewer`, …); null for a session with none.
+    /// Its profile (`lead`, `worker`, `orchestrator`, …); null for a session with none.
     #[schema(required = true)]
     pub role: Option<String>,
     pub main: bool,

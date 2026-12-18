@@ -318,3 +318,109 @@ fn an_unreadable_pull_request_refuses_ready_rather_than_guessing_green() {
     );
     assert_eq!(s.slot(slot).state.as_str(), "preparing");
 }
+
+impl Suite {
+    /// `merge update --slot <slot> --ready` as Ann, with no self-review recorded for it.
+    fn ready_unreviewed(&self, slot: i64) -> Ran {
+        self.merge(Some(ANN), "update", &["--slot", &slot.to_string(), "--ready"])
+    }
+
+    /// `merge review` of `head` on `slot` as Ann, `findings` left open.
+    fn review(&self, slot: i64, head: &str, findings: &str) -> Ran {
+        self.merge(
+            Some(ANN),
+            "review",
+            &[
+                "--slot",
+                &slot.to_string(),
+                "--tool",
+                "omp-review",
+                "--head",
+                head,
+                "--findings",
+                findings,
+                "--summary",
+                "checked it",
+            ],
+        )
+    }
+}
+
+#[test]
+fn ready_needs_green_checks_and_a_self_review_of_the_exact_head() {
+    let s = Suite::new();
+    let slot = s.preparing();
+    s.checks(10, &[("pr / rust", "SUCCESS")]);
+
+    let none = s.ready_unreviewed(slot);
+    assert_eq!(none.code, 1, "{}", none.out);
+    assert!(
+        none.error().starts_with("slot #1: no self-review on 1111111: run omp's reviewer"),
+        "{}",
+        none.error()
+    );
+
+    let open = s.review(slot, SHA, "2");
+    assert_eq!(open.code, 0, "{}{}", open.out, open.err);
+    assert_eq!(open.json()["self_review"]["findings"], 2);
+    let left = s.ready_unreviewed(slot);
+    assert!(
+        left.error().contains("its self-review on 1111111 left 2 findings open"),
+        "{}",
+        left.error()
+    );
+
+    assert_eq!(s.review(slot, SHA, "0").code, 0);
+    let ready = s.ready_unreviewed(slot);
+    assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
+    assert_eq!(ready.json()["state"], "ready");
+    assert_eq!(count_events(&s.db(), KEY, slot, "self-review").unwrap(), 2);
+}
+
+#[test]
+fn a_self_review_of_an_older_head_does_not_make_the_new_head_ready() {
+    let s = Suite::new();
+    let slot = s.preparing();
+    s.checks(10, &[("pr / rust", "SUCCESS")]);
+    assert_eq!(s.review(slot, SHA, "0").code, 0);
+    s.pr(REPO, 10, "OPEN", "main", HEAD2);
+    s.checks(10, &[("pr / rust", "SUCCESS")]);
+    let moved = s.merge(Some(ANN), "update", &["--slot", &slot.to_string(), "--head", HEAD2, "--ready"]);
+    assert_eq!(moved.code, 1, "{}", moved.out);
+    assert!(
+        moved.error().contains("no self-review on 2222222")
+            && moved.error().contains("the head moved since: the last one was recorded on 1111111"),
+        "{}",
+        moved.error()
+    );
+}
+
+#[test]
+fn a_red_or_running_check_refuses_ready_even_with_a_self_review() {
+    let s = Suite::new();
+    let slot = s.preparing();
+    assert_eq!(s.review(slot, SHA, "0").code, 0);
+    for state in ["FAILURE", "PENDING"] {
+        s.checks(10, &[("pr / rust", state)]);
+        let refused = s.ready_unreviewed(slot);
+        assert_eq!(refused.code, 1, "{state}: {}", refused.out);
+        assert!(refused.error().starts_with("slot #1 is not ready"), "{state}: {}", refused.error());
+    }
+    assert_eq!(s.slot(slot).state.as_str(), "preparing");
+}
+
+#[test]
+fn a_review_is_recorded_only_on_the_head_the_slot_holds() {
+    let s = Suite::new();
+    let slot = s.preparing();
+    s.pr(REPO, 10, "OPEN", "main", HEAD2);
+    let other = s.review(slot, HEAD2, "0");
+    assert_eq!(other.code, 1, "{}", other.out);
+    assert!(other.error().contains("is on 1111111, not 2222222"), "{}", other.error());
+    let by_other_session = s.merge(
+        Some(REV),
+        "review",
+        &["--slot", "1", "--tool", "ocr", "--head", SHA, "--findings", "0", "--summary", "x"],
+    );
+    assert!(by_other_session.error().contains("belongs to Ann"), "{}", by_other_session.error());
+}

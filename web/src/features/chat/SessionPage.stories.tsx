@@ -47,16 +47,16 @@ const DONE = withTask({ closed: "2027-01-15T09:00:00Z" });
 /** Ann's task waits on CI: the reason the status's tap gives. */
 const WAITING_ON_CI = withTask({ waiting: CI_RUNNING });
 
-const LONG = "reviewer-fix-login";
-/** A reviewer with a long name, on the review of Ann's task. */
-const REVIEWER = snapshotOf({
+const LONG = "worker-fix-login-redirect";
+/** A worker with a long name, on a copy of Ann's task. */
+const LONG_NAMED = snapshotOf({
   ...RAW,
   asks: [],
   status: {
     ...RAW.status,
     sessions: [
       ...RAW.status.sessions,
-      { ...RAW.status.sessions[0], name: LONG, profile: "reviewer", status: "idle" },
+      { ...RAW.status.sessions[0], name: LONG, profile: "worker", status: "idle" },
     ],
   },
   table: {
@@ -67,8 +67,8 @@ const REVIEWER = snapshotOf({
         ...RAW.table.subjects[0],
         id: "H",
         session: LONG,
-        slug: "review-login-redirect",
-        title: "Review the login redirect fix",
+        slug: "long-name-login-redirect",
+        title: "Fix the login redirect again",
         waiting: CI_RUNNING,
       },
     ],
@@ -408,7 +408,7 @@ export const HoldingATask: Story = { parameters: { api: apiOf("Ann", WAITING_ON_
 /** A long session name at the narrowest phone: the title keeps room beside the state and the bell. */
 export const LongName: Story = {
   args: { session: LONG },
-  parameters: { api: apiOf(LONG, REVIEWER, { profile: "reviewer" }) },
+  parameters: { api: apiOf(LONG, LONG_NAMED, { profile: "worker" }) },
 };
 
 /** The worker's blocking form has no call in the conversation: it waits over the message box, answerable there. */

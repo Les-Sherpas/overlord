@@ -59,8 +59,8 @@ const JSON_BODY = JSON.stringify({
   lane: "overlord",
   paused: false,
   rows: [
-    { pr: 609, reviewer: null, sha: "7c54f015", tries: 1 },
-    { pr: 620, reviewer: "StickyFaraday", sha: "b26c1373", tries: 0 },
+    { pr: 609, owner: null, sha: "7c54f015", tries: 1 },
+    { pr: 620, owner: "StickyFaraday", sha: "b26c1373", tries: 0 },
   ],
 });
 
@@ -251,7 +251,7 @@ const WIDE = `# Task history: three designs
 | overlord | \`7c54f015b26c1373e0a9d4c2f81b6a5e3d9c0f7a7c54f015b26c1373e0a9d4c2f81b6a5e\` | ${"merge-train-".repeat(12)}end |
 
 \`\`\`ts
-export const route = { lane: "overlord", rows: [609, 620, 631, 642, 653], reviewer: "StickyFaraday", note: "${"x".repeat(160)}" };
+export const route = { lane: "overlord", rows: [609, 620, 631, 642, 653], owner: "StickyFaraday", note: "${"x".repeat(160)}" };
 \`\`\`
 
 ![](shots/c-light-wide-new.png)

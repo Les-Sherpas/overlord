@@ -60,8 +60,6 @@ pub struct BlockerJson {
 /// - `checks` (`o/r#n`, null for the task's own pull request): the checks on that pull request finish, or it merges or closes.
 /// - `trunk-checks` (`o/r#n`): the checks on its merge commit finish.
 /// - `run` (the run's URL): that Actions run finishes.
-/// - `review` (the reviewer session): it moves off the task.
-/// - `pool-review` (null): no review request of the task is left waiting.
 /// - `merged` (`o/r#n` of the task's pull request, null before it has one): every pull request of the task merged, or
 ///   its merge slot expired.
 /// - `outside-pr` (`o/r#n`): that pull request merges or closes.
@@ -100,8 +98,6 @@ fn wait_clears(case: &Case, target: Option<&str>, primary: Option<String>) -> Cl
         Case::PrChecksDone => ClearsJson::new("checks", pr.or(primary)),
         Case::TrunkChecksDone => ClearsJson::new("trunk-checks", pr),
         Case::RunDone => ClearsJson::new("run", target_owned),
-        Case::AgentReviewDone => ClearsJson::new("review", target_owned),
-        Case::PoolReviewDone => ClearsJson::new("pool-review", None),
         Case::PrMerged => ClearsJson::new("merged", primary),
         Case::OutsidePrMerged => ClearsJson::new("outside-pr", pr),
         Case::NodeOnline => ClearsJson::new("node", target_owned),

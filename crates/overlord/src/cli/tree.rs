@@ -20,7 +20,6 @@ const TICKET_SLUG: &str = "the ticket's slug, the [<slug>] opening its prompt, a
 const SESSION_NAME: &str = "a session's name as `session_list` shows it, e.g. WobblyNoether-3f9a";
 const TICKET_TITLE_HELP: &str = include_str!("../../templates/ticket-title.md");
 const SLOT: &str = "the merge slot's number, as `merge_order` printed it (`#452` is 452)";
-const REPO: &str = "the repository as owner/name, e.g. acme/app";
 const PR_NUMBER: &str = "the pull request's number, e.g. 971";
 const PIN_ID: &str = "the pin's id as `pin_list` shows it, e.g. EY";
 const RULE_ID: &str = "the rule's id as `rule_list` shows it, e.g. memory";
@@ -169,9 +168,9 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::string("home"),
                 Opt::string("tab").help("older rows: the session's tab in the main session's home"),
                 Opt::string("brief"),
-                Opt::string("profile").choices(["worker", "documentalist", "reviewer"]).help("the profile prompt it reads after the common prompt; none: a bare session"),
+                Opt::string("profile").choices(["worker", "documentalist"]).help("the profile prompt it reads after the common prompt; none: a bare session"),
             ])),
-            ("list", keyed_verb("List the workspace's worker sessions, each with whether it is idle and whether it is a scale-in candidate.\n\nThe main session and the standing reviewer and orchestrator sessions are not listed (`status` has them).", vec![
+            ("list", keyed_verb("List the workspace's worker sessions, each with whether it is idle and whether it is a scale-in candidate.\n\nThe main session and the standing orchestrator session are not listed (`status` has them).", vec![
                 Opt::flag("all").help("include retired sessions"),
                 Opt::flag("idle").help("idle sessions only"),
                 Opt::flag("scaleIn").help("scale-in candidates only"),
@@ -179,15 +178,14 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             ("retire", keyed_verb("Mark a session retired in the db only, leaving its home and brief in place.\n\nTo scale a session in (close its home, delete its brief, retire it) use `retire` instead. Refused for the main session and for a session that holds a ticket.", vec![
                 Opt::string("name").required().help(SESSION_NAME),
             ])),
-            ("set-model", keyed_verb("Switch a live session's agent to another model in place, keeping its session file and conversation; the model is recorded for it.\n\nThe running agent switches without stopping: same process, its turn goes on. A session whose agent no longer runs is brought back on the new model. Main session or the user only. Refused for a retired session, a model the catalog lacks, and a reviewer in the middle of a review unless `force`; forced, the reviewer's review goes back to the head of the queue for another reviewer, and a verdict it sends later on that review is refused.", vec![
+            ("set-model", keyed_verb("Switch a live session's agent to another model in place, keeping its session file and conversation; the model is recorded for it.\n\nThe running agent switches without stopping: same process, its turn goes on. A session whose agent no longer runs is brought back on the new model. Main session or the user only. Refused for a retired session, a model the catalog lacks.", vec![
                 Opt::string("name").required().help(SESSION_NAME),
                 Opt::string("model").required().help("the model as the catalog names it, e.g. openrouter/google/gemini-4-argon"),
-                Opt::flag("force").help("switch a reviewer even in the middle of a review, taking that review back"),
             ])),
-            ("restart", keyed_verb("Relaunch a session whose agent died, on its recorded session file and model.\n\nThis is how a session restarts: never kill a process by name or pattern. Your own agent restarts with `main_restart`. Main session or the user only. Refused while the session's agent still runs (switch its model with `session_set_model` instead) and for a reviewer in the middle of a review, both unless `force`; for a retired session, and for one with no session file recorded. With `force` a running agent is stopped and started again on its session, and a review the reviewer held goes back to the head of the queue for the next idle reviewer; a verdict it sends later on that review is refused.", vec![
+            ("restart", keyed_verb("Relaunch a session whose agent died, on its recorded session file and model.\n\nThis is how a session restarts: never kill a process by name or pattern. Your own agent restarts with `main_restart`. Main session or the user only. Refused while the session's agent still runs (switch its model with `session_set_model` instead) unless `force`; for a retired session, and for one with no session file recorded. With `force` a running agent is stopped and started again on its session.", vec![
                 Opt::string("name").required().help(SESSION_NAME),
                 Opt::string("model").help("a model to relaunch it on, validated and recorded; default the model it ran on, recording nothing"),
-                Opt::flag("force").help("stop a running agent and relaunch it, and take back the review a reviewer holds"),
+                Opt::flag("force").help("stop a running agent and relaunch it"),
             ])),
         ])),
         ("subject", group("db: subjects", vec![
@@ -286,12 +284,11 @@ A built-in case beats a probe. Another ticket's pull request is `subject_depend`
                 Opt::strings("depends").help("a slot number this one must land after, one per value, e.g. [\"451\"]"),
                 Opt::string("note").help("one line the orchestrator reads with the slot"),
             ])),
-            ("attach", keyed_verb("Attach a pull request to your merge slot by hand: only for one on another branch than the slot's, since overlordd attaches the open pull request of the slot's branch itself. Its head is read off GitHub and its review is asked, sent out once green.\n\nThe slot goes `preparing`; once your gate is green, mark it ready with `merge_update`. Run by the slot's session or the main session. Refused when the pull request is not open, belongs to another ticket (make it this ticket's with a `Ticket: <slug>` line in its body, or push it from a branch your worktree checked out), already rides another slot, or, on a repository that squashes, has a title that is no Conventional Commit header (retitle it, then attach again); also when the slot holds another pull request (`merge_cancel` it and order a new one) or is called. Returns the slot.", vec![
+            ("attach", keyed_verb("Attach a pull request to your merge slot by hand: only for one on another branch than the slot's, since overlordd attaches the open pull request of the slot's branch itself. Its head is read off GitHub.\n\nThe slot goes `preparing`; once your gate is green, mark it ready with `merge_update`. Run by the slot's session or the main session. Refused when the pull request is not open, belongs to another ticket (make it this ticket's with a `Ticket: <slug>` line in its body, or push it from a branch your worktree checked out), already rides another slot, or, on a repository that squashes, has a title that is no Conventional Commit header (retitle it, then attach again); also when the slot holds another pull request (`merge_cancel` it and order a new one) or is called. Returns the slot.", vec![
                 Opt::int("slot").required().help(SLOT),
                 Opt::int("pr").required().help(PR_NUMBER),
-                Opt::string("reviewer").help("a pool reviewer the review waits for, as `reviewer_show` lists it, never the ticket's own session; default the pull request's reviewer, else the idlest pool reviewer"),
             ])),
-            ("update", keyed_verb("Change your merge slot: mark it `ready` once your gate is green on the attached head and your push landed, give its new `head` after a push, or change what the orchestrator plans with.\n\n`ready` is refused while a check on the attached head is red or still running (the refusal links each check): fix, push, `merge_update` the `head`, then `ready` again. A ready slot whose head turns red goes back to `preparing` on its own. After `ready`, end your turn: overlord lands the slot once called; `ready` also requeues an expired call or a sent-back land. A new `head` sends the slot back to `preparing`, even mid-land; a head whose patch is unchanged (a plain rebase) keeps its review verdict, any other change a new (delta) review. `areas` and `depends` replace the slot's lists. Run by the slot's session or the main session. Refused when nothing is named, for `ready` or `head` before a pull request is attached, for a `head` that is no commit sha or is not the pull request's head on GitHub (push first), and for any change but `ready` or `head` while the slot is called. Returns the slot.", vec![
+            ("update", keyed_verb("Change your merge slot: mark it `ready` once your gate is green on the attached head and your push landed, give its new `head` after a push, or change what the orchestrator plans with.\n\n`ready` is refused while a check on the attached head is red or still running (the refusal links each check) or while no self-review with no open finding is recorded on that head (run omp's reviewer or open-code-review on it, fix what it finds, record it with `merge_review`): fix, push, `merge_update` the `head`, then `ready` again. A ready slot whose head turns red goes back to `preparing` on its own. After `ready`, end your turn: overlord lands the slot once called; `ready` also requeues an expired call or a sent-back land. A new `head` sends the slot back to `preparing`, even mid-land, and needs a new self-review (`merge_review`). `areas` and `depends` replace the slot's lists. Run by the slot's session or the main session. Refused when nothing is named, for `ready` or `head` before a pull request is attached, for a `head` that is no commit sha or is not the pull request's head on GitHub (push first), and for any change but `ready` or `head` while the slot is called. Returns the slot.", vec![
                 Opt::int("slot").required().help(SLOT),
                 Opt::flag("ready").help("the gate is green on the attached head and the push landed: the slot may be called"),
                 Opt::string("head").help("the pull request's new head after a push: its sha, e.g. 4f2c1ab9d3e5f60718293a4b5c6d7e8f90a1b2c3; a short one is completed from GitHub"),
@@ -306,19 +303,26 @@ A built-in case beats a probe. Another ticket's pull request is `subject_depend`
                 Opt::int("slot").required().help(SLOT),
                 Opt::string("note").help("why, for the orchestrator"),
             ])),
-            ("status", keyed_verb("Read the merge board: every live slot by repository and base, in calling order, with its number, state (ordered, preparing, ready, called, expired), its place in the plan, pull request, session, ticket, review and call deadline.\n\nUse it to see where your slot stands, or before acting on a call that failed.", vec![
+            ("status", keyed_verb("Read the merge board: every live slot by repository and base, in calling order, with its number, state (ordered, preparing, ready, called, expired), its place in the plan, pull request, session, ticket, self-review and call deadline.\n\nUse it to see where your slot stands, or before acting on a call that failed.", vec![
                 Opt::flag("json").help("return the machine-readable JSON (with train ids) instead of the table"),
                 Opt::string("repo").help("only this repository's slots, as owner/name"),
             ])),
             ("plan", keyed_verb("Read the order the orchestrator calls slots in: every live slot with what it waits for, and the slots callable now.", vec![
                 Opt::flag("json").help("return the machine-readable JSON instead of the table"),
             ])),
-            ("call", keyed_verb("Call a ready merge slot: overlord lands it, bringing its branch up to date, waiting for its checks and merging it as the repository's account. The slot's note shows the land's step; a fault sends the slot back to its session, a blocking base branch policy back to `ready`, and you are told.\n\nOrchestrator only. Refused unless the slot is ready with a pull request attached, `merge.auto-merge` allows it (`yes`; under `ask` only once the user approved the slot in the panel; never under `no`), its head is still the pull request's, its review approved that head (or it is low-risk), every slot it depends on merged, and no called slot of its base touches the same files; a slot carried by a train is called through the train's own slot. Returns the slot.", vec![
+            ("call", keyed_verb("Call a ready merge slot: overlord lands it, bringing its branch up to date, waiting for its checks and merging it as the repository's account. The slot's note shows the land's step; a fault sends the slot back to its session, a blocking base branch policy back to `ready`, and you are told.\n\nOrchestrator only. Refused unless the slot is ready with a pull request attached, `merge.auto-merge` allows it (`yes`; under `ask` only once the user approved the slot in the panel; never under `no`), its head is still the pull request's, it was marked ready (so a self-review with no open finding was recorded on its head), every slot it depends on merged, and no called slot of its base touches the same files; a slot carried by a train is called through the train's own slot. Returns the slot.", vec![
                 Opt::int("slot").required().help(SLOT),
                 Opt::int("ttl-minutes").help("how many minutes the land may go without progress, 5 to 1440; each update of the branch restarts it; default the workspace's setting, 20 unless changed"),
             ])),
             ("approve", keyed_verb("Approve the call of a ready merge slot, as the user answers the question `merge.auto-merge: ask` raised: the orchestrator is then told it may call it.\n\nRun by the main session, on the user's word, or by the user. Refused unless `merge.auto-merge` is `ask` and the slot is ready. The approval covers the slot's current head and one call: a new head, or a call that ended, needs a new one. Returns the slot.", vec![
                 Opt::int("slot").required().help(SLOT),
+            ])),
+            ("review", keyed_verb("Record the self-review you ran on your merge slot's current head: run omp's reviewer on it (the `task` tool with `agent: \"reviewer\"`, what `/review` runs) or open-code-review, fix what it finds, push, and record the review of the head you end on.\n\nRun by the slot's session. `head` must be the slot's attached head as GitHub shows it now; `findings` counts the findings still open on that head after your fixes, and `merge_update` `ready` needs 0. Each push moves the head and needs a new self-review. Returns the slot.", vec![
+                Opt::int("slot").required().help(SLOT),
+                Opt::string("tool").required().choices(["omp-review", "ocr"]).help("the tool that ran the review: `omp-review` (omp's reviewer) or `ocr` (open-code-review)"),
+                Opt::string("head").required().help("the head the review ran on: its sha, full or short; the slot's attached head"),
+                Opt::int("findings").required().help("how many findings are still open on that head after your fixes; 0 when clean"),
+                Opt::string("summary").required().help("what the review found and what you fixed, or why a finding stays"),
             ])),
             ("allow-mass-deletion", keyed_verb("Let a merge slot land a head whose tree deletes the repository: no file left, under half of the base's non-image files, or `Cargo.toml`, `crates`, `packaging` or every `.git*` root entry gone. Such a head is otherwise refused at `merge_update` `ready`, at the call and at the land.\n\nRun by the main session, on the user's word, or by the user; never by the slot's session. Covers every head of the slot. The reason is logged in the slot's history and told to its session and the orchestrator. Returns the slot.", vec![
                 Opt::int("slot").required().help(SLOT),
@@ -400,19 +404,6 @@ A built-in case beats a probe. Another ticket's pull request is `subject_depend`
                 ])),
             ])),
         ])),
-        ("review", group("review: a verdict on one head of a pull request, which a merge slot's call waits for", vec![
-            ("verdict", keyed_verb("Record your review verdict on one exact head of a pull request: approve it, or ask for changes with the findings in `note`.\n\nThe merge slot's call waits on an approving verdict for its current head; a later clean rebase (same patch, no conflict) keeps it, any other change needs a new one, a delta review of what changed since the approval. On a delta review whose change goes beyond the approved intent, `full_review` alone (why) turns it into a full review: then review the whole diff and record the verdict on the same head. Changes tell the slot's session to fix, push and mark the slot ready again. Run by the pull request's reviewer, or the main session; refused for the session that holds the ticket (nobody reviews their own work), without exactly one of `approve` or `changes`, for `changes` without a `note`, for `severe` without `changes`, and for a `sha` that is not the full 40-hex head. Returns the verdict.", vec![
-                Opt::string("repo").required().help(REPO),
-                Opt::int("pr").required().help(PR_NUMBER),
-                Opt::string("sha").required().help("the full 40-hex head sha this verdict is about"),
-                Opt::flag("approve").help("the head may be called to merge"),
-                Opt::flag("changes").help("the head may not merge: its session fixes it, pushes, and marks its slot ready again"),
-                Opt::flag("severe").help("with `changes`, on a head that merged before its review: the findings are a defect a revert must undo, so overlord also opens a revert pull request"),
-                Opt::string("note").help("the findings, or what was checked; required with `changes`"),
-                Opt::string("full-review").help("alone, on a delta review you hold: why its change goes beyond the approved intent; it becomes a full review, recorded as such"),
-                Opt::string("id").help("the ticket's short id, for a pull request no slot holds yet, e.g. CL"),
-            ])),
-        ])),
         ("table", keyed_verb("Read the workspace's board: its tickets and sessions as a Markdown table.\n\nUse it for an overview of who holds what; `subject_show` gives one ticket in full.", vec![
             Opt::flag("all").help("include closed tickets"),
             Opt::flag("json").help("return the machine-readable JSON (workspace, tickets, sessions) instead of Markdown"),
@@ -444,7 +435,7 @@ A built-in case beats a probe. Another ticket's pull request is `subject_depend`
         ("retire", keyed_verb("Scale a session in: close its home, delete its brief and mark it retired.\n\nMain session or the user only. Refused for the main session, for a session already retired, and for one that still holds a ticket (close or reassign it first).", vec![
             Opt::string("name").required().help(SESSION_NAME),
         ])),
-        ("status", keyed_verb("Read the workspace's session map: the main session, the standing reviewer and orchestrator sessions and every worker, each with its home, idle flag and join time, plus each scout source's scans.", vec![])),
+        ("status", keyed_verb("Read the workspace's session map: the main session, the standing orchestrator session and every worker, each with its home, idle flag and join time, plus each scout source's scans.", vec![])),
         ("dispatch", keyed_verb("Send a new ticket to a fresh session and record it, and that session ends with it.\n\n`profile` picks the session: `worker` (the default) is for code, fixes, features and anything that changes a repository: it gets its own worktree and branch `feat/<slug>` and delivers through a pull request. `documentalist` is for reports, documents, lavish artifacts, research, audits, design drafts and answers to \"show me\": it gets a scratch directory, no worktree, branch or pull request, iterates with the user and commits, pushes and merges nothing. To turn a documentalist's work into a change, dispatch a `worker` ticket with `follows` naming it.\n\n`body` is the ticket's Markdown: goal, files or links, what done means, what is not allowed. `follows` names the ticket this one continues: its summary, notes, pull request and session file are handed over. Main session or the user only. Refused for a slug already used, a `to` session of the other profile or one that holds another open ticket, a body with unrendered placeholders, and a worker ticket in a workspace with no repository unless `repo` names one. Returns the ticket and its session.", vec![
             Opt::string("to").help("an existing session of the same profile holding no open ticket; default none: a new session is spawned for the ticket"),
             Opt::string("profile").choices(["worker", "documentalist"]).help("the session that works the ticket: worker (default) delivers a change to a repository through a pull request; documentalist produces a report, document, research, audit or artifact and never delivers"),
@@ -480,9 +471,6 @@ A built-in case beats a probe. Another ticket's pull request is `subject_depend`
             ("tickets", keyed_verb("Read every open ticket's facts as ages (agent live, last reply, pull request, READY) and the push overlordd sends next for each.\n\nUse it to spot a stalled ticket before acting on it.", vec![])),
         ])),
         ("scout", scout()),
-        ("reviewer", group("reviewer: the pool that takes every merge slot's review; an idle reviewer gets the oldest waiting one, a review pinned to a reviewer goes to it whatever it holds; overlordd keeps it at `reviewers.pool_size`", vec![
-            ("show", keyed_verb("Read the review pool: each reviewer, idle or reviewing and what, and the review requests not handed out yet, oldest first, each with what it waits on: a reviewer, or its head's checks, which no idle reviewer unblocks.", vec![])),
-        ])),
         ("todo", group("the scout's triage list: findings the panel reads", vec![
             ("add", keyed_verb("record a finding; prints its id", vec![
                 Opt::string("title").required().max_chars(crate::vigie::verbs::TITLE_MAX).help(format!("one line naming the finding, at most {} characters: what the folded panel row shows", crate::vigie::verbs::TITLE_MAX)),

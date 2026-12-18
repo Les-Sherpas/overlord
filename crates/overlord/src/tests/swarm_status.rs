@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 
 use crate::cron::run::{RunPhase, RunView};
 use crate::pins::{PinInput, Store};
-use crate::reviewer::show::ReviewerView;
 use crate::rpc::BoxFuture;
 use crate::rpc::fake::{FakeHost, FakeRpc};
 use crate::session_host::RpcHost;
@@ -21,7 +20,7 @@ use crate::swarm::panes::{
     brief_dir, closable_home, close_home, kebab, session_dir, workspace_dir,
 };
 use crate::swarm::restart::{Resume, resume_main};
-use crate::swarm::status::{JobView, ReviewerPool, Sections, StatusSections};
+use crate::swarm::status::{JobView, Sections, StatusSections};
 use crate::swarm::tickets::TicketHooks;
 use crate::tests::verb_support;
 use crate::vigie::merge::ScoutItem;
@@ -159,11 +158,11 @@ async fn a_session_is_bound_while_its_child_runs_and_a_gone_pane_is_not() {
         "main_pane": "Lead",
         "main_bound": true,
         "sessions": [
-            { "name": "Ann", "profile": "worker", "instance": null, "pane": "Ann", "home": "Ann", "tab": null, "idle": false, "joined": "2027-01-15T08:00:00Z",
+            { "name": "Ann", "profile": "worker", "pane": "Ann", "home": "Ann", "tab": null, "idle": false, "joined": "2027-01-15T08:00:00Z",
               "bound": true, "agent": "overlord", "status": "working", "pane_gone": false },
-            { "name": "Bob", "profile": "worker", "instance": null, "pane": "Bob", "home": "Bob", "tab": null, "idle": true, "joined": "2027-01-15T08:00:00Z",
+            { "name": "Bob", "profile": "worker", "pane": "Bob", "home": "Bob", "tab": null, "idle": true, "joined": "2027-01-15T08:00:00Z",
               "bound": false, "agent": null, "status": null, "pane_gone": false },
-            { "name": "Cid", "profile": "worker", "instance": null, "pane": null, "home": null, "tab": null, "idle": true, "joined": "2027-01-15T08:00:00Z",
+            { "name": "Cid", "profile": "worker", "pane": null, "home": null, "tab": null, "idle": true, "joined": "2027-01-15T08:00:00Z",
               "bound": false, "agent": null, "status": null, "pane_gone": true },
         ],
         "scouts": null,
@@ -216,7 +215,7 @@ async fn the_standing_sessions_follow_the_workers_each_with_its_profile_and_the_
     assert_eq!(
         serde_json::to_string(&out["sessions"][1]).unwrap(),
         serde_json::to_string(&json!({
-            "name": "Tia", "profile": "orchestrator", "instance": null, "pane": "Tia", "home": "Tia",
+            "name": "Tia", "profile": "orchestrator", "pane": "Tia", "home": "Tia",
             "model": "anthropic/claude-opus-5-5", "last_activity": "2027-01-15T07:59:00Z",
             "bound": false, "agent": null, "status": null, "pane_gone": true,
         }))
@@ -284,7 +283,7 @@ async fn the_live_merge_slots_are_listed_and_a_settled_one_is_not() {
             "session",
             "state",
             "head",
-            "review",
+            "self_review",
             "expires",
             "carries",
             "carried_by",
@@ -301,13 +300,13 @@ async fn the_live_merge_slots_are_listed_and_a_settled_one_is_not() {
         rows.iter().map(pick).collect::<Vec<_>>(),
         [
             json!({ "slot": 1, "repo": "o/r", "pr": 1, "base": "main", "slug": "a", "session": "Ann", "state": "called",
-                    "head": "abc", "review": "waiting for a reviewer", "expires": "2027-01-15T08:10:00Z", "carries": [],
+                    "head": "abc", "self_review": null, "expires": "2027-01-15T08:10:00Z", "carries": [],
                     "carried_by": null, "train": null, "train_state": null, "landed": null, "age_seconds": 0.0 }),
             json!({ "slot": 2, "repo": "o/r", "pr": 2, "base": "main", "slug": "b", "session": "Ann", "state": "ready",
-                    "head": "abc", "review": "waiting for a reviewer", "expires": null, "carries": [],
+                    "head": "abc", "self_review": null, "expires": null, "carries": [],
                     "carried_by": null, "train": null, "train_state": null, "landed": null, "age_seconds": 0.0 }),
             json!({ "slot": 4, "repo": "o/r", "pr": null, "base": "main", "slug": "d", "session": "Ann", "state": "ordered",
-                    "head": "", "review": rows[2]["review"], "expires": null, "carries": [],
+                    "head": "", "self_review": null, "expires": null, "carries": [],
                     "carried_by": null, "train": null, "train_state": null, "landed": null, "age_seconds": 0.0 }),
         ]
     );
@@ -440,23 +439,6 @@ impl StatusSections for Later {
         })
     }
 
-    fn reviewers(&self, _: &Db, _: &str, _: f64) -> Result<Option<ReviewerPool>, Error> {
-        Ok(Some(ReviewerPool {
-            reviewers: vec![ReviewerView {
-                session: "Rev".into(),
-                idle_since: None,
-                model: None,
-                pane: Some("Rev".into()),
-                reviewing: None,
-                held_minutes: None,
-                slot: "1".into(),
-                state: "idle",
-                home: Some("Rev".into()),
-            }],
-            waiting: 2,
-        }))
-    }
-
     fn jobs(&self, _: &Db, _: &str, _: f64) -> Result<BTreeMap<String, JobView>, Error> {
         Ok(BTreeMap::from([(
             "supervisor".to_owned(),
@@ -505,7 +487,6 @@ async fn later_layers_parts_land_in_ts_key_order() {
             "main_bound",
             "sessions",
             "scouts",
-            "review_waiting",
             "merge_slots",
             "merge_trains",
             "auto_merge",
@@ -519,36 +500,6 @@ async fn later_layers_parts_land_in_ts_key_order() {
     );
     assert_eq!(out["workspace"], "garden");
     assert_eq!(out["scouts"][0]["source"], "slack");
-    assert_eq!(out["review_waiting"], 2);
-    let profiles: Vec<&Value> = out["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| &s["profile"])
-        .collect();
-    assert_eq!(profiles, [&json!("reviewer")]);
-    let reviewer: Vec<&String> = out["sessions"][0].as_object().unwrap().keys().collect();
-    assert_eq!(
-        reviewer,
-        [
-            "name",
-            "profile",
-            "instance",
-            "pane",
-            "home",
-            "slot",
-            "state",
-            "reviewing",
-            "held_minutes",
-            "idle_since",
-            "model",
-            "last_activity",
-            "bound",
-            "agent",
-            "status",
-            "pane_gone"
-        ]
-    );
     assert_eq!(out["incidents"][0]["error"], "boom");
 }
 

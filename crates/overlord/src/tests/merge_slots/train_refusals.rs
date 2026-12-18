@@ -54,27 +54,10 @@ fn a_cancelled_slot_is_not_carried_by_a_train() {
 }
 
 #[test]
-fn a_called_slot_and_one_reviewed_changes_are_not_carried() {
+fn a_called_slot_is_not_carried() {
     let s = Suite::new();
     let called = s.ready("fix-one", 10, SHA, &[]);
-    let changed = s.ready("fix-two", 11, HEAD2, &[]);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     assert_eq!(s.call(called).code, 0);
-    let verdict = s.verdict(
-        MAIN,
-        &[
-            "--repo",
-            REPO,
-            "--pr",
-            "11",
-            "--sha",
-            HEAD2,
-            "--changes",
-            "--note",
-            "broken",
-        ],
-    );
-    assert_eq!(verdict.code, 0, "{}", verdict.err);
     s.pr_body(
         REPO,
         20,
@@ -94,15 +77,6 @@ fn a_called_slot_and_one_reviewed_changes_are_not_carried() {
         "{}",
         carries_called.out
     );
-    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #11\n");
-    let carries_changes = s.attach(train_slot, 20);
-    assert!(
-        carries_changes.error().contains(&format!(
-            "slot #{changed}: its review found changes on 2222222"
-        )),
-        "{}",
-        carries_changes.out
-    );
 }
 
 #[test]
@@ -118,7 +92,6 @@ fn a_carried_slot_is_never_called_and_cancelling_it_takes_it_off_its_train() {
         "{}",
         revoked.out
     );
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     let called = s.call(1);
     assert!(
         called.error().contains("rides a merge train"),
@@ -180,7 +153,6 @@ fn a_declared_train_shows_as_assembling_with_its_slots_before_it_has_a_pull_requ
         text.out
     );
     // A carried slot is called nothing of its own.
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     let refused = s.call(1);
     assert!(
         refused.error().contains("rides a merge train"),

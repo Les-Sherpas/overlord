@@ -87,7 +87,7 @@ fn an_assign_keeps_a_landing_call_and_tells_both_sessions_who_holds_the_slot() {
     let s = Suite::new();
     s.with_bob();
     s.pr(REPO, 10, "OPEN", "main", SHA);
-    s.slot_with_reviewer();
+    s.slot_in_db();
     s.db()
         .conn()
         .execute(

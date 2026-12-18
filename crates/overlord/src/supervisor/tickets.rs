@@ -64,16 +64,14 @@ pub enum LiveState {
 }
 
 /// What the session host shows this pass: each running child's session (by pane), and the live state of each ticket
-/// session and each reviewer holding a review.
-/// A session the host cannot say anything of is absent from `states`.
+/// session. A session the host cannot say anything of is absent from `states`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Observed {
     pub sessions: BTreeMap<String, String>,
     pub states: BTreeMap<String, LiveState>,
 }
 
-/// Read [`Observed`] from the session host: the live sessions, then the state of every session holding an open ticket or
-/// a review. A
+/// Read [`Observed`] from the session host: the live sessions, then the state of every session holding an open ticket. A
 /// host that does not answer gives no session and no state.
 pub async fn observe(
     db: &std::sync::Mutex<Db>,
@@ -85,17 +83,12 @@ pub async fn observe(
     let panes: Vec<(String, Option<String>)> = {
         let db = lock(db);
         let mut stmt = db.conn().prepare(concat!(
-            "SELECT session, pane FROM (
-                SELECT s.session AS session, a.pane AS pane FROM subjects s
-                  LEFT JOIN sessions a ON a.workspace=s.workspace AND a.name=s.session
-                 WHERE s.workspace=?1 AND ",
+            "SELECT s.session AS session, a.pane AS pane FROM subjects s
+              LEFT JOIN sessions a ON a.workspace=s.workspace AND a.name=s.session
+             WHERE s.workspace=?1 AND ",
             crate::store::tickets::held_open_ticket_sql!(),
             "
-                UNION
-                SELECT q.reviewer, a.pane FROM review_requests q
-                  LEFT JOIN sessions a ON a.workspace=q.workspace AND a.name=q.reviewer
-                 WHERE q.workspace=?1 AND q.state='assigned' AND q.reviewer IS NOT NULL)
-              ORDER BY session"
+             ORDER BY session"
         ))?;
         stmt.query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?
@@ -260,8 +253,6 @@ struct Row {
     ready_sha: Option<String>,
     ready_ts: Option<f64>,
     merged: Merged,
-    /// A review of it is queued or under way: the wait is the reviewer's, never the ticket's to be stuck on.
-    reviewing: bool,
     /// An open task link or wait/parked card records its stop: the supervisor stays silent on it.
     covered: bool,
     ci_red: Option<CiRedRow>,
@@ -358,8 +349,7 @@ fn derive(row: &Row, reading: &Reading<'_>) -> Derived {
 }
 
 fn stuck_due(row: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due> {
-    // A review takes as long as it takes (reviews are exempt from the supervisor's waits); its verdict is progress.
-    if row.reviewing || row.covered {
+    if row.covered {
         return None;
     }
     // A ready slot `merge.auto-merge` holds by policy (`no`, or `ask` without the user's approval) is blocked by
@@ -368,7 +358,7 @@ fn stuck_due(row: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due>
     if derived.ready_held_by_policy {
         return None;
     }
-    // `ready_ts` is the merge slot's last progress (an event, its order, or a review's verdict): a ticket that moves is
+    // `ready_ts` is the merge slot's last progress (an event, its order, or a self-review): a ticket that moves is
     // never stuck.
     let mark = format!(
         "{}@{}@{}",
@@ -455,7 +445,7 @@ fn ticket(row: Row, reading: &Reading<'_>) -> Ticket {
     }
 }
 
-/// The open tickets' rows. A merge slot's progress is its newest merge event (a review asked or answered, a call, a
+/// The open tickets' rows. A merge slot's progress is its newest merge event (a self-review, a call, a
 /// new head) or its order. With one MAX, SQLite takes the bare columns from the row holding it: a slug's newest
 /// slot.
 fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
@@ -469,8 +459,6 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                 q.state AS merge_state, q.note AS merge_note, q.head_sha AS ready_sha, q.progress_ts AS ready_ts,
                 {NEWEST_LINK_MERGED_BY_SLOT_SQL} AS pr_merged,
                 {MERGED_TS_SQL} IS NOT NULL AND NOT {HAS_OPEN_PR_SQL} AND NOT {live_slot} AS every_merged,
-                EXISTS (SELECT 1 FROM review_requests v WHERE v.workspace=s.workspace AND v.slug=s.slug
-                        AND v.state IN ('waiting','assigned')) AS reviewing,
                 q.slot_no AS merge_slot_no
            FROM subjects s LEFT JOIN q ON q.slug = s.slug
           WHERE s.workspace=?1 AND {HELD_OPEN_TICKET_SQL}
@@ -498,7 +486,6 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                     (false, true) => Merged::Pr,
                     (false, false) => Merged::No,
                 },
-                reviewing: r.get("reviewing")?,
                 covered: false,
                 ci_red: None,
             })

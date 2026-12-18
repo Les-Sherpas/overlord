@@ -46,7 +46,6 @@ impl LadderOps for SwarmLadder<'_> {
     fn restart<'a>(&'a self, key: &'a str, name: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let options = SetModelOptions {
-                force: true,
                 keep: true,
                 ..SetModelOptions::default()
             };
@@ -79,7 +78,6 @@ impl LadderOps for SwarmLadder<'_> {
     fn move_to<'a>(&'a self, key: &'a str, name: &'a str, model: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let options = SetModelOptions {
-                force: true,
                 temporary: true,
                 catalog: Some(std::sync::Arc::new(LiveCatalog {
                     env: self.0.env.clone(),

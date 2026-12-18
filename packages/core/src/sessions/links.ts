@@ -1,7 +1,7 @@
 /**
  * A task's pull requests as the Tasks table and the ticket panel draw them (`Subject.links`, read by overlordd from
  * every repository the task opened a pull request in): one chip per link in the PR column, one entry per link in the
- * panel, each with its merge slot, its review and its head's CI.
+ * panel, each with its merge slot, its self-review and its head's CI.
  */
 
 import type { FailedCheck, LinkChecks, TaskLink } from "@overlord/api/client/types.gen";
@@ -47,7 +47,7 @@ const SLOT_WORDS: Readonly<Record<string, string>> = {
   expired: "call expired, waiting to be called again",
   merged: "merged",
   ordered: "ordered, waiting for its grant",
-  preparing: "reviewing its pull request",
+  preparing: "preparing its pull request",
   ready: "granted, ready to merge",
 };
 
@@ -63,6 +63,21 @@ export function ciWords(checks: LinkChecks): string | null {
     checks.fail.length > 0 ? `${checks.fail.length} failed` : null,
   ].filter((part) => part !== null);
   return parts.length === 0 ? null : `CI ${parts.join(", ")}`;
+}
+
+/**
+ * A slot's self-review in a few words: `self-review: clean` (no finding left open on the head), `self-review: 2 open`,
+ * or `no self-review` while its head has none; null for a link with no slot, which no one records a self-review on.
+ */
+function selfReviewText(link: TaskLink): string | null {
+  if (link.slot === null) {
+    return null;
+  }
+  const review = link.self_review;
+  if (review === null) {
+    return "no self-review";
+  }
+  return review.findings === 0 ? "self-review: clean" : `self-review: ${review.findings} open`;
 }
 
 /** What a link is called: `#1077`, else its branch while it has no pull request, else `pending`. */
@@ -85,7 +100,7 @@ export type LinkChip = {
   readonly ci: LinkCi;
   /** The merge slot carrying it (`#86`), copied on click; null with none. */
   readonly slot: string | null;
-  /** The link in words, its state, slot, review and CI: the chip's tooltip and accessible name. */
+  /** The link in words, its state, slot, self-review and CI: the chip's tooltip and accessible name. */
   readonly words: string;
 };
 
@@ -96,7 +111,7 @@ export function linkChip(link: TaskLink): LinkChip {
   const words = [
     `${repo} ${label} ${linkStateWords(link.state)}`,
     slot === null ? null : `merge slot ${slot} ${slotWords(link.slot_state)}`,
-    link.review === null || link.review === "" ? null : `review ${link.review}`,
+    selfReviewText(link),
     ciWords(link.checks),
   ].filter((part) => part !== null);
   return {
@@ -154,8 +169,10 @@ export type LinkDetail = {
   readonly target: string;
   /** `Merge slot #86 called to merge`; null with no slot. */
   readonly slot: string | null;
-  /** `Review approved (abc1234)`; null with none. */
-  readonly review: string | null;
+  /** The slot's self-review on its head: `self-review: clean`, `self-review: 2 open`, `no self-review`; null with no slot. */
+  readonly selfReview: string | null;
+  /** The tool, head and summary of that self-review (`omp-review on abc1234: …`); null with none recorded. */
+  readonly selfReviewTitle: string | null;
   /** `CI 12 passed · 1 pending · 2 failed · 2 ignored`, or that no check was read yet. */
   readonly ci: string;
   readonly failed: readonly FailedCheckView[];
@@ -186,7 +203,11 @@ export function linkDetail(link: TaskLink): LinkDetail {
     ci: ciLine(link.checks),
     failed: link.checks.fail.map(failedView),
     key: link.link,
-    review: link.review === null || link.review === "" ? null : `Review ${link.review}`,
+    selfReview: selfReviewText(link),
+    selfReviewTitle:
+      link.self_review === null
+        ? null
+        : `${link.self_review.tool} on ${link.self_review.sha.slice(0, 7)}: ${link.self_review.summary}`,
     slot: link.slot === null ? null : `Merge slot #${link.slot} ${slotWords(link.slot_state)}`,
     state: linkStateWords(link.state),
     target: link.base === "" ? link.repo : `${link.repo} into ${link.base}`,

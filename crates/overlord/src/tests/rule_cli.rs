@@ -137,7 +137,6 @@ fn session_as(f: &Fixture, name: &str, profile: Profile, shell: bool, ticket: bo
             workspace_label: Some("secret garden"),
             vocab: &vocab,
             profile,
-            instance: None,
         },
     )
     .unwrap();
@@ -177,7 +176,7 @@ fn session_as(f: &Fixture, name: &str, profile: Profile, shell: bool, ticket: bo
 }
 
 /// A standing session running in its home, its brief and prompt file written as its spawn does.
-fn standing(f: &Fixture, name: &str, profile: Profile, instance: Option<&str>) {
+fn standing(f: &Fixture, name: &str, profile: Profile) {
     f.rpc.lock().unwrap().child(name).running = true;
     let db = f.swarm.db();
     let brief = write_brief(
@@ -192,7 +191,6 @@ fn standing(f: &Fixture, name: &str, profile: Profile, instance: Option<&str>) {
             workspace_label: Some("secret garden"),
             vocab: &Vocabulary::default(),
             profile,
-            instance,
         },
     )
     .unwrap();
@@ -202,7 +200,6 @@ fn standing(f: &Fixture, name: &str, profile: Profile, instance: Option<&str>) {
         NewSession {
             name,
             profile: Some(profile),
-            instance,
             pane: Some(name),
             home: Some(name),
             brief: Some(brief.to_str().unwrap()),
@@ -344,10 +341,10 @@ async fn a_plain_shell_gets_its_agent_started_on_the_new_brief_when_the_caller_s
 #[tokio::test]
 async fn a_standing_session_whose_prompt_file_alone_differs_is_drift() {
     let f = Fixture::new();
-    standing(&f, "Owl", Profile::Reviewer, Some("1"));
+    standing(&f, "Owl", Profile::Orchestrator);
     assert!(!brief_drift(&f.swarm, KEY).unwrap());
     let prompt = session_prompt_path(&brief_dir(KEY, &f.world.state_dir()), "Owl");
-    std::fs::write(&prompt, "an older reviewer prompt").unwrap();
+    std::fs::write(&prompt, "an older orchestrator prompt").unwrap();
     assert!(brief_drift(&f.swarm, KEY).unwrap());
 }
 
@@ -359,7 +356,7 @@ async fn an_edit_of_the_common_prompt_reaches_every_live_session_with_one_versio
     let f = Fixture::new();
     session(&f, "Ann", false, true);
     session(&f, "Bob", false, false);
-    standing(&f, "Owl", Profile::Reviewer, Some("1"));
+    standing(&f, "Owl", Profile::Orchestrator);
     main_running(&f);
     assert!(!brief_drift(&f.swarm, KEY).unwrap());
 
@@ -387,15 +384,14 @@ async fn an_edit_of_the_common_prompt_reaches_every_live_session_with_one_versio
     assert!(!brief_drift(&f.swarm, KEY).unwrap());
 }
 
-/// The Merge procedure reaches the sessions whose prompt file holds it (workers, reviewers, the orchestrator) and leaves
+/// The Merge procedure reaches the sessions whose prompt file holds it (workers, the orchestrator) and leaves
 /// the main session and a documentalist, who never read it, untold.
 #[tokio::test]
 async fn an_edit_of_the_merge_procedure_tells_its_readers_and_no_one_else() {
     let f = Fixture::new();
     session(&f, "Ann", false, true);
     session_as(&f, "Dee", Profile::Documentalist, false, true);
-    standing(&f, "Owl", Profile::Reviewer, Some("1"));
-    standing(&f, "Sid", Profile::Orchestrator, None);
+    standing(&f, "Sid", Profile::Orchestrator);
     main_running(&f);
 
     let edited = with_rule_text(MERGE_TEMPLATE, "slot-roles", "Edited merge procedure.");
@@ -403,7 +399,7 @@ async fn an_edit_of_the_merge_procedure_tells_its_readers_and_no_one_else() {
     let out = rebrief_held(&f.swarm, KEY, false).await.unwrap();
 
     assert_eq!(f.version(), 2);
-    assert_eq!(out.rebriefed, ["Ann", "Owl", "Sid"], "{out:?}");
+    assert_eq!(out.rebriefed, ["Ann", "Sid"], "{out:?}");
     assert!(out.pending.is_empty(), "{out:?}");
     for name in ["Dee", MAIN] {
         assert!(f.notice(name).is_none(), "{name}");
@@ -491,18 +487,11 @@ async fn a_rebrief_behind_a_held_lock_waits_without_parking_the_runtime_then_run
 }
 
 #[tokio::test]
-async fn a_rebrief_rewrites_each_special_roles_brief_from_its_template_and_repoints_its_rows() {
+async fn a_rebrief_rewrites_the_orchestrators_brief_from_its_template_and_repoints_its_row() {
     let f = Fixture::new();
     let stale_path = "/gone/stale.md";
     {
         let db = f.swarm.db();
-        db.conn()
-            .execute(
-                "INSERT INTO sessions (profile, workspace, instance, name, pane, home, brief, created_ts)
-                 VALUES ('reviewer', ?, '1', 'Owl', 'Owl', '/tmp/owl', ?, ?)",
-                rusqlite::params![KEY, stale_path, T0],
-            )
-            .unwrap();
         db.conn()
             .execute(
                 "INSERT INTO sessions (profile, workspace, name, brief, created_ts) VALUES ('orchestrator', ?, 'Tia', ?, ?)",
@@ -521,20 +510,12 @@ async fn a_rebrief_rewrites_each_special_roles_brief_from_its_template_and_repoi
             .query_row(sql, rusqlite::params![KEY], |r| r.get(0))
             .unwrap()
     };
-    let reviewer = column(
-        "SELECT brief FROM sessions WHERE profile='reviewer' AND workspace=? AND name='Owl'",
-    );
     let orchestrator = column(
         "SELECT brief FROM sessions WHERE profile='orchestrator' AND workspace=? AND name='Tia'",
     );
-    let reviewer_session = column("SELECT brief FROM sessions WHERE workspace=? AND name='Owl'");
 
-    assert!(Path::new(&reviewer).starts_with(&dir), "{reviewer}");
     assert!(Path::new(&orchestrator).starts_with(&dir), "{orchestrator}");
-    assert_ne!(reviewer, orchestrator);
-    assert_eq!(reviewer_session, reviewer);
-    let reviewer_text = std::fs::read_to_string(&reviewer).unwrap();
-    assert!(reviewer_text.contains("your slot `1`"), "{reviewer_text}");
+    assert_ne!(orchestrator, stale_path);
     let orchestrator_text = std::fs::read_to_string(&orchestrator).unwrap();
     assert!(
         orchestrator_text.contains("decide when each pull request merges"),
@@ -666,7 +647,6 @@ impl Cli {
                 workspace_label: None,
                 vocab: &vocab,
                 profile: Profile::Worker,
-                instance: None,
             },
         )
         .unwrap();

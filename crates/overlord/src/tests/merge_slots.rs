@@ -1,5 +1,4 @@
-//! CLI tests for `overlord merge order|attach|update|cancel|status|plan|call|extend|revoke|train …` and `overlord review
-//! verdict`: the merge slots through the CLI client and its verb server in this process, with a fake `gh`.
+//! CLI tests for `overlord merge order|attach|update|review|cancel|status|plan|call|extend|revoke|train …`: the merge slots through the CLI client and its verb server in this process, with a fake `gh`.
 
 use crate::locks::lock;
 use crate::tests::verb_support;
@@ -9,7 +8,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::merge::slots::{Slot, reassign_reviewer, slot_of_no};
+use crate::merge::slots::{NewSelfReview, ReviewTool, Slot, record_self_review, self_review_on, slot_of_no};
 use crate::rpc::fake::{FakeHost, FakeRpc};
 use crate::store::sessions::{NewSession, add_worker};
 use crate::store::tickets::{NewTicket, add};
@@ -35,6 +34,7 @@ mod trains;
 const KEY: &str = "/test/merge";
 const MAIN: &str = "Lead";
 const ANN: &str = "Ann";
+/// Another session of the workspace: it holds no slot of Ann's.
 const REV: &str = "Rev";
 const ORCH: &str = "Orch";
 const REPO: &str = "Alice-Dev/minutier";
@@ -117,24 +117,6 @@ impl FakeGh {
 }
 
 impl FakeGh {
-    /// The diff GitHub answers for `from...to` of `REPO` from now on.
-    fn set_diff(&self, from: &str, to: &str, diff: &str) {
-        lock(&self.compares).insert(
-            format!("-H Accept: application/vnd.github.diff repos/{REPO}/compare/{from}...{to}")
-                .to_lowercase(),
-            diff.to_owned(),
-        );
-    }
-
-    /// The merge base GitHub answers for `base...head` of `REPO` from now on.
-    fn set_merge_base(&self, base: &str, head: &str, merge_base: &str) {
-        lock(&self.compares).insert(
-            format!("repos/{REPO}/compare/{base}...{head} --jq .merge_base_commit.sha")
-                .to_lowercase(),
-            format!("{merge_base}\n"),
-        );
-    }
-
     /// The repository settings `gh api repos/<repo>` shows from now on; without an `id`, one of its name's own.
     fn set_repo(&self, repo: &str, mut view: Value) {
         let named = repo
@@ -299,12 +281,16 @@ impl Suite {
             T0,
         )
         .unwrap();
-        db.conn()
-            .execute(
-                "INSERT INTO sessions (profile, workspace, instance, name, created_ts, idle_ts) VALUES ('reviewer', ?1, '1', ?2, ?3, ?3)",
-                rusqlite::params![KEY, REV, T0],
-            )
-            .unwrap();
+        add_worker(
+            &db,
+            KEY,
+            NewSession {
+                name: REV,
+                ..NewSession::default()
+            },
+            T0,
+        )
+        .unwrap();
         db.conn()
             .execute(
                 "INSERT INTO sessions (profile, workspace, name, created_ts) VALUES ('orchestrator', ?1, ?2, ?3)",
@@ -512,8 +498,46 @@ impl Suite {
         )
     }
 
-    /// `merge update --slot <slot> <extra>` as Ann.
+    /// A clean self-review (`omp-review`, no finding left open) of `sha` recorded on slot `slot`, as its holder does with
+    /// `merge review`, unless the head already holds one.
+    fn self_reviewed(&self, slot: i64, sha: &str) {
+        let held = self.slot(slot);
+        let on = Slot {
+            head_sha: sha.to_owned(),
+            ..held
+        };
+        let db = self.db();
+        if self_review_on(&db, KEY, &on).unwrap().is_some() {
+            return;
+        }
+        record_self_review(
+            &db,
+            KEY,
+            &on,
+            &NewSelfReview {
+                sha,
+                tool: ReviewTool::OmpReview,
+                findings: 0,
+                summary: "clean",
+                session: ANN,
+            },
+            T0,
+        )
+        .unwrap();
+    }
+
+    /// `merge update --slot <slot> <extra>` as Ann. A `--ready` is what a session sends once it self-reviewed the head
+    /// it marks ready (the `--head` named, else the slot's): that review is recorded first.
     fn update(&self, slot: i64, extra: &[&str]) -> Ran {
+        if extra.contains(&"--ready") && self.slot(slot).pr.is_some() {
+            let named = extra
+                .iter()
+                .position(|a| *a == "--head")
+                .and_then(|i| extra.get(i + 1))
+                .map(|h| (*h).to_owned());
+            let head = named.unwrap_or_else(|| self.slot(slot).head_sha);
+            self.self_reviewed(slot, &head);
+        }
         let slot = slot.to_string();
         let args: Vec<&str> = ["--slot", &slot]
             .into_iter()
@@ -542,7 +566,7 @@ impl Suite {
     }
 
     /// A slot of `slug` ordered, `pr` (open on `head`, its body marking it `slug`'s) attached and marked ready, through
-    /// the verbs as Ann: its number. The review is not given.
+    /// the verbs as Ann: its number, its head self-reviewed.
     fn ready(&self, slug: &str, pr: i64, head: &str, extra: &[&str]) -> i64 {
         self.pr_body(REPO, pr, "OPEN", "main", head, &format!("Ticket: {slug}\n"));
         let ordered = self.order(slug, extra);
@@ -555,37 +579,21 @@ impl Suite {
         slot
     }
 
-    /// `review verdict --approve` on `REPO#pr` at `sha`, as `session`.
-    fn approve_pr(&self, session: &str, pr: i64, sha: &str) -> Ran {
-        self.run_as(
-            Some(session),
-            &[
-                "review",
-                "verdict",
-                "--project",
-                KEY,
-                "--repo",
-                REPO,
-                "--pr",
-                &pr.to_string(),
-                "--sha",
-                sha,
-                "--approve",
-                "--note",
-                "clean",
-            ],
-        )
-    }
-
-    /// `review verdict --approve` on `REPO#10` at `sha`, as `session`.
-    fn approve(&self, session: &str, sha: &str) -> Ran {
-        self.approve_pr(session, 10, sha)
-    }
-
-    /// `review verdict --project KEY <args>` as `session`.
-    fn verdict(&self, session: &str, args: &[&str]) -> Ran {
-        let base = ["review", "verdict", "--project", KEY];
-        self.run_as(Some(session), &[&base[..], args].concat())
+    /// A slot of Ann's `fix-one` ordered, holding `REPO#10` on `SHA` and ready, built in the db without the verbs.
+    fn slot_in_db(&self) {
+        ready_slot(
+            &self.db(),
+            KEY,
+            &ReadySlot {
+                repo: REPO,
+                base: "main",
+                pr: 10,
+                slug: "fix-one",
+                session: ANN,
+                head: SHA,
+            },
+            T0,
+        );
     }
 
     /// The slot `n`, whatever its state.
@@ -629,25 +637,6 @@ impl Suite {
 
     fn told_to(&self, session: &str) -> Vec<String> {
         self.told(&format!("prompt {session} "))
-    }
-
-    /// A slot of Ann's `fix-one` ordered, holding `REPO#10` on `SHA`, ready, with Rev as its reviewer: no review asked.
-    fn slot_with_reviewer(&self) {
-        let db = self.db();
-        let slot = ready_slot(
-            &db,
-            KEY,
-            &ReadySlot {
-                repo: REPO,
-                base: "main",
-                pr: 10,
-                slug: "fix-one",
-                session: ANN,
-                head: SHA,
-            },
-            T0,
-        );
-        reassign_reviewer(&db, KEY, slot.slot_no, Some(REV), T0).unwrap();
     }
 }
 
@@ -851,7 +840,7 @@ fn an_order_reads_the_repo_default_branch_from_github_each_time() {
 }
 
 #[test]
-fn an_attach_reads_the_pull_request_asks_its_review_and_a_new_head_refreshes_it() {
+fn an_attach_reads_the_pull_request_and_a_new_head_refreshes_it() {
     let s = Suite::new();
     s.pr(REPO, 10, "OPEN", "main", SHA);
     let slot = s.order("fix-one", &[]).slot();
@@ -872,13 +861,6 @@ fn an_attach_reads_the_pull_request_asks_its_review_and_a_new_head_refreshes_it(
     );
     let other = attach(Some(REV), &[]);
     assert!(other.error().contains("belongs to Ann"), "{}", other.out);
-    let own = attach(Some(ANN), &["--reviewer", ANN]);
-    assert!(
-        own.error()
-            .ends_with("cannot review its own work: name another session"),
-        "{}",
-        own.out
-    );
     assert_eq!(s.slot(slot).state.as_str(), "ordered");
 
     let first = attach(Some(ANN), &[]);
@@ -904,17 +886,7 @@ fn an_attach_reads_the_pull_request_asks_its_review_and_a_new_head_refreshes_it(
             &Value::from(ANN)
         )
     );
-    // The review is asked as the pull request is attached, so it runs while the gate does.
-    let asked: i64 = s
-        .db()
-        .conn()
-        .query_row(
-            "SELECT COUNT(*) FROM review_requests WHERE pr=10 AND sha=?1",
-            [SHA],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(asked, 1);
+    assert_eq!(attached["self_review"], Value::Null);
 
     // The main session attaches on the slot's session's behalf; a new head refreshes the slot.
     s.pr(REPO, 10, "OPEN", "main", HEAD2);
@@ -933,32 +905,6 @@ fn an_attach_reads_the_pull_request_asks_its_review_and_a_new_head_refreshes_it(
         "{}",
         status.out
     );
-}
-
-#[test]
-fn an_attach_names_a_reviewer_of_the_pool_and_no_one_else() {
-    let s = Suite::new();
-    s.pr(REPO, 10, "OPEN", "main", SHA);
-    let slot = s.order("fix-one", &[]).slot().to_string();
-    let attach = |reviewer: &str| {
-        s.merge(
-            Some(ANN),
-            "attach",
-            &["--slot", &slot, "--pr", "10", "--reviewer", reviewer],
-        )
-    };
-    let stranger = attach("Nobody");
-    assert_eq!(stranger.code, 1, "{}", stranger.err);
-    assert!(
-        stranger.error().starts_with(
-            "'Nobody' is not a reviewer of this workspace's pool: --reviewer names a pool reviewer"
-        ),
-        "{}",
-        stranger.out
-    );
-    let named = attach(REV);
-    assert_eq!(named.code, 0, "{}", named.err);
-    assert_eq!(named.json()["reviewer"], json!(REV));
 }
 
 #[test]
@@ -1239,7 +1185,6 @@ fn an_attach_names_its_own_tickets_pull_request_and_never_takes_over_another_liv
 
     assert_eq!(s.attach(slot, 10).code, 0);
     assert_eq!(s.update(slot, &["--ready"]).code, 0);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     assert_eq!(s.call(slot).code, 0);
     // Another session's work ticket orders a slot and attaches #10: refused, and Ann's call stands.
     s.db()
@@ -1389,255 +1334,6 @@ fn a_reused_repo_name_lets_its_new_pull_requests_attach_past_the_old_repositorys
 }
 
 #[test]
-fn review_verdict_enforces_flags_reviewer_and_no_self_review() {
-    let s = Suite::new();
-    s.slot_with_reviewer();
-    let verdict = |who: &str, extra: &[&str]| {
-        let base = ["--repo", REPO, "--pr", "10"];
-        s.verdict(who, &[&base[..], extra].concat())
-    };
-    let both = verdict(
-        REV,
-        &["--sha", SHA, "--approve", "--changes", "--note", "no"],
-    );
-    assert!(both.error().contains("one of --approve or --changes"));
-    let bad_sha = verdict(REV, &["--sha", "abc", "--approve"]);
-    assert!(bad_sha.error().contains("full 40-hex head"));
-    let no_note = verdict(REV, &["--sha", SHA, "--changes"]);
-    assert!(no_note.error().contains("--changes needs --note"));
-    let wrong = verdict(ANN, &["--sha", SHA, "--approve"]);
-    assert!(
-        wrong
-            .error()
-            .contains("only Rev, this PR's reviewer, or Lead"),
-        "{}",
-        wrong.out
-    );
-    // Even a slot that names its own session its reviewer is never reviewed by it.
-    reassign_reviewer(&s.db(), KEY, 1, Some(ANN), T0 + 2.0).unwrap();
-    let self_rev = verdict(ANN, &["--sha", SHA, "--approve"]);
-    assert!(
-        self_rev
-            .error()
-            .contains("never reviews its own pull request"),
-        "{}",
-        self_rev.out
-    );
-    reassign_reviewer(&s.db(), KEY, 1, Some(REV), T0 + 3.0).unwrap();
-    let ok = verdict(REV, &["--sha", SHA, "--approve", "--note", "clean"]);
-    assert_eq!(ok.code, 0, "{}", ok.err);
-    assert_eq!(
-        (&ok.json()["verdict"], &ok.json()["reviewer"]),
-        (&json!("approved"), &json!(REV))
-    );
-}
-
-#[test]
-fn a_late_verdict_from_a_reviewer_its_review_was_taken_back_from_is_dropped() {
-    use crate::reviewer::requests::{
-        Ask, MergeAsk, open_merge_request, request_merge, take_back_silent,
-    };
-    let s = Suite::new();
-    s.slot_with_reviewer();
-    {
-        let db = s.db();
-        let r = request_merge(
-            &db,
-            KEY,
-            MergeAsk {
-                slug: "fix-one",
-                repo: REPO,
-                pr: 10,
-                sha: SHA,
-                author: Some(ANN),
-                pinned: None,
-                delta_from: None,
-            },
-            &Ask {
-                subject: "review".to_owned(),
-                body: "review".to_owned(),
-            },
-            T0,
-        )
-        .unwrap();
-        db.conn()
-            .execute(
-                "UPDATE review_requests SET state='assigned', reviewer=?1, assigned_ts=?2 WHERE id=?3",
-                rusqlite::params![REV, T0, r.id],
-            )
-            .unwrap();
-        let held = open_merge_request(&db, KEY, REPO, 10, SHA)
-            .unwrap()
-            .unwrap();
-        take_back_silent(&db, KEY, &held, T0 + 1.0, "Rev was idle 15 min").unwrap();
-    }
-    let reviews = || -> i64 {
-        s.db()
-            .conn()
-            .query_row("SELECT COUNT(*) FROM merge_reviews", [], |r| r.get(0))
-            .unwrap()
-    };
-    let late = |extra: &[&str]| {
-        let base = ["--repo", REPO, "--pr", "10", "--sha", SHA];
-        s.verdict(REV, &[&base[..], extra].concat())
-    };
-    let waiting = late(&["--approve", "--note", "late"]);
-    assert_eq!(waiting.code, 1, "{}", waiting.out);
-    assert!(
-        waiting.error().contains(&format!(
-            "your review of {STORED}#10 1111111 was taken back from you and it waits for another reviewer: your \
-             verdict is dropped"
-        )),
-        "{}",
-        waiting.out
-    );
-    // Handed to another reviewer: only that one's verdict counts.
-    {
-        let db = s.db();
-        db.conn()
-            .execute(
-                "UPDATE review_requests SET state='assigned', reviewer=?1 WHERE pr=10",
-                [ORCH],
-            )
-            .unwrap();
-        reassign_reviewer(&db, KEY, 1, Some(ORCH), T0 + 2.0).unwrap();
-    }
-    let handed = late(&["--changes", "--note", "late findings"]);
-    assert!(
-        handed
-            .error()
-            .contains("taken back from you and Orch holds it now"),
-        "{}",
-        handed.out
-    );
-    assert_eq!(reviews(), 0, "no late verdict is recorded");
-    let ok = s.verdict(
-        ORCH,
-        &[
-            "--repo",
-            REPO,
-            "--pr",
-            "10",
-            "--sha",
-            SHA,
-            "--approve",
-            "--note",
-            "clean",
-        ],
-    );
-    assert_eq!(ok.code, 0, "{}", ok.err);
-    assert_eq!(reviews(), 1);
-}
-
-#[test]
-fn a_verdict_by_ticket_id_with_no_live_slot_is_main_s_on_the_pull_request_the_ticket_closed() {
-    let s = Suite::new();
-    s.db()
-        .conn()
-        .execute_batch(&format!(
-            "UPDATE subjects SET id='Ab' WHERE slug='fix-one';
-             INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts)
-               SELECT workspace, slug, lower('{REPO}'), 10, 'open', 'branch', 0 FROM subjects WHERE slug='fix-one';
-             UPDATE subjects SET id='Cd' WHERE slug='fix-two';"
-        ))
-        .unwrap();
-    let at = |pr: &'static str, id: &'static str| {
-        [
-            "--repo",
-            REPO,
-            "--pr",
-            pr,
-            "--sha",
-            SHA,
-            "--approve",
-            "--id",
-            id,
-        ]
-    };
-
-    let other_pr = s.verdict(MAIN, &at("11", "Ab"));
-    assert_eq!(
-        other_pr.error(),
-        format!("ticket Ab closes {STORED}#10, not {REPO}#11")
-    );
-    let no_pr = s.verdict(MAIN, &at("10", "Cd"));
-    assert_eq!(
-        no_pr.error(),
-        format!("ticket Cd closes no pull request overlordd has read, not {REPO}#10")
-    );
-    // No reviewer is assigned: only the main session records it.
-    let reviewer = s.verdict(REV, &at("10", "Ab"));
-    assert_eq!(
-        reviewer.error(),
-        "only Lead records it while no reviewer is assigned (you are Rev)"
-    );
-    let main = s.verdict(MAIN, &at("10", "Ab"));
-    assert_eq!(main.code, 0, "{} {}", main.out, main.err);
-    assert_eq!(
-        (&main.json()["verdict"], &main.json()["reviewer"]),
-        (&json!("approved"), &json!(MAIN))
-    );
-}
-
-#[test]
-fn a_changes_verdict_on_the_attached_head_is_told_to_the_orchestrator_and_the_slot_s_session() {
-    let s = Suite::new();
-    s.slot_with_reviewer();
-    let ran = s.verdict(
-        REV,
-        &[
-            "--repo",
-            REPO,
-            "--pr",
-            "10",
-            "--sha",
-            SHA,
-            "--changes",
-            "--note",
-            "fix the test",
-        ],
-    );
-    assert_eq!(ran.code, 0, "{} {}", ran.out, ran.err);
-    let body = format!("Rev's verdict on `{STORED}#10` 1111111: **changes**.\n\nfix the test");
-    assert_eq!(
-        s.told_to(ORCH),
-        [format!(
-            "prompt {ORCH} [merge] #1 {STORED}#10\nfrom {REV}\n\n{body}"
-        )]
-    );
-    assert_eq!(
-        s.told_to(ANN),
-        [format!(
-            "prompt {ANN} [fix-one] merge slot: #1 {STORED}#10\nfrom {REV}\n\n{body}\n\nFix them, push, `merge_update` the \
-             slot with its new `head`, get your gate green, then `merge_update` it with `ready: true`."
-        )]
-    );
-}
-
-#[test]
-fn a_verdict_on_another_head_than_the_attached_one_is_told_to_nobody() {
-    let s = Suite::new();
-    s.slot_with_reviewer();
-    let ran = s.verdict(
-        REV,
-        &[
-            "--repo",
-            REPO,
-            "--pr",
-            "10",
-            "--sha",
-            HEAD2,
-            "--changes",
-            "--note",
-            "old head",
-        ],
-    );
-    assert_eq!(ran.code, 0, "{} {}", ran.out, ran.err);
-    assert_eq!(s.told_to(ORCH), Vec::<String>::new());
-    assert_eq!(s.told_to(ANN), Vec::<String>::new());
-}
-
-#[test]
 fn a_session_host_that_refuses_notices_never_undoes_a_merge_verb_and_a_call_tells_nobody() {
     let s = Suite::new();
     s.pr(REPO, 10, "OPEN", "main", SHA);
@@ -1647,7 +1343,6 @@ fn a_session_host_that_refuses_notices_never_undoes_a_merge_verb_and_a_call_tell
     assert_eq!(ordered.json()["state"], "ordered");
     assert_eq!(s.attach(1, 10).code, 0);
     assert_eq!(s.update(1, &["--ready"]).code, 0);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     let called = s.call(1);
     assert_eq!(called.code, 0, "{}", called.err);
     assert_eq!(s.states(), [(1, "called".to_owned())]);
@@ -1701,39 +1396,6 @@ fn the_verbs_refuse_a_slot_nobody_ordered_and_a_revoke_without_a_reason() {
     assert_eq!(
         cancelled.error(),
         "slot #1 carries nothing: it is no merge train"
-    );
-}
-
-#[test]
-fn a_head_recorded_by_update_is_asked_at_once_and_supersedes_the_older_ask() {
-    let s = Suite::new();
-    s.pr(REPO, 10, "OPEN", "main", SHA);
-    let slot = s.order("fix-one", &[]).slot();
-    let attached = s.attach(slot, 10);
-    assert_eq!(attached.code, 0, "{}{}", attached.out, attached.err);
-    s.pr(REPO, 10, "OPEN", "main", HEAD2);
-    let moved = s.update(slot, &["--head", HEAD2]);
-    assert_eq!(moved.code, 0, "{}{}", moved.out, moved.err);
-    let asks: Vec<(String, String, String)> = {
-        let db = s.db();
-        let mut stmt = db
-            .conn()
-            .prepare(
-                "SELECT substr(sha,1,1), state, note FROM review_requests WHERE pr=10 ORDER BY id",
-            )
-            .unwrap();
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap()
-    };
-    let owned = |a: &str, b: &str, c: &str| (a.to_owned(), b.to_owned(), c.to_owned());
-    assert_eq!(
-        asks,
-        [
-            owned("1", "closed", "superseded by request 2"),
-            owned("2", "waiting", "")
-        ]
     );
 }
 

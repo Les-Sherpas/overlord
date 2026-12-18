@@ -77,7 +77,7 @@ impl Rig {
 }
 
 #[tokio::test]
-async fn an_open_forks_the_parents_session_file_on_its_model_with_the_reviewer_env_and_its_own_files()
+async fn an_open_forks_the_parents_session_file_on_its_model_with_the_documentalist_env_and_its_own_files()
  {
     let rig = Rig::new();
     let id = rig.spinoffs.open(OWNER, PARENT).await.unwrap();
@@ -97,7 +97,7 @@ async fn an_open_forks_the_parents_session_file_on_its_model_with_the_reviewer_e
     );
     assert_eq!(
         spec["env"],
-        serde_json::json!({ "OVERLORD_PROFILE": "reviewer", "OVERLORD_MAIN": "0" })
+        serde_json::json!({ "OVERLORD_PROFILE": "documentalist", "OVERLORD_MAIN": "0" })
     );
     assert_eq!(spec["config"], serde_json::json!([own.join("config.yml")]));
     assert_eq!(

@@ -1,5 +1,5 @@
 //! A repository's merge rows following its new name: when GitHub gives a name to another repository, the slots, trains,
-//! reviews, head facts and admin-merge rows of the one that bore it move with its links ([`adopt_repo`]).
+//! self-reviews, head facts and admin-merge rows of the one that bore it move with its links ([`adopt_repo`]).
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -28,7 +28,7 @@ const CARRIED: &str = "workspace=?1 AND repo=lower(?2)
 /// Make `repo` (any case) the name of GitHub repository `repo_id` among workspace `key`'s links. Each of `moved` is a
 /// repository that bore the name before ([`task_links::foreign_repo_ids`]) and the name it goes by now (else [`task_links::deleted_name`]): its
 /// links move there, with every merge slot carrying them (live ones too: a slot left under the name would put its pull
-/// request back in its task's set), and the reviews, review requests, head facts and admin-merge rows of their pull
+/// request back in its task's set), and the self-reviews, head facts and admin-merge rows of their pull
 /// requests, so none of it blocks, claims, approves or lets through a pull request of `repo_id`, and it shows under the
 /// repository it belongs to. A row already recorded at the destination is the same pull request's: the moved copy
 /// goes. Then every link under `repo` without an id gets `repo_id`: each link is written with the id of the repository
@@ -104,15 +104,14 @@ fn move_carried_slots_in(
     Ok(stranded)
 }
 
-/// Move the reviews, review requests, head facts and admin-merge rows of `m`'s pull requests from `repo` to `m.to`, so
+/// Move the self-reviews, head facts and admin-merge rows of `m`'s pull requests from `repo` to `m.to`, so
 /// none of it blocks, claims, approves or lets through a pull request of the repository now bearing the name. A row
 /// already recorded at the destination is the same pull request's: the moved copy goes. Joins the caller's transaction.
 fn move_pr_rows_in(db: &Db, key: &str, repo: &str, m: &Moved) -> Result<(), Error> {
     let c = db.conn();
     for table in [
-        "merge_reviews",
+        "merge_self_reviews",
         "merge_head_facts",
-        "review_requests",
         "admin_merge_grant",
         "admin_merge_event",
     ] {

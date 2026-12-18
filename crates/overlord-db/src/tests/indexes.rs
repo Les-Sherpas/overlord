@@ -56,15 +56,15 @@ fn uses(plan: &[String], index: &str) -> bool {
 }
 
 /// A db with one workspace and one row of each kind the cases read: a slot, its events, its link, its train and its
-/// reviews, plus the standing sessions `standing_sessions` walks.
+/// self-reviews, plus the standing sessions `standing_sessions` walks.
 fn world() -> Db {
     let db = testdb();
     db.conn()
         .execute_batch(
             "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
              INSERT INTO sessions (workspace, name, profile, instance, created_ts) VALUES
-               ('/w', 'Rev1', 'reviewer', '1', 0), ('/w', 'Rev2', 'reviewer', '2', 0),
-               ('/w', 'Orch', 'orchestrator', NULL, 0), ('/w', 'Retired', 'reviewer', '3', 0);
+               ('/w', 'Scout1', 'scout', '1', 0), ('/w', 'Scout2', 'scout', '2', 0),
+               ('/w', 'Orch', 'orchestrator', NULL, 0), ('/w', 'Retired', 'scout', '3', 0);
              UPDATE sessions SET retired_ts=1 WHERE name='Retired';
              -- A slot and a link are their ticket's work (`merge_slot`/`task_links` name its slug, step 102).
              INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/w', 't', 0);
@@ -78,8 +78,8 @@ fn world() -> Db {
                VALUES (1, '/w', 'acme/one', 'main', 'Ann', 'live', 10, 0, 0);
              INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
                VALUES ('/w', 'acme/one', 1, 1, 1, 'h', 0);
-             INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, ts)
-               VALUES ('/w', 'acme/one', 10, 'h', 'Rev1', 'approved', 0);
+             INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
+               VALUES ('/w', 'acme/one', 10, 'h', 'omp-review', 0, 'clean', 'Ann', 0);
              INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, ts)
                VALUES ('/w', 'acme/one', 10, 'h', 'p', '[]', 3, 0);",
         )
@@ -138,7 +138,7 @@ fn the_standing_session_lookups_use_the_live_instance_index() {
     let standing = plan_of(
         &db,
         "SELECT * FROM sessions WHERE workspace=?1 AND profile=?2 AND retired_ts IS NULL ORDER BY instance",
-        &[&"/w", &"reviewer"],
+        &[&"/w", &"scout"],
     );
     assert!(
         uses(&standing, "USING INDEX sessions_live_instance"),
@@ -168,7 +168,7 @@ fn the_standing_session_lookups_use_the_live_instance_index() {
     let err = match refused {
         Err(e) => e.to_string(),
         Ok(mut s) => s
-            .query_map(["/w", "reviewer"], |r| r.get::<_, String>(3))
+            .query_map(["/w", "scout"], |r| r.get::<_, String>(3))
             .err()
             .map_or_else(String::new, |e| e.to_string()),
     };
@@ -228,10 +228,11 @@ fn a_lowercased_repo_reaches_the_indexes_built_on_the_column() {
     let db = world();
     let cases: [(&str, Params, &str); 5] = [
         (
-            // `merge/slots.rs:749`, `reviewer/requests.rs:214`.
-            "SELECT sha FROM merge_reviews WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4",
+            // `merge/slots/self_review.rs`: the newest self-review on a head.
+            "SELECT sha FROM merge_self_reviews WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4
+               ORDER BY ts DESC, id DESC LIMIT 1",
             sql!("/w", "acme/one", 10, "h"),
-            "merge_reviews_head",
+            "merge_self_reviews_head",
         ),
         (
             // `store/task_links.rs:262`, `:605`, `merge/slots.rs:150`.

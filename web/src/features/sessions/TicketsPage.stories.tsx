@@ -458,7 +458,7 @@ function taskLink(link: number, repo: string, over: Record<string, unknown> = {}
     merge_sha: null,
     pr,
     repo,
-    review: null,
+    self_review: null,
     slot: null,
     slot_state: null,
     state: "open",
@@ -495,7 +495,6 @@ const LINKS_BY_SLUG: Readonly<Record<string, unknown[]>> = {
         pending: 0,
       }),
       pr: 1080,
-      review: "waiting for a reviewer",
       slot: 87,
       slot_state: "preparing",
     }),
@@ -508,7 +507,14 @@ const LINKS_BY_SLUG: Readonly<Record<string, unknown[]>> = {
     taskLink(24, "les-sherpas/overlord", {
       checks: { ...withRuns({ fail: [], pass: 12, pending: 0 }), ignored: 2 },
       pr: 1077,
-      review: "approved (6df827f)",
+      self_review: {
+        findings: 2,
+        session: "Ann",
+        sha: "6df827ff3a1c9d0b2e4f5a6b7c8d9e0f1a2b3c4d",
+        summary: "Two findings, both fixed.",
+        tool: "omp-review",
+        ts: 1_768_464_000,
+      },
       slot: 88,
       slot_state: "called",
     }),
@@ -614,7 +620,7 @@ function statusRow(
 }
 
 /**
- * The Status column's every kind of row: waiting on a review, CI running 3/6, CI failed, researching (worked now), idle
+ * The Status column's every kind of row: waiting to be called, CI running 3/6, CI failed, researching (worked now), idle
  * between turns, and one nobody holds yet.
  */
 const STATUS_SNAPSHOT: Snapshot = snapshotOf({
@@ -626,24 +632,23 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
       s.name === "Ann" ? { ...s, open_subjects: "research-cache" } : s,
     ),
     subjects: [
-      statusRow("R1", "review-117", "Guard the merge slot on a force push", {
+      statusRow("R1", "ready-117", "Guard the merge slot on a force push", {
         links: [
           taskLink(31, "les-sherpas/overlord", {
             checks: withRuns({ fail: [], pass: 6, pending: 0 }),
             pr: 117,
-            review: "waiting for a reviewer",
             slot: 117,
             slot_state: "ready",
           }),
         ],
         progress: 0.85,
-        reason: "review of #117",
+        reason: "ready to be called, #117",
         summary: "Pushed the guard; the gate is green on the head.",
         tag: "waiting",
         waiting: {
-          detail: "#117's review waits for a free pool reviewer.",
-          kind: "review_waiting",
-          text: "Waiting for a reviewer · #117",
+          detail: "#117 is ready and waits for the orchestrator to call it.",
+          kind: "merge_call",
+          text: "Ready to call · #117",
         },
       }),
       statusRow("R2", "ci-118", "Retry the webhook on a 502", {

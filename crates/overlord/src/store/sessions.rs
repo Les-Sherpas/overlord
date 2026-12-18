@@ -1,6 +1,6 @@
 //! The workspace's sessions: every agent child overlord runs, one `sessions` row each, whatever its profile. The main
 //! session (`main = 1`, profile `lead`) is the workspace's main session; a worker holds tickets; a standing profile's session
-//! (reviewer, orchestrator) is the only live one of its instance. A worker's load and idleness are computed by
+//! (the orchestrator) is the only live one of its profile. A worker's load and idleness are computed by
 //! query: its open tickets (`subjects.closed_ts IS NULL`), its queue, oldest first. `gone_ts` is the pane-gone
 //! debounce (#628): the reconcile and alert passes record each read through [`record_pane_read`], readers ask
 //! [`pane_gone`].
@@ -36,8 +36,6 @@ pub struct Session {
     pub name: String,
     pub profile: Option<Profile>,
     pub main: bool,
-    /// What a standing profile's session is one of: a reviewer's slot.
-    pub instance: Option<String>,
     pub pane: Option<String>,
     pub home: Option<String>,
     pub brief: Option<String>,
@@ -54,7 +52,7 @@ pub struct Session {
     pub scan_end_ts: Option<f64>,
 }
 
-const COLUMNS: &str = "workspace, name, profile, main, instance, pane, home, brief, model, session_file, created_ts, \
+const COLUMNS: &str = "workspace, name, profile, main, pane, home, brief, model, session_file, created_ts, \
                        joined_ts, last_activity_ts, retired_ts, gone_ts, idle_ts, scan_start_ts, scan_end_ts";
 
 fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
@@ -64,20 +62,19 @@ fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         name: r.get(1)?,
         profile: profile.as_deref().and_then(Profile::parse),
         main: r.get(3)?,
-        instance: r.get(4)?,
-        pane: r.get(5)?,
-        home: r.get(6)?,
-        brief: r.get(7)?,
-        model: r.get(8)?,
-        session_file: r.get(9)?,
-        created_ts: r.get(10)?,
-        joined_ts: r.get(11)?,
-        last_activity_ts: r.get(12)?,
-        retired_ts: r.get(13)?,
-        gone_ts: r.get(14)?,
-        idle_ts: r.get(15)?,
-        scan_start_ts: r.get(16)?,
-        scan_end_ts: r.get(17)?,
+        pane: r.get(4)?,
+        home: r.get(5)?,
+        brief: r.get(6)?,
+        model: r.get(7)?,
+        session_file: r.get(8)?,
+        created_ts: r.get(9)?,
+        joined_ts: r.get(10)?,
+        last_activity_ts: r.get(11)?,
+        retired_ts: r.get(12)?,
+        gone_ts: r.get(13)?,
+        idle_ts: r.get(14)?,
+        scan_start_ts: r.get(15)?,
+        scan_end_ts: r.get(16)?,
     })
 }
 
@@ -215,7 +212,6 @@ pub struct NewSession<'a> {
     pub name: &'a str,
     pub profile: Option<Profile>,
     pub main: bool,
-    pub instance: Option<&'a str>,
     pub pane: Option<&'a str>,
     pub home: Option<&'a str>,
     pub brief: Option<&'a str>,
@@ -303,11 +299,11 @@ pub fn sessions(db: &Db, key: &str, opts: ListOptions) -> Result<Vec<Session>, E
     Ok(rows)
 }
 
-/// The workspace's standing sessions (`Profile::STANDING` order, each profile's by instance); a profile never
+/// The workspace's standing sessions (`Profile::STANDING` order); a profile never
 /// spawned has none.
 pub fn standing_sessions(db: &Db, key: &str) -> Result<Vec<Session>, Error> {
     let mut stmt = db.conn().prepare(&format!(
-        "SELECT {COLUMNS} FROM sessions WHERE workspace=? AND profile=? AND retired_ts IS NULL ORDER BY instance"
+        "SELECT {COLUMNS} FROM sessions WHERE workspace=? AND profile=? AND retired_ts IS NULL ORDER BY created_ts, name"
     ))?;
     let mut out = Vec::new();
     for p in Profile::STANDING {
@@ -483,21 +479,15 @@ pub fn workspace_of_main(db: &Db, name: &str) -> Result<Option<String>, Error> {
         .optional()?)
 }
 
-/// The live session of `profile` for `instance` (a standing profile's), or none.
-pub fn by_instance(
-    db: &Db,
-    key: &str,
-    profile: Profile,
-    instance: Option<&str>,
-) -> Result<Option<Session>, Error> {
+/// The live session of standing `profile`, or none.
+pub fn live_standing(db: &Db, key: &str, profile: Profile) -> Result<Option<Session>, Error> {
     Ok(db
         .conn()
         .query_row(
             &format!(
-                "SELECT {COLUMNS} FROM sessions WHERE workspace=? AND profile=? AND instance IS ?
-                   AND retired_ts IS NULL"
+                "SELECT {COLUMNS} FROM sessions WHERE workspace=? AND profile=? AND retired_ts IS NULL"
             ),
-            rusqlite::params![key, profile.name(), instance],
+            rusqlite::params![key, profile.name()],
             session_row,
         )
         .optional()?)
@@ -580,10 +570,9 @@ pub fn add_session(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<()
     }
     db.tx(|conn| {
         conn.execute(
-            "INSERT INTO sessions (workspace, name, profile, main, instance, pane, home, brief, model, created_ts, joined_ts)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?)
-             ON CONFLICT(workspace, name) DO UPDATE SET instance=COALESCE(excluded.instance, instance),
-               pane=COALESCE(excluded.pane, pane), home=COALESCE(excluded.home, home),
+            "INSERT INTO sessions (workspace, name, profile, main, pane, home, brief, model, created_ts, joined_ts)
+             VALUES (?,?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(workspace, name) DO UPDATE SET pane=COALESCE(excluded.pane, pane), home=COALESCE(excluded.home, home),
                brief=COALESCE(excluded.brief, brief), model=COALESCE(excluded.model, model),
                retired_ts=NULL, node=CASE WHEN retired_ts IS NULL THEN node END",
             rusqlite::params![
@@ -591,7 +580,6 @@ pub fn add_session(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<()
                 s.name,
                 s.profile.map(Profile::name),
                 s.main,
-                s.instance,
                 s.pane,
                 s.home,
                 s.brief,
@@ -712,7 +700,6 @@ pub fn add_worker(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<Ses
         NewSession {
             profile: Some(Profile::Worker),
             main: false,
-            instance: None,
             ..s
         },
         now,
@@ -840,26 +827,25 @@ pub fn retire_worker(
     session_load(db, key, name, now)
 }
 
-/// Record the session a standing profile's spawn started for `instance`: the live row of that instance is renamed in
+/// Record the session a standing profile's spawn started: the profile's live row is renamed in
 /// place (its timestamps of the previous session cleared, the profile's own columns kept), else a row is written.
 /// On a connection, so the spawn writes it with the rows only its profile keeps.
 pub fn record_standing(
     conn: &rusqlite::Connection,
     key: &str,
     profile: Profile,
-    instance: Option<&str>,
     s: &NewSession<'_>,
     now: f64,
 ) -> rusqlite::Result<()> {
-    // The names the `UPDATE` below renames, and what each held moves with it. The live rows of a standing profile's
-    // instance are one (`SESSIONS_INSTANCE`), so this is the one name there in practice, and the read takes them all:
+    // The names the `UPDATE` below renames, and what each held moves with it. The live rows of a standing profile are
+    // one (`sessions_standing`), so this is the one name there in practice, and the read takes them all:
     // a profile that index does not cover must not be refused here where the `UPDATE` renamed each.
     let held: Vec<String> = conn
         .prepare(
-            "SELECT name FROM sessions WHERE workspace=? AND profile=? AND instance IS ? AND retired_ts IS NULL",
+            "SELECT name FROM sessions WHERE workspace=? AND profile=? AND retired_ts IS NULL",
         )?
         .query_map(
-            rusqlite::params![key, profile.name(), instance],
+            rusqlite::params![key, profile.name()],
             |r| r.get(0),
         )?
         .collect::<rusqlite::Result<_>>()?;
@@ -869,7 +855,7 @@ pub fn record_standing(
     let renamed = conn.execute(
         "UPDATE sessions SET name=?, pane=?, home=?, brief=?, model=?, session_file=NULL, joined_ts=?,
            last_activity_ts=NULL, gone_ts=NULL
-         WHERE workspace=? AND profile=? AND instance IS ? AND retired_ts IS NULL",
+         WHERE workspace=? AND profile=? AND retired_ts IS NULL",
         rusqlite::params![
             s.name,
             s.pane,
@@ -878,19 +864,17 @@ pub fn record_standing(
             s.model,
             now,
             key,
-            profile.name(),
-            instance
+            profile.name()
         ],
     )?;
     if renamed == 0 {
         conn.execute(
-            "INSERT INTO sessions (workspace, name, profile, main, instance, pane, home, brief, model, created_ts, joined_ts)
-             VALUES (?,?,?,0,?,?,?,?,?,?,?)",
+            "INSERT INTO sessions (workspace, name, profile, main, pane, home, brief, model, created_ts, joined_ts)
+             VALUES (?,?,?,0,?,?,?,?,?,?)",
             rusqlite::params![
                 key,
                 s.name,
                 profile.name(),
-                instance,
                 s.pane,
                 s.home,
                 s.brief,

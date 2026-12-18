@@ -12,12 +12,12 @@ async fn a_workspace_with_no_orchestrator_gets_one_on_its_default_model_and_keep
     let fx = Fx::new();
     let mut pass = StandingPass::new(ORCHESTRATOR);
     pass.run(&fx.swarm).await.unwrap();
-    let first = fx.special(Profile::Orchestrator, None).unwrap();
+    let first = fx.special(Profile::Orchestrator).unwrap();
     assert_eq!(first.model.as_deref(), Some(MODEL));
     assert!(first.pane.is_some());
 
     pass.run(&fx.swarm).await.unwrap();
-    let again = fx.special(Profile::Orchestrator, None).unwrap();
+    let again = fx.special(Profile::Orchestrator).unwrap();
     assert_eq!(
         again.name, first.name,
         "a live orchestrator is not respawned"
@@ -36,7 +36,7 @@ async fn a_role_model_change_reaches_the_next_orchestrator_and_leaves_the_live_o
     let fx = Fx::new();
     let mut pass = StandingPass::new(ORCHESTRATOR);
     pass.run(&fx.swarm).await.unwrap();
-    let before = fx.special(Profile::Orchestrator, None).unwrap();
+    let before = fx.special(Profile::Orchestrator).unwrap();
     write_role_model(
         &fx.db(),
         KEY,
@@ -50,7 +50,7 @@ async fn a_role_model_change_reaches_the_next_orchestrator_and_leaves_the_live_o
     .unwrap();
 
     pass.run(&fx.swarm).await.unwrap();
-    let kept = fx.special(Profile::Orchestrator, None).unwrap();
+    let kept = fx.special(Profile::Orchestrator).unwrap();
     assert_eq!(kept.name, before.name, "the live one is kept");
     assert_eq!(kept.model, before.model, "on its own model");
 
@@ -59,7 +59,7 @@ async fn a_role_model_change_reaches_the_next_orchestrator_and_leaves_the_live_o
         .execute("DELETE FROM sessions WHERE profile='orchestrator'", [])
         .unwrap();
     pass.run(&fx.swarm).await.unwrap();
-    let next = fx.special(Profile::Orchestrator, None).unwrap();
+    let next = fx.special(Profile::Orchestrator).unwrap();
     assert_eq!(
         next.model.as_deref(),
         Some("openrouter/other/new-model:high")

@@ -669,7 +669,7 @@ mod tests {
         let labelled = label_system_prompt(
             &state(),
             &OverlordTexts {
-                mcp_instructions: crate::profile::Role::Reviewer.instructions(),
+                mcp_instructions: crate::profile::Role::Orchestrator.instructions(),
                 ..ours(Some(BRIEF))
             },
         )

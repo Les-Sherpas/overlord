@@ -356,7 +356,7 @@ fn held_by_someone_else(db: &Db, key: &str, slug: &str, session: &str) -> Result
 /// The state a waiting fact sets (`state::Fact`). Strong: the session stopped for it (queued behind its head, a dependency or
 /// Blockers card, the user's ask, `merge.auto-merge` keeping a ready slot, a ready merge slot waiting for its call). Weak: it only names a wait the model
 /// saw (checks running). None where the session works on (a failing check, a called or expired
-/// slot, an attached slot whose gate runs, review changes) or nothing explains it. A wait on the user is `blocked`, and so
+/// slot, an attached slot whose gate runs) or nothing explains it. A wait on the user is `blocked`, and so
 /// are a link to another ticket and a `parked` card someone else owns (`parked`: the fact's card is one); a wait on the
 /// session's own work or an outside event is `waiting`.
 fn fact_of(on: &WaitingOn, parked: bool) -> Option<state::Fact> {
@@ -364,8 +364,6 @@ fn fact_of(on: &WaitingOn, parked: bool) -> Option<state::Fact> {
         WaitingKind::Blocker if parked => (state::BLOCKED, true),
         WaitingKind::Queued
         | WaitingKind::Blocker
-        | WaitingKind::ReviewWaiting
-        | WaitingKind::InReview
         | WaitingKind::BaseBusy
         | WaitingKind::MergeCall => (state::WAITING, true),
         WaitingKind::Ask | WaitingKind::MergeAwaitsUser | WaitingKind::Dep => {
@@ -379,7 +377,6 @@ fn fact_of(on: &WaitingOn, parked: bool) -> Option<state::Fact> {
         | WaitingKind::MergeCalled
         | WaitingKind::MergeExpired
         | WaitingKind::MergePreparing
-        | WaitingKind::ReviewChanges
         | WaitingKind::Unknown => return None,
     };
     Some(state::Fact {

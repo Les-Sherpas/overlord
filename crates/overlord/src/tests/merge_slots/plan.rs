@@ -4,8 +4,8 @@
 use super::*;
 
 use crate::merge::slots::{
-    Call, NewOrder, NewVerdict, Plan, Settled, Size, SlotState, Update, Verdict, attach, call,
-    cancel, order, plan, record_verdict, refresh, settle,
+    Call, NewOrder, NewSelfReview, Plan, ReviewTool, Settled, Size, SlotState, Update, attach, call,
+    cancel, order, plan, record_self_review, refresh, settle, slot_of_no,
 };
 
 /// What a test says of a slot it orders: the rest is a medium slot of Ann's on `REPO`'s `main`.
@@ -64,7 +64,23 @@ fn attached(db: &Db, slot: i64, repo: &str, pr: i64, at: f64) {
     attach(db, KEY, slot, &read, T0 + at).unwrap();
 }
 
+/// The slot's holder self-reviews its attached head (clean), then marks the slot ready.
 fn made_ready(db: &Db, slot: i64, at: f64) {
+    let held = slot_of_no(db, KEY, slot).unwrap().unwrap();
+    record_self_review(
+        db,
+        KEY,
+        &held,
+        &NewSelfReview {
+            sha: &held.head_sha,
+            tool: ReviewTool::OmpReview,
+            findings: 0,
+            summary: "clean",
+            session: ANN,
+        },
+        T0 + at,
+    )
+    .unwrap();
     refresh(
         db,
         KEY,
@@ -112,7 +128,7 @@ fn ready_slots_are_called_before_preparing_ones_and_those_before_ordered_ones() 
     attached(&db, preparing, REPO, 11, 2.0);
     let ready_one = ready(&db, Want::default(), 12, 3.0);
 
-    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let plan = plan(&db, KEY).unwrap();
     assert_eq!(
         positions(&plan),
         [
@@ -125,116 +141,9 @@ fn ready_slots_are_called_before_preparing_ones_and_those_before_ordered_ones() 
     assert_eq!(waiting(&plan, ready_one), "ready to call");
     assert_eq!(
         waiting(&plan, preparing),
-        "attached: its gate and review run"
+        "attached: its gate, CI and self-review run (self-review: none on 0000000)"
     );
     assert_eq!(waiting(&plan, only_ordered), "no pull request attached yet");
-}
-
-#[test]
-fn a_preparing_slot_whose_review_is_held_says_by_whom_and_for_how_long() {
-    let s = Suite::new();
-    let db = s.db();
-    let preparing = ordered(&db, Want::default(), 1.0);
-    attached(&db, preparing, REPO, 11, 1.0);
-    // The suite's reviewer takes reviews only with its pane up.
-    db.conn()
-        .execute(
-            "UPDATE sessions SET pane='pRev' WHERE workspace=? AND name=?",
-            rusqlite::params![KEY, REV],
-        )
-        .unwrap();
-    crate::merge::slots::ask_review_of_pr(&db, KEY, REPO, 11, T0 + 2.0).unwrap();
-    let assigned = crate::reviewer::requests::assign(&db, KEY, T0 + 60.0).unwrap();
-    assert_eq!(assigned.len(), 1, "the review request is handed out");
-    let held = plan(&db, KEY, T0 + 60.0 + 7.0 * 60.0).unwrap();
-    assert_eq!(
-        waiting(&held, preparing),
-        "attached: its gate runs, review held by Rev for 7 min"
-    );
-    // The verdict settles the request: the line goes back to the plain one.
-    db.conn()
-        .execute(
-            "UPDATE review_requests SET state='closed' WHERE workspace=?",
-            [KEY],
-        )
-        .unwrap();
-    let after = plan(&db, KEY, T0 + 60.0).unwrap();
-    assert_eq!(
-        waiting(&after, preparing),
-        "attached: its gate and review run"
-    );
-}
-
-#[test]
-fn a_preparing_slot_queued_behind_its_reviewers_current_review_says_so_not_how_long_it_was_held() {
-    let s = Suite::new();
-    let db = s.db();
-    db.conn()
-        .execute(
-            "UPDATE sessions SET pane='pRev' WHERE workspace=? AND name=?",
-            rusqlite::params![KEY, REV],
-        )
-        .unwrap();
-    let first = ordered(&db, Want::default(), 1.0);
-    attached(&db, first, REPO, 11, 1.0);
-    crate::merge::slots::ask_review_of_pr(&db, KEY, REPO, 11, T0 + 2.0).unwrap();
-    crate::reviewer::requests::assign(&db, KEY, T0 + 60.0).unwrap();
-    // A second head, pinned to the same reviewer, is handed to it at once while it holds the first.
-    let second = ordered(&db, Want::default(), 3.0);
-    attached(&db, second, REPO, 12, 3.0);
-    crate::merge::slots::ask_review_of_pr(&db, KEY, REPO, 12, T0 + 4.0).unwrap();
-    db.conn()
-        .execute(
-            "UPDATE review_requests SET pinned='Rev' WHERE workspace=? AND pr=12",
-            [KEY],
-        )
-        .unwrap();
-    crate::reviewer::requests::assign(&db, KEY, T0 + 61.0).unwrap();
-    let board = plan(&db, KEY, T0 + 61.0 + 35.0 * 60.0).unwrap();
-    assert_eq!(
-        waiting(&board, first),
-        "attached: its gate runs, review held by Rev for 35 min"
-    );
-    assert_eq!(
-        waiting(&board, second),
-        "attached: its gate runs, review queued behind Rev's current review"
-    );
-}
-
-#[test]
-fn a_preparing_slot_whose_review_has_waited_a_minute_says_so() {
-    let s = Suite::new();
-    let db = s.db();
-    let preparing = ordered(&db, Want::default(), 2.0);
-    attached(&db, preparing, REPO, 11, 2.0);
-    crate::reviewer::requests::request_merge(
-        &db,
-        KEY,
-        crate::reviewer::requests::MergeAsk {
-            slug: "s11",
-            repo: REPO,
-            pr: 11,
-            sha: &head(11),
-            author: None,
-            pinned: None,
-            delta_from: None,
-        },
-        &crate::reviewer::requests::Ask {
-            subject: "review".to_owned(),
-            body: "review".to_owned(),
-        },
-        T0,
-    )
-    .unwrap();
-    let plan_at = |now: f64| plan(&db, KEY, now).unwrap();
-    assert_eq!(
-        waiting(&plan_at(T0), preparing),
-        "attached: its gate and review run"
-    );
-    assert_eq!(
-        waiting(&plan_at(T0 + 420.0), preparing),
-        "attached: its gate runs, review waiting 7 min"
-    );
 }
 
 #[test]
@@ -270,7 +179,7 @@ fn a_small_slot_goes_before_a_large_one_and_the_oldest_first_among_equals() {
         3.0,
     );
 
-    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let plan = plan(&db, KEY).unwrap();
     assert_eq!(
         positions(&plan),
         [
@@ -324,7 +233,7 @@ fn a_ready_slot_whose_areas_meet_an_earlier_one_waits_behind_it() {
         4.0,
     );
 
-    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let plan = plan(&db, KEY).unwrap();
     assert_eq!(
         positions(&plan),
         [
@@ -374,16 +283,14 @@ fn a_ready_slot_whose_areas_meet_a_called_one_waits_behind_it() {
         12,
         3.0,
     );
-    approve(&db, 10, 5.0);
     // `big` goes after `small` while both are ready, as their areas meet: only `small` and `other` are called first.
     assert_eq!(
-        plan(&db, KEY, T0 + 1000.0).unwrap().callable,
+        plan(&db, KEY).unwrap().callable,
         [small, other]
     );
-    approve(&db, 11, 5.0);
     called(&db, small, 11, 6.0);
 
-    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let plan = plan(&db, KEY).unwrap();
     assert_eq!(
         positions(&plan),
         [(small, Some(1)), (other, Some(2)), (big, Some(3))]
@@ -412,7 +319,6 @@ fn reads(db: &Db, pr: i64, files: &[&str]) {
             files: files.iter().map(|f| (*f).to_owned()).collect(),
             changed_lines: 3,
         },
-        &[],
         T0,
     )
     .unwrap();
@@ -448,7 +354,7 @@ fn ready_slots_whose_areas_meet_but_whose_files_differ_are_callable_side_by_side
     );
     reads(&db, 11, &["crates/overlord/src/cli/tree.rs"]);
 
-    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let plan = plan(&db, KEY).unwrap();
     assert_eq!(plan.callable, [wide, narrow]);
     assert_eq!(waiting(&plan, narrow), "ready to call");
 }
@@ -482,7 +388,7 @@ fn ready_slots_whose_files_meet_wait_behind_each_other_whatever_their_areas() {
     );
     reads(&db, 11, &["web/src/api.ts", "openapi.json"]);
 
-    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let plan = plan(&db, KEY).unwrap();
     assert_eq!(plan.callable, [first]);
     assert_eq!(
         waiting(&plan, second),
@@ -524,7 +430,7 @@ fn a_ready_slot_whose_files_are_not_read_yet_is_kept_apart_by_its_areas() {
         3.0,
     );
 
-    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let plan = plan(&db, KEY).unwrap();
     assert_eq!(plan.callable, [read, unread_apart]);
     assert_eq!(
         waiting(&plan, unread),
@@ -556,9 +462,8 @@ fn a_slot_without_a_pull_request_never_holds_back_a_ready_one_whose_areas_meet_i
         11,
         2.0,
     );
-    approve(&db, 11, 3.0);
 
-    let before = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let before = plan(&db, KEY).unwrap();
     assert_eq!(positions(&before), [(ready_one, Some(1)), (idle, Some(2))]);
     assert_eq!(before.callable, [ready_one]);
     assert_eq!(
@@ -573,7 +478,7 @@ fn a_slot_without_a_pull_request_never_holds_back_a_ready_one_whose_areas_meet_i
 
     // Attached, the same slot is a preparing one: still no hold on the called slot, and it waits behind it once ready.
     attached(&db, idle, REPO, 10, 5.0);
-    let preparing = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let preparing = plan(&db, KEY).unwrap();
     assert_eq!(
         positions(&preparing),
         [(ready_one, Some(1)), (idle, Some(2))]
@@ -616,7 +521,7 @@ fn slots_with_pull_requests_are_ordered_by_state_then_size_then_age_whatever_the
         3.0,
     );
 
-    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let plan = plan(&db, KEY).unwrap();
     assert_eq!(
         positions(&plan),
         [
@@ -647,9 +552,8 @@ fn a_dependency_the_session_named_still_holds_a_ready_slot_back_even_on_a_slot_w
         11,
         2.0,
     );
-    approve(&db, 11, 3.0);
 
-    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let plan = plan(&db, KEY).unwrap();
     assert!(plan.callable.is_empty(), "{:?}", plan.callable);
     assert_eq!(
         waiting(&plan, ready_one),
@@ -683,7 +587,7 @@ fn dependencies_that_loop_back_say_so_and_waiving_one_frees_the_slot() {
     )
     .unwrap();
 
-    let stuck = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let stuck = plan(&db, KEY).unwrap();
     assert!(stuck.callable.is_empty(), "{:?}", stuck.callable);
     for (slot, other) in [(first, second), (second, first)] {
         assert_eq!(
@@ -698,31 +602,12 @@ fn dependencies_that_loop_back_say_so_and_waiving_one_frees_the_slot() {
     let (freed, dropped) =
         crate::merge::slots::waive(&db, KEY, first, None, "cycle", T0 + 4.0).unwrap();
     assert_eq!((freed.depends, dropped), (vec![], vec![second]));
-    let after = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let after = plan(&db, KEY).unwrap();
     assert_eq!(after.callable, [first]);
     assert_eq!(
         waiting(&after, second),
         "must land after slot #1 (ready), which has not merged: its session named it in depends"
     );
-}
-
-/// A verdict from the main session approving `pr`'s head.
-fn approve(db: &Db, pr: i64, at: f64) {
-    record_verdict(
-        db,
-        KEY,
-        &NewVerdict {
-            repo: REPO,
-            pr,
-            sha: &head(u32::try_from(pr).unwrap()),
-            reviewer: MAIN,
-            verdict: Verdict::Approved,
-            note: "ok",
-            severe: false,
-        },
-        T0 + at,
-    )
-    .unwrap();
 }
 
 /// The orchestrator's call of `slot` (holding `pr`) for half an hour; what each of them changes was read.
@@ -739,7 +624,6 @@ fn called(db: &Db, slot: i64, pr: i64, at: f64) {
             files: vec![format!("file-{pr}.rs")],
             changed_lines: 3,
         },
-        &[],
         T0,
     )
     .unwrap();
@@ -780,12 +664,10 @@ fn called_slots_keep_the_order_they_were_called_in_whatever_their_size() {
         11,
         2.0,
     );
-    approve(&db, 10, 3.0);
-    approve(&db, 11, 3.0);
     called(&db, large, 10, 4.0);
     called(&db, small, 11, 5.0);
 
-    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let plan = plan(&db, KEY).unwrap();
     assert_eq!(positions(&plan), [(large, Some(1)), (small, Some(2))]);
     assert!(plan.callable.is_empty(), "{:?}", plan.callable);
 }
@@ -814,7 +696,7 @@ fn a_slot_with_an_unmet_dependency_is_out_of_the_order_with_its_reason_until_tha
         3.0,
     );
 
-    let before = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let before = plan(&db, KEY).unwrap();
     assert_eq!(
         positions(&before),
         [(first, Some(1)), (second, None), (third, None)]
@@ -840,13 +722,13 @@ fn a_slot_with_an_unmet_dependency_is_out_of_the_order_with_its_reason_until_tha
         )
         .unwrap()
     );
-    let after = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let after = plan(&db, KEY).unwrap();
     assert_eq!(positions(&after), [(second, Some(1)), (third, None)]);
     assert_eq!(after.callable, [second]);
 
     // A cancelled dependency no longer holds anything back.
     cancel(&db, KEY, second, None, T0 + 11.0).unwrap();
-    let cancelled = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let cancelled = plan(&db, KEY).unwrap();
     assert_eq!(positions(&cancelled), [(third, Some(1))]);
     assert_eq!(cancelled.callable, [third]);
 }
@@ -868,7 +750,7 @@ fn auto_merge_no_keeps_ready_slots_out_of_the_order_and_ask_lists_them_callable_
     );
 
     crate::store::stored::store_value(&db, KEY, "merge.auto-merge", "no", T0).unwrap();
-    let held = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let held = plan(&db, KEY).unwrap();
     // The plan lists repositories by their stored slug (lowercased, step 95), so `acme/dotfiles` comes first.
     assert_eq!(positions(&held), [(deploying, None), (first, None)]);
     assert_eq!(held.callable, Vec::<i64>::new());
@@ -878,7 +760,7 @@ fn auto_merge_no_keeps_ready_slots_out_of_the_order_and_ask_lists_them_callable_
     );
 
     crate::store::stored::store_value(&db, KEY, "merge.auto-merge", "ask", T0).unwrap();
-    let asked = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let asked = plan(&db, KEY).unwrap();
     assert_eq!(positions(&asked), [(deploying, Some(1)), (first, Some(1))]);
     assert_eq!(
         waiting(&asked, deploying),
@@ -886,7 +768,7 @@ fn auto_merge_no_keeps_ready_slots_out_of_the_order_and_ask_lists_them_callable_
     );
     crate::merge::slots::approve(&db, KEY, first, T0 + 5.0).unwrap();
     assert_eq!(
-        waiting(&plan(&db, KEY, T0 + 1000.0).unwrap(), first),
+        waiting(&plan(&db, KEY).unwrap(), first),
         "ready to call"
     );
 }
@@ -912,7 +794,7 @@ fn a_slot_riding_a_train_is_out_of_the_order_and_the_train_s_own_slot_is_in_it()
     .unwrap();
     crate::merge::train::attach_in(&db, KEY, REPO, "main", ANN, train_slot, 20, T0 + 4.0).unwrap();
 
-    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    let plan = plan(&db, KEY).unwrap();
     assert_eq!(positions(&plan), [(train_slot, Some(1)), (carried, None)]);
     assert_eq!(plan.callable, [train_slot]);
     assert_eq!(

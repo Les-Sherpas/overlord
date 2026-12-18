@@ -79,6 +79,16 @@ const TARGET = {
   repo: "Les-Sherpas/overlord",
 };
 
+/** The self-review a slot's holder recorded on its head. */
+const SELF_REVIEW = {
+  findings: 0,
+  session: "Ann",
+  sha: "6df827ff3a1c9d0b2e4f5a6b7c8d9e0f1a2b3c4d",
+  summary: "Nothing found.",
+  tool: "omp-review",
+  ts: 1_768_464_000,
+} as const;
+
 function slot(n: number, over: object) {
   return {
     ...TARGET,
@@ -94,7 +104,7 @@ function slot(n: number, over: object) {
     landed: null,
     position: null,
     pr: null,
-    review: "",
+    self_review: null,
     session: "Ann",
     size: "small",
     slot: n,
@@ -120,7 +130,7 @@ export const MergeBoard: Story = {
             expires: "2027-01-15T08:20:00Z",
             pr: 910,
             position: 1,
-            review: "approved (6df827f)",
+            self_review: SELF_REVIEW,
             session: "Bob",
           }),
           slot(453, {
@@ -202,7 +212,7 @@ function carriage(pr: number, over: object) {
     base: "main",
     pr,
     repo: "acme/acme-flock",
-    review: "approved (6df827f)",
+    self_review: SELF_REVIEW,
     train: 3,
     train_state: "assembling",
     ...over,

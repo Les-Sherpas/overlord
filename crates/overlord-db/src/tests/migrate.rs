@@ -69,6 +69,10 @@ fn enforcing() -> Connection {
     conn
 }
 
+/// The steps before 119, which dropped the reviewer pool: the tests of the steps that wrote its tables and columns read
+/// them on the db those steps built.
+const BEFORE_POOL_GONE: usize = 118;
+
 fn foreign_keys(conn: &Connection) -> bool {
     conn.pragma_query_value(None, "foreign_keys", |r| r.get(0))
         .unwrap()
@@ -2382,8 +2386,8 @@ fn step_55_turns_every_merge_ticket_into_a_slot_numbered_per_workspace_by_age() 
            ('/w', 'four', 'o/r', 4, 'open', 'four', 'branch', 1);",
     )
     .unwrap();
-    migrate(&c, MIGRATIONS).unwrap();
-    assert_eq!(version(&c), SCHEMA_VERSION);
+    migrate(&c, &MIGRATIONS[..BEFORE_POOL_GONE]).unwrap();
+    assert_eq!(version(&c), i64::try_from(BEFORE_POOL_GONE).unwrap());
     let rows = |sql: &str| -> Vec<String> {
         c.prepare(sql)
             .unwrap()
@@ -2747,7 +2751,7 @@ fn step_60_gives_review_requests_an_unset_escalated_ts() {
          VALUES ('/w', 'merge', 's', '1', 's', 'b', 1);",
     )
     .unwrap();
-    migrate(&c, MIGRATIONS).unwrap();
+    migrate(&c, &MIGRATIONS[..BEFORE_POOL_GONE]).unwrap();
     let stamps: (Option<f64>, Option<f64>) = c
         .query_row(
             "SELECT escalated_ts, requeued_ts FROM review_requests",
@@ -2768,7 +2772,7 @@ fn step_62_gives_review_requests_an_unset_nudged_ts_and_an_empty_passed_over() {
          VALUES ('/w', 'merge', 's', '1', 's', 'b', 1);",
     )
     .unwrap();
-    migrate(&c, MIGRATIONS).unwrap();
+    migrate(&c, &MIGRATIONS[..BEFORE_POOL_GONE]).unwrap();
     let held: (Option<f64>, String) = c
         .query_row(
             "SELECT nudged_ts, passed_over FROM review_requests",
@@ -3442,7 +3446,7 @@ fn step_84_moves_the_omp_archive_off_the_reused_name_merges_casing_duplicates_an
                   ('/w', 'Les-Sherpas/oh-my-pi', 3, 'h', 'Rev', 'approved', {after});"
     ))
     .unwrap();
-    migrate(&c, MIGRATIONS).unwrap();
+    migrate(&c, &MIGRATIONS[..BEFORE_POOL_GONE]).unwrap();
     let rows = |sql: &str| -> Vec<String> {
         c.prepare(sql)
             .unwrap()
@@ -3665,7 +3669,7 @@ fn step_87_turns_amendments_and_overrides_into_each_workspaces_layer() {
            ('reviewer', 'not toml at all', 's', 11);",
     )
     .unwrap();
-    migrate(&c, MIGRATIONS).unwrap();
+    migrate(&c, &MIGRATIONS[..BEFORE_POOL_GONE]).unwrap();
     let rows = |sql: &str| -> Vec<String> {
         c.prepare(sql)
             .unwrap()
@@ -4391,7 +4395,7 @@ fn step_100_lowercases_every_repository_slug_and_merges_the_two_spellings_each_k
     )
     .unwrap();
     // The step does not fail on the pre-existing collisions; it merges each pair and lowercases the rest.
-    migrate(&c, MIGRATIONS).unwrap();
+    migrate(&c, &MIGRATIONS[..BEFORE_POOL_GONE]).unwrap();
 
     // The tables a repo-keyed key forbids a second row in: two spellings came out as one, under the lowercase spelling.
     for (table, rows) in [
@@ -5228,4 +5232,91 @@ fn step_116_turns_open_waits_into_cards_and_drops_the_table() {
         rows_of(&c, "SELECT id FROM settings"),
         ["supervisor.no-turn-seconds"]
     );
+}
+
+/// Step 119: the reviewer pool's tables, slot columns, sessions, settings, role rows and Blockers cases go and every
+/// other row stays; a self-review is one row per recording, of a known tool and with no negative findings.
+#[test]
+fn step_119_drops_the_reviewer_pool_and_adds_self_reviews() {
+    let c = two_tickets(118);
+    c.execute_batch(
+        "INSERT INTO sessions (workspace, name, profile, instance, created_ts) VALUES
+           ('/w', 'Rev', 'reviewer', '1', 1), ('/w', 'Orch', 'orchestrator', NULL, 1);
+         INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, reviewer,
+                                 async_review, ordered_ts, updated_ts)
+           VALUES ('/w', 1, 'o/r', 'main', 'a', 'Ada', 7, 'h', 'ready', 'Rev', 1, 0, 0);
+         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, ts)
+           VALUES ('/w', 'o/r', 7, 'h', 'Rev', 'approved', 1);
+         INSERT INTO review_requests (workspace, kind, slug, seq, subject, body, created_ts)
+           VALUES ('/w', 'merge', 'a', 1, 's', 'b', 1);
+         INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, ts)
+           VALUES ('/w', 'o/r', 7, 'h', 'p', '[]', 3, 0);
+         INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts) VALUES
+           ('/w', 'a', 'wait', 'agent-review-done', 'x', 'Ada', 1), ('/w', 'a', 'wait', 'pool-review-done', 'x', 'Ada', 1),
+           ('/w', 'a', 'wait', 'pr-merged', 'x', 'Ada', 1);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'reviewers.pool_size', '3', 1), ('/w', 'merge.async_review.repos', '*', 1),
+           ('/w', 'idleness.review-nudges', '2', 1), ('/w', 'sessions.mcp.reviewer', 'exa', 1),
+           ('/w', 'sessions.mcp.worker', 'exa', 1), ('/w', 'reviewers.spawn-backoff-seconds', '300', 1);
+         INSERT INTO role_models (workspace, role, model, set_ts) VALUES
+           ('/w', 'reviewer', 'p/x', 1), ('/w', 'worker', 'p/y', 1);
+         INSERT INTO prompt_overrides (id, text, default_sha, set_ts) VALUES
+           ('reviewer', 't', 's', 1), ('worker', 't', 's', 1);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..119]).unwrap();
+    assert_eq!(version(&c), 119);
+    assert_eq!(rows_of(&c, "SELECT name FROM sessions"), ["Orch"]);
+    assert_eq!(rows_of(&c, "SELECT head_sha FROM merge_slot"), ["h"]);
+    for gone in [
+        "SELECT 1 FROM merge_reviews",
+        "SELECT 1 FROM review_requests",
+        "SELECT reviewer FROM merge_slot",
+        "SELECT async_review FROM merge_slot",
+        "SELECT async_settled_ts FROM merge_slot",
+        "SELECT clean_rebase_of FROM merge_head_facts",
+        "SELECT instance FROM sessions",
+        "SELECT nudges FROM blockers",
+    ] {
+        assert!(c.prepare(gone).is_err(), "{gone}");
+    }
+    assert_eq!(rows_of(&c, "SELECT patch_id FROM merge_head_facts"), ["p"]);
+    assert_eq!(rows_of(&c, "SELECT name FROM blockers"), ["pr-merged"]);
+    assert_eq!(
+        rows_of(&c, "SELECT id || '=' || value FROM settings ORDER BY id"),
+        ["orchestrator.spawn-backoff-seconds=300", "sessions.mcp.worker=exa"]
+    );
+    // One live orchestrator per workspace still: a second one is refused, a retired one is not.
+    assert!(
+        c.execute(
+            "INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'Orch2', 'orchestrator', 2)",
+            []
+        )
+        .is_err()
+    );
+    c.execute(
+        "INSERT INTO sessions (workspace, name, profile, created_ts, retired_ts) VALUES ('/w', 'Orch0', 'orchestrator', 0, 1)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(rows_of(&c, "SELECT role FROM role_models"), ["worker"]);
+    assert_eq!(rows_of(&c, "SELECT id FROM prompt_overrides"), ["worker"]);
+    assert!(
+        c.execute(
+            "INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'R2', 'reviewer', 2)",
+            []
+        )
+        .is_err()
+    );
+    let review = |tool: &str, findings: i64| {
+        c.execute(
+            "INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
+             VALUES ('/w', 'o/r', 7, 'h', ?1, ?2, 'clean', 'Ada', 5)",
+            rusqlite::params![tool, findings],
+        )
+    };
+    review("omp-review", 0).unwrap();
+    review("ocr", 2).unwrap();
+    assert!(review("someone", 0).is_err());
+    assert!(review("ocr", -1).is_err());
 }

@@ -72,7 +72,7 @@ const GMAIL = {
   scan_start_ts: null,
   scan_end_ts: null,
 };
-/** The fixture's workers alone: its reviewer Rex is a standing role, which the page lists. */
+/** The fixture's workers alone: the orchestrator is a standing role, which the page lists. */
 const others = fixture.status.sessions.filter((s) => s.profile === "worker");
 
 const ORLA = {
@@ -88,7 +88,6 @@ const ORLA = {
   profile: "orchestrator",
   status: "working",
 };
-const REX = fixture.status.sessions.find((s) => s.profile === "reviewer");
 
 /** A merge slot `n` into `o/r#main`, owned by Ann; `over` sets what a case reads. */
 function slot(n: number, state: string, over: object = {}) {
@@ -109,7 +108,7 @@ function slot(n: number, state: string, over: object = {}) {
     position: null,
     pr: n + 100,
     repo: "o/r",
-    review: "",
+    self_review: null,
     session: "Ann",
     size: "medium",
     slot: n,
@@ -274,15 +273,15 @@ describe("the Roles & jobs page", () => {
             slot(9, "expired", { expires: "2027-01-15T07:50:30Z" }),
           ],
           scouts: [SLACK],
-          sessions: [...others, ORLA, REX],
+          sessions: [...others, ORLA],
         },
         null,
       ),
     );
     const groups = within(table())
-      .getAllByRole("button", { name: /^(Orchestrator|Reviewer|Scout)\s*\d$/u })
+      .getAllByRole("button", { name: /^(Orchestrator|Scout)\s*\d$/u })
       .map((b) => b.textContent?.replace(/\d/u, ""));
-    expect(groups).toEqual(["Orchestrator", "Reviewer", "Scout"]);
+    expect(groups).toEqual(["Orchestrator", "Scout"]);
     const orla = row("Orla");
     expect(within(orla).getByRole("link", { name: /Orla/u }).getAttribute("href")).toBe(
       "/sessions/Orla",
@@ -304,7 +303,7 @@ describe("the Roles & jobs page", () => {
             slot(452, "called", { expires: "2027-01-15T08:20:30Z", position: 1 }),
             slot(454, "preparing", { eta_minutes: 5, position: null, waiting: "its gate" }),
           ],
-          sessions: [...others, ORLA, REX],
+          sessions: [...others, ORLA],
         },
         null,
       ),
@@ -330,7 +329,7 @@ describe("the Roles & jobs page", () => {
           auto_merge_change:
             "The merge lanes were replaced by one option: auto-merge is now `ask` (a lane was on).",
           merge_slots: [slot(7, "ready", { base: "release", off_default: true, position: 1 })],
-          sessions: [...others, ORLA, REX],
+          sessions: [...others, ORLA],
         },
         null,
       ),
@@ -379,7 +378,7 @@ describe("the Roles & jobs page", () => {
             },
           ],
           scouts: [SLACK],
-          sessions: [...others, ORLA, REX],
+          sessions: [...others, ORLA],
         },
         null,
       ),
@@ -399,14 +398,14 @@ describe("the Roles & jobs page", () => {
     ).toHaveLength(1);
   });
 
-  it("says an orchestrator with no live slot is idle, a model it does not set is the workspace's, and a reviewer whose session is gone is stopped", () => {
+  it("says an orchestrator with no live slot is idle, a model it does not set is the workspace's", () => {
     renderRoles(
       snapshotOf({
         ...fixture,
         status: {
           ...fixture.status,
           merge_slots: [],
-          sessions: [...others, { ...ORLA, model: null }, REX],
+          sessions: [...others, { ...ORLA, model: null }],
         },
         table: {
           ...fixture.table,
@@ -417,61 +416,6 @@ describe("the Roles & jobs page", () => {
     const orla = row("Orla");
     expect(orla.textContent).toContain("idle, no merge slots");
     expect(orla.textContent).toContain("openai/gpt-6 · workspace");
-    const rex = row("Rex");
-    expect(within(rex).getByTitle("Stopped")).toBeTruthy();
-    expect(rex.textContent).toContain("idle, no review");
-    expect(within(rex).getByRole("link", { name: /Rex/u }).getAttribute("href")).toBe(
-      "/sessions/Rex",
-    );
-  });
-
-  it.each([
-    { doing: "reviewing o/r#12", name: "reviewing a request", state: "reviewing" },
-    {
-      doing: "reviewing o/r#12 for 7 min",
-      heldMinutes: 7,
-      name: "reviewing for a while",
-      state: "reviewing",
-    },
-    {
-      doing: "idle, no review",
-      name: "reviewing with no request named",
-      reviewing: "",
-      state: "reviewing",
-    },
-    {
-      doing: "idle, no review",
-      name: "reviewing with a null request",
-      reviewing: null,
-      state: "reviewing",
-    },
-    { doing: "idle, no review", name: "idle holding a stale request", state: "idle" },
-    {
-      doing: "idle, no review",
-      heldMinutes: null,
-      name: "idle with held minutes null, as status prints an idle reviewer",
-      reviewing: null,
-      state: "idle",
-    },
-  ])("says a reviewer $name: its doing reads$doing", ({ doing, reviewing, state, heldMinutes }) => {
-    renderRoles(
-      snapshotOf({
-        ...fixture,
-        status: {
-          ...fixture.status,
-          sessions: [
-            {
-              ...REX,
-              pane_gone: false,
-              reviewing: reviewing === undefined ? "o/r#12" : reviewing,
-              state,
-              held_minutes: heldMinutes ?? null,
-            },
-          ],
-        },
-      }),
-    );
-    expect(row("Rex").textContent).toContain(doing);
   });
 
   it("lists the watchers: their model, a summary, and a line per open ticket with its state, last success and error verbatim", () => {

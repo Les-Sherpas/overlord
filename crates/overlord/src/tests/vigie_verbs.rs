@@ -716,7 +716,7 @@ async fn the_to_do_tools_are_listed_only_while_vigie_is_on_and_only_to_the_main_
         "{off:?}"
     );
     assert!(off.contains(&"pin_add"));
-    for role in [Role::Builder, Role::Reviewer, Role::Orchestrator] {
+    for role in [Role::Builder, Role::Orchestrator] {
         for vigie in [true, false] {
             assert!(
                 seen(role, vigie)

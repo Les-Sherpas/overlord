@@ -1,4 +1,4 @@
-//! The reviewer pool's spawn and stop, and the boot retirement of legacy scout and triager rows: the home each
+//! The spawn and stop of the standing orchestrator and ticket sessions, and the boot retirement of legacy scout and triager rows: the home each
 //! opens, the child it starts and the rows it writes. Each case runs on `testdb()`, the fake
 //! session host on the world's socket behind `RpcHost` (the production backend), and a clock frozen at `T` whose sleep returns at once, as TS's `now` and `sleep` do.
 //!
@@ -18,12 +18,11 @@ use crate::caller::profile_in;
 use crate::cli::tools::{Role, for_role, tools};
 use crate::orchestrator::keep::spawn_standing;
 use crate::profile::Profile;
-use crate::reviewer::pool::spawn_reviewer;
 use crate::rpc::BoxFuture;
 use crate::rpc::fake::{FakeHost, FakeRpc};
 use crate::session_files::session::SessionModel;
 use crate::session_host::{ForegroundProcess, Home, Launch, RpcHost, SessionHost, SessionPane};
-use crate::store::sessions::{Session, by_instance};
+use crate::store::sessions::{Session, live_standing};
 use crate::store::tokens::{TokenOwner, token_owner};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::swarm::Swarm;
@@ -43,8 +42,6 @@ use serde_json::{Value, json};
 mod orchestrator_keep;
 mod placement_guard;
 mod placement_nodes;
-mod reviewer_restart;
-mod reviewers_pass;
 mod schedules;
 
 const KEY: &str = "/test/spawn";
@@ -294,8 +291,8 @@ impl Fx {
         self.db().conn().execute(sql, params).unwrap();
     }
 
-    fn special(&self, profile: Profile, instance: Option<&str>) -> Option<Session> {
-        by_instance(&self.db(), KEY, profile, instance).unwrap()
+    fn special(&self, profile: Profile) -> Option<Session> {
+        live_standing(&self.db(), KEY, profile).unwrap()
     }
 
     /// The label of the home the host holds for `pane`, or none.
@@ -325,111 +322,9 @@ impl Fx {
             })
             .collect()
     }
-
-    /// The `cron_changes` rows `cron add` and `cron rm` published: how many times either was called.
-    fn changes(&self) -> i64 {
-        self.count("SELECT COUNT(*) FROM cron_changes", [])
-    }
-}
-
-/// The first `{word}` placeholder left in a brief, if any.
-fn placeholder(text: &str) -> Option<&str> {
-    text.split('{').skip(1).find_map(|rest| {
-        let inner = &rest[..rest.find('}')?];
-        (!inner.is_empty() && inner.chars().all(|c| c.is_ascii_alphabetic() || c == '_'))
-            .then_some(inner)
-    })
-}
-
-// reviewer spawn
-
-#[tokio::test]
-async fn opens_a_home_per_slot_on_the_reviewer_brief_and_starts_it_as_the_newest_idle_no_session_no_cron()
- {
-    let fx = Fx::new();
-    let name = spawn_reviewer(&fx.swarm, KEY, "2", None).await.unwrap();
-
-    let row = fx.special(Profile::Reviewer, Some("2")).unwrap();
-    assert_eq!(row.name, name);
-    assert_eq!(
-        fx.label(row.home.as_deref().unwrap_or_default()).as_deref(),
-        Some("🔍 spawn garden · reviewer:2")
-    );
-    let brief = std::fs::read_to_string(row.brief.as_deref().unwrap_or_default()).unwrap();
-    assert!(
-        brief.contains(&format!("You are {name}, a reviewer of a swarm")),
-        "{brief}"
-    );
-    assert!(brief.contains("your slot `2`"), "{brief}");
-    assert_eq!(placeholder(&brief), None);
-    assert_eq!(fx.changes(), 0);
-    let idle: f64 = fx
-        .db()
-        .conn()
-        .query_row(
-            "SELECT idle_ts FROM sessions WHERE profile='reviewer' AND workspace=? AND instance='2'",
-            [KEY],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(idle, T);
-    assert_eq!(
-        fx.count(
-            "SELECT COUNT(*) FROM sessions WHERE workspace=? AND name=? AND profile='worker'",
-            [KEY, name.as_str()]
-        ),
-        0
-    );
-}
-
-const OLD_MODEL: &str = "openrouter/other/old-model";
-
-#[tokio::test]
-async fn a_slot_whose_recorded_pane_still_runs_is_refused_and_one_whose_pane_is_gone_starts_on_its_role_s_model()
- {
-    let fx = Fx::new();
-    let name = spawn_reviewer(&fx.swarm, KEY, "1", Some(OLD_MODEL))
-        .await
-        .unwrap();
-    let old = fx.special(Profile::Reviewer, Some("1")).unwrap();
-    let pane = old.pane.clone().unwrap();
-    assert_eq!(old.model.as_deref(), Some(OLD_MODEL));
-    let homes = fx.rpc.lock().unwrap().sessions.len();
-
-    let err = spawn_reviewer(&fx.swarm, KEY, "1", None).await.unwrap_err();
-    assert!(
-        err.message().contains(&format!(
-            "workspace {KEY} already has a live reviewer for 1 {name} in {pane}"
-        )),
-        "{}",
-        err.message()
-    );
-    let kept = fx.special(Profile::Reviewer, Some("1")).unwrap();
-    assert_eq!((kept.name, kept.pane), (name, Some(pane.clone())));
-    assert_eq!(fx.rpc.lock().unwrap().sessions.len(), homes);
-
-    fx.rpc.lock().unwrap().sessions.remove(&pane);
-    let again = spawn_reviewer(&fx.swarm, KEY, "1", None).await.unwrap();
-    let row = fx.special(Profile::Reviewer, Some("1")).unwrap();
-    assert_eq!(row.name, again);
-    assert_eq!(
-        row.model.as_deref(),
-        Some(MODEL),
-        "a new session starts on its role's model (the main session's here), not the replaced row's {OLD_MODEL}"
-    );
 }
 
 // the overlord tools a spawned child finds
-
-#[tokio::test]
-async fn a_spawned_reviewer_finds_the_reviewer_tools_as_its_child_starts() {
-    let fx = Fx::new();
-    spawn_reviewer(&fx.swarm, KEY, "1", None).await.unwrap();
-    let found = fx.sessions.mcp_at_start.lock().unwrap().clone();
-    let want = role_tools(&fx.world.env, Role::Reviewer);
-    assert!(want.contains("review_verdict"), "{want:?}");
-    assert_eq!(found, vec![want]);
-}
 
 #[tokio::test]
 async fn a_spawned_orchestrator_finds_the_orchestrator_tools_as_its_child_starts() {
@@ -621,19 +516,18 @@ async fn a_ticket_goes_only_to_a_session_of_its_own_profile() {
 // boot retirement of legacy rows
 
 /// At boot, every scout and triager row a release with those sessions left is retired the way a session is (its home
-/// closed, its brief deleted) and its row deleted; once, and the reviewers stay.
+/// closed, its brief deleted) and its row deleted; once.
 #[tokio::test]
-async fn the_boot_retires_every_legacy_scout_and_triager_once_and_leaves_the_reviewers() {
+async fn the_boot_retires_every_legacy_scout_and_triager_once() {
     let fx = Fx::new();
-    let reviewer = spawn_reviewer(&fx.swarm, KEY, "1", None).await.unwrap();
     let cwd = fx.world.root().join("repo").display().to_string();
     let brief = fx.world.root().join("old-owl.md");
     std::fs::write(&brief, "brief").unwrap();
     for (name, profile) in [("OldOwl", "scout"), ("OldTia", "triager")] {
         fx.swarm.host.open_home(&cwd, name, name).await.unwrap();
         fx.run(
-            "INSERT INTO sessions (workspace, name, profile, instance, pane, brief, created_ts)
-             VALUES (?1, ?2, ?3, NULL, ?2, ?4, ?5)",
+            "INSERT INTO sessions (workspace, name, profile, pane, brief, created_ts)
+             VALUES (?1, ?2, ?3, ?2, ?4, ?5)",
             rusqlite::params![KEY, name, profile, brief.display().to_string(), T],
         );
     }
@@ -650,13 +544,6 @@ async fn the_boot_retires_every_legacy_scout_and_triager_once_and_leaves_the_rev
             [KEY]
         ),
         0
-    );
-    assert_eq!(
-        fx.count(
-            "SELECT COUNT(*) FROM sessions WHERE workspace=? AND name=?",
-            [KEY, reviewer.as_str()]
-        ),
-        1
     );
     // Their homes are closed, so the host holds nothing to resume, and nothing was started for them.
     assert!(fx.label("OldOwl").is_none() && fx.label("OldTia").is_none());
@@ -688,8 +575,8 @@ async fn the_boot_drops_a_legacy_home_from_the_hosting_even_when_its_stop_fails(
         .await
         .unwrap();
     fx.run(
-        "INSERT INTO sessions (workspace, name, profile, instance, pane, created_ts)
-         VALUES (?1, 'OldOwl', 'scout', NULL, 'OldOwl', ?2)",
+        "INSERT INTO sessions (workspace, name, profile, pane, created_ts)
+         VALUES (?1, 'OldOwl', 'scout', 'OldOwl', ?2)",
         rusqlite::params![KEY, T],
     );
     *fx.sessions.refuse_stop.lock().unwrap() = Some("OldOwl did not exit".to_owned());

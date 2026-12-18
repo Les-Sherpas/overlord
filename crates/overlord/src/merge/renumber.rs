@@ -3,8 +3,7 @@
 //! per head ([`RENUMBER_ASKED`]) to rebase the branch on its base, renumber the pull request's own entries after the
 //! base's last one, run the repository's check and push one fix-up commit, the one push the guard lets the orchestrator
 //! make (`guard::facts`, `renumber_push`, [`renumber_push_allowed`]). The head that push makes is adopted as the landing
-//! head ([`adopt_renumber`], [`RENUMBERED`]); its review is asked (a delta review of what changed since the approved
-//! head) and the land merges it only once that review approved it and its checks are green.
+//! head ([`adopt_renumber`], [`RENUMBERED`]), and the land merges it once its checks are green.
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -12,7 +11,7 @@ use rusqlite::{OptionalExtension as _, params};
 
 use super::sequenced::Collision;
 use super::slots::{
-    CalledChange, Slot, SlotState, change_called, event, event_since, restarted_deadline,
+    CalledChange, Slot, SlotState, change_called, event, restarted_deadline,
     tell_orchestrator,
 };
 use crate::sha::short;
@@ -70,24 +69,9 @@ pub fn renumber_push_allowed(
     Ok(found.is_some())
 }
 
-/// Whether called `slot`'s head is the orchestrator's renumber fix-up, adopted during its current call.
-pub fn renumbered_head(db: &Db, slot: &Slot) -> Result<bool, Error> {
-    Ok(slot.state == SlotState::Called
-        && event_since(
-            db,
-            &slot.workspace,
-            slot.slot_no,
-            RENUMBERED,
-            Some(&slot.head_sha),
-            slot.called_ts.unwrap_or(f64::MAX),
-        )?
-        .is_some())
-}
-
 /// Adopt `github_head` as called `slot`'s head when it is the orchestrator's renumber fix-up: the orchestrator was
-/// asked during this call to renumber `slot`'s head, and the branch moved. The call's deadline restarts, the old head's
-/// reviewer goes (the fix-up's review is asked anew: a delta review once an earlier head was approved), and the land
-/// waits for that review ([`super::land::decide`]). True when adopted.
+/// asked during this call to renumber `slot`'s head, and the branch moved. The call's deadline restarts, and the land
+/// merges the fix-up once its checks are green ([`super::land::decide`]). True when adopted.
 pub fn adopt_renumber(db: &Db, slot: &Slot, github_head: &str, now: f64) -> Result<bool, Error> {
     if slot.state != SlotState::Called
         || github_head == slot.head_sha
@@ -98,7 +82,7 @@ pub fn adopt_renumber(db: &Db, slot: &Slot, github_head: &str, now: f64) -> Resu
     }
     let expires = restarted_deadline(db, slot, now)?;
     let note = format!(
-        "landing: renumbered onto {} as {}, waiting for its review",
+        "landing: renumbered onto {} as {}, waiting for its checks",
         slot.base,
         short(github_head)
     );
@@ -136,8 +120,8 @@ pub fn renumber_body(slot: &Slot, branch: &str, c: &Collision) -> String {
          entries after {base}'s last one, in whatever numbering that path uses. Run the repository's check for it \
          (through `run_process`), commit the renumber as one commit, and push it with `git push \
          --force-with-lease={branch}:{head} origin HEAD:{branch}`: while this renumber is asked, the guard lets you push \
-         to `{branch}` of {repo} and nowhere else, never a plain `--force`. Overlord adopts the new head, asks its \
-         review and lands it once that review approves it and its checks are green. A renumber you cannot make: \
+         to `{branch}` of {repo} and nowhere else, never a plain `--force`. Overlord adopts the new head and lands it \
+         once its checks are green. A renumber you cannot make: \
          `merge_revoke` (`slot` {slot_no}, `reason` what blocks it); its session then fixes it.",
         label = slot.label(),
         name = slot.name(),

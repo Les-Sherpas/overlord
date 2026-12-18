@@ -34,7 +34,7 @@ export function roleNames(roles: readonly RoleV1[]): Readonly<Partial<Record<Pro
   return Object.fromEntries(roles.map((r) => [r.role, roleName(r)]));
 }
 
-/** `roles` named in reading order: `Main session · Session · Reviewer`. */
+/** `roles` named in reading order: `Main session · Session · Orchestrator`. */
 export function namedRoles(
   roles: readonly Profile[],
   titles: Readonly<Partial<Record<Profile, string>>>,
@@ -227,7 +227,6 @@ const PROFILES: readonly Profile[] = [
   "lead",
   "worker",
   "documentalist",
-  "reviewer",
   "orchestrator",
 ];
 

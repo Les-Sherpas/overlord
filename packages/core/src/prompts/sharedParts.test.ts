@@ -43,9 +43,9 @@ describe("a stack a role's include or exclude writes", () => {
   });
 
   it("places a new shared part in each role picked, in the roles' order, from the stacks given", () => {
-    expect(sharedPositions(ROLES.roles, ["reviewer", "lead"], "beforeOwn")).toEqual([
+    expect(sharedPositions(ROLES.roles, ["orchestrator", "lead"], "beforeOwn")).toEqual([
       { position: 3, role: "lead" },
-      { position: sharedPosition(stackOf("reviewer"), "beforeOwn"), role: "reviewer" },
+      { position: sharedPosition(stackOf("orchestrator"), "beforeOwn"), role: "orchestrator" },
     ]);
     expect(sharedPositions(ROLES.roles, ["lead"], "last")).toEqual([{ position: 5, role: "lead" }]);
     expect(sharedPositions(ROLES.roles, [], "last")).toEqual([]);

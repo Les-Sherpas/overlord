@@ -48,7 +48,7 @@ export const Fallback: Story = {
   args: { status: statusOf("fallback: Groq, naming proxyd's short reasons") },
 };
 
-/** Every case of Mimic's golden file, named, as a reviewer compares them. */
+/** Every case of Mimic's golden file, named, as a maintainer compares them. */
 export const AllCases: Story = {
   render: ({ now }) => (
     <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-(length:--text-sm)">

@@ -229,12 +229,12 @@ mod tests {
         let db = workspace(Some("mimic/claude-opus-5-5:medium"));
         set(
             &db,
-            Profile::Reviewer,
+            Profile::Worker,
             Some("mimic/claude-sonnet-5-5"),
             Some(ThinkingLevel::High),
         );
         assert_eq!(
-            launch_model(&db, KEY, Profile::Reviewer)
+            launch_model(&db, KEY, Profile::Worker)
                 .unwrap()
                 .as_deref(),
             Some("mimic/claude-sonnet-5-5:high")

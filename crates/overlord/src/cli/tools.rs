@@ -31,16 +31,13 @@ impl Role {
                 "These tools are your overlord verbs, the main session's: dispatch tickets, pin what the user will need, run the sessions, read the board. Call them; never run `overlord` in a shell. A decision you take goes in a Keep in mind note (`pin_add` without `doc`), never into a question to the user. A refusal's text says why and what to do instead."
             }
             Role::Builder => {
-                "These tools are your overlord verbs: your ticket's notes, title, waits and close, your merge slot (`merge_order` as soon as you know you will open a pull request, `merge_attach`, `merge_update`, `merge_cancel`). Call them; never run `overlord` in a shell. A refusal's text says why and what to do instead."
+                "These tools are your overlord verbs: your ticket's notes, title, waits and close, your merge slot (`merge_order` as soon as you know you will open a pull request, `merge_attach`, `merge_review` once you self-reviewed your head, `merge_update`, `merge_cancel`). Call them; never run `overlord` in a shell. A refusal's text says why and what to do instead."
             }
             Role::Documentalist => {
                 "These tools are your overlord verbs: your ticket's notes, title, waits and close, and the workspace's memory. You have no merge slot and no delivery tools: your ticket has no pull request. Call them; never run `overlord` in a shell. A refusal's text says why and what to do instead."
             }
-            Role::Reviewer => {
-                "These tools are your overlord verbs, a pool reviewer's: the ticket and merge slot reads, and `review_verdict`. Call them; never run `overlord` in a shell. A refusal's text says why."
-            }
             Role::Orchestrator => {
-                "These tools are your overlord verbs, the merge orchestrator's: the merge slots (`merge_plan`, `merge_status`, `merge_call`, `merge_extend`, `merge_revoke`, `merge_waive`, `merge_train_declare`, `merge_train_add`, `merge_train_drop`, `merge_train_end`), the reviews and the board's reads. Call them; never run `overlord` in a shell, never merge, push or edit code. A refusal's text says why."
+                "These tools are your overlord verbs, the merge orchestrator's: the merge slots (`merge_plan`, `merge_status`, `merge_call`, `merge_extend`, `merge_revoke`, `merge_waive`, `merge_train_declare`, `merge_train_add`, `merge_train_drop`, `merge_train_end`) and the board's reads. Call them; never run `overlord` in a shell, never merge, push or edit code. A refusal's text says why."
             }
         }
     }
@@ -52,12 +49,7 @@ const BUILDER_MAIN: &[Role] = &[Role::Builder, Role::Main];
 /// The verbs of a session's ticket: its record, waits and close. The documentalist's ticket has no pull request, so the
 /// merge verbs stay the builder's.
 const TICKET_SESSIONS: &[Role] = &[Role::Builder, Role::Documentalist, Role::Main];
-const REVIEW_READS: &[Role] = &[
-    Role::Builder,
-    Role::Reviewer,
-    Role::Main,
-    Role::Orchestrator,
-];
+const SLOT_READS: &[Role] = &[Role::Builder, Role::Main, Role::Orchestrator];
 const BOARD_READS: &[Role] = &[Role::Main, Role::Orchestrator];
 const ORCHESTRATOR: &[Role] = &[Role::Orchestrator];
 const REVOKERS: &[Role] = &[Role::Orchestrator, Role::Main];
@@ -181,17 +173,18 @@ const TABLE: &[Entry] = &[
     shaped("merge order", BUILDER_MAIN, &[], &["repo"]),
     entry("merge attach", BUILDER_MAIN),
     entry("merge update", BUILDER_MAIN),
+    entry("merge review", BUILDER_MAIN),
     entry("merge cancel", BUILDER_MAIN),
     entry("merge admin ask", MAIN),
     entry("merge admin request", BUILDER_MAIN),
     entry("merge admin revoke", BUILDER_MAIN),
-    entry("merge admin status", REVIEW_READS),
+    entry("merge admin status", SLOT_READS),
     entry("merge push ask", MAIN),
     entry("merge push request", BUILDER_MAIN),
     entry("merge push revoke", BUILDER_MAIN),
-    entry("merge push status", REVIEW_READS),
-    entry("merge status", REVIEW_READS),
-    entry("merge plan", REVIEW_READS),
+    entry("merge push status", SLOT_READS),
+    entry("merge status", SLOT_READS),
+    entry("merge plan", SLOT_READS),
     entry("merge call", ORCHESTRATOR),
     entry("merge approve", MAIN),
     entry("merge allow-mass-deletion", MAIN),
@@ -202,8 +195,6 @@ const TABLE: &[Entry] = &[
     entry("merge train end", TRAIN_EDITORS),
     entry("merge train add", TRAIN_EDITORS),
     entry("merge train drop", TRAIN_EDITORS),
-    entry("reviewer show", REVIEW_READS),
-    entry("review verdict", &[Role::Reviewer]),
     // Todos, on Vigie.
     vigie(
         "todo list",
@@ -1143,7 +1134,8 @@ mod tests {
         assert!(names(Role::Orchestrator).contains(&"merge_waive".to_owned()));
         assert!(!names(Role::Builder).contains(&"merge_waive".to_owned()));
         assert!(!names(Role::Orchestrator).contains(&"merge_order".to_owned()));
-        assert!(names(Role::Reviewer).contains(&"review_verdict".to_owned()));
+        assert!(names(Role::Builder).contains(&"merge_review".to_owned()));
+        assert!(!names(Role::Orchestrator).contains(&"merge_review".to_owned()));
         for schedule in [
             "schedule_list",
             "schedule_add",
@@ -1163,11 +1155,10 @@ mod tests {
                 "{schedule}"
             );
         }
-        assert!(!names(Role::Main).contains(&"review_verdict".to_owned()));
     }
 
     /// The documentalist's ticket has no pull request: it keeps the ticket's record, waits and close and the memory, and
-    /// holds no merge verb or other delivery tool, nor any of the main session's, the orchestrator's or the reviewer's.
+    /// holds no merge verb or other delivery tool, nor any of the main session's or the orchestrator's.
     #[test]
     fn a_documentalist_holds_its_ticket_verbs_and_no_delivery_verb() {
         let tools = all();
@@ -1191,6 +1182,7 @@ mod tests {
             "merge_order",
             "merge_attach",
             "merge_update",
+            "merge_review",
             "merge_cancel",
             "merge_admin_request",
             "merge_admin_revoke",
@@ -1198,8 +1190,6 @@ mod tests {
             "merge_plan",
             "merge_call",
             "merge_train_declare",
-            "review_verdict",
-            "reviewer_show",
             "dispatch",
             "pin_add",
         ] {

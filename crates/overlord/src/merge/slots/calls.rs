@@ -1,9 +1,10 @@
-//! The call: who may make it, what holds it (dependencies, review, `merge.auto-merge`, the base's other calls, shared changes) and how it is recorded.
+//! The call: who may make it, what holds it (dependencies, `merge.auto-merge`, the base's other calls, shared changes)
+//! and how it is recorded. A slot is `ready` only with a self-review on its head (`slots::refresh`), so a call checks
+//! no review itself.
 
-use super::reviews::{ReviewState, review_gate, review_label, review_state};
 use super::rows::{Slot, SlotState, event, event_kind, json_list, slot_of_no, slots_where};
 use super::transitions::{live_or_refused, minutes_to_seconds};
-use crate::merge::facts::{AsyncReview, HeadFacts, head_facts};
+use crate::merge::facts::{HeadFacts, head_facts};
 use crate::merge::policy::{AutoMerge, auto_merge, deploys};
 use crate::sha::short;
 use overlord_core::Error;
@@ -38,10 +39,9 @@ pub struct Call<'a> {
 }
 
 /// Call a `ready` slot: overlord lands it ([`crate::merge::land`]) until `expires_ts`. Refused for a slot that is not ready, `merge.auto-merge`
-/// being `no` (or `ask` while the user has not approved the slot), a head that is no longer the PR's, a review that
-/// neither approved that head nor lets it merge first (a low-risk head), a dependency that has not merged, a slot of the
-/// same base already called whose files this one's share, a slot riding a merge train, and a slot the calling session
-/// holds itself.
+/// being `no` (or `ask` while the user has not approved the slot), a head that is no longer the PR's, a dependency that
+/// has not merged, a slot of the same base already called whose files this one's share, a slot riding a merge train,
+/// and a slot the calling session holds itself.
 pub fn call(db: &Db, key: &str, c: &Call<'_>, now: f64) -> Result<Slot, Error> {
     db.tx(|_| call_in(db, key, c, now))
 }
@@ -58,50 +58,29 @@ fn call_in(db: &Db, key: &str, c: &Call<'_>, now: f64) -> Result<Slot, Error> {
             short(c.current_head)
         )));
     }
-    let before_review = review_passed(db, key, &s)?;
     base_disjoint(db, key, &s, c.depends)?;
     dependencies_merged(db, key, &s)?;
-    record_call(db, key, s, c.ttl_minutes, before_review, now)
+    record_call(db, key, s, c.ttl_minutes, now)
 }
 
 /// The slot called at `now` for `ttl_minutes`, with its `called` event.
-fn record_call(
-    db: &Db,
-    key: &str,
-    s: Slot,
-    ttl_minutes: i64,
-    async_review: bool,
-    now: f64,
-) -> Result<Slot, Error> {
+fn record_call(db: &Db, key: &str, s: Slot, ttl_minutes: i64, now: f64) -> Result<Slot, Error> {
     let expires = now + minutes_to_seconds(ttl_minutes)?;
     db.conn().execute(
-        "UPDATE merge_slot SET state=?6, called_ts=?1, expires_ts=?2, note=NULL, phase_ts=?1, updated_ts=?1,
-                async_review=?5, async_settled_ts=NULL, call_ttl_minutes=?7
+        "UPDATE merge_slot SET state=?5, called_ts=?1, expires_ts=?2, note=NULL, phase_ts=?1, updated_ts=?1,
+                call_ttl_minutes=?6
          WHERE workspace=?3 AND slot_no=?4",
         params![
             now,
             expires,
             key,
             s.slot_no,
-            async_review,
             SlotState::Called.as_str(),
             ttl_minutes
         ],
     )?;
     event(db, key, s.slot_no, now, event_kind::CALLED, &s.head_sha)?;
-    if async_review {
-        event(
-            db,
-            key,
-            s.slot_no,
-            now,
-            event_kind::CALLED_BEFORE_REVIEW,
-            &s.head_sha,
-        )?;
-    }
     Ok(Slot {
-        async_review,
-        async_settled_ts: None,
         state: SlotState::Called,
         called_ts: Some(now),
         expires_ts: Some(expires),
@@ -336,40 +315,6 @@ pub fn deploy_effect(db: &Db, key: &str, slot: &Slot) -> Result<&'static str, Er
     } else {
         "no deploy listed for it"
     })
-}
-
-/// Whether the slot's review passes: the head is approved (`false`), or its verdict is
-/// still pending on a low-risk head that merges before it (`true`).
-fn review_passed(db: &Db, key: &str, slot: &Slot) -> Result<bool, Error> {
-    let gate = review_gate(db, key, &slot.repo)?;
-    match review_state(db, key, slot, gate)? {
-        ReviewState::Approved => Ok(false),
-        ReviewState::Changes => Err(Error::refused(format!(
-            "slot {}: its review found changes on {}",
-            slot.label(),
-            short(&slot.head_sha)
-        ))),
-        ReviewState::Pending if low_risk_head(db, key, slot)? => Ok(true),
-        ReviewState::Pending => Err(Error::refused(format!(
-            "slot {}: no approving verdict on {} yet ({})",
-            slot.label(),
-            short(&slot.head_sha),
-            review_label(db, key, slot, gate)?
-        ))),
-    }
-}
-
-/// Whether the slot's head may merge before its verdict: its repository is covered by `merge.async_review.*`, it
-/// deploys nothing, and what the head changes is low-risk. A head whose changes were never read is not.
-pub fn low_risk_head(db: &Db, key: &str, slot: &Slot) -> Result<bool, Error> {
-    let (Some(pr), false) = (slot.pr, deploys(db, key, &slot.repo)?) else {
-        return Ok(false);
-    };
-    let policy = AsyncReview::load(db, key)?;
-    if !policy.covers(&slot.repo, false) {
-        return Ok(false);
-    }
-    Ok(head_facts(db, key, &slot.repo, pr, &slot.head_sha)?.is_some_and(|f| policy.low_risk(&f)))
 }
 
 /// The called slots of one base change disjoint files, so each rebases onto what the others leave and none conflicts

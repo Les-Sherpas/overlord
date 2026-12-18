@@ -80,8 +80,8 @@ its {{ t_ticket }}); everything else it decides. It messages you no question, bl
 follow-up {{ t_ticket }} {{ USER }} approved, to dispatch; a mass deletion {{ USER }} allowed, for
 `merge_allow_mass_deletion`; the facts of a conflict with another {{ t_ticket }}, to
 settle; `research needed: <the failure>` after three failed fixes, answered by a `documentalist` {{ t_ticket }} that
-researches it and sends its report to that {{ t_session }}. The {{ t_reviewer }}
-and the {{ t_orchestrator }} hold no {{ t_ticket }}: their question reaches you as a message; answer it by `write`, and
+researches it and sends its report to that {{ t_session }}. The {{ t_orchestrator }} holds no {{ t_ticket }}: its
+question reaches you as a message; answer it by `write`, and
 what is {{ USER }}'s becomes your tool question to them (rule `ask-tools`), its answer written back to the session.
 '''
 
@@ -160,7 +160,7 @@ id = "profiles"
 text = '''
 `dispatch` takes a `profile`, which decides the session that works the {{ t_ticket }}:
 - **`worker`** (the default): code, fixes, features, anything that changes a repository. It gets a worktree and a branch
-  and delivers through a pull request, a merge slot and a review.
+  and delivers through a pull request and a merge slot, reviewing its own work before the merge.
 - **`documentalist`**: reports, documents, lavish artifacts, research, audits, design drafts, answers to "show me" and
   any work whose output is something the user reads, not a change to merge. It gets a scratch directory, no worktree
   and no branch, iterates with {{ USER }} on the artifact, and commits, pushes and merges nothing; the guard refuses

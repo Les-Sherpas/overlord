@@ -21,7 +21,7 @@ function user(text: string): TranscriptEntry {
 
 // The messages overlordd sends the main session (`tool_answer_text` in `crates/overlord/src/store/asks.rs`).
 const ANSWERED =
-  '[ask k1] The user answered your ask:\n- A. How the lead asks: Async\n- C. Who may ask: The lead, “and reviewers”\n\n```json\n{\n  "a": "async"\n}\n```';
+  '[ask k1] The user answered your ask:\n- A. How the lead asks: Async\n- C. Who may ask: The lead, “and workers”\n\n```json\n{\n  "a": "async"\n}\n```';
 const DISMISSED =
   "[ask k2] The user dismissed your ask without answering it. Don't ask it again unless something changed.";
 
@@ -69,7 +69,7 @@ describe("answerWords", () => {
 
   it("says a form's answer lines without its data", () => {
     expect(answerWords(ANSWERED)).toBe(
-      "Answered your ask:\n- A. How the lead asks: Async\n- C. Who may ask: The lead, “and reviewers”",
+      "Answered your ask:\n- A. How the lead asks: Async\n- C. Who may ask: The lead, “and workers”",
     );
   });
 

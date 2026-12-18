@@ -111,7 +111,6 @@ pub async fn spawn_ticket_session(
         s,
         |name| LaunchOptions {
             profile: LaunchProfile::Session(profile),
-            instance: None,
             key: key.to_owned(),
             name: name.to_owned(),
             label: session_label(profile, &workspace.workspace, name),

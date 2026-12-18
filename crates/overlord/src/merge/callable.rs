@@ -1,15 +1,15 @@
 //! A slot the orchestrator can call now tells it so. The orchestrator acts on notices, and marking a slot ready sends
 //! none, so the slots pass ([`super::pass`]) runs [`tell_callable`] after each workspace's settles: a slot is callable
 //! when the plan lists it callable ([`plan`]: ready, `merge.auto-merge` not `no`, its dependencies merged, no ready or called slot
-//! of its base ahead of it touching its areas), its review lets it merge (approved, or a low-risk head
-//! that merges before its verdict), and the checks on its head that gate a call ([`super::gh::call_checks`], less the
+//! of its base ahead of it touching its areas; a slot is ready only with a self-review on its head), and the checks on
+//! its head that gate a call ([`super::gh::call_checks`], less the
 //! `merge.ignored-checks` patterns) pass or are none, as GitHub read them this round on the head it holds.
 //!
 //! Each step happens once per (slot, head), logged in `merge_event` with the head as detail once its notice reached the
 //! orchestrator or, failing it, the main session, so a restart repeats none, a notice nobody took is sent again next
 //! round, and a head that moves starts them over:
 //! - [`TOLD`]: the orchestrator hears "slot N is ready to call" the first round the slot is callable on that head,
-//!   whether it was ready first and its review or checks caught up, or the other way round;
+//!   whether it was ready first and its checks caught up, or the other way round;
 //! - [`NUDGED`]: still uncalled `merge.callable-nudge-seconds` later while its base holds no call, the orchestrator is
 //!   nudged;
 //! - [`PINNED`]: still uncalled `merge.callable-pin-seconds` later, a Keep in mind pin (source [`PIN_SOURCE_PREFIX`]`<slot>`)
@@ -29,8 +29,8 @@ use rusqlite::{OptionalExtension as _, params};
 
 use super::policy::{AutoMerge, auto_merge};
 use super::slots::{
-    ReviewState, Slot, SlotState, approved, deploy_effect, event, event_logged, low_risk_head,
-    minutes, plan, review_gate, review_state, slot_of_no, tell_orchestrator,
+    Slot, SlotState, approved, deploy_effect, event, event_logged, minutes, plan, slot_of_no,
+    tell_orchestrator,
 };
 use crate::config::stored::{
     CALLABLE_NUDGE_SECONDS, CALLABLE_NUDGE_SETTING, CALLABLE_PIN_SECONDS, CALLABLE_PIN_SETTING,
@@ -106,7 +106,7 @@ pub async fn tell_callable(
             return;
         }
     };
-    let planned = plan(&s.db(), key, now);
+    let planned = plan(&s.db(), key);
     let callable = match planned {
         Ok(plan) => plan.callable,
         Err(e) => {
@@ -159,10 +159,7 @@ async fn tell_one(
         PrChecks::None => "no checks",
         PrChecks::Pending | PrChecks::Fail => return Ok(false),
     };
-    let Some(review) = review_lets_merge(&s.db(), key, &t)? else {
-        return Ok(false);
-    };
-    let why = format!("{review}, {green} on {}", short(&t.head_sha));
+    let why = format!("{green} on {}", short(&t.head_sha));
     if awaiting {
         return ask_user(s, &t, &why, now).await;
     }
@@ -252,18 +249,6 @@ fn ask_pin(slot: &Slot, why: &str, effect: &str) -> PinInput {
         expires_in: None,
         doc: None,
     }
-}
-
-/// Why the slot's review lets it merge now, for the notice; `None` while it does not.
-fn review_lets_merge(db: &Db, key: &str, slot: &Slot) -> Result<Option<&'static str>, Error> {
-    let gate = review_gate(db, key, &slot.repo)?;
-    Ok(match review_state(db, key, slot, gate)? {
-        ReviewState::Approved => Some("approved"),
-        ReviewState::Pending if low_risk_head(db, key, slot)? => {
-            Some("low-risk, so it merges before its review")
-        }
-        ReviewState::Pending | ReviewState::Changes => None,
-    })
 }
 
 /// Tell the orchestrator `body`, else the main session; true once one of them took it. A failure is logged.

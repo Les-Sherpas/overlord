@@ -216,7 +216,7 @@ const CROWDED: ProcessesView = {
       cwd: "/test/workspace/.worktrees/flimsy-carson/web",
       id: "r2",
       load: "medium",
-      session: "reviewer-fix-login",
+      session: "worker-fix-login",
       since: NOW - 95_000,
       ticket: {
         id: "LOGIN",

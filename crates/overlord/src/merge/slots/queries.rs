@@ -67,16 +67,20 @@ macro_rules! ticket_slot_event_sql {
 }
 pub(crate) use ticket_slot_event_sql;
 
-/// A slot of ticket `s` holds an `approved` verdict on its attached head.
-macro_rules! ticket_slot_approved_sql {
+/// A slot of ticket `s` holds a self-review of its attached head that left no finding open: the newest one recorded on
+/// that head.
+macro_rules! ticket_slot_self_reviewed_sql {
     () => {
-        "EXISTS (SELECT 1 FROM merge_slot q JOIN merge_reviews r
+        "EXISTS (SELECT 1 FROM merge_slot q JOIN merge_self_reviews r
                                ON r.workspace=q.workspace AND r.repo=q.repo
                               AND r.pr=q.pr AND r.sha=q.head_sha
-                              WHERE q.workspace=s.workspace AND q.slug=s.slug AND r.verdict='approved')"
+                              WHERE q.workspace=s.workspace AND q.slug=s.slug AND r.findings=0
+                                AND NOT EXISTS (SELECT 1 FROM merge_self_reviews n
+                                                 WHERE n.workspace=r.workspace AND n.repo=r.repo AND n.pr=r.pr
+                                                   AND n.sha=r.sha AND (n.ts>r.ts OR (n.ts=r.ts AND n.id>r.id))))"
     };
 }
-pub(crate) use ticket_slot_approved_sql;
+pub(crate) use ticket_slot_self_reviewed_sql;
 
 /// A slot of ticket `s` has a pull request attached.
 macro_rules! ticket_slot_pr_sql {
@@ -128,16 +132,14 @@ pub fn ticket_called_or_ready_slot_sql() -> String {
 }
 
 /// One row per ticket of workspace `?1` holding a ready or called slot: its newest such slot (`m`) as `slug`,
-/// `updated_ts`, `head_sha`, `state`, `note`, `slot_no`, and `progress_ts`, the slot's newest merge event (a review
-/// asked or answered, a call, a new head), its ticket's newest closed review request or its order. With one MAX, SQLite
-/// takes the bare columns from the row holding it: a slug's newest slot. A `SELECT` for a CTE.
+/// `updated_ts`, `head_sha`, `state`, `note`, `slot_no`, and `progress_ts`, the slot's newest merge event (a
+/// self-review, a call, a new head) or its order. With one MAX, SQLite takes the bare columns from the row holding it: a
+/// slug's newest slot. A `SELECT` for a CTE.
 pub fn ready_slot_progress_sql() -> String {
     format!(
         "SELECT m.slug, MAX(m.updated_ts) AS updated_ts, m.head_sha, m.state, m.note, m.slot_no,
                   MAX(m.ordered_ts, COALESCE((SELECT MAX(e.ts) FROM merge_event e
-                    WHERE e.workspace=m.workspace AND e.slot_no=m.slot_no), 0),
-                    COALESCE((SELECT MAX(v.closed_ts) FROM review_requests v
-                      WHERE v.workspace=m.workspace AND v.slug=m.slug AND v.state='closed'), 0)) AS progress_ts
+                    WHERE e.workspace=m.workspace AND e.slot_no=m.slot_no), 0)) AS progress_ts
              FROM merge_slot m
             WHERE m.workspace=?1 AND m.state IN {}
             GROUP BY m.slug",

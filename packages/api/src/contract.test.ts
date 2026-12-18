@@ -31,7 +31,7 @@ describe("the generated answer schemas", () => {
 
 /** The Prompts API (Settings → Roles): its answers and its tagged unions, as overlordd's in-process tests see them. */
 describe("the prompts contract", () => {
-  const confirm = { revision: 0, roles: ["worker", "reviewer"] };
+  const confirm = { revision: 0, roles: ["worker", "orchestrator"] };
 
   it("takes a preview's blast radius with the confirm its write restates", () => {
     const answer = {

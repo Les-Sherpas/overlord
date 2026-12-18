@@ -5,7 +5,7 @@ import { ActionCard } from "./ActionCard";
 const UNSTYLED = `<h2>Tasks panel v2</h2>
 <p>The panel lists every open task with its <a href="#pr">pull request</a> and its <code>merge</code> slot. <small>Built from main at 1a2b3c4.</small></p>
 <blockquote>Loup: the board must say who has to move, not only what is red.</blockquote>
-<ul><li>Columns: task, slot, review, CI</li><li>Sorted by who acts next</li></ul>
+<ul><li>Columns: task, slot, self-review, CI</li><li>Sorted by who acts next</li></ul>
 <ol><li>Install the plugin</li><li>Open the dock tab</li></ol>
 <table><tr><th>Task</th><th>Slot</th><th>State</th></tr><tr><td>card-body-theme</td><td>#757</td><td>preparing</td></tr><tr><td>tasks-panel</td><td>#751</td><td>ready</td></tr></table>
 <h3>Install</h3>

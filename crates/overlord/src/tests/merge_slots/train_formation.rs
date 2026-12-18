@@ -158,9 +158,8 @@ fn a_train_is_declared_from_ordered_slots_and_its_drivers_attach_of_a_carries_pu
     );
     let carries = s.board()[2]["carries"].clone();
     assert_eq!(carries, json!([10, 11]));
-    // Only the train's own slot is called, once its gate is green and its one review approved.
+    // Only the train's own slot is called, once its gate is green and its head self-reviewed.
     assert_eq!(s.update(train_slot, &["--ready"]).code, 0);
-    assert_eq!(s.approve_pr(MAIN, 20, HEAD20).code, 0);
     assert!(s.call(1).error().contains("rides a merge train"));
     let called = s.call(train_slot);
     assert_eq!(called.code, 0, "{}{}", called.out, called.err);
@@ -172,7 +171,6 @@ fn when_a_train_merges_every_slot_it_carried_is_merged_in_train_with_the_commit_
     let id = s.declared_from_ordered_slots();
     let train_slot = s.train_slot_adopting_the_declaration();
     assert_eq!(s.update(train_slot, &["--ready"]).code, 0);
-    assert_eq!(s.approve_pr(MAIN, 20, HEAD20).code, 0);
     assert_eq!(s.call(train_slot).code, 0);
 
     // GitHub shows the train's pull request merged as commit `c0ffee`: the pass settles the train, then what it carried.
@@ -518,7 +516,6 @@ fn a_train_s_own_slot_never_waits_on_the_slots_it_carries_and_is_called_once_rea
     );
 
     assert_eq!(s.update(train_slot, &["--ready"]).code, 0);
-    assert_eq!(s.approve_pr(MAIN, 20, HEAD20).code, 0);
     let plan = s
         .run_as(None, &["merge", "plan", "--project", KEY, "--json"])
         .json();
@@ -541,7 +538,6 @@ fn a_dependency_on_a_slot_its_own_train_carries_never_holds_the_train_back() {
         )
         .unwrap();
     assert_eq!(s.update(train_slot, &["--ready"]).code, 0);
-    assert_eq!(s.approve_pr(MAIN, 20, HEAD20).code, 0);
     let plan = s
         .run_as(None, &["merge", "plan", "--project", KEY, "--json"])
         .json();
@@ -592,7 +588,6 @@ fn a_slot_cannot_depend_on_a_carried_slot_and_may_once_the_train_merged() {
     s.pr_body(REPO, 30, "OPEN", "main", HEAD3, "Ticket: fix-two\n");
     assert_eq!(s.attach(later, 30).code, 0);
     assert_eq!(s.update(later, &["--ready"]).code, 0);
-    assert_eq!(s.approve_pr(MAIN, 30, HEAD3).code, 0);
     let called = s.call(later);
     assert_eq!(called.code, 0, "{}{}", called.out, called.err);
 }

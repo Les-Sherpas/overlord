@@ -148,32 +148,19 @@ function MergeCard({ card, mix }: { readonly card: DashboardCard; readonly mix: 
     { count: mix.preparing, label: "preparing", tone: "subtle" },
   ];
   const queued = mix.merging + mix.ready + mix.preparing;
-  const reviews = mix.reviews ?? 0;
-  const reviewWords = reviews === 1 ? "review waits" : "reviews wait";
   return (
     <Card card={card} title="Merge queue">
-      {queued + mix.merged === 0 ? (
-        <StatLine count={reviews}>{reviewWords} for a reviewer</StatLine>
-      ) : (
-        <>
-          <StatLine count={queued}>
-            in the queue
-            {mix.merged === 0 ? null : (
-              <>
-                {" · "}
-                <StatValue>{mix.merged}</StatValue> merged
-              </>
-            )}
-          </StatLine>
-          <SplitBar parts={parts} />
-          <Legend parts={parts} />
-          {reviews === 0 ? null : (
-            <StatLine>
-              <StatValue>{reviews}</StatValue> {reviewWords} for a reviewer
-            </StatLine>
-          )}
-        </>
-      )}
+      <StatLine count={queued}>
+        in the queue
+        {mix.merged === 0 ? null : (
+          <>
+            {" · "}
+            <StatValue>{mix.merged}</StatValue> merged
+          </>
+        )}
+      </StatLine>
+      <SplitBar parts={parts} />
+      <Legend parts={parts} />
     </Card>
   );
 }

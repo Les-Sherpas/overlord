@@ -1,8 +1,7 @@
 //! A slot as JSON and as a text line.
 
-use super::calls::low_risk_head;
-use super::reviews::{review_gate, review_label};
 use super::rows::{Slot, SlotState};
+use super::self_review::{self_review_label, self_review_on};
 use crate::merge::facts::head_facts;
 use crate::store::tickets::{ticket_id_of, ticket_label};
 use overlord_core::Error;
@@ -41,7 +40,6 @@ fn red_checks_text(db: &Db, slot: &Slot) -> Result<Option<String>, Error> {
 
 /// A slot as `merge status --json` and the CLI's answers show it.
 pub fn slot_json(db: &Db, slot: &Slot, now: f64) -> Result<Value, Error> {
-    let gate = review_gate(db, &slot.workspace, &slot.repo)?;
     let train = crate::merge::train::carrying_slot(db, &slot.workspace, slot.slot_no)?;
     let files = slot
         .pr
@@ -70,12 +68,9 @@ pub fn slot_json(db: &Db, slot: &Slot, now: f64) -> Result<Value, Error> {
         "called_ts": slot.called_ts,
         "expires_ts": slot.expires_ts,
         "age_seconds": (now - slot.ordered_ts).max(0.0).round(),
-        "review": review_label(db, &slot.workspace, slot, gate)?,
-        "reviewer": slot.reviewer,
+        "self_review": self_review_on(db, &slot.workspace, slot)?,
         "note": slot.note,
         "files": files,
-        "low_risk": low_risk_head(db, &slot.workspace, slot)?,
-        "async_review": slot.async_review,
         "ci_red": red_checks_text(db, slot)?,
         "migrations": sequenced_text(db, slot)?,
         "ci_override": standing_ci_override(db, slot)?,
@@ -116,9 +111,8 @@ pub fn minutes(seconds: f64) -> i64 {
     (seconds / 60.0).round() as i64
 }
 
-/// One line per slot: `#452 owner/repo#n ready 12m · review: approved (abc1234) · Ann`.
+/// One line per slot: `#452 owner/repo#n ready 12m · self-review: omp-review on abc1234, 0 findings · Ann`.
 pub fn slot_line(db: &Db, slot: &Slot, now: f64) -> Result<String, Error> {
-    let gate = review_gate(db, &slot.workspace, &slot.repo)?;
     let expires = match (slot.state, slot.expires_ts) {
         (SlotState::Called, Some(e)) => format!(" · expires in {}m", minutes(e - now).max(0)),
         _ => String::new(),
@@ -140,13 +134,6 @@ pub fn slot_line(db: &Db, slot: &Slot, now: f64) -> Result<String, Error> {
     let note = match sequenced_text(db, slot)? {
         Some(text) => format!("{note} · {text}"),
         None => note,
-    };
-    let first = if slot.state == SlotState::Ready && low_risk_head(db, &slot.workspace, slot)? {
-        " · low-risk: may merge before its review"
-    } else if slot.async_review {
-        " · called before its review"
-    } else {
-        ""
     };
     let carried = match slot.pr {
         Some(pr) => crate::merge::train::carried_prs(db, &slot.workspace, &slot.repo, pr)?,
@@ -170,11 +157,11 @@ pub fn slot_line(db: &Db, slot: &Slot, now: f64) -> Result<String, Error> {
         String::new()
     };
     Ok(format!(
-        "{} {} {}m{expires} · review: {}{first}{train} · {session} · {}{note}",
+        "{} {} {}m{expires} · self-review: {}{train} · {session} · {}{note}",
         slot.label(),
         slot.name(),
         minutes(now - slot.ordered_ts).max(0),
-        review_label(db, &slot.workspace, slot, gate)?,
+        self_review_label(db, &slot.workspace, slot)?,
         ticket_label(db, &slot.workspace, &slot.slug)?
     ))
 }

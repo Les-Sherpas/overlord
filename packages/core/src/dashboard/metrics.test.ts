@@ -48,11 +48,10 @@ describe("the dashboard's numbers", () => {
       status: {
         ...SNAPSHOT.status,
         merge_slots: states.map((state) => ({ ...slot, state })),
-        review_waiting: 2,
       },
     } as typeof SNAPSHOT;
     const mix = mergeMix(snapshot);
-    expect(mix).toEqual({ merged: 1, merging: 1, preparing: 2, ready: 1, reviews: 2 });
+    expect(mix).toEqual({ merged: 1, merging: 1, preparing: 2, ready: 1 });
     expect(inQueue(mix)).toBe(4);
   });
 

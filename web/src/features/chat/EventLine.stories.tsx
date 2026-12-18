@@ -18,7 +18,7 @@ import { EVENT_PROSE, EventLine } from "./EventLine";
 import { When } from "./Message";
 
 const LONG =
-  "QUESTION: [privileged-access] the vault tool needs a second reviewer before it can read the deploy keys; should I ask RubberyElion to assign one, or wait for the user's call on D4?";
+  "QUESTION: [privileged-access] the vault tool needs a second approver before it can read the deploy keys; should I ask RubberyElion to assign one, or wait for the user's call on D4?";
 
 const meta = {
   component: EventLine,

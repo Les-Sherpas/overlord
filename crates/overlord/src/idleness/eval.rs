@@ -598,7 +598,6 @@ pub fn builder_prompt() -> Result<String, Error> {
             workspace_label: Some(&label),
             vocab: &vocab,
             profile: Profile::Worker,
-            instance: None,
         },
     )?;
     render_session_prompt(&db, KEY, WORKER, false, Some(Profile::Worker), Some(&brief))

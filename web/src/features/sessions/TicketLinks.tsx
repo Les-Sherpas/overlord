@@ -67,9 +67,12 @@ function LinkEntry({ link }: { readonly link: TaskLink }) {
       {detail.slot === null ? null : (
         <span className="text-muted-foreground text-xs">{detail.slot}</span>
       )}
-      {detail.review === null ? null : (
-        <span className="text-muted-foreground text-xs [overflow-wrap:anywhere]">
-          {detail.review}
+      {detail.selfReview === null ? null : (
+        <span
+          className="text-muted-foreground text-xs [overflow-wrap:anywhere]"
+          title={detail.selfReviewTitle ?? undefined}
+        >
+          {detail.selfReview}
         </span>
       )}
       {link.checks.runs.length === 0 ? (
@@ -96,7 +99,7 @@ function LinkEntry({ link }: { readonly link: TaskLink }) {
 
 /**
  * The ticket's pull requests (`Subject.links`), in any repository, pending ones included: each with its state, its
- * merge slot, its review, its head's CI progress (`CiProgress`) and every failed check with its step and log. A line says when every
+ * merge slot, its self-review, its head's CI progress (`CiProgress`) and every failed check with its step and log. A line says when every
  * one merged.
  */
 export function TicketLinks({

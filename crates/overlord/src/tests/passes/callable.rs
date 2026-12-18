@@ -55,15 +55,6 @@ fn open_with_checks(fx: &Fx, head: &str, linux: &str) {
     );
 }
 
-/// Rev's approving verdict on `#5`'s `sha`, Rev the slot's reviewer.
-fn approve(fx: &Fx, sha: &str, at: f64) {
-    fx.sql(&format!(
-        "UPDATE merge_slot SET reviewer='Rev' WHERE pr=5;
-         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts)
-           VALUES ('{KEY}', '{MERGE_REPO}', 5, '{sha}', 'Rev', 'approved', 'ok', {at});"
-    ));
-}
-
 /// The bodies of the notices the orchestrator `Orch` got, less the `CI red` ones (`ci_red_of`).
 fn told_orch(fx: &Fx) -> Vec<String> {
     fx.told
@@ -90,7 +81,7 @@ fn ci_red_of(fx: &Fx) -> Vec<String> {
 
 fn ready_to_call(sha: &str) -> String {
     format!(
-        "slot #1 ({MERGE_REPO}#5) is ready to call: approved, green on {}. Call it (`merge_call` with `slot`: 1).",
+        "slot #1 ({MERGE_REPO}#5) is ready to call: green on {}. Call it (`merge_call` with `slot`: 1).",
         short(sha)
     )
 }
@@ -112,11 +103,10 @@ fn uncalled_pins(fx: &Fx) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_ready_approved_green_slot_tells_the_orchestrator_once() {
+async fn a_ready_green_slot_tells_the_orchestrator_once() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
     assert_eq!(told_orch(&fx), [ready_to_call(HEAD_A)]);
@@ -125,18 +115,17 @@ async fn a_ready_approved_green_slot_tells_the_orchestrator_once() {
 }
 
 #[tokio::test]
-async fn a_ready_slot_tells_the_orchestrator_once_its_review_approves_and_its_checks_turn_green() {
+async fn a_ready_slot_tells_the_orchestrator_once_its_checks_turn_green() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
     open_with_checks(&fx, HEAD_A, "PENDING");
     round(&fx, T0 + 1.0).await;
-    approve(&fx, HEAD_A, T0 + 2.0);
     round(&fx, T0 + 3.0).await;
     assert_eq!(
         told_orch(&fx),
         Vec::<String>::new(),
-        "approved, but its checks still run"
+        "its checks still run"
     );
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 4.0).await;
@@ -144,13 +133,12 @@ async fn a_ready_slot_tells_the_orchestrator_once_its_review_approves_and_its_ch
 }
 
 #[tokio::test]
-async fn an_unreviewed_or_red_slot_tells_nothing() {
+async fn a_red_slot_tells_nothing() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
-    approve(&fx, HEAD_A, T0 + 2.0);
     open_with_checks(&fx, HEAD_A, "FAILURE");
     round(&fx, T0 + 3.0).await;
     assert_eq!(told_orch(&fx), Vec::<String>::new());
@@ -166,7 +154,6 @@ async fn the_docs_preview_check_gates_once_the_user_empties_the_ignored_checks()
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     crate::store::stored::store_value(&fx.db(), KEY, crate::merge::gh::IGNORED_CHECKS, "", T0)
         .unwrap();
@@ -187,7 +174,6 @@ async fn a_callable_notice_nobody_took_is_sent_again_next_round() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     fx.told.refuse(Some("rpc host down"));
     round(&fx, T0 + 1.0).await;
@@ -204,7 +190,6 @@ async fn a_callable_notice_the_main_session_took_for_the_orchestrator_is_not_sen
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     fx.told.fail_next("rpc Orch is not running");
     round(&fx, T0 + 1.0).await;
@@ -225,7 +210,6 @@ async fn a_slot_whose_head_moved_tells_again_only_once_callable_on_the_new_head(
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
     // A push: the slot goes back to preparing on HEAD_B, and is not callable there yet.
@@ -236,9 +220,8 @@ async fn a_slot_whose_head_moved_tells_again_only_once_callable_on_the_new_head(
     let told = told_orch(&fx);
     assert_eq!(told.len(), 2, "{told:?}");
     assert!(told[1].contains("head moved"), "{told:?}");
-    // Its session marks it ready on HEAD_B and its review approves it: told once, on the new head.
+    // Its session marks it ready on HEAD_B told once, on the new head.
     fx.sql("UPDATE merge_slot SET state='ready' WHERE pr=5");
-    approve(&fx, HEAD_B, T0 + 4.0);
     round(&fx, T0 + 5.0).await;
     round(&fx, T0 + 6.0).await;
     let told = told_orch(&fx);
@@ -251,7 +234,6 @@ async fn a_slot_left_uncalled_is_nudged_once_then_pinned_and_the_pin_ends_with_i
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     let told_at = T0 + 1.0;
     round(&fx, told_at).await;
@@ -263,8 +245,8 @@ async fn a_slot_left_uncalled_is_nudged_once_then_pinned_and_the_pin_ends_with_i
     assert_eq!(told.len(), 2, "nudged once: {told:?}");
     assert!(
         told[1].starts_with(&format!(
-            "slot #1 ({MERGE_REPO}#5) has been ready to call for 10 minutes and its base holds no call: approved, \
-             green on {}. Call it now",
+            "slot #1 ({MERGE_REPO}#5) has been ready to call for 10 minutes and its base holds no call: green on \
+             {}. Call it now",
             short(HEAD_A)
         )),
         "{told:?}"
@@ -295,7 +277,6 @@ async fn a_slot_beside_a_call_on_its_base_is_not_nudged_and_counts_idle_from_whe
     merge_slot(&fx, "ready");
     fx.session("Bob");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     // Slot #2 of the same base is called, on files of its own: #1 stays callable beside it.
     fx.sql(&format!(
@@ -334,7 +315,6 @@ async fn under_ask_a_callable_slot_raises_a_high_note_for_the_user_once_and_is_t
     set_auto_merge(&fx, "ask");
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
     let told = told_orch(&fx);
@@ -378,7 +358,6 @@ async fn under_no_a_ready_slot_tells_nobody_and_raises_no_note() {
     set_auto_merge(&fx, "no");
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
     round(&fx, T0 + NUDGE_AFTER_SECONDS + PIN_AFTER_SECONDS).await;
@@ -431,7 +410,6 @@ async fn a_callable_slot_of_a_repository_ecluse_lands_is_queued_there_once_and_n
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     let (url, got) = fake_ecluse(&fx);
     in_ecluse_lane(&fx);
@@ -465,7 +443,6 @@ async fn a_ready_slot_whose_head_no_check_ran_on_is_not_queued_in_ecluse_and_goe
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on(
         "gh pr view",
@@ -505,7 +482,6 @@ async fn without_its_token_a_slot_ecluse_lands_is_reported_once_to_the_orchestra
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     in_ecluse_lane(&fx);
     round(&fx, T0 + 1.0).await;

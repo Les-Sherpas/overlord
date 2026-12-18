@@ -19,7 +19,7 @@ use super::repo::workspace_cwd;
 use crate::profile::{Profile, profile_mark};
 use crate::role_models::launch_model;
 use crate::session_host::{Home, PROGRAM};
-use crate::store::sessions::{NewSession, by_instance, main_name, main_session, record_standing};
+use crate::store::sessions::{NewSession, live_standing, main_name, main_session, record_standing};
 use crate::store::workspaces::{Workspace, read_workspace, workspace_label};
 use crate::vocab::vocabulary;
 
@@ -44,8 +44,6 @@ impl LaunchProfile {
 #[derive(Debug, Clone)]
 pub struct LaunchOptions {
     pub profile: LaunchProfile,
-    /// A reviewer's slot, which its brief reads; none for every other session.
-    pub instance: Option<String>,
     pub key: String,
     pub name: String,
     pub label: String,
@@ -122,7 +120,6 @@ pub async fn launch_session(
                     workspace_label: Some(&label),
                     vocab: &vocab,
                     profile,
-                    instance: o.instance.as_deref(),
                 },
             )?;
             path.to_string_lossy().into_owned()
@@ -231,24 +228,9 @@ pub struct SpawnedSpecial {
     pub home: String,
 }
 
-/// What a special spawn wrote, for the role's `record` hook.
-#[derive(Debug, Clone, Copy)]
-pub struct SpawnedRows<'a> {
-    pub key: &'a str,
-    pub now: f64,
-}
-
-/// The rows only one profile keeps, written in the same transaction as its `sessions` row.
-pub type RecordFn =
-    dyn Fn(&rusqlite::Connection, &SpawnedRows<'_>) -> rusqlite::Result<()> + Send + Sync;
-
 /// What the role's own spawn adds to the shared sequence.
 pub struct SpecialSpawn<'a> {
     pub profile: Profile,
-    /// The instance this spawn fills, for an instanced role; none otherwise.
-    pub instance: Option<&'a str>,
-    /// The rows only this profile keeps (a reviewer's idle mark).
-    pub record: Option<&'a RecordFn>,
     /// `--model`: overrides the role's model.
     pub model: Option<&'a str>,
 }
@@ -257,13 +239,12 @@ impl std::fmt::Debug for SpecialSpawn<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SpecialSpawn")
             .field("role", &self.profile)
-            .field("instance", &self.instance)
             .field("model", &self.model)
             .finish_non_exhaustive()
     }
 }
 
-/// The reviewer pool's and the orchestrator's spawn, once: the role's model, a fresh name, a home and its
+/// The orchestrator's spawn, once: the role's model, a fresh name, a home and its
 /// brief and the role's row. A session whose recorded pane still runs is
 /// refused. The replaced row's session is cleared: a restore would resume the old agent under the new name.
 pub async fn spawn_special(
@@ -272,21 +253,9 @@ pub async fn spawn_special(
     spec: &SpecialSpawn<'_>,
 ) -> Result<SpawnedSpecial, Error> {
     let profile = spec.profile;
-    let column = profile.instance();
-    let instance = spec.instance;
-    if column.is_none() != instance.is_none() {
-        return Err(Error::internal(format!(
-            "{profile} spawn: instance {} for a role keyed by {}",
-            overlord_core::json::repr(instance.unwrap_or("none")),
-            column.unwrap_or("workspace")
-        )));
-    }
     let r = spawnable(s, key, profile)?;
-    let old = by_instance(&s.db(), key, profile, instance)?;
-    let who = instance.map_or_else(
-        || profile.name().to_owned(),
-        |i| format!("{profile} for {i}"),
-    );
+    let old = live_standing(&s.db(), key, profile)?;
+    let who = profile.name();
     if let Some(old) = &old
         && let Some(pane) = old.pane.as_deref().filter(|p| !p.is_empty())
         && s.host.status(pane).await?.is_some()
@@ -300,13 +269,11 @@ pub async fn spawn_special(
     let label = profile_mark(
         profile,
         &workspace_label(&r.workspace.key, r.workspace.name.as_deref()),
-        instance,
     );
     let Named { name, launched } = name_and_launch(
         s,
         |name| LaunchOptions {
             profile: LaunchProfile::Special(profile),
-            instance: instance.map(str::to_owned),
             key: key.to_owned(),
             name: name.to_owned(),
             label,
@@ -322,12 +289,10 @@ pub async fn spawn_special(
                     conn,
                     key,
                     profile,
-                    instance,
                     &NewSession {
                         name,
                         profile: Some(profile),
                         main: false,
-                        instance,
                         pane: Some(&home.pane),
                         home: Some(&home.home),
                         brief: Some(brief),
@@ -335,9 +300,6 @@ pub async fn spawn_special(
                     },
                     now,
                 )?;
-                if let Some(record) = spec.record {
-                    record(conn, &SpawnedRows { key, now })?;
-                }
                 Ok::<(), rusqlite::Error>(())
             })?;
             Ok(())

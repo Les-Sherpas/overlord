@@ -13,7 +13,7 @@ function link(over: Partial<TaskLink> = {}): TaskLink {
     merge_sha: null,
     pr: 1077,
     repo: "les-sherpas/overlord",
-    review: null,
+    self_review: null,
     slot: null,
     slot_state: null,
     state: "open",
@@ -21,6 +21,15 @@ function link(over: Partial<TaskLink> = {}): TaskLink {
     ...over,
   };
 }
+
+const SELF_REVIEW: NonNullable<TaskLink["self_review"]> = {
+  findings: 2,
+  session: "FlimsyCarson",
+  sha: "abc1234def5678abc1234def5678abc1234def56",
+  summary: "Fixed both; left a nit in the docs.",
+  tool: "omp-review",
+  ts: 1_700_000_000,
+};
 
 const FAILED = { log: null, name: "ci/woodpecker", step: null, url: "https://ci/1" };
 
@@ -58,11 +67,11 @@ describe("a PR column chip", () => {
     expect(linkChip(link({ branch: "", pr: null, state: "pending" })).label).toBe("pending");
   });
 
-  it("says its slot, its review and its CI in its tooltip", () => {
+  it("says its slot, its self-review and its CI in its tooltip", () => {
     const chip = linkChip(
       link({
         checks: { ...NO_CHECKS, fail: [FAILED], pass: 12, pending: 1 },
-        review: "approved (abc1234)",
+        self_review: SELF_REVIEW,
         slot: 86,
         slot_state: "expired",
       }),
@@ -70,7 +79,7 @@ describe("a PR column chip", () => {
     expect(chip.slot).toBe("#86");
     expect(chip.ci).toBe("fail");
     expect(chip.words).toBe(
-      "overlord #1077 open · merge slot #86 call expired, waiting to be called again · review approved (abc1234) · CI 12 passed, 1 pending, 1 failed",
+      "overlord #1077 open · merge slot #86 call expired, waiting to be called again · self-review: 2 open · CI 12 passed, 1 pending, 1 failed",
     );
   });
 
@@ -103,12 +112,12 @@ describe("the PR column's sort", () => {
 });
 
 describe("a link in the ticket panel", () => {
-  it("lists its state, target, slot, review and counts in words", () => {
+  it("lists its state, target, slot, self-review and counts in words", () => {
     expect(
       linkDetail(
         link({
           checks: { ...NO_CHECKS, ignored: 2, pass: 12, pending: 1 },
-          review: "waiting for a reviewer",
+          self_review: SELF_REVIEW,
           slot: 86,
           slot_state: "ready",
         }),
@@ -117,7 +126,8 @@ describe("a link in the ticket panel", () => {
       ci: "CI 12 passed · 1 pending · 2 ignored",
       failed: [],
       key: 1,
-      review: "Review waiting for a reviewer",
+      selfReview: "self-review: 2 open",
+      selfReviewTitle: "omp-review on abc1234: Fixed both; left a nit in the docs.",
       slot: "Merge slot #86 granted, ready to merge",
       state: "open",
       target: "les-sherpas/overlord into main",
@@ -126,12 +136,18 @@ describe("a link in the ticket panel", () => {
     });
   });
 
-  it("says no check was read yet, and has no slot or review while none is known", () => {
+  it("says no check was read yet, and has no slot or self-review while none is known", () => {
     expect(linkDetail(link())).toMatchObject({
       ci: "No checks read yet",
-      review: null,
+      selfReview: null,
+      selfReviewTitle: null,
       slot: null,
     });
+  });
+
+  it("says a slot's head has no self-review yet", () => {
+    expect(linkDetail(link({ slot: 86 })).selfReview).toBe("no self-review");
+    expect(linkChip(link({ slot: 86 })).words).toContain("no self-review");
   });
 
   it("lists every failed check with its step and its log, a check without a page unlinked", () => {

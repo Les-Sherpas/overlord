@@ -193,8 +193,8 @@ describe("a chat header's profile", () => {
       chatProfile("Ada", { main: true, profile: "lead" }, VOCAB),
       chatProfile(
         "s1",
-        { main: false, profile: "reviewer" },
-        { ...VOCAB, reviewer: { many: "lookouts", one: "lookout" } },
+        { main: false, profile: "orchestrator" },
+        { ...VOCAB, orchestrator: { many: "lookouts", one: "lookout" } },
       ),
     ]).toEqual([null, null, "Lead", "Lookout"]);
   });

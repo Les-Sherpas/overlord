@@ -5,7 +5,7 @@ use super::calls::{
     train_lands_together,
 };
 use super::rows::{Slot, SlotState, live_slots};
-use super::views::minutes;
+use super::self_review::self_review_label;
 use crate::merge::facts::HeadFacts;
 use crate::merge::policy::{AutoMerge, auto_merge};
 use overlord_core::Error;
@@ -50,7 +50,7 @@ pub struct Plan {
 /// slot with none (`ordered`) never holds a ready one back, whatever areas it declared. Out of the order, each with its
 /// reason: `merge.auto-merge` being `no`, a dependency its session named that is not merged or cancelled (a cycle is said so, and
 /// `merge waive` is the way out), and a slot riding a merge train.
-pub fn plan(db: &Db, key: &str, now: f64) -> Result<Plan, Error> {
+pub fn plan(db: &Db, key: &str) -> Result<Plan, Error> {
     let slots = live_slots(db, key)?;
     let states: BTreeMap<i64, SlotState> = slots.iter().map(|s| (s.slot_no, s.state)).collect();
     let depends_of: BTreeMap<i64, Vec<i64>> = slots
@@ -77,7 +77,7 @@ pub fn plan(db: &Db, key: &str, now: f64) -> Result<Plan, Error> {
     let mut callable = Vec::new();
     for (_, mut queue) in queues {
         queue.sort_by(queue_order);
-        place_queue(db, key, queue, mode, now, &mut places, &mut callable)?;
+        place_queue(db, key, queue, mode, &mut places, &mut callable)?;
     }
     places.extend(out_of_order);
     // One queue across repositories and bases, by turn; the slots out of the order last, by number.
@@ -164,7 +164,6 @@ fn place_queue(
     key: &str,
     queue: Vec<Slot>,
     mode: AutoMerge,
-    now: f64,
     places: &mut Vec<Place>,
     callable: &mut Vec<i64>,
 ) -> Result<(), Error> {
@@ -187,7 +186,10 @@ fn place_queue(
             });
         let waiting = match (slot.state, blocker) {
             (SlotState::Ordered, _) => String::from("no pull request attached yet"),
-            (SlotState::Preparing, _) => preparing_waiting(db, key, &slot, now)?,
+            (SlotState::Preparing, _) => format!(
+                "attached: its gate, CI and self-review run (self-review: {})",
+                self_review_label(db, key, &slot)?
+            ),
             (SlotState::Expired, _) => {
                 String::from("its call ran out: its session marks it ready again to requeue it")
             }
@@ -210,29 +212,6 @@ fn place_queue(
         places.push(place);
     }
     Ok(())
-}
-
-/// The plan line of a `preparing` slot: who holds its review and for how long, or how long it has waited for one.
-fn preparing_waiting(db: &Db, key: &str, slot: &Slot, now: f64) -> Result<String, Error> {
-    Ok(match review_held_by(db, key, slot)? {
-        Some(held) => match held.since {
-            Some(at) => format!(
-                "attached: its gate runs, review held by {} for {} min",
-                held.reviewer,
-                minutes((now - at).max(0.0))
-            ),
-            None => format!(
-                "attached: its gate runs, review queued behind {}'s current review",
-                held.reviewer
-            ),
-        },
-        None => match review_waiting_minutes(db, key, slot, now)? {
-            Some(waited) if waited >= 1 => {
-                format!("attached: its gate runs, review waiting {waited} min")
-            }
-            _ => String::from("attached: its gate and review run"),
-        },
-    })
 }
 
 /// The plan line of a callable `ready` slot: whether `merge.auto-merge` makes the orchestrator ask first, and any
@@ -264,21 +243,6 @@ fn ready_waiting(
     Ok(line)
 }
 
-/// Whole minutes the slot's head has waited for a pool reviewer, while its request is `waiting`.
-fn review_waiting_minutes(db: &Db, key: &str, slot: &Slot, now: f64) -> Result<Option<i64>, Error> {
-    match slot.pr {
-        Some(pr) => crate::reviewer::requests::waiting_for_reviewer(
-            db,
-            key,
-            &slot.repo,
-            pr,
-            &slot.head_sha,
-            now,
-        ),
-        None => Ok(None),
-    }
-}
-
 /// Whether the live slots' `depends` lead from `start` back to `start`.
 fn depends_loop(depends: &BTreeMap<i64, Vec<i64>>, start: i64) -> bool {
     let mut seen = vec![start];
@@ -294,18 +258,6 @@ fn depends_loop(depends: &BTreeMap<i64, Vec<i64>>, start: i64) -> bool {
         todo.extend(depends.get(&next).into_iter().flatten().copied());
     }
     false
-}
-
-/// The reviewer holding the slot's head for review and since when, while a request is assigned.
-fn review_held_by(
-    db: &Db,
-    key: &str,
-    slot: &Slot,
-) -> Result<Option<crate::reviewer::requests::HeldReview>, Error> {
-    match slot.pr {
-        Some(pr) => crate::reviewer::requests::held_review(db, key, &slot.repo, pr, &slot.head_sha),
-        None => Ok(None),
-    }
 }
 
 /// Where a slot reads in its queue's order: called first, then ready, preparing, ordered, and an expired call last.

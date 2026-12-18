@@ -1002,7 +1002,6 @@ fn roles_hold_each_role_s_access_and_the_names_models_the_one_shot_models_and_se
         assert_eq!((id, ws.row(id).section), (id, Section::Models));
     }
     for id in [
-        "reviewers.pool_size",
         "watchers.enabled",
         "watchers.interval",
     ] {
@@ -1347,7 +1346,6 @@ fn the_rows_come_in_their_fixed_order_with_the_schedules_in_their_place() {
         "workspace.name",
         "user.name",
         "watchers.enabled",
-        "reviewers.pool_size",
         "capacity.scale-in",
         "watchers.interval",
         "worktree.root",
@@ -1789,11 +1787,8 @@ fn config_set_refuses_a_secret_row_as_read_only_and_stores_nothing() {
 
 /// The idleness rows (docs/specs/2026-12-17-agent-idleness.md): counts and a list beside durations, so they are not
 /// timeout-policy rows (`TIMEOUT_STORED`), and have their own table.
-const IDLENESS_ROWS: [(&str, &str); 7] = [
+const IDLENESS_ROWS: [(&str, &str); 4] = [
     ("idleness.gate-grace-seconds", "20"),
-    ("idleness.review-check-minutes", "15"),
-    ("idleness.review-nudges", "3"),
-    ("idleness.review-stuck-minutes", "15"),
     ("idleness.probe-timeout-seconds", "60"),
     ("idleness.probe-broken-runs", "2"),
     ("idleness.rescue-models", "deepseek*flash, glm*flash"),
@@ -1823,8 +1818,8 @@ fn the_idleness_rows_show_their_defaults_take_a_value_and_reset() {
     }
 }
 
-/// The 17 timeout-policy rows stored per workspace, each with its code default in the unit its id names.
-pub(crate) const TIMEOUT_STORED: [(&str, i64); 17] = {
+/// The 16 timeout-policy rows stored per workspace, each with its code default in the unit its id names.
+pub(crate) const TIMEOUT_STORED: [(&str, i64); 16] = {
     use crate::config::stored::*;
     [
         (NO_TURN_SETTING, NO_TURN_SECONDS),
@@ -1838,7 +1833,6 @@ pub(crate) const TIMEOUT_STORED: [(&str, i64); 17] = {
         (CALLABLE_PIN_SETTING, CALLABLE_PIN_SECONDS),
         (CI_STALE_AFTER_SETTING, CI_STALE_AFTER_SECONDS),
         (SPAWN_BACKOFF_SETTING, SPAWN_BACKOFF_SECONDS),
-        (STARVED_BACKOFF_SETTING, STARVED_BACKOFF_SECONDS),
         (NOTE_TTL_SETTING, NOTE_TTL_DAYS),
         (DOC_TTL_SETTING, DOC_TTL_DAYS),
         (PR_TTL_SETTING, PR_TTL_DAYS),

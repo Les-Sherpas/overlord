@@ -62,7 +62,6 @@ pub struct BlockerRow {
     pub broken_runs: i64,
     pub last_ts: Option<f64>,
     pub rung: i64,
-    pub nudges: i64,
     pub cleared_ts: Option<f64>,
     pub cleared_by: Option<String>,
     pub outcome: Option<String>,
@@ -85,7 +84,7 @@ pub struct NewBlocker<'a> {
 }
 
 const COLUMNS: &str = "id, slug, kind, name, target, prose, detail, owner, raised_by, raised_ts, next_ts, every_s, \
-                       checks, broken_runs, last_ts, rung, nudges, cleared_ts, cleared_by, outcome, woken_ts";
+                       checks, broken_runs, last_ts, rung, cleared_ts, cleared_by, outcome, woken_ts";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<BlockerRow> {
     let kind: String = r.get(2)?;
@@ -112,11 +111,10 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<BlockerRow> {
         broken_runs: r.get(13)?,
         last_ts: r.get(14)?,
         rung: r.get(15)?,
-        nudges: r.get(16)?,
-        cleared_ts: r.get(17)?,
-        cleared_by: r.get(18)?,
-        outcome: r.get(19)?,
-        woken_ts: r.get(20)?,
+        cleared_ts: r.get(16)?,
+        cleared_by: r.get(17)?,
+        outcome: r.get(18)?,
+        woken_ts: r.get(19)?,
     })
 }
 
@@ -257,15 +255,6 @@ pub fn set_rung(db: &Db, key: &str, id: i64, rung: i64) -> Result<(), Error> {
         db,
         "UPDATE blockers SET rung=?3 WHERE workspace=?1 AND id=?2",
         &[&key, &id, &rung],
-    )
-}
-
-/// Nudges a review rule sent to the reviewer.
-pub fn set_nudges(db: &Db, key: &str, id: i64, nudges: i64) -> Result<(), Error> {
-    update(
-        db,
-        "UPDATE blockers SET nudges=?3 WHERE workspace=?1 AND id=?2",
-        &[&key, &id, &nudges],
     )
 }
 
@@ -424,12 +413,11 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_run_the_rung_the_nudges_and_the_wake_are_kept_on_the_card() {
+    fn a_probe_run_the_rung_and_the_wake_are_kept_on_the_card() {
         let db = world();
         let (id, _) = raise(&db, KEY, &card("probe:skill-published", None), T0).unwrap();
         record_probe_run(&db, KEY, id, T0 + 300.0, 3, 1, Some("not yet"), T0 + 5.0).unwrap();
         set_rung(&db, KEY, id, 2).unwrap();
-        set_nudges(&db, KEY, id, 1).unwrap();
         set_next(&db, KEY, id, None).unwrap();
         mark_woken(&db, KEY, id, T0 + 6.0).unwrap();
         assert_eq!(
@@ -441,8 +429,8 @@ mod tests {
         mark_woken(&db, KEY, id, T0 + 6.0).unwrap();
         let row = get(&db, KEY, id).unwrap().unwrap();
         assert_eq!(
-            (row.checks, row.broken_runs, row.rung, row.nudges),
-            (3, 1, 2, 1)
+            (row.checks, row.broken_runs, row.rung),
+            (3, 1, 2)
         );
         assert_eq!(
             (row.detail.as_deref(), row.last_ts, row.next_ts),

@@ -31,7 +31,7 @@ and write the assumption in the artifact.
 id = "no-delivery"
 text = '''
 ABSOLUTE RULE: you never open the delivery cycle. No `git commit`, `git push` or `git add` on a repository, no pull
-request (`gh pr create`, `gh pr edit`, `gh pr merge`), no `gh api` call that writes, no merge slot, no review, no merge,
+request (`gh pr create`, `gh pr edit`, `gh pr merge`), no `gh api` call that writes, no merge slot, no merge,
 no branch, no worktree. You have no merge tools, and the guard refuses those commands with the reason and what to do
 instead. When {{ USER }} asks for a change to a repository, never start it yourself: it is the next rule.
 '''

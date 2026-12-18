@@ -89,7 +89,7 @@ const ASKING = {
 };
 
 describe("overlord-card", () => {
-  it.each(["lead", "worker", "reviewer"])(
+  it.each(["lead", "worker", "orchestrator"])(
     "%s gets `card` with {id?, title, body?, actions?} and the status command",
     (profile) => {
       const { commands, tools } = loaded(profile);

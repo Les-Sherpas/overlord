@@ -150,9 +150,9 @@ fn a_merge_event_becomes_an_entry_only_where_the_story_names_it() {
         merge_event_entry(9.0, "revoked", "the order", "acme/app", 7, "merge_event:3").unwrap();
     assert!(revoked.text.ends_with("revoked: the order"));
     assert_eq!(revoked.tier, Tier::Milestone);
-    // Reviewer assignments are train bookkeeping, not the ticket's story.
+    // Train bookkeeping is not the ticket's story.
     assert_eq!(
-        merge_event_entry(9.0, "reviewer", "Ann", "acme/app", 7, "merge_event:4"),
+        merge_event_entry(9.0, "train-formed", "Ann", "acme/app", 7, "merge_event:4"),
         None
     );
 }
@@ -229,7 +229,7 @@ fn a_slot_event_becomes_an_entry_naming_the_slot_and_a_merge_needs_its_pull_requ
     assert_eq!(
         slot_event_entry(
             9.0,
-            "reviewer",
+            "train-formed",
             "Ann",
             452,
             "acme/app",

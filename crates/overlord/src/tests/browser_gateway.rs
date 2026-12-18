@@ -165,12 +165,12 @@ async fn without_a_socket_the_browser_is_off_and_without_a_host_it_is_down() {
     assert_eq!(down.connect("Ann").await.unwrap_err(), Unreachable::Down);
 }
 
-/// The endpoint's router over a db holding workspace `/w` with sessions Ann (a worker) and Rex (a reviewer).
+/// The endpoint's router over a db holding workspace `/w` with sessions Ann (a worker) and Rex (an orchestrator).
 async fn endpoint() -> (Rig, axum::Router, Arc<Mutex<overlord_db::Db>>) {
     let rig = rig().await;
     let db = testdb();
     init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
-    for (name, profile) in [("Ann", Profile::Worker), ("Rex", Profile::Reviewer)] {
+    for (name, profile) in [("Ann", Profile::Worker), ("Rex", Profile::Orchestrator)] {
         add_session(
             &db,
             KEY,
@@ -240,7 +240,7 @@ async fn the_endpoint_answers_a_live_allowed_session_with_its_own_proof_only() {
         StatusCode::NOT_FOUND
     );
 
-    // A reviewer's role is off by default; turned on, it passes.
+    // An orchestrator's role is off by default; turned on, it passes.
     let rex = proof("k", KEY, "Rex");
     assert_eq!(
         get(&router, &format!("/s/Rex/{rex}/json/version")).await.0,
@@ -249,7 +249,7 @@ async fn the_endpoint_answers_a_live_allowed_session_with_its_own_proof_only() {
     store_value(
         &db.lock().unwrap(),
         KEY,
-        setting_id(Profile::Reviewer),
+        setting_id(Profile::Orchestrator),
         "on",
         T0,
     )

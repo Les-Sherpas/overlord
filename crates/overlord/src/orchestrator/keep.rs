@@ -1,7 +1,6 @@
-//! overlordd keeps one orchestrator per running workspace, the way it keeps the reviewer pool (`reviewer::pool`) at a
-//! size of one. A missing orchestrator is spawned; one whose pane is gone on two ticks in a row (one session host
+//! overlordd keeps one orchestrator per running workspace. A missing orchestrator is spawned; one whose pane is gone on two ticks in a row (one session host
 //! hiccup never respawns it) is spawned again, on the role's model (`role_models`); a live one keeps the model it runs.
-//! A spawn that fails waits `reviewers.spawn-backoff-seconds` before the next try. A stopped workspace is
+//! A spawn that fails waits `orchestrator.spawn-backoff-seconds` before the next try. A stopped workspace is
 //! left alone. The daemon's `orchestrator` pass ([`OrchestratorPass`]) keeps every
 //! workspace's.
 
@@ -159,8 +158,6 @@ pub async fn spawn_standing(
         key,
         &SpecialSpawn {
             profile,
-            instance: None,
-            record: None,
             model,
         },
     )

@@ -48,7 +48,6 @@ const SEEDS: readonly PartSeed[] = [
     scope: "local",
     title: "Documentalist",
   },
-  { id: "reviewer", kind: "ruled", role: "reviewer", scope: "local", title: "Reviewer" },
   {
     id: "orchestrator",
     kind: "ruled",
@@ -63,7 +62,6 @@ const STACKS: Readonly<Record<Profile, readonly string[]>> = {
   documentalist: ["common", "peers", "documentalist"],
   lead: ["common", "delegate-to-omp", "lead-system", "lead-personality"],
   orchestrator: ["common", "merge", "peers", "delivery-basics", "orchestrator"],
-  reviewer: ["common", "merge", "peers", "delivery-basics", "reviewer"],
   worker: ["common", "merge", "peers", "delivery-basics", "delegate-to-omp", "worker"],
 };
 
@@ -71,7 +69,6 @@ const WORDS: Readonly<Record<Profile, string>> = {
   documentalist: "documentalist",
   lead: "main session",
   orchestrator: "orchestrator",
-  reviewer: "reviewer",
   worker: "worker",
 };
 
@@ -79,7 +76,6 @@ const SESSIONS: Readonly<Record<Profile, readonly string[]>> = {
   documentalist: ["Dora"],
   lead: ["Ada"],
   orchestrator: ["Otto"],
-  reviewer: ["Rex-1", "Rex-2"],
   worker: ["Ann", "Bob", "Cy"],
 };
 
@@ -87,7 +83,6 @@ const PROFILES: readonly Profile[] = [
   "lead",
   "worker",
   "documentalist",
-  "reviewer",
   "orchestrator",
 ];
 
@@ -370,7 +365,7 @@ function generatedOf(role: Profile): GeneratedLayerV1[] {
 }
 
 /**
- * Each role's model and effort: the main session on Claude Opus 5.5 at medium, the reviewers on their own model at
+ * Each role's model and effort: the main session on Claude Opus 5.5 at medium, the orchestrator on its own model at
  * high, every other role following the main session's.
  */
 const MODELS: Readonly<Record<Profile, RoleModelV1>> = {
@@ -380,8 +375,7 @@ const MODELS: Readonly<Record<Profile, RoleModelV1>> = {
     model: "mimic/claude-opus-5-5",
     startsOn: "mimic/claude-opus-5-5:medium",
   },
-  orchestrator: { effort: null, model: null, startsOn: "mimic/claude-opus-5-5:medium" },
-  reviewer: {
+  orchestrator: {
     effort: "high",
     model: "mimic/claude-sonnet-5-5",
     startsOn: "mimic/claude-sonnet-5-5:high",

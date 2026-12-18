@@ -139,24 +139,6 @@
         "agent": "overlord",
         "status": "idle",
         "pane_gone": false
-      },
-      {
-        "name": "Rex",
-        "profile": "reviewer",
-        "instance": "r1",
-        "pane": null,
-        "home": null,
-        "slot": "r1",
-        "state": "idle",
-        "reviewing": null,
-        "idle_since": "1970-01-01T00:00:00Z",
-        "bound": false,
-        "agent": null,
-        "status": null,
-        "pane_gone": true,
-        "model": null,
-        "last_activity": null,
-        "held_minutes": null
       }
     ],
     "scouts": [
@@ -247,7 +229,14 @@
             "merge_sha": null,
             "slot": 88,
             "slot_state": "called",
-            "review": "approved (6df827f)",
+            "self_review": {
+              "sha": "6df827ff3a1c9d0b2e4f5a6b7c8d9e0f1a2b3c4d",
+              "tool": "omp-review",
+              "findings": 2,
+              "summary": "Two findings, both fixed: a guard that ran before the cookie, and a missing test.",
+              "session": "Ann",
+              "ts": 1768464000.0
+            },
             "checks": {
               "head": "6df827ff",
               "pass": 11,
@@ -398,9 +387,9 @@
         "created": "2027-01-15T08:00:02Z",
         "closed": null,
         "waiting": {
-          "kind": "review_waiting",
-          "text": "Waiting for a reviewer · #12",
-          "detail": "#12's review waits for a free pool reviewer."
+          "kind": "merge_preparing",
+          "text": "Preparing · #12",
+          "detail": "#12 is being prepared; its holder has not marked it ready."
         },
         "watcher": {
           "state": {
@@ -433,7 +422,7 @@
             "merge_sha": null,
             "slot": null,
             "slot_state": null,
-            "review": null,
+            "self_review": null,
             "checks": {
               "head": null,
               "pass": 0,
@@ -480,7 +469,7 @@
             "merge_sha": "9a1b2c3d",
             "slot": null,
             "slot_state": null,
-            "review": null,
+            "self_review": null,
             "checks": {
               "head": "9a1b2c3d",
               "pass": 14,
@@ -723,10 +712,6 @@
     "scout": {
       "one": "scout",
       "many": "scouts"
-    },
-    "reviewer": {
-      "one": "reviewer",
-      "many": "reviewers"
     },
     "supervisor": {
       "one": "supervisor",

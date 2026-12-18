@@ -127,7 +127,7 @@ export const CitedWithNotes: Story = {
         source: { at: NOW - 60_000, author: "FizzyMeitner", key: "assistant:1" },
       },
       {
-        excerpt: "The review pool picks the oldest request first.",
+        excerpt: "The orchestrator calls the oldest ready slot first.",
         id: "c2",
         source: { at: NOW - 30_000, author: "FizzyMeitner", key: "assistant:2" },
       },

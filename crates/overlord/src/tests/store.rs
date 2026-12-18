@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::profile::Profile;
-use crate::store::sessions::by_instance;
+use crate::store::sessions::live_standing;
 use crate::store::sessions::{
     GONE_SECONDS, ListOptions, ListScope, NewSession, SCALE_IN_MINUTES, add_session, add_worker,
     find_session, list_sessions, live_session_file_of, main_name, pane_gone, read_session,
@@ -82,7 +82,7 @@ fn find_session_finds_the_main_session_a_standing_one_and_a_worker() {
     let db = base_db();
     db.conn()
         .execute(
-            "INSERT INTO sessions (profile, workspace, instance, name, pane, home, created_ts) VALUES ('reviewer', ?, '1', 'Jan', 'pj', 'wj', ?)",
+            "INSERT INTO sessions (profile, workspace, name, pane, home, created_ts) VALUES ('orchestrator', ?, 'Jan', 'pj', 'wj', ?)",
             rusqlite::params![KEY, T0],
         )
         .unwrap();
@@ -99,7 +99,7 @@ fn find_session_finds_the_main_session_a_standing_one_and_a_worker() {
     let jan = find_session(&db, "Jan", None).unwrap().unwrap();
     assert_eq!(
         (jan.pane.as_deref(), jan.profile, jan.home.as_deref()),
-        (Some("pj"), Some(Profile::Reviewer), Some("wj"))
+        (Some("pj"), Some(Profile::Orchestrator), Some("wj"))
     );
     let ann = find_session(&db, "Ann", None).unwrap().unwrap();
     assert_eq!(
@@ -198,8 +198,8 @@ fn a_standing_rename_moves_the_tickets_the_live_slots_and_the_tokens_of_the_name
 
     assert_eq!(read_session(&db, KEY, "Rex").unwrap(), None);
     assert_eq!(
-        read_session(&db, KEY, "Rae").unwrap().unwrap().instance,
-        Some("1".to_owned())
+        read_session(&db, KEY, "Rae").unwrap().unwrap().profile,
+        Some(Profile::Orchestrator)
     );
     let held_by: Vec<(String, Option<String>)> = db
         .conn()
@@ -227,18 +227,16 @@ fn a_standing_rename_moves_the_tickets_the_live_slots_and_the_tokens_of_the_name
     );
 }
 
-/// Spawn the reviewer for instance `1` under `name`, as `spawn` records a standing profile.
+/// Spawn the orchestrator under `name`, as `spawn` records a standing profile.
 fn standing(db: &Db, name: &str, now: f64) {
     db.tx(|conn| {
         record_standing(
             conn,
             KEY,
-            Profile::Reviewer,
-            Some("1"),
+            Profile::Orchestrator,
             &NewSession {
                 name,
-                profile: Some(Profile::Reviewer),
-                instance: Some("1"),
+                profile: Some(Profile::Orchestrator),
                 pane: Some("p1"),
                 ..NewSession::default()
             },
@@ -609,18 +607,18 @@ fn every_session_records_its_session_file_on_its_own_row() {
             .as_deref(),
         Some("/s/Lead.jsonl")
     );
-    let tia = by_instance(&db, KEY, Profile::Orchestrator, None)
+    let tia = live_standing(&db, KEY, Profile::Orchestrator)
         .unwrap()
         .unwrap();
     assert_eq!(
-        (tia.instance, tia.session_file.as_deref()),
-        (None, Some("/s/Tia.jsonl"))
+        tia.session_file.as_deref(),
+        Some("/s/Tia.jsonl")
     );
 }
 
-/// One store for every session: the main one, a worker and a reviewer, each listed, found and retired by its profile.
+/// One store for every session: the main one, a worker and an orchestrator, each listed, found and retired by its profile.
 #[test]
-fn one_store_holds_the_main_session_a_worker_and_a_reviewer() {
+fn one_store_holds_the_main_session_a_worker_and_an_orchestrator() {
     let db = testdb();
     init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
     add_session(
@@ -639,8 +637,7 @@ fn one_store_holds_the_main_session_a_worker_and_a_reviewer() {
         KEY,
         NewSession {
             name: "Jan",
-            profile: Some(Profile::Reviewer),
-            instance: Some("1"),
+            profile: Some(Profile::Orchestrator),
             ..NewSession::default()
         },
         T0,

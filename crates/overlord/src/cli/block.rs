@@ -183,8 +183,6 @@ fn prose_of(case: &Case, target: Option<&str>) -> String {
             format!("Waits for the checks on the merge commit of {t} to finish")
         }
         Case::RunDone => format!("Waits for the run {t} to finish"),
-        Case::AgentReviewDone => format!("Waits for {t} to finish its review"),
-        Case::PoolReviewDone => "Waits for a pool reviewer to review its pull request".to_owned(),
         Case::PrMerged => "Waits for its pull request to merge".to_owned(),
         Case::OutsidePrMerged => format!("Waits for {t} to merge"),
         Case::NodeOnline => format!("Waits for node {t} to come back online"),
@@ -260,15 +258,6 @@ fn check_case(
                 return Err(Error::refused(format!(
                     "`overlord-live {sha}`: {} has no such commit on GitHub, and a sha is only ever read there. Wait on the pull request that carries it instead: `--case outside-pr-merged --target <its URL>`",
                     overlord_core::version::RELEASE_REPO
-                )));
-            }
-            Ok(target)
-        }
-        Case::AgentReviewDone => {
-            let name = target.as_deref().unwrap_or("");
-            if find_session(db, name, Some(key))?.is_none() {
-                return Err(Error::refused(format!(
-                    "`agent-review-done {name}`: no session of that name exists in this workspace (`session list`)"
                 )));
             }
             Ok(target)
@@ -938,7 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_node_and_an_unknown_session_are_refused() {
+    fn an_unknown_node_is_refused() {
         let s = Suite::new();
         let node = s.verb(
             "Ann",
@@ -957,36 +946,6 @@ mod tests {
             "{}",
             node.out
         );
-        let review = s.verb(
-            "Ann",
-            "block",
-            &[
-                "--slug",
-                "ann-work",
-                "--case",
-                "agent-review-done",
-                "--target",
-                "Nobody",
-            ],
-        );
-        assert!(
-            review.error().contains("no session of that name"),
-            "{}",
-            review.out
-        );
-        let known = s.verb(
-            "Ann",
-            "block",
-            &[
-                "--slug",
-                "ann-work",
-                "--case",
-                "agent-review-done",
-                "--target",
-                "Bob",
-            ],
-        );
-        assert_eq!(known.code, 0, "{}{}", known.out, known.err);
     }
 
     #[test]
@@ -1128,7 +1087,7 @@ mod tests {
     #[test]
     fn the_same_block_twice_is_one_card_and_another_worker_cannot_clear_it() {
         let s = Suite::new();
-        let args = ["--slug", "ann-work", "--case", "pool-review-done"];
+        let args = ["--slug", "ann-work", "--case", "pr-merged"];
         let first = s.verb("Ann", "block", &args);
         let second = s.verb("Ann", "block", &args);
         assert_eq!(first.json()["id"], second.json()["id"]);
@@ -1146,13 +1105,13 @@ mod tests {
         let r = s.verb(
             "Bob",
             "block",
-            &["--slug", "ann-work", "--case", "pool-review-done"],
+            &["--slug", "ann-work", "--case", "pr-merged"],
         );
         assert!(r.error().contains("held by Ann"), "{}", r.out);
         let main = s.verb(
             "Q",
             "block",
-            &["--slug", "ann-work", "--case", "pool-review-done"],
+            &["--slug", "ann-work", "--case", "pr-merged"],
         );
         assert_eq!(main.code, 0, "{}{}", main.out, main.err);
     }
@@ -1218,7 +1177,7 @@ mod tests {
         let wait = s.verb(
             "Ann",
             "block",
-            &["--slug", "ann-work", "--case", "pool-review-done"],
+            &["--slug", "ann-work", "--case", "pr-merged"],
         );
         assert_eq!(wait.code, 0, "{}{}", wait.out, wait.err);
 

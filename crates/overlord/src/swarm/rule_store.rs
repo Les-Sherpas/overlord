@@ -70,7 +70,6 @@ pub fn rule_values(db: &Db, key: &str) -> Result<Values, Error> {
         workspace_label: None,
         vocab: &vocab,
         profile: Profile::Worker,
-        instance: None,
     }))
 }
 
@@ -353,7 +352,6 @@ mod tests {
                 workspace_label: None,
                 vocab: &vocab,
                 profile: Profile::Worker,
-                instance: None,
             },
         )
     }

@@ -1,8 +1,8 @@
 //! The écluse lane: a repository named in `merge.ecluse-repos` lands through écluse, the merge queue
-//! (`crates/ecluse`), never through a call. Everything up to `ready` is unchanged (order, attach, review, checks).
+//! (`crates/ecluse`), never through a call. Everything up to `ready` is unchanged (order, attach, checks, self-review).
 //! Then:
 //!
-//! - **enqueue**: the round a slot is callable (ready, approved or low-risk, green; [`super::callable`]) overlordd puts
+//! - **enqueue**: the round a slot is callable (ready, green; [`super::callable`]) overlordd puts
 //!   its pull request in écluse's queue (`POST /v1/entries`, pinned to the head) instead of telling the orchestrator to
 //!   call it, once per head ([`QUEUED`]). The mass-deletion gate and the ready gate (`super::ready_gate`) run first: a
 //!   head that fails the ready gate (no check, a required check missing, a red one, a conflict) goes back to
