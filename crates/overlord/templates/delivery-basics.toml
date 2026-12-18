@@ -12,9 +12,12 @@ with no CI its format, lint, typecheck and tests (on the overlord repository `ju
 Run it before marking your slot ready, and again on every head you push to fix what the land sends back. `ready` waits on
 CI, and so does the land on the head it merges: `merge_update` with `ready` is refused while a check on the attached head
 is red or running (the refusal names each check and its link), and a ready slot whose head turns red goes back to
-`preparing`. Fix, push, `merge_update` the `head`, mark ready once every check is green. `ci_override` (a reason) with
-`ready` is for a real exception only (a CI outage, a check the pull request cannot affect): accepted once every check
-finished, it covers the checks red then and no other, and is logged and told to {{ MAIN }} and the {{ t_orchestrator }}.
+`preparing`. Fix, push, `merge_update` the `head`, mark ready once every check is green. A red check is yours when your
+diff caused it, and also when it comes from the base: rebase onto the fixed base, or fix it in your pull request and say
+so; never "pre-existing, not mine, ready anyway". Your {{ t_ticket }} note says which checks ran green on which head.
+`ci_override` (a reason) with `ready` is for a failure outside any change's reach only (a CI outage, a missing secret):
+accepted once every check finished, it covers the checks red then and no other, and is logged and told to {{ MAIN }} and
+the {{ t_orchestrator }}.
 '''
 
 [[rule]]
