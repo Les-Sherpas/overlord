@@ -1248,7 +1248,7 @@ describe("the Tasks page under a live update", () => {
     expect(table().querySelectorAll("[data-changed]")).toHaveLength(0);
     rerender(waitingKind("merge_call"));
     const row = rowOf("Bust the asset cache");
-    expect(row.getAttribute("data-changed")).toBe("ok");
+    expect(row.getAttribute("data-changed")).toBe("outline");
     expect(within(row).getByLabelText("Waiting on merge")).toBeTruthy();
     expect(table().querySelectorAll("[data-changed]")).toHaveLength(1);
     rerender(waitingKind("ci_failing"));

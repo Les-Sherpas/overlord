@@ -64,13 +64,13 @@ export const TASK_STATUS_TONE: Readonly<Record<TaskStatusKey, TaskStatusTone>> =
   done: "secondary",
   guard: "warn",
   idle: "warn",
-  merge: "ok",
+  merge: "accent",
   "not-started": "outline",
   parked: "outline",
   review: "purple",
   stuck: "destructive",
   task: "outline",
-  working: "info",
+  working: "ok",
   you: "warn",
 };
 

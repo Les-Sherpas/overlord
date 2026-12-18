@@ -179,10 +179,10 @@ describe("taskStatusOf's condition", () => {
 });
 
 describe("statusFlash", () => {
-  it("flashes a fault red, a call on the owner amber, a merge green", () => {
+  it("flashes a fault red, a call on the owner amber, a working session green", () => {
     expect(statusFlash("checks-red")).toBe("destructive");
     expect(statusFlash("you")).toBe("warn");
-    expect(statusFlash("merge")).toBe("ok");
-    expect(statusFlash("working")).toBe("outline");
+    expect(statusFlash("working")).toBe("ok");
+    expect(statusFlash("merge")).toBe("outline");
   });
 });

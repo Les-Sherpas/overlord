@@ -72,8 +72,8 @@ export function TaskStatusChip({
     >
       {status.key === "working" ? (
         <span aria-hidden="true" className="relative inline-flex size-1.5">
-          <span className="absolute inset-0 animate-ping rounded-full bg-info-core opacity-70 motion-reduce:hidden" />
-          <span className="relative size-1.5 rounded-full bg-info-core" />
+          <span className="absolute inset-0 animate-ping rounded-full bg-ok-core opacity-70 motion-reduce:hidden" />
+          <span className="relative size-1.5 rounded-full bg-ok-core" />
         </span>
       ) : (
         <Icon aria-hidden="true" />
