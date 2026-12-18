@@ -30,7 +30,7 @@ use crate::merge::ladder::{Stance, stance};
 use crate::merge::mass_deletion;
 use crate::merge::ready_gate::{CiOverride, gate_ready};
 use crate::merge::slots::{
-    Call, NewOrder, Place, Size, Slot, SlotState, Update, approve as approve_slot, ask_review,
+    Call, HoldEdit, NewOrder, Place, Size, Slot, Update, approve as approve_slot, ask_review,
     call as call_slot, cancel as cancel_slot, extend as extend_slot, live_slots,
     message_orchestrator, minutes, plan, require_orchestrator, revoke as revoke_slot, slot_json,
     slot_line, slot_of_no, slot_of_pr, tell_orchestrator, tell_worker, ttl_minutes,

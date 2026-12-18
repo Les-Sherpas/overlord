@@ -469,10 +469,6 @@ fn apply_hold(db: &Db, key: &str, s: &Slot, edit: &HoldEdit, now: f64) -> Result
             if s.state == SlotState::Ready {
                 let note = format!("held by its session: {reason}");
                 set_state(db, s, SlotState::Preparing, Some(&note), now)?;
-        let s = live_or_refused(db, key, slot_no)?;
-        if s.state == SlotState::Called && u.head.as_deref().is_none_or(|h| h == s.head_sha) {
-            if u.ready {
-                return Ok(s);
             }
             event(db, key, s.slot_no, now, event_kind::HELD, reason)
         }
@@ -490,87 +486,107 @@ fn apply_hold(db: &Db, key: &str, s: &Slot, edit: &HoldEdit, now: f64) -> Result
 }
 
 fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<Slot, Error> {
-            return Err(Error::refused(format!(
-                "slot {} is called: overlord is landing it. Change nothing; a push of a fix to its branch (then \
+    let s = live_or_refused(db, key, slot_no)?;
+    if s.state == SlotState::Called && u.head.as_deref().is_none_or(|h| h == s.head_sha) {
+        if u.ready {
+            return Ok(s);
+        }
+        return Err(Error::refused(format!(
+            "slot {} is called: overlord is landing it. Change nothing; a push of a fix to its branch (then \
                  `merge_update` with the new `head`) sends it back to preparing",
+            s.label()
+        )));
+    }
+    if let Some(head) = u.head.as_deref()
+        && head != s.head_sha
+    {
+        if s.pr.is_none() {
+            return Err(Error::refused(format!(
+                "slot {} holds no pull request yet: `merge_attach` it before naming its head",
                 s.label()
             )));
         }
-        if let Some(head) = u.head.as_deref()
-            && head != s.head_sha
-        {
-            if s.pr.is_none() {
+        if !crate::sha::is_sha40(head) {
+            return Err(Error::refused(format!(
+                "slot {}: a head is the full 40-hex commit sha the pull request has, not {head:?}",
+                s.label()
+            )));
+        }
+        if completes_head(&s.head_sha, head) {
+            set_head(db, key, slot_no, head, now)?;
+            event(db, key, slot_no, now, event_kind::HEAD_COMPLETED, head)?;
+        } else {
+            move_head(db, key, &s, head, now)?;
+        }
+    }
+    if let Some(areas) = u.areas.as_deref() {
+        set_column(db, key, slot_no, Column::Areas, &json_list(areas), now)?;
+    }
+    if let Some(size) = u.size {
+        set_column(db, key, slot_no, Column::Size, &size.as_str(), now)?;
+    }
+    if u.eta_minutes.is_some() {
+        set_column(db, key, slot_no, Column::EtaMinutes, &u.eta_minutes, now)?;
+    }
+    if let Some(depends) = u.depends.as_deref() {
+        for dep in depends {
+            if slot_of_no(db, key, *dep)?.is_none() {
                 return Err(Error::refused(format!(
-                    "slot {} holds no pull request yet: `merge_attach` it before naming its head",
-                    s.label()
+                    "--depends names slot #{dep}, which this workspace has no slot for"
                 )));
             }
-            if !crate::sha::is_sha40(head) {
-                return Err(Error::refused(format!(
-                    "slot {}: a head is the full 40-hex commit sha the pull request has, not {head:?}",
-                    s.label()
-                )));
-            }
-            if completes_head(&s.head_sha, head) {
-                set_head(db, key, slot_no, head, now)?;
-                event(db, key, slot_no, now, event_kind::HEAD_COMPLETED, head)?;
-            } else {
-                move_head(db, key, &s, head, now)?;
-            }
         }
-        if let Some(areas) = u.areas.as_deref() {
-            set_column(db, key, slot_no, Column::Areas, &json_list(areas), now)?;
-        }
-        if let Some(size) = u.size {
-            set_column(db, key, slot_no, Column::Size, &size.as_str(), now)?;
-        }
-        if u.eta_minutes.is_some() {
-            set_column(db, key, slot_no, Column::EtaMinutes, &u.eta_minutes, now)?;
-        }
-        if let Some(depends) = u.depends.as_deref() {
-            for dep in depends {
-                if slot_of_no(db, key, *dep)?.is_none() {
-                    return Err(Error::refused(format!(
-                        "--depends names slot #{dep}, which this workspace has no slot for"
-                    )));
-                }
-            }
-            no_carried_depends(db, key, Some(&s), depends)?;
-            set_column(db, key, slot_no, Column::Depends, &json_list(depends), now)?;
-        }
-        if let Some(note) = u.note.as_deref() {
-            set_column(db, key, slot_no, Column::Note, &note, now)?;
-        }
+        no_carried_depends(db, key, Some(&s), depends)?;
+        set_column(db, key, slot_no, Column::Depends, &json_list(depends), now)?;
+    }
+    if let Some(note) = u.note.as_deref() {
+        set_column(db, key, slot_no, Column::Note, &note, now)?;
+    }
+    if let Some(edit) = &u.hold {
         let s = slot_of_no(db, key, slot_no)?
             .ok_or_else(|| Error::internal(format!("slot #{slot_no} vanished as it updated")))?;
-        if u.ready {
-            if s.pr.is_none() {
-                return Err(Error::refused(format!(
-                    "slot {} holds no pull request yet: `merge_attach` it, then mark it ready",
-                    s.label()
-                )));
-            }
-            if matches!(s.state, SlotState::Preparing | SlotState::Expired | SlotState::Ordered) {
-                let s = set_state(db, &s, SlotState::Ready, None, now)?;
-                if let Some((reason, checks)) = &u.ci_override {
-                    super::rows::set_ci_override(db, key, slot_no, checks)?;
-                    event(db, key, slot_no, now, event_kind::CI_OVERRIDE, reason)?;
-                }
-                if u.no_ci {
-                    event(
-                        db,
-                        key,
-                        slot_no,
-                        now,
-                        event_kind::NO_CI,
-                        crate::merge::ready_gate::NO_CI,
-                    )?;
-                }
-                event(db, key, slot_no, now, event_kind::READY, &s.head_sha)?;
-                return Ok(s);
-            }
+        apply_hold(db, key, &s, edit, now)?;
+    }
+    let s = slot_of_no(db, key, slot_no)?
+        .ok_or_else(|| Error::internal(format!("slot #{slot_no} vanished as it updated")))?;
+    if u.ready {
+        if s.pr.is_none() {
+            return Err(Error::refused(format!(
+                "slot {} holds no pull request yet: `merge_attach` it, then mark it ready",
+                s.label()
+            )));
         }
-        Ok(s)
+        if let Some(reason) = s.hold.as_deref() {
+            return Err(Error::refused(format!(
+                "slot {} is held ({reason}): `merge_update` with `hold: false` first; overlordd then marks it \
+                     ready once its gate passes",
+                s.label()
+            )));
+        }
+        if matches!(
+            s.state,
+            SlotState::Preparing | SlotState::Expired | SlotState::Ordered
+        ) {
+            let s = set_state(db, &s, SlotState::Ready, None, now)?;
+            if let Some((reason, checks)) = &u.ci_override {
+                super::rows::set_ci_override(db, key, slot_no, checks)?;
+                event(db, key, slot_no, now, event_kind::CI_OVERRIDE, reason)?;
+            }
+            if u.no_ci {
+                event(
+                    db,
+                    key,
+                    slot_no,
+                    now,
+                    event_kind::NO_CI,
+                    crate::merge::ready_gate::NO_CI,
+                )?;
+            }
+            event(db, key, slot_no, now, event_kind::READY, &s.head_sha)?;
+            return Ok(s);
+        }
+    }
+    Ok(s)
 }
 
 /// Cancel a live slot: it leaves the queue and the plan. Refused for a merged or already cancelled one. Joins the

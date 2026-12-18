@@ -1201,6 +1201,52 @@ fn an_update_edits_what_the_plan_reads_and_names_nothing_to_change_is_refused() 
 }
 
 #[test]
+fn a_held_slot_leaves_ready_refuses_it_until_released_and_shows_its_reason() {
+    use crate::merge::slots::SlotState;
+    let s = Suite::new();
+    let slot = s.ready("fix-one", 10, &head(1), &[]);
+    assert_eq!(s.slot(slot).state, SlotState::Ready);
+    let reasonless = s.update(slot, &["--hold=true"]);
+    assert_eq!(reasonless.code, 1, "{}", reasonless.out);
+    assert!(
+        reasonless.error().contains("--reason"),
+        "{}",
+        reasonless.out
+    );
+    let held = s.update(
+        slot,
+        &["--hold=true", "--reason", "the release waits for #331"],
+    );
+    assert_eq!(held.code, 0, "{}{}", held.out, held.err);
+    assert_eq!(
+        (&held.json()["state"], &held.json()["hold"]),
+        (&json!("preparing"), &json!("the release waits for #331"))
+    );
+    let status = s.run_as(None, &["merge", "status", "--project", KEY]);
+    assert!(
+        status.out.contains("held: the release waits for #331"),
+        "{}",
+        status.out
+    );
+    let refused = s.update(slot, &["--ready"]);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    assert!(
+        refused
+            .error()
+            .contains("is held (the release waits for #331)"),
+        "{}",
+        refused.out
+    );
+    assert_eq!(s.slot(slot).state, SlotState::Preparing);
+    let released = s.update(slot, &["--hold=false"]);
+    assert_eq!(released.code, 0, "{}{}", released.out, released.err);
+    assert_eq!(released.json()["hold"], json!(null));
+    let again = s.update(slot, &["--hold=false"]);
+    assert!(again.error().contains("is not held"), "{}", again.out);
+    assert_eq!(s.update(slot, &["--ready"]).json()["state"], "ready");
+}
+
+#[test]
 fn an_order_without_repo_reads_the_checkouts_github_origin_and_refuses_one_without() {
     let s = Suite::new();
     let argv = ["merge", "order", "--project", KEY, "--slug", "fix-one"];
