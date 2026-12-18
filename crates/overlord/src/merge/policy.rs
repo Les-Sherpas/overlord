@@ -195,7 +195,8 @@ impl AutoMerge {
         })
     }
 
-    /// How a message names this workspace option when it holds a slot's call for the user's approval.
+    /// How a message names this workspace option when it holds a slot's call for the user's approval. Only `ask` and
+    /// `deploys-ask` ever hold one (`yes` and `no` never ask), so those two are the only callers' cases.
     pub const fn asks_because(self) -> &'static str {
         match self {
             AutoMerge::DeploysAsk => {
