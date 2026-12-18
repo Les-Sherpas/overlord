@@ -4,8 +4,7 @@
 
 use super::*;
 use crate::merge::land::{
-    ADOPTED, BLOCKED, CHECKS_GRACE_SECONDS, MERGED, REQUIRED_CHECKS_MISSING_SECONDS, SENT_BACK,
-    UPDATED,
+    ADOPTED, BLOCKED, MERGED, REQUIRED_CHECKS_MISSING_SECONDS, SENT_BACK, UPDATED,
 };
 
 const MERGE_SHA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";

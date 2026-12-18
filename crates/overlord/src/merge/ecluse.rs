@@ -35,8 +35,8 @@ use utoipa::ToSchema;
 use super::attach::not_conventional;
 use super::ci::slot_ci;
 use super::facts::list;
-use super::policy::conventional_owners;
 use super::gh::ignored_checks;
+use super::policy::conventional_owners;
 use super::ready_gate::{NotReady, ReadyFacts, not_ready, read_ready};
 use super::slots::{
     Slot, SlotState, event, event_logged, set_state, slot_of_no, tell_orchestrator, tell_worker,
@@ -181,6 +181,62 @@ pub async fn enqueue(s: &Swarm, exec: &Arc<dyn Exec>, slot: &Slot, now: f64) -> 
         }
         Answer::Refused(why) => refuse(s, slot, &why, now).await,
     }
+}
+
+/// Ready `slot`'s head fails the ready gate ([`not_ready`]) as écluse would queue it: the slot goes back to `preparing`
+/// with `problem` as its note, its session told what to fix and the orchestrator that it came back. Nothing when the
+/// row changed since it was read.
+async fn unready(s: &Swarm, slot: &Slot, problem: &NotReady, now: f64) -> Result<(), Error> {
+    let key = slot.workspace.as_str();
+    let head = slot.head_sha.as_str();
+    let reason = problem.reason(head, &slot.base);
+    let written = {
+        let db = s.db();
+        db.tx(|_| -> Result<bool, Error> {
+            let Some(current) = slot_of_no(&db, key, slot.slot_no)?
+                .filter(|t| t.state == SlotState::Ready && t.head_sha == head)
+            else {
+                return Ok(false);
+            };
+            let note = format!("not queued in écluse: {reason}");
+            set_state(&db, &current, SlotState::Preparing, Some(&note), now)?;
+            event(
+                &db,
+                key,
+                slot.slot_no,
+                now,
+                NOT_READY,
+                &format!("{head} {reason}"),
+            )?;
+            Ok(true)
+        })?
+    };
+    if !written {
+        return Ok(());
+    }
+    let label = slot.label();
+    let body = format!(
+        "écluse did not queue slot {label}, which is preparing again: {}",
+        problem.refusal(&label, &slot.base, head)
+    );
+    if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), slot, None, &body).await {
+        tracing::warn!(
+            "overlordd: slots {key}: {label}: not ready for écluse: its session not told: {}",
+            e.message()
+        );
+    }
+    let body = format!(
+        "slot {label} (`{}`) was ready but not queued in écluse: {reason}. It is preparing until its session fixes it \
+         and marks it ready again.",
+        slot.name()
+    );
+    if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), slot, None, &body).await {
+        tracing::warn!(
+            "overlordd: slots {key}: {label}: not ready for écluse: nobody told: {}",
+            e.message()
+        );
+    }
+    Ok(())
 }
 
 async fn refuse(s: &Swarm, slot: &Slot, why: &str, now: f64) -> Result<(), Error> {

@@ -29,6 +29,7 @@ use crate::merge::attach::{
 use crate::merge::gh::ignored_checks;
 use crate::merge::ladder::{Stance, stance};
 use crate::merge::mass_deletion;
+use crate::merge::ready_gate::{NotReady, ReadyFacts, not_ready, read_ready};
 use crate::merge::slots::{
     Call, NewOrder, Place, Size, Slot, SlotState, Update, approve as approve_slot, ask_review,
     call as call_slot, cancel as cancel_slot, extend as extend_slot, live_slots,
@@ -470,8 +471,13 @@ async fn ci_gate(
     let (Some(reason), NotReady::Red(red_checks)) = (ci_override, &problem) else {
         return Err(Error::refused(refusal));
     };
-    if let Some(running) = override_refusal(slot, &view.head, &ci) {
-        return Err(Error::refused(running));
+    let covered: Vec<String> = red_checks.iter().map(|c| c.name.clone()).collect();
+    if let Some(other) = verdict(&covered) {
+        return Err(Error::refused(other.refusal(
+            &slot.label(),
+            &slot.base,
+            head,
+        )));
     }
     Ok(Some(CiOverride {
         reason: reason.to_owned(),

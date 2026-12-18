@@ -454,11 +454,7 @@ struct LandInputs {
 }
 
 /// The inputs of `land` for called slot `slot_no`; `None` when it is no longer called or has no pull request.
-fn read_land_inputs(
-    s: &Swarm,
-    key: &str,
-    slot_no: i64,
-) -> Result<Option<LandInputs>, Error> {
+fn read_land_inputs(s: &Swarm, key: &str, slot_no: i64) -> Result<Option<LandInputs>, Error> {
     let db = s.db();
     let Some(slot) = slot_of_no(&db, key, slot_no)?.filter(|t| t.state == SlotState::Called) else {
         return Ok(None);

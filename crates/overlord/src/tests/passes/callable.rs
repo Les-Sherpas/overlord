@@ -460,6 +460,47 @@ async fn a_callable_slot_of_a_repository_ecluse_lands_is_queued_there_once_and_n
 /// overlord#310, 18/12: slot #801 was ready on c4013d8, a head no Actions run ever built. A stale ready like that is
 /// checked again before écluse queues it, and goes back to its session.
 #[tokio::test]
+async fn a_ready_slot_whose_head_no_check_ran_on_is_not_queued_in_ecluse_and_goes_back_to_its_session()
+ {
+    let fx = Fx::new();
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    approve(&fx, HEAD_A, T0);
+    fx.exec.on("gh auth token", Ran::ok("token"));
+    fx.exec.on(
+        "gh pr view",
+        Ran::ok(
+            json!({
+                "state": "OPEN", "title": "fix: x", "headRefOid": HEAD_A, "headRefName": "fix",
+                "baseRefName": "main", "baseRefOid": "b".repeat(40), "mergeable": "MERGEABLE",
+                "additions": 1, "deletions": 0, "changedFiles": 1,
+                "statusCheckRollup": [],
+            })
+            .to_string(),
+        ),
+    );
+    let (url, got) = fake_ecluse(&fx);
+    in_ecluse_lane(&fx);
+    crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::URL, &url, T0).unwrap();
+    std::fs::write(fx.state().join("ecluse-token"), "tok\n").unwrap();
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(got.lock().unwrap().len(), 0, "never queued");
+    let slot = merge_slot_now(&fx);
+    assert_eq!(slot.state, SlotState::Preparing);
+    assert_eq!(
+        slot.note.as_deref(),
+        Some("not queued in écluse: no check ran on aaaaaaa")
+    );
+    let told = told_orch(&fx);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains("was ready but not queued in écluse"),
+        "{}",
+        told[0]
+    );
+}
+
+#[tokio::test]
 async fn without_its_token_a_slot_ecluse_lands_is_reported_once_to_the_orchestrator() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");

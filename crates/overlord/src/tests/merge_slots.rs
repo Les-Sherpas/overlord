@@ -175,6 +175,19 @@ impl Exec for FakeGh {
                     )),
                 }
             }
+            ["gh", "api", path, "--jq", _] if path.contains("/rules/branches/") => {
+                let repo = path
+                    .trim_start_matches("repos/")
+                    .split("/rules/")
+                    .next()
+                    .unwrap_or_default()
+                    .to_lowercase();
+                let names = lock(&self.required).get(&repo).cloned().unwrap_or_default();
+                Program::ok(names.join("\n"))
+            }
+            ["gh", "api", path, "--jq", _] if path.contains("/branches/") => {
+                Program::ok(String::new())
+            }
             ["gh", "api", path] if path.starts_with("repos/") => {
                 let repo = path.trim_start_matches("repos/").to_lowercase();
                 match lock(&self.repos).get(&repo) {
