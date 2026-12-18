@@ -93,12 +93,33 @@ pub fn check_agent_dir(env: &Env) -> Result<(), Error> {
     }
 }
 
-/// Write the node's `models.yml` from `mimic` every [`SYNC_EVERY`] after `last`, the first write's outcome; an outcome
-/// is logged when it differs from the one before.
+/// The first wait before asking a Mimic again after a [`Outcome::Kept`]; it doubles up to [`SYNC_EVERY`]. The hub
+/// often is not reachable yet at the node's start (a container node's forwarder starts after the node).
+const MODELS_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long to wait before the next ask of Mimic: [`SYNC_EVERY`] after a write, [`MODELS_RETRY`] doubling after each
+/// consecutive `Kept` (`failures` of them so far, at least one).
+pub(crate) fn models_wait(last: &Outcome, failures: u32) -> std::time::Duration {
+    match last {
+        Outcome::Kept(_) => MODELS_RETRY
+            .saturating_mul(1 << failures.saturating_sub(1).min(8))
+            .min(SYNC_EVERY),
+        _ => SYNC_EVERY,
+    }
+}
+
+/// Write the node's `models.yml` from `mimic` after `last`, the first write's outcome, again after [`models_wait`]; an
+/// outcome is logged when it differs from the one before.
 async fn keep_models(env: Env, mimic: MimicConfig, clock: Arc<dyn Clock>, mut last: Outcome) {
+    let mut failures = u32::from(matches!(last, Outcome::Kept(_)));
     loop {
-        clock.sleep(SYNC_EVERY).await;
+        clock.sleep(models_wait(&last, failures)).await;
         let outcome = sync_with(&env, mimic.clone()).await;
+        failures = if matches!(outcome, Outcome::Kept(_)) {
+            failures + 1
+        } else {
+            0
+        };
         if outcome != last {
             tracing::info!("overlordd: node models.yml {outcome}");
             last = outcome;

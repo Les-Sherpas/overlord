@@ -15,6 +15,7 @@ import { ArrowUpRightIcon, QuoteIcon, XIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { Markdown, NoImage } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import { useArtifactOpener } from "@/features/artifacts/opener";
 import { scrollBehavior } from "@/lib/motion";
 import { ChipText } from "./Chip";
@@ -105,22 +106,26 @@ function Caption({
 
 /**
  * One cited excerpt: who said it and when, the excerpt, then the user's comment on it, both clamped with "More".
- * `remove` draws the composer's remove button and clamps the excerpt tighter; `jump` makes the source line a button to the cited message.
+ * `remove` draws the composer's remove button and clamps the excerpt tighter; `onComment` makes the comment an editable
+ * field (the composer's), written right under the excerpt; `jump` makes the source line a button to the cited message.
  */
 export function Cited({
   citation,
   jump,
   remove,
+  onComment,
 }: {
   readonly citation: Citation;
   readonly jump?: boolean;
   readonly remove?: () => void;
+  readonly onComment?: (comment: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const comment = commentOf(citation);
   const tight = remove !== undefined;
   const long =
-    citation.excerpt.length > (tight ? TIGHT_CHARS : CLAMP_CHARS) || comment.length > TIGHT_CHARS;
+    citation.excerpt.length > (tight ? TIGHT_CHARS : CLAMP_CHARS) ||
+    (onComment === undefined && comment.length > TIGHT_CHARS);
   const from = citation.source;
   let source: string;
   if (isArtifactSource(from)) {
@@ -133,7 +138,18 @@ export function Cited({
     source = `${from.author === USER ? "You" : from.author}${from.at === null ? "" : ` · ${clockTime(from.at)}`}`;
   }
   let remark: ReactNode = null;
-  if (comment !== "") {
+  if (onComment !== undefined) {
+    remark = (
+      <Textarea
+        aria-label={`Your note on the citation of ${source}`}
+        className="mt-1 min-h-0 px-2 py-1 text-sm"
+        onChange={(event) => onComment(event.target.value)}
+        placeholder="Add a note on this passage"
+        rows={1}
+        value={citation.comment ?? ""}
+      />
+    );
+  } else if (comment !== "") {
     remark = (
       <p
         className={cn(

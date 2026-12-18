@@ -280,8 +280,9 @@ RUN chmod 0755 /usr/local/lib/overlord-server/* /usr/local/bin/aws-admin-run /us
  && test -x /opt/overlord/bin/ecluse \
  && ln -s /opt/overlord/bin/overlord /usr/local/bin/overlord \
  && ln -s /opt/overlord/bin/ecluse /usr/local/bin/ecluse \
- && install -d -m 0755 /var/lib/overlord \
-      /var/lib/mimic /var/lib/caddy /var/lib/overlord-chrome /run/overlord-chrome /etc/overlord
+ && install -d -o overlord -g overlord -m 0750 /var/lib/overlord \
+ && install -d -o overlord -g overlord -m 0700 /run/overlord-mac-helper \
+ && install -d -m 0755 /var/lib/mimic /var/lib/caddy /var/lib/overlord-chrome /run/overlord-chrome /etc/overlord
 
 ENV PATH=/usr/local/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     OVERLORD_INSTALL_DIR=/opt/overlord \

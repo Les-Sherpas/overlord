@@ -19,7 +19,7 @@ socket). Runbook: `docs/plans/2026-12-15-mac-node-compose-runbook.md`.
 | `node_exec` and its Touch ID confirm (`local_approval`) | Runs in the container (Linux), the confirm drawn by the helper's `confirm`; the Mac's files are there at their own paths (§3) |
 | Approved machine changes (`node_ask_approval`), `sudo` through an `osascript` askpass (`approval::PasswordPrompt`) | **Gone on a container node**: no `sudo`, and a change to the container is not a change to the Mac. The node answers `op_failed`, as any node without a password prompt does today |
 | Sessions `--on <mac>`: omp, the user's files, Touch ID | Sessions run in the container; the user's home is bind-mounted at its own path, grants and confirms go through the helper |
-| Sesame step-up through Secretive's agent socket | The socket bind-mounted into the container (OrbStack forwards host Unix sockets); `SESAME_STEP_UP_AGENT=/run/secretive/socket.ssh` |
+| Sesame step-up through Secretive's agent socket | The socket bind-mounted into the container (OrbStack forwards host Unix sockets: **disproved for launchd's helper socket**, §2; unproven for Secretive's); `SESAME_STEP_UP_AGENT=/run/secretive/socket.ssh` |
 | `ssh`/`git` with the Mac's agent | OrbStack's `/run/host-services/ssh-auth.sock` |
 | Mimic hub through the Mac's userspace tailscaled (SOCKS5 127.0.0.1:1057, socat forwarder on a lo0 alias) | A `hub-forward` service in the node's network namespace: socat 1.8 on 127.0.0.1:<hub port> → SOCKS5 `host.docker.internal:1057`. The Mac's tailscaled job stays; the lo0 alias and the Mac's socat go. A Mac on the tailnet itself (Tailscale.app, a TUN tailscaled): `OVERLORD_NODE_HUB_ROUTE=direct`, no forwarder (§3) |
 | Self-upgrade: `Install::Opt` darwin-arm64 tarball, the upgrade LaunchAgent, Overlord.app, the cask, first install (#181, #182) | The node still follows its central (§4): `Install::Container` hands the central's release to the Mac's follow job, which runs `overlord-mac-node upgrade v<X.Y.Z>` (ECR login through the broker, cosign verify, digest pin, `up -d`, as `overlord-stack` does on a server) |
@@ -29,20 +29,32 @@ socket). Runbook: `docs/plans/2026-12-15-mac-node-compose-runbook.md`.
 ## 2. The helper
 
 One LaunchAgent, `io.spare-cycles.overlord.mac-helper`, in the user's GUI session (so it can draw Touch ID and
-dialogs, as the native node's helper did from its LaunchAgent). launchd owns the socket
-`~/.local/state/overlord-mac-helper/helper.sock` (mode 0600, its directory 0700) with `inetdCompatibility`: each
-connection starts `packaging/mac-node/overlord-mac-helper` with the connection as stdin and stdout. Nothing runs between
-requests; there is no listener of ours, no TCP port, no socat.
+dialogs, as the native node's helper did from its LaunchAgent). launchd owns a loopback TCP port,
+`127.0.0.1:47821` (`OVERLORD_NODE_HELPER_PORT`), with `inetdCompatibility`: each connection starts
+`overlord-mac-helper` with the connection as stdin and stdout. Nothing runs between requests.
 
-Wire (version 1), one request per connection:
+**Why TCP, and why a token.** A Unix socket in a bind-mounted Mac directory (the first design) refuses connections
+inside the container (`ECONNREFUSED`): OrbStack forwards no Mac Unix socket but its own agent sockets, whatever the
+mount. The container reaches the Mac only over `host.docker.internal`, so the Mac listens on its loopback and the
+compose service `helper-bridge` (socat, in the node's pod) relays a Unix socket in the volume `helper-run`
+(`/run/overlord-mac-helper/helper.sock`, which the node dials) to that port. A loopback port has none of the 0600
+socket's access control: any local process of any user, and any OrbStack container (agents' sandboxes included), can
+open it, and an `approve` returns a provider's master password to whoever asked. So every request carries a token:
+64 hex digits in `~/.config/overlord-mac-node/helper.token` (0600 in a 0700 directory, written once by `install` or
+`up`), mounted read-only into the `node` container alone (`/etc/overlord-mac-helper.token`, never into
+`helper-bridge`, which relays bytes). The wrapper compares the SHA-256 of the given and the stored token before it
+reads anything else or runs anything; a request without it is refused with 64 and draws no prompt. The trust boundary
+is the node container's `overlord` user, as it was with the in-container socket.
+
+Wire (version 2), one request per connection:
 
 ```
-request:  overlord-mac-helper/1\n <argc>\n <arg base64>\n … then the subcommand's stdin, to EOF (the node shuts its write side)
+request:  overlord-mac-helper/2\n <token>\n <argc>\n <arg base64>\n … then the subcommand's stdin, to EOF (the node shuts its write side)
 response: <exit code>\n <stdout base64>\n <stderr base64>\n
 ```
 
 The arguments and exit codes are the Swift helper's, unchanged (`check`, `approve`, `ask`, `store`, `confirm`); the
-wrapper refuses any other subcommand, more than 16 arguments, and a bad magic line. Secrets travel only in the stdin
+wrapper refuses any other subcommand, more than 16 arguments, a bad magic line and a wrong token. Secrets travel only in the stdin
 and stdout parts, never in arguments, never on disk: the wrapper pipes the helper's stdout straight to `base64`.
 
 The wrapper compiles `overlord-mac-helper.swift` with `swiftc` into
@@ -72,7 +84,7 @@ The node reaches the helper when `OVERLORD_NODE_HELPER_SOCKET` names the socket 
   caches: on the VM's disk); the user's home (`OVERLORD_NODE_HOST_HOME`, default `$HOME`) at its own path, and the
   replicas (`OVERLORD_NODE_HOME`) in it at the path the native node used (`~/.overlord/home`, or the host's
   `overlord_node_replica_home`), so a session's files are the Mac's files; the helper socket at
-  `/run/overlord-mac-helper/helper.sock`; Secretive's socket at `/run/secretive/socket.ssh`;
+  `/run/overlord-mac-helper/helper.sock` (made by `helper-bridge`, §2) and its token file; Secretive's socket at `/run/secretive/socket.ssh`;
   `/run/host-services/ssh-auth.sock` as `SSH_AUTH_SOCK`.
 - `hub-forward`: `network_mode: service:node`, socat to the hub through the Mac's proxy; `extra_hosts` points the
   hub's name at 127.0.0.1. The hub's host and port come from the identity's `mimic_url`, written to `node.env` by
