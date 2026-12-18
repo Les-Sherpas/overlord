@@ -52,10 +52,12 @@ text = '''
 id = "slot-ready"
 text = '''
 3. Ready: your gate is green (your local checks, run through `run_process` on the head you push), every check on the head
-   is green (a red or running one refuses `ready`; `ci_override` with a reason is the rare exception, for a CI outage or
-   a check the pull request cannot affect) and your push landed (`git ls-remote origin refs/heads/<branch>` prints your
-   `git rev-parse HEAD`): `merge_update` (`slot`, `ready: true`). A ready slot whose head turns red goes back to
-   `preparing` and you are told; a red head is never reviewed or called. Message nobody and end your turn: the
+   is green and every check the base requires reported (a red or running one, a missing required one, a head no check
+   ran on, and a head that conflicts with its base refuse `ready`; `ci_override` with a reason covers only red checks, the
+   rare exception for a CI outage or a check the pull request cannot affect) and your push landed (`git ls-remote origin
+   refs/heads/<branch>` prints your `git rev-parse HEAD`): `merge_update` (`slot`, `ready: true`). A ready slot whose head
+   turns red goes back to `preparing` and you are told; a red head is never reviewed or called. Message nobody and end
+   your turn: the
    {{ t_orchestrator }} calls slots in the order that lands work fastest, and you are not told when yours is called.
    From then on you push only to fix what is sent back to you (step 5).
 '''

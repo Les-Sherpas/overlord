@@ -8,9 +8,10 @@
 //!    reviewed patch on a newer base, never a push. Each update restarts the call's deadline.
 //! 2. It waits for every check on that head that gates it (`merge.ignored-checks` left out) to finish green, and for
 //!    every check the base requires (`gh::required_checks`) to report on it: a CI that never builds the head (one that
-//!    missed GitHub's event for the update's merge commit) would leave GitHub blocking the merge. One still missing
-//!    [`REQUIRED_CHECKS_MISSING_SECONDS`] after the land took the head sends the slot back to its session, to start
-//!    its CI with a new commit.
+//!    missed GitHub's event for the update's merge commit) would leave GitHub blocking the merge. A head no check at
+//!    all reported on is never merged either. One still missing [`REQUIRED_CHECKS_MISSING_SECONDS`] after the land took
+//!    the head sends the slot back to its session, to start its CI with a new commit. écluse's own check run never
+//!    counts (`ready_gate::own_checks`).
 //! 3. It merges through the GitHub API with the repository's method, pinned to that head: a squash's subject and body
 //!    are the Conventional Commit message `merge call` checked, read again now. The mass-deletion gate runs again on
 //!    that head first.
@@ -50,6 +51,7 @@ use super::gh::LandView;
 use super::gh::{
     Asked, behind_by, merge_pr, parents, read_land_view, required_checks, update_branch,
 };
+use super::ready_gate::own_checks;
 use super::renumber::{RENUMBERED, ask_renumber, renumber_asked_on, renumbered_head};
 use super::sequenced::{Collision, Sequenced};
 use super::slots::{
@@ -75,11 +77,7 @@ pub const BLOCKED: &str = "land-blocked";
 /// GitHub refused a merge or an update the land asked for: detail, `<head> <GitHub's words>`.
 pub const REFUSED: &str = "land-refused";
 
-/// How long a head the land's own update made may show no check at all before the land takes it for a head that has
-/// none: GitHub registers the checks of a new commit a few seconds after it, CI hooks later still.
-pub const CHECKS_GRACE_SECONDS: f64 = 120.0;
-
-/// How long a check the base requires may be missing from a head the land took (called, updated, renumbered) before
+/// How long a check the base requires, or any check at all, may be missing from a head the land took (called, updated, renumbered) before
 /// the land takes it for a CI that will never build that head: Woodpecker posts its pending statuses within a minute
 /// of the event, so ten minutes without one is an event it never got or dropped.
 pub const REQUIRED_CHECKS_MISSING_SECONDS: f64 = 600.0;
@@ -102,8 +100,6 @@ pub struct LandFacts<'a> {
     pub updated_this_call: bool,
     /// The files the head changes were read (`merge_head_facts`): the migration check ran on it.
     pub head_facts_read: bool,
-    /// Seconds since the land adopted this head from its own update; `None` for a head the session pushed.
-    pub adopted_ago: Option<f64>,
     /// `merge.admin` lets the land merge past a blocking base branch policy for this slot.
     pub admin_allowed: bool,
     /// What this round's check of its sequenced paths found on the head.
@@ -128,6 +124,8 @@ pub enum SendBack {
     RenumberChanges,
     /// The checks the base requires that never reported on the head within [`REQUIRED_CHECKS_MISSING_SECONDS`].
     ChecksNeverRan(Vec<String>),
+    /// No check at all reported on the head within [`REQUIRED_CHECKS_MISSING_SECONDS`].
+    NoChecks,
 }
 
 impl SendBack {
@@ -146,6 +144,7 @@ impl SendBack {
             SendBack::ChecksNeverRan(_) => {
                 format!("the checks {base} requires never started on its head")
             }
+            SendBack::NoChecks => "no check ever started on its head".to_owned(),
         }
     }
 
@@ -187,6 +186,14 @@ impl SendBack {
                 head = short(&slot.head_sha),
                 minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
                 names = missing.join(", ")
+            ),
+            SendBack::NoChecks => format!(
+                "no check reported on its head {head} in {minutes} minutes: nothing shows it builds, and overlord never \
+                 lands such a head. Start the CI with a new commit on that head: `git pull --ff-only` on your branch (it \
+                 fetches {head}), `git commit --allow-empty -m \"ci: run the checks\"`, `git push`, give the slot its new \
+                 `head` (`merge_update`) and mark it ready again once every check on it is green.",
+                head = short(&slot.head_sha),
+                minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
             ),
         };
         format!("slot {label} came back from its land: {fix}")
@@ -269,7 +276,10 @@ pub fn decide(f: &LandFacts<'_>) -> LandStep {
             short(&v.head)
         ));
     }
-    if f.ci.total == 0 && f.adopted_ago.is_some_and(|ago| ago < CHECKS_GRACE_SECONDS) {
+    if f.ci.total == 0 {
+        if f.watched_for >= REQUIRED_CHECKS_MISSING_SECONDS {
+            return LandStep::SendBack(SendBack::NoChecks);
+        }
         return LandStep::Wait(format!("waiting for checks to start on {}", short(&v.head)));
     }
     if v.mergeable == "UNKNOWN" || v.merge_state_status == "UNKNOWN" {
@@ -439,19 +449,12 @@ struct LandInputs {
     covered: Vec<String>,
     /// Overlord updated the head during this call.
     updated_this_call: bool,
-    /// Seconds since a renumber fix-up was adopted as the head during this call.
-    adopted_ago: Option<f64>,
     /// When the land took the head: its adoption from an update or a renumber during this call, else the call.
     head_since: f64,
 }
 
 /// The inputs of `land` for called slot `slot_no`; `None` when it is no longer called or has no pull request.
-fn read_land_inputs(
-    s: &Swarm,
-    key: &str,
-    slot_no: i64,
-    now: f64,
-) -> Result<Option<LandInputs>, Error> {
+fn read_land_inputs(s: &Swarm, key: &str, slot_no: i64) -> Result<Option<LandInputs>, Error> {
     let db = s.db();
     let Some(slot) = slot_of_no(&db, key, slot_no)?.filter(|t| t.state == SlotState::Called) else {
         return Ok(None);
@@ -463,7 +466,6 @@ fn read_land_inputs(
     let updated_this_call = event_since(&db, key, slot_no, UPDATED, None, since)?.is_some();
     let adopted = event_since(&db, key, slot_no, ADOPTED, Some(&slot.head_sha), since)?;
     let renumbered = event_since(&db, key, slot_no, RENUMBERED, Some(&slot.head_sha), since)?;
-    let adopted_ago = adopted.map(|ts| now - ts);
     let head_since = adopted.into_iter().chain(renumbered).fold(since, f64::max);
     let covered =
         slot_ci(&db, key, slot_no)?.map_or_default(|c| c.covered_on(&slot.head_sha).to_vec());
@@ -474,7 +476,6 @@ fn read_land_inputs(
         ignored,
         covered,
         updated_this_call,
-        adopted_ago,
         head_since,
     }))
 }
@@ -578,9 +579,8 @@ async fn land(
         ignored,
         covered,
         updated_this_call,
-        adopted_ago,
         head_since,
-    }) = read_land_inputs(s, key, slot_no, now)?
+    }) = read_land_inputs(s, key, slot_no)?
     else {
         return Ok(());
     };
@@ -599,7 +599,8 @@ async fn land(
     if view.head != t.head_sha {
         return Ok(());
     }
-    let gating = ci_gating(&view.rollup, &ignored);
+    let own = own_checks(&view.rollup);
+    let gating = ci_gating(&own, &ignored);
     let ci = Ci {
         red: uncovered(&gating.red, &covered),
         ..gating
@@ -609,7 +610,7 @@ async fn land(
         Vec::new()
     } else {
         let required = read_required_checks(exec, &auth, &t.repo, &view.base).await?;
-        missing_required(&required, &view.rollup, &ignored)
+        missing_required(&required, &own, &ignored)
     };
     let recorded = read_recorded(&s.db(), key, &t, pr, now)?;
     let step = decide(&LandFacts {
@@ -620,7 +621,6 @@ async fn land(
         behind_by: behind,
         updated_this_call,
         head_facts_read: recorded.head_facts_read,
-        adopted_ago,
         admin_allowed: recorded.admin_allowed,
         sequenced,
         renumber_asked_at: recorded.renumber_asked_at,
@@ -992,7 +992,6 @@ mod tests {
             behind_by: Some(0),
             updated_this_call: false,
             head_facts_read: true,
-            adopted_ago: None,
             admin_allowed: false,
             sequenced: &Sequenced::Clear,
             renumber_asked_at: None,
@@ -1096,26 +1095,22 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_updated_head_with_no_check_yet_waits_for_its_checks_to_register() {
+    fn a_head_with_no_check_waits_for_its_checks_then_goes_back_to_its_session_never_merged() {
         let v = view("MERGEABLE", "CLEAN");
         let none = Ci::default();
         let fresh = LandFacts {
-            adopted_ago: Some(10.0),
+            watched_for: 10.0,
             ..facts(&v, &none)
         };
         assert_eq!(
             decide(&fresh),
             LandStep::Wait("waiting for checks to start on aaaaaaa".to_owned())
         );
-        let later = LandFacts {
-            adopted_ago: Some(CHECKS_GRACE_SECONDS),
+        let never = LandFacts {
+            watched_for: REQUIRED_CHECKS_MISSING_SECONDS,
             ..facts(&v, &none)
         };
-        assert_eq!(
-            decide(&later),
-            LandStep::Merge,
-            "a repository with no CI lands"
-        );
+        assert_eq!(decide(&never), LandStep::SendBack(SendBack::NoChecks));
     }
 
     #[test]
@@ -1225,7 +1220,7 @@ mod tests {
         let missing = ["ci/woodpecker/pr/unit".to_owned()];
         let fresh = LandFacts {
             missing_required: &missing,
-            watched_for: CHECKS_GRACE_SECONDS + 1.0,
+            watched_for: 121.0,
             admin_allowed: true,
             ..facts(&v, &ci)
         };
