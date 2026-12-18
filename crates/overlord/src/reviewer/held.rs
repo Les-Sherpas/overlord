@@ -60,6 +60,20 @@ pub(crate) async fn flush_untold(
             kept.push(t);
             continue;
         }
+        let now_where = match &t.handed_to {
+            Some(next) if *next == t.reviewer => {
+                format!("No other reviewer is live, so the review is handed back to {next}")
+            }
+            Some(next) => format!(
+                "The review is handed to {next}, and {} is passed over for it; a verdict {} sends on it now is refused",
+                t.reviewer, t.reviewer
+            ),
+            None => format!(
+                "The review is back at the head of the queue, and {} is passed over for it while another reviewer is \
+                 live",
+                t.reviewer
+            ),
+        };
         let body = format!(
             "{} held the review of {} with no verdict: {}. {now_where}. Look at {}'s session if it keeps ending its \
              turn without a verdict.",

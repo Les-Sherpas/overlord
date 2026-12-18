@@ -30,6 +30,7 @@ use crate::config::stored::{
 use crate::idleness::records::open_broken;
 use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
+use crate::reviewer::dispatch::dispatch_reviews;
 use crate::reviewer::held::UntoldTakeBack;
 use crate::reviewer::pool::{PoolMemory, PoolOps};
 use crate::reviewer::requests::{
@@ -279,6 +280,81 @@ struct Held {
     pane: Option<String>,
     /// When its reviewer could begin on it (`first_held`).
     began: f64,
+}
+
+fn minutes_to_seconds(minutes: i64) -> f64 {
+    f64::from(i32::try_from(minutes).unwrap_or(i32::MAX)) * 60.0
+}
+
+/// Why `h`'s reviewer is stuck on it: quiet (idle, or working with no tool call) `stuck_after` seconds since it began
+/// the review or since its last tool call, whichever is later. None while it is not, or its pane cannot be read.
+async fn stuck_why(ops: &dyn PoolOps, h: &Held, now: f64, stuck_after: f64) -> Option<String> {
+    if now - h.began < stuck_after {
+        return None;
+    }
+    let reading = read_pane(ops, h.pane.as_deref()?).await?;
+    if !matches!(reading.status.as_str(), "idle" | "working") {
+        return None;
+    }
+    let last = reading
+        .session_file
+        .as_deref()
+        .and_then(last_tool_call)
+        .map_or(h.began, |t| t.max(h.began));
+    let quiet = now - last;
+    (quiet >= stuck_after).then(|| {
+        format!(
+            "{} was {} {:.0} min with no tool call and no verdict",
+            h.reviewer,
+            reading.status,
+            (quiet / 60.0).floor()
+        )
+    })
+}
+
+/// Take `h`'s stuck review back (`why`): its reviewer passed over, the review handed out again at once, and the main
+/// session told who held it and who has it now. Its line, unless the request moved on (a verdict, another reviewer)
+/// since it was read.
+async fn release_stuck(
+    db: &Mutex<Db>,
+    key: &str,
+    now: f64,
+    notify: &dyn Notify,
+    memory: &mut PoolMemory,
+    h: &Held,
+    why: String,
+) -> Result<Option<String>, Error> {
+    let reviewer = &h.reviewer;
+    let what = describe_request(&h.request);
+    let taken = take_back_silent(&lock(db), key, &h.request, now, &why)?;
+    if taken == SilentTakeBack::Moved {
+        return Ok(None);
+    }
+    if let Err(e) = dispatch_reviews(db, key, notify, now).await {
+        tracing::info!(
+            "reviewers {key}: hand out {what} after its take-back: {}",
+            e.message()
+        );
+    }
+    let handed_to = request_by_id(&lock(db), h.request.id)?
+        .filter(|r| r.state == RequestState::Assigned)
+        .and_then(|r| r.reviewer);
+    let line = format!(
+        "{reviewer}: {what} taken back, stuck, {}",
+        handed_to.as_deref().map_or_else(
+            || "waiting for a reviewer".to_owned(),
+            |n| format!("handed to {n}")
+        )
+    );
+    memory.untold.push(UntoldTakeBack {
+        key: key.to_owned(),
+        what,
+        reviewer: reviewer.clone(),
+        why,
+        handed_to,
+    });
+    crate::reviewer::held::flush_untold(db, key, notify, memory).await;
+    Ok(Some(line))
 }
 
 /// Take `h`'s review back from its reviewer, stale after `nudges` nudges; only once it was taken back, a broken-agent

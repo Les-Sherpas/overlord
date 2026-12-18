@@ -210,8 +210,20 @@ pub fn persist_model(
     })
 }
 
-fn persist(s: &Swarm, key: &str, name: &str, model: &str, t: &Target) -> Result<(), Error> {
-    persist_model(&s.db(), key, name, model, t.profile, t.cutting, s.now())
+/// Store `record` on the row when the relaunch records a model, and close the run a forced relaunch cut either way: a
+/// relaunch that records nothing (`keep`, a temporary override, a plain restart) still loses the reviewer's review.
+fn record_or_cut(
+    s: &Swarm,
+    key: &str,
+    name: &str,
+    record: Option<&str>,
+    t: &Target,
+) -> Result<(), Error> {
+    match (record, t.profile) {
+        (Some(model), _) => persist_model(&s.db(), key, name, model, t.profile, t.cutting, s.now()),
+        (None, Some(profile)) if t.cutting => cut(&s.db(), key, profile, name, s.now()),
+        (None, _) => Ok(()),
+    }
 }
 
 /// Wait for the relaunched agent on `session` and `model`, `timeout` seconds from its start.

@@ -507,6 +507,114 @@ fn slot_reviewer(fx: &Fx) -> Option<String> {
 }
 
 #[tokio::test]
+async fn a_review_with_no_card_goes_to_another_reviewer_once_its_reviewer_is_idle_the_stuck_minutes()
+ {
+    let fx = Fx::new();
+    without_card(&fx);
+    let mut memory = PoolMemory::default();
+    assert!(fx.tick(T0 + CHECK - 1.0, &mut memory).await.is_empty());
+    assert_eq!(fx.held(), (RequestState::Assigned, Some("Sam".to_owned())));
+    assert_eq!(
+        fx.tick(T0 + CHECK, &mut memory).await,
+        [format!(
+            "Sam: {STORED}#1 h1 taken back, stuck, handed to Rex"
+        )]
+    );
+    assert_eq!(fx.held(), (RequestState::Assigned, Some("Rex".to_owned())));
+    assert_eq!(slot_reviewer(&fx), Some("Rex".to_owned()));
+    assert!(
+        fx.told_to("Sam").is_empty(),
+        "the stuck reviewer is not nudged"
+    );
+    assert_eq!(fx.told_to("Rex").len(), 1, "Rex gets the ask");
+    let told = fx.told_to("Lead");
+    assert_eq!(told.len(), 1);
+    assert_eq!(
+        head(&told[0]),
+        "[reviewers] review taken back from Sam: les-sherpas/overlord#1 h1"
+    );
+    assert!(
+        body(&told[0]).contains("Sam was idle 15 min with no tool call and no verdict")
+            && body(&told[0]).contains(
+                "The review is handed to Rex, and Sam is passed over for it; a verdict Sam sends on it now is refused"
+            ),
+        "{}",
+        body(&told[0])
+    );
+    // Rex is not stuck yet: its own clock starts at its hand-over.
+    assert!(
+        fx.tick(T0 + 2.0 * CHECK - 1.0, &mut memory)
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_working_reviewer_with_no_card_is_stuck_only_once_its_last_tool_call_is_the_stuck_minutes_old()
+ {
+    let fx = Fx::new();
+    without_card(&fx);
+    store_value(
+        &fx.db.lock().unwrap(),
+        KEY,
+        "idleness.review-stuck-minutes",
+        "20",
+        T0,
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sam.jsonl");
+    let call = json!({"type": "message", "timestamp": stamp(T0 + 10.0 * MIN),
+        "message": {"role": "assistant", "stopReason": "toolUse", "content": [
+            {"type": "toolCall", "id": "c", "name": "read", "arguments": {}}]}});
+    std::fs::write(&file, format!("{call}\n")).unwrap();
+    fx.panes.set("Sam", "working");
+    fx.panes.file("Sam", file.to_str().unwrap());
+    let mut memory = PoolMemory::default();
+    assert!(fx.tick(T0 + 25.0 * MIN, &mut memory).await.is_empty());
+    assert!(fx.tick(T0 + 30.0 * MIN - 1.0, &mut memory).await.is_empty());
+    assert_eq!(fx.held(), (RequestState::Assigned, Some("Sam".to_owned())));
+    assert_eq!(
+        fx.tick(T0 + 30.0 * MIN, &mut memory).await,
+        [format!(
+            "Sam: {STORED}#1 h1 taken back, stuck, handed to Rex"
+        )]
+    );
+    assert!(
+        body(&fx.told_to("Lead")[0]).contains("Sam was working 20 min with no tool call"),
+        "{}",
+        body(&fx.told_to("Lead")[0])
+    );
+}
+
+#[tokio::test]
+async fn a_stuck_review_with_no_other_live_reviewer_is_handed_back_to_its_reviewer() {
+    let fx = Fx::new();
+    without_card(&fx);
+    fx.db
+        .lock()
+        .unwrap()
+        .conn()
+        .execute("UPDATE sessions SET pane=NULL WHERE name='Rex'", [])
+        .unwrap();
+    let mut memory = PoolMemory::default();
+    // The only live reviewer is the one passed over: it gets the review again rather than nobody.
+    assert_eq!(
+        fx.tick(T0 + CHECK, &mut memory).await,
+        [format!(
+            "Sam: {STORED}#1 h1 taken back, stuck, handed to Sam"
+        )]
+    );
+    assert_eq!(fx.held(), (RequestState::Assigned, Some("Sam".to_owned())));
+    assert!(
+        body(&fx.told_to("Lead")[0])
+            .contains("No other reviewer is live, so the review is handed back to Sam"),
+        "{}",
+        body(&fx.told_to("Lead")[0])
+    );
+}
+
+#[tokio::test]
 async fn two_reviews_of_one_ticket_share_its_card_and_a_busy_reviewer_never_resets_a_stale_ones_count()
  {
     let fx = Fx::new();
