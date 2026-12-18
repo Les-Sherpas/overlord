@@ -67,6 +67,7 @@ mod api_lenses;
 mod api_mcp;
 mod api_mcp_auth;
 mod api_memory;
+mod api_message_pins;
 mod api_mimic_accounts;
 mod api_node_approvals;
 mod api_openapi;
