@@ -1421,6 +1421,8 @@ const REVIEWER_POOL_GONE: &str = "
     ALTER TABLE merge_slot DROP COLUMN async_review;
     ALTER TABLE merge_slot DROP COLUMN async_settled_ts;
     ALTER TABLE merge_head_facts DROP COLUMN clean_rebase_of;
+    UPDATE subjects SET session = NULL WHERE EXISTS (SELECT 1 FROM sessions s
+      WHERE s.workspace = subjects.workspace AND s.name = subjects.session AND s.profile = 'reviewer');
     DELETE FROM sessions WHERE profile = 'reviewer';
     DROP INDEX sessions_instance;
     DROP INDEX sessions_live_instance;

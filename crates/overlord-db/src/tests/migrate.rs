@@ -5243,6 +5243,7 @@ fn step_119_drops_the_reviewer_pool_and_adds_self_reviews() {
     c.execute_batch(
         "INSERT INTO sessions (workspace, name, profile, instance, created_ts) VALUES
            ('/w', 'Rev', 'reviewer', '1', 1), ('/w', 'Orch', 'orchestrator', NULL, 1);
+         UPDATE subjects SET session = 'Rev' WHERE slug = 'b';
          INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, reviewer,
                                  async_review, ordered_ts, updated_ts)
            VALUES ('/w', 1, 'o/r', 'main', 'a', 'Ada', 7, 'h', 'ready', 'Rev', 1, 0, 0);
@@ -5268,6 +5269,14 @@ fn step_119_drops_the_reviewer_pool_and_adds_self_reviews() {
     migrate(&c, &MIGRATIONS[..119]).unwrap();
     assert_eq!(version(&c), 119);
     assert_eq!(rows_of(&c, "SELECT name FROM sessions"), ["Orch"]);
+    // A ticket a reviewer held keeps its row, held by no one.
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT slug || ' ' || COALESCE(session, '-') FROM subjects ORDER BY slug"
+        ),
+        ["a -", "b -"]
+    );
     assert_eq!(rows_of(&c, "SELECT head_sha FROM merge_slot"), ["h"]);
     for gone in [
         "SELECT 1 FROM merge_reviews",
