@@ -10,8 +10,8 @@ use overlord_db::Db;
 use serde::Serialize;
 
 use super::requests::{
-    RequestKind, RequestState, ReviewRequest, describe_request, first_held, open_requests,
-    waited_minutes,
+    RequestKind, RequestState, ReviewRequest, ReviewWait, describe_request, first_held,
+    open_requests, review_wait, waited_minutes,
 };
 use crate::merge::slots::minutes;
 use crate::profile::Profile;
@@ -36,16 +36,21 @@ pub struct ReviewerView {
     pub home: Option<String>,
 }
 
-/// One request waiting for a reviewer, in TS's key order.
+/// One request not handed out yet, in TS's key order.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WaitingView {
     pub id: i64,
     pub kind: &'static str,
     /// The reviewer it waits for, when its row's owner named one.
     pub pinned: Option<String>,
+    /// Whole minutes it has waited for a reviewer since its head turned green; none while it waits on its checks.
+    pub reviewer_minutes: Option<i64>,
     pub since: Option<String>,
-    /// Whole minutes it has waited.
+    /// Whole minutes since it was asked (or went back to the queue), checks included.
     pub waited_minutes: i64,
+    /// What holds it ([`ReviewWait::word`]): `reviewer` for an idle one, else its head's checks (`checks-running`,
+    /// `checks-red`, `checks-unread`), which no idle reviewer can unblock.
+    pub waits_on: &'static str,
     pub what: String,
 }
 
@@ -133,6 +138,6 @@ pub fn pool_view(db: &Db, key: &str, now: f64) -> Result<PoolView, Error> {
             waited_minutes: waited_minutes(r, now),
             what: describe_request(r),
         })
-        .collect();
+        .collect::<Result<_, Error>>()?;
     Ok(PoolView { reviewers, waiting })
 }

@@ -490,15 +490,9 @@ pub fn waited_for_reviewer(
     r: &ReviewRequest,
     now: f64,
 ) -> Result<Option<i64>, Error> {
-    let (Some(repo), Some(pr), Some(sha)) = (r.repo.as_deref(), r.pr, r.sha.as_deref()) else {
-        return Ok(Some(waited_minutes(r, now)));
-    };
-    Ok(match head_checks(db, key, repo, pr, sha, now)? {
-        HeadChecks::Green { since } => {
-            let asked = r.requeued_ts.unwrap_or(r.created_ts);
-            Some(whole_minutes(now - since.map_or(asked, |s| s.max(asked))))
-        }
-        HeadChecks::Red | HeadChecks::Running | HeadChecks::Unread => None,
+    Ok(match review_wait(db, key, r, now)? {
+        ReviewWait::Reviewer { minutes } => Some(minutes),
+        ReviewWait::ChecksRunning | ReviewWait::ChecksRed | ReviewWait::ChecksUnread => None,
     })
 }
 

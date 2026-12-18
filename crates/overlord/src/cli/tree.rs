@@ -481,7 +481,7 @@ A built-in case beats a probe. Another ticket's pull request is `subject_depend`
         ])),
         ("scout", scout()),
         ("reviewer", group("reviewer: the pool that takes every merge slot's review; an idle reviewer gets the oldest waiting one, a review pinned to a reviewer goes to it whatever it holds; overlordd keeps it at `reviewers.pool_size`", vec![
-            ("show", keyed_verb("Read the review pool: each reviewer, idle or reviewing and what, and the review requests waiting for a reviewer, oldest first, each with the minutes it has waited.", vec![])),
+            ("show", keyed_verb("Read the review pool: each reviewer, idle or reviewing and what, and the review requests not handed out yet, oldest first, each with what it waits on: a reviewer, or its head's checks, which no idle reviewer unblocks.", vec![])),
         ])),
         ("todo", group("the scout's triage list: findings the panel reads", vec![
             ("add", keyed_verb("record a finding; prints its id", vec![
