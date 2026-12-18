@@ -231,6 +231,50 @@ describe("the Questions tab reader", () => {
     ).toBeTruthy();
   });
 
+  it("draws a lens ask as its live lens, its buttons in the action bar, and answers with the action pressed", async () => {
+    const actions = [
+      { danger: false, default: true, id: "ship", label: "Ship" },
+      { danger: true, default: false, id: "drop", label: "Drop it" },
+    ];
+    snapshot = {
+      ...fixture,
+      asks: [
+        ...ASKS,
+        ask(16, "Lead", "", { call: "release", lens: { actions, id: "release", title: "Ship 0.9.2?" } }),
+      ],
+    };
+    calls = serve({
+      "GET /api/approvals": () => ({ approvals }),
+      "GET /api/lenses/:id": () => ({
+        actions,
+        ask: { choice: null, id: "release", note: null, row: 16, state: "open" },
+        html: "<p>Both reviews are in.</p>",
+        id: "release",
+        placement: "chat",
+        script: null,
+        session: "Lead",
+        set_by: "Lead",
+        set_ts: 1,
+        template: null,
+        title: "Ship 0.9.2?",
+      }),
+      "GET /api/node-approvals": () => ({ approvals: [] }),
+      "GET /api/snapshot": () => snapshot,
+      "POST /api/asks/:id/answer": ({ params }) => ({ id: Number(params.id), state: "answered" }),
+    });
+    renderTab(askEntryId(16));
+    const region = await screen.findByRole("region", { name: "Ship 0.9.2?" });
+    await waitFor(() => expect(region.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts"));
+    expect(region.querySelector("[data-reader-primary]")?.textContent).toBe("Ship");
+    expect(within(region).getByRole("button", { name: "Drop it" })).toBeTruthy();
+    await user().click(within(region).getByRole("button", { name: "Ship" }));
+    await passHold();
+    expect(calls.find((c) => c.method === "POST")).toMatchObject({
+      body: { data: { action: "ship" } },
+      path: "/api/asks/16/answer",
+    });
+  });
+
   it("approves from the reader only: Approve and Deny sit in its action bar, the exact call above them", async () => {
     renderTab(userApprovalEntryId(4));
     const region = await screen.findByRole("region", { name: "Run merge admin ask for you?" });

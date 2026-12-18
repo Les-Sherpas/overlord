@@ -7,10 +7,11 @@
 //!   closes the older as `superseded`, which no answer settles any more.
 //! - `form`: the agent's native, blocking form, which overlordd's supervisor adds when a child raises it; a child's
 //!   exit (or overlordd's own restart, which takes every child with it) leaves it `gone`.
-//! - `card`: the `card` tool's action card with buttons, kept through `overlord ask card` ([`raise_card`]), its `html` the
-//!   card as JSON. A session holds one open card per card id: the same id raised again revises it in place, under the
-//!   newest call; cards of other ids stay open beside it. Its answer is the button the user clicked ([`card_answer_text`]).
-//!   A card without buttons is display-only and never kept.
+//! - `lens`: a chat lens's buttons (`lens set` with `actions`, [`raise_lens_ask`]), its `html` the lens's id, title and
+//!   actions as JSON and its `request` the lens id. A session holds one open ask per lens id: setting the lens again with
+//!   the same actions keeps it, with other actions closes it as `superseded` and raises a new one, and setting it
+//!   without actions or removing it closes it ([`close_lens_ask`]). Its answer is the button the user clicked
+//!   ([`lens_answer_text`]). Only the main session's lens carries buttons.
 //!
 //! Every session's ask is kept ([`keep_ask`]); a `tool` ask is raised by the main session or by a session holding an open
 //! ticket ([`raise_tool_ask`]). The row's `slug` is the ticket its asker held (none for the main session), its `urgent`
@@ -29,11 +30,9 @@ use serde::Serialize;
 
 use super::sessions::{find_session, recorded_main_name, workspace_of_main};
 use super::tickets::open_of_session;
+use crate::lenses::actions::{LensAction, MAX_NOTE};
 use crate::locks::lock;
 use crate::rpc::backend::AskSink;
-use crate::session_files::action_card::{
-    ActionCard, MAX_NOTE, action_card_of, action_card_problem,
-};
 use overlord_node_proto::session::Ask as RaisedAsk;
 
 /// A child's `ask` tool form, waiting for the host: the child that raised it (pid) and the agent's id for the request.
@@ -78,13 +77,13 @@ impl AskState {
     }
 }
 
-/// How an ask waits: the agent's native form blocks its child's tool call, the main session's `ask` and `card` tools
-/// returned at once.
+/// How an ask waits: the agent's native form blocks its child's tool call, the main session's `ask` tool and a chat
+/// lens's buttons returned at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AskKind {
     Form,
     Tool,
-    Card,
+    Lens,
 }
 
 impl AskKind {
@@ -92,15 +91,15 @@ impl AskKind {
         match self {
             AskKind::Form => "form",
             AskKind::Tool => "tool",
-            AskKind::Card => "card",
+            AskKind::Lens => "lens",
         }
     }
 
-    /// The stored word read back: any word but `tool` and `card` reads as a `form`, the column's default.
+    /// The stored word read back: any word but `tool` and `lens` reads as a `form`, the column's default.
     fn from_stored(text: &str) -> AskKind {
         match text {
             "tool" => AskKind::Tool,
-            "card" => AskKind::Card,
+            "lens" => AskKind::Lens,
             _ => AskKind::Form,
         }
     }
@@ -145,17 +144,32 @@ impl AskRow {
         }
     }
 
-    /// The action card a `card` ask holds; none for any other kind.
-    pub fn action_card(&self) -> Option<ActionCard> {
-        (self.kind == AskKind::Card)
+    /// The lens a `lens` ask holds; none for any other kind.
+    pub fn lens(&self) -> Option<AskLens> {
+        (self.kind == AskKind::Lens)
             .then(|| serde_json::from_str(&self.html).ok())
             .flatten()
     }
 }
 
-/// A pending ask as the API and the panel show it: what to ask, and whose. `call` is the main session's `ask` or `card`
-/// tool call it came from, so the chat draws it in place; a native form has none. A card's `html` is a form of its
-/// buttons ([`card_form_html`]), for the places that answer any ask as a form; the chat draws `card` itself.
+/// What a `lens` ask holds: the lens it was raised for and its buttons. `id` is the lens's id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct AskLens {
+    pub id: String,
+    pub title: String,
+    pub actions: Vec<LensAction>,
+}
+
+impl AskLens {
+    pub fn action(&self, id: &str) -> Option<&LensAction> {
+        self.actions.iter().find(|a| a.id == id)
+    }
+}
+
+/// A pending ask as the API and the panel show it: what to ask, and whose. `call` is the main session's `ask` tool call
+/// it came from (a lens ask's, the lens id), so the chat draws it in place; a native form has none. A lens ask's `html`
+/// is a form of its buttons ([`lens_form_html`]), for the places that answer any ask as a form; the chat draws the
+/// lens itself.
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct AskJson {
     pub session: String,
@@ -167,7 +181,7 @@ pub struct AskJson {
     pub id: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
-    pub card: Option<ActionCard>,
+    pub lens: Option<AskLens>,
     /// The ticket the asker held when it asked; null for the main session.
     #[schema(required = true)]
     pub slug: Option<String>,
@@ -281,10 +295,10 @@ pub fn pending_ask_json(db: &Db, sessions: &[String]) -> Result<Vec<AskJson>, Er
     Ok(pending_asks(db, sessions)?
         .into_iter()
         .map(|a| {
-            let card = a.action_card();
+            let lens = a.lens();
             AskJson {
-                html: card.as_ref().map_or(a.html, card_form_html),
-                card,
+                html: lens.as_ref().map_or(a.html, lens_form_html),
+                lens,
                 call: (a.kind != AskKind::Form).then_some(a.request),
                 session: a.session,
                 created: iso(Some(a.created_ts)),
@@ -374,8 +388,8 @@ impl From<&AskRow> for AskLine {
             outcome: row.outcome(),
             created: iso(Some(row.created_ts)),
             excerpt: row
-                .action_card()
-                .map_or_else(|| excerpt(&row.html), |card| excerpt(&card.title)),
+                .lens()
+                .map_or_else(|| excerpt(&row.html), |lens| excerpt(&lens.title)),
         }
     }
 }
@@ -512,98 +526,112 @@ pub fn raise_tool_ask(
     })
 }
 
-/// What a non-main session is told when its card asks the user something.
-pub const CARD_GATE: &str = "only the main session asks Loup; mail your question to it, or raise the card without actions to only show it";
+/// What a non-main session is told when its lens asks the user something.
+pub const LENS_GATE: &str = "only the main session asks Loup; mail your question to it, or set the lens without actions to only show it";
 
-/// A `card` call kept: its ask's row id, none for a display-only card (nothing to answer), and the card as kept.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RaisedCard {
-    pub id: Option<i64>,
-    pub card: ActionCard,
-}
-
-/// Keep `session`'s `card` tool call `call` (its arguments `args`) until the user clicks one of its buttons. The card's
-/// rule refuses what the transcript would not draw ([`action_card_problem`]). A card with buttons is the main
-/// session's alone ([`CARD_GATE`]); a display-only card is any session's and kept by none, except that the main session's
-/// closes its open card of the same id as `superseded`, which needs no answer any more. A card raised with the id of
-/// its session's open card revises it in place: same row, the newest call and card. A call kept already (the tool
-/// retried) keeps its row.
-pub fn raise_card(
+/// Keep the buttons of `session`'s chat lens `lens_id` (titled `title`) until the user clicks one. Only the main
+/// session's lens carries buttons ([`LENS_GATE`]). The lens's open ask with the same actions stays as it is; one with
+/// other actions closes as `superseded` and a new ask is raised. Answers the ask's row id. Without actions the open ask
+/// closes instead ([`close_lens_ask`]) and there is none.
+pub fn raise_lens_ask(
     db: &Db,
     session: &str,
-    call: &str,
-    args: &serde_json::Map<String, serde_json::Value>,
+    lens_id: &str,
+    title: &str,
+    actions: &[LensAction],
     now: f64,
-) -> Result<RaisedCard, Error> {
-    if call.trim().is_empty() {
-        return Err(Error::refused("the card names no tool call"));
+) -> Result<Option<i64>, Error> {
+    if actions.is_empty() {
+        close_lens_ask(db, session, lens_id, now)?;
+        return Ok(None);
     }
-    if let Some(problem) = action_card_problem(args) {
-        return Err(Error::refused(format!("the card is not shown: {problem}")));
-    }
-    let card = action_card_of(Some(args), call)
-        .ok_or_else(|| Error::internal("a card the rule passes reads back"))?;
-    let main = workspace_of_main(db, session)?.is_some();
-    if !main {
-        if card.actions.is_empty() {
-            return Ok(RaisedCard { id: None, card });
-        }
+    if workspace_of_main(db, session)?.is_none() {
         return Err(Error::refused(format!(
-            "{session} is no workspace's main session: {CARD_GATE}"
+            "{session} is no workspace's main session: {LENS_GATE}"
         )));
     }
-    let json = serde_json::to_string(&card).map_err(Error::internal)?;
-    let id = db.atomically(|| -> Result<Option<i64>, Error> {
-        let kept: Option<i64> = db
-            .conn()
-            .query_row(
-                "SELECT id FROM asks WHERE session=? AND request=? AND kind=?",
-                rusqlite::params![session, call, AskKind::Card.as_str()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if kept.is_some() {
-            return Ok(kept);
+    let held = AskLens {
+        id: lens_id.to_owned(),
+        title: title.to_owned(),
+        actions: actions.to_vec(),
+    };
+    let json = serde_json::to_string(&held).map_err(Error::internal)?;
+    db.atomically(|| -> Result<Option<i64>, Error> {
+        if let Some(open) = open_lens_ask(db, session, lens_id)? {
+            let same = serde_json::from_str::<AskLens>(&open.html)
+                .is_ok_and(|was| was.actions == held.actions);
+            if same {
+                db.conn().execute(
+                    "UPDATE asks SET html=? WHERE id=?",
+                    rusqlite::params![json, open.id],
+                )?;
+                return Ok(Some(open.id));
+            }
+            db.conn().execute(
+                "UPDATE asks SET state=?, answered_ts=? WHERE id=?",
+                rusqlite::params![AskState::Superseded.as_str(), now, open.id],
+            )?;
         }
-        let open: Option<i64> = db
-            .conn()
-            .query_row(
-                "SELECT id FROM asks WHERE session=? AND kind=? AND state=? AND json_extract(html, '$.id')=?",
-                rusqlite::params![
-                    session,
-                    AskKind::Card.as_str(),
-                    AskState::Pending.as_str(),
-                    card.id
-                ],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match (open, card.actions.is_empty()) {
-            (None, true) => Ok(None),
-            (Some(open), true) => {
-                db.conn().execute(
-                    "UPDATE asks SET state=?, answered_ts=? WHERE id=?",
-                    rusqlite::params![AskState::Superseded.as_str(), now, open],
-                )?;
-                Ok(None)
-            }
-            (Some(open), false) => {
-                db.conn().execute(
-                    "UPDATE asks SET request=?, html=? WHERE id=?",
-                    rusqlite::params![call, json, open],
-                )?;
-                Ok(Some(open))
-            }
-            (None, false) => {
-                db.conn().execute(
-                    "INSERT INTO asks (session, pid, request, html, created_ts, kind) VALUES (?,0,?,?,?,?)",
-                    rusqlite::params![session, call, json, now, AskKind::Card.as_str()],
-                )?;
-                Ok(Some(db.conn().last_insert_rowid()))
-            }
-        }
-    })?;
-    Ok(RaisedCard { id, card })
+        db.conn().execute(
+            "INSERT INTO asks (session, pid, request, html, created_ts, kind) VALUES (?,0,?,?,?,?)",
+            rusqlite::params![session, lens_id, json, now, AskKind::Lens.as_str()],
+        )?;
+        Ok(Some(db.conn().last_insert_rowid()))
+    })
+}
+
+/// `session`'s open ask for lens `lens_id`, if it has one.
+fn open_lens_ask(db: &Db, session: &str, lens_id: &str) -> Result<Option<AskRow>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM asks WHERE session=? AND kind=? AND state=? AND request=? ORDER BY id DESC LIMIT 1"
+            ),
+            rusqlite::params![
+                session,
+                AskKind::Lens.as_str(),
+                AskState::Pending.as_str(),
+                lens_id
+            ],
+            row_of,
+        )
+        .optional()?)
+}
+
+/// Close `session`'s open ask for lens `lens_id` as `superseded`: its lens lost its buttons or was removed.
+pub fn close_lens_ask(db: &Db, session: &str, lens_id: &str, now: f64) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE asks SET state=?, answered_ts=? WHERE session=? AND kind=? AND state=? AND request=?",
+        rusqlite::params![
+            AskState::Superseded.as_str(),
+            now,
+            session,
+            AskKind::Lens.as_str(),
+            AskState::Pending.as_str(),
+            lens_id
+        ],
+    )?;
+    Ok(())
+}
+
+/// The latest ask raised for `session`'s lens `lens_id` that was not superseded, as its lens shows it.
+pub fn lens_ask_of(db: &Db, session: &str, lens_id: &str) -> Result<Option<AskRow>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM asks WHERE session=? AND kind=? AND state<>? AND request=? ORDER BY id DESC LIMIT 1"
+            ),
+            rusqlite::params![
+                session,
+                AskKind::Lens.as_str(),
+                AskState::Superseded.as_str(),
+                lens_id
+            ],
+            row_of,
+        )
+        .optional()?)
 }
 
 fn escape_html(text: &str) -> String {
@@ -613,11 +641,11 @@ fn escape_html(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// A card's buttons as a form (`action`, one radio per button, the default checked; an optional `note`), for the
+/// A lens ask's buttons as a form (`action`, one radio per button, the default checked; an optional `note`), for the
 /// places that answer any pending ask as a form: their data is what the chat's buttons post.
-pub fn card_form_html(card: &ActionCard) -> String {
+pub fn lens_form_html(lens: &AskLens) -> String {
     let mut radios = String::new();
-    for a in &card.actions {
+    for a in &lens.actions {
         let _ = write!(
             radios,
             "<label><input type=\"radio\" name=\"action\" value=\"{}\"{}> {}</label>",
@@ -628,33 +656,33 @@ pub fn card_form_html(card: &ActionCard) -> String {
     }
     format!(
         "<form><fieldset><legend>{}</legend>{radios}</fieldset><label>Note (optional) <textarea name=\"note\"></textarea></label></form>",
-        escape_html(&card.title)
+        escape_html(&lens.title)
     )
 }
 
-/// The message the main session gets for the user's click on its card `card`, raised by call `call`
+/// The message the main session gets for the user's click on its lens `lens`, whose ask's request is `call`
 /// ([`answer_marker`]): the button's label and id, and the user's note when they wrote one. `data` is `{action, note?}`;
-/// `None` is a dismissal. Refused for an action the card has not, or a note past [`MAX_NOTE`].
-pub fn card_answer_text(
+/// `None` is a dismissal. Refused for an action the lens has not, or a note past [`MAX_NOTE`].
+pub fn lens_answer_text(
     call: &str,
-    card: &ActionCard,
+    lens: &AskLens,
     data: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> Result<String, Error> {
     let marker = answer_marker(call);
     let Some(data) = data else {
         return Ok(format!(
-            "{marker} the user dismissed your card \"{}\" without choosing. Don't raise it again unless something changed.",
-            card.title
+            "{marker} the user dismissed your lens \"{}\" without choosing. Don't raise it again unless something changed.",
+            lens.title
         ));
     };
     let chosen = data
         .get("action")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
-    let action = card.action(chosen).ok_or_else(|| {
+    let action = lens.action(chosen).ok_or_else(|| {
         Error::refused(format!(
-            "the card \"{}\" has no action {}",
-            card.title,
+            "the lens \"{}\" has no action {}",
+            lens.title,
             repr(chosen)
         ))
     })?;
@@ -669,7 +697,7 @@ pub fn card_answer_text(
     }
     let chose = format!(
         "{marker} Card \"{}\": the user chose \"{}\" ({}).",
-        card.title, action.label, action.id
+        lens.title, action.label, action.id
     );
     Ok(if note.is_empty() {
         chose
@@ -678,8 +706,8 @@ pub fn card_answer_text(
     })
 }
 
-/// A settled `tool` or `card` ask whose answer never reached the main session: pending again, so the user can send it
-/// once more; superseded instead when its session asked a newer `tool` ask meanwhile, or a newer card of the same id.
+/// A settled `tool` or `lens` ask whose answer never reached the main session: pending again, so the user can send it
+/// once more; superseded instead when its session asked a newer `tool` ask meanwhile, or a newer ask of the same lens.
 pub fn reopen_ask(db: &Db, id: i64) -> Result<(), Error> {
     db.conn().execute(
         "UPDATE asks SET answer=NULL, answered_by=NULL, answered_ts=NULL,
@@ -689,7 +717,7 @@ pub fn reopen_ask(db: &Db, id: i64) -> Result<(), Error> {
                         THEN ?2 ELSE ?3 END
          WHERE id=?4",
         rusqlite::params![
-            AskKind::Card.as_str(),
+            AskKind::Lens.as_str(),
             AskState::Superseded.as_str(),
             AskState::Pending.as_str(),
             id
@@ -701,7 +729,7 @@ pub fn reopen_ask(db: &Db, id: i64) -> Result<(), Error> {
 /// The marker that opens every message answering a `tool` ask: `[ask <id>]`, `id` the main session's own `ask` tool
 /// call. The chain: overlord-ask's `execute` gets the call's id from omp and raises the ask with it (`overlord ask
 /// raise`, [`raise_tool_ask`] keeps it as the row's `request`); the snapshot gives the web that id as the ask's `call`,
-/// so the chat draws the card in place of that very call and answers the row it names (`POST /api/asks/{row}/answer`);
+/// so the chat draws the ask in place of that very call and answers the row it names (`POST /api/asks/{row}/answer`);
 /// this marker then carries the row's `request` back. The id is the question's identity, never a title: `ask show
 /// --id <id>` (the main session's `ask_show`) reads the whole ask by it. The web chat finds the ask's answer by it too.
 pub fn answer_marker(call: &str) -> String {
@@ -810,7 +838,7 @@ pub fn gone_ticket_asks(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// The main session's own pending asks and cards, once her conversation moved to another session: gone, never answered.
+/// The main session's own pending asks and lens asks, once her conversation moved to another session: gone, never answered.
 pub fn gone_tool_asks(db: &Db, main_session: &str) -> Result<(), Error> {
     db.conn().execute(
         "UPDATE asks SET state=? WHERE session=? AND kind IN (?,?) AND state=?",
@@ -818,7 +846,7 @@ pub fn gone_tool_asks(db: &Db, main_session: &str) -> Result<(), Error> {
             AskState::Gone.as_str(),
             main_session,
             AskKind::Tool.as_str(),
-            AskKind::Card.as_str(),
+            AskKind::Lens.as_str(),
             AskState::Pending.as_str()
         ],
     )?;

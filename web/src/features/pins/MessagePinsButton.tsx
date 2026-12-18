@@ -14,12 +14,12 @@ import { MessagePinRow } from "./MessagePinRow";
 /**
  * The page head's Pins button, drawn by `PageHeader` after Blockers: the messages the user pinned in this workspace,
  * newest first. Drawn only while there is one; it opens a dropdown under the button, a sheet from the bottom edge on a
- * phone. `renderLens` draws a pin that carried a lens under its row; without it the pin shows its text alone.
+ * phone. `renderLens` draws a pin that carried a lens, given the lens id and the workspace, under its row; without it the pin shows its text alone.
  */
 export function MessagePinsButton({
   renderLens,
 }: {
-  readonly renderLens?: ((lensId: string) => ReactNode) | undefined;
+  readonly renderLens?: ((lensId: string, project: string) => ReactNode) | undefined;
 }) {
   const dock = useDockOrNull();
   return dock === null ? null : <MessagePinsMenu project={dock.project} renderLens={renderLens} />;
@@ -30,7 +30,7 @@ function MessagePinsMenu({
   renderLens,
 }: {
   readonly project: string;
-  readonly renderLens?: ((lensId: string) => ReactNode) | undefined;
+  readonly renderLens?: ((lensId: string, project: string) => ReactNode) | undefined;
 }) {
   const router = useRouter();
   const pins = useMessagePins(project);

@@ -14,9 +14,9 @@ import type {
   TranscriptEntry,
 } from "@overlord/api/events";
 import { z } from "zod";
-import { type ActionCard, actionCardOf, CARD } from "./action-card";
 import { ASK, formProblem } from "./ask";
 import { type IrcSent, type IrcTo, ircSentOf } from "./irc";
+import { chatLensOf, LENS_SET_TOOLS } from "./lens-call";
 import { type Card, cardLine, cardOf, TICKET_CARD } from "./ticket-card";
 
 /** Pictures as an entry carries them: base64 and their type. */
@@ -235,14 +235,12 @@ export function drawnRows(state: ChatState): readonly DrawnRow[] {
 }
 
 /**
- * An `ask` form or a `card` with buttons: a question to the owner, which waits in the head's Questions list
- * (`features/questions`) and is answered there, never in the chat. The answer comes back as the user's message.
+ * An `ask` form: a question to the owner, which waits in the head's Questions list (`features/questions`) and is answered
+ * there, never in the chat. The answer comes back as the user's message. A chat lens with buttons is drawn in the chat,
+ * its buttons live while its ask is open (`LensMessage`), and waits in the list as well.
  */
 export function asksTheOwner(entry: TranscriptEntry): boolean {
-  return (
-    entry.role === "ask" ||
-    (entry.role === "card" && entry.action_card != null && entry.action_card.actions.length > 0)
-  );
+  return entry.role === "ask";
 }
 
 /**
@@ -270,9 +268,14 @@ export type ToolGroup = {
 export type Spoken = Extract<DrawnRow, { kind: "message" }>;
 export type ShownRow = Spoken | ToolGroup;
 
-/** What the session said itself: its reply, or an ask or a ticket card under it. */
+/** What the session said itself: its reply, or an ask, a lens or a ticket card under it. */
 function sessionSaid(entry: TranscriptEntry): boolean {
-  return entry.role === "assistant" || entry.role === "ask" || entry.role === "card";
+  return (
+    entry.role === "assistant" ||
+    entry.role === "ask" ||
+    entry.role === "card" ||
+    entry.role === "lens"
+  );
 }
 
 /**
@@ -874,33 +877,30 @@ function ticketCardOf(block: AgentBlock): Card | null {
     : null;
 }
 
-/** The card a `card` call shows; null for any other block, a refused one, or one still streaming. */
-function actionCardOfBlock(block: AgentBlock): ActionCard | null {
-  return block.type === "toolCall" && block.name === CARD
-    ? actionCardOf(argsOf(block.arguments), block.id ?? "")
+/** The chat lens a `lens_set` call shows; null for any other block, a dashboard lens, a refused one, or one still streaming. */
+function chatLensOfBlock(block: AgentBlock) {
+  return block.type === "toolCall" && block.name !== undefined && LENS_SET_TOOLS.has(block.name)
+    ? chatLensOf(argsOf(block.arguments))
     : null;
 }
 
 type Base = Pick<TranscriptEntry, "at" | "id" | "key" | "ts">;
 
-/** A call the chat draws as its own entry, an ask, an action card or a ticket card, in place of its tool line; null otherwise. */
+/** A call the chat draws as its own entry, an ask, a chat lens or a ticket card, in place of its tool line; null otherwise. */
 function shownOf(block: AgentBlock, base: Base): TranscriptEntry | null {
   const call = { id: block.id ?? "" };
   const html = askOf(block);
   if (html !== null) {
     return { ...base, call: { ...call, name: ASK }, role: "ask", text: html };
   }
-  const action = actionCardOfBlock(block);
-  if (action !== null) {
+  const lens = chatLensOfBlock(block);
+  if (lens !== null) {
     return {
       ...base,
-      action_card: {
-        ...action,
-        actions: action.actions.map((a) => ({ ...a })),
-      },
-      call: { ...call, name: CARD },
-      role: "card",
-      text: action.title,
+      call: { ...call, name: block.name ?? "" },
+      lens: { id: lens.id, title: lens.title },
+      role: "lens",
+      text: lens.title,
     };
   }
   const card = ticketCardOf(block);
@@ -915,11 +915,13 @@ function shownOf(block: AgentBlock, base: Base): TranscriptEntry | null {
       };
 }
 
-/** A tool result's entry; none for a shown ask's or card's, which its card replaces, or one that names no call. */
+/** A tool result's entry; none for a shown ask's, lens's or card's, which its entry replaces, or one that names no call. */
 function resultEntries(m: AgentMessage, base: Base): TranscriptEntry[] {
-  // A shown ask's or card's result says nothing the user needs: its card replaces it. A refused one stays, as a failed call.
+  // A shown ask's, lens's or card's result says nothing the user needs: its entry replaces it. A refused one stays, as a failed call.
   if (
-    (m.toolName === ASK || m.toolName === CARD || m.toolName === TICKET_CARD) &&
+    (m.toolName === ASK ||
+      m.toolName === TICKET_CARD ||
+      (m.toolName !== undefined && LENS_SET_TOOLS.has(m.toolName))) &&
     m.isError !== true
   ) {
     return [];

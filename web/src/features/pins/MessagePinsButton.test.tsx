@@ -16,6 +16,7 @@ import { DockProvider } from "@/features/dock/DockProvider";
 import { MESSAGE_PINS } from "./fixtures";
 import { MessagePinsButton } from "./MessagePinsButton";
 import { PinMessageButton } from "./PinMessageButton";
+import { PinnedLens } from "./PinnedLens";
 
 const PROJECT = "/test/workspace";
 
@@ -96,6 +97,41 @@ describe("the Pins button", () => {
     renderIn(<MessagePinsButton renderLens={(id) => <span data-testid="lens">{id}</span>} />);
     const list = await openList();
     expect(within(list).getByTestId("lens").textContent).toBe("lens-cost-table");
+  });
+
+  it("keeps a pinned lens live in the dropdown: its frame is read by id", async () => {
+    const lens = {
+      actions: [],
+      ask: null,
+      html: "<p>Costs</p>",
+      id: "lens-cost-table",
+      placement: "chat",
+      script: null,
+      session: "hotfix-login",
+      set_by: "Cy",
+      set_ts: 1,
+      template: null,
+      title: "Costs",
+    };
+    serve({
+      "GET /api/approvals": () => ({ approvals: [] }),
+      "GET /api/lenses/:id": () => lens,
+      "GET /api/message-pins": () => pins,
+      "GET /api/node-approvals": () => ({ approvals: [] }),
+      "GET /api/snapshot": () => fixture,
+    });
+    renderIn(
+      <MessagePinsButton renderLens={(id, project) => <PinnedLens id={id} project={project} />} />,
+    );
+    const list = await openList();
+    const frame = await waitFor(() => {
+      const found = list.querySelector("iframe");
+      expect(found).not.toBeNull();
+      return found as HTMLIFrameElement;
+    });
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("title")).toBe("Costs");
+    expect(frame.getAttribute("srcdoc")).toContain("<p>Costs</p>");
   });
 
   it("unpins a row through its route", async () => {

@@ -1,6 +1,6 @@
 import { type AskAnswerBody, answerAsk } from "@overlord/api/asks/answer";
+import type { AskJson } from "@overlord/api/client/types.gen";
 import { useState } from "react";
-import type { ActionCard } from "../chat/action-card";
 import { type AskPart, answerLines, formData } from "./parseForm";
 import { type ReplyTrouble, replyTrouble } from "./replyTrouble";
 
@@ -12,8 +12,8 @@ export type PendingAsk = {
   readonly created?: string | null;
   /** The main session's `ask` tool call it came from; none for a child's blocking form. */
   readonly call?: string | null;
-  /** The `card` tool's action card this row holds; its `html` is then the buttons as a form. */
-  readonly card?: ActionCard | undefined;
+  /** The lens whose buttons this row holds; its `html` is then the buttons as a form. */
+  readonly lens?: AskJson["lens"];
 };
 
 /** True when `part` holds an answer the owner gave or kept: a preset select left untouched is no answer yet. */

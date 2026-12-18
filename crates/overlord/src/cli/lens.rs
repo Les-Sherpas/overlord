@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Keyed, Output, Registry};
 use crate::caller::{Gate, require_session};
+use crate::lenses::actions::parse_actions;
 use crate::lenses::store::{
     self, EVERY_DEFAULT_S, Filter, LensPlacement, NewLens, NewScript, check_writer, parse_every,
     probe_name,
@@ -70,6 +71,10 @@ async fn lens_set(mut ctx: Ctx) -> Result<Output, Error> {
             ));
         }
     };
+    let actions = match ctx.args.str("actions") {
+        None => Vec::new(),
+        Some(text) => parse_actions(text)?,
+    };
     let script = ctx.args.str("script").map(str::to_owned);
     let description = ctx.args.str("description").unwrap_or("").to_owned();
     let every_s = match ctx
@@ -108,6 +113,7 @@ async fn lens_set(mut ctx: Ctx) -> Result<Output, Error> {
             every_s,
             shell: ctx_shell,
         }),
+        actions: &actions,
     };
     let pending = {
         let db = k.db();
@@ -149,7 +155,7 @@ async fn lens_remove(mut ctx: Ctx) -> Result<Output, Error> {
         )));
     };
     writer(&k, row.placement, row.session.as_deref())?;
-    store::remove(&k.db(), &k.key, &id)?;
+    store::remove(&k.db(), &k.key, &id, ctx.now)?;
     Ok(Output::Json(json!({ "removed": id })))
 }
 

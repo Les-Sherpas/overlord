@@ -9,6 +9,8 @@ import { webPlatform } from "@/platform";
 import { LensFrame } from "./LensFrame";
 
 const LENS: Lens = {
+  actions: [],
+  ask: null,
   html: "<p>hi</p>",
   id: "deploys",
   placement: "dashboard",

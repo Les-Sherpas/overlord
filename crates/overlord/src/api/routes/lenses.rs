@@ -140,7 +140,7 @@ async fn lens_remove(
     Path(IdPath { id }): Path<IdPath>,
 ) -> Result<Reply, ApiError> {
     lens_of(&call, &q.project, &id)?;
-    store::remove(&call.deps.db(), &q.project, &id)?;
+    store::remove(&call.deps.db(), &q.project, &id, call.now())?;
     ok(LensRemoved { removed: id })
 }
 

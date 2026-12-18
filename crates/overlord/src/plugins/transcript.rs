@@ -41,7 +41,8 @@ impl From<Role> for TranscriptRoleV1 {
             Role::User => TranscriptRoleV1::User,
             Role::Assistant => TranscriptRoleV1::Assistant,
             Role::Thinking => TranscriptRoleV1::Thinking,
-            Role::Tool => TranscriptRoleV1::Tool,
+            // A chat lens is the call that set it: a plugin reads it as the tool line it replaces.
+            Role::Tool | Role::Lens => TranscriptRoleV1::Tool,
             Role::Result => TranscriptRoleV1::Result,
             Role::Notice => TranscriptRoleV1::Notice,
             Role::Ask => TranscriptRoleV1::Ask,

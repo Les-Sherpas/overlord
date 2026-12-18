@@ -15,8 +15,8 @@ import { Button } from "@/components/atoms/Button";
 import { Textarea } from "@/components/atoms/Textarea";
 import { AskFormFields, DeclineAsk } from "@/features/asks/AskForm";
 import { AskPartView } from "@/features/asks/AskPartView";
-import { ActionCardBody } from "@/features/chat/ActionCardBody";
 import { CiteItem } from "@/features/dashboard/CiteItem";
+import { LiveLensFrame } from "@/features/lenses/LiveLensFrame";
 import { useHeldFailure } from "@/features/readers/heldAnswers";
 import type { ReaderControls, ReaderView } from "@/features/readers/ReaderPush";
 import { SEND_SHORTCUT } from "@/lib/keys";
@@ -26,13 +26,13 @@ import type { QuestionEntry } from "./questionEntries";
 import { BOX, GoneActions, type ReaderContext } from "./ReaderParts";
 import type { HeldAnswers } from "./useHeldAnswers";
 
-/** The notes typed under a card ask, by ask id: kept while the owner reads other entries, like a form's draft. */
-const cardNotes = new Map<number, string>();
+/** The notes typed under a lens ask, by ask id: kept while the owner reads other entries, like a form's draft. */
+const lensNotes = new Map<number, string>();
 
 /** The answer an ask's form holds so far, in words; "" when nothing was typed. Reads the draft, so it is current at click time. */
 function draftText(ask: AskJson, project: string): string {
-  if (ask.card !== undefined) {
-    return cardNotes.get(ask.id) ?? "";
+  if (ask.lens !== undefined) {
+    return lensNotes.get(ask.id) ?? "";
   }
   const parts = peekAskDraft(project, ask.id);
   return parts === undefined ? "" : answerLines(parts);
@@ -85,16 +85,16 @@ function AskReaderForm({
   return <AskFormFields ask={ask} formId={formId} headlineShown locked={locked} state={state} />;
 }
 
-/** The optional note under a card's buttons, sent with the button pressed. */
-function CardNote({ ask, locked }: { readonly ask: AskJson; readonly locked: boolean }) {
-  const [note, setNote] = useState(() => cardNotes.get(ask.id) ?? "");
+/** The optional note under a lens's buttons, sent with the button pressed. */
+function LensNote({ ask, locked }: { readonly ask: AskJson; readonly locked: boolean }) {
+  const [note, setNote] = useState(() => lensNotes.get(ask.id) ?? "");
   return (
     <Textarea
       aria-label="Note (optional)"
       className="min-h-16 max-w-[68ch] text-sm"
       disabled={locked}
       onChange={(event) => {
-        cardNotes.set(ask.id, event.target.value);
+        lensNotes.set(ask.id, event.target.value);
         setNote(event.target.value);
       }}
       placeholder="Note (optional)"
@@ -121,7 +121,7 @@ function AskBody({
 }) {
   const failure = useHeldFailure("questions", entry.id);
   const stale = askIsStale(ask, context.now);
-  const quick = ask.card === undefined && askChoices(ask) !== null;
+  const quick = ask.lens === undefined && askChoices(ask) !== null;
   return (
     <div className="flex min-w-0 flex-col gap-4 font-sans text-sm leading-relaxed">
       {ask.urgent === null ? null : (
@@ -141,12 +141,10 @@ function AskBody({
           <AlertDescription className="text-pretty">{failure}</AlertDescription>
         </Alert>
       )}
-      {ask.card !== undefined ? (
+      {ask.lens !== undefined ? (
         <>
-          {ask.card.body === undefined ? null : (
-            <ActionCardBody html={ask.card.body} title={ask.card.title} />
-          )}
-          <CardNote ask={ask} locked={gone} />
+          <LiveLensFrame id={ask.lens.id} project={context.project} />
+          <LensNote ask={ask} locked={gone} />
         </>
       ) : quick ? (
         <AskProse ask={ask} />
@@ -157,7 +155,7 @@ function AskBody({
   );
 }
 
-/** A card's recommended action is the primary button, one that cannot be undone the destructive one. */
+/** A lens's recommended action is the primary button, one that cannot be undone the destructive one. */
 function variantOf(choice: QuickChoice, primary: boolean): "default" | "destructive" | "outline" {
   if (choice.emphasis === "danger") {
     return "destructive";
@@ -166,7 +164,7 @@ function variantOf(choice: QuickChoice, primary: boolean): "default" | "destruct
 }
 
 /**
- * The action bar of an ask: its own choices (a card's actions or a plain choice's options) or Send, then Decline and
+ * The action bar of an ask: its own choices (a lens's actions or a plain choice's options) or Send, then Decline and
  * Cite. A stale ask has no primary button on purpose: the pause is meant. An ask settled elsewhere keeps Next and Copy.
  */
 function AskActions({
@@ -211,8 +209,8 @@ function AskActions({
             data-reader-primary={choice.emphasis === "default" && !stale ? "" : undefined}
             key={choice.label}
             onClick={() => {
-              const said = ask.card === undefined ? "" : (cardNotes.get(ask.id) ?? "").trim();
-              cardNotes.delete(ask.id);
+              const said = ask.lens === undefined ? "" : (lensNotes.get(ask.id) ?? "").trim();
+              lensNotes.delete(ask.id);
               answers.answer(ask, `Answered ${ask.session}: ${choice.label}`, {
                 data: said === "" ? choice.data : { ...choice.data, note: said },
                 ...(ask.call == null ? {} : { lines: choice.lines }),
@@ -240,7 +238,7 @@ function AskActions({
 
 /**
  * One Questions entry as the push frame's reader: the title and the meta line (who, how long ago, urgent), the body
- * (an ask's form, card or choice; an approval's call) and the pinned action bar. Asks reach their session as the
+ * (an ask's form, lens or choice; an approval's call) and the pinned action bar. Asks reach their session as the
  * answer, approvals run once; every answer is held for 5 s with an Undo, so the reader moves on as the frame hides the
  * entry. An entry settled elsewhere keeps its locked body with Next question and Copy my draft.
  */
@@ -262,7 +260,7 @@ export function questionReaderView(
     return {
       actions: <AskActions ask={entry.ask} context={context} controls={controls} entry={entry} />,
       body: <AskBody ask={entry.ask} context={context} entry={entry} gone={controls.gone} />,
-      heading: entry.ask.card?.title ?? (askHeadline(entry.ask.html) || entry.item.title),
+      heading: entry.ask.lens?.title ?? (askHeadline(entry.ask.html) || entry.item.title),
       hint: `Your answer reaches ${entry.ask.session}.`,
       meta,
     };

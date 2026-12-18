@@ -9,6 +9,7 @@ import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 import { artifactKitPlugin } from "./vite-plugin-artifact-kit.ts";
+import { lensKitPlugin } from "./vite-plugin-lens-kit.ts";
 import { pluginKitPlugin } from "./vite-plugin-plugin-kit.ts";
 import { pwaPlugin } from "./vite-plugin-pwa.ts";
 
@@ -62,6 +63,7 @@ export default defineConfig({
     pwaPlugin(),
     artifactKitPlugin(),
     pluginKitPlugin(),
+    lensKitPlugin(),
   ],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },

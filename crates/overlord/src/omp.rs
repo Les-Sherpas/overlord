@@ -36,7 +36,7 @@ use crate::mcp_auth::strip_legacy_token_headers;
 
 /// The extensions, as shipped in `extension/`: `(relative path, source)`. Top-level files load with `-e`; `lib/` is
 /// what they import.
-const EXTENSIONS: [(&str, &str); 8] = [
+const EXTENSIONS: [(&str, &str); 7] = [
     (
         "lib/overlord.ts",
         include_str!("../../../extension/lib/overlord.ts"),
@@ -44,10 +44,6 @@ const EXTENSIONS: [(&str, &str); 8] = [
     (
         "overlord-ask.ts",
         include_str!("../../../extension/overlord-ask.ts"),
-    ),
-    (
-        "overlord-card.ts",
-        include_str!("../../../extension/overlord-card.ts"),
     ),
     (
         "overlord-clean.ts",

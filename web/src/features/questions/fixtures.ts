@@ -59,20 +59,19 @@ export const BREW: NodeApproval = {
   why: "Homebrew is not installed on this laptop.",
 };
 
-export const CARD_ASK: AskJson = {
-  call: "toolu_panel",
-  card: {
+export const LENS_ASK: AskJson = {
+  call: "tasks-panel",
+  lens: {
     actions: [
       { danger: false, default: true, id: "install", label: "Install" },
       { danger: false, default: false, id: "revise", label: "Revise" },
       { danger: true, default: false, id: "drop", label: "Drop it" },
     ],
-    body: "<h3>Tasks panel v2</h3><p>One row per open task: its title, its slot and what it waits on, the oldest first.</p><table><tr><th>Task</th><th>Waits on</th></tr><tr><td>apt-timeout</td><td>review</td></tr><tr><td>card-body-theme</td><td>CI</td></tr></table>",
     id: "tasks-panel",
     title: "Install the Tasks panel v2?",
   },
   created: ago(12),
-  html: "<form></form>",
+  html: "",
   id: 5,
   session: "Lead",
   slug: null,
@@ -146,7 +145,7 @@ export const TAB_ASKS: readonly AskJson[] = [
     slug: "search-reindex",
     urgent: null,
   },
-  { ...CARD_ASK, id: 25, session: "Bob", slug: "billing-v2" },
+  { ...LENS_ASK, id: 25, session: "Bob", slug: "billing-v2" },
 ];
 
 /** Many asks for the 50+ case: the filter appears above 12 entries and the group head counts them all. */
@@ -164,3 +163,18 @@ export function manyAsks(count: number): readonly AskJson[] {
     }),
   );
 }
+
+/** The lens `LENS_ASK` holds, as `GET /api/lenses/tasks-panel` answers it: its HTML and its open ask. */
+export const LENS_READ = {
+  actions: LENS_ASK.lens?.actions ?? [],
+  ask: { choice: null, id: "tasks-panel", note: null, row: LENS_ASK.id, state: "open" },
+  html: "<h3>Tasks panel v2</h3><p>One row per open task: its title, its slot and what it waits on, the oldest first.</p><table><tr><th>Task</th><th>Waits on</th></tr><tr><td>apt-timeout</td><td>review</td></tr><tr><td>card-body-theme</td><td>CI</td></tr></table>",
+  id: "tasks-panel",
+  placement: "chat",
+  script: null,
+  session: "Lead",
+  set_by: "Lead",
+  set_ts: 1,
+  template: null,
+  title: "Install the Tasks panel v2?",
+} as const;

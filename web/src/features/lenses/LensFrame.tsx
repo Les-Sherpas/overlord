@@ -5,7 +5,7 @@ import type { Lens } from "@overlord/api/lenses/query";
 import { type LensRequest, lensApiPath } from "@overlord/core/lenses/bridge";
 import { useState } from "react";
 import { Button } from "@/components/atoms/Button";
-import { ActionCardBody } from "@/features/chat/ActionCardBody";
+import { LensBody } from "./LensBody";
 
 type Reply = (status: number, body: string) => void;
 type Pending = { readonly request: LensRequest; readonly reply: Reply };
@@ -47,7 +47,7 @@ export function LensFrame({
 }: {
   readonly lens: Lens;
   readonly project: string;
-  readonly className?: string;
+  readonly className?: string | undefined;
 }) {
   const [pending, setPending] = useState<readonly Pending[]>([]);
   const settle = (item: Pending) => setPending((all) => all.filter((p) => p !== item));
@@ -77,12 +77,7 @@ export function LensFrame({
       {lens.html === null ? (
         <p className="px-3 py-2 text-muted-foreground text-xs">Nothing to show yet.</p>
       ) : (
-        <ActionCardBody
-          className={className}
-          html={lens.html}
-          onRequest={onRequest}
-          title={lens.title}
-        />
+        <LensBody className={className} html={lens.html} onRequest={onRequest} title={lens.title} />
       )}
       {pending.map((item) => (
         <fieldset

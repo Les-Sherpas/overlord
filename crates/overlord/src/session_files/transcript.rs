@@ -17,14 +17,16 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
-use super::action_card::{ActionCard, CARD, action_card_of};
 use super::cursor::ReadEntry;
 use super::entry::{Entry, IRC_INCOMING, object_of};
 use super::ticket_card::{Card, TICKET_CARD, card_line, card_of};
 use crate::date_parse::date_parse;
+use crate::lenses::actions::chat_lens_call;
 
 /// The main session's `ask` tool: its HTML form, drawn as an answerable card.
 pub const ASK: &str = "ask";
+/// The `lens_set` tool as MCP names it, and as a bare verb: a chat lens is drawn in the chat in place of its call.
+const LENS_SET: [&str; 2] = ["mcp__overlord_lens_set", "lens_set"];
 /// UTF-16 units an ask's form may hold.
 const MAX_FORM: usize = 65_536;
 
@@ -61,6 +63,8 @@ pub enum Role {
     Notice,
     Ask,
     Card,
+    /// A chat lens: a `lens_set` call whose lens the chat draws itself, in the lens frame.
+    Lens,
     /// A message another agent sent the session over omp's IRC: overlordd's notices, another session's message.
     Irc,
 }
@@ -76,6 +80,7 @@ impl Role {
             Role::Notice => "notice",
             Role::Ask => "ask",
             Role::Card => "card",
+            Role::Lens => "lens",
             Role::Irc => "irc",
         }
     }
@@ -94,6 +99,13 @@ pub struct TranscriptImage {
 pub struct ToolCall {
     pub id: String,
     pub name: String,
+}
+
+/// The chat lens a `lens_set` call sets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct TranscriptLens {
+    pub id: String,
+    pub title: String,
 }
 
 /// A message a session sent another agent over omp's IRC: a `write` to `agent://<pid>`, with the words it sent.
@@ -142,10 +154,10 @@ pub struct TranscriptEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub card: Option<Card>,
-    /// What a `card` call's action card shows: its title, HTML body and buttons.
+    /// The chat lens a [`Role::Lens`] entry draws: its id and title; the lens itself is read from `GET /api/lenses`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
-    pub action_card: Option<ActionCard>,
+    pub lens: Option<TranscriptLens>,
     /// A result that reports its tool failed (`Some` on every result).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -538,7 +550,7 @@ impl Base {
             error: None,
             images: Vec::new(),
             card: None,
-            action_card: None,
+            lens: None,
             skill: None,
             steering: false,
             from: None,
@@ -556,7 +568,7 @@ fn call(id: &str, name: &str) -> ToolCall {
     }
 }
 
-/// A call the chat draws as its own entry, an ask, an action card or a ticket card, in place of its tool line.
+/// A call the chat draws as its own entry, an ask, a chat lens or a ticket card, in place of its tool line.
 fn shown_of(block: &Entry, base: &Base) -> Option<TranscriptEntry> {
     let call_id = string_of(block, "id");
     if let Some(html) = ask_of(block) {
@@ -564,11 +576,11 @@ fn shown_of(block: &Entry, base: &Base) -> Option<TranscriptEntry> {
         e.call = Some(call(call_id, ASK));
         return Some(e);
     }
-    if is_call(block, CARD) {
-        let card = action_card_of(args_of(block).as_ref(), call_id)?;
-        let mut e = base.entry(Role::Card, card.title.clone());
-        e.call = Some(call(call_id, CARD));
-        e.action_card = Some(card);
+    if let Some(name) = LENS_SET.into_iter().find(|name| is_call(block, name)) {
+        let (id, title) = chat_lens_call(&args_of(block)?)?;
+        let mut e = base.entry(Role::Lens, title.clone());
+        e.call = Some(call(call_id, name));
+        e.lens = Some(TranscriptLens { id, title });
         return Some(e);
     }
     let card = ticket_card_of(block)?;
@@ -590,13 +602,13 @@ fn string_of<'a>(b: &'a Entry, key: &str) -> &'a str {
     b.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// A tool result, except a shown ask's or ticket card's that went through.
+/// A tool result, except a shown ask's, chat lens's or ticket card's that went through.
 fn result_entries(m: &Entry, base: &Base, blobs: &Path) -> Vec<TranscriptEntry> {
     let tool = m.get("toolName").and_then(Value::as_str);
     let failed = m.get("isError") == Some(&Value::Bool(true));
-    // A shown ask's or card's result says nothing the user needs: its card replaces it. A refused one stays, as a failed
-    // call.
-    if matches!(tool, Some(ASK | CARD | TICKET_CARD)) && !failed {
+    // A shown ask's, lens's or card's result says nothing the user needs: what it drew replaces it. A refused one stays,
+    // as a failed call.
+    if tool.is_some_and(|t| t == ASK || t == TICKET_CARD || LENS_SET.contains(&t)) && !failed {
         return Vec::new();
     }
     let Some(call_id) = m.get("toolCallId").and_then(Value::as_str) else {
@@ -799,7 +811,7 @@ fn custom_message_entries(
                 error: None,
                 images: Vec::new(),
                 card: None,
-                action_card: None,
+                lens: None,
                 skill: None,
                 steering: false,
                 from: None,
@@ -874,55 +886,66 @@ mod tests {
         }
     }
 
-    /// A `card` call draws an action card in place of its tool line exactly when the shared rule passes its arguments
-    /// (`action_card` rows); a refused one stays a tool line, and a shown one's result is not drawn.
+    /// A `lens_set` call (MCP-named or bare) draws a chat lens in place of its tool line exactly when it is a chat lens
+    /// with a good id and title; a dashboard lens stays a tool line, and a shown one's result is not drawn.
     #[test]
-    fn a_card_call_draws_an_action_card_on_the_shared_fixture_rows() {
-        let rules: Value = serde_json::from_str(include_str!(
-            "../../../overlord-core/tests/fixtures/lead-rules.json"
-        ))
-        .unwrap();
-        for row in rules["action_card"].as_array().unwrap() {
+    fn a_chat_lens_call_draws_a_lens_and_its_result_is_not_drawn() {
+        let entries_of_call = |name: &str, args: Value| -> Vec<Value> {
             let m = json!({
                 "role": "assistant",
-                "content": [{"type": "toolCall", "id": "toolu_9", "name": "card", "arguments": row["args"]}],
+                "content": [{"type": "toolCall", "id": "toolu_9", "name": name, "arguments": args}],
             });
-            let entries: Vec<Value> =
-                message_entries(m.as_object().unwrap(), Some("e1"), None, Path::new("/"))
-                    .iter()
-                    .map(|e| serde_json::to_value(e).unwrap())
-                    .collect();
-            if row["problem"].is_null() {
-                assert_eq!(entries[0]["role"], json!("card"), "{row}");
-                assert_eq!(entries[0]["call"], json!({"id": "toolu_9", "name": "card"}));
-                let card = &entries[0]["action_card"];
-                let id = row["args"].get("id").cloned().unwrap_or(json!("toolu_9"));
-                assert_eq!(card["id"], id, "{row}");
-                assert_eq!(
-                    card["title"],
-                    json!(row["args"]["title"].as_str().unwrap().trim())
-                );
-                assert_eq!(entries[0]["text"], card["title"]);
-                let actions = row["args"]
-                    .get("actions")
-                    .map_or(0, |a| a.as_array().unwrap().len());
-                assert_eq!(card["actions"].as_array().unwrap().len(), actions, "{row}");
-            } else {
-                assert_eq!(entries[0]["role"], json!("tool"), "{row}");
-                assert_eq!(entries[0].get("action_card"), None);
+            message_entries(m.as_object().unwrap(), Some("e1"), None, Path::new("/"))
+                .iter()
+                .map(|e| serde_json::to_value(e).unwrap())
+                .collect()
+        };
+        for name in ["mcp__overlord_lens_set", "lens_set"] {
+            let drawn = entries_of_call(
+                name,
+                json!({"id": "plan", "title": " Plan ", "placement": "chat", "body": "<p>x</p>"}),
+            );
+            assert_eq!(drawn[0]["role"], json!("lens"), "{name}");
+            assert_eq!(drawn[0]["call"], json!({"id": "toolu_9", "name": name}));
+            assert_eq!(drawn[0]["lens"], json!({"id": "plan", "title": "Plan"}));
+            assert_eq!(drawn[0]["text"], json!("Plan"));
+            for refused in [
+                json!({"id": "plan", "title": "Plan", "body": "<p>x</p>"}),
+                json!({"id": "plan", "title": "Plan", "placement": "dashboard"}),
+                json!({"id": "Plan", "title": "Plan", "placement": "chat"}),
+                json!({"id": "plan", "title": "  ", "placement": "chat"}),
+            ] {
+                let drawn = entries_of_call(name, refused.clone());
+                assert_eq!(drawn[0]["role"], json!("tool"), "{refused}");
+                assert_eq!(drawn[0].get("lens"), None);
             }
+            let result = json!({
+                "role": "toolResult", "toolCallId": "toolu_9", "toolName": name,
+                "content": [{"type": "text", "text": "{}"}],
+            });
+            let drawn = message_entries(
+                result.as_object().unwrap(),
+                Some("e2"),
+                None,
+                Path::new("/"),
+            );
+            assert_eq!(drawn.len(), 0, "a lens's tool result is not drawn");
+            let failed = json!({
+                "role": "toolResult", "toolCallId": "toolu_9", "toolName": name, "isError": true,
+                "content": [{"type": "text", "text": "refused"}],
+            });
+            let drawn = message_entries(
+                failed.as_object().unwrap(),
+                Some("e3"),
+                None,
+                Path::new("/"),
+            );
+            assert_eq!(
+                drawn.len(),
+                1,
+                "a refused lens call keeps its failed result"
+            );
         }
-        let result = json!({
-            "role": "toolResult", "toolCallId": "toolu_9", "toolName": "card",
-            "content": [{"type": "text", "text": "Card shown: t (t)."}],
-        });
-        let drawn = message_entries(
-            result.as_object().unwrap(),
-            Some("e2"),
-            None,
-            Path::new("/"),
-        );
-        assert_eq!(drawn.len(), 0, "a card's tool result is not drawn");
     }
 
     fn custom(details: &Value) -> ReadEntry {
