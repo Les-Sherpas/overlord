@@ -35,7 +35,7 @@ const meta = {
     dock: { folded: true },
     layout: "fullscreen",
   },
-  title: "Features/Chat/TicketFromMessage",
+  title: "Organisms/Chat/TicketFromMessage",
 } satisfies Meta<typeof Message>;
 
 export default meta;

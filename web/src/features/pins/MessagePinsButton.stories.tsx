@@ -27,7 +27,7 @@ const meta = {
   component: Head,
   decorators: [withDock],
   parameters: { dock: { folded: true }, layout: "fullscreen" },
-  title: "Features/Pins/MessagePinsButton",
+  title: "Organisms/Pins/MessagePinsButton",
 } satisfies Meta<typeof Head>;
 
 export default meta;
