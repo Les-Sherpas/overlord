@@ -1396,7 +1396,43 @@ END;",
     // trunk as, by kind: `main` the merge commit's push pipeline on its base, `queue` écluse's build of its merge-queue
     // candidate. One sha per link and kind; a newer sha replaces every row of that kind.
     &|c: &Connection| c.execute_batch(TRUNK_CHECKS),
+    // 122: a task link is a Blockers card like the others (`overlord::store::task_deps`): `card_id` is its `B<n>`, drawn
+    // from the `blockers` id sequence so a card and a link never share a number, and `outcome` says why it ended, as a
+    // card's does. Every link stored before gets its number, oldest first; a link declared again gets a new one.
+    &task_dep_cards_step,
 ];
+
+/// Step 122: number every task link in the `blockers` id sequence.
+fn task_dep_cards_step(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "ALTER TABLE task_deps ADD COLUMN card_id INTEGER;
+         ALTER TABLE task_deps ADD COLUMN outcome TEXT;
+         CREATE UNIQUE INDEX task_deps_card ON task_deps (card_id);",
+    )?;
+    let links: Vec<i64> = c
+        .prepare("SELECT rowid FROM task_deps ORDER BY declared_ts, workspace, slug, on_slug")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for rowid in links {
+        // AUTOINCREMENT hands `blockers` max(seq, max(id)) + 1 next, so a number taken here is never a card's.
+        c.execute(
+            "INSERT INTO sqlite_sequence (name, seq) SELECT 'blockers', 0
+             WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'blockers')",
+            [],
+        )?;
+        let card: i64 = c.query_row(
+            "UPDATE sqlite_sequence SET seq = max(seq, (SELECT ifnull(max(id), 0) FROM blockers)) + 1
+             WHERE name = 'blockers' RETURNING seq",
+            [],
+            |r| r.get(0),
+        )?;
+        c.execute(
+            "UPDATE task_deps SET card_id = ?1 WHERE rowid = ?2",
+            rusqlite::params![card, rowid],
+        )?;
+    }
+    Ok(())
+}
 
 /// Step 121: `task_link_trunk_checks`.
 const TRUNK_CHECKS: &str = "

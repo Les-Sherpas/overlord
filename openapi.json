@@ -2624,7 +2624,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The card ended",
+            "description": "The card or task link ended",
             "content": {
               "application/json": {
                 "schema": {
@@ -2664,7 +2664,7 @@
             }
           },
           "404": {
-            "description": "No such workspace or card",
+            "description": "No such workspace, card or task link",
             "content": {
               "application/json": {
                 "schema": {
@@ -2674,7 +2674,7 @@
             }
           },
           "409": {
-            "description": "Not the user's signed-in panel, or the card already ended",
+            "description": "Not the user's signed-in panel, or the entry already ended",
             "content": {
               "application/json": {
                 "schema": {
@@ -2985,116 +2985,6 @@
             }
           }
         ]
-      }
-    },
-    "/api/task-deps/clear": {
-      "post": {
-        "tags": [
-          "blockers"
-        ],
-        "responses": {
-          "200": {
-            "description": "The link ended",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Cleared"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body or the query does not fit",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or wrong bearer token, and no session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such workspace",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Not the user's signed-in panel, or no such open link",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "The body is larger than this route's cap",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "A session's mutation past its address's or its session's action bucket",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "project",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DepBody"
-              }
-            }
-          },
-          "required": true
-        }
       }
     },
     "/api/sessions/{id}/models": {
@@ -20655,7 +20545,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "`B12` for a card, `D:<slug>:<on_slug>` for a link."
+            "description": "`B12`: a card's or a task link's number, one sequence for both."
           },
           "kind": {
             "type": "string",
@@ -21375,7 +21265,7 @@
       },
       "Cleared": {
         "type": "object",
-        "description": "What clearing answers: the card's id (`B12`) or the link's (`D:<slug>:<on_slug>`), as the snapshot names it.",
+        "description": "What clearing answers: the entry's id (`B12`), as the snapshot names it.",
         "required": [
           "id",
           "cleared"
@@ -22072,24 +21962,6 @@
             "enum": [
               true
             ]
-          }
-        }
-      },
-      "DepBody": {
-        "type": "object",
-        "description": "The body of `POST /task-deps/clear`: the link to end.",
-        "required": [
-          "slug",
-          "on_slug"
-        ],
-        "properties": {
-          "slug": {
-            "type": "string",
-            "minLength": 1
-          },
-          "on_slug": {
-            "type": "string",
-            "minLength": 1
           }
         }
       },

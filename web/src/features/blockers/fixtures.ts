@@ -9,7 +9,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
     clears: { kind: "task", ref: "db-migration" },
     detail: null,
     done_button: false,
-    id: "D:billing-v2:db-migration",
+    id: "B11",
     kind: "wait-task",
     name: "wait-task",
     owner: null,
