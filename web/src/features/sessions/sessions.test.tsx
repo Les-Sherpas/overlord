@@ -1139,8 +1139,8 @@ describe("what a ticket waits on", () => {
     );
     for (const title of ["Bust the asset cache", "Sweep the README"]) {
       expect(chipOf(title)).toEqual(["idle", "Idle"]);
-      expect(rowOf(title).querySelector("[data-slot=task-status]")?.className).toContain(
-        "text-warn",
+      expect(rowOf(title).querySelector("[data-slot=task-status]")?.getAttribute("data-tone")).toBe(
+        "warn",
       );
     }
   });
