@@ -662,15 +662,15 @@ fn labelled_claim(db: &Db, slot: &Slot) -> Result<Option<Claim>, Error> {
 }
 
 /// Take écluse's label off every pull request overlordd labelled whose slot no longer holds it: cancelled or settled,
-/// its head moved, or no longer callable (`keep` names the callable slots whose label stays). A merged slot's label went
-/// with the merge (écluse takes it off). A slot whose lane cannot be read this pass keeps its label until it can; a
+/// or its head moved. A slot still ready on the head it was labelled on keeps its label, whatever the plan makes of it
+/// meanwhile: the pull request is in écluse's queue, and the plan deferring it behind another slot that shares a file
+/// would only dequeue it (and cost its build). A merged slot's label went with the merge (écluse takes it off). A slot whose lane cannot be read this pass keeps its label until it can; a
 /// failure is logged and the next round tries again.
 pub async fn withdraw_labels(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     lanes: &mut Lanes,
     key: &str,
-    keep: &std::collections::BTreeSet<i64>,
     now: f64,
 ) {
     let labels = match labels_on(&s.db(), key) {
@@ -681,7 +681,7 @@ pub async fn withdraw_labels(
         }
     };
     for (slot_no, detail) in labels {
-        if let Err(e) = withdraw(s, exec, lanes, key, slot_no, &detail, keep, now).await {
+        if let Err(e) = withdraw(s, exec, lanes, key, slot_no, &detail, now).await {
             tracing::info!(
                 "overlordd: slots {key}: #{slot_no}: écluse label: {}",
                 e.message()
@@ -701,7 +701,6 @@ async fn withdraw(
     key: &str,
     slot_no: i64,
     detail: &str,
-    keep: &std::collections::BTreeSet<i64>,
     now: f64,
 ) -> Result<(), Error> {
     let Some((head, label)) = detail.split_once(' ') else {
@@ -713,7 +712,7 @@ async fn withdraw(
     if slot.state == SlotState::Merged {
         return event(&s.db(), key, slot_no, now, UNLABELLED, detail);
     }
-    if slot.state == SlotState::Ready && slot.head_sha == head && keep.contains(&slot_no) {
+    if slot.state == SlotState::Ready && slot.head_sha == head {
         return Ok(());
     }
     let Some(pr) = slot.pr else { return Ok(()) };

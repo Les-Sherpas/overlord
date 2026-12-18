@@ -781,6 +781,40 @@ async fn the_label_comes_off_once_its_slot_is_cancelled() {
 }
 
 #[tokio::test]
+async fn a_labelled_slot_keeps_its_label_when_the_plan_defers_it_behind_an_overlapping_called_slot()
+{
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx, "");
+    fx.sql("UPDATE merge_slot SET areas='[\"src\"]' WHERE slot_no=1");
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx).len(), 1);
+    // Another slot of the same base is called on the same area: the plan defers #1 behind it.
+    fx.session("Bob");
+    fx.sql(&format!(
+        "INSERT INTO subjects (workspace, slug, title, session, created_ts)
+         VALUES ('{KEY}', 'other', '', 'Bob', {T0});
+         INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, areas, ordered_ts,
+                                 called_ts, expires_ts, phase_ts, updated_ts)
+         VALUES ('{KEY}', 2, '{MERGE_REPO}', NULL, 'main', 'other', 'Bob', '{HEAD_B}', 'called', '[\"src\"]', {T0},
+                 {T0}, {T0} + 7200, {T0}, {T0})"
+    ));
+    round(&fx, T0 + 2.0).await;
+    round(&fx, T0 + 3.0).await;
+    let planned = crate::merge::slots::plan(&fx.db(), KEY, T0 + 3.0).unwrap();
+    assert!(
+        !planned.callable.contains(&1),
+        "the plan defers #1 behind the called #2: {:?}",
+        planned.places
+    );
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert_eq!(
+        removed_labels(&fx),
+        Vec::<String>::new(),
+        "a deferral never dequeues a pull request already in écluse's queue"
+    );
+}
+
+#[tokio::test]
 async fn the_label_comes_off_when_its_head_moves_before_it_lands() {
     let mut fx = Fx::new();
     let _app = labelled_lane_slot(&mut fx, "");
