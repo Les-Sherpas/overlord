@@ -30,6 +30,7 @@ use crate::plugins::marketplace_token::{self, Token, TokenSecret, TokenView};
 use crate::plugins::permission::Permission;
 use crate::plugins::settings;
 use crate::plugins::shown;
+use crate::plugins::suggest::{self, SettingSuggestionsView};
 use crate::store::workspaces::assert_workspace;
 
 /// What the plugin routes run omp (and `github.graphql` runs `gh auth token`) through, instead of the real thing.
@@ -52,6 +53,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(plugin_frame)))
         .routes(audited("plugin.allow", Target::Param("id")).on(routes!(plugin_allow)))
         .routes(read().on(routes!(plugin_settings_read)))
+        .routes(read().on(routes!(plugin_setting_suggestions)))
         .routes(
             audited("plugin.setting.set", Target::Param("id")).on(routes!(plugin_setting_write)),
         )
@@ -913,6 +915,57 @@ async fn plugin_settings_read(
     })?;
     let values = settings::read_all(&db, &project, &id, declared_settings(plugin)?)?;
     ok(PluginSettingsView { values })
+}
+
+/// The values Settings offers for one of a plugin's text settings as the user types (contract 1.9)
+///
+/// GitHub is read at each call: a source it cannot read is a note, never a failure.
+#[utoipa::path(
+    get,
+    path = "/plugins/{id}/settings/{key}/suggestions",
+    tag = "plugins",
+    params(("id" = String, Path, description = "The plugin's id"), ("key" = String, Path, description = "The setting's key"), Project),
+    responses(
+        (status = 200, description = "The values to offer, and what could not be read", body = SettingSuggestionsView),
+        (status = 400, description = "The query does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 404, description = "No such plugin, workspace or setting, or the setting declares no suggestions", body = schema::Error),
+        (status = 409, description = "The plugin's block is not valid, or omp cannot be run", body = schema::Error)
+    )
+)]
+async fn plugin_setting_suggestions(
+    call: Call,
+    Path(SettingPath { id, key }): Path<SettingPath>,
+    Query(Project { project }): Query<Project>,
+) -> Result<Reply, ApiError> {
+    let plugins = installed(&call).await?;
+    let plugin = plugins
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| Error::NotFound(format!("no plugin `{id}` with an Overlord block")))?;
+    let PluginState::Ok(manifest) = &plugin.state else {
+        return Err(Error::refused(format!(
+            "plugin `{id}` has no valid Overlord block: it declares no settings"
+        ))
+        .into());
+    };
+    crate::store::workspaces::assert_workspace(&call.deps.db(), &project).map_err(|e| match e {
+        Error::Refused { message, .. } => Error::NotFound(message),
+        other => other,
+    })?;
+    let decl = manifest
+        .settings
+        .iter()
+        .find(|d| d.key() == key)
+        .ok_or_else(|| Error::NotFound(format!("plugin `{id}` declares no setting `{key}`")))?;
+    let view = suggest::suggestions(&call, &project, decl, &manifest.permissions)
+        .await?
+        .ok_or_else(|| {
+            Error::NotFound(format!(
+                "setting `{key}` of plugin `{id}` declares no suggestions"
+            ))
+        })?;
+    ok(view)
 }
 
 /// Sets one of a plugin's settings in a workspace, or gives it back its default

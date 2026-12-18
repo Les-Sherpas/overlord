@@ -151,6 +151,16 @@ pub struct ChoiceOption {
     pub label: String,
 }
 
+/// Where Settings finds the values it offers for a [`SettingDecl::Text`] setting (contract 1.9). The field still takes any
+/// value that fits the declaration; a suggestion that does not fit it is never offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SettingSuggest {
+    /// The GitHub projects (V2) the user's tokens read, as `owner/number`, among the owners the plugin's `github.read`
+    /// covers; needs a `github.read` permission.
+    GithubProjects,
+}
+
 /// One setting a plugin declares, which Settings will draw (a later ticket). No secret kind: a plugin never holds a secret.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema, ToSchema)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
@@ -168,6 +178,9 @@ pub enum SettingDecl {
         /// The most characters.
         #[serde(default)]
         max: Option<u32>,
+        /// The values Settings offers as the user types (contract 1.9).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggest: Option<SettingSuggest>,
     },
     Number {
         #[schemars(regex(pattern = r"^[a-z][a-zA-Z0-9_-]{0,31}$"))]
@@ -400,6 +413,20 @@ fn rules(manifest: &PluginManifestV1) -> Vec<ManifestIssue> {
             issues.push(issue(
                 &format!("/settings/{at}/pattern"),
                 format!("`{pattern}` is not a regular expression: {e}"),
+            ));
+        }
+        if let SettingDecl::Text {
+            suggest: Some(SettingSuggest::GithubProjects),
+            ..
+        } = setting
+            && !manifest
+                .permissions
+                .iter()
+                .any(|p| matches!(p, Permission::GithubRead { .. }))
+        {
+            issues.push(issue(
+                &format!("/settings/{at}/suggest"),
+                "`github-projects` lists projects through the plugin's GitHub read: declare a `github.read` permission",
             ));
         }
         if let Some(default) = setting.default_json()

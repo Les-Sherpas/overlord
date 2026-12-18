@@ -24,6 +24,7 @@ pub mod screenshot;
 pub mod settings;
 pub mod shown;
 pub mod storage;
+pub mod suggest;
 pub mod transcript;
 
 use frame::PluginGrant;
@@ -34,7 +35,7 @@ use crate::capability::Capabilities;
 /// The plugin contract's major version this build serves.
 pub const CONTRACT_MAJOR: u32 = 1;
 /// The plugin contract's minor version this build serves: a plugin declaring a higher one needs a newer Overlord.
-pub const CONTRACT_MINOR: u32 = 8;
+pub const CONTRACT_MINOR: u32 = 9;
 
 /// The key of Overlord's block in a plugin's `extensions`.
 pub const NAMESPACE: &str = "com.les-sherpas.overlord";

@@ -1,6 +1,6 @@
-import type { SettingDecl } from "@overlord/api/client/types.gen";
+import type { SettingDecl, SettingSuggestion } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
-import { draftOf, parseDraft } from "./settings";
+import { draftOf, parseDraft, rankSuggestions, suggestionOf } from "./settings";
 
 const text: SettingDecl = {
   key: "board",
@@ -38,6 +38,53 @@ describe("parseDraft", () => {
     for (const bad of ["0", "31", "2.5", "abc"]) {
       expect(parseDraft(number, bad).ok, bad).toBe(false);
     }
+  });
+});
+
+const project = (value: string, label: string): SettingSuggestion => ({
+  detail: value,
+  label,
+  value,
+});
+const PROJECTS = [
+  project("loup/2", "Home"),
+  project("Les-Sherpas/14", "Roadmap 2027"),
+  project("Les-Sherpas/4", "Product board"),
+  project("acme/4", "Support queue"),
+];
+const values = (query: string) => rankSuggestions(PROJECTS, query).map((s) => s.value);
+
+describe("rankSuggestions", () => {
+  it("keeps every suggestion in order for an empty query", () => {
+    expect(values("")).toEqual(PROJECTS.map((s) => s.value));
+    expect(values("   ")).toEqual(PROJECTS.map((s) => s.value));
+  });
+
+  it("matches the title, the owner and the number, closest first", () => {
+    expect(values("product")).toEqual(["Les-Sherpas/4"]);
+    expect(values("sherpas")).toEqual(["Les-Sherpas/14", "Les-Sherpas/4"]);
+    expect(values("4")).toEqual(["Les-Sherpas/4", "acme/4", "Les-Sherpas/14"]);
+    expect(values("#4")).toEqual(values("4"));
+    expect(values("les-sherpas/4")).toEqual(["Les-Sherpas/4"]);
+    expect(values("pb")).toEqual(["Les-Sherpas/4"]);
+  });
+
+  it("holds every word", () => {
+    expect(values("sherpas 4")).toEqual(["Les-Sherpas/4", "Les-Sherpas/14"]);
+    expect(values("4 sherpas")).toEqual(["Les-Sherpas/4", "Les-Sherpas/14"]);
+    expect(values("sherpas roadmap")).toEqual(["Les-Sherpas/14"]);
+    expect(values("acme board")).toEqual([]);
+  });
+
+  it("never matches letters strewn across a title", () => {
+    expect(values("hoe")).toEqual([]);
+  });
+});
+
+describe("suggestionOf", () => {
+  it("finds the suggestion a typed value names, in any case", () => {
+    expect(suggestionOf(PROJECTS, "les-sherpas/4")?.label).toBe("Product board");
+    expect(suggestionOf(PROJECTS, "les-sherpas/40")).toBeUndefined();
   });
 });
 
