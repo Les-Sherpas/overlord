@@ -22543,6 +22543,60 @@
           }
         }
       },
+      "EcluseBatch": {
+        "type": "object",
+        "description": "A batch-mode queue's batch, as pull request numbers (écluse's `BatchView`).",
+        "required": [
+          "building"
+        ],
+        "properties": {
+          "passed": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Tested green, landing in order.",
+            "default": []
+          },
+          "building": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The pull request whose candidate builds now; none between builds.",
+            "default": null
+          },
+          "carries": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "What that build tests that no green build tested yet, in order, `building` last.",
+            "default": []
+          },
+          "suspects": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "While a batch is red: the pull requests one of which breaks it, in order; each bisection build halves them.",
+            "default": []
+          },
+          "queued": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Waiting for the next batch.",
+            "default": []
+          }
+        }
+      },
       "EcluseCheck": {
         "type": "object",
         "description": "One queue check on a candidate.",
@@ -22577,7 +22631,7 @@
       },
       "EcluseEjectReason": {
         "type": "string",
-        "description": "Why an entry left the queue without landing.",
+        "description": "Why an entry left the queue without landing. Fixed for contract major 1.",
         "enum": [
           "checks_failed",
           "timeout",
@@ -22590,7 +22644,7 @@
       },
       "EcluseEntryState": {
         "type": "string",
-        "description": "Where an entry is: `queued → building → passed → landed`, or `ejected` from any of the first three.",
+        "description": "Where an entry is, in contract 1.0's states: `queued → building → passed → landed`, or `ejected` from any of the\nfirst three. Fixed for contract major 1; `EcluseEntryV1.ecluse_state` carries the states écluse added since.",
         "enum": [
           "queued",
           "building",
@@ -22607,6 +22661,7 @@
           "pr",
           "title",
           "state",
+          "ecluse_state",
           "head_sha",
           "candidate",
           "build_started_ts",
@@ -22630,7 +22685,22 @@
             "description": "The squash commit's subject écluse merges it with."
           },
           "state": {
-            "$ref": "#/components/schemas/EcluseEntryState"
+            "$ref": "#/components/schemas/EcluseEntryState",
+            "description": "Where it is, in contract 1.0's states: a batch-mode entry (`batched`, `red`) reads `building`, one in a state\nthis overlordd does not know `queued`. `ecluse_state` says which."
+          },
+          "ecluse_state": {
+            "type": "string",
+            "description": "Where it is, in écluse's own words: `queued`, `batched` (batch mode: made, not pushed; the build behind it\ndecides it), `building`, `red` (batch mode: its build went red, bisection runs), `passed`, `landed`,\n`ejected`, or `unknown` for a state this overlordd does not know. The set may grow within contract major 1\n(`x-extensible-enum`): a screen shows a value it does not know as is.",
+            "x-extensible-enum": [
+              "queued",
+              "batched",
+              "building",
+              "red",
+              "passed",
+              "landed",
+              "ejected",
+              "unknown"
+            ]
           },
           "head_sha": {
             "type": "string",
@@ -22654,7 +22724,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EcluseEjectReason",
-                "description": "Why it left without landing."
+                "description": "Why it left without landing, or (batch mode, `red`) why its build went red; none for a reason this overlordd\ndoes not know (`detail` still says it)."
               },
               {
                 "type": "null"
@@ -22695,6 +22765,9 @@
         "required": [
           "repo",
           "base",
+          "mode",
+          "batch_size",
+          "batch",
           "depth",
           "configured_depth",
           "paused",
@@ -22713,6 +22786,31 @@
           },
           "base": {
             "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "description": "How the queue spends its builds: `stack` (one build per entry), `batch` (one build per batch), `unknown` (a\nmode this overlordd does not know yet). An écluse before batch mode is `stack`. The set may grow within\ncontract major 1 (`x-extensible-enum`): a screen shows a value it does not know as is.",
+            "x-extensible-enum": [
+              "stack",
+              "batch",
+              "unknown"
+            ]
+          },
+          "batch_size": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Batch mode: the most entries one build carries now (the configured one capped by `depth`); `depth` from an\nécluse before batch mode."
+          },
+          "batch": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EcluseBatch",
+                "description": "Batch mode: the build in flight and what it carries, the bisection's suspects, what waits; none in stack mode."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "depth": {
             "type": "integer",

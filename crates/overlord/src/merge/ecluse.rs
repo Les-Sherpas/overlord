@@ -951,12 +951,22 @@ pub async fn post(env: &Env, url: &str, token: &str, r: &Request) -> Result<Answ
 /// How long a read of écluse's queues may take before it counts as unreachable.
 const QUEUES_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// One queue as `GET /v1/queues` answers it (`crates/ecluse/src/api.rs` `queues_json`); fields écluse adds later are
-/// ignored. Times are unix seconds.
+/// One queue as `GET /v1/queues` answers it (Les-Sherpas/ecluse `src/api.rs` `queues_json`); fields écluse adds later
+/// are ignored, and the batch-mode fields default for an écluse before batch mode. Times are unix seconds.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct EcluseQueue {
     pub repo: String,
     pub base: String,
+    /// How the queue spends its builds; stack for an écluse before batch mode.
+    #[serde(default)]
+    pub mode: EcluseQueueMode,
+    /// Batch mode: the most entries one build carries (the configured one capped by the run-time depth); absent from
+    /// an écluse before batch mode, where it is `depth` (écluse's own default).
+    #[serde(default)]
+    pub batch_size: Option<u32>,
+    /// Batch mode: what the build in flight carries and the bisection's suspects; none in stack mode.
+    #[serde(default)]
+    pub batch: Option<EcluseBatch>,
     pub depth: u32,
     pub configured_depth: u32,
     pub paused: bool,
@@ -970,6 +980,48 @@ pub struct EcluseQueue {
     pub entries: Vec<EcluseEntry>,
     /// Landed or ejected, oldest first.
     pub recent: Vec<EcluseEntry>,
+}
+
+/// How a queue spends its builds (écluse's `mode` in `.github/ecluse.toml`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EcluseQueueMode {
+    /// One build per entry, each on the candidates ahead of it, up to `depth` at once.
+    #[default]
+    Stack,
+    /// One build per batch of up to `batch_size` entries: green lands them all, red bisects for the one to eject.
+    Batch,
+    /// A mode this overlordd does not know yet (a newer écluse).
+    #[serde(other)]
+    Unknown,
+}
+
+impl EcluseQueueMode {
+    /// The wire name, as écluse writes it (`unknown` for a mode this overlordd does not know).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stack => "stack",
+            Self::Batch => "batch",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// A batch-mode queue's batch, as pull request numbers (écluse's `BatchView`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(default)]
+pub struct EcluseBatch {
+    /// Tested green, landing in order.
+    pub passed: Vec<u64>,
+    /// The pull request whose candidate builds now; none between builds.
+    #[schema(required = true)]
+    pub building: Option<u64>,
+    /// What that build tests that no green build tested yet, in order, `building` last.
+    pub carries: Vec<u64>,
+    /// While a batch is red: the pull requests one of which breaks it, in order; each bisection build halves them.
+    pub suspects: Vec<u64>,
+    /// Waiting for the next batch.
+    pub queued: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -998,24 +1050,50 @@ pub struct EcluseEntry {
     pub checks: Vec<EcluseCheck>,
 }
 
-/// Where an entry is: `queued → building → passed → landed`, or `ejected` from any of the first three.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+/// Where an entry is. Stack mode: `queued → building → passed → landed`. Batch mode: `queued → batched`, the batch's
+/// last entry `building`; green makes it and every `batched` ahead of it `passed`, red makes it `red` until bisection
+/// finds the culprit. `ejected` from any active state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EcluseEntryState {
     /// Waiting for a place in the window under test.
     Queued,
+    /// Batch mode: its candidate is made but not pushed; the build of an entry behind it decides it.
+    Batched,
     /// Its candidate (it, on the entries ahead of it) is pushed and the queue's checks run on it.
     Building,
-    /// Every queue check is green on its candidate; it lands once every entry ahead of it landed.
+    /// Batch mode: its build went red; the culprit is it or a `batched` entry ahead of it, which bisection finds.
+    Red,
+    /// Every queue check is green on its candidate, or on the candidate of a batch entry behind it; it lands once
+    /// every entry ahead of it landed.
     Passed,
     /// Merged.
     Landed,
     /// Left the queue without landing.
     Ejected,
+    /// A state this overlordd does not know yet (a newer écluse): shown as is, never recorded as a build.
+    #[serde(other)]
+    Unknown,
+}
+
+impl EcluseEntryState {
+    /// The wire name, as écluse writes it (`unknown` for a state this overlordd does not know).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Batched => "batched",
+            Self::Building => "building",
+            Self::Red => "red",
+            Self::Passed => "passed",
+            Self::Landed => "landed",
+            Self::Ejected => "ejected",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// Why an entry left the queue without landing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EcluseEjectReason {
     /// A queue check is red on its candidate.
@@ -1032,6 +1110,9 @@ pub enum EcluseEjectReason {
     Dequeued,
     /// GitHub refused the merge (a ruleset, a review it requires).
     NotMergeable,
+    /// A reason this overlordd does not know yet (a newer écluse).
+    #[serde(other)]
+    Unknown,
 }
 
 /// One queue check on a candidate.
@@ -1176,36 +1257,21 @@ pub async fn record_queue_builds(s: &Swarm, key: &str, now: f64) {
             return;
         }
     };
-    let mut latest: BTreeMap<(String, u64), &EcluseEntry> = BTreeMap::new();
-    for q in &queues {
-        // `recent` is newest first: walked oldest first, so a newer finished build, then a live entry, overwrites it.
-        for entry in q.recent.iter().rev().chain(&q.entries) {
-            if entry.candidate.is_some() {
-                latest.insert((q.repo.to_lowercase(), entry.pr), entry);
-            }
-        }
-    }
     let db = s.db();
-    for ((repo, pr), entry) in latest {
-        let Some(candidate) = entry.candidate.as_deref() else {
-            continue;
-        };
+    for ((repo, pr), build) in queue_builds(&queues) {
         let recorded = i64::try_from(pr)
             .map_err(Error::internal)
             .and_then(|pr| crate::store::task_links::link_of_pr(&db, key, &repo, pr, None))
             .and_then(|link| {
                 let Some(link_id) = link else { return Ok(()) };
-                let reads: Vec<CheckRead> = entry
-                    .checks
-                    .iter()
-                    .map(|c| c.read(entry.build_started))
-                    .collect();
+                let reads: Vec<CheckRead> =
+                    build.checks.iter().map(|c| c.read(build.started)).collect();
                 crate::store::task_link_checks::record_trunk(
                     &db,
                     key,
                     link_id,
                     TrunkCiKind::Queue,
-                    candidate,
+                    build.candidate,
                     &reads,
                     now,
                 )
@@ -1217,6 +1283,65 @@ pub async fn record_queue_builds(s: &Swarm, key: &str, now: f64) {
             );
         }
     }
+}
+
+/// The build that tests one pull request in an écluse queue: the candidate the queue's checks run on, those checks,
+/// and when the build started.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct QueueBuild<'a> {
+    candidate: &'a str,
+    checks: &'a [EcluseCheck],
+    started: Option<f64>,
+}
+
+/// Each pull request's latest queue build across `queues`, keyed by lowercased repository and number: an entry still
+/// in the queue over a finished one of the same pull request, a newer finished one over an older. An entry with no
+/// build of its own to show records none, so the one recorded before stays: a `queued` one; a `batched` one not
+/// carried by the build in flight (it takes that build when it is); outside stack mode (batch, or a mode this
+/// overlordd does not know) a `passed`, `landed` or `ejected`
+/// one whose own candidate was never pushed (no checks: the batch build behind it decided it); an `unknown` one.
+fn queue_builds(queues: &[EcluseQueue]) -> BTreeMap<(String, u64), QueueBuild<'_>> {
+    let mut latest = BTreeMap::new();
+    for q in queues {
+        let carrying = q.batch.as_ref().and_then(|b| {
+            let building = b.building?;
+            let e = q.entries.iter().find(|e| e.pr == building)?;
+            let build = own_build(e)?;
+            Some((&b.carries, build))
+        });
+        // `recent` is newest first: walked oldest first, so a newer finished build, then a live entry, overwrites it.
+        for entry in q.recent.iter().rev().chain(&q.entries) {
+            let build = match entry.state {
+                EcluseEntryState::Queued | EcluseEntryState::Unknown => None,
+                EcluseEntryState::Batched => carrying
+                    .filter(|(carries, _)| carries.contains(&entry.pr))
+                    .map(|(_, build)| build),
+                EcluseEntryState::Passed | EcluseEntryState::Landed | EcluseEntryState::Ejected
+                    if q.mode != EcluseQueueMode::Stack && entry.checks.is_empty() =>
+                {
+                    None
+                }
+                EcluseEntryState::Building
+                | EcluseEntryState::Red
+                | EcluseEntryState::Passed
+                | EcluseEntryState::Landed
+                | EcluseEntryState::Ejected => own_build(entry),
+            };
+            if let Some(build) = build {
+                latest.insert((q.repo.to_lowercase(), entry.pr), build);
+            }
+        }
+    }
+    latest
+}
+
+/// The build of `entry`'s own candidate, when it has one.
+fn own_build(entry: &EcluseEntry) -> Option<QueueBuild<'_>> {
+    Some(QueueBuild {
+        candidate: entry.candidate.as_deref()?,
+        checks: &entry.checks,
+        started: entry.build_started,
+    })
 }
 
 #[cfg(test)]
@@ -1320,6 +1445,127 @@ mod tests {
         crate::store::stored::store_value(&db, "/k", REPOS, "les-sherpas/MIMIC, o/r", 0.0).unwrap();
         assert!(in_post_lane(&db, "/k", "Les-Sherpas/mimic").unwrap());
         assert!(!in_post_lane(&db, "/k", "Les-Sherpas/overlord").unwrap());
+    }
+
+    /// An écluse `/v1/queues` entry of pull request `pr` in `state`, with candidate `c<pr>` unless queued and one
+    /// `pr / rust` check in `checks` (`none`: no checks).
+    fn entry(pr: u64, state: &str, checks: &str) -> Value {
+        json!({
+            "id": pr, "pr": pr, "head_sha": format!("h{pr}"), "title": format!("t{pr}"), "requested_by": "label",
+            "state": state, "candidate": (state != "queued").then(|| format!("c{pr}")),
+            "build_started": (state != "queued").then_some(100.0), "eject_reason": null, "detail": null,
+            "created": 1.0, "updated": 2.0,
+            "checks": if checks == "none" { json!([]) } else { json!([{"name": "pr / rust", "status": checks, "url": null}]) },
+        })
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn queue(extra: Value, entries: Vec<Value>, recent: Vec<Value>) -> Value {
+        let mut q = json!({
+            "repo": "Les-Sherpas/Overlord", "base": "main", "depth": 3, "configured_depth": 3, "paused": false,
+            "halted": null, "reds": 0, "health": null, "entries": entries, "recent": recent,
+        });
+        q.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        q
+    }
+
+    #[test]
+    fn an_ecluse_before_batch_mode_reads_as_a_stack_queue_with_no_batch() {
+        let q: EcluseQueue = serde_json::from_value(queue(
+            json!({}),
+            vec![entry(1, "building", "pending")],
+            vec![],
+        ))
+        .unwrap();
+        assert_eq!(
+            (q.mode, q.batch_size, q.batch),
+            (EcluseQueueMode::Stack, None, None)
+        );
+    }
+
+    #[test]
+    fn a_state_mode_or_reason_a_newer_ecluse_adds_reads_as_unknown_instead_of_failing_the_read() {
+        let mut ejected = entry(2, "ejected", "none");
+        ejected["eject_reason"] = json!("cosmic_ray");
+        let q: EcluseQueue = serde_json::from_value(queue(
+            json!({"mode": "train"}),
+            vec![entry(1, "teleporting", "none")],
+            vec![ejected],
+        ))
+        .unwrap();
+        assert_eq!(q.mode, EcluseQueueMode::Unknown);
+        assert_eq!(q.entries[0].state, EcluseEntryState::Unknown);
+        assert_eq!(q.recent[0].eject_reason, Some(EcluseEjectReason::Unknown));
+        assert!(
+            queue_builds(std::slice::from_ref(&q)).is_empty(),
+            "an unknown state records no build"
+        );
+    }
+
+    #[test]
+    fn a_batched_entry_takes_the_build_carrying_it_and_a_red_one_keeps_its_own() {
+        let q: EcluseQueue = serde_json::from_value(queue(
+            json!({"mode": "batch", "batch_size": 2,
+                   "batch": {"passed": [], "building": 2, "carries": [1, 2], "suspects": [], "queued": [3, 4]}}),
+            vec![
+                entry(1, "batched", "none"),
+                entry(2, "building", "pending"),
+                entry(3, "batched", "none"),
+                entry(4, "queued", "none"),
+            ],
+            vec![entry(5, "red", "failure")],
+        ))
+        .unwrap();
+        let builds = queue_builds(std::slice::from_ref(&q));
+        let build = |pr: u64| {
+            builds
+                .get(&("les-sherpas/overlord".to_owned(), pr))
+                .copied()
+        };
+        assert_eq!(
+            build(1),
+            build(2),
+            "a carried entry is tested by the building one's candidate"
+        );
+        assert_eq!(build(2).unwrap().candidate, "c2");
+        assert_eq!(
+            build(3),
+            None,
+            "made for the next batch, not yet in a build"
+        );
+        assert_eq!(build(4), None);
+        let red = build(5).unwrap();
+        assert_eq!(
+            (red.candidate, red.checks[0].status),
+            ("c5", EcluseCheckStatus::Failure)
+        );
+    }
+
+    #[test]
+    fn a_batch_entry_that_passed_on_the_build_behind_it_keeps_that_build() {
+        let q: EcluseQueue = serde_json::from_value(queue(
+            json!({"mode": "batch", "batch": {"passed": [1, 2], "building": null, "carries": [], "suspects": [], "queued": []}}),
+            vec![entry(1, "passed", "none"), entry(2, "passed", "success")],
+            vec![entry(9, "landed", "none")],
+        ))
+        .unwrap();
+        let builds = queue_builds(std::slice::from_ref(&q));
+        assert_eq!(
+            builds.keys().map(|(_, pr)| *pr).collect::<Vec<_>>(),
+            [2],
+            "entries whose own candidate was never pushed record nothing: {builds:?}"
+        );
+        let stack = EcluseQueue {
+            mode: EcluseQueueMode::Stack,
+            ..q
+        };
+        assert_eq!(
+            queue_builds(std::slice::from_ref(&stack)).len(),
+            3,
+            "in stack mode every built entry records its own candidate"
+        );
     }
 
     #[test]
