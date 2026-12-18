@@ -7,7 +7,7 @@ import process from "node:process";
 import { type Verb } from "./lib/overlord.ts";
 import register from "./overlord-merge-guard.ts";
 
-type Event = { toolName: string; input: unknown };
+type Event = { toolName: string; input: unknown; toolCallId?: string };
 type Handler = (event: Event, ctx: unknown) => Promise<unknown>;
 type Check = (verb: readonly string[], request: unknown) => Promise<Record<string, unknown>>;
 
@@ -23,13 +23,18 @@ type Loaded = {
   status: ((args: string, ctx: unknown) => Promise<void>) | undefined;
 };
 
+/** Every handler the extension registered, by event name. */
+const registered = new Map<string, Handler>();
+
 /** Load the extension as the session `env` names, its checker `check`. */
 function load(env: Record<string, string>, check: Check, verb: Verb | null = null): Loaded {
   process.env = { HOME: "/nonexistent", ...env };
   const loaded: Loaded = { commands: [], handler: undefined, status: undefined };
+  registered.clear();
   register(
     {
       on: (name: string, h: Handler) => {
+        registered.set(name, h);
         if (name === "tool_call") {
           loaded.handler = h;
         }

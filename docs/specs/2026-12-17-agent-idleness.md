@@ -207,6 +207,7 @@ The agent's choice of verb is the classification. Each verb checks its required 
 | `subject_depend --slug S --on T --reason R` / `--clear --on T` | a `task_deps` row | the holder of S, or the main session for any S. `--clear`: main session only |
 | `subject_block --slug S --case C [--target X] [probe and parked fields]` / `--clear B<id>` | a `blockers` row of kind `wait` or `parked` | the holder of S, or the main session for any S. `--clear`: see "Who clears" |
 | hidden `subject block-rule` | a `blockers` row of kind `rule` | the guard extension only, on refusal (D3) |
+| hidden `subject clear-rule` | ends the calling session's open `rule` rows | the guard extension only, once the session moves on |
 
 `subject_block` options:
 - `--case`: one of the built-in names without `wait-`, or `probe`, or `parked`.
@@ -265,7 +266,7 @@ A turn that ends with nothing declared opens a 4b card `undeclared-stop` after a
 | 2c-time | `wait-time-wake`: wake at the time; a window wakes at its opening with its closing time (default; Loup left this open) | same as 2c-ci |
 | 2c-probe | `wait-probe-silent`: nothing beyond the runs and the wake (default; Loup left this open) | same as 2c-ci |
 | 2d | Nothing beyond the card (`parked-card-only`) | the owner; the main session |
-| 3 | The card is the whole action (`blocked-rule-card-only` + `-self-record`; default, Loup left this open) | the main session |
+| 3 | The card is the whole action (`blocked-rule-card-only` + `-self-record`; default, Loup left this open) | the guard extension once the session moves on: a call the gate passed after the refusal succeeds, or the session's turn ends (hidden `subject clear-rule`, outcome `moved-on`); Overlord when the raising session is retired or gone; the main session |
 | 4a | The card names the user as the fixer (`broken-infra-tell-user`) | Overlord when the fact clears; the main session |
 | 4b | The ladder below | Overlord when the session declares a record or the ticket closes; the main session |
 

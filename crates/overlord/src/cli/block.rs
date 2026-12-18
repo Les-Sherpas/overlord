@@ -4,6 +4,8 @@
 //! - `subject block --slug S --case C …` (or `--clear B<id>`): a Blockers card, a named wait, a probe wait or a parked
 //!   card.
 //! - hidden `subject block-rule`: the guard extension's record of a refusal, stdin `{slug, rule, call, reason}`.
+//! - hidden `subject clear-rule`: the guard extension's end of those records, once the session moved on (a tool call
+//!   gated after the refusal succeeded, or its turn ended).
 //!
 //! The holder of S declares for S; the main session, and the user, for any slug.
 
@@ -525,6 +527,30 @@ async fn block_rule(mut ctx: Ctx) -> Result<Output, Error> {
     ))
 }
 
+const CLEAR_RULE_GATE: Gate = Gate {
+    does: "ends a session's refused-call cards",
+    instead: "this verb is the guard extension's; the main session or the user clears a card with `subject block --clear B<id>`",
+};
+
+/// `subject clear-rule`: the calling session moved on past its refusals (a later call succeeded, or its turn ended),
+/// so every open rule card it raised ends, on whichever ticket it raised it.
+async fn clear_rule(mut ctx: Ctx) -> Result<Output, Error> {
+    let now = ctx.clock.now();
+    let k = Keyed::of(&mut ctx)?;
+    let session = require_session(&k.db, &k.key, &CLEAR_RULE_GATE, &k.caller)?;
+    let db = k.db();
+    let mut cleared = Vec::new();
+    for card in blockers::open_all(&db, &k.key)? {
+        if card.kind == BlockerKind::Rule
+            && card.raised_by == session
+            && blockers::clear(&db, &k.key, card.id, &session, "moved-on", now)?
+        {
+            cleared.push(format!("B{}", card.id));
+        }
+    }
+    Ok(Output::Json(json!({ "cleared": cleared })))
+}
+
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("subject depend", Handler::sync(|ctx| depend(&ctx)))?;
     registry.set("subject block", Handler::async_fn(block))?;
@@ -534,6 +560,13 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
         "the guard extension's record of a refused call, an amber card on the session's ticket (stdin: {\"slug\": …, \"rule\": …, \"call\": …, \"reason\": …}; stdout: {\"id\": …, \"new\": …})",
         Vec::new(),
         Handler::async_fn(block_rule),
+    )?;
+    registry.add_hidden(
+        "subject clear-rule",
+        LeafKind::Keyed,
+        "the guard extension's end of the calling session's refused-call cards, once a later call passed or its turn ended (stdout: {\"cleared\": [\"B<id>\", …]})",
+        Vec::new(),
+        Handler::async_fn(clear_rule),
     )
 }
 

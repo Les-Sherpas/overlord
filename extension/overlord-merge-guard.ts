@@ -46,7 +46,12 @@
 // for any session but the main one every command or code naming a guarded program (`guard-unavailable`): it fails
 // closed.
 import process from "node:process";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  ToolCallEvent,
+  ToolResultEvent,
+} from "@oh-my-pi/pi-coding-agent";
 import {
   apiVerb,
   endpointOf,
@@ -131,7 +136,11 @@ export default function (
   let failing = "";
   // The gate's calls run one at a time: each reads `state` and writes it after an await.
   let chain: Promise<unknown> = Promise.resolve();
-  const gate = async (event: { toolName: string; input: unknown }, ctx: ExtensionContext) => {
+  // Whether a refusal this session recorded is still open, and the calls the gate passed since: the first of those to
+  // succeed, or the end of the session's turn, ends the refusal's card.
+  let refusalOpen = false;
+  const passedSince = new Set<string>();
+  const gate = async (event: ToolCallEvent, ctx: ExtensionContext) => {
     let reply: Record<string, unknown>;
     try {
       reply = await json(["guard", "check"], {
@@ -158,6 +167,9 @@ export default function (
       ctx.ui.notify(reply["notify"], "warning");
     }
     if (reply["block"] !== true) {
+      if (refusalOpen && event.toolCallId !== undefined) {
+        passedSince.add(event.toolCallId);
+      }
       return undefined;
     }
     await recordRefusal(reply, ctx);
@@ -166,14 +178,17 @@ export default function (
   // A refusal leaves an amber Blockers card on the session's ticket (`overlord subject block-rule`; overlordd finds
   // the ticket the session holds, and a session holding none records nothing). The card is a record, never a gate:
   // a failure to write it changes nothing for the call.
+  const sender = (): Verb | null => {
+    const endpoint = endpointOf(process.env);
+    return verb ?? (endpoint === null ? null : apiVerb(endpoint));
+  };
   const recordRefusal = async (reply: Record<string, unknown>, ctx: ExtensionContext) => {
     const rule = reply["rule"];
     const call = reply["call"];
     if (typeof rule !== "string" || typeof call !== "string") {
       return;
     }
-    const endpoint = endpointOf(process.env);
-    const send = verb ?? (endpoint === null ? null : apiVerb(endpoint));
+    const send = sender();
     if (send === null) {
       return;
     }
@@ -182,6 +197,8 @@ export default function (
         ["subject", "block-rule"],
         JSON.stringify({ call, reason: String(reply["reason"] ?? ""), rule }),
       );
+      refusalOpen = true;
+      passedSince.clear();
     } catch (e) {
       ctx.ui.notify(
         `overlord-merge-guard: the refusal was not recorded (${e instanceof Error ? e.message : String(e)})`,
@@ -189,11 +206,43 @@ export default function (
       );
     }
   };
-  pi.on("tool_call", (event: { toolName: string; input: unknown }, ctx: ExtensionContext) => {
+  // The session moved on: its refusal cards end (`overlord subject clear-rule`). A failure leaves them open for the
+  // next success or turn end to retry; the user's Clear stays. A turn end asks even with no refusal seen here, so a
+  // card a restarted process recorded ends too; only a failure after a refusal seen here is said.
+  const endRefusals = async (ctx: ExtensionContext) => {
+    const send = sender();
+    if (send === null) {
+      return;
+    }
+    const seen = refusalOpen;
+    try {
+      await send(["subject", "clear-rule"]);
+      refusalOpen = false;
+      passedSince.clear();
+    } catch (e) {
+      if (!seen) {
+        return;
+      }
+      ctx.ui.notify(
+        `overlord-merge-guard: the refusal card was not cleared (${e instanceof Error ? e.message : String(e)})`,
+        "warning",
+      );
+    }
+  };
+  pi.on("tool_call", (event: ToolCallEvent, ctx: ExtensionContext) => {
     chain = chain.then(
       () => gate(event, ctx),
       () => gate(event, ctx),
     );
     return chain;
+  });
+  pi.on("tool_result", async (event: ToolResultEvent, ctx: ExtensionContext) => {
+    if (refusalOpen && event.isError !== true && passedSince.has(event.toolCallId)) {
+      await endRefusals(ctx);
+    }
+    return undefined;
+  });
+  pi.on("agent_end", async (_event: unknown, ctx: ExtensionContext) => {
+    await endRefusals(ctx);
   });
 }
