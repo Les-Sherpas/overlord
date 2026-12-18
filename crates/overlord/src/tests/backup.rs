@@ -1137,6 +1137,27 @@ fn the_handler_runs_the_backup_the_row_fires_and_returns_its_result() {
 }
 
 #[test]
+fn the_handler_skips_when_no_target_is_set_and_records_no_run() {
+    let w = BackupWorld::new();
+    let mut deps = job_deps(&w);
+    deps.env = w.env.clone().without("OVERLORD_BACKUP_TARGET");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let out = runtime
+        .block_on(crate::backup::handlers::backup_run(
+            serde_json::Map::new(),
+            deps.clone(),
+        ))
+        .unwrap();
+    assert_eq!(out, json!({ "skipped": "no backup.target" }));
+    let st = status(&w.db, &deps.env).unwrap();
+    assert_eq!(st["last_error"], Value::Null, "{st}");
+    assert_eq!(st["last"], Value::Null, "{st}");
+}
+
+#[test]
 fn the_handler_table_names_backup_run() {
     let names: Vec<&str> = crate::backup::handlers::backup_handlers()
         .iter()
