@@ -281,6 +281,11 @@ async function questionsHoldWhatWaits(page: Page, touch: boolean, size: Size): P
     await page.keyboard.press("Escape");
   }
   await tab.waitFor({ state: "detached", timeout: 5_000 });
+  // The phone's sheet leaves with its exit animation: the composer is tapped only once it is gone.
+  await page
+    .locator('[data-slot="sheet-portal"]')
+    .waitFor({ state: "detached", timeout: 5_000 })
+    .catch(() => out.push("the dock sheet is still drawn after the Questions tab closed"));
   if ((await page.getByRole("dialog").count()) > 0) {
     out.push("a dialog is still open after the Questions tab closed");
   }
