@@ -55,6 +55,7 @@ fn candidate(
         ignored,
         required: &[],
         covered: &[],
+        admission: None,
     })
     .is_none();
     Ok(checks_pass && review_lets_ready(db, key, t)?)
