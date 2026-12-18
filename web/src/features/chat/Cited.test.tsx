@@ -141,4 +141,15 @@ describe("an artifact citation's source line", () => {
     rerender(<Cited citation={{ ...citation, excerpt: "**kept**" }} />);
     expect(container.querySelector("blockquote")?.textContent).toBe("**kept**");
   });
+
+  it("edits the note in place in the composer", async () => {
+    const onComment = vi.fn();
+    render(
+      <Cited citation={{ ...citation, comment: "why?" }} onComment={onComment} remove={() => {}} />,
+    );
+    const box = screen.getByRole("textbox", { name: /Your note on the citation/u });
+    expect((box as HTMLTextAreaElement).value).toBe("why?");
+    await userEvent.type(box, "!");
+    expect(onComment).toHaveBeenLastCalledWith("why?!");
+  });
 });

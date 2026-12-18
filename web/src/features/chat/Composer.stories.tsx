@@ -12,8 +12,13 @@ import { Queued } from "./Queued";
 const SESSION = "LumpyLavoisier";
 
 /** The composer with the page's citation state around it, as the chat page holds it. */
-function WithCitations(props: Omit<ComponentProps<typeof Composer>, "cited" | "setCited">) {
-  const [cited, setCited] = useState<readonly PendingCitation[]>([]);
+function WithCitations({
+  initialCited = [],
+  ...props
+}: Omit<ComponentProps<typeof Composer>, "cited" | "setCited"> & {
+  readonly initialCited?: readonly PendingCitation[];
+}) {
+  const [cited, setCited] = useState<readonly PendingCitation[]>(initialCited);
   return <Composer {...props} cited={cited} setCited={setCited} />;
 }
 
@@ -110,6 +115,25 @@ async function box(canvas: {
 
 /** The resting bar: a new turn is the one destination, Enter says so, the model and thinking chips are on screen. */
 export const Idle: Story = {};
+
+/** Two cited passages, each with its own note field; the first already holds a note. */
+export const CitedWithNotes: Story = {
+  args: {
+    initialCited: [
+      {
+        comment: "Why this approach and not a queue?",
+        excerpt: "I moved the retry into the land step so a red check requeues the slot.",
+        id: "c1",
+        source: { at: NOW - 60_000, author: "FizzyMeitner", key: "assistant:1" },
+      },
+      {
+        excerpt: "The review pool picks the oldest request first.",
+        id: "c2",
+        source: { at: NOW - 30_000, author: "FizzyMeitner", key: "assistant:2" },
+      },
+    ],
+  },
+};
 
 /** omp's proposed next message as grey text in the empty box: Tab or Right inserts it, Esc or typing dismisses it. */
 export const ProposedNextMessage: Story = {
