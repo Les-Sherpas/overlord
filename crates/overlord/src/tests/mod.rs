@@ -81,6 +81,7 @@ mod api_sources;
 mod api_static;
 mod api_stream;
 mod api_terminals;
+mod api_ticket_from_message;
 mod api_titles;
 mod api_tools;
 mod api_upgrade;

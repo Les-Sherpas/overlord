@@ -23,7 +23,13 @@ function api(
 function Head() {
   return (
     <HeaderEdgeContext
-      value={{ bell: null, blockers: null, dockToggle: null, questions: <QuestionsButton /> }}
+      value={{
+        bell: null,
+        blockers: null,
+        dockToggle: null,
+        messagePins: null,
+        questions: <QuestionsButton />,
+      }}
     >
       <div className="h-96 overflow-hidden p-4">
         <PageHeader title="Tasks" />

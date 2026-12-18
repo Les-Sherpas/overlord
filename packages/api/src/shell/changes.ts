@@ -15,6 +15,7 @@ import { lensesKey } from "../lenses/query";
 import { nodeApprovalsQuery } from "../node/approvals";
 import { pluginFramesKey, pluginSettingsKey, pluginsQuery } from "../plugins/query";
 import { processesQuery } from "../processes/query";
+import { messagePinsKey } from "../chat/messagePins";
 import { mcpServersQuery } from "../settings/mcpServers";
 import { mimicQuery } from "../settings/mimic";
 import { skillsQuery } from "../settings/skills";
@@ -92,6 +93,8 @@ export function topicKeys(project: string, topic: string): readonly QueryKey[] {
       return [chantiersQuery(project).queryKey];
     case "lenses":
       return [lensesKey(project)];
+    case "message-pins":
+      return [messagePinsKey(project)];
     case "todos":
       return [todosKey(project)];
     case "processes":
