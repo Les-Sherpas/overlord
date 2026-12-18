@@ -2,6 +2,29 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [13.8.0](https://github.com/Les-Sherpas/overlord/compare/v13.7.0...v13.8.0) (2026-12-18)
+
+
+### Features
+
+* **blockers:** checkable close conditions for every card ([#310](https://github.com/Les-Sherpas/overlord/issues/310)) ([774edb6](https://github.com/Les-Sherpas/overlord/commit/774edb63ac43de4a9a17ed948501d56751369cb0))
+* **blockers:** main session clears any card with blocker_clear; task links get B&lt;n&gt; ids ([#329](https://github.com/Les-Sherpas/overlord/issues/329)) ([66f978a](https://github.com/Les-Sherpas/overlord/commit/66f978a772b1952d46a455e192fbdc9ecb9264c8))
+* **chat:** /login, /logout and resume open omp in a terminal ([#325](https://github.com/Les-Sherpas/overlord/issues/325)) ([ecbc87d](https://github.com/Les-Sherpas/overlord/commit/ecbc87d2aa55f05cb217cc98d7fb7e2c104f567f))
+* **mac-node:** node sessions drive the Mac's Chrome through omp's relay ([#306](https://github.com/Les-Sherpas/overlord/issues/306)) ([cea24bb](https://github.com/Les-Sherpas/overlord/commit/cea24bbe9432f971f54d1704dd8ca3b06e613777))
+* **merge:** a callable slot of a repository with .github/ecluse.toml is approved by Overlord's App and labelled for écluse ([#322](https://github.com/Les-Sherpas/overlord/issues/322)) ([b2a02eb](https://github.com/Les-Sherpas/overlord/commit/b2a02ebd3dc162e3028cb995272ae1d051b20503))
+* **merge:** Overlord approves and labels for écluse when a repo has .github/ecluse.toml ([#322](https://github.com/Les-Sherpas/overlord/issues/322)) ([b2a02eb](https://github.com/Les-Sherpas/overlord/commit/b2a02ebd3dc162e3028cb995272ae1d051b20503))
+* **panel:** CI bars show whether they are the branch's CI, main's CI on the merge commit, or the merge queue's build ([#312](https://github.com/Les-Sherpas/overlord/issues/312)) ([60d3776](https://github.com/Les-Sherpas/overlord/commit/60d3776b3ed20693bf7ea2edc71546964842c997))
+* **panel:** Tasks status column shows typed chips with their stop condition ([#312](https://github.com/Les-Sherpas/overlord/issues/312)) ([60d3776](https://github.com/Les-Sherpas/overlord/commit/60d3776b3ed20693bf7ea2edc71546964842c997))
+* **panel:** the Tasks status chip and its stop condition come from overlordd's facts; the watcher keeps only summaries and progress ([#312](https://github.com/Les-Sherpas/overlord/issues/312)) ([60d3776](https://github.com/Les-Sherpas/overlord/commit/60d3776b3ed20693bf7ea2edc71546964842c997))
+
+
+### Bug Fixes
+
+* **merge:** a check run that reports a conclusion is finished whatever its status ([#322](https://github.com/Les-Sherpas/overlord/issues/322)) ([b2a02eb](https://github.com/Les-Sherpas/overlord/commit/b2a02ebd3dc162e3028cb995272ae1d051b20503))
+* **merge:** ready refuses a head with no checks, missing required ones or a conflict ([#316](https://github.com/Les-Sherpas/overlord/issues/316)) ([8c7e645](https://github.com/Les-Sherpas/overlord/commit/8c7e645b84413b8ea606caa22b25bca83a7c071a))
+* **tasks:** the folded Filter, View and Search toolbar buttons draw the header's bordered box ([#319](https://github.com/Les-Sherpas/overlord/issues/319)) ([0604bf4](https://github.com/Les-Sherpas/overlord/commit/0604bf49a976f5d0877d7dd14cf4fdb7814e7276))
+* **ui:** a side sheet dims the page like a dialog does ([#319](https://github.com/Les-Sherpas/overlord/issues/319)) ([0604bf4](https://github.com/Les-Sherpas/overlord/commit/0604bf49a976f5d0877d7dd14cf4fdb7814e7276))
+
 ## [13.7.0](https://github.com/Les-Sherpas/overlord/compare/v13.6.1...v13.7.0) (2026-12-18)
 
 
