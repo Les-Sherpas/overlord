@@ -8,9 +8,7 @@ import type { BrowserTab } from "@overlord/api/browser/browser";
 import { z } from "zod";
 
 const tab = z.object({
-  dialog: z
-    .object({ defaultPrompt: z.string(), kind: z.string(), message: z.string() })
-    .nullish(),
+  dialog: z.object({ defaultPrompt: z.string(), kind: z.string(), message: z.string() }).nullish(),
   held: z.boolean(),
   id: z.string(),
   owner: z.string().nullish(),

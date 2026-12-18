@@ -168,7 +168,11 @@ function useBrowserLiveSocket(id: string) {
         page.current = next;
         setFrame(next);
       } else if (message.type === "state") {
-        setTab({ ...message.tab, dialog: message.tab.dialog ?? null, owner: message.tab.owner ?? null });
+        setTab({
+          ...message.tab,
+          dialog: message.tab.dialog ?? null,
+          owner: message.tab.owner ?? null,
+        });
         syncTitle(message.tab.title);
       } else {
         setLink({ kind: "gone", reason: message.reason });
@@ -346,7 +350,8 @@ function BrowserScreen({
           role="alert"
         >
           <span className="min-w-0 flex-1">
-            The page is waiting on {tab.dialog.kind === "beforeunload" ? "a leave-page prompt" : `a ${tab.dialog.kind}`}
+            The page is waiting on{" "}
+            {tab.dialog.kind === "beforeunload" ? "a leave-page prompt" : `a ${tab.dialog.kind}`}
             {tab.dialog.message === "" ? "" : `: ${tab.dialog.message}`}
           </span>
           <Button onClick={() => actOnPage(dialogFrame(true))} size="sm">
