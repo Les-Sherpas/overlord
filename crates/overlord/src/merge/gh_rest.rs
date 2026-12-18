@@ -32,8 +32,10 @@ use crate::store::task_links::ticket_marker;
 
 /// How long the files of one head answer without asking: they change with the head, which is in their key.
 pub const FILES_FRESH_SECONDS: f64 = 3600.0;
-/// The replies kept; past it the oldest go first.
-const MAX_KEPT: usize = 4096;
+/// The replies kept; past it, those GitHub has not vouched for within [`KEPT_UNUSED_SECONDS`] go, then the oldest.
+const MAX_KEPT: usize = 1024;
+/// A reply no read asked about for this long is worth no `ETag`: its token was rotated, or its pull request left.
+const KEPT_UNUSED_SECONDS: f64 = 3600.0;
 /// The page every list asks for: GitHub's largest, and what the GraphQL reads it replaces asked.
 pub const PAGE: usize = 100;
 
@@ -60,6 +62,10 @@ impl RestCache {
 
     fn put(&self, token: &str, key: &str, kept: Kept) {
         let mut all = lock(&self.kept);
+        if all.len() >= MAX_KEPT {
+            let now = kept.at;
+            all.retain(|_, k| now - k.at < KEPT_UNUSED_SECONDS);
+        }
         if all.len() >= MAX_KEPT {
             let oldest = all
                 .iter()
