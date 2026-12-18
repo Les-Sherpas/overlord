@@ -32,6 +32,7 @@
   --text-8xl--line-height: 1;
   --text-9xl: calc(8rem * var(--type-scale));
   --text-9xl--line-height: 1;
+  --spacing: 0.25rem;
   --spacing-header-control: var(--header-control-h);
   --spacing-rail: var(--rail-gap);
   --spacing-rail-inset: var(--rail-inset);

@@ -584,7 +584,7 @@ export interface PluginWorkspace {
 }
 /**
  * The app's theme as a frame draws it: the scheme, every colour token's resolved value for it (the kit sets each as
- * `--<token>` on the frame's root), and the fonts.
+ * `--<token>` on the frame's root), the fonts, and the interface text size (contract 1.8).
  *
  * This interface was referenced by `PluginBridge`'s JSON-Schema
  * via the `definition` "PluginThemeTokens".
@@ -595,6 +595,11 @@ export interface PluginThemeTokens {
     [k: string]: string | undefined;
   };
   fonts: PluginFonts;
+  /**
+   * Settings → Reading's interface text size, a multiplier (1 is the default): the kit sets it as
+   * `--ui-text-scale`, which every `--text-<step>` reads through `--type-scale`, as the app's own text does.
+   */
+  text_scale: number;
 }
 /**
  * The two font stacks a frame draws with.
