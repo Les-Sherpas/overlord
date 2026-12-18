@@ -1016,6 +1016,84 @@ mod tests {
                 .iter()
                 .all(|f| !f.contains("merge_call"))
         );
+        let word = faults(
+            "the text",
+            "`retire` (`slot`) the spare, then `dispatch` with no `to`.",
+            &[Role::Main],
+            &tools,
+        );
+        assert_eq!(word.len(), 1, "{word:?}");
+        assert!(word[0].contains("gives `retire` the argument `slot`: its arguments are"));
+        assert!(
+            faults(
+                "the text",
+                "`subject_wait` (`slug`)",
+                &[Role::Builder],
+                &tools
+            )[0]
+            .contains("`subject_wait`, which is no overlord tool")
+        );
+    }
+
+    /// A setting a shipped prompt names by id (`merge.admin`) is one the settings page has a row for.
+    #[test]
+    fn every_setting_a_prompt_names_exists() {
+        let setting = Regex::new(r"^[a-z]+(?:\.[a-z][a-z0-9_-]*)+$").unwrap();
+        let namespaces: Vec<&str> = crate::config::USER_DECIDES_PREFIXES
+            .iter()
+            .copied()
+            .chain(["user.", "tickets.", "supervisor.", "browser."])
+            .collect();
+        let mut named = 0;
+        for def in templates() {
+            for (open, close) in backticks(def.default) {
+                let inner = &def.default[open + 1..close];
+                if !setting.is_match(inner) || !namespaces.iter().any(|n| inner.starts_with(n)) {
+                    continue;
+                }
+                named += 1;
+                assert!(
+                    crate::config::layout::slot_of(inner).is_some(),
+                    "the {} prompt names the setting `{inner}`, which no settings row holds",
+                    def.id
+                );
+            }
+        }
+        assert!(
+            named > 3,
+            "the prompts name {named} settings: the scan reads nothing"
+        );
+    }
+
+    /// The Lead System's `user-approvals` rule names every settings prefix a `config_set` of waits on the user's click
+    /// for (`config::USER_DECIDES_PREFIXES`).
+    #[test]
+    fn the_lead_names_every_setting_prefix_the_user_decides() {
+        let lead = PromptDoc::parse(super::LEAD_SYSTEM_TEMPLATE).unwrap();
+        let rule = lead
+            .rules
+            .iter()
+            .find(|r| r.id == "user-approvals")
+            .unwrap();
+        for prefix in crate::config::USER_DECIDES_PREFIXES {
+            assert!(
+                rule.body.contains(&format!("`{prefix}`")),
+                "the Lead System's rule `user-approvals` does not name `{prefix}`, which waits on the user's click"
+            );
+        }
+    }
+
+    /// A shared part is read by the roles whose stacks hold it, and only by them: the merge procedure is the
+    /// worker's, the reviewer's and the orchestrator's, never the main session's or the documentalist's.
+    #[test]
+    fn a_shared_part_s_readers_are_the_roles_whose_stack_holds_it() {
+        assert_eq!(
+            readers("merge"),
+            [Role::Builder, Role::Reviewer, Role::Orchestrator]
+        );
+        assert_eq!(readers("delegate-to-omp"), [Role::Main, Role::Builder]);
+        assert_eq!(readers("lead-personality"), [Role::Main]);
+        assert_eq!(readers("voice"), Role::ALL);
     }
 
     /// A re-read notice names rules by id across a session's whole prompt file: no id is read twice in a shipped stack.
