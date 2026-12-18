@@ -60,8 +60,6 @@ pub struct UserScheduleInput {
     #[schema(min_length = 1, max_length = 500)]
     pub schedule: String,
     /// The ticket role: `worker`, `documentalist` or a custom role of the workspace (`roles` of `GET /schedules`).
-    #[serde(deserialize_with = "extract::text::<_, 1, 32>")]
-    #[schema(min_length = 1, max_length = 32)]
     pub profile: String,
     /// `provider/id`; absent or null: the role's model at run time.
     #[serde(default)]

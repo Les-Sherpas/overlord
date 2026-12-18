@@ -37356,9 +37356,7 @@
           },
           "profile": {
             "type": "string",
-            "description": "The ticket role: `worker`, `documentalist` or a custom role of the workspace (`roles` of `GET /schedules`).",
-            "maxLength": 32,
-            "minLength": 1
+            "description": "The ticket role: `worker`, `documentalist` or a custom role of the workspace (`roles` of `GET /schedules`)."
           },
           "model": {
             "type": [
