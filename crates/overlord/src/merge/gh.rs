@@ -565,9 +565,14 @@ pub(crate) fn parents(
         .collect())
 }
 
+/// What GitHub answers a rulesets read on a private repository whose plan has no rulesets (a personal account on
+/// GitHub Free): no ruleset can require a check there.
+const RULESETS_NOT_ON_PLAN: &str = "Upgrade to GitHub Pro or make this repository public";
+
 /// The checks GitHub requires on a pull request into `repo`'s `base` before it merges, as a check run's `name` or a
 /// commit status's `context` reads: the `required_status_checks` rules of every active ruleset on that branch, and its
-/// classic branch protection's.
+/// classic branch protection's. A repository whose plan has no rulesets ([`RULESETS_NOT_ON_PLAN`]) has only the
+/// classic protection's; any other failed read is the error, never taken for a base that requires nothing.
 pub(crate) fn required_checks(
     exec: &dyn Exec,
     env: &Env,
@@ -578,16 +583,21 @@ pub(crate) fn required_checks(
         (
             format!("repos/{repo}/rules/branches/{base}"),
             r#".[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context"#,
+            true,
         ),
         (
             format!("repos/{repo}/branches/{base}"),
             "(.protection.required_status_checks // {}) | (.contexts // [])[], (.checks // [])[].context",
+            false,
         ),
     ];
     let mut names = Vec::new();
-    for (path, jq) in &reads {
+    for (path, jq, rulesets) in &reads {
         let read = exec.run(&call_with(&["gh", "api", path, "--jq", jq], env));
         if read.code != 0 {
+            if *rulesets && read.err.contains(RULESETS_NOT_ON_PLAN) {
+                continue;
+            }
             return Err(gh_failed(&format!("gh api {path}"), &read.err));
         }
         names.extend(
@@ -1175,6 +1185,36 @@ mod tests {
         assert!(
             required_checks(&unread, &[], "o/r", "main").is_err(),
             "a base whose protection was not read is never taken for one that requires nothing"
+        );
+        let rulesets_unread = FakeExec::new()
+            .on(
+                "rules/branches/main",
+                exit1(String::new(), "gh: Bad credentials (HTTP 401)\n"),
+            )
+            .on("branches/main", Ran::ok("rust\n"));
+        assert!(
+            required_checks(&rulesets_unread, &[], "o/r", "main").is_err(),
+            "rulesets that were not read are never taken for none"
+        );
+    }
+
+    #[test]
+    fn a_private_repository_whose_plan_has_no_rulesets_requires_only_its_classic_protections_checks()
+     {
+        // GitHub's answer on a private repository of a personal account on GitHub Free (Ephasme/iac-platform).
+        let exec = FakeExec::new()
+            .on(
+                "rules/branches/main",
+                exit1(
+                    r#"{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}"#
+                        .to_owned(),
+                    "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)\n",
+                ),
+            )
+            .on("branches/main", Ran::ok("rust\n"));
+        assert_eq!(
+            required_checks(&exec, &[], "o/r", "main").unwrap(),
+            ["rust"]
         );
     }
 

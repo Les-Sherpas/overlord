@@ -29,6 +29,7 @@ async fn new_commits_the_train_already_holds_move_the_row_to_the_new_head_and_te
     on_pr(&fx, 5, "OPEN", HEAD_C, None);
     on_pr(&fx, 6, "OPEN", HEAD_B, None);
     fx.exec.on("compare/", Ran::ok("ahead"));
+    train_land_waits(&fx);
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
     assert_eq!(
         member_heads(&fx),
@@ -54,6 +55,7 @@ async fn a_carried_pull_request_merged_or_closed_outside_its_open_train_settles_
     on_pr(&fx, 30, "OPEN", HEAD_A, None);
     on_pr(&fx, 5, "MERGED", HEAD_A, Some("m5"));
     on_pr(&fx, 6, "CLOSED", HEAD_B, None);
+    train_land_waits(&fx);
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
     assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Merged);
     assert_eq!(slot_with_pr(&fx, 6).state, SlotState::Cancelled);

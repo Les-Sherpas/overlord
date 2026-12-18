@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::merge::land::{
-    ADOPTED, BLOCKED, MERGED, REQUIRED_CHECKS_MISSING_SECONDS, SENT_BACK, UPDATED,
+    ADOPTED, BLOCKED, FAILED, MERGED, REQUIRED_CHECKS_MISSING_SECONDS, SENT_BACK, UPDATED,
 };
 
 const MERGE_SHA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
@@ -158,6 +158,85 @@ async fn a_green_up_to_date_called_slot_is_merged_by_overlord_pinned_to_its_head
 }
 
 #[tokio::test]
+async fn a_private_repository_whose_plan_has_no_rulesets_lands_on_its_classic_protection_alone() {
+    let fx = Fx::new();
+    called(&fx);
+    // A private repository of a personal account on GitHub Free (Ephasme/iac-platform, slot #838): GitHub refuses
+    // every rulesets read there, and its classic protection requires nothing.
+    fx.exec.on(
+        "rules/branches/main",
+        Ran {
+            code: 1,
+            ..Ran::default()
+        }
+        .with_err(
+            "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)\n",
+        ),
+    );
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    assert_eq!(merges(&fx).len(), 1);
+    assert_eq!(count_events(&fx.db(), KEY, 1, MERGED).unwrap(), 1);
+    assert_eq!(count_events(&fx.db(), KEY, 1, FAILED).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_land_that_fails_says_why_on_the_slot_and_tells_the_orchestrator_once_never_silent() {
+    let fx = Fx::new();
+    called(&fx);
+    fx.exec.on(
+        "rules/branches/main",
+        Ran {
+            code: 1,
+            ..Ran::default()
+        }
+        .with_err("gh: Resource not accessible by integration (HTTP 403)\n"),
+    );
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+    round(&fx, &mut pass, T0 + 60.0).await;
+
+    let slot = merge_slot_now(&fx);
+    assert_eq!(slot.state, SlotState::Called, "the next round tries again");
+    assert_eq!(merges(&fx), Vec::<String>::new());
+    let note = slot.note.unwrap_or_default();
+    assert!(
+        note.starts_with("landing: failed: ")
+            && note.contains("Resource not accessible by integration"),
+        "{note}"
+    );
+    assert_eq!(count_events(&fx.db(), KEY, 1, FAILED).unwrap(), 1);
+    let orch = told(&fx, "Orch");
+    assert_eq!(orch.len(), 1, "told once per head and cause: {orch:?}");
+    assert!(
+        orch[0].contains("its land failed on")
+            && orch[0].contains("Resource not accessible by integration"),
+        "{orch:?}"
+    );
+    assert_eq!(told(&fx, "Ann"), Vec::<String>::new());
+
+    // The cause clears: the next round lands it.
+    fx.exec.on("rules/branches/main", Ran::ok(String::new()));
+    round(&fx, &mut pass, T0 + 120.0).await;
+    assert_eq!(merges(&fx).len(), 1);
+}
+
+#[tokio::test]
 async fn a_called_slot_of_a_repository_that_joined_the_ecluse_lane_is_never_merged_by_overlord() {
     let fx = Fx::new();
     called(&fx);
@@ -222,9 +301,11 @@ async fn a_called_slot_whose_ecluse_file_cannot_be_read_is_not_merged_until_it_i
     let mut pass = SlotsPass::new(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
     assert_eq!(merges(&fx), Vec::<String>::new(), "fail closed");
-    assert_eq!(
-        merge_slot_now(&fx).note.as_deref(),
-        Some("landing: waiting to read whether écluse lands this repository")
+    let note = merge_slot_now(&fx).note.unwrap_or_default();
+    assert!(
+        note.starts_with("landing: failed: ")
+            && note.contains("whether écluse lands it is unknown"),
+        "{note}"
     );
 
     fx.no_ecluse_file();
