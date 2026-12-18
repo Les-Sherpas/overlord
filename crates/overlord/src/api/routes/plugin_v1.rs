@@ -879,6 +879,15 @@ pub struct EcluseQueueV1 {
     /// `owner/name`.
     pub repo: String,
     pub base: String,
+    /// How the queue spends its builds: `stack` (one build per entry), `batch` (one build per batch), `unknown` (a
+    /// mode this overlordd does not know yet). An écluse before batch mode is `stack`.
+    pub mode: EcluseQueueMode,
+    /// Batch mode: the most entries one build carries now (the configured one capped by `depth`); `depth` from an
+    /// écluse before batch mode.
+    pub batch_size: u32,
+    /// Batch mode: the build in flight and what it carries, the bisection's suspects, what waits; none in stack mode.
+    #[schema(required = true)]
+    pub batch: Option<EcluseBatch>,
     /// How many entries are tested together now.
     pub depth: u32,
     /// The depth its configuration sets: a lower `depth` is écluse's own, after red builds.
@@ -959,6 +968,9 @@ fn ecluse_queue_v1(q: EcluseQueue) -> EcluseQueueV1 {
     EcluseQueueV1 {
         repo: q.repo,
         base: q.base,
+        mode: q.mode,
+        batch_size: q.batch_size.unwrap_or(q.depth),
+        batch: q.batch,
         depth: q.depth,
         configured_depth: q.configured_depth,
         paused: q.paused,
