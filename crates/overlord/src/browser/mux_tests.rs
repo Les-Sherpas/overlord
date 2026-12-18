@@ -414,6 +414,53 @@ fn a_creation_chrome_refuses_does_not_block_the_next() {
     assert_eq!(only(upstream(&outs))["params"]["url"], "https://b/");
 }
 
+/// Chrome announces a created page's `tab` target first and auto-attaches the creator's browser session to that tab,
+/// never to the page: omp's `browser.open` waits for that `Target.attachedToTarget`.
+#[test]
+fn the_tab_target_of_a_created_page_is_attached_to_its_creator_only() {
+    let mut rig = Rig::new();
+    let (a, a_sid) = rig.connect("A");
+    let (b, _) = rig.connect("B");
+    let outs = rig.mux.client(
+        a,
+        json!({ "id": 1, "method": "Target.createTarget", "params": { "url": "https://x/", "background": true } }),
+    );
+    let create = only(upstream(&outs));
+    let tab = json!({ "targetId": "TAB1", "type": "tab", "title": "", "url": "" });
+    rig.mux.upstream(json!({
+        "method": "Target.targetCreated", "sessionId": "DISCOVERY", "params": { "targetInfo": tab }
+    }));
+    let outs = rig.mux.upstream(json!({
+        "method": "Target.attachedToTarget", "sessionId": a_sid,
+        "params": { "sessionId": "TABSESSION", "targetInfo": tab, "waitingForDebugger": true }
+    }));
+    let attached = only(to_client(&outs, a));
+    assert_eq!(attached["method"], "Target.attachedToTarget");
+    assert_eq!(attached["params"]["sessionId"], "TABSESSION");
+    assert!(to_client(&outs, b).is_empty());
+    assert!(
+        upstream(&outs).is_empty(),
+        "the creator's tab must not be detached: {outs:?}"
+    );
+    rig.mux.upstream(json!({
+        "method": "Target.targetCreated", "sessionId": "DISCOVERY",
+        "params": { "targetInfo": target_info("T1", "page") }
+    }));
+    let outs = rig
+        .mux
+        .upstream(json!({ "id": create["id"], "result": { "targetId": "T1" } }));
+    assert_eq!(only(to_client(&outs, a))["result"]["targetId"], "T1");
+
+    // A tab nobody created is another's or the user's: detached at once, never reported.
+    let other = json!({ "targetId": "TAB0", "type": "tab", "title": "", "url": "" });
+    let outs = rig.mux.upstream(json!({
+        "method": "Target.attachedToTarget", "sessionId": a_sid,
+        "params": { "sessionId": "OTHERSESSION", "targetInfo": other, "waitingForDebugger": false }
+    }));
+    assert!(to_client(&outs, a).is_empty());
+    assert_eq!(only(upstream(&outs))["method"], "Target.detachFromTarget");
+}
+
 /// A viewer on `target`, attached and streaming, its CDP session `VIEW`.
 fn watch(rig: &mut Rig, target: &str) -> ViewerId {
     let (viewer, outs) = rig.mux.watch(target).unwrap();
