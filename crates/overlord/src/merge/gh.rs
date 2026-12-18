@@ -1130,6 +1130,18 @@ mod tests {
         );
     }
 
+    fn ci_reply(objects: &[&str], commits: &Value) -> Value {
+        let mut repository = json!({ "ref": { "target": { "history": { "nodes": commits } } } });
+        for (alias, _) in CI_PATHS {
+            repository[alias] = if objects.contains(&alias) {
+                json!({ "oid": "abc" })
+            } else {
+                Value::Null
+            };
+        }
+        json!({ "data": { "repository": repository } })
+    }
+
     #[test]
     fn required_checks_join_the_branchs_rulesets_and_its_classic_protection_once_each() {
         let exec = FakeExec::new()

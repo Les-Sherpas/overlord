@@ -11,8 +11,9 @@ use rusqlite::OptionalExtension as _;
 use rusqlite::params;
 use serde_json::{Value, json};
 
-/// The reason a ready or called slot was marked ready over its CI, until its head moves or goes red again.
-fn standing_ci_override(db: &Db, slot: &Slot) -> Result<Option<String>, Error> {
+/// How a ready or called slot's head passed the ready gate without green checks, until its head moves or goes red
+/// again: the kind (`ci-override`, `no-ci`) and its detail (the override's reason, `ready_gate::NO_CI`).
+fn standing_gate_pass(db: &Db, slot: &Slot) -> Result<Option<(String, String)>, Error> {
     if !matches!(slot.state, SlotState::Ready | SlotState::Called) {
         return Ok(None);
     }
@@ -20,14 +21,24 @@ fn standing_ci_override(db: &Db, slot: &Slot) -> Result<Option<String>, Error> {
         .conn()
         .query_row(
             "SELECT kind, detail FROM merge_event WHERE workspace=?1 AND slot_no=?2
-               AND kind IN ('ci-override','head-moved','ci-red') ORDER BY id DESC LIMIT 1",
+               AND kind IN ('ci-override','no-ci','head-moved','ci-red') ORDER BY id DESC LIMIT 1",
             params![slot.workspace, slot.slot_no],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(last
+    Ok(last.filter(|(kind, _)| kind == "ci-override" || kind == "no-ci"))
+}
+
+/// The reason a ready or called slot was marked ready over its CI, until its head moves or goes red again.
+fn standing_ci_override(db: &Db, slot: &Slot) -> Result<Option<String>, Error> {
+    Ok(standing_gate_pass(db, slot)?
         .filter(|(kind, _)| kind == "ci-override")
         .map(|(_, reason)| reason))
+}
+
+/// Whether a ready or called slot's head passed with no check because its repository runs no CI, until it moves.
+fn standing_no_ci(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    Ok(standing_gate_pass(db, slot)?.is_some_and(|(kind, _)| kind == "no-ci"))
 }
 
 /// The checks of the slot's own head that failed at the slot pass's last read, `rust, web`.
@@ -79,6 +90,7 @@ pub fn slot_json(db: &Db, slot: &Slot, now: f64) -> Result<Value, Error> {
         "ci_red": red_checks_text(db, slot)?,
         "migrations": sequenced_text(db, slot)?,
         "ci_override": standing_ci_override(db, slot)?,
+        "no_ci": standing_no_ci(db, slot)?,
         "carries": match slot.pr {
             Some(pr) => crate::merge::train::carried_prs(db, &slot.workspace, &slot.repo, pr)?,
             None => Vec::new(),
@@ -132,7 +144,7 @@ pub fn slot_line(db: &Db, slot: &Slot, now: f64) -> Result<String, Error> {
         .note
         .as_deref()
         .map_or_else(String::new, |n| format!(" · {n}"));
-    let note = match (red_checks_text(db, slot)?, standing_ci_override(db, slot)?) {
+    let note = match (red_checks_text(db, slot)?, standing_gate_pass(db, slot)?) {
         (Some(red), _) if !note.contains("CI red") => format!("{note} · CI red: {red}"),
         (_, Some(reason)) => format!("{note} · CI override: {reason}"),
         _ => note,

@@ -560,6 +560,35 @@ async fn an_update_the_ci_never_builds_waits_for_the_required_checks_then_goes_b
     );
 }
 
+/// Les-Sherpas/sherpas-gitops, 19/12: no workflow, no required check, no check on its base. A called head there with no
+/// check merges; the same head in a repository that runs CI waits for its checks.
+#[tokio::test]
+async fn a_called_head_with_no_check_merges_where_its_repository_runs_no_ci() {
+    let fx = Fx::new();
+    called(&fx);
+    open(&fx, HEAD_A, "MERGEABLE", "CLEAN", &[]);
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+    assert_eq!(merges(&fx), Vec::<String>::new());
+    assert_eq!(
+        merge_slot_now(&fx).note.as_deref(),
+        Some("landing: waiting for checks to start on aaaaaaa")
+    );
+
+    fx.exec.on(
+        "history(first: $n)",
+        Ran::ok(
+            json!({ "data": { "repository": {
+                "actions": null, "woodpecker": null, "woodpeckerYml": null, "woodpeckerYaml": null,
+                "ref": { "target": { "history": { "nodes": [{ "oid": BASE_TIP, "statusCheckRollup": null }] } } }
+            } } })
+            .to_string(),
+        ),
+    );
+    round(&fx, &mut pass, T0 + 30.0).await;
+    assert_eq!(merges(&fx).len(), 1);
+}
+
 #[tokio::test]
 async fn a_conflict_sends_the_slot_back_to_its_session_with_the_rebase_to_do() {
     let fx = Fx::new();

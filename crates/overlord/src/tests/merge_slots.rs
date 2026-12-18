@@ -82,6 +82,9 @@ struct FakeGh {
     /// `gh api repos/<repo>/contents/<path>?ref=<ref>` replies, by that path lowercased: the file's text, or the error
     /// `gh` says (none: not found, HTTP 404).
     contents: Mutex<BTreeMap<String, Result<String, String>>>,
+    /// The repositories, lowercased `owner/repo`, that run no CI: `gh api graphql`'s CI read (`gh::base_ci_evidence`)
+    /// shows no CI configuration and no check on their base. Any other holds `.github/workflows`.
+    no_ci: Mutex<std::collections::BTreeSet<String>>,
 }
 
 /// The recursive tree GitHub lists for a commit a test did not set: a small repository.

@@ -5,6 +5,11 @@
 //! écluse's own check run ([`ECLUSE_CHECK`]) is its verdict on the queue, not the pull request's CI: it counts only once
 //! red (`ci::is_red_ecluse`), an ejection; neutral, queued or running it is no check at all.
 //! The land re-checks the same on a called slot's head (`land::decide`).
+//!
+//! A head no check ran on passes only where nothing could have run: the repository runs no CI on its base
+//! ([`no_ci_on_base`]: no CI configuration on it, no required check, no check on its last commits), shown on the slot as
+//! "no CI on this repository"; or a `ci_override` naming why stands on that head. A repository with CI whose checks have
+//! not started yet is refused.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,7 +20,7 @@ use overlord_db::Db;
 
 use super::attach::repo_auth;
 use super::ci::{ECLUSE_CHECK, admission_ci, ci_gating, described, missing_required, uncovered};
-use super::gh::{LandView, read_land_view, required_checks};
+use super::gh::{LandView, base_ci_evidence, read_land_view, required_checks};
 use crate::github_app::daemon::DaemonGithub;
 use crate::sha::short;
 
@@ -37,7 +42,36 @@ pub struct ReadyFacts<'a> {
     /// then judged as écluse admits them (`ci::admission_ci`), never on écluse's own check run. `None` for Overlord's
     /// own land and a slot marked ready, which read every check, écluse's once red.
     pub admission: Option<&'a [String]>,
+    /// Whether a head no check ran on may pass.
+    pub checkless: Checkless,
 }
+
+/// Whether a head no check ran on may pass the gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checkless {
+    /// The repository runs CI: no check on the head is a CI that never started.
+    Refused,
+    /// The repository runs no CI on its base ([`no_ci_on_base`], [`ReadyRead::no_ci`]).
+    NoCi,
+    /// A `ci_override` on this head covers it (`ci::SlotCi::covers_no_checks_on`).
+    Overridden,
+}
+
+impl Checkless {
+    /// How a head no check ran on stands: `no_ci` its repository runs none, `overridden` an override on it covers it.
+    pub fn of(no_ci: bool, overridden: bool) -> Self {
+        if overridden {
+            Checkless::Overridden
+        } else if no_ci {
+            Checkless::NoCi
+        } else {
+            Checkless::Refused
+        }
+    }
+}
+
+/// What the slot's events and the board say of a head that passed with no check because its repository runs none.
+pub const NO_CI: &str = "no CI on this repository";
 
 /// Why a head is not ready.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +119,7 @@ pub fn not_ready(f: &ReadyFacts<'_>) -> Option<NotReady> {
     if !missing.is_empty() {
         return Some(NotReady::MissingRequired(missing));
     }
-    if ci.total == 0 {
+    if ci.total == 0 && f.checkless == Checkless::Refused {
         return Some(NotReady::NoChecks);
     }
     if f.mergeable == "UNKNOWN" {
@@ -146,7 +180,10 @@ impl NotReady {
                 names.join(", ")
             ),
             NotReady::NoChecks => format!(
-                "slot {label} is not ready: no check ran on {h}, so nothing shows it builds. {start_ci}"
+                "slot {label} is not ready: no check ran on {h}, so nothing shows it builds, and the repository runs CI \
+                 on {base}. {start_ci} A real exception (a CI outage, a pull request no workflow runs on): `merge_update` \
+                 with `ready` and `ci_override` naming why; it is logged on the slot and shown to the main session and \
+                 the orchestrator."
             ),
             NotReady::MergeableUnknown => format!(
                 "slot {label} is not ready: GitHub still cannot say whether {h} merges into {base}. Mark it ready again \
@@ -161,6 +198,24 @@ impl NotReady {
 pub struct ReadyRead {
     pub view: LandView,
     pub required: Vec<String>,
+    /// No check at all reported on the head and the repository runs no CI on its base ([`no_ci_on_base`]).
+    pub no_ci: bool,
+}
+
+/// Whether `repo` runs no CI on `base`, read as `env` when a head shows no check at all: the base requires no check
+/// (`required` as `gh::required_checks` read it), holds no CI configuration and none of its last commits carries a check
+/// run or a status (`gh::base_ci_evidence`). A failed read is the error, never taken for a repository without CI.
+pub fn no_ci_on_base(
+    exec: &dyn Exec,
+    env: &super::gh::Env,
+    repo: &str,
+    base: &str,
+    required: &[String],
+) -> Result<bool, Error> {
+    if !required.is_empty() {
+        return Ok(false);
+    }
+    Ok(base_ci_evidence(exec, env, repo, base)?.is_none())
 }
 
 /// `repo#pr` off GitHub now, as the repository's `gh` account: read once more after [`MERGEABLE_RETRY`] while GitHub
@@ -192,7 +247,11 @@ pub async fn read_ready(
     })
     .await
     .map_err(Error::internal)??;
-    Ok(ReadyRead { view, required })
+    Ok(ReadyRead {
+        view,
+        required,
+        no_ci,
+    })
 }
 
 #[cfg(test)]
@@ -221,6 +280,7 @@ mod tests {
             required: &required,
             covered: &[],
             admission: None,
+            checkless: Checkless::Refused,
         })
     }
 
@@ -329,6 +389,7 @@ mod tests {
                 required: &[],
                 covered,
                 admission: None,
+                checkless: Checkless::Refused,
             })
         };
         assert!(matches!(facts(&[]), Some(NotReady::Red(_))));
@@ -350,6 +411,7 @@ mod tests {
                 required: &[],
                 covered: &[],
                 admission: Some(admission),
+                checkless: Checkless::Refused,
             })
         };
         assert_eq!(
@@ -365,6 +427,28 @@ mod tests {
         assert!(
             matches!(facts(&["rust".to_owned(), "web".to_owned()]), Some(NotReady::Running(p)) if p.iter().map(|c| c.name.as_str()).eq(["web"])),
             "a named admission check no check reported is waited for"
+        );
+    }
+
+    #[test]
+    fn a_checkless_head_passes_only_where_no_check_could_run_and_never_past_a_required_one() {
+        let facts = |rollup: &[RollupItem], required: &[String]| {
+            not_ready(&ReadyFacts {
+                mergeable: "MERGEABLE",
+                rollup,
+                ignored: &[],
+                required,
+                covered: &[],
+                admission: None,
+                checkless: Checkless::NoCi,
+            })
+        };
+        assert_eq!(facts(&[], &[]), None);
+        let quiet_ecluse = rollup(&json!([{"name": ECLUSE_CHECK, "status": "QUEUED"}]));
+        assert_eq!(facts(&quiet_ecluse, &[]), None);
+        assert_eq!(
+            facts(&[], &["pr / rust".to_owned()]),
+            Some(NotReady::MissingRequired(vec!["pr / rust".to_owned()]))
         );
     }
 }

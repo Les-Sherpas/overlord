@@ -234,12 +234,32 @@ fn ready_is_refused_on_a_head_that_conflicts_with_its_base_with_the_rebase_to_do
     assert_eq!(s.slot(slot).state.as_str(), "preparing");
 }
 
+/// Les-Sherpas/sherpas-gitops, 19/12: a repository with no workflow, no required check and no check on its base never
+/// shows a check on a pull request, so its slots could never be ready.
 #[test]
-fn a_ci_override_never_covers_a_head_no_check_ran_on() {
+fn a_head_no_check_ran_on_goes_ready_where_the_repository_runs_no_ci_and_the_board_says_so() {
     let s = Suite::new();
+    lock(&s.gh.no_ci).insert(REPO.to_lowercase());
     let slot = s.preparing();
     s.checks(10, &[]);
-    let refused = s.update(slot, &["--ready", "--ci-override", "GitHub is down"]);
+    let ready = s.update(slot, &["--ready"]);
+    assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
+    let shown = ready.json();
+    assert_eq!(shown["state"], "ready");
+    assert_eq!(shown["no_ci"], true);
+    assert_eq!(count_events(&s.db(), KEY, slot, "no-ci").unwrap(), 1);
+    assert_eq!(count_events(&s.db(), KEY, slot, "ci-override").unwrap(), 0);
+    assert_eq!(s.board()[0]["no_ci"], true);
+}
+
+#[test]
+fn a_repository_that_runs_no_ci_still_refuses_a_head_its_base_requires_a_check_on() {
+    let s = Suite::new();
+    lock(&s.gh.no_ci).insert(REPO.to_lowercase());
+    lock(&s.gh.required).insert(REPO.to_lowercase(), vec!["pr / rust".to_owned()]);
+    let slot = s.preparing();
+    s.checks(10, &[]);
+    let refused = s.update(slot, &["--ready"]);
     assert_eq!(refused.code, 1, "{}", refused.out);
     assert!(
         refused.error().contains("no check ran on 1111111"),

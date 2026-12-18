@@ -420,8 +420,10 @@ pub mod event_kind {
     pub const HEAD_MOVED: &str = "head-moved";
     /// Its abbreviated head was completed to the full sha.
     pub const HEAD_COMPLETED: &str = "head-completed";
-    /// Its session marked it ready over a red check, with a reason.
+    /// Its session marked it ready over a red check or a head no check ran on, with a reason.
     pub const CI_OVERRIDE: &str = "ci-override";
+    /// It was marked ready on a head no check ran on, its repository running no CI (`ready_gate::NO_CI`).
+    pub const NO_CI: &str = "no-ci";
     /// Its gate was green on the attached head: callable.
     pub const READY: &str = "ready";
     /// The orchestrator took its call back.

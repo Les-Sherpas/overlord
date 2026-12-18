@@ -53,8 +53,10 @@ id = "slot-ready"
 text = '''
 3. Ready: your gate is green (your local checks, run through `run_process` on the head you push), every check on the head
    is green and every check the base requires reported (a red or running one, a missing required one, a head no check
-   ran on, and a head that conflicts with its base refuse `ready`; `ci_override` with a reason covers only red checks, the
-   rare exception for a CI outage or a check the pull request cannot affect) and your push landed (`git ls-remote origin
+   ran on, and a head that conflicts with its base refuse `ready`; a repository that runs no CI at all, no workflow, no
+   required check and no check on its base, takes a head no check ran on and the board says "no CI on this repository";
+   `ci_override` with a reason covers only red checks or a head no check ran on, the rare exception for a CI outage or
+   a check the pull request cannot affect) and your push landed (`git ls-remote origin
    refs/heads/<branch>` prints your `git rev-parse HEAD`): `merge_update` (`slot`, `ready: true`). A ready slot whose head
    turns red goes back to `preparing` and you are told; a red head is never reviewed or called. Message nobody and end
    your turn: the
