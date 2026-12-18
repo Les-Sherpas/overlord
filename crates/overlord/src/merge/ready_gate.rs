@@ -11,7 +11,7 @@
 //! "no CI on this repository"; or a `ci_override` naming why stands on that head. A repository with CI whose checks have
 //! not started yet is refused.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use overlord_core::github::{Ci, CiCheck, RollupItem};
@@ -20,7 +20,8 @@ use overlord_db::Db;
 
 use super::attach::repo_auth;
 use super::ci::{ECLUSE_CHECK, admission_ci, ci_gating, described, missing_required, uncovered};
-use super::gh::{LandView, base_ci_evidence, read_land_view, required_checks};
+use super::gh::{LandView, base_ci_evidence, ignored_checks, read_land_view, required_checks};
+use super::slots::{Slot, SlotState};
 use crate::github_app::daemon::DaemonGithub;
 use crate::sha::short;
 
@@ -154,16 +155,16 @@ impl NotReady {
         let h = short(head);
         let start_ci = "Start the CI with a new commit: `git commit --allow-empty -m \"ci: run the checks\"`, `git push`, \
              give the slot its new `head` (`merge_update`), `subject_block` (`case: pr-checks-done`, `target` the pull \
-             request's URL), end your turn, and mark it ready once every check on it is green.";
+             request's URL) and end your turn: overlord marks it ready once every check on it is green.";
         match self {
             NotReady::Conflicting => format!(
                 "slot {label} is not ready: {h} conflicts with {base}. Rebase onto {base}: `git fetch origin`, \
                  `git rebase origin/{base}`, resolve every conflict, rerun your gate, `git push --force-with-lease`, give \
-                 the slot its new `head` (`merge_update`) and mark it ready once every check on it is green."
+                 the slot its new `head` (`merge_update`): overlord marks it ready once every check on it is green."
             ),
             NotReady::Red(checks) => format!(
                 "slot {label} is not ready: CI is red on {h}: {}. Read the failed check's log, fix it, push, \
-                 `merge_update` the slot's `head`, and mark it ready once every check on the new head is green. A real \
+                 `merge_update` the slot's `head`: overlord marks it ready once every check on the new head is green. A real \
                  exception (a CI outage, a check this pull request cannot affect), once every check finished: \
                  `merge_update` with `ready` and `ci_override` naming why. It covers the checks red then and no other, \
                  is logged on the slot and shown to the main session and the orchestrator.",
@@ -171,8 +172,8 @@ impl NotReady {
             ),
             NotReady::Running(checks) => format!(
                 "slot {label} is not ready: CI is still running on {h}: {}. `subject_block` (`case: pr-checks-done`, \
-                 `target` the pull request's URL), end your turn, and mark it ready once every check on it is green. \
-                 `ci_override` covers only checks that already failed.",
+                 `target` the pull request's URL) and end your turn: overlord marks it ready once every check on it is \
+                 green. `ci_override` covers only checks that already failed.",
                 described(checks)
             ),
             NotReady::MissingRequired(names) => format!(
@@ -186,11 +187,125 @@ impl NotReady {
                  the orchestrator."
             ),
             NotReady::MergeableUnknown => format!(
-                "slot {label} is not ready: GitHub still cannot say whether {h} merges into {base}. Mark it ready again \
-                 in a minute; if it stays so, rebase onto {base}."
+                "slot {label} is not ready: GitHub still cannot say whether {h} merges into {base}. Overlord reads it \
+                 again each minute; if it stays so, rebase onto {base}."
             ),
         }
     }
+}
+
+/// A `ci_override` that stands: why, which red checks it covers (none for a head no check ran on), and what the gate
+/// would have said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiOverride {
+    pub reason: String,
+    pub covered: Vec<String>,
+    pub refusal: String,
+}
+
+/// What the ready gate passed on: the head GitHub read, whether it passed with no check because its repository runs no
+/// CI on its base ([`ReadyRead::no_ci`], recorded on the slot as a `no-ci` event), and the `ci_override` that stood in,
+/// if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadyPass {
+    pub head: String,
+    pub no_ci: bool,
+    pub ci_override: Option<CiOverride>,
+}
+
+/// The gate a slot passes to become ready, whoever marks it: its session (`merge update --ready`) or overlordd itself
+/// (`merge::auto_ready`, which never gives `ci_override`). `slot`'s pull request is read off GitHub now and held to
+/// [`not_ready`], then to the mass-deletion gate on `head` (the head the slot will hold). `None` when the slot is not
+/// `preparing` or `expired` with a pull request: nothing becomes ready. Refused when the head is not ready and no
+/// `ci_override` stands in; an override covers red checks, or a head no check ran on (it then names no check); never a
+/// running or missing required one, nor a conflict.
+pub async fn gate_ready(
+    db: &Arc<Mutex<Db>>,
+    exec: &Arc<dyn Exec>,
+    github: &DaemonGithub,
+    key: &str,
+    slot: &Slot,
+    head: &str,
+    ci_override: Option<&str>,
+) -> Result<Option<ReadyPass>, Error> {
+    let Some(pr) = slot
+        .pr
+        .filter(|_| matches!(slot.state, SlotState::Preparing | SlotState::Expired))
+    else {
+        return Ok(None);
+    };
+    let read = read_ready(db, exec, github, key, &slot.repo, pr)
+        .await
+        .map_err(|e| {
+            Error::refused(format!(
+                "slot {} cannot be marked ready: its pull request's checks cannot be read ({}); retry, or `merge_update` \
+                 with `ready` and `ci_override` naming why GitHub cannot be read",
+                slot.label(),
+                e.message()
+            ))
+        })?;
+    let ignored = ignored_checks(&db.lock().unwrap_or_else(PoisonError::into_inner), key)?;
+    let read_head = read.view.head.as_str();
+    let verdict = |covered: &[String], checkless: Checkless| {
+        not_ready(&ReadyFacts {
+            mergeable: &read.view.mergeable,
+            rollup: &read.view.rollup,
+            ignored: &ignored,
+            required: &read.required,
+            covered,
+            admission: None,
+            checkless,
+        })
+    };
+    let (no_ci, ci_override) = match verdict(&[], Checkless::of(read.no_ci, false)) {
+        None => (read.no_ci, None),
+        Some(problem) => {
+            let refusal = problem.refusal(&slot.label(), &slot.base, read_head);
+            let Some(reason) = ci_override else {
+                return Err(Error::refused(refusal));
+            };
+            // What the override covers: the checks red now, or "no check ran" (no check named).
+            let covered: Vec<String> = match &problem {
+                NotReady::Red(red_checks) => red_checks.iter().map(|c| c.name.clone()).collect(),
+                NotReady::NoChecks => Vec::new(),
+                _ => return Err(Error::refused(refusal)),
+            };
+            let checkless = Checkless::of(false, matches!(problem, NotReady::NoChecks));
+            if let Some(other) = verdict(&covered, checkless) {
+                return Err(Error::refused(other.refusal(
+                    &slot.label(),
+                    &slot.base,
+                    read_head,
+                )));
+            }
+            (
+                false,
+                Some(CiOverride {
+                    reason: reason.to_owned(),
+                    covered,
+                    refusal,
+                }),
+            )
+        }
+    };
+    if let Some(refusal) = super::mass_deletion::gate(
+        db,
+        exec,
+        github,
+        key,
+        slot,
+        Some(head),
+        "cannot be marked ready",
+    )
+    .await?
+    {
+        return Err(Error::refused(refusal));
+    }
+    Ok(Some(ReadyPass {
+        head: read.view.head.clone(),
+        no_ci,
+        ci_override,
+    }))
 }
 
 /// A pull request as the gate reads it: as the land does, and the checks its base requires.

@@ -14,6 +14,7 @@ function slot(slot: number, over: object = {}) {
     eta_minutes: null,
     expires: null,
     head: "",
+    hold: null,
     landed: null,
     off_default: false,
     pr: slot + 100,

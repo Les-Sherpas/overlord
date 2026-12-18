@@ -56,7 +56,7 @@ fn open_with_checks(fx: &Fx, head: &str, linux: &str) {
 }
 
 /// Rev's approving verdict on `#5`'s `sha`, Rev the slot's reviewer.
-fn approve(fx: &Fx, sha: &str, at: f64) {
+pub(super) fn approve(fx: &Fx, sha: &str, at: f64) {
     fx.sql(&format!(
         "UPDATE merge_slot SET reviewer='Rev' WHERE pr=5;
          INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts)
@@ -65,7 +65,7 @@ fn approve(fx: &Fx, sha: &str, at: f64) {
 }
 
 /// The bodies of the notices the orchestrator `Orch` got, less the `CI red` ones (`ci_red_of`).
-fn told_orch(fx: &Fx) -> Vec<String> {
+pub(super) fn told_orch(fx: &Fx) -> Vec<String> {
     fx.told
         .sent()
         .iter()
@@ -88,14 +88,14 @@ fn ci_red_of(fx: &Fx) -> Vec<String> {
         .collect()
 }
 
-fn ready_to_call(sha: &str) -> String {
+pub(super) fn ready_to_call(sha: &str) -> String {
     format!(
         "slot #1 ({MERGE_REPO}#5) is ready to call: approved, green on {}. Call it (`merge_call` with `slot`: 1).",
         short(sha)
     )
 }
 
-async fn round(fx: &Fx, at: f64) {
+pub(super) async fn round(fx: &Fx, at: f64) {
     fx.at(at);
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
 }
@@ -452,7 +452,7 @@ fn fake_ecluse(fx: &Fx, queues: serde_json::Value) -> String {
 
 /// overlordd's own GitHub App, installed on `MERGE_REPO`: the identity that approves and labels for écluse. Keep the
 /// rig while the test runs.
-fn app_installed(fx: &mut Fx) -> crate::github_app::daemon::tests::Rig {
+pub(super) fn app_installed(fx: &mut Fx) -> crate::github_app::daemon::tests::Rig {
     let mut app =
         crate::github_app::daemon::tests::rig(&["/repos/alice-dev/minutier/installation"]);
     fx.swarm.github = Arc::new(std::mem::replace(
@@ -464,7 +464,7 @@ fn app_installed(fx: &mut Fx) -> crate::github_app::daemon::tests::Rig {
 
 /// GitHub's answers to what overlordd writes for écluse on `#5`: its `reviewDecision` (`""`, `APPROVED`), a review
 /// posted, a label added or taken off. Set after the `gh pr view` rule, which would answer the decision's read too.
-fn github_takes_reviews_and_labels(fx: &Fx, decision: &str) {
+pub(super) fn github_takes_reviews_and_labels(fx: &Fx, decision: &str) {
     fx.exec.on(
         "--json reviewDecision",
         Ran::ok(json!({ "reviewDecision": decision }).to_string()),
@@ -537,7 +537,7 @@ async fn a_queued_entrys_candidate_checks_are_recorded_as_its_links_queue_build(
 
 /// `#5`'s repository is in écluse's label lane: `.github/ecluse.toml` on `main` names the label `queue`. Its head keeps
 /// the repository's tree, its diff changes `src/a.rs`, and `main` declares no sequenced path.
-fn in_label_lane(fx: &Fx) {
+pub(super) fn in_label_lane(fx: &Fx) {
     fx.exec.on(
         "contents/.github/ecluse.toml?ref=main",
         Ran::ok("label = \"queue\"\ndepth = 2\n"),
@@ -582,7 +582,7 @@ fn labelled_lane_slot(fx: &mut Fx, decision: &str) -> crate::github_app::daemon:
     app
 }
 
-fn added_labels(fx: &Fx) -> Vec<String> {
+pub(super) fn added_labels(fx: &Fx) -> Vec<String> {
     fx.exec
         .calls("/issues/5/labels")
         .into_iter()

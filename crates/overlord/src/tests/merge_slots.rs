@@ -1708,8 +1708,9 @@ fn a_changes_verdict_on_the_attached_head_is_told_to_the_orchestrator_and_the_sl
     assert_eq!(
         s.told_to(ANN),
         [format!(
-            "prompt {ANN} [fix-one] merge slot: #1 {STORED}#10\nfrom {REV}\n\n{body}\n\nFix them, push, `merge_update` the \
-             slot with its new `head`, get your gate green, then `merge_update` it with `ready: true`."
+            "prompt {ANN} [fix-one] merge slot: #1 {STORED}#10\nfrom {REV}\n\n{body}\n\nFix them, get your gate green, \
+             push and `merge_update` the slot with its new `head`: overlord marks it ready once the new head is approved \
+             and every check on it is green."
         )]
     );
 }

@@ -93,7 +93,7 @@ A stop with none of these is a broken-agent stop and overlord treats it as one. 
 provider (a refused request, a quota, a dead tool, a hung call, a capability or grant a node lost: "no node can grant")
 is overlord's to record, never `parked` and never your `ask`: do not retry it, kill anything or work around it; declare
 nothing and keep working on what you can. Not a stop:
-work you can still do, do (a slot still to mark `ready`, a red check to fix); end your turn only when none is left, with no
+work you can still do, do (a red check to fix, a head still to push); end your turn only when none is left, with no
 tool call to make up. `You stopped without a record` means you stopped with none: take your next step or declare.
 `[<slug>] supervisor nudge:` means a check is red and you are not on it.
 '''
@@ -142,9 +142,9 @@ id = "merge"
 text = '''
 Your pull request merges only through the merge procedure above. Beyond it:
 - The call waits on a pool {{ t_reviewer }}'s verdict approving your head; a push that changes the patch needs a new one,
-  a rebase that keeps it does not. A `changes` verdict comes as a notice: fix, push, `merge_update` (`slot`, `head`),
-  `ready: true` once the gate is green.
-- What overlord's land sends back (a conflict, a red check, a title) is fixed, pushed and marked ready the same way. A
+  a rebase that keeps it does not. A `changes` verdict comes as a notice: fix, push, `merge_update` (`slot`, `head`);
+  overlord marks the slot ready once the new head is approved and green.
+- What overlord's land sends back (a conflict, a red check, a title) is fixed and pushed the same way. A
   migration numbered after a step the base took meanwhile is never yours to renumber: the {{ t_orchestrator }} does it at
   the call.
 - A slot that must land after another names it in `depends` (a real ordering only: a migration, a library; overlapping
@@ -160,8 +160,8 @@ Your pull request merges only through the merge procedure above. Beyond it:
 id = "follow-ups"
 text = '''
 One {{ t_ticket }}, one {{ t_session }}: it ends with the {{ t_ticket }}, and overlord queues nothing behind it. Before the
-merge, a review, its findings and a fix of what the land sends back are yours: same slug and worktree, push, mark ready
-again.
+merge, a review, its findings and a fix of what the land sends back are yours: same slug and worktree, push; overlord
+marks it ready again.
 Once closed it never reopens: a bug, follow-up or new scope is a new {{ t_ticket }}, raised with an `ask` naming the
 merged pull request; never push to the merged branch. What the next {{ t_ticket }} needs goes on
 yours as a note: that and your session file are all it inherits.

@@ -192,6 +192,7 @@ enum Column {
     EtaMinutes,
     Depends,
     Note,
+    Hold,
 }
 
 impl Column {
@@ -203,6 +204,7 @@ impl Column {
             Column::EtaMinutes => "eta_minutes",
             Column::Depends => "depends",
             Column::Note => "note",
+            Column::Hold => "hold_reason",
         }
     }
 }
@@ -406,18 +408,88 @@ pub struct Update {
     /// The head passed the ready gate with no check because its repository runs no CI (`ready_gate::NO_CI`): logged as
     /// a `no-ci` event when `ready` takes effect.
     pub no_ci: bool,
+    /// Hold the slot back, or release it.
+    pub hold: Option<HoldEdit>,
+}
+
+/// What `merge update` does to a slot's hold ([`Slot::hold`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoldEdit {
+    /// Hold it, for this reason: a ready slot goes back to `preparing`, and nothing marks it ready until released.
+    Hold(String),
+    /// Release the hold: overlordd marks it ready again once its gate passes ([`crate::merge::auto_ready`]).
+    Release,
 }
 
 /// Refresh a slot: a new attached head (which sends it back to its review, a landing one included), the edits the plan
-/// reads, and `ready` when the session's gate is green. A `ready` on an expired slot requeues it, keeping its age and
-/// place. A called slot refuses every change but a new head, which ends its land; a terminal one refuses all.
+/// reads, its hold, and `ready` when the session's gate is green. A `ready` on an expired slot requeues it, keeping its
+/// age and place; a `ready` on a held slot is refused. A called slot refuses every change but a new head, which ends its
+/// land; a terminal one refuses all.
 pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<Slot, Error> {
+    db.tx(|_| refresh_in(db, key, slot_no, u, now))
+}
+
+/// overlordd's own `ready` on slot `slot_no` ([`crate::merge::auto_ready`], after its gate passed on `head`): the same
+/// [`refresh`] a session's `ready` runs, then a [`event_kind::READY_AUTO`] event. `None`, nothing written, when the slot
+/// is no longer `preparing` on `head` with a pull request, or is held: its row changed since the gate read it.
+pub fn auto_ready(
+    db: &Db,
+    key: &str,
+    slot_no: i64,
+    head: &str,
+    now: f64,
+) -> Result<Option<Slot>, Error> {
     db.tx(|_| {
+        let Some(s) = slot_of_no(db, key, slot_no)? else {
+            return Ok(None);
+        };
+        if s.state != SlotState::Preparing
+            || s.pr.is_none()
+            || s.hold.is_some()
+            || s.head_sha != head
+        {
+            return Ok(None);
+        }
+        let ready = Update {
+            ready: true,
+            ..Update::default()
+        };
+        let s = refresh_in(db, key, slot_no, &ready, now)?;
+        event(db, key, slot_no, now, event_kind::READY_AUTO, head)?;
+        Ok(Some(s))
+    })
+}
+
+/// Hold slot `s` back for `reason`, or release it, logging [`event_kind::HELD`] or [`event_kind::RELEASED`]. A ready
+/// slot held goes back to `preparing`, its note the hold; releasing a slot that is not held is refused.
+fn apply_hold(db: &Db, key: &str, s: &Slot, edit: &HoldEdit, now: f64) -> Result<(), Error> {
+    match edit {
+        HoldEdit::Hold(reason) => {
+            set_column(db, key, s.slot_no, Column::Hold, reason, now)?;
+            if s.state == SlotState::Ready {
+                let note = format!("held by its session: {reason}");
+                set_state(db, s, SlotState::Preparing, Some(&note), now)?;
         let s = live_or_refused(db, key, slot_no)?;
         if s.state == SlotState::Called && u.head.as_deref().is_none_or(|h| h == s.head_sha) {
             if u.ready {
                 return Ok(s);
             }
+            event(db, key, s.slot_no, now, event_kind::HELD, reason)
+        }
+        HoldEdit::Release => {
+            if s.hold.is_none() {
+                return Err(Error::refused(format!(
+                    "slot {} is not held: nothing to release",
+                    s.label()
+                )));
+            }
+            set_column(db, key, s.slot_no, Column::Hold, &None::<String>, now)?;
+            event(db, key, s.slot_no, now, event_kind::RELEASED, "")
+        }
+    }
+}
+
+fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<Slot, Error> {
             return Err(Error::refused(format!(
                 "slot {} is called: overlord is landing it. Change nothing; a push of a fix to its branch (then \
                  `merge_update` with the new `head`) sends it back to preparing",
@@ -499,7 +571,6 @@ pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result
             }
         }
         Ok(s)
-    })
 }
 
 /// Cancel a live slot: it leaves the queue and the plan. Refused for a merged or already cancelled one. Joins the
