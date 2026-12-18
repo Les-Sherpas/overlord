@@ -1002,6 +1002,116 @@ impl Mux {
         }
     }
 
+    // ── the guard ───────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// The guard's attach to page tab `target`, unless it has one.
+    fn guard(&mut self, target: &str) -> Option<Out> {
+        let discovery = self.discovery.clone()?;
+        if self.guards.contains_key(target)
+            || self.targets.get(target).is_none_or(|t| t.kind != "page")
+        {
+            return None;
+        }
+        self.guards.insert(target.to_owned(), None);
+        Some(self.request(
+            Pending::GuardAttach(target.to_owned()),
+            "Target.attachToTarget",
+            json!({ "targetId": target, "flatten": true }),
+            Some(&discovery),
+        ))
+    }
+
+    /// The guard's session `sid` on `target` is open: it learns of the page's JavaScript dialogs, and its virtual
+    /// security key keeps WebAuthn from opening a native dialog. Both last while the session does, so it stays attached.
+    fn guard_attached(&mut self, target: &str, sid: &str) -> Vec<Out> {
+        self.guards.insert(target.to_owned(), Some(sid.to_owned()));
+        self.guard_sessions
+            .insert(sid.to_owned(), target.to_owned());
+        let mut out = vec![
+            self.request(Pending::Ignore, "Page.enable", json!({}), Some(sid)),
+            self.request(
+                Pending::Ignore,
+                "WebAuthn.enable",
+                json!({ "enableUI": false }),
+                Some(sid),
+            ),
+            self.request(
+                Pending::Ignore,
+                "WebAuthn.addVirtualAuthenticator",
+                absent_security_key(),
+                Some(sid),
+            ),
+        ];
+        if self.held.contains_key(target) {
+            out.extend(self.guard_take(sid));
+        }
+        out
+    }
+
+    /// What the guard does when the user takes the tab over: a page paused in the debugger (a session's breakpoint or
+    /// `Debugger.pause`) handles no input, so it resumes it, and every pause while the tab is held.
+    fn guard_take(&mut self, sid: &str) -> Vec<Out> {
+        vec![
+            self.request(Pending::Ignore, "Debugger.enable", json!({}), Some(sid)),
+            self.request(Pending::Ignore, "Debugger.resume", json!({}), Some(sid)),
+        ]
+    }
+
+    /// One event on `target`'s guard session `sid`.
+    fn guard_event(&mut self, target: &str, sid: &str, method: &str, params: &Value) -> Vec<Out> {
+        match method {
+            "Page.javascriptDialogOpening" => {
+                self.dialogs.insert(
+                    target.to_owned(),
+                    Dialog {
+                        kind: str_of(params, "type").unwrap_or_default().to_owned(),
+                        message: str_of(params, "message").unwrap_or_default().to_owned(),
+                        default_prompt: str_of(params, "defaultPrompt")
+                            .unwrap_or_default()
+                            .to_owned(),
+                    },
+                );
+                vec![Out::Changed]
+            }
+            "Page.javascriptDialogClosed" => {
+                if self.dialogs.remove(target).is_some() {
+                    vec![Out::Changed]
+                } else {
+                    Vec::new()
+                }
+            }
+            "Debugger.paused" if self.held.contains_key(target) => {
+                vec![self.request(Pending::Ignore, "Debugger.resume", json!({}), Some(sid))]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn guard_session(&self, target: &str) -> Option<String> {
+        self.guards.get(target).cloned().flatten()
+    }
+
+    /// The user closes tab `target` from the Browser page, whoever drives it. Its owner's calls on it then fail with
+    /// "closed by the user" (see [`Mux::foreign_param`]) and its queued messages are answered the same way.
+    pub fn close_by_user(&mut self, target: &str) -> Vec<Out> {
+        let Some(discovery) = self.discovery.clone() else {
+            return Vec::new();
+        };
+        if self.targets.get(target).is_none_or(|t| t.kind != "page") {
+            return Vec::new();
+        }
+        self.closed_by_user.push_back(target.to_owned());
+        while self.closed_by_user.len() > GONE_KEPT {
+            self.closed_by_user.pop_front();
+        }
+        vec![self.request(
+            Pending::Ignore,
+            "Target.closeTarget",
+            json!({ "targetId": target }),
+            Some(&discovery),
+        )]
+    }
+
     fn start_cast(&mut self, viewer: ViewerId, sid: &str) -> Out {
         if let Some(v) = self.viewers.get_mut(&viewer) {
             v.casting = true;

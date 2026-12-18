@@ -544,3 +544,284 @@ async fn a_real_chrome_attaches_the_page_omps_browser_open_creates() {
     );
     host.abort();
 }
+
+/// Serves `html` to every request on a loopback port: a page with a origin WebAuthn accepts (`rpId` `localhost`).
+async fn serve_page(html: String) -> u16 {
+    use tokio::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let html: Arc<str> = html.into();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let html = Arc::clone(&html);
+            tokio::spawn(async move {
+                let mut head = [0u8; 4096];
+                let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut head).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{html}",
+                    html.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    port
+}
+
+/// A real Chrome behind the host, with the session `Ann`'s connection and its own tab at `url`.
+struct Real {
+    browser: Arc<Browser>,
+    host: tokio::task::JoinHandle<Result<(), String>>,
+    ann: crate::browser::gateway::Connection,
+    tab: String,
+    page: String,
+    _dir: tempfile::TempDir,
+}
+
+async fn real_chrome(url: &str) -> Real {
+    use crate::browser::host::{Options, run};
+    let chrome = std::env::var("OVERLORD_TEST_CHROME").expect("OVERLORD_TEST_CHROME");
+    let dir = tempfile::tempdir().unwrap();
+    let options = Options {
+        chrome: chrome.into(),
+        profile: dir.path().join("profile"),
+        socket: dir.path().join("cdp.sock"),
+        xvfb: None,
+    };
+    let host = tokio::spawn({
+        let options = options.clone();
+        async move { run(&options).await }
+    });
+    let browser = Arc::new(Browser::new(Some(options.socket.clone())));
+    browser.spawn();
+    for _ in 0..600 {
+        if browser
+            .snapshot()
+            .await
+            .is_ok_and(|s| s.up && s.version.is_some())
+        {
+            break;
+        }
+        assert!(!host.is_finished(), "the host ended: {:?}", host.await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut ann = browser.connect("Ann").await.unwrap();
+    browser
+        .send(
+            ann.id,
+            json!({ "id": 1, "method": "Target.createTarget", "params": { "url": url } }),
+        )
+        .await;
+    let created = next(&mut ann).await;
+    let tab = created["result"]["targetId"].as_str().unwrap().to_owned();
+    browser
+        .send(ann.id, json!({ "id": 2, "method": "Target.attachToTarget", "params": { "targetId": tab, "flatten": true } }))
+        .await;
+    let page = loop {
+        let m = next(&mut ann).await;
+        if m["id"] == 2 {
+            break m["result"]["sessionId"].as_str().unwrap().to_owned();
+        }
+    };
+    Real {
+        browser,
+        host,
+        ann,
+        tab,
+        page,
+        _dir: dir,
+    }
+}
+
+/// Waits for the tab's first frame, so the live view is attached and its input lands.
+async fn first_frame(browser: &Browser, tab: &str) -> crate::browser::gateway::Viewing {
+    use crate::browser::mux::ViewerOut;
+    let mut viewing = browser.watch(tab).await.unwrap().unwrap();
+    let frame = tokio::time::timeout(Duration::from_secs(20), viewing.out.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(frame, ViewerOut::Frame { .. }), "not a frame");
+    viewing
+}
+
+fn press_at(x: f64, y: f64) -> [crate::browser::mux::Input; 2] {
+    use crate::browser::mux::Input;
+    ["mousePressed", "mouseReleased"].map(|event| Input::Mouse {
+        event: event.into(),
+        x,
+        y,
+        button: "left".into(),
+        click_count: 1,
+        modifiers: 0,
+    })
+}
+
+/// The page's `document.title`, read through the owner's session once the user has handed the tab back.
+async fn title_after_release(real: &mut Real, viewing: u64) -> String {
+    real.browser.release(viewing).await;
+    real.browser
+        .send(
+            real.ann.id,
+            json!({ "id": 90, "method": "Runtime.evaluate", "sessionId": real.page, "params": { "expression": "document.title" } }),
+        )
+        .await;
+    let answer = loop {
+        let m = next(&mut real.ann).await;
+        if m["id"] == 90 {
+            break m;
+        }
+    };
+    answer["result"]["result"]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+const LINK_PAGE: &str = r##"<!doctype html><title>waiting</title>
+<a id=a href="#" style="position:absolute;left:10px;top:10px;display:block;width:300px;height:60px;background:red" onclick="document.title='clicked';return false">Try another way</a>"##;
+
+/// Against a real Chrome (`OVERLORD_TEST_CHROME`; run with `--ignored`): a page that asks for a security key (a
+/// WebAuthn `get`, as Google's 2-Step Verification does) keeps the user's click on its link landing.
+#[tokio::test]
+#[ignore = "needs a Chrome binary: OVERLORD_TEST_CHROME"]
+async fn a_real_chrome_click_lands_while_the_page_waits_for_a_security_key() {
+    let page = format!(
+        "{LINK_PAGE}<script>navigator.credentials.get({{publicKey:{{challenge:new Uint8Array(32),timeout:120000,rpId:'localhost',allowCredentials:[{{type:'public-key',id:new Uint8Array(16)}}],userVerification:'discouraged'}}}}).catch(() => {{}});</script>"
+    );
+    let port = serve_page(page).await;
+    let mut real = real_chrome(&format!("http://localhost:{port}/")).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let viewing = first_frame(&real.browser, &real.tab).await;
+    real.browser.take(viewing.id).await;
+    for input in press_at(40.0, 30.0) {
+        real.browser.input(viewing.id, input).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(title_after_release(&mut real, viewing.id).await, "clicked");
+    real.host.abort();
+}
+
+/// Against a real Chrome: a page's alert waits for an answer the screencast does not show. The live view reports the
+/// dialog on the tab, and the user's answer (`dialog`) lets the page go on, so the next click lands.
+#[tokio::test]
+#[ignore = "needs a Chrome binary: OVERLORD_TEST_CHROME"]
+async fn a_real_chrome_dialog_is_reported_and_answered_from_the_live_view() {
+    use crate::browser::mux::Input;
+    let page = format!("{LINK_PAGE}<script>setTimeout(() => alert('leave?'), 200);</script>");
+    let port = serve_page(page).await;
+    let mut real = real_chrome(&format!("http://localhost:{port}/")).await;
+    let viewing = first_frame(&real.browser, &real.tab).await;
+    real.browser.take(viewing.id).await;
+    let mut shown = None;
+    for _ in 0..100 {
+        let tab = real
+            .browser
+            .snapshot()
+            .await
+            .unwrap()
+            .tabs
+            .into_iter()
+            .find(|t| t.id == real.tab);
+        if let Some(dialog) = tab.and_then(|t| t.dialog) {
+            shown = Some(dialog);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let dialog = shown.expect("the dialog is reported on the tab");
+    assert_eq!(
+        (dialog.kind.as_str(), dialog.message.as_str()),
+        ("alert", "leave?")
+    );
+    real.browser
+        .input(
+            viewing.id,
+            Input::Dialog {
+                accept: true,
+                prompt_text: None,
+            },
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for input in press_at(40.0, 30.0) {
+        real.browser.input(viewing.id, input).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(title_after_release(&mut real, viewing.id).await, "clicked");
+    real.host.abort();
+}
+
+/// Against a real Chrome: a page whose script never yields. The user's Stop ends the script, so the next click lands.
+#[tokio::test]
+#[ignore = "needs a Chrome binary: OVERLORD_TEST_CHROME"]
+async fn a_real_chrome_stop_frees_a_page_whose_script_never_yields() {
+    use crate::browser::mux::Input;
+    let page =
+        format!("{LINK_PAGE}<script>setTimeout(() => {{ while (true) {{}} }}, 200);</script>");
+    let port = serve_page(page).await;
+    let mut real = real_chrome(&format!("http://localhost:{port}/")).await;
+    let viewing = first_frame(&real.browser, &real.tab).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    real.browser.take(viewing.id).await;
+    real.browser.input(viewing.id, Input::Stop).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for input in press_at(40.0, 30.0) {
+        real.browser.input(viewing.id, input).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(title_after_release(&mut real, viewing.id).await, "clicked");
+    real.host.abort();
+}
+
+/// Against a real Chrome: the user closes a tab an agent drives. The agent's call that waits on the held tab, and its
+/// next call on the page, both fail with "closed by the user" rather than hang.
+#[tokio::test]
+#[ignore = "needs a Chrome binary: OVERLORD_TEST_CHROME"]
+async fn a_real_chrome_user_close_answers_the_owners_calls_with_a_reason() {
+    let mut real = real_chrome("about:blank").await;
+    let viewing = first_frame(&real.browser, &real.tab).await;
+    real.browser.take(viewing.id).await;
+    real.browser
+        .send(
+            real.ann.id,
+            json!({ "id": 7, "method": "Runtime.evaluate", "sessionId": real.page, "params": { "expression": "1" } }),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    real.browser.close(&real.tab).await;
+    let queued = loop {
+        let m = next(&mut real.ann).await;
+        if m["id"] == 7 {
+            break m;
+        }
+    };
+    assert!(
+        queued["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("closed by the user")),
+        "the held call fails with the reason: {queued}"
+    );
+    real.browser
+        .send(
+            real.ann.id,
+            json!({ "id": 8, "method": "Runtime.evaluate", "sessionId": real.page, "params": { "expression": "1" } }),
+        )
+        .await;
+    let later = loop {
+        let m = next(&mut real.ann).await;
+        if m["id"] == 8 {
+            break m;
+        }
+    };
+    assert!(
+        later["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("closed by the user")),
+        "the next call fails with the reason: {later}"
+    );
+    real.host.abort();
+}
