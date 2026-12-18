@@ -559,7 +559,7 @@ async fn read_land_pr(
     );
     tokio::task::spawn_blocking(move || -> Result<(LandView, Option<i64>), Error> {
         let env = read_auth.env();
-        let view = read_land_view(reader.as_ref(), env, &repo, pr)?;
+        let view = read_land_view(reader.as_ref(), &read_auth, &repo, pr)?;
         let behind = if updated_this_call || view.head != head || view.state != PrState::Open {
             None
         } else {
@@ -642,6 +642,21 @@ async fn land(
         Err(e) => return Err(e),
     }
     let auth = repo_auth(&s.db, exec, &s.github, key, &t.repo).await?;
+    // A spent REST quota is waited out with the step saying until when, never asked again and failed.
+    let quota_key = crate::github_quota::token_key(&auth);
+    let wall = crate::github_quota::wall_now();
+    if let Some(reset) =
+        auth.ledger()
+            .quota
+            .spent_until(&quota_key, crate::github_quota::Pool::Core, wall)
+    {
+        let text = format!(
+            "waiting for GitHub's REST quota of {} to reset at {}",
+            auth.who(),
+            overlord_core::time::hhmm(reset)
+        );
+        return note_step(&s.db(), &t, &text, now);
+    }
     let (view, behind) = read_land_pr(exec, &auth, &t, pr, updated_this_call).await?;
     // A head that moved is the settle's (`adopt_update`, else back to preparing), never merged here.
     if view.head != t.head_sha {
@@ -711,6 +726,7 @@ async fn update(
     })
     .await
     .map_err(Error::internal)?;
+    super::gh_rest::forget_pulls(s.github.ledger(), &slot.repo);
     match asked {
         Asked::Done(_) => {
             let db = s.db();
@@ -830,6 +846,7 @@ async fn merge(
     })
     .await
     .map_err(Error::internal)?;
+    super::gh_rest::forget_pulls(s.github.ledger(), &slot.repo);
     match asked {
         Asked::Done(sha) => {
             let db = s.db();

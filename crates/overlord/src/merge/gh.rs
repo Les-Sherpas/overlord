@@ -13,7 +13,6 @@ use serde::Deserialize;
 
 use super::facts::glob_match;
 use crate::store::stored::stored_text;
-use crate::store::task_links::ticket_marker;
 
 use super::policy::MergeMethod;
 use crate::github_app::daemon::GhAuth;
@@ -60,30 +59,6 @@ pub(crate) fn call_with(argv: &[&str], env: &Env) -> Call {
         Call::new(argv.iter().map(|a| (*a).to_owned())),
         |call, (name, value)| call.env_add(name, value.clone()),
     )
-}
-
-#[derive(Deserialize)]
-struct Oid {
-    oid: String,
-}
-
-#[derive(Deserialize)]
-struct FilePath {
-    path: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PrJson {
-    state: PrState,
-    title: String,
-    head_ref_oid: String,
-    head_ref_name: String,
-    base_ref_name: String,
-    merge_commit: Option<Oid>,
-    files: Option<Vec<FilePath>>,
-    body: Option<String>,
-    status_check_rollup: Option<Vec<RollupItem>>,
 }
 
 /// `merge.ignored-checks`: patterns of check names (a status context or a check run's name) that never gate a call,
@@ -134,53 +109,19 @@ pub fn names_dependency(body: &str) -> bool {
     })
 }
 
-const PR_FIELDS: &str =
-    "state,title,headRefOid,headRefName,baseRefName,mergeCommit,files,body,statusCheckRollup";
-
 /// The error of a `gh` call that failed: the call, then `gh`'s words.
 fn gh_failed(call: &str, err: &str) -> Error {
     Error::internal(format!("{call}: {}", js_trim(err)))
 }
 
-fn read_pr_with(exec: &dyn Exec, env: &Env, repo: &str, pr: u64) -> Result<PrView, Error> {
-    let number = pr.to_string();
-    let read = exec.run(&call_with(
-        &[
-            "gh", "pr", "view", &number, "--repo", repo, "--json", PR_FIELDS,
-        ],
-        env,
-    ));
-    if read.code != 0 {
-        return Err(gh_failed(&format!("gh pr view {repo}#{pr}"), &read.err));
-    }
-    let view: PrJson = serde_json::from_str(&read.out)
-        .map_err(|e| Error::internal(format!("gh pr view {repo}#{pr}: malformed reply: {e}")))?;
-    let body = view.body.unwrap_or_default();
-    Ok(PrView {
-        rollup: view.status_check_rollup.unwrap_or_default(),
-        state: view.state,
-        title: view.title,
-        head: view.head_ref_oid,
-        base: view.base_ref_name,
-        branch: view.head_ref_name,
-        merge_sha: view.merge_commit.map(|m| m.oid),
-        files: view
-            .files
-            .unwrap_or_default()
-            .into_iter()
-            .map(|f| f.path)
-            .collect(),
-        depends: names_dependency(&body),
-        carries: super::train::parse_carries(&body),
-        marker: ticket_marker(&body),
-        body,
-    })
-}
-
-/// `gh pr view`, with `account`'s token when one is named, else the host's active account.
+/// Pull request `repo#pr` with its files and the checks on its head, read over REST ([`super::gh_rest`]) as `auth`.
 pub fn read_pr(exec: &dyn Exec, repo: &str, pr: u64, auth: &GhAuth) -> Result<PrView, Error> {
-    let env = auth.env();
-    read_pr_with(exec, env, repo, pr)
+    let number = i64::try_from(pr).map_err(Error::internal)?;
+    let now = crate::github_quota::wall_now();
+    let found = super::gh_rest::pull(exec, auth, repo, number, now)?.ok_or_else(|| {
+        Error::internal(format!("{repo}#{pr}: GitHub knows no such pull request"))
+    })?;
+    super::gh_rest::view(exec, auth, repo, found, now)
 }
 
 /// Close `repo#pr` with `comment`, as `account` (`None`: the active one): what a carried pull request gets once its
@@ -464,63 +405,58 @@ pub fn repo_name_of_id(exec: &dyn Exec, id: i64, auth: &GhAuth) -> Result<Option
     }
 }
 
-/// A pull request as the land reads it: `gh pr view --json` with what the merge depends on.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// A pull request as the land reads it: what the merge depends on, over REST.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandView {
     pub state: PrState,
-    #[serde(rename = "headRefOid")]
     pub head: String,
-    #[serde(rename = "baseRefName")]
     pub base: String,
     /// The pull request's head branch: the one branch a renumber may push to.
-    #[serde(default, rename = "headRefName")]
     pub branch: String,
-    #[serde(default)]
     pub is_draft: bool,
     /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (GitHub still computing).
-    #[serde(default)]
     pub mergeable: String,
-    /// GitHub's `mergeStateStatus`: `BEHIND`, `BLOCKED`, `CLEAN`, `DIRTY`, `DRAFT`, `HAS_HOOKS`, `UNKNOWN`, `UNSTABLE`.
-    #[serde(default)]
+    /// GitHub's `mergeable_state` in capitals: `BEHIND`, `BLOCKED`, `CLEAN`, `DIRTY`, `DRAFT`, `HAS_HOOKS`, `UNKNOWN`,
+    /// `UNSTABLE`.
     pub merge_state_status: String,
-    #[serde(default, rename = "statusCheckRollup")]
     pub rollup: Vec<RollupItem>,
-    #[serde(default)]
     pub title: String,
-    #[serde(default)]
     pub body: String,
 }
 
-const LAND_FIELDS: &str = "state,headRefOid,baseRefName,headRefName,isDraft,mergeable,mergeStateStatus,\
-                           statusCheckRollup,title,body";
-
-/// The pull request `repo#pr` as the land reads it.
+/// The pull request `repo#pr` as the land reads it, as `auth`.
 pub(crate) fn read_land_view(
     exec: &dyn Exec,
-    env: &Env,
+    auth: &GhAuth,
     repo: &str,
     pr: i64,
 ) -> Result<LandView, Error> {
-    let number = pr.to_string();
-    let read = exec.run(&call_with(
-        &[
-            "gh",
-            "pr",
-            "view",
-            &number,
-            "--repo",
-            repo,
-            "--json",
-            LAND_FIELDS,
-        ],
-        env,
-    ));
-    if read.code != 0 {
-        return Err(gh_failed(&format!("gh pr view {repo}#{pr}"), &read.err));
-    }
-    serde_json::from_str(&read.out)
-        .map_err(|e| Error::internal(format!("gh pr view {repo}#{pr}: malformed reply: {e}")))
+    let now = crate::github_quota::wall_now();
+    let found = super::gh_rest::pull(exec, auth, repo, pr, now)?.ok_or_else(|| {
+        Error::internal(format!("{repo}#{pr}: GitHub knows no such pull request"))
+    })?;
+    let rollup = super::gh_rest::checks(exec, auth, repo, &found.head.sha, now)?;
+    let mergeable = match found.mergeable {
+        Some(true) => "MERGEABLE",
+        Some(false) => "CONFLICTING",
+        None => "UNKNOWN",
+    };
+    Ok(LandView {
+        state: found.pr_state(),
+        is_draft: found.draft,
+        mergeable: mergeable.to_owned(),
+        merge_state_status: found
+            .mergeable_state
+            .as_deref()
+            .unwrap_or("unknown")
+            .to_ascii_uppercase(),
+        rollup,
+        title: found.title,
+        body: found.body.unwrap_or_default(),
+        head: found.head.sha,
+        base: found.base.name,
+        branch: found.head.name,
+    })
 }
 
 /// How many commits `base` has that `head` lacks.
@@ -660,14 +596,26 @@ pub(crate) fn update_branch(exec: &dyn Exec, env: &Env, repo: &str, pr: i64, hea
 /// header ending `\r\n`, an empty `\r\n` line, then the body. gh prints the status line and headers before it reads
 /// the body, so they survive a body gh cannot parse.
 #[derive(Debug, PartialEq, Eq)]
-struct HttpReply<'a> {
-    status: u16,
-    reason: &'a str,
-    body: &'a str,
+pub(crate) struct HttpReply<'a> {
+    pub status: u16,
+    pub reason: &'a str,
+    /// The header lines, each `Name: value`, `\r\n` between them.
+    pub headers: &'a str,
+    pub body: &'a str,
+}
+
+impl HttpReply<'_> {
+    /// The value of header `name`, in any case, trimmed.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.split("\r\n").find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    }
 }
 
 /// `out` read as a [`HttpReply`]; `None` when gh printed no status line (it never reached GitHub).
-fn http_reply(out: &str) -> Option<HttpReply<'_>> {
+pub(crate) fn http_reply(out: &str) -> Option<HttpReply<'_>> {
     let (status_line, rest) = out.split_once('\n')?;
     let mut words = status_line.trim_end().splitn(3, ' ');
     if !words.next()?.starts_with("HTTP/") {
@@ -675,13 +623,14 @@ fn http_reply(out: &str) -> Option<HttpReply<'_>> {
     }
     let status = words.next()?.parse().ok()?;
     let reason = words.next().unwrap_or_default();
-    let body = match rest.strip_prefix("\r\n") {
-        Some(body) => body,
-        None => rest.split_once("\r\n\r\n")?.1,
+    let (headers, body) = match rest.strip_prefix("\r\n") {
+        Some(body) => ("", body),
+        None => rest.split_once("\r\n\r\n")?,
     };
     Some(HttpReply {
         status,
         reason,
+        headers,
         body,
     })
 }
@@ -845,24 +794,30 @@ mod tests {
     }
 
     #[test]
-    fn a_pr_reads_its_state_base_and_head_with_the_accounts_token() {
-        let reply = json!({
-            "state": "MERGED",
-            "title": "fix(dock): one tab per item",
-            "headRefOid": "abc",
-            "headRefName": "feat/x",
-            "baseRefName": "dev",
-            "mergeCommit": {"oid": "m1"},
-            "files": [{"path": "a.ts"}, {"path": "b/c.ts"}],
-            "body": "Ticket: dock-tabs",
-            "statusCheckRollup": [
-                {"name": "pr / rust", "status": "COMPLETED", "conclusion": "SUCCESS",
-                 "detailsUrl": "https://github.com/o/r/actions/runs/9"},
-                {"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS",
-                 "detailsUrl": "https://github.com/o/r/actions/runs/9"},
-            ],
+    fn a_pr_reads_its_state_base_head_files_and_checks_over_rest_with_the_accounts_token() {
+        use crate::merge::gh_rest::replied;
+        let pull = json!({
+            "number": 7, "state": "closed", "merged_at": "2026-12-18T08:00:00Z", "merge_commit_sha": "m1",
+            "title": "fix(dock): one tab per item", "body": "Ticket: dock-tabs",
+            "head": {"ref": "feat/x", "sha": "abc"}, "base": {"ref": "dev", "sha": "b"},
         });
-        let exec = FakeExec::new().on("pr view 7 --repo o/r", Ran::ok(reply.to_string()));
+        let runs = json!({"check_runs": [
+            {"name": "pr / rust", "status": "completed", "conclusion": "success",
+             "details_url": "https://github.com/o/r/actions/runs/9"},
+            {"name": "lint", "status": "completed", "conclusion": "success",
+             "details_url": "https://github.com/o/r/actions/runs/9"},
+        ]});
+        let rest = || {
+            FakeExec::new()
+                .on(
+                    "pulls/7/files",
+                    replied(200, r#"[{"filename":"a.ts"},{"filename":"b/c.ts"}]"#),
+                )
+                .on("commits/abc/check-runs", replied(200, &runs.to_string()))
+                .on("commits/abc/status", replied(200, r#"{"statuses":[]}"#))
+                .on("repos/o/r/pulls/7", replied(200, &pull.to_string()))
+        };
+        let exec = rest();
         assert_eq!(
             read_pr(
                 &exec,
@@ -902,15 +857,24 @@ mod tests {
             }
         );
         let calls = exec.calls();
-        let last = calls.last().unwrap();
-        assert_eq!(
-            last.env,
-            CallEnv::Add(BTreeMap::from([("GH_TOKEN".to_owned(), "tok".to_owned())]))
+        assert!(
+            calls.iter().all(|c| c.argv.starts_with(&[
+                "gh".to_owned(),
+                "api".to_owned(),
+                "--include".to_owned()
+            ]) && c.env
+                == CallEnv::Add(BTreeMap::from([("GH_TOKEN".to_owned(), "tok".to_owned())]))),
+            "REST reads, each with the account's token: {calls:?}"
         );
         // The active account: no token.
-        let active = FakeExec::new().on("pr view", Ran::ok(reply.to_string()));
+        let active = rest();
         read_pr(&active, "o/r", 7, &GhAuth::active()).unwrap();
-        assert_eq!(active.calls().len(), 1);
+        assert!(
+            active
+                .calls()
+                .iter()
+                .all(|c| c.env == CallEnv::Add(BTreeMap::new()))
+        );
     }
 
     #[test]
@@ -966,19 +930,21 @@ mod tests {
 
     #[test]
     fn a_failed_read_names_what_failed() {
-        let gone = FakeExec::new().on("pr view", Ran::code(1).with_err("no such pr\n"));
+        use crate::merge::gh_rest::replied;
+        let gone = FakeExec::new().on("pulls/9", replied(404, r#"{"message":"Not Found"}"#));
         assert_eq!(
             read_pr(&gone, "o/r", 9, &GhAuth::active())
                 .unwrap_err()
                 .message(),
-            "gh pr view o/r#9: no such pr"
+            "o/r#9: GitHub knows no such pull request"
         );
-        let junk = FakeExec::new().on("pr view", Ran::ok("{\"state\":\"OPEN\"}"));
+        let junk = FakeExec::new().on("pulls/9", replied(200, r#"{"state":"open"}"#));
+        let e = read_pr(&junk, "o/r", 9, &GhAuth::active()).unwrap_err();
         assert!(
-            read_pr(&junk, "o/r", 9, &GhAuth::active())
-                .unwrap_err()
-                .message()
-                .starts_with("gh pr view o/r#9: malformed reply")
+            e.message()
+                .starts_with("gh api repos/o/r/pulls/9: malformed reply"),
+            "{}",
+            e.message()
         );
     }
 
