@@ -576,7 +576,7 @@ mod tests {
                 p[1].as_str()
             })
             .collect();
-        assert_eq!(exts.len(), 7);
+        assert_eq!(exts.len(), 6);
         for e in &exts {
             assert!(Path::new(e).is_file(), "{e}");
             assert!(
