@@ -489,6 +489,62 @@ mod tests {
     }
 
     #[test]
+    fn idle_reviewers_and_reviews_held_by_their_checks_show_what_each_review_waits_on() {
+        use crate::merge::ci::{record_ci, rollup_of};
+
+        // The pool at 2026-12-18 13:23Z: every reviewer idle, every waiting review on a head whose checks run or
+        // failed, one of them pinned to an idle reviewer. Nothing goes out, and the pool says why.
+        let db = base();
+        add_row(&db, 1, "Ann", None);
+        add_row(&db, 2, "Bob", Some("Sam"));
+        add_row(&db, 3, "Ann", None);
+        for (pr, red, running) in [
+            (1, &[][..], &["rust"][..]),
+            (2, &[][..], &["rust", "web"][..]),
+            (3, &["web"][..], &["rust"][..]),
+        ] {
+            let slot = crate::merge::slots::slot_of_pr(&db, KEY, REPO, pr)
+                .unwrap()
+                .unwrap()
+                .slot_no;
+            crate::store::task_links::link_slot(&db, KEY, slot);
+            record_ci(
+                &db,
+                KEY,
+                slot,
+                &format!("h{pr}"),
+                &rollup_of(red, running),
+                T0,
+            )
+            .unwrap();
+        }
+        assert_eq!(assigned_labels(&db, T0 + 600.0), Vec::<String>::new());
+
+        let view = crate::reviewer::show::pool_view(&db, KEY, T0 + 600.0).unwrap();
+        assert!(view.reviewers.iter().all(|r| r.state == "idle"));
+        let waits: Vec<(&str, &str, Option<i64>, i64)> = view
+            .waiting
+            .iter()
+            .map(|w| {
+                (
+                    w.what.as_str(),
+                    w.waits_on,
+                    w.reviewer_minutes,
+                    w.waited_minutes,
+                )
+            })
+            .collect();
+        assert_eq!(
+            waits,
+            [
+                (format!("{STORED}#1 h1").as_str(), "checks-running", None, 9),
+                (format!("{STORED}#2 h2").as_str(), "checks-running", None, 9),
+                (format!("{STORED}#3 h3").as_str(), "checks-red", None, 9),
+            ]
+        );
+    }
+
+    #[test]
     fn a_review_for_a_red_head_marked_ready_over_its_checks_is_dispatched() {
         use crate::merge::ci::{record_ci, rollup_of};
 
