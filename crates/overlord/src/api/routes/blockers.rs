@@ -17,6 +17,7 @@ use crate::config::guard_rule_rows::write_guard_rule;
 use crate::guard::rule_grants::{self, NewPass, RuleGrant, Scope, switch_id, switched_on};
 use crate::idleness::records::{Clearer, clear_entry};
 use crate::notice::{Notice, OVERLORD, tell};
+use crate::store::blockers;
 use crate::store::blockers::BlockerKind;
 use crate::store::workspaces::assert_workspace;
 

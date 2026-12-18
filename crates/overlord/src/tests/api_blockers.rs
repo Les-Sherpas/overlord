@@ -180,8 +180,17 @@ async fn the_user_clears_a_task_link_by_its_number_and_it_resolves_by_the_user()
 
     let cleared = t.as_user(&path, &json!({})).await;
     assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.text);
-    assert_eq!(cleared.json(), json!({ "id": "D:s1:s2", "cleared": true }));
-    assert_eq!(task_deps::open_all(&t.db, KEY).unwrap().len(), 0);
+    assert_eq!(
+        cleared.json(),
+        json!({ "id": format!("B{}", dep.card_id), "cleared": true })
+    );
+    let row = task_deps::by_card(&t.db, KEY, dep.card_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (row.resolved_by.as_deref(), row.outcome.as_deref()),
+        (Some("user"), Some("cleared"))
+    );
     assert_eq!(t.snapshot().await["blockers"], json!([]));
     let again = t.as_user(&path, &json!({})).await;
     assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.text);

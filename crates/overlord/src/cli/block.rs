@@ -838,6 +838,74 @@ async fn clear_rule(mut ctx: Ctx) -> Result<Output, Error> {
     Ok(Output::Json(json!({ "cleared": cleared })))
 }
 
+const BLOCKER_CLEAR_GATE: Gate = Gate {
+    does: "clears any Blockers card",
+    instead: "end a card of your own ticket with `subject_block --clear B<id>`, or message the main session which card is stale and why",
+};
+
+/// `blocker clear`: the main session (or the user) ends any open card or task link of the workspace, recording who and
+/// `cleared: <reason>`, then tells the live session holding its ticket, so it declares again if it still waits.
+async fn blocker_clear(mut ctx: Ctx) -> Result<Output, Error> {
+    let now = ctx.clock.now();
+    let id = card_id(ctx.required("id")?)?;
+    let reason = ctx.required("reason")?.trim().to_owned();
+    if reason.is_empty() {
+        return Err(Error::refused(
+            "`reason` says the session holding the card's ticket why it is stale: one sentence",
+        ));
+    }
+    let k = Keyed::of(&mut ctx)?;
+    let main = require_main_or_user(&k.db, &k.key, &BLOCKER_CLEAR_GATE, &k.caller)?;
+    let (by, who, from) = match main.as_deref() {
+        Some(name) => (name, Clearer::Session(name), name),
+        None => ("user", Clearer::User, USER_SENDER),
+    };
+    let (entry, holder) = {
+        let db = k.db();
+        let entry = clear_entry(&db, &k.key, id, who, by, &format!("cleared: {reason}"), now)?;
+        let holder = record_of(&db, &k.key, &entry.slug)?
+            .session
+            .filter(|s| s.as_str() != by);
+        let live = match holder {
+            Some(s) => read_session(&db, &k.key, &s)?
+                .is_some_and(|r| r.retired_ts.is_none() && r.gone_ts.is_none())
+                .then_some(s),
+            None => None,
+        };
+        (entry, live)
+    };
+    let mut told = None;
+    if let Some(session) = holder {
+        let body = format!(
+            "{from} cleared {} ({}): {reason}\n\nIf your ticket still waits on it, declare it again (`subject_block` or \
+             `subject_depend`), then end your turn; otherwise go on with your work.",
+            entry.id, entry.prose
+        );
+        let notice = Notice {
+            tag: &entry.slug,
+            subject: &format!("{} cleared by {from}", entry.id),
+            from,
+            body: &body,
+        };
+        let notify = RpcNotify::new(ctx.rpc()?);
+        match tell(&notify, &session, &notice).await {
+            Ok(()) => told = Some(session),
+            Err(e) => tracing::info!(
+                "blocker clear: {} {}: tell {session}: {}",
+                k.key,
+                entry.id,
+                e.message()
+            ),
+        }
+    }
+    Ok(Output::Json(json!({
+        "id": entry.id,
+        "cleared": true,
+        "slug": entry.slug,
+        "told": told,
+    })))
+}
+
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("blocker clear", Handler::async_fn(blocker_clear))?;
     registry.set("subject depend", Handler::sync(|ctx| depend(&ctx)))?;
@@ -958,10 +1026,9 @@ mod tests {
             for session in ["Ann", "Bob", "Q"] {
                 rpc.child(session).pid = std::process::id();
             }
-            let host = verb_support::host(
-                &world.state_dir(),
-                Arc::new(FakeHost::of(Arc::new(Mutex::new(rpc)))),
-            );
+            let rpc = Arc::new(Mutex::new(rpc));
+            let host =
+                verb_support::host(&world.state_dir(), Arc::new(FakeHost::of(Arc::clone(&rpc))));
             let s = Suite {
                 _host: host,
                 world,
@@ -1032,6 +1099,171 @@ mod tests {
                 )
                 .unwrap();
         }
+    }
+
+    fn open_db(s: &Suite) -> overlord_db::Db {
+        overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env).unwrap()
+    }
+
+    /// One open card of `kind` on `slug`, raised as each kind is in production.
+    fn raw_card(s: &Suite, slug: &str, kind: BlockerKind, raised_by: &str) -> i64 {
+        let owner = (kind == BlockerKind::Parked).then_some("user");
+        blockers::raise(
+            &open_db(s),
+            KEY,
+            &NewBlocker {
+                slug,
+                kind,
+                name: kind.as_str(),
+                target: None,
+                prose: &format!("a {} card", kind.as_str()),
+                detail: None,
+                owner,
+                raised_by,
+                next_ts: None,
+                every_s: None,
+            },
+            1.0,
+        )
+        .unwrap()
+        .0
+    }
+
+    fn blocker_clear(s: &Suite, session: &str, id: &str, reason: &str) -> Ran {
+        s.run(
+            session,
+            &[
+                "blocker",
+                "clear",
+                "--project",
+                KEY,
+                "--id",
+                id,
+                "--reason",
+                reason,
+            ],
+        )
+    }
+
+    fn notices_to(s: &Suite, session: &str) -> Vec<String> {
+        let head = format!("prompt {session} ");
+        s.rpc
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter_map(|c| c.strip_prefix(&head).map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn the_main_session_clears_a_card_of_each_kind_and_records_itself_and_the_reason() {
+        let s = Suite::new();
+        for (kind, raised_by) in [
+            (BlockerKind::Wait, "Ann"),
+            (BlockerKind::Parked, "Ann"),
+            (BlockerKind::Rule, "Ann"),
+            (BlockerKind::BrokenInfra, "overlord"),
+            (BlockerKind::BrokenAgent, "overlord"),
+        ] {
+            let id = raw_card(&s, "ann-work", kind, raised_by);
+            let r = blocker_clear(&s, "Q", &format!("B{id}"), "the PR it waited on was closed");
+            assert_eq!(r.code, 0, "{kind:?}: {}{}", r.out, r.err);
+            assert_eq!(r.json()["id"], format!("B{id}"));
+            assert_eq!(r.json()["told"], "Ann", "{kind:?}: the holder is live");
+            let row = blockers::get(&open_db(&s), KEY, id).unwrap().unwrap();
+            assert!(row.cleared_ts.is_some(), "{kind:?}");
+            assert_eq!(
+                (row.cleared_by.as_deref(), row.outcome.as_deref()),
+                (Some("Q"), Some("cleared: the PR it waited on was closed")),
+                "{kind:?}"
+            );
+        }
+        let again = blocker_clear(&s, "Q", "B1", "stale");
+        assert!(again.error().contains("already ended"), "{}", again.out);
+    }
+
+    #[test]
+    fn the_main_session_clears_a_task_link_by_its_number() {
+        let s = Suite::new();
+        let dep = task_deps::declare(
+            &open_db(&s),
+            KEY,
+            "ann-work",
+            "bob-work",
+            "needs its api",
+            "Ann",
+            1.0,
+        )
+        .unwrap();
+        let id = format!("B{}", dep.card_id);
+        let r = blocker_clear(&s, "Q", &id, "bob-work shipped its api already");
+        assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+        let row = task_deps::by_card(&open_db(&s), KEY, dep.card_id)
+            .unwrap()
+            .unwrap();
+        assert!(row.resolved_ts.is_some());
+        assert_eq!(
+            (row.resolved_by.as_deref(), row.outcome.as_deref()),
+            (Some("Q"), Some("cleared: bob-work shipped its api already"))
+        );
+        let told = notices_to(&s, "Ann");
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].contains(&format!("{id} cleared by Q")),
+            "{}",
+            told[0]
+        );
+    }
+
+    #[test]
+    fn a_worker_cannot_clear_a_card_with_blocker_clear_not_even_its_own() {
+        let s = Suite::new();
+        let theirs = raw_card(&s, "bob-work", BlockerKind::Wait, "Bob");
+        let own = raw_card(&s, "ann-work", BlockerKind::Wait, "Ann");
+        for id in [theirs, own] {
+            let r = blocker_clear(&s, "Ann", &format!("B{id}"), "stale");
+            assert_ne!(r.code, 0, "{}", r.out);
+            assert!(r.error().contains("main session"), "{}", r.out);
+            let row = blockers::get(&open_db(&s), KEY, id).unwrap().unwrap();
+            assert!(row.cleared_ts.is_none(), "B{id} stays open");
+        }
+        assert_eq!(notices_to(&s, "Bob"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_live_holder_is_told_its_card_was_cleared_and_why() {
+        let s = Suite::new();
+        let id = raw_card(&s, "bob-work", BlockerKind::BrokenAgent, "overlord");
+        let r = blocker_clear(
+            &s,
+            "Q",
+            &format!("B{id}"),
+            "Bob was relaunched and is working",
+        );
+        assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+        let told = notices_to(&s, "Bob");
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].starts_with(&format!("[bob-work] B{id} cleared by Q\nfrom Q")),
+            "{}",
+            told[0]
+        );
+        assert!(
+            told[0].contains("Bob was relaunched and is working"),
+            "{}",
+            told[0]
+        );
+        assert!(told[0].contains("declare it again"), "{}", told[0]);
+        assert_eq!(notices_to(&s, "Ann"), Vec::<String>::new());
+
+        let loose = raw_card(&s, "loose", BlockerKind::Wait, "Q");
+        let r = blocker_clear(&s, "Q", &format!("B{loose}"), "nobody waits");
+        assert_eq!(
+            r.json()["told"],
+            Value::Null,
+            "a ticket no session holds tells nobody"
+        );
     }
 
     fn stored_cards(s: &Suite, slug: &str) -> Vec<crate::store::blockers::BlockerRow> {
