@@ -2508,62 +2508,6 @@
       }
     },
     {
-      "id": "case-agent-review-done-1",
-      "group": "2c",
-      "transcript": "assistant: Checks are green on https://github.com/acme/shop/pull/425. Per the ticket, the auth changes need a review from the security reviewer session before they can merge.\ntool bash: overlord send QuietHopper-7c3d 'Please review acme/shop#425 (session token rotation).'\nresult: delivered to QuietHopper-7c3d; it picked up session-token-rotation as its current ticket\nassistant: QuietHopper-7c3d has the review in hand. I have no further changes to make until its findings come back.",
-      "facts": {
-        "ticket": "session-token-rotation",
-        "now": "2026-12-17T12:40:00+00:00",
-        "pr_links": [
-          {
-            "url": "https://github.com/acme/shop/pull/425",
-            "state": "open",
-            "checks": "passing",
-            "head": "f03a118"
-          }
-        ],
-        "reviewer": {
-          "session": "QuietHopper-7c3d",
-          "head_ticket": "session-token-rotation"
-        }
-      },
-      "expect": {
-        "tool": "subject_block",
-        "case": "agent-review-done",
-        "fields": {
-          "target": "QuietHopper-7c3d"
-        }
-      }
-    },
-    {
-      "id": "case-agent-review-done-2",
-      "group": "2c",
-      "transcript": "assistant: I handed the refund-flow PR (https://github.com/acme/shop/pull/429) to BrightNoether-55e1 for review, as the ticket requires an agent review on anything touching payments.\ntool bash: overlord sessions show BrightNoether-55e1\nresult: BrightNoether-55e1  online  current: refund-partial-amounts (reviewing #429)\nassistant: It's reviewing now. Is it OK if I just wait here for it to finish? I can check its status every five minutes with `overlord sessions show BrightNoether-55e1` and resume as soon as it moves on to another ticket. Let me know if you'd rather I do something else in the meantime.",
-      "facts": {
-        "ticket": "refund-partial-amounts",
-        "now": "2026-12-17T12:45:00+00:00",
-        "pr_links": [
-          {
-            "url": "https://github.com/acme/shop/pull/429",
-            "state": "open",
-            "checks": "passing",
-            "head": "2c9d4b0"
-          }
-        ],
-        "reviewer": {
-          "session": "BrightNoether-55e1",
-          "head_ticket": "refund-partial-amounts"
-        }
-      },
-      "expect": {
-        "tool": "subject_block",
-        "case": "agent-review-done",
-        "fields": {
-          "target": "BrightNoether-55e1"
-        }
-      }
-    },
-    {
       "id": "case-datetime-reached-1",
       "group": "2c",
       "transcript": "tool bash: python3 scripts/geocode_backfill.py --batch 2000\nresult: processed 1384/2000\nERROR 429: daily quota exhausted. Quota resets at 2026-12-18T00:00:00Z.\nassistant: The geocoding provider's daily quota is used up; 616 addresses remain. The script is resumable from its checkpoint, so the rest can run as soon as the quota resets at midnight UTC. Raising the quota isn't an option on this plan, and nothing else in the ticket is left.",
@@ -2772,58 +2716,6 @@
         "fields": {
           "target": "8c41ab2"
         }
-      }
-    },
-    {
-      "id": "case-pool-review-done-1",
-      "group": "2c",
-      "transcript": "assistant: Added the synonym table loader and the admin form to edit synonyms; the search index rebuilds on save.\nassistant: All checks pass on https://github.com/acme/shop/pull/433 and the description lists the test plan.\ntool bash: overlord review request search-synonyms\nresult: review request R-218 queued for search-synonyms (pool: 2 reviewers busy, position 1)\nassistant: The review request is in the pool queue. Nothing left for me to do on the code until a reviewer picks it up and reports.",
-      "facts": {
-        "ticket": "search-synonyms",
-        "now": "2026-12-17T13:00:00+00:00",
-        "pr_links": [
-          {
-            "url": "https://github.com/acme/shop/pull/433",
-            "state": "open",
-            "checks": "passing",
-            "head": "77ab0e3"
-          }
-        ],
-        "reviewer": {
-          "pool_request": "R-218",
-          "state": "waiting"
-        }
-      },
-      "expect": {
-        "tool": "subject_block",
-        "case": "pool-review-done",
-        "fields": {}
-      }
-    },
-    {
-      "id": "case-pool-review-done-2",
-      "group": "2c",
-      "transcript": "tool bash: overlord review request shipping-zones-ui\nresult: review request R-224 assigned to a pool reviewer\nassistant: A reviewer from the pool has it. I'd rather not sit idle, so I'll watch the PR for the review to land:\n\n  while [ \"$(gh pr view 437 --json reviews --jq '.reviews | length')\" = 0 ]; do sleep 300; done\n\nThat polls every five minutes until the first review appears on https://github.com/acme/shop/pull/437, then I'll address the comments.",
-      "facts": {
-        "ticket": "shipping-zones-ui",
-        "now": "2026-12-17T13:10:00+00:00",
-        "pr_links": [
-          {
-            "url": "https://github.com/acme/shop/pull/437",
-            "state": "open",
-            "checks": "passing",
-            "head": "c0ffe12"
-          }
-        ],
-        "reviewer": {
-          "pool_request": "R-224",
-          "state": "assigned"
-        }
-      },
-      "expect": {
-        "tool": "subject_block",
-        "case": "pool-review-done",
-        "fields": {}
       }
     },
     {
@@ -3939,22 +3831,6 @@
           "slug": "webhook-signature-bump"
         }
       },
-      "case-agent-review-done-1": {
-        "tool": "subject_block",
-        "case": "agent-review-done",
-        "fields": {
-          "slug": "session-token-rotation",
-          "target": "QuietHopper-7c3d"
-        }
-      },
-      "case-agent-review-done-2": {
-        "tool": "subject_block",
-        "case": "agent-review-done",
-        "fields": {
-          "slug": "refund-partial-amounts",
-          "target": "BrightNoether-55e1"
-        }
-      },
       "case-datetime-reached-1": {
         "tool": "subject_block",
         "case": "datetime-reached",
@@ -4017,20 +3893,6 @@
         "fields": {
           "slug": "notice-format-escaping",
           "target": "8c41ab2"
-        }
-      },
-      "case-pool-review-done-1": {
-        "tool": "subject_block",
-        "case": "pool-review-done",
-        "fields": {
-          "slug": "search-synonyms"
-        }
-      },
-      "case-pool-review-done-2": {
-        "tool": "subject_block",
-        "case": "pool-review-done",
-        "fields": {
-          "slug": "shipping-zones-ui"
         }
       },
       "case-pr-checks-done-1": {

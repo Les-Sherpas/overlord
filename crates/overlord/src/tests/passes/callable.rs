@@ -141,7 +141,11 @@ async fn a_red_slot_tells_nothing() {
     round(&fx, T0 + 1.0).await;
     open_with_checks(&fx, HEAD_A, "FAILURE");
     round(&fx, T0 + 3.0).await;
-    assert_eq!(told_orch(&fx), Vec::<String>::new());
+    assert_eq!(
+        told_orch(&fx),
+        [ready_to_call(HEAD_A)],
+        "only the green round told it: the red one tells nothing"
+    );
     assert_eq!(
         ci_red_of(&fx),
         [format!("{MERGE_REPO}#5 head {HEAD_A}: rust")],

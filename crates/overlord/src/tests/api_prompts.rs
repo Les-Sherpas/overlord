@@ -118,6 +118,15 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 
+fn role_named<'a>(roles: &'a Value, name: &str) -> &'a Value {
+    roles["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["role"] == name)
+        .unwrap()
+}
+
 fn ids(list: &Value, key: &str) -> Vec<String> {
     list.as_array()
         .unwrap()
@@ -159,10 +168,10 @@ async fn the_roles_list_each_shipped_stack_its_readers_and_its_sessions() {
         ]
     );
     assert_eq!(worker["stack"][0]["position"], json!(1));
-    assert_eq!(worker["stack"][0]["usedBy"], json!(5));
-    assert_eq!(worker["stack"][1]["usedBy"], json!(3));
-    assert_eq!(worker["stack"][2]["usedBy"], json!(4));
-    assert_eq!(worker["stack"][3]["usedBy"], json!(3));
+    assert_eq!(worker["stack"][0]["usedBy"], json!(4));
+    assert_eq!(worker["stack"][1]["usedBy"], json!(2));
+    assert_eq!(worker["stack"][2]["usedBy"], json!(3));
+    assert_eq!(worker["stack"][3]["usedBy"], json!(2));
     assert_eq!(worker["stack"][4]["usedBy"], json!(2));
     assert_eq!(worker["stack"][4]["scope"], json!("shared"));
     assert_eq!(worker["stack"][5]["scope"], json!("local"));
@@ -408,7 +417,7 @@ async fn a_fork_gives_one_role_its_own_copy_in_place_and_leaves_the_others_on_th
         .await;
     assert_eq!(fork["part"], json!("merge-worker"));
     let roles = a.get("/roles").await;
-    let worker = &roles["roles"][1];
+    let worker = role_named(&roles, "worker");
     assert_eq!(worker["role"], json!("worker"));
     assert_eq!(
         ids(&worker["stack"], "part"),
@@ -526,6 +535,7 @@ async fn a_promoted_rule_moves_into_a_new_shared_part_the_chosen_roles_read() {
         [
             "common",
             "merge",
+            "house-rules",
             "peers",
             "delivery-basics",
             "orchestrator"
@@ -915,7 +925,8 @@ async fn a_stack_switches_a_common_rule_off_for_one_role_and_resets_to_the_shipp
         )
         .await;
     assert_eq!(reset["revision"], json!(2));
-    let orchestrator = &a.get("/roles").await["roles"][4];
+    let roles = a.get("/roles").await;
+    let orchestrator = role_named(&roles, "orchestrator");
     assert_eq!(orchestrator["stackEdited"], json!(false));
     assert!(
         a.assembly("orchestrator")
@@ -977,7 +988,7 @@ async fn only_the_users_signed_in_panel_sets_a_stack_or_creates_a_part() {
         }
     }
     assert_eq!(
-        a.get("/roles").await["roles"][4]["stackEdited"],
+        role_named(&a.get("/roles").await, "orchestrator")["stackEdited"],
         json!(false)
     );
     assert_eq!(
@@ -1527,7 +1538,7 @@ async fn a_stack_naming_a_missing_part_lists_it_missing_and_saves_without_it() {
 
     let roles = a.get("/roles").await;
     let roles = roles["roles"].as_array().unwrap();
-    assert_eq!(roles.len(), 5);
+    assert_eq!(roles.len(), 4);
     let orchestrator = roles.iter().find(|r| r["role"] == "orchestrator").unwrap();
     assert_eq!(
         orchestrator["stack"][2],

@@ -1241,7 +1241,6 @@ describe("Settings → Roles", () => {
       "5",
       "·not read",
       "·not read",
-      "·not read",
       "2",
     ]);
     expect(within(overview).queryByRole("checkbox")).toBeNull();

@@ -86,7 +86,7 @@ describe("a PR column chip", () => {
   it("reads a pull request closed without merging, and a slot state it does not know as live", () => {
     expect(linkChip(link({ state: "closed" })).words).toBe("overlord #1077 closed without merging");
     expect(linkChip(link({ slot: 4, slot_state: "someday" as TaskLink["slot_state"] })).words).toBe(
-      "overlord #1077 open · merge slot #4 live",
+      "overlord #1077 open · merge slot #4 live · no self-review",
     );
   });
 });

@@ -4737,7 +4737,7 @@ fn step_102_rebuilds_every_table_on_an_empty_db_too_and_a_second_run_changes_not
     for (table, columns) in [
         (
             "sessions",
-            "workspace name profile main instance pane home brief model session_file created_ts joined_ts \
+            "workspace name profile main pane home brief model session_file created_ts joined_ts \
              last_activity_ts retired_ts gone_ts idle_ts scan_start_ts scan_end_ts node",
         ),
         ("jobs_dead", "id job_id type payload enqueued dead error"),
@@ -4761,15 +4761,16 @@ fn step_102_rebuilds_every_table_on_an_empty_db_too_and_a_second_run_changes_not
         rows_of(
             &c,
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN
-               ('sessions_main','sessions_instance','subject_alerts_open','subject_notes_by_subject',
+               ('sessions_main','sessions_standing','sessions_live_standing','subject_alerts_open','subject_notes_by_subject',
                 'merge_slot_pr','merge_slot_state','task_links_pr','task_links_slot','task_links_slug')
              ORDER BY name"
         ),
         [
             "merge_slot_pr",
             "merge_slot_state",
-            "sessions_instance",
+            "sessions_live_standing",
             "sessions_main",
+            "sessions_standing",
             "subject_alerts_open",
             "subject_notes_by_subject",
             "task_links_pr",

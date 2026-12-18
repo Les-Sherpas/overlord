@@ -340,7 +340,7 @@ fn adopt_profile(role: Profile) -> AdoptProfile {
     match role {
         Profile::Lead => AdoptProfile::Main,
         Profile::Worker | Profile::Documentalist => AdoptProfile::Session,
-        r => AdoptProfile::Special(r),
+        Profile::Orchestrator => AdoptProfile::Special(Profile::Orchestrator),
     }
 }
 
@@ -353,7 +353,7 @@ fn home_label(db: &Db, key: &str, agent: &Session) -> Result<String, Error> {
         Profile::Worker | Profile::Documentalist => {
             session_label(agent.role, &workspace, &agent.name)
         }
-        role => profile_mark(role, &label),
+        Profile::Orchestrator => profile_mark(Profile::Orchestrator, &label),
     })
 }
 

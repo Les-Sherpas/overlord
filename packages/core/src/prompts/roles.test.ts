@@ -275,7 +275,7 @@ describe("what a save reaches", () => {
     const blast = blastOf("merge", "slot-ready");
     expect(ruleChanges(blast)).toEqual({ added: [], changed: ["slot-ready"], removed: [] });
     expect(sessionsText(blast)).toBe(
-      "2 told now · 4 at their next dispatch · all 6 at their next start",
+      "2 told now · 2 at their next dispatch · all 4 at their next start",
     );
     expect(sessionsText(blastOf("retired-part", "x"))).toBe(
       "No session runs one of these roles now.",

@@ -21,8 +21,7 @@ impl Suite {
     /// `REPO#pr` ready on `head`, its files known, and self-reviewed: a slot the orchestrator may call.
     fn callable(&self, slug: &str, pr: i64, head: &str, files: &[&str], order: &[&str]) -> i64 {
         self.touches(REPO, pr, head, files);
-        let slot = self.ready(slug, pr, head, order);
-        slot
+        self.ready(slug, pr, head, order)
     }
 }
 
@@ -907,6 +906,7 @@ fn auto_merge_ask_calls_a_slot_only_once_the_user_approved_it_and_asks_again_aft
     // The approval was spent by the call: a call that ran out needs a new one.
     let db = s.db();
     crate::merge::slots::revoke(&db, KEY, slot, "stuck", T0 + 10.0).unwrap();
+    s.self_reviewed(slot, SHA);
     crate::merge::slots::refresh(
         &db,
         KEY,

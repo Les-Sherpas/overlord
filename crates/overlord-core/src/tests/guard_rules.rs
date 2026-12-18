@@ -1895,9 +1895,11 @@ fn gh_pr_merge_is_refused_in_every_form_to_every_session() {
         Some("Orchestrator"),
         Some(Standing::new(Some("orchestrator"), false)),
     );
-    let documentalist = Who::new(Some("Doc"), Some(Standing::new(Some("documentalist"), false)));
+    // A documentalist is refused every `gh pr` write by its own rule first
+    // (`a_documentalist_is_refused_the_delivery_cycle_a_worker_runs`).
+    let sweeper = Who::new(Some("Sweeper"), Some(Standing::new(Some("sweeper"), false)));
     let nobody = Who::new(None, None);
-    for who in [&ann(), &orchestrator, &documentalist, &main_session(), &nobody] {
+    for who in [&ann(), &orchestrator, &sweeper, &main_session(), &nobody] {
         for command in MERGES {
             assert_eq!(
                 check(command, &World::default(), who),

@@ -62,10 +62,9 @@ fn world() -> Db {
     db.conn()
         .execute_batch(
             "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
-             INSERT INTO sessions (workspace, name, profile, instance, created_ts) VALUES
-               ('/w', 'Scout1', 'scout', '1', 0), ('/w', 'Scout2', 'scout', '2', 0),
-               ('/w', 'Orch', 'orchestrator', NULL, 0), ('/w', 'Retired', 'scout', '3', 0);
-             UPDATE sessions SET retired_ts=1 WHERE name='Retired';
+             INSERT INTO sessions (workspace, name, profile, created_ts, retired_ts) VALUES
+               ('/w', 'Scout1', 'scout', 0, NULL), ('/w', 'Scout2', 'scout', 0, NULL),
+               ('/w', 'Orch', 'orchestrator', 0, NULL), ('/w', 'Retired', 'orchestrator', 0, 1);
              -- A slot and a link are their ticket's work (`merge_slot`/`task_links` name its slug, step 102).
              INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/w', 't', 0);
              INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, ordered_ts, updated_ts)
@@ -129,40 +128,37 @@ fn the_event_readers_search_by_their_slots_index_and_the_id_folds_need_no_sort()
     );
 }
 
-/// F6(b): `sessions_instance` guards a uniqueness nothing can look up through (its predicate names literal profiles a
-/// bound `profile=?` cannot be proven to belong to), so the live-instance lookup has its own index.
+/// F6(b): `sessions_standing` guards a uniqueness nothing can look up through (its predicate names literal profiles a
+/// bound `profile=?` cannot be proven to belong to), so the live-standing lookup has its own index.
 #[test]
-fn the_standing_session_lookups_use_the_live_instance_index() {
+fn the_standing_session_lookups_use_the_live_standing_index() {
     let db = world();
-    // `store/sessions.rs:295` and its `record_standing` update: `(workspace, profile, instance)` over the live rows.
+    // `store/sessions.rs`'s `live_standing` and `record_standing`'s read of the names it renames: `(workspace,
+    // profile)` over the live rows.
+    let live = plan_of(
+        &db,
+        "SELECT * FROM sessions WHERE workspace=?1 AND profile=?2 AND retired_ts IS NULL",
+        &[&"/w", &"orchestrator"],
+    );
+    assert!(
+        uses(&live, "USING INDEX sessions_live_standing"),
+        "{live:#?}"
+    );
+    // `standing_sessions`: the same lookup, its order on top.
     let standing = plan_of(
         &db,
-        "SELECT * FROM sessions WHERE workspace=?1 AND profile=?2 AND retired_ts IS NULL ORDER BY instance",
+        "SELECT * FROM sessions WHERE workspace=?1 AND profile=?2 AND retired_ts IS NULL ORDER BY created_ts, name",
         &[&"/w", &"scout"],
     );
     assert!(
-        uses(&standing, "USING INDEX sessions_live_instance"),
+        uses(&standing, "USING INDEX sessions_live_standing"),
         "{standing:#?}"
     );
-    assert!(
-        !uses(&standing, "TEMP B-TREE"),
-        "the index is on `instance`, so the order is free: {standing:#?}"
-    );
-    // `store/sessions.rs:437`: `by_instance` binds `instance IS ?`, a NULL one included.
-    let by_instance = plan_of(
-        &db,
-        "SELECT * FROM sessions WHERE workspace=?1 AND profile=?2 AND instance IS ? AND retired_ts IS NULL",
-        &[&"/w", &"orchestrator", &None::<String>],
-    );
-    assert!(
-        uses(&by_instance, "USING INDEX sessions_live_instance"),
-        "{by_instance:#?}"
-    );
-    // The unique index cannot serve it: its predicate is a literal `profile IN (…)` list (three profiles at step 24,
-    // five since `one-live-singleton-session`'s step 97), so forcing it onto the same statement is refused outright
-    // (`no query solution`) rather than answered — the reason this lookup index exists beside it.
+    // The unique index cannot serve it: its predicate is a literal `profile IN (…)` list, so forcing it onto the same
+    // statement is refused outright (`no query solution`) rather than answered — the reason this lookup index exists
+    // beside it.
     let refused = db.conn().prepare(
-        "EXPLAIN QUERY PLAN SELECT 1 FROM sessions INDEXED BY sessions_instance
+        "EXPLAIN QUERY PLAN SELECT 1 FROM sessions INDEXED BY sessions_standing
           WHERE workspace=?1 AND profile=?2 AND retired_ts IS NULL",
     );
     let err = match refused {
@@ -174,7 +170,7 @@ fn the_standing_session_lookups_use_the_live_instance_index() {
     };
     assert!(
         err.contains("no query solution"),
-        "sessions_instance must not serve a bound profile, but it did: {err:?}"
+        "sessions_standing must not serve a bound profile, but it did: {err:?}"
     );
 }
 

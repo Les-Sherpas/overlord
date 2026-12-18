@@ -46,6 +46,10 @@ fn base_step(fx: &Fx, head: &str, status: &str) {
 
 /// `#5` open on `head`, green and up to date with `main`, as both the round's read and the land read it.
 fn open_green(fx: &Fx, head: &str, mergeable: &str) {
+    open_run(fx, head, mergeable, "COMPLETED", "SUCCESS");
+}
+
+fn open_run(fx: &Fx, head: &str, mergeable: &str, status: &str, conclusion: &str) {
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on(
         "gh pr view",
@@ -56,7 +60,7 @@ fn open_green(fx: &Fx, head: &str, mergeable: &str) {
                 "additions": 1, "deletions": 0, "changedFiles": 1, "isDraft": false, "mergeable": mergeable,
                 "mergeStateStatus": if mergeable == "CONFLICTING" { "DIRTY" } else { "CLEAN" },
                 "statusCheckRollup": [{
-                    "name": "pr / rust", "status": "COMPLETED", "conclusion": "SUCCESS",
+                    "name": "pr / rust", "status": status, "conclusion": conclusion,
                     "detailsUrl": "https://ci.example/run/9",
                 }],
             })
@@ -283,7 +287,7 @@ async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchest
     assert_eq!(told(&fx, "Orch").len(), 1, "asked once per head");
 
     // The orchestrator rebased on main, renumbered and pushed one fix-up commit.
-    open_green(&fx, HEAD_B, "MERGEABLE");
+    open_run(&fx, HEAD_B, "MERGEABLE", "IN_PROGRESS", "");
     diff(&fx, HEAD_B, MIGRATIONS, "step 62");
     base_step(&fx, HEAD_B, "ahead");
     round(&fx, &mut pass, T0 + 3.0).await;
@@ -298,7 +302,7 @@ async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchest
     assert_eq!(count_events(&fx.db(), KEY, 1, RENUMBERED).unwrap(), 1);
     assert_eq!(
         slot.note.as_deref(),
-        Some("landing: renumbered onto main as bbbbbbb, waiting for its checks")
+        Some("landing: waiting for 1 check on bbbbbbb")
     );
     none(&fx.exec.calls("pulls/5/merge"));
     assert!(
@@ -306,6 +310,7 @@ async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchest
         "the push closes once its head is adopted"
     );
     none(&told(&fx, "Ann"));
+    open_green(&fx, HEAD_B, "MERGEABLE");
     round(&fx, &mut pass, T0 + 5.0).await;
     assert_eq!(
         merge_slot_now(&fx).note,

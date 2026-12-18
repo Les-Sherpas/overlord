@@ -469,14 +469,12 @@ mod tests {
     #[test]
     fn an_unset_orchestrator_starts_with_lsp_and_the_verbs_alone() {
         let db = workspace_db();
-        for profile in [Profile::Orchestrator] {
-            let spec = stored_value(&db, WS, mcp_setting_id(profile)).unwrap();
-            assert_eq!(
-                allowed_servers(&spec, &names(&CONFIGURED)),
-                Some(names(&["lsp", "overlord"])),
-                "{profile}, as {spec:?}"
-            );
-        }
+        let spec = stored_value(&db, WS, mcp_setting_id(Profile::Orchestrator)).unwrap();
+        assert_eq!(
+            allowed_servers(&spec, &names(&CONFIGURED)),
+            Some(names(&["lsp", "overlord"])),
+            "as {spec:?}"
+        );
     }
 
     #[test]

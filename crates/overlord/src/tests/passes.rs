@@ -858,7 +858,7 @@ async fn a_host_that_cannot_compact_only_relaunches() {
     assert!(log[0] == "restart Ann" && log.len() == 2, "{log:?}");
 }
 
-/// A ready or called slot waits on its review, its call and overlord's land, others' work: its idle session opens no card
+/// A ready or called slot waits on its call and overlord's land, others' work: its idle session opens no card
 /// (the slot is a derived wait).
 #[tokio::test]
 async fn an_idle_session_on_a_ready_or_called_slot_opens_no_card() {
@@ -1072,18 +1072,18 @@ async fn a_session_file_written_recently_has_its_activity_recorded() {
 #[tokio::test]
 async fn a_standing_role_that_works_has_its_activity_recorded_like_a_worker() {
     let fx = Fx::new();
-    for (name, profile) in [("Orca", Profile::Orchestrator)] {
-        fx.host.child(name);
-        fx.host.set_status(name, "working");
-        let db = fx.db();
-        db.tx(|conn| {
+    let name = "Orca";
+    fx.host.child(name);
+    fx.host.set_status(name, "working");
+    fx.db()
+        .tx(|conn| {
             record_standing(
                 conn,
                 KEY,
-                profile,
+                Profile::Orchestrator,
                 &NewSession {
                     name,
-                    profile: Some(profile),
+                    profile: Some(Profile::Orchestrator),
                     pane: Some(name),
                     home: Some(name),
                     ..NewSession::default()
@@ -1092,20 +1092,17 @@ async fn a_standing_role_that_works_has_its_activity_recorded_like_a_worker() {
             )
         })
         .unwrap();
-    }
     fx.reconcile(T0 + 100.0).await;
-    for name in ["Orca", "Rev"] {
-        let (joined, active): (Option<f64>, Option<f64>) = fx
-            .db()
-            .conn()
-            .query_row(
-                "SELECT joined_ts, last_activity_ts FROM sessions WHERE workspace=? AND name=?",
-                [KEY, name],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!((joined, active), (Some(T0), Some(T0 + 100.0)), "{name}");
-    }
+    let (joined, active): (Option<f64>, Option<f64>) = fx
+        .db()
+        .conn()
+        .query_row(
+            "SELECT joined_ts, last_activity_ts FROM sessions WHERE workspace=? AND name=?",
+            [KEY, name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((joined, active), (Some(T0), Some(T0 + 100.0)));
 }
 
 #[tokio::test]

@@ -39,7 +39,7 @@ function roleAttention(r: RoleRow): AttentionTone | undefined {
 }
 
 /**
- * The Roles & jobs page: the standing roles — the orchestrator and the review pool, sessions that stay up, each linked to
+ * The Roles & jobs page: the standing role — the orchestrator, a session that stays up, linked to
  * its chat with its live state, model, last activity and what it is doing; each source a scout watches; the ticket
  * watchers, their model, a summary and one line per open ticket opening its panel; and each job the overlord runs on a
  * timer, with when each comes next and how its last run ended — grouped by kind by default. The

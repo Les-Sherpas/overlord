@@ -1195,7 +1195,7 @@ mod tests {
         ))
         .unwrap();
         let fixtures = load_fixtures(&document).unwrap();
-        assert!(fixtures.len() >= 73 + 18 + 22 + 5 + 6, "{}", fixtures.len());
+        assert!(fixtures.len() >= 73 + 18 + 18 + 5 + 6, "{}", fixtures.len());
         for n in 1..=73 {
             let id = format!("E{n:02}");
             assert!(

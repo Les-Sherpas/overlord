@@ -529,13 +529,14 @@ impl Suite {
     /// `merge update --slot <slot> <extra>` as Ann. A `--ready` is what a session sends once it self-reviewed the head
     /// it marks ready (the `--head` named, else the slot's): that review is recorded first.
     fn update(&self, slot: i64, extra: &[&str]) -> Ran {
-        if extra.contains(&"--ready") && self.slot(slot).pr.is_some() {
+        let row = slot_of_no(&self.db(), KEY, slot).unwrap();
+        if let Some(held) = row.filter(|h| h.pr.is_some() && extra.contains(&"--ready")) {
             let named = extra
                 .iter()
                 .position(|a| *a == "--head")
                 .and_then(|i| extra.get(i + 1))
                 .map(|h| (*h).to_owned());
-            let head = named.unwrap_or_else(|| self.slot(slot).head_sha);
+            let head = named.unwrap_or(held.head_sha);
             self.self_reviewed(slot, &head);
         }
         let slot = slot.to_string();
